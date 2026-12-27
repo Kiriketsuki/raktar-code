@@ -1,0 +1,126 @@
+namespace raktar_engine
+
+@derive(Copy, Eq)
+priv enum LostAt { Refused, ReadingHistory, BeforeCommit, BeforeSnapshot, MissingSnapshot, WrongSnapshot, BeforeReply }
+
+priv fn attached_save(move port: Attachment) -> Result<(), EngineError> needs { Storage } {
+    try {
+        let log = Trace {}
+        let writer = attach(move port, mut log)?
+        defer writer.close(mut log)?
+        let _ = writer.command(config("first", [variable("FIRST", "before")]), facts(2), mut log)?
+        let update = config("update", [variable("FIRST", "after"), variable("SECOND", "added")])
+        let result = try writer.command(update, facts(3), mut log)
+        assert log.generations.len() == 2 && log.events.len() == 1
+        if writer.db.uncertain {
+            assert (try writer.read_provider("local")) is .Err(.WorkerUnavailable)
+            assert (try writer.access_snapshot("unknown", 4)) is .Err(.WorkerUnavailable)
+        }
+        let _ = result?
+    }
+}
+
+priv fn interrupt_store(db: Database, info: Ready, move bridge: StoreBridge, point: LostAt) fails { EngineError } {
+    defer bridge.release()
+    let initial = take_snapshot(db)?
+    defer initial.release()
+    bridge.offer(initial)?
+    bridge.begin(info.settings, info.recovery)?
+    let saved = false
+    loop {
+        let .Ok(request) = try bridge.worker.inbox.recv() else { fail EngineError.WorkerUnavailable }
+        if point == .ReadingHistory && saved && request is .SettingsReplies { return }
+        let update = request is .Commit(batch) && batch.command.command_id == "update"
+        if update && point == .Refused {
+            bridge.respond(.Err(.Busy))?
+            return
+        }
+        if update && point == .BeforeCommit { return }
+        let response = exchange(db, move request)?
+        if response is .Outcome(result) && !result.repeated {
+            let view_ = take_snapshot(db)?
+            defer view_.release()
+            saved = true
+            if update && point == .BeforeSnapshot { return }
+            if update && point == .MissingSnapshot {
+                bridge.respond(.Ok(response))?
+                return
+            }
+            if update && point == .WrongSnapshot {
+                bridge.offer(initial)?
+            } else {
+                bridge.offer(view_)?
+            }
+            if update && point == .BeforeReply { return }
+        }
+        bridge.respond(.Ok(response))?
+        if update && point == .WrongSnapshot { return }
+    }
+}
+
+priv fn interrupt_save(root: str, point: LostAt)
+    needs { Storage, std.sys.Clock, std.sys.Threads } fails { EngineError } {
+    let config_ = boot(root)
+    let db = start_database(config_)?
+    defer close_database(move db)?
+    let log = Trace {}
+    let info = await_open(db, mut log)?
+    let (port, bridge) = store_channel(config_)
+    let job = match std.sys.Thread.spawn(move port, std.sys.Thread.Options {}, attached_save) {
+        .Ok(started) => move started,
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            arg.release()
+            bridge.release()
+            fail EngineError.WorkerUnavailable
+        },
+    }
+    let result = try interrupt_store(db, info, move bridge, point)
+    let outcome = job.join()
+    result?
+    if point == .Refused { assert outcome is .Err(.Store(.Busy)) }
+    else if point == .WrongSnapshot { assert outcome is .Err(.InvalidRecord) }
+    else { assert outcome is .Err(.WorkerUnavailable) }
+}
+
+test "losing a commit reply keeps both prepared files until replay confirms the committed save" {
+    provide { TestHost } {
+        for point in [LostAt.BeforeSnapshot, LostAt.MissingSnapshot, LostAt.BeforeReply, LostAt.WrongSnapshot] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            interrupt_save(dir.path(), point)?
+            let log = Trace {}
+            let writer = open(boot(dir.path(), 5), mut log)?
+            defer writer.close(mut log)?
+            assert writer.record("update")?.is_some()
+            let values = writer.read_provider("local")?
+            assert values.len() == 2
+            for entry in values {
+                if entry.name == "FIRST" { assert entry.value == "after" }
+                if entry.name == "SECOND" { assert entry.value == "added" }
+            }
+        }
+    }
+}
+
+test "only a definite refusal restores old bytes and an uncertain close leaves cleanup to restart" {
+    provide { TestHost } {
+        for point in [LostAt.Refused, LostAt.ReadingHistory, LostAt.BeforeCommit] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            interrupt_save(dir.path(), point)?
+            let second = raktar_values.value_key("local", "SECOND")?
+            if point == .BeforeCommit {
+                assert raktar_values.read_value(dir.path(), second) is .Present("added")
+            } else {
+                assert raktar_values.read_value(dir.path(), second) is .Missing
+            }
+            let log = Trace {}
+            let writer = open(boot(dir.path(), 5), mut log)?
+            defer writer.close(mut log)?
+            assert writer.record("update")?.is_none()
+            let expected = if point == .BeforeCommit { "after" } else { "before" }
+            assert writer.read_provider("local")?[0].value == expected
+            assert raktar_values.read_value(dir.path(), second) is .Missing
+        }
+    }
+}

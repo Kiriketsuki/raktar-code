@@ -1,0 +1,149 @@
+namespace raktar_provider_acp
+
+pub const MAX_LINE_BYTES: u64 = 16_777_216
+priv const MAX_CODE_CHARS: u64 = 128
+// Peers that use doubles must see a different value for each request.
+priv const MAX_REQUEST_ID: i64 = 9_007_199_254_740_991
+
+@derive(Copy)
+pub struct RequestIds {
+    priv next_id: i64,
+}
+
+pub fn RequestIds.new() -> RequestIds { RequestIds { next_id: 1 } }
+
+pub fn RequestIds.next(mut ids: RequestIds) -> jsonrpc.Id fails { ProtocolError } {
+    if ids.next_id > MAX_REQUEST_ID { fail ProtocolError.IdExhausted }
+    let id = ids.next_id
+    ids.next_id += 1
+    jsonrpc.Id.int(id)
+}
+
+pub enum Frame {
+    Request { request: jsonrpc.Request },
+    Notification { notification: jsonrpc.Notification },
+    Result { id: jsonrpc.Id, raw: str },
+    Error { id: jsonrpc.Id, error: AgentError },
+    Malformed { code: i32 },
+    LineLimit,
+    Closed,
+}
+
+pub struct FrameDecoder {
+    priv line: std.bytes.Bytes,
+    priv closed: bool = false,
+}
+
+pub fn FrameDecoder.new() -> FrameDecoder {
+    FrameDecoder { line: std.bytes.Bytes.new() }
+}
+
+pub fn FrameDecoder.feed(mut reader: FrameDecoder, chunk: [u8]) -> Vec<Frame> {
+    reader.feed_with_credential(chunk, "")
+}
+
+pub fn FrameDecoder.feed_with_credential(mut reader: FrameDecoder, chunk: [u8], credential: str) -> Vec<Frame> {
+    if reader.closed { return [.Closed] }
+    let frames: Vec<Frame> = []
+    let start: u64 = 0
+    while start < chunk.len() {
+        // Only a possible CR and its LF can follow the last allowed byte.
+        let bound = MAX_LINE_BYTES + 2 - reader.line.len()
+        let stop = if chunk.len() - start < bound { chunk.len() } else { start + bound }
+        let end = std.bytes.find_byte(chunk, start, stop, '\n')
+        let part = chunk[start..end]
+        if line_length(reader.line, part) > MAX_LINE_BYTES {
+            reader.finish()
+            frames.push(.LineLimit)
+            break
+        }
+        if end == stop {
+            reader.line.push_bytes(part)
+            break
+        }
+        if reader.line.len() == 0 {
+            frames.push(parse_frame(part, credential))
+        } else {
+            reader.line.push_bytes(part)
+            frames.push(parse_frame(reader.line, credential))
+            reader.line.clear()
+        }
+        start = end + 1
+    }
+    frames
+}
+
+// Complete lines leave through feed. EOF can only discard an unfinished line.
+pub fn FrameDecoder.finish(mut reader: FrameDecoder) -> u64 {
+    let dropped = reader.line.len()
+    reader.line = std.bytes.Bytes.new()
+    reader.closed = true
+    dropped
+}
+
+priv fn line_length(prefix: [u8], part: [u8]) -> u64 {
+    let length = prefix.len() + part.len()
+    let tail = if part.len() == 0 { prefix } else { part }
+    if length > 0 && tail[tail.len() - 1] == '\r' { length - 1 } else { length }
+}
+
+priv struct WireCode {
+    start: u64,
+    end: u64,
+    text: str,
+}
+
+priv fn wire_code(bytes: [u8]) -> Option<WireCode> {
+    let .Ok(error) = try std.json.Cursor.new(bytes).field("error") else { return .None }
+    let .Ok(code) = try error.field("code") else { return .None }
+    let .Ok(raw) = try code.raw() else { return .None }
+    // The cursor checks JSON syntax. Exclude fractions and exponents before cutting the text.
+    let first: u64 = if raw[0] == '-' { 1 } else { 0 }
+    for b in raw[first..] {
+        if !std.text.is_ascii_digit(b) { return .None }
+    }
+    let size = if raw.len() > MAX_CODE_CHARS { MAX_CODE_CHARS } else { raw.len() }
+    let .Ok(text) = try std.bytes.to_str(raw[..size]) else { return .None }
+    .Some(WireCode { start: code.offset(), end: code.offset() + raw.len(), text: move text })
+}
+
+priv fn wide_error(bytes: [u8], credential: str, code: i32) -> Frame {
+    let .Some(token) = wire_code(bytes) else { return .Malformed { code } }
+    let overflow = try {
+        let _ = std.num.parse_i32(token.text)?
+        false
+    } catch {
+        std.Overflow {} => true,
+        std.Malformed {} => false,
+    }
+    if !overflow { return .Malformed { code } }
+    // The RPC library requires an i32. Keep all its envelope checks and replace only the integer.
+    let checked = std.bytes.Bytes.with_capacity(bytes.len() - (token.end - token.start) + 1)
+    checked.push_bytes(bytes[..token.start])
+    checked.push_byte('0')
+    checked.push_bytes(bytes[token.end..])
+    let .Ok(.Response { response }) = try jsonrpc.parse_message_bytes(checked) else { return .Malformed { code } }
+    let .Error { error } = move response.outcome else { return .Malformed { code } }
+    let clean = diagnostic(move token.text, error.message, credential, classify_message(error.message))
+    .Error { id: move response.id, error: move clean }
+}
+
+priv fn parse_frame(line: [u8], credential: str) -> Frame {
+    let bytes = line[..line_length([], line)]
+    let message = try { jsonrpc.parse_message_bytes(bytes)? } catch {
+        jsonrpc.Error { code, .. } => return wide_error(bytes, credential, code)
+    }
+    match move message {
+        .Request { request } => .Request { request: move request },
+        .Notification { notification } => .Notification { notification: move notification },
+        .Response { response } => match move response.outcome {
+            .Result { raw } => .Result { id: move response.id, raw: move raw },
+            .Error { error } => {
+                let clean = agent_error(error, credential)
+                // Signed zero is the only integer whose spelling changes in the i32 range.
+                if error.code == 0 && wire_code(bytes) is .Some(token) { clean.code = token.text.clone() }
+                .Error { id: move response.id, error: move clean }
+            },
+        },
+    }
+}

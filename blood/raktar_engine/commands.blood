@@ -1,0 +1,170 @@
+namespace raktar_engine
+
+priv fn checked_id(raw: str) -> str fails { EngineError } {
+    try { raktar_messages.checked_id(raw)? } catch { e => fail EngineError.Codec(e) }
+}
+
+priv const SEND_CALL_NAME: str = "tool_send_message"
+
+priv fn command_name(body: raktar_messages.CommandBody) -> str {
+    match body {
+        .CreateProject { .. } => "create_project",
+        .CreateThread { .. } => "create_thread",
+        .SendMessage { .. } => "send_message",
+        .StopThread(_) => "stop_thread",
+        .EmergencyStop { .. } => "emergency_stop",
+        .RetireThread(_) => "retire_thread",
+        .RenameThread { .. } => "rename_thread",
+        .DeleteThread(_) => "delete_thread",
+        .SetThreadPermissionMode { .. } => "set_thread_permission_mode",
+        .EditQueuedMessage { .. } => "edit_queued_message",
+        .RemoveQueuedMessage { .. } => "remove_queued_message",
+        .RecordThreadVisit { .. } => "record_thread_visit",
+        .MarkThreadUnread(_) => "mark_thread_unread",
+        .AnswerRequest { .. } => "answer_request",
+        .ToolCreateThread { .. } => "tool_create_thread",
+        .ToolSendMessage { .. } => SEND_CALL_NAME,
+        .ToolStopThread { .. } => "tool_stop_thread",
+        .SaveServerSettings(_) => "save_server_settings",
+        .ResetServerSettings => "reset_server_settings",
+        .SaveKeyboardBinding { .. } => "save_keyboard_binding",
+        .ResetKeyboardBinding { .. } => "reset_keyboard_binding",
+        .SaveProviderConfig(_) => "save_provider_config",
+        .RequestProviderCheck(_) => "request_provider_check",
+    }
+}
+
+priv fn canonical_name(name: str) -> str {
+    match name {
+        "provider-config-save" => "save_provider_config",
+        "server-settings-save" => "save_server_settings",
+        "server-settings-reset" => "reset_server_settings",
+        _ => name.clone(),
+    }
+}
+
+priv fn target(
+    body: raktar_messages.CommandBody, generated: str, environment: str,
+) -> (str, str) fails { EngineError } {
+    let thread = match body {
+        .CreateProject { project_id, .. } => return ("project", checked_id(project_id)?),
+        .CreateThread { thread_id, .. } => thread_id.clone() ?? generated.clone(),
+        .SendMessage { thread_id, .. } | .StopThread(thread_id) | .EmergencyStop { thread_id, .. } |
+        .RetireThread(thread_id) | .RenameThread { thread_id, .. } | .DeleteThread(thread_id) |
+        .SetThreadPermissionMode { thread_id, .. } | .EditQueuedMessage { thread_id, .. } |
+        .RemoveQueuedMessage { thread_id, .. } | .RecordThreadVisit { thread_id, .. } |
+        .MarkThreadUnread(thread_id) | .AnswerRequest { thread_id, .. } => thread_id.clone(),
+        .ToolCreateThread { .. } | .ToolSendMessage { .. } | .ToolStopThread { .. } => fail EngineError.InvalidRequest,
+        _ => return ("environment", environment.clone()),
+    }
+    ("thread", checked_id(thread)?)
+}
+
+priv fn target_kind(name: str) -> raktar_messages.TargetKind fails { EngineError } {
+    match name {
+        "thread" => .Thread,
+        "environment" => .Environment,
+        "project" => .Project,
+        _ => fail EngineError.InvalidRecord,
+    }
+}
+
+priv fn domain_record(saved: raktar_store.CommandRecord) -> raktar_messages.CommandRecord fails { EngineError } {
+    if saved.outcome_sequence < 0 { fail .InvalidRecord }
+    let record = raktar_messages.CommandRecord {
+        command_id: saved.command_id.clone(), command_name: canonical_name(saved.command_name),
+        target_kind: target_kind(saved.target_kind)?, target: saved.target.clone(),
+        accepted_at: saved.accepted_at, outcome_sequence: saved.outcome_sequence.to_u64(),
+        status: if saved.status == "accepted" { .Accepted } else { .Rejected },
+    }
+    if saved.error_text is .Some(error) {
+        let .Ok(detail) = try std.json.decode<raktar_messages.DomainError>(error) else { fail EngineError.InvalidRecord }
+        record.error = .Some(detail)
+    }
+    if saved.stored_reply is .Some(reply) {
+        let .Ok(value) = try std.json.decode<raktar_messages.CommandReply>(reply) else { fail EngineError.InvalidRecord }
+        record.stored_reply = .Some(value)
+    }
+    let _ = try { raktar_messages.encode_command_record(record)? } catch { e => fail EngineError.Codec(e) }
+    record
+}
+
+priv fn conflict() -> EngineError {
+    let error = raktar_messages.DomainError {
+        tag: .Conflict, details: raktar_messages.ErrorDetails { reason: .CommandConflict },
+        message: "The command ID belongs to another command.",
+    }
+    .Decision(raktar_core.DecisionError { error, storable: true })
+}
+
+priv fn repeat(mut engine: Engine, cmd: raktar_store.Command, saved: raktar_store.CommandRecord)
+    -> Outcome fails { EngineError } {
+    if saved.target_kind != cmd.target_kind || saved.target != cmd.target ||
+        (saved.status == "accepted" && canonical_name(saved.command_name) != cmd.command_name) {
+        fail conflict()
+    }
+    let record = domain_record(saved)?
+    let events: Vec<raktar_messages.EventEnvelope> = []
+    if record.status == .Accepted && record.target_kind == .Thread {
+        let rows = engine.events(raktar_store.EventRange { command_id: .Some(cmd.command_id.clone()) })?
+        events = decode_events(rows.events)?
+    }
+    let previous = try {
+        raktar_core.repeat_command(record, record.target_kind, cmd.target, cmd.command_name, events)?
+    } catch { e => fail EngineError.Decision(e) }
+    Outcome {
+        outcome_sequence: previous.outcome_sequence, events: previous.events, reply: previous.reply, repeated: true,
+    }
+}
+
+priv fn refuse(
+    db: Database, cmd: raktar_store.Command, error: raktar_core.DecisionError,
+    repeat_: Option<raktar_store.RepeatReservation> = .None,
+) -> EngineError {
+    if error.storable {
+        let request = raktar_store.Request.Reject {
+            command: cmd.clone(), error_text: std.json.encode(error.error), repeat: repeat_.clone(),
+        }
+        match try exchange(db, move request) {
+            .Ok(.Outcome(result)) if !result.repeated => (),
+            .Ok(_) => return .InvalidRecord,
+            .Err(problem) => return problem,
+        }
+    }
+    .Decision(error.clone())
+}
+
+priv fn command_facts(engine: Engine, input: raktar_core.DecisionFacts, cmd: raktar_store.Command)
+    -> raktar_core.DecisionFacts fails { EngineError } {
+    if cmd.target_kind == "thread" { return current_facts(engine, input, .Some(cmd.target.clone()))? }
+    input.clone()
+}
+
+pub fn Engine.command<O: ?Discard + Observer>(
+    mut engine: Engine, command_: raktar_messages.Command, facts_: raktar_core.DecisionFacts, mut observer: O,
+) -> Outcome needs { raktar_values.Storage } fails { EngineError } {
+    let id = checked_id(command_.command_id)?
+    let saved = engine.record(id)?
+    let generated = if saved is .Some(record) { record.target.clone() } else { facts_.thread_id.clone() }
+    let (kind, name) = target(command_.body, generated, engine.environment_id)?
+    let cmd = raktar_store.Command {
+        command_id: id, command_name: command_name(command_.body), target_kind: kind,
+        target: name, accepted_at: facts_.now,
+    }
+    if saved is .Some(record) { return repeat(mut engine, cmd, record)? }
+    let input = command_facts(engine, facts_, cmd)?
+    let decision = try { raktar_core.decide(engine.state, command_, input)? } catch {
+        e => fail refuse(engine.db, cmd, e),
+    }
+    if command_.body is .SaveProviderConfig(_) {
+        let .Ok(checked) = try raktar_messages.checked_command(command_) else { fail EngineError.InvalidRequest }
+        let .SaveProviderConfig(provider) = checked.body else { fail EngineError.InvalidRequest }
+        return save_provider(mut engine, cmd, provider, input, mut observer)?
+    }
+    let batch = prepare_batch(engine, cmd, decision)?
+    let result = commit(mut engine, move batch)?
+    if command_.body is .ResetServerSettings {
+        warn(raktar_values.delete_all_for_reset(engine.root), mut observer)
+    }
+    install(mut engine, move decision, move result, mut observer)?
+}

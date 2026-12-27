@@ -4,6 +4,10 @@ priv fn report(address: str) -> ReportedAddress {
     ReportedAddress { address: address.clone(), route_class: .LocalNetwork }
 }
 
+priv fn tailnet_report(address: str) -> ReportedAddress {
+    ReportedAddress { address: address.clone(), route_class: .Tailnet }
+}
+
 test "reported addresses skip loopback duplicate stored and disallowed routes" {
     let current = add(empty_entry("one"), "owner", "https://private.lan")?
     let updated = current.apply_reports("owner", .Some([
@@ -19,13 +23,52 @@ test "reported addresses skip loopback duplicate stored and disallowed routes" {
     assert updated.token_entries.len() == 1
 }
 
-test "the tailnet report hint overrides the host class but cannot admit loopback" {
+test "a tailnet report allows plain HTTP on VPN and local hosts but skips loopback" {
     let current = add(empty_entry("a"), "source", "https://public.test")?
-    let tail = ReportedAddress { address: "http://100.64.0.1", route_class: .Tailnet }
-    let local = ReportedAddress { address: "http://localhost", route_class: .Tailnet }
-    let next = current.apply_reports("source", .Some([tail, local]))?
-    assert next.routes.len() == 2 && next.routes[0].route_class == .Tailnet
-    assert next.routes[1].route_id == "source"
+    let next = current.apply_reports("source", .Some([
+        tailnet_report("http://100.101.102.103"), tailnet_report("http://192.168.1.5"),
+        tailnet_report("http://localhost"),
+    ]))?
+    assert next.routes.len() == 3 && next.routes[2].route_id == "source"
+    assert next.routes[0].address == "http://100.101.102.103" && next.routes[0].route_class is .Tailnet
+    assert next.routes[1].address == "http://192.168.1.5" && next.routes[1].route_class is .Tailnet
+}
+
+test "a tailnet report skips public HTTP hosts for both HTTP and HTTPS credentials" {
+    for origin in ["https://source.example", "http://source.example", "http://home.lan"] {
+        let current = add(empty_entry("one"), "owner", origin)?
+        let next = current.apply_reports("owner", .Some([
+            tailnet_report("http://198.51.100.20"), tailnet_report("http://host.example"),
+            tailnet_report("http://[2001:db8::1]"),
+        ]))?
+        assert next == current
+    }
+}
+
+test "public HTTPS hosts in a tailnet report follow VPN and tailnet routes" {
+    let current = add(empty_entry("one"), "vpn", "https://100.64.0.1")?
+    let next = current.apply_reports("vpn", .Some([
+        tailnet_report("https://198.51.100.20"), tailnet_report("https://host.example"),
+        tailnet_report("https://[2001:db8::1]"), tailnet_report("http://100.101.102.103"),
+    ]))?
+    assert next.routes.len() == 5 && next.routes[0].route_class is .Vpn
+    assert next.routes[1].address == "http://100.101.102.103" && next.routes[1].route_class is .Tailnet
+    for i in 2..next.routes.len() {
+        assert next.routes[i].reported && next.routes[i].route_class is .Public
+        assert next.token_for(next.routes[i].route_id) == next.token_for("vpn")
+    }
+}
+
+test "a new tailnet report keeps public HTTPS and drops stale public HTTP" {
+    let owner = add(empty_entry("one"), "source", "https://source.example")?
+    let secure = owner.apply_reports("source", .Some([report("https://198.51.100.20")]))?
+    let stale = secure.clone()
+    stale.routes.push(reported_tailnet_route("http://198.51.100.20", "token-source"))
+    let active = stale.with_last_used("route")?
+    let next = active.apply_reports("source", .Some([
+        tailnet_report("https://198.51.100.20:443/"), tailnet_report("http://198.51.100.20:80/"),
+    ]))?
+    assert next == secure
 }
 
 test "new reports follow peers of equal rank and precede the next later rank" {

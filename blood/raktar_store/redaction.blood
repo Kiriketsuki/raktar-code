@@ -8,6 +8,16 @@ priv enum Redaction {
 
 priv const SETTINGS_PREFIX: str = "settings."
 
+priv const SAVED_SETTINGS: str = """
+    SELECT * FROM command_records
+    WHERE target_kind='environment' AND status='accepted' AND stored_reply IS NOT NULL
+      AND command_name IN ('server-settings-save','provider-config-save','save_server_settings','save_provider_config')
+    """
+
+priv fn settings_replies() -> Vec<CommandRecord> needs { sql.Db } fails { StoreError } {
+    try { sql.query_as<CommandRecord>(SAVED_SETTINGS, [])? } catch { e => fail database_error(e) }
+}
+
 priv fn replace_payload(id: str, replacement: str) needs { sql.Db } fails { sql.Error, Refusal } {
     let kind = sql.scalar<str>("SELECT event_type FROM events WHERE event_id=?", [sql.text(id)])?
     if !std.text.starts_with(kind, SETTINGS_PREFIX) || kind.len() == SETTINGS_PREFIX.len() {
@@ -32,17 +42,26 @@ priv fn replace_reply(id: str, replacement: str) needs { sql.Db } fails { sql.Er
     fail Refusal { reason: .RedactionDenied }
 }
 
+priv fn redact_in_transaction(field: Redaction, id: str, replacement: str)
+    needs { sql.Db } fails { sql.Error, Refusal } {
+    match field {
+        .Payload => replace_payload(id, replacement)?,
+        .Reply => replace_reply(id, replacement)?,
+    }
+    schedule_cleanup()?
+}
+
+priv fn schedule_cleanup() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("INSERT INTO redaction_cleanup(id) VALUES(1) ON CONFLICT(id) DO NOTHING", [])?
+}
+
 priv fn stage_redaction(field: Redaction, raw: str, replacement: str) needs { sql.Db } fails { StoreError } {
     if blank(raw) { fail .InvalidRequest }
     let id = if field is .Reply { checked_id(raw)? } else { raw.clone() }
     try {
         sql.tx_write { mut tx: sql.Tx =>
             provide { sql.InTx(tx.id()) } {
-                match field {
-                    .Payload => replace_payload(id, replacement)?,
-                    .Reply => replace_reply(id, replacement)?,
-                }
-                let _ = sql.exec("INSERT INTO redaction_cleanup(id) VALUES(1) ON CONFLICT(id) DO NOTHING", [])?
+                redact_in_transaction(field, id, replacement)?
             }
         }?
     } catch {

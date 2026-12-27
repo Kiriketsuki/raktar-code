@@ -1,0 +1,75 @@
+namespace raktar_engine
+
+test "open forwards migrations and publishes a single initial generation before readiness" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let trace = Trace {}
+        let writer = open(boot(dir.path()), mut trace)?
+        defer writer.close(mut trace)?
+        assert trace.started && trace.migrations[0] is .Started
+        assert trace.migrations[trace.migrations.len() - 1] is .Finished
+        assert trace.generations.len() == 1 && trace.generations[0].latest_sequence == 0
+        assert trace.events.is_empty() && trace.warnings.is_empty()
+    }
+}
+
+test "project thread and environment repeats survive reopen and old snapshots stay pinned" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let trace = Trace {}
+        let settings = command("set", .SaveServerSettings(.Some("Name")))
+        let (added, saved) = {
+            let writer = open(boot(dir.path()), mut trace)?
+            defer writer.close(mut trace)?
+            let old = writer.snapshot()
+            defer old.release()
+            let created = writer.command(project(), facts(2), mut trace)?
+            let added = writer.command(thread(), facts(3), mut trace)?
+            let saved = writer.command(settings, facts(4), mut trace)?
+            assert created.events.is_empty() && created.outcome_sequence == 1
+            assert added.events.len() == 1 && added.events[0].event_sequence == 2
+            assert trace.events.len() == 3 && trace.generations[3].projection_position == 2
+            assert old.lookup("project", "p").is_none()
+            (added, saved)
+        }
+        let again = Trace {}
+        let next = open(boot(dir.path(), 5), mut again)?
+        defer next.close(mut again)?
+        assert next.command(project(), facts(6), mut again)?.events.is_empty()
+        assert next.command(thread(), facts(7), mut again)?.events == added.events
+        assert next.command(settings, facts(8), mut again)?.reply == saved.reply
+        assert again.events.is_empty() && again.generations.len() == 1
+        let current = next.snapshot()
+        defer current.release()
+        assert current.lookup("project", "p").is_some() && current.cursor.generation == 3
+    }
+}
+
+test "a stored refusal repeats on the same target after a repair or a change of name" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let _ = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let result = try writer.command(thread(), facts(2), mut log)
+            assert result is .Err(.Decision(d)) && d.error.details.reason is .UnknownProject
+            let _ = writer.command(project(), facts(3), mut log)?
+        }
+        let after = Trace {}
+        let next = open(boot(dir.path(), 4), mut after)?
+        defer next.close(mut after)?
+        assert (try next.command(thread(), facts(5), mut after)) is .Err(.Decision(d)) && d.error.details.reason is .UnknownProject
+        let wrong = command("create-t", .RetireThread("t"))
+        assert (try next.command(wrong, facts(6), mut after)) is .Err(.Decision(d)) && d.error.details.reason is .UnknownProject
+        let changed = command("create-t", .RetireThread("other"))
+        assert (try next.command(changed, facts(6), mut after)) is .Err(.Decision(d)) && d.error.details.reason is .CommandConflict
+        let other = project("other")
+        other.command_id = "project-p"
+        assert (try next.command(other, facts(7), mut after)) is .Err(.Decision(d)) && d.error.tag is .Conflict
+        assert after.events.is_empty() && after.generations.len() == 1
+    }
+}

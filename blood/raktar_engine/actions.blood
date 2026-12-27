@@ -1,0 +1,154 @@
+namespace raktar_engine
+
+priv const UNREADABLE_ACTION: str = "The server cannot read this action."
+priv const SUPERSEDED_ACTION: str = "The action no longer applies."
+
+pub enum Resolution {
+    Complete,
+    Fail(str),
+    Cancel(str),
+    Unreadable(str),
+}
+
+priv fn enqueue(action: raktar_messages.FollowUpAction) -> raktar_store.NewAction fails { EngineError } {
+    let body = try { raktar_messages.encode_action(action)? } catch { e => fail EngineError.Codec(e) }
+    let kind = action.kind()
+    if kind is .Unknown(_) { fail .InvalidRecord }
+    raktar_store.NewAction {
+        action_id: action.action_id.clone(), kind: kind.name(), request_body: body,
+        available_at: action.available_at, is_repeatable: kind.is_repeatable(), is_start_run: kind.is_start_run(),
+    }
+}
+
+priv fn decode_action(row: raktar_store.Action) -> raktar_messages.FollowUpAction fails { EngineError } {
+    let .Ok(action) = try raktar_messages.decode_action(row.request_body) else { fail EngineError.InvalidRecord }
+    let kind = action.kind()
+    if kind is .Unknown(_) || kind.name() != row.kind || row.attempt_count < 0 ||
+        row.is_repeatable != kind.is_repeatable() || row.is_start_run != kind.is_start_run() ||
+        action.action_id != row.action_id || action.thread_id != row.thread_id || action.command_id != row.command_id {
+        fail .InvalidRecord
+    }
+    action.status = match row.status {
+        "running" if row.owner.is_some() => .Running,
+        "pending" if row.owner.is_none() => .Pending,
+        _ => fail EngineError.InvalidRecord,
+    }
+    action.attempt_count = row.attempt_count.to_u64()
+    action.available_at = row.available_at
+    action.owner = row.owner.clone()
+    action.created_at = row.created_at
+    action.updated_at = row.updated_at
+    action.completed_at = row.completed_at
+    action.last_error = row.last_error.clone()
+    action
+}
+
+priv fn pending(db: Database, move thread: Option<str>) -> Vec<raktar_store.Action> fails { EngineError } {
+    let .Actions(rows) = exchange(db, .PendingActions(move thread))? else { fail EngineError.InvalidRecord }
+    rows
+}
+
+priv fn cancellations(db: Database, selections: Vec<raktar_core.Cancellation>, thread: Option<str>)
+    -> Vec<raktar_store.Cancellation> fails { EngineError } {
+    let result: Vec<raktar_store.Cancellation> = []
+    if selections.is_empty() { return result }
+    for row in pending(db, thread.clone())? {
+        let action = decode_action(row)?
+        for choice in selections {
+            if !raktar_core.cancels(choice, action) { continue }
+            result.push(raktar_store.Cancellation {
+                action_id: row.action_id.clone(), reason: SUPERSEDED_ACTION, thread_id: .Some(row.thread_id.clone()),
+            })
+            break
+        }
+    }
+    result
+}
+
+pub fn Engine.action(mut engine: Engine, id: str) -> Option<raktar_store.Action> fails { EngineError } {
+    let .Action(row) = exchange(engine.db, .ReadAction(id.clone()))? else { fail EngineError.InvalidRecord }
+    row
+}
+
+priv fn finish_action(db: Database, move request: raktar_store.Request) fails { EngineError } {
+    if !(exchange(db, move request)? is .Done) { fail .InvalidRecord }
+}
+
+pub fn Engine.resolve(mut engine: Engine, action_id: str, worker: str, result: Resolution, now_ms: i64)
+    fails { EngineError } {
+    let id = action_id.clone()
+    let owner = worker.clone()
+    let request: raktar_store.Request = match result {
+        .Complete => .Complete { id, owner, now_ms },
+        .Fail(error) => .Fail { id, owner, error: error.clone(), now_ms },
+        .Cancel(reason) => .Cancel { id, owner: .Some(owner), reason: reason.clone(), now_ms },
+        .Unreadable(error) => .Unreadable { id, owner: .Some(owner), error: error.clone(), now_ms },
+    }
+    finish_action(engine.db, move request)?
+}
+
+priv fn checked_action(db: Database, row: raktar_store.Action, now_ms: i64)
+    -> Option<raktar_messages.FollowUpAction> fails { EngineError } {
+    if (try decode_action(row)) is .Ok(action) { return .Some(action) }
+    finish_action(db, .Unreadable {
+        id: row.action_id.clone(), owner: row.owner.clone(), error: UNREADABLE_ACTION, now_ms,
+    })?
+    .None
+}
+
+// The runtime checks only the kind and body. Check the row keys before folding cancellations.
+priv fn validate_attached_actions(db: Database, now_ms: i64) -> i64 fails { EngineError } {
+    let count = 0i64
+    for row in pending(db, .None)? {
+        if checked_action(db, row, now_ms)?.is_none() { count += 1 }
+    }
+    count
+}
+
+priv fn current_start(state: raktar_core.CoreState, start: raktar_messages.StartTurn) -> bool {
+    for slot in state.runs {
+        if slot.record.run_id != start.run_id { continue }
+        return slot.record.status == .Starting && slot.record.current_attempt == .Some(start.attempt_id.clone()) &&
+            slot.attempt is .Some(attempt) && attempt.attempt_id == start.attempt_id && attempt.status == .Pending
+    }
+    false
+}
+
+priv fn queue(engine: Engine, thread: str, now_ms: i64)
+    -> Vec<raktar_messages.FollowUpAction> fails { EngineError } {
+    let actions: Vec<raktar_messages.FollowUpAction> = []
+    for row in pending(engine.db, .Some(thread.clone()))? {
+        let .Some(action) = checked_action(engine.db, row, now_ms)? else { continue }
+        if action.request is .StartTurn(start) && !current_start(engine.state, start) {
+            finish_action(engine.db, .Cancel {
+                id: row.action_id.clone(), owner: row.owner.clone(), reason: SUPERSEDED_ACTION, now_ms,
+            })?
+            continue
+        }
+        actions.push(action)
+    }
+    actions
+}
+
+pub fn Engine.claim(mut engine: Engine, thread: str, owner: str, input: raktar_core.DecisionFacts)
+    -> Option<raktar_messages.FollowUpAction> fails { EngineError } {
+    if raktar_messages.trim_text(owner).is_empty() { fail .InvalidRequest }
+    let jobs = queue(engine, thread, input.now)?
+    for i in 0..jobs.len() {
+        if !raktar_core.action_eligible(jobs, i, input.now) { continue }
+        let request = jobs[i].request.clone()
+        if request is .StartTurn(start) {
+            let fresh = try { raktar_core.refresh_start(engine.state, start, input)? } catch {
+                e => fail EngineError.Decision(e),
+            }
+            request = .StartTurn(fresh)
+        }
+        let claim = raktar_store.Request.Claim { thread: thread.clone(), owner: owner.clone(), now_ms: input.now }
+        let .Action(.Some(row)) = exchange(engine.db, move claim)? else { fail EngineError.InvalidRecord }
+        if row.action_id != jobs[i].action_id { fail .InvalidRecord }
+        let action = decode_action(row)?
+        action.request = request
+        return .Some(action)
+    }
+    .None
+}

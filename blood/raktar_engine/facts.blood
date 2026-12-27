@@ -1,0 +1,40 @@
+namespace raktar_engine
+
+priv fn read_item(snapshot: raktar_store.Snapshot, id: str, mut input: raktar_core.DecisionFacts) fails { EngineError } {
+    for row in input.items { if row.item_id == id { return } }
+    let .Some(row) = snapshot.lookup("activity_item", id) else { return }
+    let value = try { raktar_messages.decode_record(row.record_text)? } catch { e => fail EngineError.Codec(e) }
+    let .ActivityItem(item) = value else { fail EngineError.InvalidRecord }
+    if item.item_id != id || row.thread_id != .Some(item.thread_id.clone()) { fail .InvalidRecord }
+    input.items.push(item)
+}
+
+priv fn read_queued(snapshot: raktar_store.Snapshot, id: str, mut input: raktar_core.DecisionFacts) fails { EngineError } {
+    let .Some(row) = snapshot.lookup("run", id) else { fail EngineError.InvalidRecord }
+    let value = try { raktar_messages.decode_record(row.record_text)? } catch { e => fail EngineError.Codec(e) }
+    let .Run(run) = value else { fail EngineError.InvalidRecord }
+    if run.run_id != id || row.thread_id != .Some(run.thread_id.clone()) { fail .InvalidRecord }
+    let .Some(message) = run.queued_message else { fail EngineError.InvalidRecord }
+    input.messages.push(message)
+}
+
+// Recheck conversation rows at the writer. Supplied facts can predate a queue edit.
+priv fn current_facts(engine: Engine, supplied: raktar_core.DecisionFacts, thread: Option<str>)
+    -> raktar_core.DecisionFacts fails { EngineError } {
+    let input = supplied.clone()
+    input.items.clear()
+    input.messages.clear()
+    for slot in engine.state.runs {
+        let run = slot.record
+        if thread is .Some(id) && run.thread_id != id { continue }
+        if run.status == .Queued { read_queued(engine.current, run.run_id, mut input)? }
+        if slot.has_message_item && run.status is .Queued | .Preparing | .Starting {
+            read_item(engine.current, "message:${run.user_message_id}", mut input)?
+        }
+    }
+    for row in engine.state.open_items {
+        if thread is .Some(id) && run_location(engine.state, row.run_id, "").stream != id { continue }
+        read_item(engine.current, row.item_id, mut input)?
+    }
+    input
+}

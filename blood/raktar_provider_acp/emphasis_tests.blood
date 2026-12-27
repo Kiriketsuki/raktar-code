@@ -1,0 +1,180 @@
+namespace raktar_provider_acp
+
+test "emphasis can close after the field separator" {
+    check_delimiters("**secret:** s", "**secret:** [redacted]")?
+    check_delimiters("*secret:* s", "*secret:* [redacted]")?
+    check_delimiters("_password:_ p", "_password:_ [redacted]")?
+    check_delimiters("\u{0060}token:\u{0060} t", "\u{0060}token:\u{0060} [redacted]")?
+    check_delimiters("**secret=** s", "**secret=** [redacted]")?
+}
+
+test "an authorization value owns a scheme with a marked colon" {
+    check_delimiters("Authorization: **Basic:** YTpi", "Authorization: [redacted]")?
+    check_delimiters("Authorization: **Bearer=** demo", "Authorization: [redacted]")?
+}
+
+test "an outer bracket cannot hide the start of an emphasized field name" {
+    check_delimiters("[**secret**: x]", "[**secret**: [redacted]]")?
+    check_delimiters("[*token*: x]", "[*token*: [redacted]]")?
+    check_delimiters("[\u{0060}password\u{0060}: x]", "[\u{0060}password\u{0060}: [redacted]]")?
+    check_delimiters("[_api_key_: x]", "[_api_key_: [redacted]]")?
+}
+
+test "a JSON string can hold an emphasized field name" {
+    check_delimiters(r#"["**secret**: x"]"#, r#"["**secret**: [redacted]"]"#)?
+    check_delimiters(r#"{"text":"**secret**: x"}"#, r#"{"text":"**secret**: [redacted]"}"#)?
+    check_delimiters("(**secret**: x)", "(**secret**: [redacted])")?
+}
+
+test "an emphasized name inside a link leaves the destination for cleanup" {
+    check_delimiters("[**secret**: x](https://example.net/p?q=1)", "[**secret**: [redacted]](https://example.net/p)")?
+}
+
+test "an address ends before an emphasized scheme and its credential" {
+    check_delimiters("https://x/p\u{003b}**Basic** YTpi", "https://x/p\u{003b}**Basic** [redacted]")?
+    check_delimiters("https://x/p\u{003b}**Bearer** demo", "https://x/p\u{003b}**Bearer** [redacted]")?
+    check_delimiters("https://x/p\u{003b}**Basic:** YTpi", "https://x/p\u{003b}**Basic:** [redacted]")?
+}
+
+test "plain text and a preceding field keep the marked scheme" {
+    check_delimiters("**Basic** YTpi", "**Basic** [redacted]")?
+    check_delimiters("**Bearer** demo", "**Bearer** [redacted]")?
+    check_delimiters("*Basic* YTpi", "*Basic* [redacted]")?
+    check_delimiters("\u{0060}Bearer\u{0060} demo", "\u{0060}Bearer\u{0060} [redacted]")?
+    check_delimiters("_Basic_ YTpi", "_Basic_ [redacted]")?
+    check_delimiters("secret=a\u{003b}**Basic** YTpi", "secret=[redacted]\u{003b}**Basic** [redacted]")?
+    check_delimiters("**Bearer:** demo", "**Bearer:** [redacted]")?
+}
+
+test "a marked separator keeps its spelling and gap before a private value" {
+    for mark in ["*", "**", "_", "__", "~", "~~", "\u{0060}"] {
+        for separator in [":", "="] {
+            for key in ["secret", "password", "token", "api_key", "Bearer", "Basic"] {
+                let label = "$mark$key$separator$mark"
+                for gap in [" ", "\t", "\\t", "\\u0020"] {
+                    check_delimiters("$label${gap}private now", "$label$gap[redacted] now")?
+                }
+            }
+        }
+    }
+}
+
+test "the enclosing private field owns the scheme and both positions of its separator" {
+    for mark in ["*", "**", "_", "__", "~", "~~", "\u{0060}"] {
+        for scheme in ["Basic", "bEaReR"] {
+            for sep in [":", "="] {
+                for label in ["$mark$scheme$mark$sep", "$mark$scheme$sep$mark"] {
+                    for gap in [" ", "\\t", "\\n"] {
+                        check_delimiters("Authorization: $label${gap}private now", "Authorization: [redacted] now")?
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn check_label_contexts(label: str) fails { ProtocolError } {
+    let input = "$label private"
+    let safe = "$label [redacted]"
+    for form in ["#", "[#]", "(#)", "{#}", "\"#\"", "'#'", "[\"#\"]", "See # now", "{\"text\":\"#\"}"] {
+        check_delimiters(form.replace("#", input), form.replace("#", safe))?
+    }
+    check_delimiters("[$input](https://u:p@x/p?q=1)", "[$safe](https://x/p)")?
+}
+
+test "the inner label can start after another opening mark" {
+    for mark in ["*", "**", "_", "__", "~", "~~", "\u{0060}"] {
+        for key in ["secret", "api_key", "token[0]"] {
+            check_label_contexts("$mark$key$mark:")?
+            check_label_contexts("$mark$key:$mark")?
+        }
+    }
+}
+
+priv fn check_adjacent_label(label: str) fails { ProtocolError } {
+    for sep in ["\u{003b}", ",", "|"] {
+        let input = "$sep$label private"
+        let safe = "$sep$label [redacted]"
+        check_delimiters("https://x/p$input", "https://x/p$safe")?
+        check_delimiters("secret=a$input", "secret=[redacted]$safe")?
+    }
+}
+
+test "a URL or a field can precede a marked scheme" {
+    for mark in ["*", "**", "_", "__", "~", "~~", "\u{0060}"] {
+        for scheme in ["Basic", "Bearer"] {
+            check_adjacent_label("$mark$scheme$mark")?
+            check_adjacent_label("$mark$scheme:$mark")?
+            check_adjacent_label("$mark$scheme$mark=")?
+        }
+    }
+}
+
+test "the separator before a decorated field belongs to the diagnostic" {
+    for mark in ["*", "**", "_", "__", "~", "~~", "\u{0060}"] {
+        for key in ["password", "API key", "access_token"] {
+            check_adjacent_label("$mark$key$mark:")?
+            check_adjacent_label("$mark$key=$mark")?
+        }
+    }
+}
+
+test "ordinary labels and punctuation inside a secret stay in their original context" {
+    for mark in ["*", "**", "_", "__", "~", "~~", "\u{0060}"] {
+        let status = "[${mark}status:$mark open]"
+        let other = "${mark}BasicExtra$mark visible"
+        check_delimiters(status, status)?
+        check_delimiters(other, other)?
+        check_delimiters("secret=$mark${mark}private now", "secret=[redacted] now")?
+        check_delimiters("token=${mark}private$mark now", "token=[redacted] now")?
+        check_delimiters("https://x/p?q=a$mark&token=private,other#hidden", "https://x/p")?
+    }
+}
+
+test "a marked key in a public path cannot expose a value before a query or fragment" {
+    for mark in ["*", "**", "_", "__", "~", "~~", "\u{0060}"] {
+        for sep in ["\u{003b}", ",", "|", "&", "/"] {
+            for label in ["${mark}token$mark=", "${mark}token=$mark", "${mark}Basic:$mark"] {
+                let input = "https://u:p@x/p$sep${label}private"
+                let expected = "https://x/p$sep$label[redacted]"
+                check_delimiters("$input?q=1", expected)?
+                check_delimiters("$input,private#hidden", expected)?
+                check_delimiters("$input/ok?a,b#hidden", "$expected/ok")?
+            }
+        }
+    }
+}
+
+test "a backtick encoded in a path still marks a private field" {
+    check_delimiters("https://x/p/%60token%60=private?q=1", "https://x/p/%60token%60=[redacted]")?
+    check_delimiters("https://x/p/%60token=%60private#hidden", "https://x/p/%60token=%60[redacted]")?
+    check_delimiters("https://x/p/%60public%60=one", "https://x/p/%60public%60=one")?
+}
+
+test "a marked key cannot release a value from a query at its first space" {
+    for mark in ["*", "**", "_", "__", "~", "~~", "\u{0060}"] {
+        for label in ["${mark}token$mark:", "${mark}token:$mark", "${mark}Basic:$mark"] {
+            for part in ["?", "?q=", "#", "#arg=", "?q=old&"] {
+                check_delimiters("https://x/p$part$label private now", "https://x/p now")?
+            }
+        }
+    }
+}
+
+test "a gap after a marked label separates it from a public URL path" {
+    for mark in ["*", "**", "_", "__", "~", "~~", "\u{0060}"] {
+        for sep in ["!", "/", ")", ":", "."] {
+            let label = "$sep${mark}token$mark:"
+            check_delimiters("https://x/p$label private now", "https://x/p$label [redacted] now")?
+        }
+    }
+}
+
+test "a gap after a dotted path key preserves the path and removes the login" {
+    for label in ["p._token_:", "p.__token__:", "service.token:", "Basic", "account.authorization:"] {
+        for gap in [" ", "\\t"] {
+            let input = "https://u:p@x/$label${gap}private now"
+            check_delimiters(input, "https://x/$label${gap}[redacted] now")?
+        }
+    }
+}

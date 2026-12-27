@@ -1,0 +1,134 @@
+namespace raktar_store
+
+priv fn repeat_fixture() -> RepeatKey {
+    RepeatKey { credential_id: "caller", operation: "create", repeat_id: "first" }
+}
+
+test "a missed proof spend rolls back the command and every linked write" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let key = repeat_fixture()
+        assert spend_dpop_proof("spent", 10)?
+        let batch = sample("new")
+        batch.link(.Remember { key: key.clone(), target: "p", reply: "new" })?
+        batch.link(.SpendProof { proof_id: "free", now_secs: 11 })?
+        batch.link(.SpendProof { proof_id: "spent", now_secs: 11 })?
+        assert (try commit(batch)) is .Err(.Conflict)
+        assert_empty()?
+        assert dispatch(.ReadRepeat(key))? is .Repeat(.None)
+        assert dispatch(.Proofs)? is .Proofs(rows) && rows.len() == 1 && rows[0].proof_id == "spent"
+        assert spend_dpop_proof("free", 11)?
+    }
+}
+
+test "a linked repeat accepts a single replacement from the previous winner" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let key = repeat_fixture()
+        let first = sample("first")
+        first.link(.Remember { key: key.clone(), target: "p", reply: "first" })?
+        assert !commit(first)?.repeated
+        assert commit(first)?.repeated
+        let second = sample("second")
+        second.link(.Remember { key: key.clone(), target: "p", reply: "second" }, .Some("first"))?
+        assert !commit(second)?.repeated
+        let stale = sample("stale")
+        stale.link(.Remember { key: key.clone(), target: "p", reply: "stale" }, .Some("first"))?
+        assert (try commit(stale)) is .Err(.Conflict)
+        assert read_command("stale")? is .None
+        assert dispatch(.ReadRepeat(key))? is .Repeat(.Some(row)) && row.stored_reply == "second"
+    }
+}
+
+test "a denied linked redaction leaves the old event and reply intact" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let first = Commit {
+            command: Command { target_kind: "environment", command_name: "save_provider_config", ..command("old") },
+            stored_reply: .Some("old reply"),
+            events: [NewEvent { event_type: "settings.provider_config", ..event("old", "home") }],
+        }
+        let _ = commit(first)?
+        let batch = sample("new")
+        batch.link(.RedactEvent { event_id: "old", replacement: "{}" })?
+        batch.link(.RedactReply { command_id: "old", replacement: "{}" })?
+        batch.link(.RedactEvent { event_id: "first-new", replacement: "{}" })?
+        assert (try commit(batch)) is .Err(.RedactionDenied)
+        assert read_command("new")? is .None
+        assert read_command("old")? is .Some(row) && row.stored_reply == .Some("old reply")
+        assert read_events(EventRange {})?.events[0].payload == "value 'old'"
+        assert sql.scalar<i64>("SELECT count(*) FROM redaction_cleanup", [])? == 0
+        assert (try batch.link(.LatestSequence)) is .Err(.InvalidRequest)
+    }
+}
+
+test "pending actions include current owners in enqueue order and allow a thread filter" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let _ = commit(sample("first"))?
+        let _ = commit(sample("second"))?
+        let other = sample("other")
+        other.command.target = "two"
+        let _ = commit(other)?
+        let _ = claim_next("one", "owner", 81)?
+        let reply = dispatch(.PendingActions(.Some("one")))?
+        let .Actions(rows) = reply else { fail StoreError.InvalidRequest }
+        assert rows.len() == 2 && rows[0].owner == .Some("owner") && rows[1].action_id == "work-second"
+        complete_action("work-first", "owner", 82)?
+        assert dispatch(.PendingActions(.None))? is .Actions(all) && all.len() == 2 && all[1].thread_id == "two"
+    }
+}
+
+test "free page cleanup follows the projection transaction" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let batch = sample("clean")
+        batch.clean_free_pages()
+        let refused = batch.clone()
+        refused.link(.RedactEvent { event_id: "first-clean", replacement: "{}" })?
+        assert (try commit(refused)) is .Err(.RedactionDenied)
+        assert sql.scalar<i64>("SELECT count(*) FROM redaction_cleanup", [])? == 0
+        let _ = commit(batch)?
+        assert sql.scalar<i64>("SELECT count(*) FROM redaction_cleanup", [])? == 1
+    }
+}
+
+test "the next line character is part of a command id and its repeat key" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let id = "\u{85}same\u{85}"
+        assert checked_id(" \u{feff}$id\t")? == id
+        assert !blank("\u{85}")
+        let _ = commit(sample(id))?
+        assert read_command("same")?.is_none()
+        assert read_command(id)? is .Some(row) && row.command_id == id
+        let key = repeat_fixture()
+        key.repeat_id = id
+        let _ = remember_repeat(key, "one", "first")?
+        key.repeat_id = "same"
+        assert read_repeat(key)?.is_none()
+    }
+}
+
+test "startup fails unknown process actions before it cancels readable process actions" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let batch = sample("work")
+        let running = action("active", "unknown")
+        running.is_repeatable = false
+        let waiting = running.clone()
+        waiting.action_id = "waiting"
+        let valid = action("valid", "answer_request")
+        valid.is_repeatable = false
+        batch.actions = [running, waiting, valid]
+        let _ = commit(batch)?
+        let _ = claim_next("one", "owner", 80)?
+        let report = recover_checked(81, inspect_actions(Observe {})?)?
+        assert report.unreadable == 2 && report.cancelled == 1 && report.requeued == 0
+        for id in ["active", "waiting"] {
+            let .Some(row) = read_action(id)? else { fail StoreError.InvalidRequest }
+            assert row.status == "failed" && row.last_error.is_some() && row.owner.is_none()
+        }
+        assert read_action("valid")? is .Some(row) && row.status == "cancelled"
+    }
+}

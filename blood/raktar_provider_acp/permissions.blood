@@ -1,0 +1,122 @@
+namespace raktar_provider_acp
+
+@derive(Copy, Eq)
+pub enum OptionKind { AllowOnce, AllowAlways, RejectOnce, RejectAlways, Unknown }
+
+pub struct PermissionOption {
+    pub id: str,
+    pub name: str,
+    pub kind: OptionKind,
+}
+
+pub struct PermissionRequest {
+    pub id: jsonrpc.Id,
+    pub session_id: str,
+    pub tool_call: ToolCall,
+    pub options: Vec<PermissionOption>,
+    pub invalid_options: bool,
+}
+
+@derive(Copy, Eq)
+pub enum Answer { Approve, Decline, AutoApprove, PolicyDeny }
+
+pub enum PermissionOutcome {
+    Selected { option_id: str },
+    Cancelled,
+}
+
+pub fn decode_permission(request: jsonrpc.Request) -> PermissionRequest fails { ProtocolError } {
+    if request.method != "session/request_permission" { fail ProtocolError.OtherMethod }
+    let .Some(raw) = request.params else { fail ProtocolError.InvalidPermission }
+    try {
+        let doc = document(raw)?
+        read_permission(request.id, doc.root())?
+    } catch {
+        _ => fail ProtocolError.InvalidPermission
+    }
+}
+
+priv fn read_permission(id: jsonrpc.Id, root: std.json.DocNode) -> PermissionRequest fails { ProtocolError } {
+    let session_id = require_text(root, "sessionId")?
+    let .Some(tool) = field(root, "toolCall") else { fail ProtocolError.InvalidPermission }
+    let call_id = require_text(tool, "toolCallId")?
+    if trimmed(call_id).is_empty() { fail ProtocolError.InvalidPermission }
+    let .Some(list) = optional_array(root, "options")? else { fail ProtocolError.InvalidPermission }
+    let options: Vec<PermissionOption> = []
+    let invalid_options = false
+    let it = list.elems()
+    while it.next(list) is .Some(item) {
+        let .Some(option) = permission_option(item) else {
+            invalid_options = true
+            continue
+        }
+        options.push(move option)
+    }
+    PermissionRequest {
+        id: id.clone(),
+        session_id: move session_id,
+        tool_call: read_tool(tool, move call_id, true),
+        options: move options,
+        invalid_options,
+    }
+}
+
+priv fn permission_option(item: std.json.DocNode) -> Option<PermissionOption> {
+    let id = text_field(item, "optionId")?
+    let name = text_field(item, "name")?
+    let tag = text_field(item, "kind")?
+    if trimmed(id).is_empty() { return .None }
+    let kind: OptionKind = match tag {
+        "allow_once" => OptionKind.AllowOnce,
+        "allow_always" => .AllowAlways,
+        "reject_once" => .RejectOnce,
+        "reject_always" => .RejectAlways,
+        _ => .Unknown,
+    }
+    .Some(PermissionOption { id: move id, name: move name, kind })
+}
+
+pub fn select_option(options: [PermissionOption], answer: Answer) -> PermissionOutcome {
+    let wanted: OptionKind = match answer {
+        .Approve | .AutoApprove => OptionKind.AllowOnce,
+        .Decline | .PolicyDeny => .RejectOnce,
+    }
+    for option in options {
+        if option.kind == wanted { return .Selected { option_id: option.id.clone() } }
+    }
+    if answer == .AutoApprove {
+        for option in options {
+            if option.kind == .AllowAlways { return .Selected { option_id: option.id.clone() } }
+        }
+    }
+    .Cancelled
+}
+
+pub fn permission_reply(id: jsonrpc.Id, outcome: PermissionOutcome) -> str fails { jsonrpc.Error } {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.key("outcome")
+    writer.begin_object()
+    match outcome {
+        .Selected { option_id } => {
+            writer.field_str("outcome", "selected")
+            writer.field_str("optionId", option_id)
+        },
+        .Cancelled => writer.field_str("outcome", "cancelled"),
+    }
+    writer.end_object()
+    writer.end_object()
+    response_line(jsonrpc.Response.ok_raw(id.clone(), writer.finish())?)?
+}
+
+pub fn error_reply(id: jsonrpc.Id, reason: ProtocolError) -> str fails { jsonrpc.Error } {
+    let error = if reason == .OtherMethod { jsonrpc.RpcError.method_not_found() }
+        else { jsonrpc.RpcError.invalid_params("Invalid permission parameters") }
+    response_line(jsonrpc.Response.err(id.clone(), move error))?
+}
+
+priv fn response_line(response: jsonrpc.Response) -> str fails { jsonrpc.Error } {
+    let line = jsonrpc.encode_response(response)?
+    line.push("\n")
+    line
+}

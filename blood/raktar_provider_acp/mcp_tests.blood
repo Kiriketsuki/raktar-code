@@ -1,0 +1,86 @@
+namespace raktar_provider_acp
+
+test "HTTP requires an eligible program and advertised support" {
+    for program in [
+        "copilot", "COPILOT.EXE", r"C:\bin\copilot.Cmd", "/opt/bin/CoPilot",
+        "cmdc", "CMDC.exe", "command-code", "command-code.exe", "commandcode", "CommandCode.EXE",
+    ] {
+        assert use_http(true, program, [])
+        assert !use_http(false, program, [])
+    }
+    for program in ["x-copilot", "copilot.bat", "cmdc.cmd", "command-code.sh", "/copilot/bin/other", "other"] {
+        assert !use_http(true, program, [])
+    }
+}
+
+test "tool transport detects both separators in a program argument" {
+    for path in [
+        r"C:\NODE_MODULES\Command-Code\src\bin.js",
+        "/lib/node_modules/command-code/other", "command-code/dist/index.mjs",
+        r"C:\tools\Command-Code\Dist\cli.mjs", "/a/command-code/dist/INDEX.MJS",
+    ] {
+        let args = ["--quiet", path.clone()]
+        assert use_http(true, "node", args)
+        assert !use_http(false, "node", args)
+    }
+    for path in ["node_modules/command-code-other/a", "xcommand-code/dist/cli.mjs", "command-code/dist/cli.mjs.txt"] {
+        assert !use_http(true, "node", [path.clone()])
+    }
+}
+
+test "tool addresses use plain HTTP and respect the bound host" {
+    for host in ["::", "0.0.0.0", "127.0.0.1"] {
+        assert tool_endpoint(host, 28173, "/mcp")? == "http://127.0.0.1:28173/mcp"
+    }
+    assert tool_endpoint("::1", 5555, "/tools")? == "http://[::1]:5555/tools"
+    assert tool_endpoint("[fd00::1]", 99, "/mcp")? == "http://[fd00::1]:99/mcp"
+    assert tool_endpoint("10.8.0.5", 80, "/mcp")? == "http://10.8.0.5:80/mcp"
+    assert (try tool_endpoint("user@host", 80, "/mcp")) is .Err(ProtocolError.InvalidEndpoint)
+    assert (try tool_endpoint("::", 0, "/mcp")) is .Err(ProtocolError.InvalidEndpoint)
+    assert (try tool_endpoint("localhost", 99, "mcp")) is .Err(ProtocolError.InvalidEndpoint)
+}
+
+test "the HTTP entry puts its credential only in the authorization header" {
+    let server = McpServerEntry.http("http://127.0.0.1:80/mcp", "example")
+    let wire = new_session(jsonrpc.Id.int(7), "/p", [], [server])?
+    let body = check_request(wire, "session/new")?
+    let entry = std.json.Cursor.new(body).field("mcpServers")?.index(0)?
+    assert entry.field("name")?.as_str()? == "raktar-code"
+    assert entry.field("type")?.as_str()? == "http"
+    assert entry.field("url")?.as_str()? == "http://127.0.0.1:80/mcp"
+    let header = entry.field("headers")?.index(0)?
+    assert header.field("name")?.as_str()? == "Authorization"
+    assert header.field("value")?.as_str()? == "Bearer example"
+    assert entry.get_field("command")? is .None && entry.get_field("env")? is .None
+    assert wire.split("example").len() == 2
+}
+
+test "both ways to reactivate send the same untagged standard stream entry" {
+    let vars: Vec<EnvironmentEntry> = [
+        EnvironmentEntry { name: "ADDRESS", value: "http://127.0.0.1:80/mcp" },
+        EnvironmentEntry { name: "CREDENTIAL", value: "example" },
+    ]
+    let server = McpServerEntry.stdio(r"C:\tool.exe", ["--quiet"], move vars)
+    let load = load_session(jsonrpc.Id.int(7), "s", "/p", [server.clone()])?
+    let resume = resume_session(jsonrpc.Id.int(7), "s", "/p", [server])?
+    let body = check_request(load, "session/load")?
+    assert body == check_request(resume, "session/resume")?
+    let params = std.json.Cursor.new(body)
+    assert params.field("sessionId")?.as_str()? == "s"
+    assert params.field("cwd")?.as_str()? == "/p"
+    let entry = params.field("mcpServers")?.index(0)?
+    assert entry.get_field("type")? is .None
+    assert entry.field("name")?.as_str()? == "raktar-code"
+    assert entry.field("command")?.as_str()? == r"C:\tool.exe"
+    assert entry.field("args")?.index(0)?.as_str()? == "--quiet"
+    assert entry.field("env")?.index(0)?.field("name")?.as_str()? == "ADDRESS"
+    assert entry.field("env")?.index(1)?.field("value")?.as_str()? == "example"
+    assert body.split("example").len() == 2
+}
+
+test "tool entry descriptions cannot reveal credentials or arguments" {
+    let http = McpServerEntry.http("http://localhost/mcp", "example")
+    let stdio = McpServerEntry.stdio("helper", ["private"], [EnvironmentEntry { name: "KEY", value: "example" }])
+    assert !"$http".contains("example") && !"$stdio".contains("example")
+    assert !"$stdio".contains("private")
+}

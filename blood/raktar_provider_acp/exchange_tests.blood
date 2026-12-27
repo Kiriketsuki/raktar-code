@@ -1,0 +1,145 @@
+namespace raktar_provider_acp
+
+priv fn annotated_frames(value: str) -> Vec<Frame> {
+    let block = "{\"type\":\"text\",\"text\":\"ok\",\"annotations\":$value}"
+    let entries = "[{\"type\":\"content\",\"content\":$block}]"
+    let change = "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t\",\"kind\":\"read\",\"content\":$entries}"
+    let tool = "{\"toolCallId\":\"t\",\"kind\":\"edit\",\"content\":$entries,\"rawInput\":{\"path\":\"a\"}}"
+    let update = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":$change}}"
+    let options = r#"[{"optionId":"once","kind":"allow_once","name":"Allow"}]"#
+    let params = "{\"sessionId\":\"s\",\"toolCall\":$tool,\"options\":$options}"
+    let ask = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/request_permission\",\"params\":$params}"
+    let reader = FrameDecoder.new()
+    reader.feed("$update\n$ask\n")
+}
+
+priv fn check_annotations(value: str, valid: bool) fails { ProtocolError } {
+    let frames = annotated_frames(value)
+    assert frames.len() == 2
+    let .Notification { notification } = frames[0] else { fail ProtocolError.InvalidReply }
+    let event = decode_update(notification)
+    if valid {
+        assert event is .ToolCallUpdate { call: ToolCall { paths_unknown: false, .. }, .. }
+    } else {
+        assert event is .UnreadableTool { session_id: .Some("s"), call_id: .Some("t"), .. }
+    }
+    let .Request { request } = frames[1] else { fail ProtocolError.InvalidPermission }
+    let permission = decode_permission(request)?
+    assert permission.tool_call.paths_unknown == !valid
+    assert permission.tool_call.kind is .Set { value: "edit" }
+    assert permission.tool_call.raw_input == .Some(r#"{"path":"a"}"#)
+    assert permission.tool_call.id == "t" && permission.options.len() == 1
+    assert permission.options[0].kind is .AllowOnce
+}
+
+test "an invalid annotation leaves permission options intact and paths unknown" {
+    for value in [r#"{"audience":7}"#, r#"{"audience":["invalid"]}"#, r#"{"priority":"bad"}"#, r#"{"lastModified":123}"#] {
+        let frames = annotated_frames(value)
+        assert frames.len() == 2
+        assert frames[1] is .Request { .. }
+        if frames[1] is .Request { request } {
+            let permission = decode_permission(request)?
+            assert permission.tool_call.paths_unknown
+            assert permission.tool_call.kind is .Set { value: "edit" }
+            assert select_option(permission.options, .Approve) is .Selected { option_id: "once" }
+        }
+    }
+}
+
+test "a damaged audience cannot replace an edit with a read" {
+    for audience in ["7", r#""user""#, r#"["invalid"]"#, r#"["user","invalid"]"#, "[null]", "[false]", "{}"] {
+        check_annotations("{\"audience\":$audience}", false)?
+    }
+}
+
+test "annotation priority requires a number and the modification date requires text" {
+    for value in [
+        r#"{"priority":"bad"}"#, r#"{"priority":false}"#, r#"{"priority":{}}"#, r#"{"priority":[]}"#,
+        r#"{"lastModified":123}"#, r#"{"lastModified":true}"#, r#"{"lastModified":[]}"#,
+    ] {
+        check_annotations(value, false)?
+    }
+}
+
+test "valid and absent annotation members preserve readable tool details" {
+    for value in [
+        r#"{"audience":["user"],"priority":0.5}"#,
+        r#"{"audience":["assistant","user"],"priority":1,"lastModified":"today"}"#,
+        r#"{"audience":[],"extra":{"name":"ok"}}"#,
+        r#"{"audience":null,"priority":null,"lastModified":null}"#, "null", "{}",
+    ] {
+        check_annotations(value, true)?
+    }
+}
+
+test "a prompt can receive an update and a permission request with its own id" {
+    let ids = RequestIds.new()
+    let id = ids.next()?
+    let outgoing = prompt(id, "s", [.Text { text: "ping" }])?
+    assert jsonrpc.parse_message(outgoing)? is .Request { request: jsonrpc.Request { id: .Int { value: 1 }, .. } }
+    let notice = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"pong"}}}}"#
+    let permission = r#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t"},"options":[{"optionId":"ok","name":"Once","kind":"allow_once"}]}}"#
+    let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#
+    let data = "$notice\r\n$permission\n$reply\n{"
+    let reader = FrameDecoder.new()
+    let frames: Vec<Frame> = []
+    for at in 0..data.len() {
+        let bytes: [u8] = data
+        frames.append_move(reader.feed(bytes[at..at + 1]))
+    }
+    assert reader.finish() == 1 && frames.len() == 3
+    assert frames[0] is .Notification { .. }
+    if frames[0] is .Notification { notification } {
+        assert decode_update(notification) is .Message { block: ContentBlock { text: "pong", .. }, .. }
+    }
+    assert frames[1] is .Request { .. }
+    if frames[1] is .Request { request } {
+        let ask = decode_permission(request)?
+        let answer = permission_reply(ask.id, select_option(ask.options, .Approve))?
+        let response = jsonrpc.parse_response(answer)?
+        assert response.id == id && response.is_ok()
+    }
+    assert frames[2] is .Result { .. }
+    if frames[2] is .Result { id: result_id, raw } {
+        assert result_id == id && decode_prompt(raw)? is .EndTurn
+    }
+    assert ids.next()? == jsonrpc.Id.int(2)
+}
+
+test "a blank tool update id creates no event" {
+    assert update_from(r#"{"sessionUpdate":"tool_call","toolCallId":"  "}"#) is .Ignored
+    assert update_from(r#"{"sessionUpdate":"tool_call_update","toolCallId":"\t"}"#) is .Ignored
+}
+
+test "a missing session leaves a named tool mark for the current conversation" {
+    let raw = r#"{"update":{"sessionUpdate":"tool_call","toolCallId":"t","kind":"read"}}"#
+    let note = jsonrpc.Notification.with_params_raw("session/update", raw)?
+    assert decode_update(note) is .UnreadableTool { session_id: .None, call_id: .Some("t"), .. }
+}
+
+test "a permission with an empty input leaves the earlier input in place" {
+    let raw = r#"{"sessionId":"s","toolCall":{"toolCallId":"t","rawInput":{},"title":" ","kind":"  "},"options":[]}"#
+    let request = ask(raw)?
+    assert request.tool_call.raw_input is .None
+    assert request.tool_call.title is .Clear && request.tool_call.kind is .Unchanged
+    assert !request.tool_call.paths_unknown
+}
+
+test "unreadable paths never look like a complete set of changes" {
+    for input in [r#"{"path":1}"#, r#"{"file_path":[]}"#, r#"{"filePath":"   "}"#, r#"{"path":"a\u0000b"}"#] {
+        let raw = "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",\"kind\":\"edit\",\"rawInput\":$input}"
+        assert update_from(raw) is .ToolCall { call: ToolCall { paths_unknown: true, malformed: false, .. }, .. }
+    }
+    let scalar = update_from(r#"{"sessionUpdate":"tool_call","toolCallId":"t","rawInput":3,"rawOutput":false}"#)
+    assert scalar is .ToolCall { call: ToolCall { raw_input: .Some("3"), raw_output: .Some("false"), .. }, .. }
+}
+
+test "the tool path count includes locations diffs and raw input" {
+    let location = r#"{"path":"a"},"#.repeat(255)
+    let prefix = "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",\"locations\":[$location{\"path\":\"b\"}]"
+    assert update_from("$prefix}") is .ToolCall { call: ToolCall { paths_unknown: false, .. }, .. }
+    let extra = "$prefix,\"rawInput\":{\"path\":\"c\"}}"
+    assert update_from(extra) is .ToolCall { call: ToolCall { paths_unknown: true, .. }, .. }
+    let diff = "$prefix,\"content\":[{\"type\":\"diff\",\"path\":\"d\",\"newText\":\"\"}]}"
+    assert update_from(diff) is .ToolCall { call: ToolCall { paths_unknown: true, .. }, .. }
+}

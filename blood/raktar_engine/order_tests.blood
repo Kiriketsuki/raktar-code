@@ -1,0 +1,363 @@
+namespace raktar_engine
+
+priv fn overlapping(root: str, start_first: bool, authorized: bool)
+    needs { std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
+    let log = Trace {}
+    let writer = open(boot(root), mut log)?
+    defer writer.close(mut log)?
+    let caller = local(mut writer, mut log)?
+    let invitation = invite(mut writer, caller, mut log)?
+    if !authorized { caller.session_token = "wrong" }
+    let join = join_request(invitation.invitation_code)?
+    let start = Submission { ticket: 1, request: .Access("join", NOW_MS, join) }
+    let revoke = Submission { ticket: 2, request: .Access("others", NOW_MS, .RevokeOthers(caller)) }
+    let inbox = Inbox.new(2)?
+    defer inbox.release()
+    let port = inbox.sender()
+    defer port.release()
+    if start_first {
+        assert port.send(start).is_ok() && port.send(revoke).is_ok()
+    } else {
+        assert port.send(revoke).is_ok() && port.send(start).is_ok()
+    }
+    inbox.close()
+    writer.serve(mut inbox, mut log)
+    assert log.answers.len() == 2 && writer.access.proofs.len() == 1
+    assert writer.access.invitations[0].status is .Spent
+    for (ticket, answer) in log.answers {
+        if ticket == 1 && authorized { assert answer is .Err(.Access(error)) && error.contains("revoked-access") }
+        if ticket == 1 && !authorized { assert answer is .Ok(.Access(.Remote(_))) }
+        if ticket == 2 && authorized { assert answer is .Ok(.Access(.End(reply))) && reply.ended_count == 0 }
+        if ticket == 2 && !authorized { assert answer is .Err(.Access(_)) }
+    }
+    if authorized {
+        assert writer.access.sessions.len() == 1 && log.updates.len() == 3
+    } else {
+        assert writer.access.sessions.len() == 2 && log.updates.len() == 4
+    }
+}
+
+test "the writer orders a queued start with a concurrent revoke before it publishes either reply" {
+    provide { TestHost } {
+        for first in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            overlapping(dir.path(), first, true)?
+        }
+    }
+}
+
+test "a caller without access cannot stop a concurrent remote start" {
+    provide { TestHost } {
+        for first in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            overlapping(dir.path(), first, false)?
+        }
+    }
+}
+
+test "an intervening queue entry cannot hide a concurrent revoke from a start in either order" {
+    provide { TestHost } {
+        for first in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let manager = local(mut writer, mut log)?
+            let invitation = invite(mut writer, manager, mut log)?
+            let join = join_request(invitation.invitation_code)?
+            let start = Submission { ticket: 1, request: .Access("join", NOW_MS, join) }
+            let revoke = Submission { ticket: 2, request: .Access("others", NOW_MS, .RevokeOthers(manager)) }
+            let inbox = Inbox.new(5)?
+            defer inbox.release()
+            let port = inbox.sender()
+            defer port.release()
+            assert port.send(if first { start.clone() } else { revoke.clone() }).is_ok()
+            for ticket in 3u64..6 {
+                assert port.send(Submission { ticket, request: .ExpiredSockets(NOW_MS) }).is_ok()
+            }
+            assert port.send(if first { revoke } else { start }).is_ok()
+            inbox.close()
+            writer.serve(mut inbox, mut log)
+            assert log.answers.len() == 5 && writer.access.proofs.len() == 1
+            assert writer.access.invitations[0].status is .Spent
+            assert writer.access.sessions.len() == 1 && log.updates.len() == 3
+            let next = 3u64
+            for (ticket, answer) in log.answers {
+                if ticket == 1 { assert answer is .Err(.Access(text)) && text.contains("revoked-access") }
+                if ticket == 2 { assert answer is .Ok(.Access(.End(reply))) && reply.ended_count == 0 }
+                if ticket >= 3 {
+                    assert ticket == next && answer is .Ok(.ExpiredSockets(_))
+                    next += 1
+                }
+            }
+            assert next == 6
+        }
+    }
+}
+
+test "an unauthorized revoke cannot hide another queued revoke from a start" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let manager = local(mut writer, mut log)?
+        let invitation = invite(mut writer, manager, mut log)?
+        let join = join_request(invitation.invitation_code)?
+        let stranger = manager.clone()
+        stranger.session_token = "wrong"
+        let inbox = Inbox.new(4)?
+        defer inbox.release()
+        let port = inbox.sender()
+        defer port.release()
+        assert port.send(Submission { ticket: 1, request: .Access("join", NOW_MS, join) }).is_ok()
+        assert port.send(Submission { ticket: 2, request: .Access("bad", NOW_MS, .RevokeOthers(stranger)) }).is_ok()
+        assert port.send(Submission { ticket: 3, request: .ExpiredSockets(NOW_MS) }).is_ok()
+        assert port.send(Submission { ticket: 4, request: .Access("valid", NOW_MS, .RevokeOthers(manager)) }).is_ok()
+        inbox.close()
+        writer.serve(mut inbox, mut log)
+        assert writer.access.invitations[0].status is .Spent && writer.access.sessions.len() == 1
+        assert log.answers.len() == 4 && log.updates.len() == 3
+        for (ticket, answer) in log.answers {
+            if ticket == 1 { assert answer is .Err(.Access(error)) && error.contains("revoked-access") }
+            if ticket == 2 { assert answer is .Err(.Access(_)) }
+            if ticket == 4 { assert answer is .Ok(.Access(.End(reply))) && reply.ended_count == 0 }
+        }
+    }
+}
+
+test "a pending start still occupies a queue slot when producers refill the channel" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let manager = local(mut writer, mut log)?
+        let invitation = invite(mut writer, manager, mut log)?
+        let join = join_request(invitation.invitation_code)?
+        let stranger = manager.clone()
+        stranger.session_token = "wrong"
+        let inbox = Inbox.new(3)?
+        defer inbox.release()
+        let port = inbox.sender()
+        defer port.release()
+        let other = port.share()
+        defer other.release()
+        assert port.send(Submission { ticket: 1, request: .Access("bad", NOW_MS, .RevokeOthers(stranger)) }).is_ok()
+        assert port.send(Submission { ticket: 2, request: .Access("join", NOW_MS, join) }).is_ok()
+        assert port.send(Submission { ticket: 3, request: .ExpiredSockets(NOW_MS) }).is_ok()
+        assert writer.step(mut inbox, mut log)
+        assert log.answers.len() == 1 && log.answers[0].1 is .Err(.Access(_))
+        assert other.try_send(Submission { ticket: 4, request: .Access("valid", NOW_MS, .RevokeOthers(manager)) }).is_ok()
+        let excess = Submission { ticket: 5, request: .ExpiredSockets(NOW_MS) }
+        assert port.try_send(excess.clone()) is .Err(.Full { item }) && item.ticket == 5
+        other.close()
+        assert port.try_send(excess) is .Err(.Closed { item }) && item.ticket == 5
+        writer.serve(mut inbox, mut log)
+        assert log.answers.len() == 4 && writer.access.sessions.len() == 1
+        assert log.answers[1].1 is .Err(.Access(error)) && error.contains("revoked-access")
+        assert writer.access.invitations[0].status is .Spent
+    }
+}
+
+test "a later revoke from a replaced or ended desktop cannot deny an earlier remote start" {
+    provide { TestHost } {
+        for replace in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let manager = local(mut writer, mut log)?
+            let invitation = invite(mut writer, manager, mut log)?
+            let join = join_request(invitation.invitation_code)?
+            let change = if replace { local_request(4)? } else { AccessRequest.End(manager.clone()) }
+            let inbox = Inbox.new(5)?
+            defer inbox.release()
+            let port = inbox.sender()
+            defer port.release()
+            assert port.send(Submission { ticket: 1, request: .Access("join", NOW_MS, join) }).is_ok()
+            assert port.send(Submission { ticket: 2, request: .ExpiredSockets(NOW_MS) }).is_ok()
+            assert port.send(Submission { ticket: 3, request: .Access("change", NOW_MS, change) }).is_ok()
+            assert port.send(Submission { ticket: 4, request: .ExpiredSockets(NOW_MS) }).is_ok()
+            assert port.send(Submission { ticket: 5, request: .Access("others", NOW_MS, .RevokeOthers(manager)) }).is_ok()
+            inbox.close()
+            writer.serve(mut inbox, mut log)
+            assert log.answers.len() == 5
+            assert log.answers[0].1 is .Ok(.Access(.Remote(_)))
+            assert log.answers[2].1 is .Ok(.Access(_))
+            assert log.answers[4].1 is .Err(.Access(_))
+            assert writer.access.sessions[1].status is .Active && writer.access.sessions[1].jkt.is_some()
+            assert writer.access.invitations[0].status is .Spent && writer.access.proofs.len() == 1
+            assert writer.record("others")?.is_none()
+        }
+    }
+}
+
+test "a start behind a desktop replacement cannot move ahead of an earlier revoke" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let manager = local(mut writer, mut log)?
+        let invitation = invite(mut writer, manager, mut log)?
+        let join = join_request(invitation.invitation_code)?
+        let inbox = Inbox.new(3)?
+        defer inbox.release()
+        let port = inbox.sender()
+        defer port.release()
+        assert port.send(Submission { ticket: 1, request: .Access("others", NOW_MS, .RevokeOthers(manager)) }).is_ok()
+        assert port.send(Submission { ticket: 2, request: .Access("replace", NOW_MS, local_request(4)?) }).is_ok()
+        assert port.send(Submission { ticket: 3, request: .Access("join", NOW_MS, join) }).is_ok()
+        inbox.close()
+        writer.serve(mut inbox, mut log)
+        assert log.answers.len() == 3 && log.answers[0].0 == 1 && log.answers[2].0 == 3
+        assert log.answers[0].1 is .Ok(.Access(.End(_))) && log.answers[1].1 is .Ok(.Access(.Local(_)))
+        assert log.answers[2].1 is .Err(.Access(_)) && writer.access.invitations[0].status is .Revoked
+        assert writer.access.proofs.is_empty() && writer.access.sessions.len() == 2
+        assert writer.record("others")?.is_some() && writer.record("join")?.is_none()
+    }
+}
+
+priv fn access_read(caller: raktar_sessions.Credentials, own: bool) -> AccessRequest {
+    if own { return .Own(caller.clone()) }
+    .Authenticate(caller.clone(), "GET")
+}
+
+priv fn read_between(
+    mut writer: Engine, manager: raktar_sessions.Credentials, read: AccessRequest, start_first: bool, mut log: Trace,
+) needs { Storage } fails { EngineError } {
+    let invitation = invite(mut writer, manager, mut log, 6)?
+    let join = join_request(invitation.invitation_code)?
+    let start = Submission { ticket: 1, request: .Access("join", NOW_MS, join) }
+    let revoke = Submission { ticket: 2, request: .Access("others", NOW_MS, .RevokeOthers(manager.clone())) }
+    let inbox = Inbox.new(3)?
+    defer inbox.release()
+    let port = inbox.sender()
+    defer port.release()
+    assert port.send(if start_first { start.clone() } else { revoke.clone() }).is_ok()
+    assert port.send(Submission { ticket: 3, request: .Access("read", NOW_MS, read.clone()) }).is_ok()
+    assert port.send(if start_first { revoke } else { start }).is_ok()
+    inbox.close()
+    writer.serve(mut inbox, mut log)
+    assert log.answers.len() == 3
+}
+
+priv fn check_local_read(root: str, start_first: bool, own: bool)
+    needs { std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
+    let log = Trace {}
+    let writer = open(boot(root), mut log)?
+    defer writer.close(mut log)?
+    let manager = local(mut writer, mut log)?
+    let before = log.generations.len()
+    read_between(mut writer, manager, access_read(manager, own), start_first, mut log)?
+    assert writer.access.sessions.len() == 1 && writer.access.proofs.len() == 1
+    assert writer.access.invitations[0].status is .Spent && log.updates.len() == 3
+    assert log.generations.len() == before + 2 && writer.record("read")?.is_none()
+    let id = writer.access.sessions[0].access_session_id
+    for (ticket, reply) in log.answers {
+        if ticket == 1 { assert reply is .Err(.Access(error)) && error.contains("revoked-access") }
+        if ticket == 2 { assert reply is .Ok(.Access(.End(end))) && end.ended_count == 0 }
+        if ticket == 3 && own { assert reply is .Ok(.Access(.Own(info))) && info.authenticated }
+        if ticket == 3 && !own { assert reply is .Ok(.Access(.Principal(user))) && user.access_session_id == id }
+    }
+}
+
+priv fn remote_reader(mut writer: Engine, manager: raktar_sessions.Credentials, mut log: Trace)
+    -> raktar_sessions.Credentials fails { EngineError } {
+    let invitation = invite(mut writer, manager, mut log)?
+    let input = raktar_sessions.RemoteStart {
+        invitation_code: invitation.invitation_code, proof: .Some(reader_start_proof()), url: JOIN_URL,
+    }
+    let start = AccessRequest.Join(input, fresh_session(7)?, .Ordered)
+    let .Remote(reply) = writer.apply_access("reader", NOW_MS, move start, mut log)? else {
+        fail EngineError.InvalidRecord
+    }
+    raktar_sessions.Credentials { session_token: reply.session_token, proof: .Some(reader_own_proof()), url: READER_URL }
+}
+
+priv fn check_remote_read(root: str, start_first: bool, own: bool)
+    needs { std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
+    let log = Trace {}
+    let writer = open(boot(root), mut log)?
+    defer writer.close(mut log)?
+    let manager = local(mut writer, mut log)?
+    let remote = remote_reader(mut writer, manager, mut log)?
+    let id = writer.access.sessions[1].access_session_id.clone()
+    read_between(mut writer, manager, access_read(remote, own), start_first, mut log)?
+    let (ticket, reply) = log.answers[1]
+    assert ticket == 3 && writer.access.sessions[1].status is .Revoked
+    if start_first {
+        assert log.answers[0].1 is .Ok(.Access(.Remote(_)))
+        if own { assert reply is .Ok(.Access(.Own(info))) && info.authenticated }
+        if !own { assert reply is .Ok(.Access(.Principal(user))) && user.access_session_id == id }
+        assert log.answers[2].1 is .Ok(.Access(.End(end))) && end.ended_count == 2
+        assert writer.access.invitations[1].status is .Spent
+        assert writer.access.proofs.len() == 3 && writer.record("read")?.is_some()
+    } else {
+        assert log.answers[0].1 is .Ok(.Access(.End(end))) && end.ended_count == 1
+        if own { assert reply is .Ok(.Access(.Own(info))) && !info.authenticated }
+        if !own { assert reply is .Err(.Access(error)) && error.contains("revoked-access") }
+        assert log.answers[2].1 is .Err(.Access(_)) && writer.access.invitations[1].status is .Revoked
+        assert writer.access.proofs.len() == 1 && writer.record("read")?.is_none()
+    }
+}
+
+test "a local session read cannot hide a queued revoke from a start" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        check_local_read(dir.path(), true, true)?
+    }
+}
+
+test "a local session read cannot hide a queued start from a revoke" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        check_local_read(dir.path(), false, true)?
+    }
+}
+
+test "local authentication cannot hide a queued revoke from a start" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        check_local_read(dir.path(), true, false)?
+    }
+}
+
+test "local authentication cannot hide a queued start from a revoke" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        check_local_read(dir.path(), false, false)?
+    }
+}
+
+test "a remote session read with a proof preserves queue order between a start and a revoke" {
+    provide { TestHost } {
+        for first in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            check_remote_read(dir.path(), first, true)?
+        }
+    }
+}
+
+test "remote authentication with a proof preserves queue order between a start and a revoke" {
+    provide { TestHost } {
+        for first in [true, false] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            check_remote_read(dir.path(), first, false)?
+        }
+    }
+}

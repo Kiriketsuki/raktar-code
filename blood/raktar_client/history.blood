@@ -33,8 +33,8 @@ priv fn edits_history_text(old: raktar_messages.ActivityItemRecord, row: raktar_
         old.body.message_id != row.body.message_id || row.updated_at < old.updated_at { return false }
     let .Some(before) = old.body.text else { return false }
     let .Some(after) = row.body.text else { return false }
-    // At the same timestamp an earlier stream update may repeat a prefix of the text we already have.
-    before != after && (row.updated_at > old.updated_at || !before.starts_with(after))
+    // With equal timestamps only a strict extension preserves the text that history supplied.
+    after.len() > before.len() && (row.updated_at > old.updated_at || after.starts_with(before))
 }
 
 priv fn needs_server_order(page: ThreadPage, row: raktar_messages.ActivityItemRecord, visible: Option<u64>) -> bool {
@@ -165,7 +165,12 @@ priv fn prepend(mut page: ThreadPage, token: str, older: HistoryPage, confirmed:
     true
 }
 
-priv fn place_activity(mut page: ThreadPage, row: raktar_messages.ActivityItemRecord, hidden: bool) {
+priv fn place_activity(mut page: ThreadPage, row: raktar_messages.ActivityItemRecord, visible: Option<u64>) {
+    // A strictly newer event confirms the row. A tied timestamp can still hide a later replacement.
+    if visible is .Some(i) && row.updated_at > page.projection.items[i].updated_at {
+        let _ = page.older_loaded.remove(row.item_id)
+    }
+    let hidden = page.has_older_items && visible.is_none()
     let before = hidden && before_boundary(page, row)
     let known = hidden && row.item_type == .Plan && page.projection.plans.any({ item => item.item_id == row.item_id })
     if row.item_type == .Plan {
@@ -196,19 +201,18 @@ priv fn update_activity(mut page: ThreadPage, row: raktar_messages.ActivityItemR
         if page.projection.items[i].item_id == row.item_id { break .Some(i) }
     } else { .None }
     if needs_server_order(page, row, visible) { return .Refresh }
-    let hidden = page.has_older_items && visible.is_none()
     if row.run_id.is_none() {
-        place_activity(mut page, row, hidden)
+        place_activity(mut page, row, visible)
         return .Applied
     }
     let (prior, moved) = prior_response(page, row, visible)
     let next = response_kind(row)
     // Only the server still has siblings hidden by an answer that just disappeared.
     if prior == .Answer && (moved || next != .Answer) { return .Refresh }
-    if hidden && prior == .Other && (next is .Blank | .Stopped) { return .Refresh }
+    if page.has_older_items && visible.is_none() && prior == .Other && (next is .Blank | .Stopped) { return .Refresh }
     let same_position = visible is .Some(i) && page.projection.items[i].ordinal == row.ordinal && !moved
     if page.has_older_items && (!same_position || prior != next) { page.live_run_change = true }
-    place_activity(mut page, row, hidden)
+    place_activity(mut page, row, visible)
     if (moved || prior != next) && next != .Other { filter_responses(mut page, row.run_id) }
     .Applied
 }

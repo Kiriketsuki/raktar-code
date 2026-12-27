@@ -66,7 +66,9 @@ If the stream ends with only white space, a fresh snapshot can reveal those repl
 When a visible answer grows, the client keeps the current snapshot and any pending history request.
 This rule also applies to answers on earlier pages.
 History can include an edit before the socket delivers the original reply.
-If the event repeats earlier text, the client checks the position with a fresh snapshot.
+Beside a notice, the first socket event can move a reply across the page boundary.
+If the timestamps match, the client accepts growth only when the new text starts with the full text from history.
+Otherwise it requests a fresh snapshot to recover any displaced rows.
 
 A hidden blank can leave a gap beside a notice. The client requests a fresh snapshot to check that gap.
 If the next history response matches, the client can accept the page while a visible reply grows.

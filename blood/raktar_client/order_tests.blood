@@ -466,3 +466,43 @@ test "a history page ahead of the first socket reply cannot turn a late insertio
         }
     }
 }
+
+priv fn displaced_edit(text: str) -> ServerOrder {
+    let order = displaced_answer()
+    order.updates[0].updated_at = 10
+    let latest = order.updates[0].clone()
+    latest.body.text = .Some(text.clone())
+    order.updates.push(latest.clone())
+    order.original.items[1] = latest.clone()
+    order.older.items[1] = latest
+    order.replacement.cursor.sequence = 102
+    order
+}
+
+test "history with a replacement at the same time as the insertion restores the displaced answer" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(displaced_edit("New"), 0)?
+    }
+}
+
+test "a longer replacement that ends with the inserted reply still requires a fresh snapshot" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(displaced_edit("More Reply"), 0)?
+    }
+}
+
+test "a shorter reply in history can look like growth until the second socket event" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(displaced_edit("Rep"), 0)?
+    }
+}
+
+test "a full row can extend the text from history at the same timestamp without a refresh" {
+    let (first, middle, _) = middle_reply(true)
+    let page = read_thread("t", std.json.encode(first))?
+    assert prepend(mut page, "previous", middle)?
+    let row = middle.items[40].clone()
+    row.body.text = .Some("Reply extended")
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(row.clone()))?)? == .Applied
+    assert page.projection.items[40] == row && page.older_page_token == middle.next_cursor
+}

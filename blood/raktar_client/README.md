@@ -55,11 +55,16 @@ Read `streams.catalog`, `streams.access`, `streams.environment` or `streams.thre
 
 Call `submit(call, current_time())` and keep the ticket. Use `older(thread_id, current_time())` to prepend a history page.
 Call `take(ticket)` to collect the outcome once. A missing outcome means the request is still pending.
+
 A late reply can move a notice across the history token or change its place among the visible rows.
 The server assigns positions before it hides blank answers. The client records which rows came from history.
-With standalone notices, a new run item or a socket update to a history row can make the order uncertain.
-The client then requests a fresh thread snapshot. It also checks whether an edit can hide or reveal a blank answer.
+It requests a fresh snapshot when a new notice joins run rows.
+It does the same when history reveals a notice after a live run update.
+
+A new answer hides completed blanks in the same run. If an edit can reveal a hidden answer, the client requests a fresh snapshot.
 Ordinary text updates to known answers keep the current snapshot.
+Read a queued message from its run record. Its start stays hidden while the run waits and after removal from the queue.
+
 Each history request belongs to one snapshot. A replacement cancels the old request even when both snapshots have the same token.
 The ticket returns `Cancelled`. Call `older` again after the replacement arrives.
 An ordinary replay keeps the pending request.

@@ -221,9 +221,17 @@ test "a new notice cannot turn reversed run order inside a history reply into a 
         let client = live_local()?
         let shift = short_shift(10)
         watch_page(mut client, shift.first)?
-        let stream = thread_stream(client)?
+        let prior = thread_stream(client)?
         let notice = shift.notice ?? fail Failure.InvalidReply
-        push_row(mut client, stream, notice, 101)?
+        push_row(mut client, prior, notice, 101)?
+        assert client.streams.status(.Thread("t")).phase == .WaitingForSnapshot
+        assert next_action(mut client, at(6))? is .Some(.Send(_))
+        assert next_action(mut client, at(6))? is .Some(.Send(_))
+        shift.first.cursor.sequence = 101
+        shift.first.projection.items.push(notice.clone())
+        send_thread_page(mut client, shift.first, 6)?
+        let stream = thread_stream(client)?
+        assert stream != prior
         let ticket = client.older("t", at(7))?
         let call = http_job(mut client, at(7))?
         let malformed = shift.old_history.clone()
@@ -250,9 +258,10 @@ test "a partially loaded run can explain a notice slot even when the latest repl
 
 test "a late reply can exhaust the slots after a notice on an intermediate history page" {
     let shift = short_shift(1)
-    let page = read_thread("t", std.json.encode(shift.first))?
     let notice = shift.notice ?? fail Failure.InvalidReply
-    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(notice))?)? == .Applied
+    shift.first.cursor.sequence = 101
+    shift.first.projection.items.push(notice.clone())
+    let page = read_thread("t", std.json.encode(shift.first))?
     let last = crossing_reply(13)
     last.run_id = .Some("run-11")
     assert thread_change(mut page, event_text(102, .ActivityItemUpdated(last.clone()))?)? == .Refresh

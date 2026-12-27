@@ -14,6 +14,7 @@ pub struct ThreadPage {
     priv boundary: Option<Boundary> = .None
     priv deferred: Vec<raktar_messages.ActivityItemRecord> = []
     priv older_loaded: Set<str> = Set.new<str>()
+    priv live_run_change: bool = false
     pub cursor: raktar_wire.Cursor
     pub projection: Projection
     pub older_page_token: Option<str> = .None
@@ -84,21 +85,41 @@ priv fn apply_text(mut page: ThreadPage, target: raktar_wire.TextTargetKind, id:
     update_activity(mut page, row)
 }
 
-priv fn update_run(mut held: Projection, row: raktar_messages.RunRecord) fails { Failure } {
-    if row.thread_id != held.thread.thread_id { fail .Mismatch }
-    for i in 0..held.runs.len() {
-        if held.runs[i].run_id == row.run_id {
-            let changed = held.runs[i].ordinal != row.ordinal
-            held.runs[i] = row.clone()
-            if changed {
-                let order = run_order(held.runs)
-                group_rows(mut held.items, order)
-                group_rows(mut held.plans, order)
-            }
-            return
+priv fn run_anchors_history(page: ThreadPage, id: str) -> bool {
+    if !page.has_older_items { return false }
+    let .Some(edge) = page.boundary else { return false }
+    edge.anchor_in_run && edge.grouped is .Some(key) && key.run_id == .Some(id.clone())
+}
+
+priv fn update_run(mut page: ThreadPage, row: raktar_messages.RunRecord) -> Applied fails { Failure } {
+    if row.thread_id != page.projection.thread.thread_id { fail .Mismatch }
+    for i in 0..page.projection.runs.len() {
+        let old = page.projection.runs[i]
+        if old.run_id != row.run_id { continue }
+        let moved = old.ordinal != row.ordinal
+        let removed = !omits_start(old) && omits_start(row)
+        // A recovered start stays in storage. Its new position is available only when the run restarts.
+        if omits_start(old) && !omits_start(row) { return .Refresh }
+        if moved || removed {
+            if has_standalone(page) || (removed && run_anchors_history(page, row.run_id)) { return .Refresh }
+            if page.has_older_items { page.live_run_change = true }
         }
+        page.projection.runs[i] = row.clone()
+        if removed {
+            remove_omitted(mut page.projection.items, row)
+            remove_omitted(mut page.projection.plans, row)
+            remove_omitted(mut page.deferred, row)
+        }
+        if moved {
+            let order = run_order(page.projection.runs)
+            group_rows(mut page.projection.items, order)
+            group_rows(mut page.projection.plans, order)
+            group_rows(mut page.deferred, order)
+        }
+        return .Applied
     }
-    held.runs.push(row.clone())
+    page.projection.runs.push(row.clone())
+    .Applied
 }
 
 priv fn update_request(mut held: Projection, row: raktar_messages.RequestRecord) fails { Failure } {
@@ -181,15 +202,15 @@ priv fn apply_event(mut page: ThreadPage, envelope: raktar_messages.EventEnvelop
         },
         .ActivityTextAppended(row) => apply_text(mut page, .ActivityItem, row.item_id, row.offset, row.text,
             .Some(row.complete), .Some(envelope.occurred_at)),
+        .RunCreated(row) | .RunStatusChanged(row) | .MessageQueued(row) | .RunRecovered(row) => {
+            update_run(mut page, row)?
+        },
         _ => apply_record(mut page.projection, envelope)?,
     }
 }
 
 priv fn apply_record(mut held: Projection, envelope: raktar_messages.EventEnvelope) -> Applied fails { Failure } {
     match envelope.payload {
-        .RunCreated(row) | .RunStatusChanged(row) | .MessageQueued(row) | .RunRecovered(row) => {
-            update_run(mut held, row)?
-        },
         .AttemptCreated(row) | .AttemptStatusChanged(row) => update_attempt(mut held, row),
         .RequestOpened(row) | .RequestResolved(row) | .RequestCancelled(row) | .RequestExpired(row) => {
             update_request(mut held, row)?

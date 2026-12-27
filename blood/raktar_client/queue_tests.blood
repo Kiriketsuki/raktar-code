@@ -1,0 +1,126 @@
+namespace raktar_client
+
+priv fn recovered_run() -> raktar_messages.RunRecord {
+    let run = plain_run().projection.runs[0].clone()
+    run.status = .Queued
+    run.started_at = .None
+    run.completed_at = .None
+    run.queued_message = .Some(raktar_messages.QueuedMessage {
+        message_id: run.user_message_id.clone(), text: "Original", created_at: 1,
+    })
+    run
+}
+
+priv fn queued_page() -> ThreadPage fails { Failure } {
+    let page = plain_run()
+    page.projection.runs = [recovered_run()]
+    page.projection.items = []
+    read_thread("t", std.json.encode(page))?
+}
+
+priv fn removed_run() -> raktar_messages.RunRecord {
+    let run = recovered_run()
+    run.queued_message = .None
+    run.status = .Cancelled
+    run.completed_at = .Some(10)
+    run
+}
+
+priv fn edited_start() -> raktar_messages.ActivityItemRecord {
+    let row = plain_run().projection.items[0].clone()
+    row.body.text = .Some("Edited")
+    row.updated_at = 10
+    row
+}
+
+test "a run that goes back to the queue leaves its start out of the timeline" {
+    let page = plain_run()
+    let recovered = recovered_run()
+    assert thread_change(mut page, event_text(101, .RunRecovered(recovered.clone()))?)? == .Applied
+    assert page.projection.runs[0] == recovered && page.cursor.sequence == 101
+    assert page.projection.items.is_empty()
+}
+
+test "a queued edit changes the queue text and leaves the stored start hidden" {
+    let page = queued_page()?
+    let edit = raktar_messages.QueueEdit { run_id: "run-1", message_id: "m-row-1", text: "Edited" }
+    assert thread_change(mut page, event_text(101, .QueuedMessageEdited(edit))?)? == .Applied
+    assert thread_change(mut page, event_text(102, .ActivityItemUpdated(edited_start()))?)? == .Applied
+    assert page.projection.runs[0].queued_message is .Some(message) && message.text == "Edited"
+    assert page.projection.items.is_empty() && page.cursor.sequence == 102
+}
+
+test "a removal after a queued edit leaves no start behind" {
+    let page = queued_page()?
+    let removed = raktar_messages.QueueRemoval { run_id: "run-1", message_id: "m-row-1" }
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(edited_start()))?)? == .Applied
+    assert thread_change(mut page, event_text(102, .QueuedMessageRemoved(removed))?)? == .Applied
+    assert thread_change(mut page, event_text(103, .RunStatusChanged(removed_run()))?)? == .Applied
+    assert page.projection.runs[0].queued_message.is_none() && page.cursor.sequence == 103
+    assert page.projection.items.is_empty()
+}
+
+test "after removal a late update to the cancelled start cannot add it back" {
+    let page = queued_page()?
+    page.projection.runs = [removed_run()]
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(edited_start()))?)? == .Applied
+    assert page.projection.items.is_empty() && page.cursor.sequence == 101
+    let steer = edited_start()
+    steer.item_id = "steer"
+    steer.body.message_id = .Some("follow-up")
+    assert thread_change(mut page, event_text(102, .ActivityItemUpdated(steer.clone()))?)? == .Applied
+    assert page.projection.items == [steer]
+}
+
+test "cancelling a run that already started keeps its start" {
+    let page = plain_run()
+    let run = removed_run()
+    run.started_at = .Some(2)
+    assert thread_change(mut page, event_text(101, .RunStatusChanged(run))?)? == .Applied
+    assert positions(page) == [0u64]
+}
+
+test "a recovered run hides all its rows without changing another run" {
+    let page = user_starts(2)
+    page.has_older_items = false
+    page.older_page_token = .None
+    let starts = move page.projection.items
+    let plan = plan_row("plan", 3, "step")
+    plan.run_id = .Some("run-1")
+    page.projection.plans = [plan.clone()]
+    page.projection.items = [starts[0].clone(), answered(2, "run-1"), plan, starts[1].clone()]
+    assert thread_change(mut page, event_text(101, .RunRecovered(recovered_run()))?)? == .Applied
+    assert positions(page) == [1u64] && page.projection.plans.is_empty()
+}
+
+test "recovery that removes the history anchor requests a new token" {
+    let data = user_starts(2)
+    let page = read_thread("t", std.json.encode(data))?
+    let before = std.json.encode(page)
+    assert thread_change(mut page, event_text(101, .RunRecovered(recovered_run()))?)? == .Refresh
+    assert std.json.encode(page) == before
+}
+
+test "held history and a deferred answer cannot restore rows from a queued run" {
+    let first = user_starts(2)
+    let starts = move first.projection.items
+    first.projection.items = [starts[1].clone()]
+    let page = read_thread("t", std.json.encode(first))?
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(answered(3, "run-1")))?)? == .Applied
+    assert page.deferred.len() == 1
+    assert thread_change(mut page, event_text(102, .RunRecovered(recovered_run()))?)? == .Applied
+    assert page.deferred.is_empty()
+    let stale = final_history([starts[0].clone(), answered(2, "run-1")])
+    assert prepend(mut page, "previous", stale)?
+    assert positions(page) == [1u64] && page.cursor.sequence == 102
+}
+
+test "restarting a recovered run asks for the position of its retained start" {
+    let page = queued_page()?
+    let before = std.json.encode(page)
+    let run = plain_run().projection.runs[0].clone()
+    run.status = .Running
+    run.completed_at = .None
+    assert thread_change(mut page, event_text(101, .RunStatusChanged(run))?)? == .Refresh
+    assert std.json.encode(page) == before
+}

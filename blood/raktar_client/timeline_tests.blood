@@ -70,16 +70,27 @@ test "history preserves a notice between two run slots across page boundaries" {
     assert positions(page) == [0u64, 3u64, 2u64, 1u64]
 }
 
-test "live replies stay with their run and leave a notice in its own slot" {
+test "live replies stay with their run and a new notice requests its own slot" {
     let page = two_runs()
     assert thread_change(mut page, event_text(10, .ActivityItemUpdated(late_reply()))?)? == .Applied
     assert positions(page) == [0u64, 3u64, 1u64]
-    assert thread_change(mut page, event_text(11, .ActivityItemUpdated(free_notice()))?)? == .Applied
-    assert positions(page) == [0u64, 3u64, 2u64, 1u64]
+    assert thread_change(mut page, event_text(11, .ActivityItemUpdated(free_notice()))?)? == .Refresh
+    assert positions(page) == [0u64, 3u64, 1u64] && page.cursor.sequence == 10
+    let mixed = two_runs()
+    let starts = move mixed.projection.items
+    mixed.cursor.sequence = 11
+    mixed.projection.items = [starts[0].clone(), late_reply(), free_notice(), starts[1].clone()]
+    let fresh = read_thread("t", std.json.encode(mixed))?
     let moved = late_reply()
     moved.run_id = .Some("run-2")
-    assert thread_change(mut page, event_text(12, .ActivityItemUpdated(moved))?)? == .Applied
-    assert positions(page) == [0u64, 1u64, 2u64, 3u64]
+    let update = event_text(12, .ActivityItemUpdated(moved.clone()))?
+    assert thread_change(mut fresh, update)? == .Refresh
+    assert positions(fresh) == [0u64, 3u64, 2u64, 1u64] && fresh.cursor.sequence == 11
+    mixed.cursor.sequence = 12
+    mixed.projection.items = [starts[0].clone(), starts[1].clone(), free_notice(), moved]
+    let final = read_thread("t", std.json.encode(mixed))?
+    assert thread_change(mut final, update)? == .Ignored
+    assert positions(final) == [0u64, 1u64, 2u64, 3u64]
 }
 
 test "run order follows the run ordinal and then the run ID when a run changes" {
@@ -115,7 +126,7 @@ test "a lower ordinal in a later run cannot pass the history boundary" {
     assert positions(page) == [0u64, 3u64]
 }
 
-test "an older notice stays hidden when the visible page contains only run rows" {
+test "an older notice outside a page of run rows needs a fresh snapshot" {
     let data = two_runs()
     data.projection.items[0].ordinal = 8
     data.projection.items[1].ordinal = 9
@@ -123,11 +134,12 @@ test "an older notice stays hidden when the visible page contains only run rows"
     let updated = free_notice()
     updated.updated_at = 30
     updated.body.text = .Some("New")
-    assert thread_change(mut page, event_text(10, .ActivityItemUpdated(updated.clone()))?)? == .Applied
-    assert positions(page) == [8u64, 9u64]
-    let history = HistoryPage { items: [free_notice()], next_cursor: .None, has_older_items: false }
-    assert prepend(mut page, "previous", history)?
-    assert page.projection.items[0] == updated && positions(page) == [2u64, 8u64, 9u64]
+    assert thread_change(mut page, event_text(10, .ActivityItemUpdated(updated.clone()))?)? == .Refresh
+    assert positions(page) == [8u64, 9u64] && page.cursor.sequence == 9
+    data.cursor.sequence = 10
+    let fresh = read_thread("t", std.json.encode(data))?
+    assert prepend(mut fresh, "previous", final_history([updated.clone()]))?
+    assert fresh.projection.items[0] == updated && positions(fresh) == [2u64, 8u64, 9u64]
 }
 
 test "a hidden run update needs a new snapshot when only a notice is visible" {

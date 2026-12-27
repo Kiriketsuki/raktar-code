@@ -75,7 +75,10 @@ priv fn first_page(count: u64, starts: u64, people: u64) -> ThreadPage {
         let row = item("row-$i", i)
         if i <= starts {
             row.body.role = .Some(.User)
-            if i > people { row.body.maker = .Agent }
+            if i > people {
+                row.body.maker = .Agent
+                row.body.sending_thread_id = .Some("sender")
+            }
             row.run_id = .Some("run-$i")
             page.projection.runs.push(raktar_messages.RunRecord {
                 thread_id: "t", run_id: "run-$i", ordinal: i, user_message_id: "m-row-$i",

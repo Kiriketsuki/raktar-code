@@ -131,10 +131,8 @@ priv fn drive_order(order: ServerOrder, delivery: u64, early: bool = false)
             if i < order.updates.len() { push_row(mut client, stream, order.updates[i], 101 + i)? }
         }
         let outcome = client.take(ticket) ?? fail Failure.InvalidReply
-        if delivery == order.updates.len() {
+        if delivery > 0 {
             assert outcome is .Failed(e) && e.reason == .Cancelled
-        } else if outcome is .Failed(e) {
-            assert e.reason == .Cancelled && delivery == 1 && !early
         } else { assert outcome is .Done(.History(_)) }
         assert client.take(ticket).is_none()
     } else {
@@ -208,5 +206,100 @@ test "history without the late answer can finish before the notice arrives" {
 test "history without the late answer can finish between the notice and the reply" {
     provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
         drive_order(filtered_answer(11, true), 1, true)?
+    }
+}
+
+priv fn notice_at(ordinal: u64) -> raktar_messages.ActivityItemRecord {
+    let notice = free_notice()
+    notice.ordinal = ordinal
+    notice.item_id = "notice-$ordinal"
+    notice
+}
+
+// The second run has an invisible blank at ordinal 3. Only the history page contains the notice.
+priv fn older_notice(current: bool = false) -> ServerOrder {
+    let first = user_starts(12)
+    let starts = move first.projection.items
+    first.projection.items = []
+    for i in 2..12 {
+        starts[i].ordinal = i + 3
+        first.projection.items.push(starts[i].clone())
+    }
+    let late = answered(15, "run-1")
+    let older = final_history([starts[0].clone(), late.clone(), starts[1].clone(), answered(2, "run-2"), notice_at(4)])
+    let original = older.clone()
+    if !current { remove_at(mut original.items, 1) }
+    let replacement = first.clone()
+    replacement.cursor.sequence = 101
+    ServerOrder { first, updates: [late], original, replacement, older }
+}
+
+test "a held page reveals a notice after a reply to an unloaded run" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(older_notice(), 1)?
+    }
+}
+
+test "a current history page can reveal a notice after the socket reply" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(older_notice(true), 1)?
+    }
+}
+
+test "a notice that arrives in history before the socket reply also keeps its server position" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for current in [false, true] { drive_order(older_notice(current), 0)? }
+    }
+}
+
+test "a run update stays relevant until the last history page reveals a notice" {
+    let order = older_notice()
+    let middle = order.first.projection.items[0].clone()
+    remove_at(mut order.first.projection.items, 0)
+    let page = read_thread("t", std.json.encode(order.first))?
+    let update = event_text(101, .ActivityItemUpdated(order.updates[0].clone()))?
+    assert thread_change(mut page, update)? == .Applied
+    let partial = HistoryPage { items: [middle], has_older_items: true, next_cursor: .Some("last") }
+    assert prepend(mut page, "previous", partial)?
+    let before = std.json.encode(page)
+    assert !prepend(mut page, "last", order.original)?
+    assert std.json.encode(page) == before && page.deferred == order.updates
+}
+
+test "an older notice cannot hide a malformed run sequence after a live update" {
+    let order = older_notice()
+    let page = read_thread("t", std.json.encode(order.first))?
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(order.updates[0].clone()))?)? == .Applied
+    order.original.items.swap(0, 1)
+    let before = std.json.encode(page)
+    assert (try prepend(mut page, "previous", order.original)) is .Err(.InvalidReply)
+    assert std.json.encode(page) == before && page.deferred == order.updates
+}
+
+priv fn inserted_notice(other: bool) -> ServerOrder {
+    let first = user_starts(2)
+    first.older_page_token = .None
+    first.has_older_items = false
+    let starts = move first.projection.items
+    first.projection.items = [starts[0].clone(), answered(5, "run-1"), starts[1].clone(), answered(2, "run-2")]
+    let replacement = first.clone()
+    replacement.projection.items.push(notice_at(4))
+    replacement.cursor.sequence = 101
+    if other {
+        first.projection.items.push(notice_at(6))
+        replacement.projection.items.push(notice_at(6))
+    }
+    ServerOrder { first, updates: [notice_at(4)], original: final_history([]), replacement, older: final_history([]) }
+}
+
+test "a live notice takes its server position after a filtered blank" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(inserted_notice(false), 0)?
+    }
+}
+
+test "a second live notice keeps its server position relative to the first notice and run rows" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(inserted_notice(true), 0)?
     }
 }

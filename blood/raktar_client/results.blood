@@ -86,14 +86,9 @@ priv struct Revoked { revoked: bool }
 priv struct Ended { ended_count: u64 }
 
 priv fn validate_item(item: raktar_messages.ActivityItemRecord, thread: str) fails { Failure } {
-    if item.thread_id.is_empty() || (!thread.is_empty() && item.thread_id != thread) || item.item_id.is_empty() {
-        fail .InvalidReply
-    }
-    if item.item_type == .Message {
-        let body = item.body
-        if body.message_id.is_none() || body.role.is_none() || body.text.is_none() ||
-            body.streaming.is_none() || body.created_at.is_none() { fail .InvalidReply }
-    }
+    if !thread.is_empty() && item.thread_id != thread { fail .InvalidReply }
+    // Decoding the JSON shape alone does not check the stored record rules for each activity type.
+    if (try raktar_messages.encode_record(.ActivityItem(item.clone()))).is_err() { fail .InvalidReply }
 }
 
 priv fn validate_items(items: [raktar_messages.ActivityItemRecord], thread: str,

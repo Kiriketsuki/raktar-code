@@ -24,6 +24,34 @@ priv fn run_order(runs: [raktar_messages.RunRecord]) -> Map<str, u64> {
     order
 }
 
+priv fn omits_start(run: raktar_messages.RunRecord) -> bool {
+    run.status == .Queued || (run.status == .Cancelled && run.started_at.is_none())
+}
+
+priv fn omitted_by_run(row: raktar_messages.ActivityItemRecord, run: raktar_messages.RunRecord) -> bool {
+    let .Some(id) = row.run_id else { return false }
+    if id != run.run_id { return false }
+    if run.status == .Queued { return true }
+    omits_start(run) && row.item_type == .Message && row.body.role == .Some(.User) &&
+        row.body.message_id == .Some(run.user_message_id.clone())
+}
+
+priv fn omitted_activity(row: raktar_messages.ActivityItemRecord, runs: [raktar_messages.RunRecord]) -> bool {
+    let .Some(id) = row.run_id else { return false }
+    for run in runs {
+        if run.run_id == id { return omitted_by_run(row, run) }
+    }
+    false
+}
+
+priv fn remove_omitted(mut rows: Vec<raktar_messages.ActivityItemRecord>, run: raktar_messages.RunRecord) {
+    let held = move rows
+    rows = []
+    for row in move held {
+        if !omitted_by_run(row, run) { rows.push(move row) }
+    }
+}
+
 // History has no run records. Check the group boundaries now and the actual run order on prepend.
 priv fn page_order(keys: [RowKey]) -> Map<str, u64> {
     let order = Map.new<str, u64>()
@@ -46,6 +74,33 @@ priv fn response_kind(row: raktar_messages.ActivityItemRecord) -> ResponseKind {
     if row.body.streaming == .Some(true) { return .Answer }
     if row.body.text is .Some(text) && !raktar_messages.trim_text(text).is_empty() { return .Answer }
     if row.status == .Completed { .Blank } else { .Other }
+}
+
+priv fn collect_answers(rows: [raktar_messages.ActivityItemRecord], run: Option<str>, mut answered: Set<str>) {
+    for row in rows {
+        if run.is_some() && run != row.run_id { continue }
+        if row.run_id is .Some(id) && response_kind(row) == .Answer { let _ = answered.insert(id.clone()) }
+    }
+}
+
+priv fn hide_blanks(mut rows: Vec<raktar_messages.ActivityItemRecord>, answered: Set<str>) {
+    let kept = 0u64
+    for i in 0..rows.len() {
+        if rows[i].run_id is .Some(id) && answered.contains(id) && response_kind(rows[i]) == .Blank { continue }
+        if i != kept { rows.swap(i, kept) }
+        kept += 1
+    }
+    rows.truncate(kept)
+}
+
+// A reply outside the current page can hide blanks on either side of the history token.
+priv fn filter_responses(mut page: ThreadPage, run: Option<str> = .None) {
+    let answered = Set.new<str>()
+    collect_answers(page.projection.items, run, mut answered)
+    collect_answers(page.deferred, run, mut answered)
+    if answered.is_empty() { return }
+    hide_blanks(mut page.projection.items, answered)
+    hide_blanks(mut page.deferred, answered)
 }
 
 // Grouping only permutes run slots. Every run row newer than a notice needs a slot after it.

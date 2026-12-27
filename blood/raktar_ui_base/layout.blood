@@ -1,0 +1,79 @@
+namespace raktar_ui_base
+
+priv const DIVIDER: f32 = 8.0
+priv const RESIZE_STEP: f32 = 16.0
+
+@derive(Copy, Eq)
+pub enum PanelSide { Left, Right }
+
+@derive(Copy)
+pub struct SplitPane {
+    pub bounds: ui.Rect,
+    pub side: PanelSide = .Left,
+    pub width: f32 = 256.0,
+    pub minimum: f32 = 140.0,
+    pub maximum: f32 = 640.0,
+    pub reserve: f32 = 180.0,
+}
+
+pub fn SplitPane.constrain(split: SplitPane, requested: f32) -> f32 {
+    let available = ui.nonneg_f32(split.bounds.w - DIVIDER - ui.nonneg_f32(split.reserve))
+    let high = std.f32.min(available, ui.nonneg_f32(split.maximum))
+    let low = std.f32.min(high, ui.nonneg_f32(split.minimum))
+    std.f32.clamp(ui.nonneg_f32(requested), low, high)
+}
+
+priv fn divider<Msg>(mut v: ui.View<Msg>, split: SplitPane, p: Palette, resize: |f32| -> Msg) {
+    let width = split.constrain(split.width)
+    let step = if split.side is .Left { RESIZE_STEP } else { -RESIZE_STEP }
+    let style = v.style(ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(color(p.canvas)), pad: ui.Insets.zero(),
+        hover_bg: .Some(color(p.hover)), pressed_bg: .Some(color(p.pressed)),
+        border_w: 1.0, border: .Some(color(p.border)), focus_for: v.scope_id().child("divider"),
+    })
+    v.button_box("divider", "Resize panel", .Fixed(DIVIDER), .Fill, style, resize(split.constrain(split.minimum)))
+    v.on_key(.Left, ui.Mods {}, resize(split.constrain(width - step)))
+    v.on_key(.Right, ui.Mods {}, resize(split.constrain(width + step)))
+    v.on_key(.Home, ui.Mods {}, resize(split.constrain(split.minimum)))
+    v.on_key(.End, ui.Mods {}, resize(split.constrain(split.maximum)))
+    v.on_drag(|ev| {
+        let original = if split.side is .Left { ev.rect.x - split.bounds.x }
+            else { split.bounds.right() - ev.rect.right() }
+        let dx = if split.side is .Left { ev.dx } else { -ev.dx }
+        let proposed = if ev.kind is .Cancel { original } else { original + dx }
+        .Some(resize(split.constrain(proposed)))
+    })
+}
+
+pub fn split_pane<Msg>(mut v: ui.View<Msg>, key: str, split: SplitPane, p: Palette,
+    resize: |f32| -> Msg, side: |mut ui.View<Msg>| -> (), main: |mut ui.View<Msg>| -> ()) {
+    let panel = v.style(ui.Style { bg: .Some(color(p.panel)), clip_children: true })
+    let canvas = v.style(ui.Style { bg: .Some(color(p.canvas)), clip_children: true })
+    let width = split.constrain(split.width)
+    let side_box = ui.Box { w: .Fixed(width), h: .Fill, style: panel }
+    let main_box = ui.Box { h: .Fill, style: canvas }
+    v.row(key, ui.Box.fill()) { mut v =>
+        if width <= 0.0 {
+            v.col("main", main_box, main)
+        } else if split.side is .Left {
+            v.col("side", side_box, side)
+            divider(mut v, split, p, resize)
+            v.col("main", main_box, main)
+        } else {
+            v.col("main", main_box, main)
+            divider(mut v, split, p, resize)
+            v.col("side", side_box, side)
+        }
+    }
+}
+
+pub fn panel_header<Msg>(mut v: ui.View<Msg>, key: str, title: str, p: Palette,
+    actions: |mut ui.View<Msg>| -> ()) {
+    let header = ui.Box { gap: SPACE_MEDIUM, align: .Center, pad: ui.Insets.all(SPACE_MEDIUM) }
+    v.row(key, header) { mut v =>
+        let style = v.style(ui.Style { color: .Some(color(p.text)), font: font(.Heading) })
+        v.text_box("title", title, .Fill, .Hug, style)
+        v.describe_heading()
+        actions(mut v)
+    }
+}

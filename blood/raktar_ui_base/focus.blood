@@ -1,0 +1,100 @@
+namespace raktar_ui_base
+
+@derive(Copy)
+pub struct TabLinks {
+    pub before: ui.Id = ui.Id.none(),
+    pub after: ui.Id = ui.Id.none(),
+}
+
+// Blood 0.0.23 binds keys to the closed stack. Its first child owns focus for switches and icons.
+priv fn bind_action<Msg>(mut v: ui.View<Msg>, first: u64) {
+    let end = v.decl.keys.len()
+    if first == end { return }
+    let owner = v.decl.keys[first].owner
+    if owner == v.last_id() { return }
+    let .Some(node) = v.decl.find(owner) else { return }
+    let child = node.to_u64() + 1
+    if !(v.decl.kind[node.to_u64()] is .Stack) || child >= v.decl.len() { return }
+    let action = owner.child("action")
+    if v.decl.id[child] != action || !(v.decl.kind[child] is .Button) { return }
+    for i in first..end {
+        v.decl.keys[i].owner = action
+        v.decl.keys[i].scope = action
+    }
+}
+
+// Link each neighboring control to the current entry of a roving group.
+pub fn tab_links<Msg>(mut v: ui.View<Msg>, links: TabLinks, send: |ui.Id| -> Msg) {
+    let first = v.decl.keys.len()
+    if !links.before.is_none() { v.on_key(.Tab, ui.Mods { shift: true }, send(links.before)) }
+    if !links.after.is_none() { v.on_key(.Tab, ui.Mods {}, send(links.after)) }
+    bind_action(mut v, first)
+}
+
+pub fn nearest_focus(scope: ui.Id, controls: Vec<raktar_view.FocusControl>, previous: str,
+    old_index: u64, area: raktar_view.FocusArea) -> ui.Id {
+    match raktar_view.restore_focus(controls, previous, old_index, area) {
+        .Some(key) => {
+            let target = scope.child(key)
+            if area is .Timeline && key == "composer" { area_field(target) } else { target }
+        },
+        .None => ui.Id.none(),
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Shortcut {
+    pub key: ui.KeyIn,
+    pub mods: ui.Mods,
+}
+
+priv fn shortcut_key(word: str) -> Option<ui.KeyIn> {
+    if word.is_empty() { return .None }
+    let part = std.text.decode_char(word, 0)
+    if part.len == word.len() { return .Some(.Char { ch: part.c }) }
+    if word.starts_with("f") {
+        let n = std.num.parse_u64(word[1..word.len()]) ?? 0
+        if n > 0 && n <= 24 { return .Some(.F { n: n.to_u8() }) }
+    }
+    match word {
+        "enter" => .Some(.Enter),
+        "escape" => .Some(.Escape),
+        "tab" => .Some(.Tab),
+        "space" => .Some(.Space),
+        "backspace" => .Some(.Backspace),
+        "delete" => .Some(.Delete),
+        "insert" => .Some(.Insert),
+        "home" => .Some(.Home),
+        "end" => .Some(.End),
+        "pageup" => .Some(.PageUp),
+        "pagedown" => .Some(.PageDown),
+        "left" => .Some(.Left),
+        "right" => .Some(.Right),
+        "up" => .Some(.Up),
+        "down" => .Some(.Down),
+        _ => .None,
+    }
+}
+
+// The UI reports the platform primary modifier as cmd on every host.
+pub fn native_shortcut(text: str, platform: raktar_view.Platform) -> Option<Shortcut> {
+    let .Some(chord) = raktar_view.parse_chord(text, platform) else { return .None }
+    let .Some(key) = shortcut_key(chord.key) else { return .None }
+    let mac = platform is .Mac
+    if chord.command && !mac { return .None }
+    let mods = ui.Mods {
+        cmd: if mac { chord.command } else { chord.control },
+        ctrl: mac && chord.control, opt: chord.alt, shift: chord.shift,
+    }
+    .Some(Shortcut { key, mods })
+}
+
+pub fn default_shortcuts<Msg>(mut v: ui.View<Msg>, context: raktar_view.ShortcutContext,
+    send: |str| -> Msg) {
+    let rules = raktar_view.default_bindings()
+    for rule in rules {
+        let .Some(action) = raktar_view.resolve_shortcut(rules, rule.chord, context) else { continue }
+        let .Some(binding) = native_shortcut(rule.chord, context.platform) else { continue }
+        v.key(binding.key, binding.mods, send(action))
+    }
+}

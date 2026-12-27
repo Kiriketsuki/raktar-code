@@ -7,6 +7,7 @@ Workspace {
         "raktar_host", "raktar_paths", "raktar_transport", "raktar_launch", "raktar_queries", "raktar_tools",
         "raktar_runtime",
         "raktar_files", "raktar_device", "raktar_client", "raktar_view",
+        "raktar_ui_base",
         "raktar_streams", "raktar_values",
         "raktar_git",
     ]

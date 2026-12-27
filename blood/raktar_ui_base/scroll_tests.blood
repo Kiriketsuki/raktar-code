@@ -1,0 +1,105 @@
+namespace raktar_ui_base
+
+@derive(Copy)
+priv struct ScrollModel {
+    pub metrics: ScrollMetrics = ScrollMetrics {},
+    pub request: Option<ScrollRequest> = .None,
+    pub content: f32 = 600.0,
+}
+
+priv fn scroll_draw(model: ScrollModel, mut v: ui.View<ScrollRequest>) {
+    scrollable(mut v, "log", "Scroll log", model.metrics, light(), |request| request, |mut v| {
+        v.rect("body", ui.Box { h: .Fixed(model.content) })
+    })
+}
+
+priv fn request_scroll(mut model: ScrollModel, move msg: ScrollRequest,
+    move cmds: ui.Cmds<ScrollRequest>) -> ui.Cmds<ScrollRequest> {
+    model.request = .Some(msg)
+    move cmds
+}
+
+priv fn scroll_frame(mut scene: ui.Scene<ScrollRequest>, mut model: ScrollModel) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(model, mut shell, ui.OutlineText {}, scroll_draw)
+    model.metrics = measure_scroll(scene, ui.key("log"))
+    scene.invalidate()
+    let _ = scene.step_with(model, mut shell, ui.OutlineText {}, scroll_draw)
+}
+
+priv fn scroll_with(mut scene: ui.Scene<ScrollRequest>, mut model: ScrollModel, move input: ui.Input) {
+    model.request = .None
+    scene.input_with(mut model, input, scroll_draw, request_scroll)
+    if model.request is .Some(change) {
+        if change.input(scene) is .Some(wheel) {
+            scene.input_with(mut model, wheel, scroll_draw, request_scroll)
+        }
+    }
+    scroll_frame(mut scene, mut model)
+}
+
+test "a short viewport has no thumb or invalid scroll range" {
+    let scene = ui.Scene.open<ScrollRequest>(64, 200.0, 120.0)
+    defer scene.close()
+    let model = ScrollModel { content: 80.0 }
+    scroll_frame(mut scene, mut model)
+    assert model.metrics.maximum() == 0.0 && model.metrics.thumb() is .None
+    assert scene.rect_of(ui.key("log").child("track").child("thumb")) is .None
+    assert ScrollMetrics {}.thumb() is .None
+    let stale = ScrollRequest { area: ui.key("gone"), step: .End }
+    assert stale.input(scene) is .None
+}
+
+test "the native wheel and keyboard change the same scroll offset" {
+    let scene = ui.Scene.open<ScrollRequest>(64, 200.0, 120.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let model = ScrollModel {}
+    scroll_frame(mut scene, mut model)
+    let thumb = ui.key("log").child("track").child("thumb")
+    assert model.metrics.maximum() == 480.0
+    let r = scene.rect_of(thumb).unwrap_or(ui.Rect.zero())
+    assert r.right() == 200.0 && r.w == 6.0 && r.h == 24.0
+    assert scene.a11y.speak(thumb).contains("Scroll log")
+    let .Some(node) = scene.slab.shown.find(thumb) else {
+        assert false
+        return
+    }
+    let style = scene.slab.shown.style[node]
+    assert style.bg == .Some(color(light().pressed))
+    assert style.hover_bg == .Some(color(light().primary))
+    assert style.pressed_bg == .Some(color(light().selected))
+    scroll_with(mut scene, mut model, .Wheel { x: 20.0, y: 30.0, dy: 60.0 })
+    assert model.metrics.offset == 60.0
+    assert scene.rect_of(thumb).unwrap_or(ui.Rect.zero()).y == 12.0
+    scroll_with(mut scene, mut model, .Key { key: .Tab })
+    assert scene.focused() == thumb
+    scroll_with(mut scene, mut model, .Key { key: .PageDown })
+    assert model.metrics.offset == 180.0
+    scroll_with(mut scene, mut model, .Key { key: .End })
+    assert model.metrics.offset == 480.0
+    scroll_with(mut scene, mut model, .Key { key: .Home })
+    assert model.metrics.offset == 0.0
+    scroll_with(mut scene, mut model, .Key { key: .Down })
+    assert model.metrics.offset > 0.0
+    scroll_with(mut scene, mut model, .Key { key: .Up })
+    assert model.metrics.offset == 0.0
+}
+
+test "dragging a thumb clamps at each end without accumulating the drag distance" {
+    let scene = ui.Scene.open<ScrollRequest>(64, 200.0, 120.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let model = ScrollModel {}
+    scroll_frame(mut scene, mut model)
+    scroll_with(mut scene, mut model, .Down { x: 197.0, y: 12.0 })
+    scroll_with(mut scene, mut model, .Move { x: 197.0, y: 60.0 })
+    assert model.metrics.offset == 240.0
+    scroll_with(mut scene, mut model, .Move { x: 197.0, y: 70.0 })
+    assert model.metrics.offset == 290.0
+    scroll_with(mut scene, mut model, .Up { x: 197.0, y: 300.0 })
+    assert model.metrics.offset == 480.0
+    scroll_with(mut scene, mut model, .Down { x: 197.0, y: 108.0 })
+    scroll_with(mut scene, mut model, .Up { x: 197.0, y: -20.0 })
+    assert model.metrics.offset == 0.0
+}

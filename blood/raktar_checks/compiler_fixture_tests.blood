@@ -53,7 +53,7 @@ priv fn compiler_path() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys
 priv fn compiler_settings(base: str) -> Vec<str> needs { std.sys.Env } {
     let settings: Vec<str> = [
         "BLOOD_DB=$base/db", "BLOOD_CACHE_DIR=$base/cache", "BLOOD_NO_VERDICT_CACHE=1",
-        "BLOOD_JOBS=1", "BLOOD_THREADS=1", "BLOOD_OFFLINE=1",
+        "BLOOD_JOBS=2", "BLOOD_THREADS=2", "BLOOD_OFFLINE=1",
     ]
     for key in ["PATH", "HOME", "TMPDIR", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"] {
         if std.sys.Env.var(key) is .Some(value) { settings.push("$key=$value") }

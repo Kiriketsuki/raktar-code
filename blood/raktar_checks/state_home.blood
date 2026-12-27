@@ -1,0 +1,173 @@
+namespace raktar_checks
+
+const WRITER_CLAIM: str = ".parity-writer"
+
+@derive(Show)
+priv enum HomeError {
+    Io(std.sys.IoError),
+    Active,
+    UnsafePath,
+    MissingWal,
+    DatabaseChanged,
+    WalChanged,
+    FilesChanged,
+}
+
+@derive(Eq)
+priv struct HomeEntry {
+    relative: str,
+    digest: Option<str>,
+}
+
+priv struct StateHome {
+    path: str,
+    claim: str,
+    database: str,
+    protected: CopyDigest,
+    files: Vec<HomeEntry>,
+}
+
+priv fn home_file_digest(path: str, journal: bool) -> str needs { std.sys.Fs } fails { HomeError } {
+    let info = std.sys.Fs.lstat(path) catch {
+        error => {
+            if journal && error.kind is .NotFound { fail HomeError.MissingWal }
+            fail HomeError.Io(error)
+        },
+    }
+    if !(info.kind is .File) { fail HomeError.UnsafePath }
+    if journal && info.len == 0 { fail HomeError.MissingWal }
+    let bytes = std.sys.Fs.read(path) catch { error => fail HomeError.Io(error) }
+    sha256_hex(bytes.view_of())
+}
+
+priv fn copy_digest(root: str, database: str) -> CopyDigest needs { std.sys.Fs } fails { HomeError } {
+    if database.is_empty() || database == "." || database == ".." || database.contains("/")
+        || database.contains("\\") || database.contains(":") || database.contains("\0") {
+        fail HomeError.UnsafePath
+    }
+    CopyDigest {
+        database: home_file_digest("$root/$database", false)?,
+        wal: home_file_digest("$root/$database-wal", true)?,
+    }
+}
+
+// Drafts and preferences can live below device folders. Include the whole tree without following links.
+priv fn collect_files(root: str, folder: str, database: str, mut files: Vec<HomeEntry>)
+    needs { std.sys.Fs } fails { HomeError } {
+    let dir = if folder.is_empty() { root.clone() } else { "$root/$folder" }
+    let items = std.sys.Fs.list(dir) catch { error => fail HomeError.Io(error) }
+    for item in items {
+        let relative = if folder.is_empty() { item.name.clone() } else { "$folder/${item.name}" }
+        if relative == database || relative == "$database-wal" { continue }
+        let path = "$root/$relative"
+        let stat = std.sys.Fs.lstat(path) catch { error => fail HomeError.Io(error) }
+        match stat.kind {
+            .Dir => {
+                files.push(HomeEntry { relative: relative.clone(), digest: .None })
+                collect_files(root, relative, database, mut files)?
+            },
+            .File => files.push(HomeEntry { relative, digest: .Some(home_file_digest(path, false)?) }),
+            _ => fail HomeError.UnsafePath,
+        }
+    }
+}
+
+priv fn home_files(root: str, database: str) -> Vec<HomeEntry> needs { std.sys.Fs } fails { HomeError } {
+    let files: Vec<HomeEntry> = []
+    collect_files(root, "", database, mut files)?
+    files.sort_by { a, b => a.relative.cmp(b.relative) }
+    files
+}
+
+priv fn verify_copy(home: StateHome) needs { std.sys.Fs } fails { HomeError } {
+    let actual = copy_digest(home.path, home.database)?
+    if actual.database != home.protected.database { fail HomeError.DatabaseChanged }
+    if actual.wal != home.protected.wal { fail HomeError.WalChanged }
+    if home_files(home.path, home.database)? != home.files { fail HomeError.FilesChanged }
+}
+
+priv fn copy_home_files(source: str, destination: str) needs { std.sys.Fs } fails { HomeError } {
+    let items = std.sys.Fs.list(source) catch { error => fail HomeError.Io(error) }
+    for item in items {
+        let from = "$source/${item.name}"
+        let to = "$destination/${item.name}"
+        let stat = std.sys.Fs.lstat(from) catch { error => fail HomeError.Io(error) }
+        match stat.kind {
+            .Dir => {
+                std.sys.Fs.create_dir(to) catch { error => fail HomeError.Io(error) }
+                copy_home_files(from, to)?
+            },
+            .File => {
+                let options = std.sys.CopyOptions { overwrite: .FailIfExists }
+                let copied = std.sys.Fs.copy_file_with(from, to, options) catch { error => fail HomeError.Io(error) }
+                if copied != stat.len { fail HomeError.UnsafePath }
+            },
+            _ => fail HomeError.UnsafePath,
+        }
+    }
+}
+
+// A sibling claim leaves the protected tree untouched and never locks an unrelated home.
+priv fn writer_claim(root: str) -> str {
+    "$root$WRITER_CLAIM"
+}
+
+priv fn acquire_writer(claim: str) needs { std.sys.Fs } fails { HomeError } {
+    std.sys.Fs.create_dir(claim) catch {
+        std.sys.IoError { kind: .Exists, .. } => fail HomeError.Active,
+        error => fail HomeError.Io(error),
+    }
+}
+
+priv fn release_writer(path: str) needs { std.sys.Fs } fails { HomeError } {
+    std.sys.Fs.remove_tree(path) catch { error => fail HomeError.Io(error) }
+}
+
+priv fn with_writer(home: StateHome, run: () -> () fails E) needs { std.sys.Fs } fails { HomeError, E } {
+    acquire_writer(home.claim)?
+    defer release_writer(home.claim)?
+    run()?
+}
+
+priv fn with_protected_home<T>(source: str, database: str, run: StateHome -> T fails E)
+    -> T needs { std.sys.Fs } fails { HomeError, E } {
+    let info = std.sys.Fs.lstat(source) catch { error => fail HomeError.Io(error) }
+    if !(info.kind is .Dir) { fail HomeError.UnsafePath }
+    let path = std.sys.Fs.resolve(source) catch { error => fail HomeError.Io(error) }
+    if std.path.parent_view_in(std.path.host_flavor(), path) is .None { fail HomeError.UnsafePath }
+    let claim = writer_claim(path)
+    acquire_writer(claim)?
+    defer release_writer(claim)?
+    let home = StateHome {
+        path: path.clone(), claim: claim.clone(), database: database.clone(),
+        protected: copy_digest(path, database)?, files: home_files(path, database)?,
+    }
+    let result = run(home)?
+    verify_copy(home)?
+    result
+}
+
+priv fn prepare_copy(source: str, database: str, base: str) -> StateHome needs { std.sys.Fs } fails { HomeError } {
+    with_protected_home(source, database) { original =>
+        let destination = std.sys.Fs.resolve(base) catch { error => fail HomeError.Io(error) }
+        if std.path.is_under_in(std.path.host_flavor(), destination, original.path) { fail HomeError.UnsafePath }
+        let path = "$destination/home"
+        std.sys.Fs.create_dir(path) catch { error => fail HomeError.Io(error) }
+        copy_home_files(original.path, path)?
+        let home = StateHome {
+            claim: writer_claim(path), path, database: database.clone(),
+            protected: original.protected.clone(), files: original.files.clone(),
+        }
+        verify_copy(home)?
+        home
+    }?
+}
+
+// Start from an offline, protected snapshot. Each candidate gets its own working tree and claim.
+priv fn with_state_copy(source: str, database: str, run: StateHome -> () fails E)
+    needs { std.sys.Fs, std.sys.Env } fails { HomeError, std.sys.IoError, E } {
+    with_scratch("parity") { base =>
+        let home = prepare_copy(source, database, base)?
+        with_writer(home) { run(home)? }?
+    }?
+}

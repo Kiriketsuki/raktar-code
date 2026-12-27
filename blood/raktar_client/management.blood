@@ -10,6 +10,23 @@ priv fn refresh_from(mut client: Supervisor, saved: raktar_device.EnvironmentSto
     client.refresh(entry)?
 }
 
+// Only an explicit retry of an entry already shown as off can enable it.
+priv fn retry_entry(mut client: Supervisor)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = remote_id(client)?
+    let saved = load_store(client.store)?
+    if saved.status() is .Issue(_) { fail .Storage }
+    let .Some(entry) = find_entry(saved, id) else {
+        removed(mut client)
+        fail .Cancelled
+    }
+    if client.state == .NotConnected && !entry.enabled {
+        let .Ok(next) = try saved.set_enabled(id, true) else { fail .Storage }
+        return refresh_from(mut client, next)?
+    }
+    client.refresh(entry)?
+}
+
 pub fn Supervisor.reload(mut client: Supervisor)
     needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let _ = remote_id(client)?
@@ -33,15 +50,25 @@ pub fn Supervisor.reorder(mut client: Supervisor, order: [str])
     refresh_from(mut client, saved)?
 }
 
-// Removal is best effort on the server. Send once before editing local records and never wait for a reply.
+priv const SIGN_RETRIES: u64 = 2
+priv const SIGN_RETRY_MS: i64 = 25
+
+// Retry only local preparation. Once the transport sees a request the server might already have acted.
 priv fn end_before_removal(client: Supervisor, now: Time)
     needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
-        std.sys.Poll, std.sys.TlsRoots, http.HostLookup } {
-    if client.state != .Connected || (try check_active(client, client.base)).is_err() { return }
-    let .Some(token) = client.token else { return }
-    let .Ok(call) = try post(END_PATH, "{}", MANAGE_MS) else { return }
+        std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
+    if client.state != .Connected { return }
+    let .Some(token) = client.token else { fail .NoCredential }
+    let call = post(END_PATH, "{}", MANAGE_MS)?
     let auth = Authorization.Remote(token.value.clone())
-    let .Ok(request) = try prepare(client.store, client.base, call, auth, now.seconds) else { return }
+    let request = for attempt in 0..=SIGN_RETRIES {
+        check_active(client, client.base)?
+        match try prepare(client.store, client.base, call, auth, now.seconds) {
+            .Ok(ready) => break ready,
+            .Err(.Storage) if attempt < SIGN_RETRIES => std.sys.Clock.sleep(std.time.millis(SIGN_RETRY_MS)),
+            .Err(reason) => fail reason,
+        }
+    } else { fail .Storage }
     if (try raktar_transport.post_without_reply(request)).is_err() { return }
 }
 
@@ -55,6 +82,7 @@ priv fn removed(mut client: Supervisor) {
     client.streams = Streams {}
     client.results = []
     client.refused_routes = Set.new<str>()
+    client.withdrawn = []
     client.denied = []
 }
 
@@ -62,7 +90,7 @@ pub fn Supervisor.forget(mut client: Supervisor, now: Time)
     needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
         std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
     let id = remote_id(client)?
-    end_before_removal(client, now)
+    end_before_removal(client, now)?
     let current = load_store(client.store)?
     if (try current.remove_environment(id)) is .Err(_) { fail .Storage }
     removed(mut client)

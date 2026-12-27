@@ -61,12 +61,31 @@ priv fn dropped(mut client: Supervisor, id: u64, reason: Failure, now: Time) {
     failed_route(mut client, reason, now)
 }
 
+// A failed save must not restore permission to use an address the verified server just withdrew.
+priv fn remember_withdrawals(mut client: Supervisor, reports: Option<Vec<Report>>) {
+    let .Some(items) = reports else { return }
+    let .Some(active) = client.active else { return }
+    let .Some(entry) = client.entry else { return }
+    let next = try entry.apply_reports(active.route.route_id, .Some(as_reports(items)))
+    for route in entry.routes {
+        if !route.reported || client.withdrawn.contains(route) { continue }
+        if next is .Ok(updated) && updated.routes.contains(route) { continue }
+        client.withdrawn.push(route.clone())
+    }
+}
+
 priv fn profile_arrived(mut client: Supervisor, first: bool, reports: Option<Vec<Report>>, now: Time)
     needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let .Some(environment) = client.streams.environment else { fail .InvalidReply }
     if client.active is .Some(active) {
         let name = environment.environment_profile.display_name
-        let saved = save_profile(client.store, active, name, reports, first)?
+        let saved = try { save_profile(client.store, active, name, reports, first)? } catch {
+            reason => {
+                remember_withdrawals(mut client, reports)
+                fail reason
+            },
+        }
+        if reports.is_some() { client.withdrawn = [] }
         let _ = client.refused_routes.remove(active.route.route_id)
         if client.entry is .Some(previous) {
             if saved.routes != previous.routes { return client.refresh(saved)? }

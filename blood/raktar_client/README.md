@@ -38,10 +38,12 @@ The caller must keep the entry private. It contains credentials.
 Queue storage changes with `manage`. Use `.Reorder`, `.RemoveRoute`, `.Forget` or `.Reload`.
 If the queue is full, try again before the next pump. Collect each accepted change with `take_change()` before sending another.
 When connected, the worker sends one session end before it removes the last route or entry.
-It does not wait for the reply. Address changes force a new card check before another credential can leave the client.
+It does not wait for the reply. If signing stays blocked, the worker returns a storage error and keeps the entry.
+Retry the removal after the device key becomes available.
+Manual retry reads the saved routes again. The client checks the saved route and credential before signing.
 
 Use `stop()` at shutdown. It returns the environment worker so the host can join it outside the shutdown deadline.
-The worker completes an accepted change, cancels HTTP waits and joins its network workers.
+The worker completes an accepted change, cancels HTTP waits and socket upgrades, then joins its network workers.
 Use `close()` when the caller can wait for every pending operation.
 
 ## Read and send
@@ -56,6 +58,7 @@ Call `take(ticket)` to collect the outcome once. A missing outcome means the req
 Send message and Create thread can repeat twice after a connection breaks.
 Both keep the original command ID. Send message has a 60 second limit per try.
 A pending send can expire during reconnection. Create thread has no separate time limit.
+Pending commands can resume after a local restart or route change only after the client checks the same identity and the new scopes.
 A socket close cancels other commands and interrupts their HTTP waits. A late reply cannot complete a new ticket.
 
 ## Wire choices
@@ -72,3 +75,5 @@ The catalog uses `project-changed`, `project-removed`, `thread-changed` and `thr
 A change contains a full `record` or the removed `id`. Thread changes also carry `location`.
 The thread projection contains the thread, items, plans, runs, requests and attempts.
 An event update carries the encoded domain event. A text update uses the wire text chunk.
+History follows the original row positions even if an update moves a displayed row.
+Unknown activity types advance the cursor without adding a row. Page limits include their encoded bytes.

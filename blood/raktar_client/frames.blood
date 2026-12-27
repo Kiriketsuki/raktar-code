@@ -171,6 +171,7 @@ priv fn subscription_error(mut book: Streams, i: u64, text: str, now: u64) -> Si
     let topic = book.feeds[i].topic.clone()
     let detail = error.details.reason ?? ""
     close_feed(mut book.feeds[i])
+    if topic is .Access && reason == .MissingScope { book.access = .None }
     book.feeds[i].state.reason = .Some(reason)
     if reason is .Version { fail reason }
     if reason is .MissingScope | .Rejected | .Revoked | .Expired | .ClockDifference {

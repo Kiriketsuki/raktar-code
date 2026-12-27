@@ -84,6 +84,7 @@ priv linear struct SocketTask {
     job: DialJob
     writes: std.sync.Channel<Write>
     results: std.sync.Sink<Notice>
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
 }
 
 priv fn perform_http(move transfer: Transfer)
@@ -144,9 +145,16 @@ priv fn socket_loop(mut socket: raktar_transport.WebSocketClient, id: u64, write
 
 priv fn run_socket(move task: SocketTask)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    let SocketTask { job, writes, results } = move task
+    let SocketTask { job, writes, results, stop } = move task
     defer results.release()
     defer writes.release()
+    provide { InterruptPoll(stop.share()), InterruptNet(move stop) } {
+        serve_socket(job, writes, results)
+    }
+}
+
+priv fn serve_socket(job: DialJob, writes: std.sync.Channel<Write>, results: std.sync.Sink<Notice>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let id = job.id
     let call = job.upgrade
     let opened = try raktar_transport.connect_websocket_checked(

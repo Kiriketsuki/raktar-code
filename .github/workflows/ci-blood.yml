@@ -105,7 +105,7 @@ jobs:
           # The core adds 132 tests.
           # The query package adds 77 tests.
           # The device package adds 133 tests.
-          # The client package adds 154 tests.
+          # The client package adds 184 tests.
           # The view package adds 238 tests.
           # The stream package adds 65 tests.
           # The values package adds 45 tests.
@@ -120,7 +120,7 @@ jobs:
           file_tests=61
           transport_tests=47
           device_tests=133
-          client_tests=154
+          client_tests=184
           view_tests=238
           stream_tests=65
           value_tests=45
@@ -328,7 +328,7 @@ jobs:
           Test-BloodPackage raktar_tools 91
           Test-BloodPackage raktar_files 59
           Test-BloodPackage raktar_device 133
-          Test-BloodPackage raktar_client 154
+          Test-BloodPackage raktar_client 184
           Test-BloodPackage raktar_view 238
           Test-BloodPackage raktar_streams 65
           Test-BloodPackage raktar_values 45

@@ -22,8 +22,8 @@ pub struct Commit { pub cursor: raktar_wire.Cursor, pub payload: str }
 @derive(Copy, std.Json)
 priv struct Committed { cursor: raktar_wire.Cursor }
 
-@derive(std.Json)
 pub struct HistoryPage {
+    priv range: RowRange = RowRange {}
     pub items: Vec<raktar_messages.ActivityItemRecord>
     pub next_cursor: Option<str>
     pub has_older_items: bool
@@ -110,18 +110,6 @@ priv fn validate_older(next: Option<str>, older: bool) fails { Failure } {
     if next is .Some(token) && token.trim_view().is_empty() { fail .InvalidReply }
 }
 
-// The server counts each encoded row once. A single oversized item still advances the cursor.
-priv fn page_limit(items: [raktar_messages.ActivityItemRecord], count: u64, bytes: u64) fails { Failure } {
-    if items.len > count { fail .TooLarge }
-    if items.len <= 1 { return }
-    let left = bytes
-    for item in items {
-        let size = std.json.encode(item).len()
-        if size > left { fail .TooLarge }
-        left -= size
-    }
-}
-
 priv fn validate_providers(rows: [raktar_messages.ProviderCheckResult]) fails { Failure } {
     let providers = Set.new<str>()
     for row in rows {
@@ -141,14 +129,9 @@ priv fn validate_providers(rows: [raktar_messages.ProviderCheckResult]) fails { 
 priv fn decode_history(request: Request, payload: str) -> HistoryPage fails { Failure } {
     let .Ok(route) = try raktar_wire.match_route("GET", request.target) else { fail .InvalidRequest }
     let .Some(id) = route.thread_id else { fail .InvalidRequest }
-    let result = record<HistoryPage>(payload)?
-    page_limit(result.items, raktar_wire.HISTORY_PAGE_MAX_ITEMS, raktar_wire.HISTORY_PAGE_MAX_BYTES)?
-    validate_older(result.next_cursor, result.has_older_items)?
-    if result.has_older_items && (result.items.is_empty() || result.next_cursor == route.query.cursor) {
-        fail .InvalidReply
-    }
-    validate_items(result.items, id)?
-    result
+    let data = record<WireHistory>(payload)?
+    if data.has_older_items && data.next_cursor == route.query.cursor { fail .InvalidReply }
+    history_view(move data, id)?
 }
 
 priv fn decode_content(payload: str) -> Content fails { Failure } {

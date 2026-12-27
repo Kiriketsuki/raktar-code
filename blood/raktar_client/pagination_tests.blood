@@ -1,0 +1,229 @@
+namespace raktar_client
+
+test "a plan moved before the next history page does not move the history boundary" {
+    let page = sample_page()
+    let original = plan_row("plan", 3, "old")
+    page.projection.plans = [original.clone()]
+    let current = plan_row("plan", 1, "changed")
+    current.updated_at = 30
+    assert thread_change(mut page, event_text(10, .ActivityItemUpdated(current.clone()))?)? == .Applied
+    let first = HistoryPage { items: [original], next_cursor: .Some("before"), has_older_items: true }
+    assert prepend(mut page, "previous", first)?
+    let overlap = HistoryPage { items: [item("overlap", 4)], next_cursor: .None, has_older_items: false }
+    assert (try prepend(mut page, "before", overlap)) is .Err(.InvalidReply)
+    let second = HistoryPage { items: [item("earlier", 2)], next_cursor: .None, has_older_items: false }
+    assert prepend(mut page, "before", second)?
+    assert page.projection.items.len() == 3 && page.projection.items[0] == current
+    assert page.projection.items[1].item_id == "earlier" && page.projection.items[2].item_id == "item"
+    assert page.cursor.sequence == 10 && !page.has_older_items
+}
+
+test "an update and a delta to an older message survive two history pages without a duplicate" {
+    let page = sample_page()
+    let changed = item("older", 2, "new")
+    changed.updated_at = 9
+    assert thread_change(mut page, event_text(10, .ActivityItemUpdated(changed))?)? == .Applied
+    assert thread_change(mut page, delta(11, 3, "m-older"))? == .Applied
+    let first = HistoryPage { items: [item("middle", 4)], next_cursor: .Some("before"), has_older_items: true }
+    assert prepend(mut page, "previous", first)?
+    let second = HistoryPage { items: [item("older", 2, "old")], next_cursor: .None, has_older_items: false }
+    assert prepend(mut page, "before", second)?
+    assert page.projection.items.len() == 3 && page.projection.items[0].body.text == .Some("newb")
+    assert page.projection.items[1].item_id == "middle" && page.projection.items[2].item_id == "item"
+    assert page.cursor.sequence == 11
+}
+
+test "the first visible item can move without allowing overlap with the original snapshot" {
+    let page = read_thread("t", std.json.encode(sample_page()))?
+    let changed = item("item", 15)
+    assert thread_change(mut page, event_text(10, .ActivityItemUpdated(changed))?)? == .Applied
+    let overlap = HistoryPage { items: [item("later", 12)], next_cursor: .None, has_older_items: false }
+    assert (try prepend(mut page, "previous", overlap)) is .Err(.InvalidReply)
+    let earlier = HistoryPage { items: [item("earlier", 9)], next_cursor: .None, has_older_items: false }
+    assert prepend(mut page, "previous", earlier)?
+    assert page.projection.items[1].ordinal == 15 && page.cursor.sequence == 10
+}
+
+priv fn escape_row(text: str) -> str {
+    let escaped = text.replace(r#""row""#, r#""\u0072ow""#)
+    assert escaped.len() == text.len() + 5
+    escaped
+}
+
+test "the snapshot counts escaped row bytes exactly once with no charge for other fields" {
+    let page = sample_page()
+    let limit = raktar_wire.FIRST_PAGE_MAX_BYTES
+    page.projection.items = bounded_pair(limit - 5)
+    assert read_thread("t", escape_row(std.json.encode(page)))?.projection.items.len() == 2
+    page.projection.items = bounded_pair(limit - 4)
+    assert (try read_thread("t", escape_row(std.json.encode(page)))) is .Err(.TooLarge)
+}
+
+test "history rejects escaped row bytes over the limit even when decoded text fits" {
+    let request = history_request("t", "before")?
+    let limit = raktar_wire.HISTORY_PAGE_MAX_BYTES
+    let page = HistoryPage { items: bounded_pair(limit - 5), next_cursor: .None, has_older_items: false }
+    assert decode_history(request, escape_row(std.json.encode(page)))?.items.len() == 2
+    page.items = bounded_pair(limit - 4)
+    assert (try decode_history(request, escape_row(std.json.encode(page)))) is .Err(.TooLarge)
+}
+
+priv fn first_page(count: u64, starts: u64, people: u64) -> ThreadPage {
+    let page = sample_page()
+    page.projection.items = []
+    for i in 1..=count {
+        let row = item("row-$i", i)
+        if i <= starts {
+            row.body.role = .Some(.User)
+            if i > people { row.body.maker = .Agent }
+            row.run_id = .Some("run-$i")
+            page.projection.runs.push(raktar_messages.RunRecord {
+                thread_id: "t", run_id: "run-$i", ordinal: i, user_message_id: "m-row-$i",
+                status: .Completed, provider_id: "local", model: "default", requested_at: 1,
+                started_at: .Some(2), completed_at: .Some(3),
+            })
+        }
+        page.projection.items.push(row)
+    }
+    page
+}
+
+test "a snapshot with no run started by a person stops at seventy five rows" {
+    assert read_thread("t", std.json.encode(first_page(75, 0, 0)))?.projection.items.len() == 75
+    assert (try read_thread("t", std.json.encode(first_page(76, 0, 0)))) is .Err(.TooLarge)
+    assert (try read_thread("t", std.json.encode(first_page(76, 1, 0)))) is .Err(.TooLarge)
+    let steer = first_page(76, 1, 1)
+    steer.projection.runs[0].user_message_id = "previous"
+    assert (try read_thread("t", std.json.encode(steer))) is .Err(.TooLarge)
+}
+
+test "a snapshot counts run starts separately from steering messages and other rows" {
+    let full = first_page(500, 150, 10)
+    full.projection.items[150].body.role = .Some(.User)
+    full.projection.items[150].run_id = .Some("run-150")
+    assert read_thread("t", std.json.encode(full))?.projection.items.len() == 500
+    assert (try read_thread("t", std.json.encode(first_page(501, 1, 1)))) is .Err(.TooLarge)
+    assert (try read_thread("t", std.json.encode(first_page(151, 151, 1)))) is .Err(.TooLarge)
+    assert (try read_thread("t", std.json.encode(first_page(11, 11, 11)))) is .Err(.TooLarge)
+}
+
+priv fn future_activity(text: str) -> str {
+    let known = std.json.encode(raktar_messages.ActivityItemType.Message)
+    let changed = text.replace("\"type\":$known", r#""type":"future_activity""#)
+    assert changed != text
+    changed
+}
+
+test "an unknown activity advances the thread cursor and the same subscription receives the next update" {
+    let book = online()?
+    let topic = Topic.Thread("t")
+    book.watch(topic, 1)?
+    let active = book.status(topic).id
+    let _ = incoming(mut book, topic, .Snapshot, std.json.encode(sample_page()))?
+    let future = future_activity(event_text(10, .ActivityItemUpdated(item("extra", 11)))?)
+    assert incoming(mut book, topic, .Update, future)? is .Ignored
+    assert book.status(topic).id == active && book.status(topic).cursor is .Some(c) && c.sequence == 10
+    assert book.thread("t") is .Some(p) && p.cursor.sequence == 10 && p.projection.items.len() == 1
+    assert incoming(mut book, topic, .Update, delta(11, 3))? is .Changed(_)
+    assert book.thread("t") is .Some(p) && p.cursor.sequence == 11 && p.projection.items[0].body.text == .Some("a𐐷b")
+}
+
+test "unknown activity still requires the event sequence and thread identity" {
+    let page = sample_page()
+    let valid = event_text(10, .ActivityItemUpdated(item()))?
+    let future = future_activity(valid)
+    let wrong = future.replace(r#""stream":"t""#, r#""stream":"elsewhere""#)
+    assert (try thread_change(mut page, wrong)) is .Err(_)
+    assert (try thread_change(mut page, future.replace("cursor\":10", "cursor\":11"))) is .Err(_)
+    let malformed = valid.replace(r#""ordinal":10"#, r#""ordinal":"bad""#)
+    assert (try thread_change(mut page, malformed)) is .Err(_)
+    assert page.cursor.sequence == 9
+}
+
+test "snapshots and older pages skip unknown activity without skipping their page tokens" {
+    let sample = sample_page()
+    sample.projection.items.push(plan_row("kept", 12, "plan"))
+    let page = read_thread("t", future_activity(std.json.encode(sample)))?
+    assert page.projection.items.len() == 1 && page.projection.items[0].item_id == "kept"
+    let overlap = HistoryPage { items: [item("later", 11)], next_cursor: .None, has_older_items: false }
+    assert (try prepend(mut page, "previous", overlap)) is .Err(.InvalidReply)
+    let request = history_request("t", "previous")?
+    let older = HistoryPage { items: [item("unknown", 3)], next_cursor: .Some("next"), has_older_items: true }
+    let skipped = decode_history(request, future_activity(std.json.encode(older)))?
+    assert skipped.items.is_empty() && prepend(mut page, "previous", skipped)?
+    assert page.older_page_token == .Some("next") && page.projection.items.len() == 1
+    let stale = HistoryPage { items: [item("overlap", 4)], next_cursor: .None, has_older_items: false }
+    assert (try prepend(mut page, "next", stale)) is .Err(.InvalidReply)
+    let last = HistoryPage { items: [item("first", 1)], next_cursor: .None, has_older_items: false }
+    assert prepend(mut page, "next", last)?
+    assert page.projection.items.len() == 2 && page.projection.items[0].item_id == "first"
+}
+
+priv fn access_book() -> Streams fails { Failure } {
+    let book = online()?
+    book.watch(.Access, 1)?
+    let current = AccessSession {
+        access_session_id: "this", kind: .Remote, scopes: [.SessionsRead], connected: true, current: true,
+        issued_at: 1, expires_at: 90,
+    }
+    let rows = Access { revision: 1, invitations: [], sessions: [current] }
+    let _ = incoming(mut book, .Access, .Snapshot, std.json.encode(rows), 2)?
+    assert book.access is .Some(a) && a.sessions.len() == 1
+    book
+}
+
+test "a downgrade clears session rows after the last access reader leaves" {
+    let book = access_book()?
+    book.release(.Access, 3)?
+    grant_streams(mut book, [.StateRead], 4)?
+    assert book.access.is_none()
+    book.watch(.Access, 5)?
+    assert book.status(.Access).reason == .Some(.MissingScope) && book.access.is_none()
+    grant_streams(mut book, [.StateRead, .SessionsRead], 6)?
+    assert book.status(.Access).id.is_some() && book.access.is_none()
+}
+
+test "a scope denial on the active access subscription clears its previous session rows" {
+    let book = access_book()?
+    let error = raktar_wire.ErrorPayload {
+        tag: .ScopeDenied, message: "Denied", details: raktar_wire.ErrorDetails { required_scope: .Some(.SessionsRead) },
+    }
+    let _ = incoming(mut book, .Access, .Error, error.encode())?
+    assert book.status(.Access).reason == .Some(.MissingScope)
+    assert book.access.is_none()
+}
+
+priv fn with_history(count: u64, runs: u64, people: u64, earlier: bool) -> bool fails { Failure } {
+    let page = first_page(count, runs, people)
+    let older = HistoryPage {
+        items: page.projection.items.clone(), has_older_items: earlier, next_cursor: if earlier { .Some("next") } else { .None },
+    }
+    page.projection.items = [item("current", count + 1)]
+    prepend(mut page, "previous", older)?
+}
+
+test "history counts starts using the run records of its thread" {
+    assert with_history(300, 300, 40, false)?
+    assert (try with_history(301, 301, 1, false)) is .Err(.TooLarge)
+    assert (try with_history(41, 41, 41, false)) is .Err(.TooLarge)
+}
+
+test "only the last history page can rule out an earlier start by a person" {
+    assert with_history(150, 0, 0, false)?
+    assert with_history(151, 0, 0, true)?
+    assert (try with_history(151, 0, 0, false)) is .Err(.TooLarge)
+}
+
+test "local history positions and deferred updates cannot enter the wire record" {
+    let page = read_thread("t", std.json.encode(sample_page()))?
+    let pending = item("pending", 1, "hidden")
+    assert thread_change(mut page, event_text(10, .ActivityItemUpdated(pending))?)? == .Applied
+    let wire = std.json.encode(page)
+    assert !wire.contains("deferred") && !wire.contains("hidden") && !wire.contains("boundary")
+    let payload = "{\"boundary\":{\"ordinal\":99,\"id\":\"wrong\"},${wire[1..]}"
+    let decoded = read_thread("t", payload)?
+    let overlap = HistoryPage { items: [item("later", 12)], next_cursor: .None, has_older_items: false }
+    assert (try prepend(mut decoded, "previous", overlap)) is .Err(.InvalidReply)
+    let older = decode_history(history_request("t", "previous")?, std.json.encode(overlap))?
+    assert !std.json.encode(older).contains("range")
+}

@@ -49,9 +49,12 @@ priv fn cancel_flight(move flight: Flight) {
 }
 
 priv fn cancel_obsolete(mut client: Driver, all: bool) {
+    if client.owner.is_some() && client.supervisor.dial != client.owner && client.supervisor.socket != client.owner {
+        stop_writes(mut client)
+    }
     let pending = std.mem.take(mut client.flights)
     pending.drain_with({ move flight =>
-        if all || find_job(client.supervisor, flight.id).is_none() {
+        if all || (client.owner != .Some(flight.id) && find_job(client.supervisor, flight.id).is_none()) {
             cancel_flight(move flight)
         } else {
             client.flights.push(move flight)

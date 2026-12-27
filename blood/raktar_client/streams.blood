@@ -123,6 +123,7 @@ priv fn subscribe(mut book: Streams, i: u64, now: u64) fails { Failure } {
         if !book.verified { return }
         let .Some(scopes) = book.granted else { return }
         if !raktar_wire.has_scope(scopes, stream.required_scope()) {
+            if topic is .Access { book.access = .None }
             book.feeds[i].state.phase = .Failed
             book.feeds[i].state.reason = .Some(.MissingScope)
             return
@@ -168,14 +169,14 @@ priv fn socket_started(mut book: Streams, expected: str, now: u64) fails { Failu
 }
 
 priv fn grant_streams(mut book: Streams, scopes: [raktar_wire.Scope], now: u64) fails { Failure } {
-    if !raktar_wire.has_scope(scopes, .StateRead) { fail .MissingScope }
+    let state = raktar_wire.has_scope(scopes, .StateRead)
+    let access = raktar_wire.has_scope(scopes, .SessionsRead)
+    if !state || !access { book.access = .None }
+    if !state { fail .MissingScope }
     book.granted = .Some([scope for scope in scopes])
     for i in 0..book.feeds.len() {
         if book.feeds[i].readers == 0 || book.feeds[i].state.phase == .Deleted { continue }
-        if book.feeds[i].topic is .Access && !raktar_wire.has_scope(scopes, .SessionsRead) {
-            unsubscribe(mut book, i)?
-            book.access = .None
-        }
+        if book.feeds[i].topic is .Access && !access { unsubscribe(mut book, i)? }
         if book.feeds[i].state.phase != .Retrying { subscribe(mut book, i, now)? }
     }
 }

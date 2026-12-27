@@ -46,6 +46,7 @@ pub struct Supervisor {
     priv checked: Vec<CheckedRoute> = []
     priv active: Option<Binding> = .None
     priv refused_routes: Set<str> = Set.new<str>()
+    priv withdrawn: Vec<raktar_device.StoredRoute> = []
     priv denied: Vec<Denied> = []
     priv base: str = ""
     priv token: Option<Token> = .None
@@ -127,13 +128,13 @@ pub fn Supervisor.ready(mut client: Supervisor, port: u16, startup_token: str) f
     client.local.port = port
     client.local.startup = .Some(startup_token.clone())
     client.base = "http://127.0.0.1:$port"
-    if changed || client.state != .Failed { reconnect(mut client) }
+    if changed || client.state != .Failed { reconnect(mut client, true) }
 }
 
 pub fn Supervisor.process_ended(mut client: Supervisor) {
     if client.entry.is_some() { return }
     client.local.startup = .None
-    reset_connection(mut client, false)
+    reset_connection(mut client, true)
     if client.state != .Failed {
         client.state = if client.local.port == 0 { .Connecting } else { .Reconnecting }
         client.reason = .None
@@ -142,11 +143,11 @@ pub fn Supervisor.process_ended(mut client: Supervisor) {
 
 pub fn Supervisor.retry(mut client: Supervisor)
     needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
-    if client.state == .NotConnected {
-        let .Some(id) = client.identity else { fail .InvalidRequest }
-        let saved = load_store(client.store)?
-        let .Ok(next) = try saved.set_enabled(id, true) else { fail .Storage }
-        client.entry = find_entry(next, id)
+    if client.entry.is_some() {
+        retry_entry(mut client)?
+        if client.state == .NotConnected { return }
+    } else if client.state == .NotConnected {
+        fail .InvalidRequest
     }
     if client.local.revoked { return }
     // A clock correction can make this key usable again. Other denials stay with the credential.
@@ -155,7 +156,7 @@ pub fn Supervisor.retry(mut client: Supervisor)
         i -= 1
         if client.denied[i].reason == .ClockDifference { remove_at(mut client.denied, i) }
     }
-    reconnect(mut client, client.state == .Reconnecting)
+    reconnect(mut client, client.state is .Connected | .Reconnecting)
 }
 
 pub fn Supervisor.network_changed(mut client: Supervisor) {
@@ -175,7 +176,7 @@ pub fn Supervisor.refresh(mut client: Supervisor, entry: raktar_device.Environme
         if client.refused_routes.contains(route.route_id) { let _ = marks.insert(route.route_id.clone()) }
     }
     client.refused_routes = marks
-    reconnect(mut client)
+    reconnect(mut client, entry.enabled)
     if !entry.enabled { client.state = .NotConnected }
 }
 
@@ -227,9 +228,13 @@ priv fn start_attempt(mut client: Supervisor, now: Time) needs { raktar_device.S
     client.first = false
     client.stage = .Choosing
     if probing(client.attempt) && client.entry is .Some(entry) {
-        let addresses = [route.address.clone() for route in entry.routes]
-        for i in 0..addresses.len() {
-            enqueue(mut client, .Probe(i), addresses[i], get(CARD_PATH, PROBE_MS)?, now)
+        let routes = entry.routes.clone()
+        for i in 0..routes.len() {
+            if client.withdrawn.contains(routes[i]) {
+                client.attempt.probes[i].used = true
+                continue
+            }
+            enqueue(mut client, .Probe(i), routes[i].address, get(CARD_PATH, PROBE_MS)?, now)
         }
     }
 }
@@ -266,6 +271,7 @@ priv fn accept_card(mut client: Supervisor, index: u64, card: Profile, now: Time
 priv fn connect_checked(mut client: Supervisor, index: u64, now: Time) fails { Failure } {
     let .Some(entry) = client.entry else { fail .InvalidRequest }
     let selected = bind_route(entry, index)?
+    if client.withdrawn.contains(selected.route) { fail .NoCredential }
     client.base = selected.route.address.clone()
     client.token = .Some(Token { value: selected.token.token.clone(), expires: selected.token.expires_at ?? 0 })
     client.active = .Some(selected)

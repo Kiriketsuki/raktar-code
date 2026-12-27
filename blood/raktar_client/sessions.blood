@@ -133,7 +133,7 @@ priv fn renewal_failed(mut client: Supervisor, error: Refusal, now: Time) {
     for job in held { finish(mut client, job, .Failed(error.clone())) }
     let reason = error.reason
     if client.token is .Some(token) {
-        if reason.temporary() {
+        if reason.temporary() || reason == .Storage {
             let expired = now.seconds >= token.expires
             let delay = if expired { EXPIRED_RETRY_MS } else { RENEW_RETRY_MS }
             client.renew_at = .Some(now.ms + delay)
@@ -141,9 +141,11 @@ priv fn renewal_failed(mut client: Supervisor, error: Refusal, now: Time) {
                 if (try request_pass(mut client, now)) is .Err(problem) { failed_route(mut client, problem, now) }
                 return
             }
-        } else {
+        } else if error.status != 0 {
             let digest = raktar_crypto.sha256_hex(token.value)
             client.denied.push(Denied { digest, reason })
+        } else {
+            client.renew_at = .Some(now.ms + RENEW_RETRY_MS)
         }
     }
     if client.stage != .Online { failed_route(mut client, reason, now) }

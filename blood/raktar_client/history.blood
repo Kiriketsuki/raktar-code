@@ -1,0 +1,99 @@
+namespace raktar_client
+
+// A live row can change ordinal. History still starts at the original server position.
+priv fn remember_boundary(mut page: ThreadPage) {
+    if page.has_older_items && page.boundary.is_none() && !page.projection.items.is_empty() {
+        page.boundary = .Some(row_key(page.projection.items[0]))
+    }
+}
+
+priv fn before_boundary(page: ThreadPage, row: raktar_messages.ActivityItemRecord) -> bool {
+    let .Some(edge) = page.boundary else { return false }
+    precedes(row_key(row), edge)
+}
+
+priv fn page_range(older: HistoryPage) -> RowRange {
+    if older.range.count > 0 || older.items.is_empty() { return older.range.clone() }
+    RowRange {
+        first: .Some(row_key(older.items[0])), last: .Some(row_key(older.items[older.items.len() - 1])),
+        count: older.items.len(),
+    }
+}
+
+priv fn newer_row(page: ThreadPage, row: raktar_messages.ActivityItemRecord)
+    -> raktar_messages.ActivityItemRecord {
+    if row.item_type == .Plan {
+        for plan in page.projection.plans {
+            if plan.item_id == row.item_id && plan.updated_at >= row.updated_at { return plan.clone() }
+        }
+    } else {
+        for saved in page.deferred {
+            if saved.item_id == row.item_id && saved.updated_at >= row.updated_at { return saved.clone() }
+        }
+    }
+    row.clone()
+}
+
+priv fn merge_older(mut page: ThreadPage, older: HistoryPage) fails { Failure } {
+    let incoming = Set.new<str>()
+    let items: Vec<raktar_messages.ActivityItemRecord> = []
+    let moved = false
+    for row in older.items {
+        let _ = incoming.insert(row.item_id.clone())
+        let latest = newer_row(page, row)
+        if latest.ordinal != row.ordinal { moved = true }
+        items.push(move latest)
+    }
+    for row in page.projection.items {
+        if incoming.contains(row.item_id) { fail .InvalidReply }
+    }
+    for row in items {
+        if row.item_type == .Plan { update_item(mut page.projection.plans, row) }
+    }
+    let held = move page.deferred
+    page.deferred = []
+    for row in move held {
+        if incoming.contains(row.item_id) { continue }
+        if older.has_older_items { page.deferred.push(move row) }
+        else {
+            items.push(move row)
+            moved = true
+        }
+    }
+    let visible = move page.projection.items
+    if !items.is_empty() && !visible.is_empty() && !(item_order(items[items.len() - 1], visible[0]) is .Less) {
+        moved = true
+    }
+    for row in move visible { items.push(move row) }
+    if moved { items.sort_by { a, b => item_order(a, b) } }
+    page.projection.items = move items
+}
+
+priv fn prepend(mut page: ThreadPage, token: str, older: HistoryPage) -> bool fails { Failure } {
+    if page.older_page_token != .Some(token.clone()) { return false }
+    validate_older(older.next_cursor, older.has_older_items)?
+    validate_items(older.items, page.projection.thread.thread_id)?
+    let range = page_range(older)
+    history_limits(page.projection, older, range.count)?
+    if older.has_older_items && (range.count == 0 || older.next_cursor == page.older_page_token) { fail .InvalidReply }
+    remember_boundary(mut page)
+    if page.boundary is .Some(edge) && range.last is .Some(last) && !precedes(last, edge) { fail .InvalidReply }
+    merge_older(mut page, older)?
+    page.boundary = range.first
+    page.older_page_token = older.next_cursor.clone()
+    page.has_older_items = older.has_older_items
+    true
+}
+
+priv fn update_activity(mut page: ThreadPage, row: raktar_messages.ActivityItemRecord) {
+    let hidden = page.has_older_items && !page.projection.items.any({ item => item.item_id == row.item_id })
+    if row.item_type == .Plan {
+        let known = page.projection.plans.any({ item => item.item_id == row.item_id })
+        update_item(mut page.projection.plans, row)
+        if hidden && (known || before_boundary(page, row)) { return }
+    } else if hidden && (before_boundary(page, row) || page.deferred.any({ item => item.item_id == row.item_id })) {
+        update_item(mut page.deferred, row)
+        return
+    }
+    update_item(mut page.projection.items, row)
+}

@@ -1,0 +1,66 @@
+namespace raktar_engine
+
+priv fn receive(mut inbox: Inbox) -> Option<Submission> {
+    if !inbox.waiting.is_empty() { return (try inbox.waiting.pop()).ok() }
+    (try inbox.requests.recv()).ok()
+}
+
+// Read one snapshot of the queued requests and preserve their order on the stack.
+priv fn collect_waiting(mut inbox: Inbox) {
+    let queued = inbox.requests.len()
+    if queued == 0 { return }
+    inbox.waiting.reverse()
+    for _ in 0..queued {
+        let .Ok(item) = inbox.requests.try_recv() else { break }
+        inbox.waiting.push(move item)
+    }
+    inbox.waiting.reverse()
+}
+
+// Validate the revoke with the proposed proof already spent. A denied revoke cannot block a start.
+priv fn concurrent_revoke(mut engine: Engine, start: Work, revoke: Work) -> bool fails { EngineError } {
+    let .Access(id, now, .Join(input, fresh, .Ordered)) = start else { return false }
+    let .Access(other, at, .RevokeOthers(caller)) = revoke else { return false }
+    let .Ok(start_id) = try checked_id(id) else { return false }
+    let .Ok(revoke_id) = try checked_id(other) else { return false }
+    if start_id == revoke_id || engine.record(revoke_id)?.is_some() || engine.record(start_id)?.is_some() { return false }
+    let seconds = std.i64.div_floor(now, MS_PER_SECOND)
+    let grant = raktar_sessions.remote_session_start(engine.access.clone(), seconds, input, fresh.clone())
+    if grant.reply.is_err() { return false }
+    let seconds_at = std.i64.div_floor(at, MS_PER_SECOND)
+    let end = raktar_sessions.other_access_sessions_revoke(move grant.state, seconds_at, caller)
+    end.reply.is_ok()
+}
+
+// A read can spend a proof. A refused revoke without a proof leaves access unchanged.
+priv fn access_boundary(engine: Engine, item: Work) -> bool {
+    let .Access(_, at, request) = item else { return false }
+    match request {
+        .Own(caller) | .Authenticate(caller, _) => caller.proof.is_some(),
+        .RevokeOthers(caller) if caller.proof.is_none() => {
+            let seconds = std.i64.div_floor(at, MS_PER_SECOND)
+            raktar_sessions.other_access_sessions_revoke(engine.access.clone(), seconds, caller).reply.is_ok()
+        },
+        _ => true,
+    }
+}
+
+priv fn order(mut engine: Engine, mut inbox: Inbox, mut first: Submission) fails { EngineError } {
+    if !(first.request is .Access(_, _, .Join(_, _, .Ordered)) | .Access(_, _, .RevokeOthers(_))) { return }
+    collect_waiting(mut inbox)
+    let index = inbox.waiting.len()
+    while index > 0 {
+        index -= 1
+        if concurrent_revoke(mut engine, inbox.waiting[index].request, first.request)? {
+            let .Ok(start) = try inbox.waiting.remove(index) else { fail EngineError.InvalidRequest }
+            let revoke = std.mem.replace(mut first, move start)
+            inbox.waiting.push(move revoke)
+        } else if !concurrent_revoke(mut engine, first.request, inbox.waiting[index].request)? {
+            if access_boundary(engine, inbox.waiting[index].request) { break }
+            continue
+        }
+        let .Access(id, at, .Join(input, fresh, _)) = first.request else { fail EngineError.InvalidRequest }
+        first.request = .Access(id.clone(), at, .Join(input.clone(), fresh.clone(), .RevokeOthers))
+        break
+    }
+}

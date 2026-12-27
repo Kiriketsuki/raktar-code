@@ -1,0 +1,111 @@
+namespace raktar_engine
+
+pub enum Work {
+    Command(str, raktar_messages.Command, raktar_core.DecisionFacts),
+    Observe(Observation, raktar_core.DecisionFacts),
+    Admit(str, raktar_messages.Command, raktar_core.DecisionFacts),
+    CommitCall(Admission, raktar_core.DecisionFacts),
+    WithdrawCall(Admission),
+    Claim(str, str, raktar_core.DecisionFacts),
+    Resolve(str, str, Resolution, i64),
+    Access(str, i64, AccessRequest),
+    AccessSnapshot(str, i64),
+    SubscribeAccess(str, i64),
+    ExpiredSockets(i64),
+    Events(raktar_store.EventRange),
+}
+
+pub struct Submission {
+    pub ticket: u64,
+    pub request: Work,
+}
+
+pub enum Response {
+    Command(Outcome),
+    Admission(Admission),
+    Claim(Option<raktar_messages.FollowUpAction>),
+    Done,
+    Access(AccessReply),
+    AccessSnapshot(raktar_sessions.AccessSnapshot),
+    Subscription(raktar_sessions.AccessSnapshot, raktar_sessions.AccessSubscription),
+    ExpiredSockets(Vec<str>),
+    Events(raktar_store.EventPage),
+}
+
+pub trait Responses {
+    fn respond(mut s: Self, ticket: u64, move result: Result<Response, EngineError>)
+}
+
+pub linear struct Inbox {
+    priv requests: std.sync.Channel<Submission>,
+    priv slots: std.sync.Channel<()>,
+    priv waiting: Vec<Submission> = [],
+}
+
+pub fn Inbox.new(capacity: u64) -> Inbox fails { EngineError } {
+    if capacity == 0 { fail .InvalidRequest }
+    Inbox { requests: std.sync.Channel.new<Submission>(capacity), slots: std.sync.Channel.new<()>(capacity) }
+}
+
+pub fn Inbox.close(inbox: Inbox) {
+    inbox.slots.close()
+    inbox.requests.close()
+}
+
+pub fn Inbox.release(move inbox: Inbox) {
+    inbox.close()
+    let Inbox { requests, slots, .. } = move inbox
+    slots.release()
+    requests.release()
+}
+
+priv fn dispatch<O: ?Discard + Observer>(mut engine: Engine, move work: Work, mut observer: O)
+    -> Response needs { raktar_values.Storage } fails { EngineError } {
+    require_ready(engine.db)?
+    match move work {
+        .Command(id, cmd, input) => .Command(engine.session_command(id, cmd, input, mut observer)?),
+        .Observe(item, input) => .Command(engine.observe(item, input, mut observer)?),
+        .Admit(id, cmd, input) => .Admission(engine.admit(id, cmd, input)?),
+        .CommitCall(call_, input) => .Command(engine.commit_call(move call_, input, mut observer)?),
+        .WithdrawCall(call_) => {
+            engine.withdraw_call(move call_)?
+            .Done
+        },
+        .Claim(thread_id, owner, input) => .Claim(engine.claim(thread_id, owner, input)?),
+        .Resolve(id, owner, resolution, now_ms) => {
+            engine.resolve(id, owner, resolution, now_ms)?
+            .Done
+        },
+        .Access(id, now_ms, request) => .Access(engine.apply_access(id, now_ms, move request, mut observer)?),
+        .AccessSnapshot(id, now_ms) => .AccessSnapshot(engine.access_snapshot(id, now_ms)?),
+        .SubscribeAccess(id, now_ms) => {
+            let (snapshot, stream) = engine.subscribe_access(id, now_ms)?
+            .Subscription(snapshot, stream)
+        },
+        .ExpiredSockets(now_ms) => .ExpiredSockets(engine.expired_sockets(now_ms)),
+        .Events(filter) => .Events(engine.events(move filter)?),
+    }
+}
+
+pub fn Engine.step<O: ?Discard + Observer + Responses>(mut engine: Engine, mut inbox: Inbox, mut observer: O)
+    -> bool needs { Storage } {
+    let .Some(submission) = receive(mut inbox) else { return false }
+    if inbox.slots.try_recv().is_err() {
+        observer.respond(submission.ticket, .Err(.InvalidRecord))
+        return true
+    }
+    if (try order(mut engine, mut inbox, mut submission)) is .Err(error) {
+        observer.respond(submission.ticket, .Err(error.clone()))
+        return true
+    }
+    let Submission { ticket, request } = move submission
+    let result = try dispatch(mut engine, move request, mut observer)
+    observer.respond(ticket, move result)
+    true
+}
+
+// Closing the send side drains queued work before the writer exits.
+pub fn Engine.serve<O: ?Discard + Observer + Responses>(mut engine: Engine, mut inbox: Inbox, mut observer: O)
+    needs { Storage } {
+    while engine.step(mut inbox, mut observer) {}
+}

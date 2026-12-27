@@ -111,8 +111,8 @@ jobs:
         run: |
           set -euo pipefail
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
-          # It also runs 53 crypto tests, 52 fake agent tests, 114 message tests, 59 store tests and 45 tool key tests.
-          # The sessions package adds 68 tests.
+          # It also runs 53 crypto tests, 52 fake agent tests, 114 message tests and 67 store tests.
+          # The sessions package adds 73 tests.
           # Run the ACP tests separately and in the workspace.
           # The host package adds 50 tests on Linux. The path package adds 57.
           # The transport package adds 42 tests.
@@ -123,7 +123,8 @@ jobs:
           # The stream package adds 65 tests.
           # The values package adds 45 tests.
           git_tests=62
-          store_tests=59
+          store_tests=67
+          session_tests=73
           runtime_tests=80
           tool_key_tests=45
           acp_tests=306
@@ -137,7 +138,8 @@ jobs:
           view_tests=238
           stream_tests=65
           value_tests=45
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 50 + 57 + git_tests + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests))
+          engine_tests=89
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + session_tests + 50 + 57 + git_tests + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests + engine_tests))
           run_tests() {
             local expected=$1
             shift
@@ -162,6 +164,7 @@ jobs:
             run_tests "$verification_tests" raktar_checks
             run_tests "$git_tests" raktar_git
             run_tests "$store_tests" raktar_store
+            run_tests "$session_tests" raktar_sessions
             run_tests "$runtime_tests" raktar_runtime
             run_tests "$tool_key_tests" raktar_tool_keys
             run_tests "$acp_tests" raktar_provider_acp
@@ -182,6 +185,7 @@ jobs:
             run_tests "$view_tests" raktar_view
             run_tests "$stream_tests" raktar_streams
             run_tests "$value_tests" raktar_values
+            run_tests "$engine_tests" raktar_engine
             # Native UI tests use the pinned host packages in a separate workspace.
             targets=()
             for manifest in */package.blood; do
@@ -402,10 +406,10 @@ jobs:
           $report
           if ($report -cne 'Passed 496 of 496 approval cases.') { throw 'Incomplete approval suite' }
           Test-BloodPackage raktar_messages 114
-          Test-BloodPackage raktar_store 59
+          Test-BloodPackage raktar_store 67
           Test-BloodPackage raktar_runtime 78
           Test-BloodPackage raktar_tool_keys 45
-          Test-BloodPackage raktar_sessions 68
+          Test-BloodPackage raktar_sessions 73
           Test-BloodPackage raktar_host 58
           Test-BloodPackage raktar_paths 62
           Test-BloodPackage raktar_git 62
@@ -420,6 +424,7 @@ jobs:
           Test-BloodPackage raktar_view 238
           Test-BloodPackage raktar_streams 65
           Test-BloodPackage raktar_values 45
+          Test-BloodPackage raktar_engine 89
       - name: Run native UI tests on Windows
         working-directory: blood
         env:

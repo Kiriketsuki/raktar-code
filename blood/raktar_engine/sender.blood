@@ -1,0 +1,39 @@
+namespace raktar_engine
+
+// A request keeps its slot while the writer scans the inbox for a concurrent access change.
+pub linear struct Sender {
+    priv requests: std.sync.Sink<Submission>,
+    priv slots: std.sync.Sink<()>,
+}
+
+pub fn Inbox.sender(inbox: Inbox) -> Sender {
+    Sender { requests: inbox.requests.sink(), slots: inbox.slots.sink() }
+}
+
+pub fn Sender.share(sender: Sender) -> Sender {
+    Sender { requests: sender.requests.share(), slots: sender.slots.share() }
+}
+
+pub fn Sender.release(move sender: Sender) {
+    let Sender { requests, slots } = move sender
+    slots.release()
+    requests.release()
+}
+
+pub fn Sender.close(sender: Sender) {
+    sender.slots.close()
+    sender.requests.close()
+}
+
+pub fn Sender.send(sender: Sender, move item: Submission) -> Result<(), std.sync.SendError<Submission>> {
+    if sender.slots.send(()).is_err() { return .Err(.Closed { item }) }
+    sender.requests.send(move item)
+}
+
+pub fn Sender.try_send(sender: Sender, move item: Submission) -> Result<(), std.sync.SendError<Submission>> {
+    match sender.slots.try_send(()) {
+        .Ok(_) => sender.requests.try_send(move item),
+        .Err(.Closed { .. }) => .Err(.Closed { item }),
+        .Err(.Full { .. }) => .Err(.Full { item }),
+    }
+}

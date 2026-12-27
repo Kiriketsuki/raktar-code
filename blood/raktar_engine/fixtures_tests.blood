@@ -1,0 +1,76 @@
+namespace raktar_engine
+
+priv bundle TestHost = {
+    std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Threads.Live, raktar_values.LiveStorage,
+}
+
+priv struct Trace {
+    migrations: Vec<raktar_store.MigrationReport> = [],
+    generations: Vec<raktar_store.Cursor> = [],
+    events: Vec<raktar_store.Event> = [],
+    updates: Vec<raktar_sessions.AccessUpdate> = [],
+    closed: Vec<str> = [],
+    warnings: Vec<Warning> = [],
+    started: bool = false,
+    recovery: Option<raktar_store.Recovery> = .None,
+    answers: Vec<(u64, Result<Response, EngineError>)> = [],
+}
+
+impl Observer for Trace {
+    fn report(mut t: Self, step: Migration) { t.migrations.push(step.step.clone()) }
+
+    fn ready(mut t: Self, info: Ready) {
+        assert !t.generations.is_empty() && info.settings.foreign_keys == 1
+        t.recovery = .Some(info.recovery)
+        t.started = true
+    }
+
+    fn publish(mut t: Self, generation: Generation, change: Publication) {
+        let cursor = generation.snapshot.cursor
+        if !t.generations.is_empty() { assert cursor.generation > t.generations[t.generations.len() - 1].generation }
+        t.generations.push(cursor)
+        for event in change.events {
+            assert event.seq <= cursor.latest_sequence
+            if !t.events.is_empty() { assert event.seq == t.events[t.events.len() - 1].seq + 1 }
+            t.events.push(event.clone())
+        }
+        for update in change.updates { t.updates.push(update.clone()) }
+        for id in change.close_sessions { t.closed.push(id.clone()) }
+    }
+
+    fn warning(mut t: Self, problem: Warning) { t.warnings.push(problem) }
+}
+
+priv fn boot(root: str, now_ms: i64 = 1) -> Startup {
+    Startup {
+        root: root.clone(), path: std.path.join(root, "state.db"), environment_id: "home",
+        now_ms, source_id: "boot-$now_ms",
+    }
+}
+
+priv fn facts(now: i64) -> raktar_core.DecisionFacts {
+    raktar_core.DecisionFacts {
+        now, source_id: "source-$now", thread_id: "thread-$now", message_id: "message-$now",
+        run_id: "run-$now", attempt_id: "attempt-$now", conversation_id: "conversation",
+        providers: [raktar_core.ProviderFacts { provider_id: "local", models: ["plain"], steering: .Active }],
+    }
+}
+
+priv fn command(id: str, body: raktar_messages.CommandBody) -> raktar_messages.Command {
+    raktar_messages.Command { command_id: id.clone(), body: body.clone() }
+}
+
+priv fn project(id: str = "p") -> raktar_messages.Command {
+    command("project-$id", .CreateProject { project_id: id.clone(), title: "Project", workspace_root: "/$id" })
+}
+
+priv fn thread(id: str = "t", first: Option<raktar_messages.FirstMessage> = .None) -> raktar_messages.Command {
+    command("create-$id", .CreateThread {
+        project_id: "p", thread_id: .Some(id.clone()), title: "Thread", provider_id: "local", model: "plain",
+        permission_mode: .RoutineActions, work_style: .NormalWork, first_message: first.clone(),
+    })
+}
+
+priv fn send(id: str, delivery: raktar_messages.DeliveryChoice = .Automatic) -> raktar_messages.Command {
+    command("send-$id", .SendMessage { thread_id: "t", message_id: id.clone(), text: "Text $id", delivery })
+}

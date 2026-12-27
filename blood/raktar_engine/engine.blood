@@ -1,0 +1,154 @@
+namespace raktar_engine
+
+pub struct Startup {
+    pub root: str,
+    pub path: str,
+    pub environment_id: str,
+    pub now_ms: i64,
+    pub source_id: str,
+    pub pending_only: bool = false,
+}
+
+pub struct Ready {
+    pub settings: raktar_store.Settings,
+    pub recovery: raktar_store.Recovery,
+    pub settings_rejected: bool = false,
+}
+
+pub enum EngineError {
+    Store(raktar_store.StoreError),
+    Decision(raktar_core.DecisionError),
+    Values(raktar_values.ValueError),
+    Codec(raktar_messages.CodecError),
+    InvalidRecord,
+    InvalidRequest,
+    WorkerUnavailable,
+    RejectedSettings,
+    Access(str),
+    InactiveSession,
+}
+
+@derive(Copy)
+pub enum Warning {
+    Values(raktar_values.Warning),
+    RejectedSettings,
+    UnreadableHistory,
+    DroppedBindings(u64),
+}
+
+pub struct Publication {
+    pub events: Vec<raktar_store.Event> = [],
+    pub updates: Vec<raktar_sessions.AccessUpdate> = [],
+    pub close_sessions: Vec<str> = [],
+}
+
+pub trait Observer {
+    fn report(mut s: Self, step: Migration)
+    fn publish(mut s: Self, view_: Generation, change: Publication)
+    fn ready(mut s: Self, info: Ready)
+    fn warning(mut s: Self, problem: Warning)
+}
+
+pub struct Outcome {
+    pub outcome_sequence: u64,
+    pub events: Vec<raktar_messages.EventEnvelope> = [],
+    pub reply: Option<raktar_messages.CommandReply> = .None,
+    pub repeated: bool = false,
+    pub cancelled_count: i64 = 0,
+}
+
+pub linear struct Engine {
+    priv db: Database,
+    priv root: str,
+    priv environment_id: str,
+    priv current: raktar_store.Snapshot,
+    priv state: raktar_core.CoreState,
+    priv access: raktar_sessions.AccessState,
+    priv groups: Vec<CallGroup> = [],
+    priv last_ticket: u64 = 0,
+}
+
+pub fn Engine.snapshot(engine: Engine) -> raktar_store.Snapshot {
+    engine.current.share()
+}
+
+pub fn Engine.events(mut engine: Engine, move filter: raktar_store.EventRange)
+    -> raktar_store.EventPage fails { EngineError } {
+    let .Events(page) = exchange(engine.db, .Events(move filter))? else { fail EngineError.InvalidRecord }
+    page
+}
+
+pub fn Engine.record(mut engine: Engine, id: str) -> Option<raktar_store.CommandRecord> fails { EngineError } {
+    let .Command(record) = exchange(engine.db, .ReadCommand(id.clone()))? else { fail EngineError.InvalidRecord }
+    record
+}
+
+priv fn release_engine(move engine: Engine) fails { EngineError } {
+    let Engine { db, current, .. } = move engine
+    current.release()
+    close_database(move db)?
+}
+
+priv fn connect<O: ?Discard + Observer>(config: Startup, move db: Database, mut observer: O)
+    -> (Engine, Ready) fails { EngineError } {
+    let info = try { await_open(db, mut observer)? } catch {
+        error => {
+            close_database(move db)?
+            fail error
+        },
+    }
+    let current = try { take_snapshot(db)? } catch {
+        error => {
+            close_database(move db)?
+            fail error
+        },
+    }
+    let engine = Engine {
+        db, root: config.root.clone(), environment_id: config.environment_id.clone(), current,
+        state: raktar_core.empty_state(), access: raktar_sessions.AccessState {},
+    }
+    (move engine, info)
+}
+
+pub fn open<O: ?Discard + Observer>(config: Startup, mut observer: O)
+    -> Engine needs { std.sys.Threads, std.sys.Clock, raktar_values.Storage } fails { EngineError } {
+    if raktar_messages.trim_text(config.environment_id).is_empty() { fail .InvalidRequest }
+    let db = start_database(config)?
+    bootstrap(move db, mut observer)?
+}
+
+pub fn attach<O: ?Discard + Observer>(move port: Attachment, mut observer: O)
+    -> Engine needs { raktar_values.Storage } fails { EngineError } {
+    bootstrap(Database { port }, mut observer)?
+}
+
+priv fn bootstrap<O: ?Discard + Observer>(move db: Database, mut observer: O)
+    -> Engine needs { raktar_values.Storage } fails { EngineError } {
+    let config = db.port.config.clone()
+    if raktar_messages.trim_text(config.environment_id).is_empty() {
+        close_database(move db)?
+        fail .InvalidRequest
+    }
+    let (engine, ready) = connect(config, move db, mut observer)?
+    let change = try {
+        if engine.db.thread.is_none() {
+            ready.recovery.unreadable += validate_attached_actions(engine.db, config.now_ms)?
+        }
+        startup(mut engine, config, mut observer)?
+    } catch {
+        error => {
+            release_engine(move engine)?
+            fail error
+        },
+    }
+    ready.settings_rejected = engine.state.rejected
+    publish(engine, change, mut observer)
+    observer.ready(ready)
+    move engine
+}
+
+pub fn Engine.close<O: ?Discard + Observer>(move engine: Engine, mut observer: O)
+    needs { raktar_values.Storage } fails { EngineError } {
+    defer release_engine(move engine)?
+    if !engine.db.uncertain { sweep(engine, mut observer)? }
+}

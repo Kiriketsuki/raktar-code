@@ -1,0 +1,116 @@
+namespace raktar_engine
+
+// The store assigns the positions. Only the message codec interprets the body.
+@derive(std.Json)
+priv struct Columns {
+    event_sequence: i64,
+    event_id: str,
+    command_id: Option<str>,
+    stream: str,
+    stream_position: i64,
+    event_type: str,
+    schema_version: i64,
+    occurred_at: i64,
+    run_id: Option<str>,
+    turn_step_id: Option<str>,
+    @std.Json(raw)
+    payload: str,
+}
+
+priv fn decode_event(row: raktar_store.Event) -> raktar_messages.EventEnvelope fails { EngineError } {
+    if row.seq <= 0 || row.stream_position <= 0 || row.schema_version <= 0 { fail .InvalidRecord }
+    let doc = try std.json.Doc.parse_with(row.payload, max_depth: std.json.MAX_DEPTH - 1, surrogates: .Reject)
+    if !(doc is .Ok(parsed) && parsed.root().is_object()) { fail .InvalidRecord }
+    let text = std.json.encode(Columns {
+        event_sequence: row.seq, event_id: row.event_id.clone(), command_id: row.command_id.clone(),
+        stream: row.stream.clone(), stream_position: row.stream_position, event_type: row.event_type.clone(),
+        schema_version: row.schema_version, occurred_at: row.occurred_at,
+        run_id: row.run_id.clone(), turn_step_id: row.turn_step_id.clone(), payload: row.payload.clone(),
+    })
+    try { raktar_messages.decode_event(text)? } catch { error => fail EngineError.Codec(error) }
+}
+
+priv fn decode_events(rows: Vec<raktar_store.Event>) -> Vec<raktar_messages.EventEnvelope> fails { EngineError } {
+    let events: Vec<raktar_messages.EventEnvelope> = []
+    for row in rows { events.push(decode_event(row)?) }
+    events
+}
+
+@derive(std.Json)
+priv struct Payload {
+    @std.Json(raw)
+    payload: str,
+}
+
+priv fn payload_text(event: raktar_messages.EventEnvelope) -> str fails { EngineError } {
+    let text = try { raktar_messages.encode_event(event)? } catch { e => fail EngineError.Codec(e) }
+    let .Ok(frame) = try std.json.decode<Payload>(text) else { fail EngineError.InvalidRecord }
+    frame.payload
+}
+
+priv struct Location {
+    stream: str,
+    run_id: Option<str> = .None,
+    step: Option<str> = .None,
+}
+
+priv fn run_location(state: raktar_core.CoreState, run: str, fallback: str) -> Location {
+    for slot in state.runs {
+        if slot.record.run_id == run {
+            return Location { stream: slot.record.thread_id.clone(), run_id: .Some(run.clone()) }
+        }
+    }
+    Location { stream: fallback.clone(), run_id: .Some(run.clone()) }
+}
+
+priv fn active_location(state: raktar_core.CoreState, thread: str, move step: Option<str>) -> Location {
+    let result = Location { stream: thread.clone(), step }
+    if raktar_core.active_run(state, thread) is .Some(run) { result.run_id = .Some(run.record.run_id.clone()) }
+    result
+}
+
+priv fn location(state: raktar_core.CoreState, event: raktar_messages.DomainEvent, target: str) -> Location {
+    match event {
+        .RunCreated(run) | .RunStatusChanged(run) | .RunRecovered(run) | .MessageQueued(run) =>
+            return Location { stream: run.thread_id.clone(), run_id: .Some(run.run_id.clone()) },
+        .AttemptCreated(attempt) | .AttemptStatusChanged(attempt) => return run_location(state, attempt.run_id, target),
+        .TurnChanged(turn) => for slot in state.runs {
+            if slot.record.current_attempt == .Some(turn.attempt_id.clone()) {
+                return run_location(state, slot.record.run_id, target)
+            }
+        },
+        .QueueHoldChanged(hold) => return run_location(state, hold.run_id, target),
+        .QueuedMessageEdited(edit) => return run_location(state, edit.run_id, target),
+        .QueuedMessageRemoved(remove) => return run_location(state, remove.run_id, target),
+        .MessageSteered(_) => return active_location(state, target, .None),
+        .ActivityItemUpdated(item) => return Location { stream: item.thread_id.clone(), run_id: item.run_id.clone() },
+        .ActivityTextAppended(delta) => for row in state.open_items {
+            if row.item_id == delta.item_id { return run_location(state, row.run_id, target) }
+        },
+        .RequestOpened(row) | .RequestResolved(row) | .RequestExpired(row) | .RequestCancelled(row) =>
+            return active_location(state, row.thread_id, .Some(row.turn_step_id.clone())),
+        .StopRequested(stop) | .StopUnanswered(stop) | .EmergencyStopped(stop) =>
+            return Location { stream: stop.thread_id.clone(), run_id: stop.run_id.clone() },
+        .ThreadStatusChanged(row) => return Location { stream: row.thread_id.clone() },
+        .ThreadCreated(row) => return Location { stream: row.thread_id.clone() },
+        _ => (),
+    }
+    Location { stream: target.clone() }
+}
+
+priv fn new_event(state: raktar_core.CoreState, cmd: raktar_store.Command, event: raktar_messages.DomainEvent, index: u64)
+    -> raktar_store.NewEvent fails { EngineError } {
+    let here = location(state, event, cmd.target)
+    let frame = raktar_messages.EventEnvelope {
+        event_id: "event:${cmd.command_id}:$index", command_id: .Some(cmd.command_id.clone()),
+        stream: here.stream, run_id: here.run_id, turn_step_id: here.step,
+        event_sequence: 0, stream_position: 0, occurred_at: cmd.accepted_at, payload: event.clone(),
+    }
+    let payload = payload_text(frame)?
+    let event_type = frame.event_type()
+    raktar_store.NewEvent {
+        event_id: frame.event_id, stream: frame.stream, event_type, payload,
+        schema_version: frame.schema_version.to_i64(), occurred_at: frame.occurred_at,
+        run_id: frame.run_id, turn_step_id: frame.turn_step_id,
+    }
+}

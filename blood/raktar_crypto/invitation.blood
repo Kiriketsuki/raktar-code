@@ -59,5 +59,6 @@ pub fn invitation_digest(typed: str) -> [u8; 32] fails { InvitationError } {
 
 pub fn verify_invitation(typed: str, stored: [u8]) -> bool {
     let .Ok(digest) = try invitation_digest(typed) else { return false }
+    defer std.mem.volatile_zero_slice(mut digest)
     ct_eq_fixed(digest, stored)
 }

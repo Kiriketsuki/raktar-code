@@ -1,0 +1,17 @@
+Package {
+    name: "raktar_tool_helper"
+    version: "0.1.0"
+    entry: "raktar_tool_helper.main"
+    caps: [.Stdio, .Env, .Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: []
+    deps: [
+        Dep {
+            name: "raktar_transport"
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+            allow_ffi: true
+        }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

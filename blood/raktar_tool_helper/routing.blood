@@ -1,0 +1,112 @@
+namespace raktar_tool_helper
+
+priv const MAX_PENDING_ROUTES: u64 = 256
+priv const MAX_ROUTE_BYTES: u64 = 32 * 1_048_576
+
+priv struct ReplyRoute {
+    key: str,
+    epoch: u64,
+    session: Session,
+}
+
+priv struct Routing {
+    active: Session = Session {},
+    issued: u64 = 0,
+    initialized: u64 = 0,
+    applied: u64 = 0,
+    pending: Vec<ReplyRoute> = Vec.new<ReplyRoute>(),
+    pending_bytes: u64 = 0,
+}
+
+priv fn route_key(id: str) -> str fails { Failure } {
+    if !id.starts_with("\"") {
+        // Match numeric ids as Frame.answers does. Preserve null and integers outside the codec range.
+        let .Ok(.Int(number)) = try jsonrpc.parse_id(id) else { return id.clone() }
+        return "$number"
+    }
+    // JSON string ids can have several escape spellings. Keep them distinct from integers.
+    let input = std.json.Pull.with_surrogates(id, .Reject)
+    let value = input.read_str() ?? fail .Invalid
+    "s:$value"
+}
+
+priv fn ReplyRoute.size(route: ReplyRoute) -> u64 {
+    route.key.len() + route.session.id.len() + route.session.version.len()
+}
+
+priv fn Routing.take(mut routing: Routing, index: u64) -> ReplyRoute fails { Failure } {
+    let route = routing.pending.remove(index) ?? fail .Invalid
+    routing.pending_bytes -= route.size()
+    move route
+}
+
+// A server request can outlive its stream. Bound both the number and size of unanswered requests.
+priv fn Routing.remember(mut routing: Routing, move route: ReplyRoute) fails { Failure } {
+    let bytes = route.size()
+    if bytes > MAX_ROUTE_BYTES { return }
+    while routing.pending.len() >= MAX_PENDING_ROUTES || routing.pending_bytes > MAX_ROUTE_BYTES - bytes {
+        let _ = routing.take(0)?
+    }
+    routing.pending_bytes += bytes
+    routing.pending.push(move route)
+}
+
+priv fn Routing.headers(mut routing: Routing, frame: Frame) -> PostHeaders fails { Failure } {
+    if frame.method.is_none() && !routing.pending.is_empty() {
+        let key = route_key(frame.id)?
+        // Replies carry no session id. Match a reused id in the order we wrote the requests.
+        for i in 0..routing.pending.len() {
+            if routing.pending[i].key != key { continue }
+            let route = routing.take(i)?
+            let sent = route.session.headers(frame)?
+            sent.epoch = route.epoch
+            return sent
+        }
+    }
+    let sent = routing.active.headers(frame)?
+    sent.epoch = routing.initialized
+    sent
+}
+
+priv fn prepare_headers(mut routing: Routing, frame: Frame) -> PostHeaders fails { Failure } {
+    let sent = routing.headers(frame)?
+    routing.issued += 1
+    sent.sequence = routing.issued
+    if frame.method == .Some("initialize") { sent.epoch = sent.sequence }
+    sent
+}
+
+priv fn Session.empty(session: Session) -> bool { session.id.is_empty() && session.version.is_empty() }
+
+priv fn receive_frame(mut routing: Routing, sent: PostHeaders, call: Frame, fields: Session, reply: Frame)
+    fails { Failure } {
+    if reply.is_request() {
+        let session = Session { id: sent.session.clone(), version: sent.version.clone() }
+        apply_fields(mut session, fields.id, fields.version)
+        let key = route_key(reply.id)?
+        routing.remember(ReplyRoute { key, epoch: sent.epoch, session })?
+        return
+    }
+    if !reply.success || !reply.answers(call) { return }
+    // Only successful initializations compete with each other, even if the endpoint reuses an id.
+    if call.method == .Some("initialize") {
+        if sent.sequence <= routing.initialized { return }
+        let next = fields.clone()
+        next.answer(call, reply)
+        if next.empty() { return }
+        routing.active = move next
+        routing.initialized = sent.sequence
+    } else {
+        if sent.epoch != routing.initialized || sent.sequence <= routing.applied || fields.empty() { return }
+        if call.method == .Some("server/discover") && !routing.active.empty() { return }
+        if !sent.session.is_empty() && sent.session != routing.active.id { return }
+        apply_fields(mut routing.active, fields.id, fields.version)
+    }
+    routing.applied = sent.sequence
+}
+
+priv fn expire_session(mut routing: Routing, sent: PostHeaders) {
+    if sent.epoch != routing.initialized || sent.session.is_empty() || sent.session != routing.active.id { return }
+    routing.active.expire(sent)
+    routing.applied = std.num.max(routing.applied, sent.sequence)
+}

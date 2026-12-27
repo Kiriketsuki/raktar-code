@@ -479,3 +479,132 @@ test "the next field owns its own quotes after an outer quote" {
         }
     }
 }
+
+test "a private field owns its formatted authentication scheme" {
+    check_delimiters("Authorization: **Basic YTpi**", "Authorization: [redacted]")?
+}
+
+test "a separator leaves a formatted scheme for the next credential" {
+    check_delimiters("secret=a\u{003b}*Bearer b*", "secret=[redacted]\u{003b}*Bearer [redacted]*")?
+}
+
+test "a scheme inside the value stays private with literal or escaped gaps" {
+    for gap in [" ", "\t", "\\t", "\\n", "\\u0020", "\\\\t"] {
+        for scheme in ["Basic", "bEaReR"] {
+            let inner = "$scheme${gap}YTpi"
+            for value in [
+                "*$inner*", "**$inner**", "_${inner}_", "~$inner~", "\u{0060}$inner\u{0060}",
+                "($inner)", "<$inner>", "[$inner]", "'$inner'", "\"$inner\"", "\"**$inner**\"",
+            ] {
+                check_delimiters("Authorization: $value", "Authorization: [redacted]")?
+                check_delimiters("Read (token=$value).", "Read (token=[redacted]).")?
+            }
+        }
+    }
+}
+
+priv fn check_next_span(pattern: str, raw: str, safe: str) fails { ProtocolError } {
+    let input = pattern.replace("#", raw)
+    let expected = pattern.replace("#", safe)
+    for mark in ["\u{003b}", ",", "|", "&"] {
+        check_delimiters("secret=a$mark$input", "secret=[redacted]$mark$expected")?
+    }
+}
+
+test "a wrapped credential after a separator keeps its own name and marks" {
+    for span in [
+        "*#*", "**#**", "_#_", "~#~", "\u{0060}#\u{0060}", "(#)", "<#>", "[#]",
+        "'#'", "\"#\"", "\"**#**\"", "\\\"#\\\"",
+    ] {
+        check_next_span(span, "Bearer b", "Bearer [redacted]")?
+        check_next_span(span, "Basic Y2Q=", "Basic [redacted]")?
+        check_next_span(span, "bAsIc\\tYTpi", "bAsIc\\t[redacted]")?
+        check_next_span(span, "password: b", "password: [redacted]")?
+        check_next_span(span, "token=b", "token=[redacted]")?
+        check_next_span(span, "API key=b", "API key=[redacted]")?
+        check_next_span(span, "https://u:p@x/p?q=1", "https://x/p")?
+    }
+}
+
+test "formatting cannot release ordinary text or a second array element" {
+    for part in ["*item*", "(other)", "__plain__", "[word]", "<key>", "'other'", "BasicExtra"] {
+        for mark in ["\u{003b}", "|", "&"] {
+            check_delimiters("secret=a$mark$part now", "secret=[redacted] now")?
+        }
+    }
+    for value in ["[\"Basic one\", \"two\"]", "\"Bearer one two\"", "(Basic one, two)", "[Bearer one, two]"] {
+        check_delimiters("secret=$value,ok=keep", "secret=[redacted],ok=keep")?
+    }
+}
+
+test "nested marks keep only the formatting that surrounds the whole assignment" {
+    for value in ["**Basic one**", "<Bearer two>", "_~Basic: three~_", "**[Bearer four]**", "\u{0060}Basic \"five six\"\u{0060}"] {
+        check_delimiters("**Authorization: $value** now", "**Authorization: [redacted]** now")?
+        check_delimiters("<password=$value> now", "<password=[redacted]> now")?
+        check_delimiters("[token=$value](guide)", "[token=[redacted]](guide)")?
+    }
+}
+
+test "nested JSON escaping cannot separate a scheme from its secret" {
+    for gap in ["\\t", "\\n", "\\r", "\\u0020"] {
+        let part = "**Bearer${gap}private**"
+        let scheme = "Bearer$gap"
+        let encoded = std.json.encode("Authorization: $part\u{003b}*${scheme}private*")
+        let expected = std.json.encode("Authorization: [redacted]\u{003b}*${scheme}[redacted]*")
+        for _ in 0..4 {
+            check_delimiters(encoded, expected)?
+            encoded = std.json.encode(encoded)
+            expected = std.json.encode(expected)
+        }
+    }
+}
+
+test "a quoted key after a separator keeps its formatting" {
+    for span in ["*#*", "_#_", "~#~", "\u{0060}#\u{0060}", "(#)", "<#>", "[#]"] {
+        check_next_span(span, "\"password\": \"abc\"", "\"password\": [redacted]")?
+        check_next_span(span, "'token': abc", "'token': [redacted]")?
+    }
+}
+
+test "the closing span belongs to the scheme and the period belongs to the sentence" {
+    for span in ["*#*", "**#**", "_#_", "~#~", "\u{0060}#\u{0060}", "(#)", "<#>", "[#]", "'#'", "\"#\""] {
+        for inner in ["Basic abc", "Bearer [abc]"] {
+            let value = span.replace("#", inner)
+            check_delimiters("Authorization: $value. Next", "Authorization: [redacted]. Next")?
+        }
+    }
+    for value in ["< Basic abc >", "* Bearer abc *", "**\\tBasic abc\\t**", "( Basic abc )"] {
+        check_delimiters("token=$value now", "token=[redacted] now")?
+    }
+}
+
+test "a wrapped scheme with a URL leaves a separate assignment visible" {
+    for span in ["*#*", "**#**", "_#_", "~#~", "\u{0060}#\u{0060}", "(#)", "<#>", "[#]"] {
+        let value = span.replace("#", "Basic https://u:p@x/p?one,two#hidden")
+        check_delimiters("token=$value,ok=keep", "token=[redacted],ok=keep")?
+        check_delimiters("token=$value,password: b", "token=[redacted],password: [redacted]")?
+    }
+    check_delimiters("token=*Basic https://x/p?x*,private#hidden*", "token=[redacted]")?
+}
+
+test "a quote around the scheme cannot expose a word in the quoted credential" {
+    for quote in ["'", "\"", "\\\""] {
+        for mark in ["", "*", "**", "~", "_", "\u{0060}"] {
+            for secret in ["first second", " first second", ",first second", "!first second"] {
+                let value = "$quote${mark}Bearer $quote$secret$quote$mark$quote"
+                check_delimiters("Authorization: $value. Next", "Authorization: [redacted]. Next")?
+                check_delimiters("token=$value,ok=keep", "token=[redacted],ok=keep")?
+            }
+        }
+    }
+    check_delimiters(r#"token="Basic \"one two\"" now"#, "token=[redacted] now")?
+    check_delimiters(r#"token="Basic ",ok="keep""#, r#"token=[redacted],ok="keep""#)?
+}
+
+test "a gap after an opening mark preserves the matching closing mark" {
+    for span in ["* #*", "**\\t#**", "~ #~", "\u{0060} #\u{0060}", "< #>"] {
+        check_next_span(span, "Bearer b", "Bearer [redacted]")?
+        check_next_span(span, "Basic YTpi", "Basic [redacted]")?
+        check_next_span(span, "https://u:p@x/p?q=1", "https://x/p")?
+    }
+}

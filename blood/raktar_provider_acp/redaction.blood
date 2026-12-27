@@ -4,8 +4,8 @@ priv const REDACTED: str = "[redacted]"
 priv const MESSAGE_UNITS: u64 = 4_096
 // A field name can itself be escaped before the surrounding JSON is quoted.
 priv const KEY_ESCAPE_LAYERS: u64 = 4
-// Two backslashes and a Unicode escape are the longest encoded space.
-priv const MAX_SPACE_ESCAPE: u64 = 7
+// The final backslash and the Unicode escape suffice to find any encoded space.
+priv const MAX_SPACE_ESCAPE: u64 = 6
 
 pub fn clean_message(message: str, credential: str) -> str {
     let input = if credential.is_empty() { message.clone() } else { message.replace(credential, REDACTED) }
@@ -174,7 +174,10 @@ priv fn sensitive_name(key: str) -> bool {
 priv fn escaped_space_end(text: str, start: u64) -> u64 {
     if text.byte(start) != '\\' { return start }
     let code = start + 1
-    if code < text.len() && text.byte(code) == '\\' { code += 1 }
+    // JSON quoting doubles a run each time. Scan it only at its first byte.
+    if start == 0 || text.byte(start - 1) != '\\' {
+        code = text.skip_bytes(code) { b => b == '\\' }
+    }
     if code == text.len() { return start }
     let b = text.byte(code)
     if b == 'n' || b == 'r' || b == 't' { return code + 1 }
@@ -198,7 +201,7 @@ priv fn whitespace_start(text: str, end: u64) -> u64 {
         let start = if at > MAX_SPACE_ESCAPE { at - MAX_SPACE_ESCAPE } else { 0 }
         while start < at && escaped_space_end(text, start) != at { start += 1 }
         if start == at { break }
-        at = start
+        at = text.rskip_bytes(start) { b => b == '\\' }
     }
     at
 }

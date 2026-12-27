@@ -61,7 +61,8 @@ priv fn outer_marks(text: str, start: u64, stop: u64, parentheses: bool) -> u64 
 
 // Only a terminal run can close the link. Earlier punctuation can belong to a password or query.
 priv fn url_edge(text: str, start: u64, stop: u64, argument_end: u64) -> u64 {
-    let open: u8 = if start == 0 { 0 } else { text.byte(start - 1) }
+    let first_mark = span_prefix(text, start, stop)
+    let open: u8 = if first_mark == 0 { 0 } else { text.byte(first_mark - 1) }
     if open == '"' { return stop }
     let close = closing_mark(open)
     if close == 0 {

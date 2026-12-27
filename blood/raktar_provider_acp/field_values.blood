@@ -8,11 +8,18 @@ priv struct FieldContext {
     scan_links: bool = false,
 }
 
+priv fn preceding_quote(text: str, at: u64) -> u64 {
+    if at == 0 || (text.byte(at - 1) != '"' && text.byte(at - 1) != '\'') { return at }
+    text.rskip_bytes(at - 1) { b => b == '\\' }
+}
+
 // An underscore can start a Markdown span or separate two words inside a key.
 priv fn markup_start(text: str, key: u64) -> u64 {
     if text.byte(key) != '=' && text.byte(key) != ':' { return key }
     let full = whitespace_start(text, key)
     let name: view str = field_name(text, key)
+    let unquoted = preceding_quote(text, full)
+    if unquoted < full && unquoted >= name.len() { return preceding_quote(text, unquoted - name.len()) }
     let first = full - name.len()
     let at = subscript_start(text, full)
     while at > first {
@@ -41,14 +48,95 @@ priv fn label_limit(text: str, first: u64, value: u64) -> u64 {
     text.len()
 }
 
+// Look through formatting without committing to a new field or discarding a JSON container.
+priv fn span_start(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() {
+        let gap = whitespace_end(text, at)
+        if gap > at {
+            at = gap
+            continue
+        }
+        let b = text.byte(at)
+        if !emphasis(b) && b != '<' && b != '(' && b != '[' && b != '"' && b != '\'' && b != '\\' { break }
+        at += 1
+    }
+    at
+}
+
+// A diagnostic can use the same quote for the scheme and the credential.
+// Resume the outer span at the inner closing quote so that its spaces stay private.
+priv fn quoted_scheme(text: str, group: u64, value: u64) -> u64 {
+    let start = preceding_quote(text, group + 1)
+    let quote = text.skip_bytes(value) { b => b == '\\' }
+    if quote == text.len() || text.byte(quote) != text.byte(group) { return start }
+    if quote_level(text, quote) != quote_level(text, group) { return start }
+    let attached = attached_value(text, quote + 1) && !sentence_mark(text.byte(quote + 1))
+    let .Some(close) = matching_quote(text, quote) else {
+        if attached { return text.len() }
+        return start
+    }
+    let outer = text.skip_bytes(close + 1) { b => emphasis(b) || b == '\\' }
+    if !attached && (outer == text.len() || text.byte(outer) != text.byte(group)) { return start }
+    preceding_quote(text, close + 1)
+}
+
+// A complete group owns all its parts, even if its first word names a scheme.
+priv fn scheme_payload(text: str, start: u64, scheme: u64, value: u64) -> u64 {
+    let prefix: view str = text[..scheme]
+    let group = prefix.skip_bytes(start) { b => b != '[' && b != '(' && b != '"' && b != '\'' }
+    if group == scheme { return value }
+    if text.byte(group) == '(' && bracket_end(text, group) == group { return value }
+    if text.byte(group) == '"' || text.byte(group) == '\'' { return quoted_scheme(text, group, value) }
+    group
+}
+
+priv fn wrapped_end(text: str, start: u64, inner: u64, end: u64) -> u64 {
+    let open = inner
+    let at = end
+    while open > start && at < text.len() {
+        let before = whitespace_start(text, open)
+        if before <= start { break }
+        let next = if before == open { at } else { whitespace_end(text, at) }
+        if next == text.len() || text.byte(next) != closing_mark(text.byte(before - 1)) { break }
+        at = next + 1
+        open = before - 1
+    }
+    at
+}
+
+priv fn value_end(text: str, start: u64, context: FieldContext) -> u64 {
+    let scheme = span_start(text, start)
+    let word = text.skip_bytes(scheme) { b => word_byte(b) }
+    let value = credential_start(text, scheme, word)
+    if scheme == start { return literal_end(text, value, context) }
+    if value == scheme { return literal_end(text, start, context) }
+    let payload = scheme_payload(text, start, scheme, value)
+    let end = literal_end(text, payload, context)
+    end = wrapped_end(text, start, if payload < scheme { payload } else { scheme }, end)
+    let stop = text.rskip_bytes(end) { b => sentence_mark(b) }
+    if stop > value && text.byte(stop - 1) == closing_mark(text.byte(start)) { return stop }
+    if payload == value && web_address(text, value) { return wrapped_field_end(text, start, end, .None, context) }
+    end
+}
+
+// With a gap, an opening mark can belong to earlier prose. Require its matching close.
+priv fn span_prefix(text: str, start: u64, end: u64) -> u64 {
+    let before = whitespace_start(text, start)
+    if before == 0 || before == start { return start }
+    let mark = text.byte(before - 1)
+    if !emphasis(mark) && mark != '<' { return start }
+    let tail = text.rskip_bytes(end) { b => sentence_mark(b) }
+    if tail > start && text.byte(tail - 1) == closing_mark(mark) { before } else { start }
+}
+
 priv fn marked_value_end(text: str, key: u64, start: u64, enclosing: Option<u64>) -> u64 {
     let open = markup_start(text, key)
     let context = FieldContext { enclosing, single: open > 0 && text.byte(open - 1) == '\'', scan_links: true }
     let limit = label_limit(text, open, start)
     let field: view str = text[..limit]
-    let word = field.skip_bytes(start) { b => word_byte(b) }
-    let value = credential_start(field, start, word)
-    let end = literal_end(field, value, context)
+    let end = value_end(field, start, context)
+    open = span_prefix(field, open, end)
     let first = text.rskip_bytes(open) { b => emphasis(b) }
     if first > 0 && text.byte(first - 1) == '<' { end = closing_run(field, start, end, '<', '>') }
     let stop = text.rskip_bytes(end) { b => sentence_mark(b) }
@@ -90,12 +178,7 @@ priv fn address_part(text: str, start: u64, context: FieldContext) -> Option<u64
     let checked = JsonRun {}
     let end = url_end(text, inner, context.enclosing, mut checked)
     if inner == start { return .Some(field_edge(text, start, end)) }
-    let open = inner
-    while open > start && end < text.len() {
-        if text.byte(end) != closing_mark(text.byte(open - 1)) { break }
-        end += 1
-        open -= 1
-    }
+    end = wrapped_end(text, start, inner, end)
     .Some(wrapped_field_end(text, start, end, .None, context))
 }
 
@@ -150,6 +233,10 @@ priv fn attached_word(text: str, at: u64) -> bool {
 
 priv fn continues_field(text: str, at: u64, context: FieldContext) -> bool {
     if at == text.len() || text.byte(at) == ':' || field_separator(text, at) { return false }
+    if sentence_mark(text.byte(at)) {
+        let next = text.skip_bytes(at) { b => sentence_mark(b) }
+        if next == text.len() || whitespace_end(text, next) > next { return false }
+    }
     // The label limit already excluded complete Markdown destinations.
     if prefix_at(text, at, "](") { return true }
     if text.byte(at) == '\u{0060}' { return attached_word(text, at) }
@@ -180,9 +267,13 @@ priv fn separate_credential(text: str, at: u64) -> bool {
     if b != '\u{003b}' && b != '|' && b != '&' { return false }
     let next = at + 1
     if next == text.len() || whitespace_end(text, next) > next { return true }
-    if link_start(text, next) is .Some(_) || following_secret(text, next) is .Some(_) { return true }
+    if following_secret(text, next) is .Some(_) { return true }
+    let inner = span_start(text, next)
+    let quoted = preceding_quote(text, inner)
+    if quoted > next && quoted < inner && following_secret(text, quoted) is .Some(_) { return true }
+    if web_address(text, inner) || (inner > next && following_secret(text, inner) is .Some(_)) { return true }
     // A compound key can include a space or a dotted name after a subscript.
-    let end = text.skip_bytes(next) { ch => key_byte(ch) || ch == '[' || ch == ']' || ch == ' ' || ch == '\t' }
+    let end = text.skip_bytes(inner) { ch => key_byte(ch) || ch == '[' || ch == ']' || ch == ' ' || ch == '\t' }
     if end == text.len() || (text.byte(end) != ':' && text.byte(end) != '=') { return false }
     secret_field(text, end)
 }

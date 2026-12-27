@@ -124,6 +124,10 @@ test "a real peer with a bin suffix starts from the configured path without an e
             assert resolves_to(location, exe, exe)
         } else {
             std.sys.Fs.symlink(peer, file)?
+            assert std.sys.Fs.lstat(file)?.kind is .Symlink
+            let link = dir.join("relative")?
+            std.sys.Fs.symlink("agent.bin", link)?
+            assert resolves_to(location, link, link)
         }
         assert resolves_to(location, file, file)
         let result = run_live(root, scenario(file, "basic"))?
@@ -157,6 +161,13 @@ test "a real image wins over its exe sibling and a plain file allows suffix fall
             assert resolves_to(location, file, sibling)
             assert run_live(root, scenario(file, "basic"))?.record.status == .Ready
         } else {
+            assert location.find(file) is .Missing
+            std.sys.Fs.remove(sibling)?
+            std.sys.Fs.symlink("other.bin", sibling)?
+            assert location.find(sibling) is .Missing
+            std.sys.Fs.remove(file)?
+            assert location.find(sibling) is .Missing
+            std.sys.Fs.symlink("other.bin.exe", file)?
             assert location.find(file) is .Missing
         }
     }

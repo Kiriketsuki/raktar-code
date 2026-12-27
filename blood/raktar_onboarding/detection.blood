@@ -18,15 +18,34 @@ priv service Executables {
     fn available(path: str) -> bool;
 }
 
+priv fn posix_binary(path: str, entry: std.sys.Stat) -> bool needs { std.sys.Fs, std.sys.Env } {
+    entry.kind is .File && (entry.mode & EXECUTE_BITS) != 0 && std.sys.which(path, .BinaryOnly).is_some()
+}
+
+priv fn posix_candidate(path: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let .Ok(entry) = try std.sys.Fs.lstat(path) else { return false }
+    if !(entry.kind is .Symlink) { return posix_binary(path, entry) }
+    // Check the target but keep the configured link name for the child.
+    let walk = std.path.resolve_start_in(.Posix, "", path)
+    loop {
+        let .Some(part) = std.path.resolve_next(mut walk) else { return false }
+        let .Ok(file) = try std.sys.Fs.lstat(part) else { return false }
+        if file.kind is .Symlink {
+            let .Ok(target) = try std.sys.Fs.read_link(part) else { return false }
+            if (try std.path.resolve_link(mut walk, target, part)).is_err() { return false }
+        } else if walk.queue.is_empty() {
+            return posix_binary(part, file)
+        } else if !(file.kind is .Dir) { return false }
+    }
+}
+
 priv layer LocalFiles: Executables needs { std.sys.Fs, std.sys.Env } {
     fn available(path: str) -> bool {
+        if !(std.os.target() is .Windows) { return posix_candidate(path) }
         let .Ok(stat) = try std.sys.Fs.stat(path) else { return false }
         if !(stat.kind is .File) { return false }
-        if std.os.target() is .Windows {
-            // Keep wrappers visible so detection can report the batch file error.
-            return std.sys.win_is_batch_extension(path) || windows_candidate(path)
-        }
-        (stat.mode & EXECUTE_BITS) != 0 && std.sys.which(path, .BinaryOnly).is_some()
+        // Keep wrappers visible so detection can report the batch file error.
+        std.sys.win_is_batch_extension(path) || windows_candidate(path)
     }
 }
 

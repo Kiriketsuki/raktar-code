@@ -39,27 +39,27 @@ pub fn shutdown_all<P: ?Discard + Ports>(mut group: Vec<Agent>, mut ports: P, li
     needs { ProviderHost } fails { ProviderError }
 {
     let failed = false
-    for i in 0..group.len() {
-        worker_discard_held(mut group[i].worker)
-        if (try agent_begin_close(mut group[i])).is_err() {
+    for agent in mut group {
+        worker_discard_held(mut agent.worker)
+        if (try agent_begin_close(mut agent)).is_err() {
             failed = true
-            worker_disconnect(mut group[i].worker)
+            worker_disconnect(mut agent.worker)
         }
     }
     loop {
         let done = true
-        for i in 0..group.len() {
-            let result: Option<bool> = try group[i].shutdown_step(mut ports, limit)
+        for agent in mut group {
+            let result: Option<bool> = try agent.shutdown_step(mut ports, limit)
             if result is .None {
                 failed = true
-                worker_closed(mut group[i].worker, Time.now(), mut ports)
+                worker_closed(mut agent.worker, Time.now(), mut ports)
             } else if result is .Some(false) { done = false }
         }
         if done { break }
         raktar_host.sleep_ns(CLOSE_POLL_NS)
     }
-    for i in 0..group.len() {
-        if (try group[i].final_stop(limit)).is_err() { failed = true }
+    for agent in mut group {
+        if (try agent.final_stop(limit)).is_err() { failed = true }
     }
     if failed { fail .Cleanup }
 }

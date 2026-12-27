@@ -103,7 +103,7 @@ priv fn worker_show_tool(mut worker: Worker, index: u64, now: Time) {
     body.label = worker_visible(worker, body.label)
     if body.input is .Str(input) { body.input = .Str(worker_visible(worker, input)) }
     if body.output is .Str(output) { body.output = .Str(worker_visible(worker, output)) }
-    for i in 0..body.changed_files.len() { body.changed_files[i] = worker_visible(worker, body.changed_files[i]) }
+    for path in mut body.changed_files { path = worker_visible(worker, path) }
     let at = worker_item(mut worker, call.item, kind, facts.status, move body, now)
     worker.calls[index].item = .Some(at)
 }

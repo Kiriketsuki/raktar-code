@@ -99,11 +99,9 @@ priv fn agent_flush(mut agent: Agent) needs { ProviderHost } {
         agent.worker.outbound[0].sent += written
         return
     }
-    let done = agent.worker.outbound.remove(0) catch {
-        _ => {
-            agent.write_failed = true
-            return
-        },
+    let .Ok(done) = try agent.worker.outbound.remove(0) else {
+        agent.write_failed = true
+        return
     }
     if done.call { worker_sent(mut agent.worker, Time.now()) }
 }

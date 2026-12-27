@@ -38,8 +38,8 @@ priv fn Worker.card_item(mut worker: Worker, request: raktar_provider_acp.Permis
 priv fn Worker.card_view(worker: Worker, move card: Card) -> Card {
     card.command = worker_visible(worker, card.command)
     card.title = worker_visible(worker, card.title)
-    for i in 0..card.files.len() { card.files[i] = worker_visible(worker, card.files[i]) }
-    for i in 0..card.checked.len() { card.checked[i] = worker_visible(worker, card.checked[i]) }
+    for path in mut card.files { path = worker_visible(worker, path) }
+    for path in mut card.checked { path = worker_visible(worker, path) }
     card
 }
 
@@ -108,8 +108,8 @@ pub fn Worker.answer(mut worker: Worker, input: raktar_messages.AnswerRequest, n
 }
 
 priv fn worker_cancel_requests(mut worker: Worker, expired: bool, send: bool, now: Time) fails { ProviderError } {
-    while !worker.pending.is_empty() {
-        let pending = worker.pending.remove(0) catch { _ => fail ProviderError.StaleAnswer }
+    let requests = std.mem.take(mut worker.pending)
+    for pending in move requests {
         if send { worker.reply(pending.peer_id, .Cancelled)? }
         worker.resolve(move pending, if expired { .Expired } else { .Cancelled }, .None, now)
     }

@@ -3,6 +3,7 @@ namespace raktar_provider
 priv const EXCHANGE_NS: u64 = 30_000_000_000
 priv const READ_NS: u64 = 10_000_000
 
+@derive(Copy)
 priv struct TestPorts {
     denied: bool = false,
     acquired: u64 = 0,

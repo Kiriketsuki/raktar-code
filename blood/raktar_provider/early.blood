@@ -11,14 +11,17 @@ priv struct EarlyUpdate {
 priv struct Early { updates: Vec<EarlyUpdate> = [] }
 
 priv fn Early.keep(mut early: Early, move incoming: EarlyUpdate) {
-    for i in 0..early.updates.len() {
-        let old = early.updates[i]
-        if old.id == incoming.id && old.mode.is_some() == incoming.mode.is_some() {
-            let _ = early.updates.remove(i) catch { _ => return }
-            break
+    let previous = std.mem.take(mut early.updates)
+    let mode = incoming.mode.is_some()
+    let evict = previous.len() == UPDATE_LIMIT &&
+        !previous.any({ old => old.id == incoming.id && old.mode.is_some() == mode })
+    for old in move previous {
+        if evict {
+            evict = false
+            continue
         }
+        if old.id != incoming.id || old.mode.is_some() != mode { early.updates.push(move old) }
     }
-    if early.updates.len() == UPDATE_LIMIT { let _ = early.updates.remove(0) catch { _ => return } }
     early.updates.push(move incoming)
 }
 

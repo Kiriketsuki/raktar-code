@@ -45,7 +45,7 @@ priv fn safe_junction_name(path: str) -> bool {
 }
 
 priv fn case_link(path: str, target: str) -> bool
-    needs { ProviderHost } fails { std.sys.IoError, NotFound, raktar_host.HostError }
+    needs { ProviderHost } fails { std.sys.IoError, NotFound }
 {
     if !(std.os.target() is .Windows) {
         std.sys.Fs.symlink(target, path) catch {
@@ -70,7 +70,7 @@ priv fn case_link(path: str, target: str) -> bool
 }
 
 priv fn make_case(folder: CaseFolder, item: std.json.DocNode) -> bool
-    needs { ProviderHost } fails { std.sys.IoError, NotFound, raktar_host.HostError }
+    needs { ProviderHost } fails { std.sys.IoError, NotFound }
 {
     let .Some(entries) = item.get("make") else { return true }
     let it = entries.elems()

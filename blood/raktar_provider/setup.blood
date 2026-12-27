@@ -24,7 +24,9 @@ priv fn worker_setup(mut worker: Worker, now: Time) fails { ProviderError } {
         worker_model_failure(mut worker, now)?
         return
     }
-    if worker.last_setup is .Some(old) && old == setup { return worker.prompt(now)? }
+    if worker.last_setup is .Some(old) {
+        if old == setup { return worker.prompt(now)? }
+    }
     worker.last_setup = .None
     match change {
         .Keep => worker.setup_mode(now)?,

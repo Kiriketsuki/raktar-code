@@ -25,6 +25,19 @@ priv fn remember_row<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) 
     side.anchor = RowFocus {}
 }
 
+// The menu or dialog owns focus while the list moves. Keep the last position if its row disappears.
+priv fn follow_action_row(mut side: Sidebar) {
+    let key = if side.menu is .Some(menu) { menu.key.clone() }
+        else if side.deleting is .Some(thread) { thread.clone() }
+        else { return }
+    for i in 0..side.threads.len() {
+        if side.threads[i].key == key {
+            side.anchor = RowFocus { key: thread_key(key), index: side.drafts.len() + i }
+            return
+        }
+    }
+}
+
 // Preserve positions in the whole list. Only enabled rows in the viewport can receive focus.
 priv fn replacement<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> ui.Id {
     let parent = rows_id(root)
@@ -42,20 +55,34 @@ priv fn replacement<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> ui
     settings_target(root)
 }
 
+// Remember the whole notice subtree before it disappears, including selectable text and scroll controls.
+priv fn focus_in_notice<Msg>(scene: ui.Scene<Msg>, notice: ui.Id) -> bool {
+    if scene.focused().is_none() { return false }
+    let decl = scene.slab.v.decl
+    let .Some(first) = decl.find(notice) else { return false }
+    let .Some(target) = decl.find(scene.focused()) else { return false }
+    target >= first && target < decl.end[first.to_u64()]
+}
+
 priv fn changed_focus<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
     let previous = side.focused
+    let was_notice = side.notice_focused
     side.focused = scene.focused()
+    if previous != side.focused {
+        let notice = panel_id(root).child(side.banner_style.id)
+        side.notice_focused = !side.banner.notices.is_empty() && focus_in_notice(scene, notice)
+    }
     if side.menu is .None && side.deleting is .None && side.pending.is_none() {
         remember_row(mut side, scene, root)
         if side.focused.is_none() && !previous.is_none() {
             let footer = panel_id(root).child("footer")
-            let controls = previous == footer.child("undo") || previous == create_target(root) ||
-                previous == settings_target(root) || previous == list_id(root).child("track").child("thumb")
-            if controls && scene.rect_of(panel_id(root)) is .None {
+            let to_settings = was_notice || previous == footer.child("undo") || previous == create_target(root)
+            let thumb = previous == list_id(root).child("track").child("thumb")
+            if (to_settings || thumb || previous == settings_target(root)) && scene.rect_of(panel_id(root)) is .None {
                 side.pending = toggle_target(root)
-            } else if previous == footer.child("undo") || previous == create_target(root) {
+            } else if to_settings {
                 side.pending = settings_target(root)
-            } else if previous == list_id(root).child("track").child("thumb") {
+            } else if thumb {
                 side.pending = replacement(side, scene, root)
             }
         }
@@ -94,6 +121,12 @@ priv fn focus_if_live<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Input> 
 priv fn next_input<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
     let dialog = root.child("confirm")
     if side.modals.active(dialog) {
+        // A release uses the current binding even if the press began under an older warning.
+        if side.cancel_delete_press {
+            side.cancel_delete_press = false
+            let accept = raktar_ui_base.dialog_panel(dialog).child("buttons").child("accept")
+            if scene.pressed() == accept { return .Some(.Cancel) }
+        }
         if !side.confirmation.valid {
             side.pending = if scene.rect_of(panel_id(root)) is .None { toggle_target(root) }
                 else { replacement(side, scene, root) }

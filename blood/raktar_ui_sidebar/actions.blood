@@ -77,6 +77,7 @@ priv fn edit_title(mut side: Sidebar, source: SidebarSource, root: ui.Id, key: r
 priv fn set_warning(mut side: Sidebar, title: str) {
     let detail = "This will clear the conversation history of “$title”."
     if side.deleting is .Some(_) && detail == side.confirmation.detail { return }
+    side.cancel_delete_press = side.deleting is .Some(_)
     side.confirmation.detail = move detail
     side.dialog_revision = side.dialog_revision.wrapping_add(1)
 }
@@ -110,7 +111,7 @@ priv fn confirm_action<Msg>(mut side: Sidebar, source: SidebarSource, root: ui.I
     if event is .Accept && active_thread(source, key) is .Some((_, title)) {
         set_warning(mut side, title)
     }
-    if revision != side.dialog_revision { return [] }
+    if revision != side.dialog_revision || (event is .Accept && side.cancel_delete_press) { return [] }
     let dialog = root.child("confirm")
     let outcome = side.confirmation.handle(mut cmds, dialog, move event)
     if outcome is .Pending || !side.modals.close(mut cmds, dialog, side.pending) { return [] }
@@ -124,16 +125,9 @@ priv fn show_menu(mut side: Sidebar, source: SidebarSource, root: ui.Id,
     key: raktar_view.ThreadKey, point: Option<(f32, f32)>) {
     let .Some(machine) = active_machine(source, key) else { return }
     if point is .None && side.focused != open_id(root, key) { return }
-    // A host secondary press can bypass native keyboard focus.
-    if point is .Some(_) {
-        for i in 0..side.threads.len() {
-            if side.threads[i].key != key { continue }
-            side.anchor = RowFocus { key: thread_key(key), index: side.drafts.len() + i }
-            break
-        }
-    }
     let (x, y) = point ?? (side.anchor.rect.x, side.anchor.rect.bottom())
     side.menu = .Some(RowMenu { key: key.clone(), x, y, enabled: machine.can_operate() })
+    follow_action_row(mut side)
     if machine.can_operate() { side.pending = menu_target(root, "rename") }
 }
 

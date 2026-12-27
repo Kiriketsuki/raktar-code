@@ -22,6 +22,8 @@ It needs no capabilities for product code or tests.
    Refresh on entry to a draft before the first edit to preserve its opening preview.
    When an environment is off, keep its drafts in the source.
    The opening preview stays fixed until the route changes.
+   If a project leaves the catalog, its saved drafts stay available in the enabled environment.
+   The project name returns when the catalog includes it again.
 
 ## Draw and handle input
 
@@ -64,7 +66,8 @@ After a successful local delete, pass the original thread key and project ID to 
 For a removal by another client, use `SidebarSource.remote_removal` with the readiness of the saved environment entries.
 Both functions check the current route before requesting a replacement.
 If the title changes during a delete confirmation, the sidebar updates the warning.
-It ignores an acceptance from an earlier version of the warning.
+It cancels a held Delete press and ignores an acceptance from an earlier warning.
+After each update, finish the layout and input steps before you deliver the next pointer event.
 
 For a failed rename, delete or navigation, use `SidebarFailure.notice` with a public reason.
 Send the resulting notice to the window notice queue.
@@ -76,11 +79,13 @@ A sidebar selection requests navigation.
 Discard and Undo return local writes.
 Apply the writes before the next event and refresh the source.
 The sidebar retains discarded content for five seconds after the last discard.
-It checks for newer text and removed destinations before restoring content.
+A missing project does not interrupt this interval.
+Removing an environment clears its discarded drafts and text.
+Undo checks for newer text and removed threads before it restores content.
 
 ## Run the native tests
 
 Use Blood 0.0.23 and the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
 Use fresh stores outside the checkout and set `BLOOD_NO_VERDICT_CACHE` to `1`.
-From `blood/`, run `blood pkg fetch` and then `./test-ui.ps1 -Expected @{ raktar_ui_sidebar = 70 }`.
+From `blood/`, run `blood pkg fetch` and then `./test-ui.ps1 -Expected @{ raktar_ui_sidebar = 84 }`.
 The script checks the pinned sources and removes its temporary workspace.

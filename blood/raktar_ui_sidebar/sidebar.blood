@@ -61,6 +61,7 @@ pub struct Sidebar {
     priv menu: Option<RowMenu> = .None,
     priv deleting: Option<raktar_view.ThreadKey> = .None,
     priv dialog_revision: u64 = 0,
+    priv cancel_delete_press: bool = false,
     priv modals: raktar_ui_base.ModalStack = raktar_ui_base.ModalStack.new(),
     priv confirmation: raktar_ui_base.Dialog = raktar_ui_base.Dialog { title: "Delete thread?", accept: "Delete", danger: true },
     priv undo: raktar_view.DiscardUndoBuffer = raktar_view.DiscardUndoBuffer {},
@@ -71,6 +72,7 @@ pub struct Sidebar {
     priv request: Option<raktar_ui_base.ScrollRequest> = .None,
     priv anchor: RowFocus = RowFocus {},
     priv focused: ui.Id = ui.Id.none(),
+    priv notice_focused: bool = false,
     priv pending: ui.Id = ui.Id.none(),
     priv hint: raktar_ui_base.HintState = raktar_ui_base.HintState {},
     priv hint_rect: ui.Rect = ui.Rect.zero(),
@@ -116,7 +118,7 @@ priv fn reconcile_actions(mut side: Sidebar, source: SidebarSource) {
 
 pub fn Sidebar.refresh(mut side: Sidebar, source: SidebarSource) {
     let projects = raktar_view.project_entries(source.catalogs)
-    let drafts = visible_drafts(source, projects)
+    let drafts = visible_drafts(source)
     let route = source.history.current()
     if route != side.route { side.click = .None }
     side.route = move route
@@ -128,6 +130,7 @@ pub fn Sidebar.refresh(mut side: Sidebar, source: SidebarSource) {
     side.empty = raktar_view.sidebar_empty(side.threads, projects)
     side.undo = retained(side.undo, source)
     side.banner = undo_notice(side)
+    follow_action_row(mut side)
     reconcile_actions(mut side, source)
 }
 

@@ -47,15 +47,20 @@ priv fn next_draft(source: SidebarSource) -> Option<raktar_view.ViewIntent> {
     .Some(.NewDraft { project: move project, change: .Push })
 }
 
-priv fn visible_drafts(source: SidebarSource, projects: Vec<raktar_view.ProjectEntry>) -> Vec<raktar_view.Draft> {
+// A missing project hides its name. The draft still belongs to its environment.
+priv fn draft_visible(source: SidebarSource, draft: raktar_view.Draft) -> bool {
+    for catalog in source.catalogs {
+        if catalog.environment.environment_id == draft.project.environment_id {
+            return !(catalog.environment.connection is .Off)
+        }
+    }
+    false
+}
+
+priv fn visible_drafts(source: SidebarSource) -> Vec<raktar_view.Draft> {
     let entries: Vec<raktar_view.Draft> = []
     for draft in source.drafts {
-        for project in projects {
-            if project.key == draft.project {
-                entries.push(draft.clone())
-                break
-            }
-        }
+        if draft_visible(source, draft) { entries.push(draft.clone()) }
     }
     entries
 }

@@ -3,9 +3,7 @@ namespace raktar_ui_sidebar
 priv fn saved_draft(source: SidebarSource, id: str) -> Option<raktar_view.Draft> {
     for draft in source.drafts {
         if draft.draft_id != id || draft.phase != .Saved { continue }
-        for project in raktar_view.project_entries(source.catalogs) {
-            if project.key == draft.project { return .Some(draft.clone()) }
-        }
+        if draft_visible(source, draft) { return .Some(draft.clone()) }
     }
     .None
 }
@@ -52,10 +50,7 @@ priv fn can_restore(source: SidebarSource, value: raktar_view.ComposerContent) -
         let id = catalog.environment.environment_id
         match value {
             .Draft(draft) => {
-                if id != draft.project.environment_id { continue }
-                for project in catalog.projects {
-                    if project.project_id == draft.project.project_id { return project.deleted_at is .None }
-                }
+                if id == draft.project.environment_id { return true }
             },
             .Thread(entry) => {
                 if id != entry.key.environment_id { continue }

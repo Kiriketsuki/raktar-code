@@ -1,0 +1,154 @@
+namespace raktar_onboarding
+
+@timeout(secs: 150)
+test "native PATH and home lookup use the configured process folder and skip non-runnable files" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let peer = test_peer(dir.path())?
+        let flavor = std.path.host_flavor()
+        let .Some(parent) = std.path.parent_view_in(flavor, peer) else { fail std.sys.io(.Invalid, "test peer") }
+        let folder = parent.to_owned()
+        let names = peer.replace("\\", "/").split("/")
+        let name = names[names.len() - 1].clone()
+        let separator = if std.os.target() is .Windows { ";" } else { ":" }
+        let input = input_for(name)
+        let bad = dir.join("bad")?
+        std.sys.Fs.create_dir(bad)?
+        let obstacle = std.path.join_in(flavor, bad, name)
+        if std.os.target() is .Windows { std.sys.Fs.create_dir(obstacle)? }
+        else { std.sys.write_text(obstacle, "not executable")? }
+        input.variables = [variable("PATH", "$obstacle$separator$bad$separator$folder")]
+        let location = Location { os: std.os.target(), folder: dir.path(), home: dir.path(), path: folder.clone() }
+        assert std.sys.Fs.stat(peer)?.kind is .File
+        assert raktar_paths.same_path_in(location.os, std.path.join_in(flavor, folder, name), peer)
+        assert location.find(name) is .Found(_)
+        let found_peer = detect(location, Settings.check(input)?)
+        assert found_peer is .Found(file) && raktar_paths.same_path_in(location.os, file, peer)
+        let result = run_live(dir.path(), input)?
+        assert result.record.found
+        std.r#test.assert_msg(result.record.status == .Ready, result.log ?? result.record.message ?? "No result.")
+        input.variables = [variable("PATH", "")]
+        assert run_live(folder, input)?.record.status == .Error
+        input.variables = [variable("PATH", separator)]
+        let found = run_live(folder, input)?.record.found
+        assert found == !(std.os.target() is .Windows)
+        for form in ["./$name", "~/$name", "~\\$name"] {
+            input.executable = form.clone()
+            assert run_live(folder, input)?.record.status == .Ready
+        }
+    }
+}
+
+@timeout(secs: 150)
+test "native checks coalesce three untargeted callers and start the targeted peer only after deletion" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let log = dir.join("calls.jsonl")?
+        let input = scenario(peer, "basic")
+        input.arguments.push("--log")
+        input.arguments.push(log.clone())
+        let monitor = Onboarding.start(root, root, Settings.check(input)?, .None)?
+        defer monitor.stop()?
+        let checking_now = monitor.snapshot([READ])?
+        assert checking_now.status == .Warning && checking_now.permission_modes == local_modes()
+        let _ = wait_result(mut monitor)?
+        assert monitor.capabilities() is .Some(caps) && caps.session.delete
+        let old = monitor.snapshot([READ])?
+        assert monitor.name() == "Local agent"
+        assert (try monitor.request([OPERATE], .None)) is .Err(.Denied { required_scope: "state-read" })
+        assert (try monitor.request([READ], .None)) is .Err(.Denied { required_scope: "state-operate" })
+        assert (try monitor.request([], .None)) is .Err(.Denied { required_scope: "state-read" })
+        assert monitor.snapshot([READ])? == old
+        let id = monitor.request([READ, OPERATE], .None)?
+        assert monitor.poll()?.is_none()
+        assert monitor.request([READ, OPERATE], .None)? == id
+        assert monitor.request([READ, OPERATE], .None)? == id
+        let next = monitor.request([READ, OPERATE], .Some("local"))?
+        assert id != next && wait_result(mut monitor)?.ticket == id
+        assert std.sys.Fs.read_text(log)?.lines().len() == 6
+        let fresh = wait_result(mut monitor)?
+        assert fresh.ticket == next && monitor.snapshot([READ])? == fresh.record
+        assert monitor.capabilities() is .Some(caps) && caps.load_session
+        let lines = std.sys.Fs.read_text(log)?.lines()
+        assert lines.len() == 9 && lines[5].contains("session/delete") && lines[6].contains("initialize")
+        assert monitor.poll()?.is_none()
+    }
+}
+
+@timeout(secs: 150)
+test "disabling a live silent peer reaps the child and prevents stale publications" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let input = scenario(peer, "silent-initialize")
+        let monitor = Onboarding.start(root, root, Settings.check(input)?, .Some(std.json.encode(prior_result())))?
+        defer monitor.stop()?
+        assert monitor.poll()?.is_none()
+        let pid = child_pid(monitor) ?? 0
+        assert pid > 1 && raktar_host.owner_alive(pid)?
+        let unchanged = monitor.configure(input)?
+        assert !unchanged.changed && child_pid(monitor) == .Some(pid)
+        let invalid = input.clone()
+        invalid.variables = [variable("0bad", "not applied")]
+        let rejected = try {
+            let _ = monitor.configure(invalid)?
+            false
+        } catch {
+            RequestError.InvalidRequest => true,
+            error => fail error,
+        }
+        assert rejected
+        assert child_pid(monitor) == .Some(pid) && monitor.snapshot([READ])? == prior_result()
+        input.enabled = false
+        let disabled = monitor.configure(input)?
+        assert disabled.record.status == .Disabled && disabled.record.checked_at == 1
+        assert !raktar_host.owner_alive(pid)? && monitor.poll()?.is_none()
+        assert monitor.snapshot([READ])? == disabled.record && child_pid(monitor).is_none()
+        input = scenario(peer, "basic")
+        let reset = monitor.configure(input)?
+        assert reset.record.status == .Warning && !reset.record.found
+        assert wait_result(mut monitor)?.record.status == .Ready
+    }
+}
+
+@timeout(secs: 150)
+test "server stop ends the live peer without waiting for the handshake or deletion" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let settings = Settings.check(scenario(peer, "silent-initialize"))?
+        let monitor = Onboarding.start(root, root, settings, .None)?
+        let polled = try monitor.poll()
+        let pid = child_pid(monitor) ?? 0
+        let start = raktar_host.now_ns()
+        monitor.stop()?
+        assert polled is .Ok(.None) && pid > 1 && !raktar_host.owner_alive(pid)?
+        assert raktar_host.now_ns() - start < 5 * SECOND
+    }
+}
+
+@timeout(secs: 150)
+test "drain a large stderr stream and ignore failed session deletion" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let chunk = copies("sensitive-example", 256)
+        let script = """
+            {"startup":[{"stderr":"$chunk","times":256}],
+             "calls":{"session/delete":{"error":{"code":-32000,"message":"private failure"}}}}
+            """
+        let result = run_live(root, scripted(peer, root, script)?)?
+        assert result.record.status == .Ready && result.log.is_none()
+        assert !std.json.encode(result.record).contains("sensitive-example")
+    }
+}

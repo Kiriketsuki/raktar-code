@@ -1,0 +1,138 @@
+namespace raktar_onboarding
+
+priv const DEFAULT_EXTENSIONS: str = ".COM;.EXE;.BAT;.CMD"
+priv const EXECUTE_BITS: u16 = 0o111
+
+@derive(Eq)
+priv enum Detection { Found(str), Disabled, Unconfigured, Missing, Batch }
+
+pub struct Location {
+    os: std.os.Os,
+    folder: str,
+    home: str,
+    path: str,
+    extensions: str = DEFAULT_EXTENSIONS,
+}
+
+priv service Executables {
+    fn runnable(path: str) -> bool;
+}
+
+priv layer LocalFiles: Executables needs { std.sys.Fs, std.sys.Env } {
+    fn runnable(path: str) -> bool {
+        let .Ok(stat) = try std.sys.Fs.stat(path) else { return false }
+        if !(stat.kind is .File) { return false }
+        if std.os.target() is .Windows { return true }
+        (stat.mode & EXECUTE_BITS) != 0 && std.sys.which(path, .BinaryOnly).is_some()
+    }
+}
+
+pub fn Location.flavor(location: Location) -> std.path.PathFlavor {
+    if location.os is .Windows { .Windows } else { .Posix }
+}
+
+pub fn Location.absolute(location: Location, name: str) -> bool {
+    if location.os is .Windows { std.path.is_fully_qualified_win(name) }
+    else { std.path.is_abs_in(.Posix, name) }
+}
+
+pub fn Location.for_provider(location: Location, settings: Settings) -> Location {
+    let result = location.clone()
+    for item in settings.environment {
+        let key = if location.os is .Windows { std.text.ascii_upper_str(item.name) } else { item.name.clone() }
+        if key == "PATH" { result.path = item.value.clone() }
+        if key == "PATHEXT" { result.extensions = item.value.clone() }
+    }
+    result
+}
+
+priv fn home_marker(value: str) -> bool {
+    value == "~" || value.starts_with("~/") || value.starts_with("~\\")
+}
+
+pub fn Location.expand(location: Location, value: str) -> str {
+    if !home_marker(value) { return value.clone() }
+    if !location.absolute(location.home) { return "" }
+    if value == "~" { return location.home.clone() }
+    let path = location.home.clone()
+    let separator = if location.os is .Windows { "\\" } else { "/" }
+    if !path.ends_with(separator) { path.push(separator) }
+    path.push(value[2..])
+    path
+}
+
+// The settings path has no workspace path length limit.
+priv fn Location.anchor(location: Location, path: str) -> Option<str> {
+    if path.contains("\0") { return .None }
+    let flavor = location.flavor()
+    let value = path.clone()
+    if location.os is .Windows {
+        let .Ok(checked) = try raktar_paths.link_target_in(.Windows, path) else { return .None }
+        value = checked
+        if !location.absolute(value) && value.starts_with("\\") {
+            let prefix = std.path.parse_win_prefix(location.folder)
+            let root = location.folder[..prefix.prefix_end].clone()
+            value = "$root$value"
+        }
+    }
+    if !location.absolute(value) { value = std.path.join_in(flavor, location.folder, value) }
+    .Some(std.path.normalize_in(flavor, value))
+}
+
+priv fn windows_suffix(path: str) -> str {
+    let parts = path.replace("/", "\\").split("\\")
+    let leaf = parts[parts.len() - 1]
+    let .Ok(dot) = try leaf.rfind(".") else { return "" }
+    std.text.ascii_lower_str(leaf[dot..].clone())
+}
+
+priv fn try_windows(path: str, extensions: str) -> Detection needs { Executables } {
+    let suffix = windows_suffix(path)
+    if suffix == ".cmd" || suffix == ".bat" { return .Batch }
+    if suffix == ".com" || suffix == ".exe" {
+        if Executables.runnable(path) { return .Found(path.clone()) }
+        return .Missing
+    }
+    for extension in extensions.split(";") {
+        let ext = std.text.ascii_lower_str(extension.trim())
+        if !(ext is ".exe" | ".com" | ".cmd" | ".bat") { continue }
+        let candidate = "$path$ext"
+        if !Executables.runnable(candidate) { continue }
+        if ext == ".cmd" || ext == ".bat" { return .Batch }
+        return .Found(candidate)
+    }
+    .Missing
+}
+
+priv fn Location.candidate(location: Location, path: str) -> Detection needs { Executables } {
+    let .Some(candidate) = location.anchor(path) else { return .Missing }
+    if location.os is .Windows { return try_windows(candidate, location.extensions) }
+    if Executables.runnable(candidate) { .Found(candidate.clone()) } else { .Missing }
+}
+
+pub fn Location.find(location: Location, executable: str) -> Detection needs { Executables } {
+    let program = location.expand(executable)
+    if program.is_empty() || program.contains("\0") { return .Missing }
+    let windows = location.os is .Windows
+    if windows && std.sys.win_is_batch_extension(program) { return .Batch }
+    if program.contains("/") || (windows && program.contains("\\")) { return location.candidate(program) }
+    if location.path.is_empty() { return .Missing }
+    let separator = if windows { ";" } else { ":" }
+    for entry in location.path.split(separator) {
+        if windows && entry.is_empty() { continue }
+        let file = if entry.is_empty() {
+            std.path.join_in(location.flavor(), location.folder, program)
+        } else {
+            std.path.join_in(location.flavor(), entry, program)
+        }
+        let result = location.candidate(file)
+        if !(result is .Missing) { return result }
+    }
+    .Missing
+}
+
+priv fn detect(location: Location, settings: Settings) -> Detection needs { Executables } {
+    if !settings.enabled { return .Disabled }
+    if settings.executable.is_empty() { return .Unconfigured }
+    location.for_provider(settings).find(settings.executable)
+}

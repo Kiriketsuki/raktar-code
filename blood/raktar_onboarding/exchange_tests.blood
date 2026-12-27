@@ -1,0 +1,249 @@
+namespace raktar_onboarding
+
+priv const SECOND: u64 = 1_000_000_000
+priv const HELLO: str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"Peer","version":" 2 "}}}"#
+priv const DELETE_HELLO: str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"delete":{}}}}}"#
+priv const ONE: str = r#"[{"value":"a"}]"#
+priv const TWO: str = r#"[{"value":"one"},{"value":"two"}]"#
+priv const THREE: str = r#"[{"value":"x"},{"value":"y"},{"value":"z"}]"#
+priv const OTHER: str = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"current_mode_update","currentModeId":"other"}}}"#
+
+priv fn options(items: str) -> str {
+    if items.is_empty() { return "[]" }
+    "[{\"id\":\"pick\",\"type\":\"select\",\"category\":\"model\",\"options\":$items}]"
+}
+
+priv fn opened(items: str) -> str {
+    let list = options(items)
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"s\",\"configOptions\":$list}}"
+}
+
+priv fn update(items: str, session: str) -> str {
+    let list = options(items)
+    let change = "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":$list}"
+    let params = "{\"sessionId\":\"$session\",\"update\":$change}"
+    "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":$params}"
+}
+
+priv fn open_probe(items: str) -> Probe {
+    let probe = Probe.new(0)
+    probe.line(HELLO, 0)
+    probe.line(opened(items), 0)
+    probe
+}
+
+priv fn result_models(probe: Probe) -> Vec<raktar_messages.ModelEntry> {
+    let .Some(.Ready { models, .. }) = probe.outcome else { return [] }
+    normalize(models.available, models.current_id, [])
+}
+
+test "initialize uses ACP version one and no client capabilities or tool servers" {
+    let probe = Probe.new(0)
+    let hello = probe.request("/start")?
+    assert hello.contains(r#""method":"initialize""#) && hello.contains(r#""protocolVersion":1"#)
+    assert hello.contains(r#""clientCapabilities":{}"#) && hello.ends_with("\n")
+    probe.line(HELLO, SECOND)
+    let session = probe.request("/start")?
+    assert session.contains(r#""method":"session/new""#) && session.contains(r#""cwd":"/start""#)
+    assert session.contains(r#""mcpServers":[]"#) && !session.contains("additionalDirectories")
+    probe.line(opened(TWO), SECOND)
+    assert probe.phase == .Done && result_models(probe).len() == 2
+}
+
+test "the model wait ends on two raw choices one second after open regardless of session id" {
+    for id in ["s", "another"] {
+        let probe = open_probe(ONE)
+        assert probe.phase == .Models && probe.outcome.is_none()
+        probe.line(update(TWO, id), SECOND)
+        assert probe.phase == .Done && result_models(probe).len() == 2
+        assert result_models(probe)[1].id == "two"
+    }
+}
+
+test "a pre-reply update replaces all reply options even with a foreign session id" {
+    for id in ["s", "another"] {
+        let probe = Probe.new(0)
+        probe.line(HELLO, 1)
+        probe.line(update(TWO, id), 2)
+        probe.line(opened(ONE), 3)
+        assert probe.phase == .Done && result_models(probe)[1].id == "two"
+    }
+    let early = Probe.new(0)
+    early.line(update(TWO, "early"), 1)
+    early.line(HELLO, 2)
+    early.line(opened(ONE), 3)
+    assert early.phase == .Done && result_models(early)[0].id == "one"
+}
+
+test "a later pre-reply update also replaces the previous update" {
+    let probe = Probe.new(0)
+    probe.line(HELLO, 0)
+    probe.line(update(TWO, "other"), 1)
+    probe.line(update(ONE, "s"), 2)
+    probe.line(opened(THREE), 3)
+    assert probe.phase == .Models
+    probe.advance(5 * SECOND + 3)
+    assert result_models(probe) == [entry("a", "a", false)]
+}
+
+test "one changed choice replaces the list without ending or extending the wait" {
+    let probe = open_probe(ONE)
+    probe.line(update(r#"[{"value":"b"}]"#, "s"), SECOND)
+    probe.advance(5 * SECOND - 1)
+    assert probe.phase == .Models
+    probe.advance(5 * SECOND)
+    assert probe.phase == .Done && result_models(probe) == [entry("b", "b", false)]
+}
+
+test "a later multi-choice update ends the wait at two seconds" {
+    let probe = open_probe(ONE)
+    probe.line(update(ONE, "s"), SECOND)
+    assert probe.phase == .Models
+    probe.line(update(THREE, "s"), 2 * SECOND)
+    assert probe.phase == .Done && result_models(probe).len() == 3
+}
+
+test "two raw duplicates end the wait before normalization" {
+    let duplicates = r#"[{"value":"x"},{"value":"x"}]"#
+    let probe = open_probe(ONE)
+    probe.line(update(duplicates, "s"), SECOND)
+    assert probe.phase == .Done && result_models(probe) == [entry("x", "x", false)]
+    assert open_probe(duplicates).phase == .Done
+}
+
+test "a non-model update replaces the choices while unrelated messages leave them intact" {
+    let cleared = open_probe(ONE)
+    cleared.line(update("", "s"), SECOND)
+    assert cleared.phase == .Models
+    cleared.advance(5 * SECOND)
+    assert result_models(cleared) == [entry("default", "Default", true)]
+    let unchanged = open_probe(ONE)
+    unchanged.line(OTHER, SECOND)
+    unchanged.line(opened(TWO), 2 * SECOND)
+    assert unchanged.phase == .Models
+    unchanged.advance(5 * SECOND)
+    assert result_models(unchanged) == [entry("a", "a", false)]
+}
+
+test "a missing model option falls back to the separate session list" {
+    let reply = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","models":{"currentModelId":"b","availableModels":[{"modelId":"a"},{"modelId":"b"}]}}}"#
+    let probe = Probe.new(0)
+    probe.line(HELLO, 0)
+    probe.line(reply, 1)
+    assert probe.phase == .Done && selected_id(result_models(probe)) == "b"
+    let replaced = Probe.new(0)
+    replaced.line(HELLO, 0)
+    replaced.line(update(ONE, "other"), 1)
+    replaced.line(reply, 2)
+    assert replaced.phase == .Models
+    replaced.line(update("", "s"), SECOND)
+    assert replaced.phase == .Models
+    replaced.advance(5 * SECOND + 2)
+    assert result_models(replaced) == result_models(probe)
+}
+
+test "a present empty choice list takes precedence over the separate list" {
+    let reply = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","models":{"availableModels":[{"modelId":"legacy"}]}}}"#
+    let probe = Probe.new(0)
+    probe.line(HELLO, 0)
+    probe.line(update("[]", "other"), 1)
+    probe.line(reply, 2)
+    probe.advance(5 * SECOND + 2)
+    assert result_models(probe) == [entry("default", "Default", true)]
+}
+
+test "late updates cannot race the five second boundary" {
+    let probe = open_probe(ONE)
+    probe.line(update(TWO, "s"), 5 * SECOND)
+    assert result_models(probe) == [entry("a", "a", false)]
+    let empty = open_probe("")
+    empty.advance(5 * SECOND)
+    assert result_models(empty) == [entry("default", "Default", true)]
+}
+
+test "initialize open and model wait share one sixty second deadline" {
+    let probe = Probe.new(0)
+    probe.line(HELLO, 55 * SECOND)
+    probe.line(opened(ONE), 57 * SECOND)
+    probe.advance(60 * SECOND - 1)
+    assert probe.phase == .Models
+    probe.line(update(TWO, "s"), 60 * SECOND)
+    assert probe.outcome is .Some(.Timeout)
+    let handshake = Probe.new(27)
+    handshake.advance(60 * SECOND + 27)
+    assert handshake.outcome is .Some(.Timeout)
+    let open = Probe.new(0)
+    open.line(HELLO, 10 * SECOND)
+    open.line(opened(TWO), 60 * SECOND)
+    assert open.outcome is .Some(.Timeout)
+}
+
+test "delete gets its own five seconds and a refusal cannot change success" {
+    let probe = Probe.new(0)
+    probe.line(DELETE_HELLO, 0)
+    probe.line(opened(TWO), 59 * SECOND)
+    assert probe.phase == .Delete
+    let line = probe.request("/start")?
+    assert line.contains("session/delete") && line.contains(r#""sessionId":"s""#)
+    probe.advance(64 * SECOND - 1)
+    assert probe.phase == .Delete
+    probe.advance(64 * SECOND)
+    assert probe.phase == .Done && result_models(probe).len() == 2
+    let refused = Probe.new(0)
+    refused.line(DELETE_HELLO, 0)
+    refused.line(opened(TWO), 1)
+    refused.line(r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"refused"}}"#, 2)
+    assert refused.phase == .Done && result_models(refused).len() == 2
+}
+
+test "a timed out model wait still deletes an advertised session without extending the check" {
+    let probe = Probe.new(0)
+    probe.line(DELETE_HELLO, 1)
+    probe.line(opened(ONE), 59 * SECOND)
+    probe.advance(60 * SECOND)
+    assert probe.outcome is .Some(.Timeout) && probe.phase == .Delete
+    probe.line(r#"{"jsonrpc":"2.0","id":3,"result":{}}"#, 61 * SECOND)
+    assert probe.phase == .Done && probe.outcome is .Some(.Timeout)
+}
+
+test "unexpected ids cannot advance the check or substitute errors" {
+    let probe = Probe.new(0)
+    probe.line(opened(TWO), 0)
+    probe.line(r#"{"jsonrpc":"2.0","id":"1","error":{"code":-32000,"message":"login"}}"#, 0)
+    assert probe.phase == .Initialize && probe.outcome.is_none()
+    probe.line(HELLO, 1)
+    probe.line(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"login"}}"#, 2)
+    probe.line(opened(TWO), 3)
+    assert probe.phase == .Done && result_models(probe).len() == 2
+}
+
+test "bad handshakes frames and test sessions fail safely" {
+    for line in [
+        "not JSON", "[]", r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"info":{"name":"peer","version":"2"}}}"#,
+    ] {
+        let probe = Probe.new(0)
+        probe.line(line, 0)
+        assert probe.phase == .Done && probe.outcome is .Some(.Attention)
+    }
+    for line in [
+        r#"{"jsonrpc":"2.0","id":2,"result":{"models":false}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":" "}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"error":{"code":7,"message":"private"}}"#,
+    ] {
+        let probe = Probe.new(0)
+        probe.line(HELLO, 0)
+        probe.line(line, 0)
+        assert probe.phase == .Done && probe.outcome is .Some(.Attention)
+    }
+}
+
+test "authentication errors select an advertised method without sending another call" {
+    let probe = Probe.new(0)
+    probe.line(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":[{"id":"one","name":"Device login"}]}}"#, 0)
+    probe.line(r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"private"}}"#, 1)
+    assert probe.outcome is .Some(.SignIn { method: "Device login" }) && probe.phase == .Done
+    let early = Probe.new(0)
+    early.line(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"private"}}"#, 1)
+    assert early.outcome is .Some(.SignIn { method: "" }) && early.phase == .Done
+}

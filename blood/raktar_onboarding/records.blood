@@ -1,0 +1,129 @@
+namespace raktar_onboarding
+
+priv const VERSION_UNITS: u64 = 128
+
+priv enum Outcome {
+    Disabled,
+    Unconfigured,
+    Missing,
+    Batch,
+    Attention,
+    Timeout,
+    SignIn { method: str },
+    Ready { version: str, models: raktar_provider_acp.ChoiceList },
+}
+
+priv fn local_modes() -> Option<Vec<raktar_messages.PermissionMode>> {
+    .Some([.AskFirst, .AcceptEdits, .Unrestricted])
+}
+
+priv fn checking(id: str, now: i64) -> raktar_messages.ProviderCheckResult {
+    raktar_messages.ProviderCheckResult {
+        provider_id: id.clone(), checked_at: now, found: false, status: .Warning,
+        sign_in_status: .Unknown, message: .Some("Checking the local agent."),
+        models: default_models(), permission_modes: local_modes(),
+    }
+}
+
+priv fn blank(value: str) -> bool { raktar_messages.trim_text(value).is_empty() }
+
+priv fn readable(record: raktar_messages.ProviderCheckResult, id: str) -> bool {
+    if record.provider_id != id || record.models.is_empty() { return false }
+    if record.message is .Some(message) && blank(message) { return false }
+    if record.version is .Some(version) && blank(version) { return false }
+    for model in record.models {
+        if blank(model.id) || blank(model.name) { return false }
+    }
+    true
+}
+
+// A saved result retains its original choices. Only a new session applies the agent limits.
+priv fn restore(id: str, saved: Option<str>, now: i64) -> raktar_messages.ProviderCheckResult {
+    let .Some(text) = saved else { return checking(id, now) }
+    let strict = std.json.ParseOptions { surrogates: .Reject }
+    let .Ok(document) = try std.json.Doc.parse_with(text, strict) else { return checking(id, now) }
+    if document.root().get("version").is_none() { return checking(id, now) }
+    let .Ok(record) = try document.decode<raktar_messages.ProviderCheckResult>() else { return checking(id, now) }
+    if !readable(record, id) { return checking(id, now) }
+    record.permission_modes = local_modes()
+    record
+}
+
+priv fn Outcome.status(outcome: Outcome) -> raktar_messages.ProviderStatus {
+    match outcome {
+        .Disabled => .Disabled,
+        .Missing | .Batch => .Error,
+        .Ready { .. } => .Ready,
+        .Unconfigured | .Attention | .Timeout | .SignIn { .. } => .Warning,
+    }
+}
+
+priv fn sign_in_message(settings: Settings, method: str) -> str {
+    if blank(method) || sensitive(settings, method) { return "Sign in to the local agent." }
+    let name = raktar_provider_acp.clean_message(raktar_messages.trim_text(method), "")
+    if blank(name) || sensitive(settings, name) { return "Sign in to the local agent." }
+    "Sign in to the local agent with $name."
+}
+
+priv fn Outcome.message(outcome: Outcome, settings: Settings) -> str {
+    match outcome {
+        .Disabled => "The local agent is disabled.",
+        .Unconfigured => "Set a local executable for the agent.",
+        .Missing => "The local agent executable is not available on PATH.",
+        .Batch => "Select the underlying executable instead of a Windows batch file.",
+        .Ready { .. } => "The local agent is ready.",
+        .SignIn { method } => sign_in_message(settings, method),
+        .Attention => "The local agent could not create a test session.",
+        .Timeout => "The test session timed out after 60 seconds. The server will retry at the next check.",
+    }
+}
+
+priv fn sign_in_models(earlier: [raktar_messages.ModelEntry]) -> Vec<raktar_messages.ModelEntry> {
+    let models = default_models()
+    for item in earlier {
+        if models.len() == MAX_MODELS { break }
+        if item.id != DEFAULT_ID {
+            models.push(raktar_messages.ModelEntry { id: item.id.clone(), name: item.name.clone() })
+        }
+    }
+    models
+}
+
+priv fn safe_models(
+    settings: Settings, list: raktar_provider_acp.ChoiceList, earlier: [raktar_messages.ModelEntry],
+) -> Vec<raktar_messages.ModelEntry> {
+    if settings.private_values.is_empty() { return normalize(list.available, list.current_id, earlier) }
+    let choices: Vec<raktar_provider_acp.Choice> = []
+    for item in list.available {
+        if sensitive(settings, item.id) { continue }
+        let name = if sensitive(settings, item.name) { item.id.clone() } else { item.name.clone() }
+        choices.push(raktar_provider_acp.Choice { id: item.id.clone(), name, description: .None })
+    }
+    normalize(choices, list.current_id, earlier)
+}
+
+priv fn report(
+    settings: Settings, previous: raktar_messages.ProviderCheckResult, outcome: Outcome, now: i64,
+) -> raktar_messages.ProviderCheckResult {
+    let record = checking(settings.id, now)
+    record.status = outcome.status()
+    record.found = outcome is .Ready { .. } | .Attention | .Timeout | .SignIn { .. }
+    record.message = .Some(outcome.message(settings))
+    record.version = previous.version.clone()
+    match outcome {
+        .Ready { version, models } => {
+            let value = trim_and_cut(version, VERSION_UNITS)
+            if !value.is_empty() && !sensitive(settings, version) { record.version = .Some(value) }
+            record.models = safe_models(settings, models, previous.models)
+        },
+        .SignIn { .. } => {
+            record.sign_in_status = .Unauthenticated
+            record.models = sign_in_models(previous.models)
+        },
+        .Attention | .Timeout => {
+            if previous.models.len() > 1 { record.models = previous.models.clone() }
+        },
+        _ => {},
+    }
+    record
+}

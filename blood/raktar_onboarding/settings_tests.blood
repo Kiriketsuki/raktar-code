@@ -1,0 +1,134 @@
+namespace raktar_onboarding
+
+priv fn input_for(program: str) -> raktar_messages.ProviderConfigInput {
+    raktar_messages.ProviderConfigInput { provider_id: "local", executable: program.clone() }
+}
+
+priv fn variable(name: str, value: str) -> raktar_messages.VariableInput {
+    raktar_messages.VariableInput { name: name.clone(), value: .Some(value.clone()), sensitive: false }
+}
+
+test "the executable and display name use settings whitespace and arguments stay literal" {
+    let bom = std.json.decode<str>(r#""\ufeff""#)?
+    let kept = std.json.decode<str>(r#""\u0085""#)?
+    let config = input_for("${bom}\t $kept/bin/peer ${bom}")
+    config.arguments = ["--path", "a b", "", "a|b"]
+    config.display_name = .Some("${bom} Test peer \n")
+    let settings = Settings.check(config)?
+    assert settings.executable == "$kept/bin/peer" && settings.name() == "Test peer"
+    assert settings.arguments == config.arguments && settings.enabled
+    assert Settings.check(input_for("${bom}  \n"))?.executable == ""
+    assert Settings.check(input_for(""))?.name() == "Local agent"
+}
+
+test "validate provider ids and variable names after trimming" {
+    let id = copies("A", 64)
+    let digits = copies("9", 127)
+    let key = "_$digits"
+    let config = input_for("peer")
+    config.provider_id = " $id "
+    config.variables = [variable("\t$key ", "value")]
+    let settings = Settings.check(config)?
+    assert settings.id == id && settings.environment[0].name == key
+    for bad in ["", " \n", "9var", "a-b", "é", "x=y", "${key}x"] {
+        config.variables[0].name = bad.clone()
+        assert (try Settings.check(config)) is .Err(.InvalidRequest)
+    }
+    config.variables = []
+    for bad in ["", "1", "_bad", "x y", "${id}9"] {
+        config.provider_id = bad.clone()
+        assert (try Settings.check(config)) is .Err(.InvalidRequest)
+    }
+}
+
+test "a bad stored variable rejects the settings as a unit and leaves input intact" {
+    let config = input_for("peer")
+    config.enabled = false
+    config.display_name = .Some("Previous")
+    config.variables = [variable("invalid name", "private")]
+    let original = config.clone()
+    let loaded = load_settings(config)
+    assert loaded.warning.is_some() && !(loaded.warning ?? "").contains("private")
+    assert loaded.settings.id == "local" && loaded.settings.enabled && loaded.settings.executable.is_empty()
+    assert loaded.settings.name() == "Local agent" && loaded.settings.environment.is_empty()
+    assert original == config
+    config.variables = [variable("valid_name", "private")]
+    assert load_settings(config).warning.is_none()
+}
+
+test "executable arguments display text and variable values have no local size or count bound" {
+    let long = copies("x", 130_000)
+    let config = input_for(long)
+    config.arguments = [long.clone()]
+    config.display_name = .Some(long.clone())
+    config.variables = [variable("BIG", long)]
+    for i in 0..300 {
+        config.variables.push(variable("NAME$i", "text"))
+        config.arguments.push("arg$i")
+    }
+    let settings = Settings.check(config)?
+    assert settings.environment.len() == 301 && settings.environment[0].value == long
+    assert settings.arguments.len() == 301 && settings.arguments[0] == long
+    assert settings.executable == long && settings.name() == long
+}
+
+test "raw sensitive variables stay private and unresolved redactions cannot become values" {
+    let config = input_for("peer")
+    let item = variable("COLOR", "sensitive-example")
+    item.sensitive = true
+    config.variables = [item.clone()]
+    let settings = Settings.check(config)?
+    assert settings.environment[0].value == "sensitive-example"
+    assert sensitive(settings, "prefix sensitive-example suffix")
+    assert !sensitive(settings, "public")
+    config.variables[0].redacted = true
+    assert (try Settings.check(config)) is .Err(.InvalidRequest)
+}
+
+test "readable saved records retain unlimited models and text including outer whitespace" {
+    let saved = checking("local", 17)
+    saved.status = .Ready
+    saved.found = true
+    saved.version = .Some(copies("v", 300))
+    saved.models = []
+    for i in 0..300 { saved.models.push(entry(" m$i ", copies("x", 170), i == 299)) }
+    let record = restore("local", .Some(std.json.encode(saved)), 42)
+    assert record == saved && record.models[299].is_default
+    saved.permission_modes = .None
+    assert restore("local", .Some(std.json.encode(saved)), 42).permission_modes == local_modes()
+}
+
+test "corrupt saved records never invalidate settings or the new checking timestamp" {
+    let saved = checking("local", 7)
+    let expected = checking("local", 99)
+    assert restore("local", .None, 99) == expected
+    for text in ["", "{", "{}", "null", "[]", std.json.encode(checking("other", 7))] {
+        assert restore("local", .Some(text.clone()), 99) == expected
+    }
+    let blank = std.json.decode<str>(r#""\ufeff \t""#)?
+    for field in ["message", "version", "name", "id", "models", "provider"] {
+        let bad = saved.clone()
+        match field {
+            "message" => bad.message = .Some(blank.clone()),
+            "version" => bad.version = .Some(blank.clone()),
+            "name" => bad.models[0].name = blank.clone(),
+            "id" => bad.models[0].id = blank.clone(),
+            "models" => bad.models = [],
+            _ => bad.provider_id = blank.clone(),
+        }
+        assert restore("local", .Some(std.json.encode(bad)), 99) == expected
+    }
+    assert load_settings(input_for("agent")).warning.is_none()
+}
+
+test "the saved version can be null but required fields and model names cannot be missing" {
+    let saved = std.json.encode(prior_result())
+    let expected = checking("local", 33)
+    let nullable = saved.replace(r#""version":"1.0""#, r#""version":null"#)
+    let loaded = restore("local", .Some(nullable), 33)
+    assert loaded.status == .Ready && loaded.version.is_none()
+    for part in [r#""version":"1.0","#, r#""name":"A","#, r#""found":true,"#] {
+        assert saved.contains(part)
+        assert restore("local", .Some(saved.replace(part, "")), 33) == expected
+    }
+}

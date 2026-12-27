@@ -1,0 +1,159 @@
+namespace raktar_onboarding
+
+@timeout(secs: 150)
+test "a native check restores the last result and retains choices across failures and sign-in" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let settings = Settings.check(scenario(peer, "basic"))?
+        let old = prior_result()
+        let monitor = Onboarding.start(root, root, settings, .Some(std.json.encode(old)))?
+        defer monitor.stop()?
+        assert monitor.snapshot([READ])? == old
+        let ready = wait_result(mut monitor)?
+        assert ready.changed && ready.record.status == .Ready && ready.record.models.len() == 2
+        let _ = monitor.configure(scenario(peer, "refuse-mcp"))?
+        let failed = wait_result(mut monitor)?
+        assert failed.record.status == .Warning && failed.record.models == ready.record.models
+        let _ = monitor.configure(scenario(peer, "auth-required"))?
+        let auth = wait_result(mut monitor)?
+        assert auth.record.sign_in_status == .Unauthenticated && auth.record.models.len() == 3
+        assert selected_id(auth.record.models) == "default" && monitor.capabilities().is_none()
+        let _ = monitor.configure(scenario(peer, "minimal"))?
+        let again = wait_result(mut monitor)?
+        assert again.record.models == ready.record.models && again.record.version == ready.record.version
+        assert monitor.snapshot([READ])? == again.record
+    }
+}
+
+@timeout(secs: 150)
+test "periodic detection reuses a native success and a client request opens a fresh session" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let log = dir.join("periodic.jsonl")?
+        let input = scenario(peer, "basic")
+        input.arguments.push("--log")
+        input.arguments.push(log.clone())
+        let monitor = Onboarding.start(root, root, Settings.check(input)?, .Some("bad data"))?
+        defer monitor.stop()?
+        assert monitor.snapshot([READ])?.status == .Warning
+        monitor.set_period_ns(1)?
+        let first = wait_result(mut monitor)?
+        let hit = wait_result(mut monitor)?
+        assert !hit.changed && hit.record == first.record && std.sys.Fs.read_text(log)?.lines().len() == 3
+        let ticket = monitor.request([READ, OPERATE], .Some("local"))?
+        let forced = wait_result(mut monitor)?
+        assert forced.ticket == ticket && std.sys.Fs.read_text(log)?.lines().len() == 6
+        assert monitor.snapshot([READ])? == forced.record
+        let disabled = input.clone()
+        disabled.enabled = false
+        let stopped = monitor.configure(disabled)?
+        assert stopped.record.status == .Disabled && monitor.poll()?.is_none()
+        assert std.sys.Fs.read_text(log)?.lines().len() == 6
+    }
+}
+
+@timeout(secs: 150)
+test "a clean process exit before initialize still fails the session and records the exit code" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let script = r#"{"startup":[{"stderr":"untrusted text"},{"exit":0}]}"#
+        let result = run_live(root, scripted(peer, root, script)?)?
+        assert result.record.found && result.record.status == .Warning
+        assert result.log == .Some("Agent local failed at initialize with exit code 0.")
+        assert !std.json.encode(result.record).contains("untrusted text")
+    }
+}
+
+@timeout(secs: 150)
+test "a full list survives a native sign-in refusal within the limit and re-enabling keeps the version" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let input = scenario(peer, "auth-required")
+        let old = prior_result()
+        old.models = normalize(many_choices(), "m259", [])
+        let monitor = Onboarding.start(root, root, Settings.check(input)?, .Some(std.json.encode(old)))?
+        defer monitor.stop()?
+        let auth = wait_result(mut monitor)?
+        assert auth.record.sign_in_status == .Unauthenticated && auth.record.models.len() == 256
+        assert selected_id(auth.record.models) == "default" && auth.record.models[255].id == "m254"
+        input.enabled = false
+        let disabled = monitor.configure(input)?
+        assert disabled.record.status == .Disabled && disabled.record.version == old.version
+        let reset = monitor.configure(scenario(peer, "minimal"))?
+        assert reset.changed && !reset.record.found
+        let ready = wait_result(mut monitor)?
+        assert ready.record.status == .Ready && ready.record.version == old.version
+        assert ready.record.models.len() == 2 && selected_id(ready.record.models) == "small"
+    }
+}
+
+@timeout(secs: 150)
+test "a periodic PATH failure after a real session retains the record for one retry" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let flavor = std.path.host_flavor()
+        let .Some(parent) = std.path.parent_view_in(flavor, peer) else { fail std.sys.io(.Invalid, "test peer") }
+        let names = peer.replace("\\", "/").split("/")
+        let settings = Settings.check(scenario(names[names.len() - 1], "basic"))?
+        let monitor = Onboarding.start(root, root, settings, .None)?
+        defer monitor.stop()?
+        monitor.location.path = parent.to_owned()
+        let ready = wait_result(mut monitor)?
+        assert ready.record.status == .Ready
+        monitor.location.path = ""
+        monitor.set_period_ns(1)?
+        let now = raktar_host.now_ns()
+        let retry = wait_result(mut monitor)?
+        assert retry.record == ready.record && !retry.changed && monitor.poll()?.is_none()
+        assert monitor.state.next_periodic >= now + 30 * SECOND
+        assert monitor.state.next_periodic <= raktar_host.now_ns() + 30 * SECOND
+        monitor.state.next_periodic = 0
+        let failed = wait_result(mut monitor)?
+        assert failed.changed && !failed.record.found && failed.record.status == .Error
+        assert failed.record.permission_modes == local_modes() && monitor.capabilities().is_none()
+    }
+}
+
+@timeout(secs: 150)
+test "a native session checks UTF-16 edges before it restores an earlier default" {
+    provide { Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root = dir.path()
+        let peer = test_peer(root)?
+        let id = copies("𐐀", 64)
+        let full = copies("文", 160)
+        let next = copies("𐐀", 80)
+        let script = """
+            {"calls":{
+                "initialize":{"result":{"protocolVersion":1,"agentInfo":{"name":"Peer","version":"  ${id}a "}}},
+                "session/new":{"result":{"sessionId":"s","models":{"currentModelId":"${id}z","availableModels":[
+                    {"modelId":"a","name":" ${full} "},{"modelId":"${id}z"},
+                    {"modelId":"b","name":"${next}a"},{"modelId":"$id"},
+                    {"modelId":"\\ufeffbad"},{"modelId":"bad\\u00a0"},{"modelId":"\\tbad"}
+                ]}}}
+            }}
+            """
+        let settings = Settings.check(scripted(peer, root, script)?)?
+        let monitor = Onboarding.start(root, root, settings, .Some(std.json.encode(prior_result())))?
+        defer monitor.stop()?
+        let result = wait_result(mut monitor)?
+        assert result.record.status == .Ready && result.record.version == .Some(id.clone())
+        assert result.record.models == [entry("a", full, false), entry("b", next, true), entry(id, id, false)]
+    }
+}

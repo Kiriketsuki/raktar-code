@@ -94,10 +94,14 @@ jobs:
           set -euo pipefail
           blood lint --frozen
           git diff --exit-code -- package.lock
+      - name: Build the fake ACP agent on Linux
+        working-directory: blood
+        run: blood build raktar_fake_agent.main -o "$RUNNER_TEMP/raktar-fake-agent"
       - name: Run Blood tests
         working-directory: blood
         env:
           BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
+          RAKTAR_ONBOARDING_PEER: ${{ runner.temp }}/raktar-fake-agent
         run: |
           set -euo pipefail
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
@@ -118,6 +122,7 @@ jobs:
           runtime_tests=80
           tool_key_tests=45
           acp_tests=306
+          onboarding_tests=83
           launch_tests=44
           core_tests=132
           query_tests=77
@@ -149,7 +154,7 @@ jobs:
           else
             # Count 112 guards, 19 parity tests, 29 approval tests and 30 archive tests.
             verification_tests=190
-            expected_tests=$((expected_tests + verification_tests + runtime_tests + acp_tests))
+            expected_tests=$((expected_tests + verification_tests + runtime_tests + acp_tests + onboarding_tests))
             run_tests "$verification_tests" raktar_checks
             run_tests "$git_tests" raktar_git
             run_tests "$store_tests" raktar_store
@@ -157,6 +162,7 @@ jobs:
             run_tests "$runtime_tests" raktar_runtime
             run_tests "$tool_key_tests" raktar_tool_keys
             run_tests "$acp_tests" raktar_provider_acp
+            run_tests "$onboarding_tests" raktar_onboarding
             run_tests "$launch_tests" raktar_launch
             run_tests "$core_tests" raktar_core
             run_tests "$query_tests" raktar_queries
@@ -224,14 +230,12 @@ jobs:
           export VK_DRIVER_FILES="${icds[0]}"
           unset WAYLAND_DISPLAY
           xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{ raktar_ui_base = 114 }'
-      - name: Build and check the fake ACP agent on Linux
+      - name: Check the fake ACP agent on Linux
         if: inputs.test_filter == ''
         working-directory: blood
         shell: pwsh
         run: |
           $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent'
-          blood build raktar_fake_agent.main -o $peer
-          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
       - name: Check the tool helper over pipes and loopback HTTP on Linux
         if: inputs.test_filter == ''
@@ -358,8 +362,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Blood workspace lint failed' }
           git diff --exit-code -- package.lock
           if ($LASTEXITCODE -ne 0) { throw 'The package lock file changed' }
+      - name: Build the fake ACP agent on Windows
+        working-directory: blood
+        run: blood build raktar_fake_agent.main -o "$env:RUNNER_TEMP\raktar-fake-agent.exe"
       - name: Run Windows package tests
         working-directory: blood
+        env:
+          RAKTAR_ONBOARDING_PEER: ${{ runner.temp }}\raktar-fake-agent.exe
         run: |
           function Test-BloodPackage([string]$Package, [int]$ExpectedTests) {
             blood test $Package 2>&1 | Tee-Object -Variable lines
@@ -384,6 +393,7 @@ jobs:
           Test-BloodPackage raktar_crypto 53
           Test-BloodPackage raktar_fake_agent 52
           Test-BloodPackage raktar_provider_acp 306
+          Test-BloodPackage raktar_onboarding 83
           Test-BloodPackage raktar_messages 114
           Test-BloodPackage raktar_store 67
           Test-BloodPackage raktar_runtime 78
@@ -409,12 +419,10 @@ jobs:
         env:
           BLOOD_UI_FORCE_WARP: "1"
         run: ./test-ui.ps1 -Expected @{ raktar_ui_base = 114 }
-      - name: Build and check the fake ACP agent on Windows
+      - name: Check the fake ACP agent on Windows
         working-directory: blood
         run: |
           $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent.exe'
-          blood build raktar_fake_agent.main -o $peer
-          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
       - name: Check the tool helper over pipes and loopback HTTP on Windows
         working-directory: blood

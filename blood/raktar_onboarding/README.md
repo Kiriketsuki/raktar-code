@@ -1,0 +1,33 @@
+# Local ACP readiness
+
+`raktar_onboarding` checks one local ACP provider over standard streams.
+The server owns one `Onboarding` value per provider.
+
+1. Resolve sensitive variables in the settings store before you call `Settings.check`.
+   At startup, use `load_settings` and log any warning it returns.
+   If settings fail validation, keep the file and use the defaults for the whole file.
+2. Provide `Native` and call `Onboarding.start` with the absolute server start folder, home folder, settings and optional saved record.
+   Use `defer monitor.stop()?` to reap the process on every return path.
+3. Call `poll` from the server loop.
+   Each call handles at most one exchange step.
+   Send each changed record to subscribers with `state-read`.
+   Write the optional exit line to the server log.
+4. Use `snapshot` for reads and `request` for client checks.
+   Each caller waits for the publication with its ticket.
+   A shared ticket gives all its callers the same result.
+   Ticket zero marks an automatic check.
+5. After a settings save, call `configure`.
+   The server checks `providers-configure` before the save.
+   Disabling the provider stops its process and preserves the previous check time.
+
+A restart clears the cache.
+The saved record stays visible until the first result.
+The ready check sends no tools, file access, terminal access or sign-in request.
+
+## Tests
+
+Run `blood test raktar_onboarding` from `blood/`.
+Set `RAKTAR_ONBOARDING_PEER` to the absolute path of the test peer to reuse one build.
+CI builds `raktar_fake_agent.main` separately for this purpose.
+The native tests include a real 60-second timeout.
+The clock tests cover exact deadlines without waiting.

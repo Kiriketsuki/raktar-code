@@ -55,6 +55,8 @@ pub struct AccessState {
     // Bound the stored size of each client supplied proof ID with its digest.
     pub proofs: Map<str, i64> = Map.new<str, i64>()
     pub revision: u64 = 1
+    // The writer can prune before a transition. This hint stays out of stored access.
+    pub pruned_at: Option<i64> = .None
 }
 
 // The writer must commit changes even on refusal. Some checks follow a durable spend.
@@ -103,9 +105,19 @@ priv fn proof_retained(used_at: i64, now_seconds: i64) -> bool {
 
 // Expired tokens still identify a renewable session.
 // A caller can still revoke expired invitations.
-pub fn prune(move state: AccessState, now_seconds: i64) -> AccessState {
+priv fn prune_expired(mut state: AccessState, now_seconds: i64) {
     state.proofs.retain { _, used_at => proof_retained(used_at, now_seconds) }
     state.passes.retain { pass => pass.expires_at > now_seconds }
+    state.pruned_at = .Some(now_seconds)
+}
+
+// New proofs and passes cannot expire in the same second.
+priv fn prune_for_transition(mut state: AccessState, now_seconds: i64) {
+    if state.pruned_at != .Some(now_seconds) { prune_expired(mut state, now_seconds) }
+}
+
+pub fn prune(move state: AccessState, now_seconds: i64) -> AccessState {
+    prune_expired(mut state, now_seconds)
     state
 }
 

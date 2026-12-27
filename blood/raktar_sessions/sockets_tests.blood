@@ -1,9 +1,9 @@
 namespace raktar_sessions
 
 priv fn signed_socket(
-    pass: str, jti: str, key: u8 = 1,
+    pass: str, jti: str, key: u8 = 1, now: i64 = NOW,
 ) -> SocketRequest fails { raktar_crypto.ProofError } {
-    let proof = sign(key, "GET", SOCKET, jti, NOW, .Some(pass.clone()))?
+    let proof = sign(key, "GET", SOCKET, jti, now, .Some(pass.clone()))?
     SocketRequest { pass: pass.clone(), url: "$SOCKET?pass=$pass#fragment", proof: .Some(proof) }
 }
 
@@ -28,10 +28,12 @@ test "one desktop pass opens multiple sockets until its own end" {
     assert grant.access_session_id == "desktop" && grant.scopes.len() == 7
     let second = socket_open(move first.state, NOW + 299, request)
     assert second.reply is .Ok(_) && second.state.sessions[0].open_socket_count == 2
+    assert second.state.passes.len() == 1
     assert second.updates[0].change is .SessionChanged(row) && row.connected &&
         row.last_connected_at == .Some(NOW + 299)
     let expired = socket_open(move second.state, NOW + 300, request)
     assert expired.reply is .Err(e) && e.tag is .Unauthenticated
+    assert expired.state.passes.is_empty()
     assert expired.state.sessions[0].open_socket_count == 2 && expired.close_sessions.is_empty()
     assert expired.updates.is_empty() && expired_sockets(expired.state, NOW + 300).is_empty()
 }
@@ -65,7 +67,7 @@ test "the 64 pass limit applies per session and expires at the five minute bound
     let available = connection_pass(move full.state, NOW + 299, other, token_draw("other"))
     assert available.reply is .Ok(_) && available.state.passes.len() == 65
     let next = connection_pass(move available.state, NOW + 300, desktop_call(), token_draw("next"))
-    assert next.reply is .Ok(_) && prune(move next.state, NOW + 300).passes.len() == 2
+    assert next.reply is .Ok(_) && next.state.passes.len() == 2
 }
 
 test "pass requests check the token and proof before capacity and spend the proof on conflict" {

@@ -18,12 +18,6 @@ priv struct Batch {
     priv stop: Option<StopReason> = .None,
 }
 
-priv fn context(state: Requests, src: RequestSource) -> raktar_view.ApprovalContext {
-    raktar_view.ApprovalContext {
-        thread: src.timeline.key.clone(), text: src.draft.clone(), requests: state.pending.clone(),
-    }
-}
-
 priv fn interrupted(reason: StopReason) -> Option<RequestEffect> {
     let message = match reason {
         .Left => return .None,
@@ -61,6 +55,18 @@ priv fn known_requests(src: RequestSource) -> Set<str> {
         }
     }
     ids
+}
+
+priv fn decline_context(state: Requests, src: RequestSource, initial: raktar_view.ApprovalContext,
+    known: Set<str>) -> raktar_view.ApprovalContext {
+    // An older page can add a row for a known request. Only painted targets and new records matter here.
+    let requests: Vec<raktar_view.ApprovalInput> = []
+    for item in state.pending {
+        let id = item.request.request_id
+        if known.contains(id) && !candidate(initial, id) { continue }
+        requests.push(item.clone())
+    }
+    raktar_view.ApprovalContext { thread: src.timeline.key.clone(), text: src.draft.clone(), requests: move requests }
 }
 
 priv fn check_changes(initial: raktar_view.ApprovalContext, known: Set<str>, state: Requests,
@@ -128,7 +134,8 @@ priv fn continue_send(mut state: Requests, src: RequestSource, flight: Flight, f
     if batch.stop is .Some(.Left) { return .None }
     if failure is .Some(reason) { return answer_error(reason, flight.ticket) }
     if batch.stop is .Some(reason) { return interrupted(reason) }
-    let next = batch.declines.reply(flight.id, .None, context(state, src))
+    let current = decline_context(state, src, batch.initial, batch.known)
+    let next = batch.declines.reply(flight.id, .None, current)
     follow_plan(mut state, src, move batch.initial, move batch.known, move next)
 }
 
@@ -143,13 +150,6 @@ pub fn Requests.prepare(mut state: Requests, src: RequestSource) -> SendPlan {
         thread: src.timeline.key.clone(), text: src.draft.clone(), requests: displayed(state, src),
     }
     state.refresh(src)
-    // Record unseen requests so the plan can distinguish them from arrivals during the declines.
-    for item in state.pending {
-        if initial.requests.any({ old => old.request.request_id == item.request.request_id }) { continue }
-        let hidden = item.clone()
-        hidden.visible = false
-        initial.requests.push(move hidden)
-    }
     SendPlan { initial: move initial, permitted: can_send(src), known: known_requests(src) }
 }
 
@@ -170,7 +170,8 @@ pub fn Requests.start(mut state: Requests, src: RequestSource, move plan: SendPl
     if same_thread && check_changes(plan.initial, plan.known, state, src, "") is .Some(reason) {
         return interrupted(reason)
     }
-    let declines = raktar_view.DeclinePlan.new(plan.initial).start(context(state, src))
+    let current = decline_context(state, src, plan.initial, plan.known)
+    let declines = raktar_view.DeclinePlan.new(plan.initial).start(current)
     follow_plan(mut state, src, move plan.initial, move plan.known, move declines)
 }
 

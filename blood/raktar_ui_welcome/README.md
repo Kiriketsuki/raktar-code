@@ -99,6 +99,7 @@ Report a local folder check with `project.folder_missing` and the original envir
 For `FolderDialog`, keep `project.ticket` with the request.
 Return the ticket and a `FolderResult` in `LandingEvent.Folder`, including on cancellation.
 Canceling Browse keeps the typed path and sends no notice, even if the catalog disappears.
+If Browse fails, the notice and its Copy action keep the system error even when the catalog is unavailable.
 A folder choice submits at once.
 The form keeps path edits while the catalog is unavailable.
 A typed path asks the server to create a missing folder.
@@ -127,5 +128,5 @@ For either diagnostic or folder errors, call `banner.copied` only after the clip
 
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
 Fetch the workspace dependencies into fresh stores.
-From `blood/`, run `./test-ui.ps1 -Expected @{ raktar_ui_welcome = 68 }`.
+From `blood/`, run `./test-ui.ps1 -Expected @{ raktar_ui_welcome = 69 }`.
 The scene tests cover light and dark palettes at 400 by 360 and 1100 by 780 logical pixels.

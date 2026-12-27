@@ -227,8 +227,9 @@ priv fn Landing.browse_folder(mut page: Landing) -> Option<raktar_view.ViewInten
 priv fn Landing.folder_reply<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, root: ui.Id,
     ticket: u64, result: FolderResult, project_id: str) -> Option<raktar_view.ViewIntent> {
     if page.project.ticket != ticket || !page.project.step.dialog_open { return .None }
-    if result is .Cancelled {
+    let .Chosen(path) = result else {
         page.project.step.dialog_open = false
+        if result is .Failed(reason) { page.project.refuse(reason) }
         return .None
     }
     let .Some(i) = selected_index(page) else {
@@ -236,10 +237,8 @@ priv fn Landing.folder_reply<Msg>(mut page: Landing, mut cmds: ui.Cmds<Msg>, roo
         page.project.refuse(refusal_reason(.Offline))
         return .None
     }
-    let value: Option<str> = if result is .Chosen(path) { .Some(path.clone()) } else { .None }
-    let choice = page.project.step.chosen(value, page.catalogs[i], page.project.current)
+    let choice = page.project.step.chosen(.Some(path.clone()), page.catalogs[i], page.project.current)
     page.project.step = choice.step.clone()
-    if result is .Failed(reason) { page.project.refuse(reason) }
     let action = choice.action?
     page.apply_project(mut cmds, root, action, project_id)
 }

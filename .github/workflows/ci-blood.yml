@@ -239,7 +239,7 @@ jobs:
           test -f "${icds[0]}"
           export VK_DRIVER_FILES="${icds[0]}"
           unset WAYLAND_DISPLAY
-          xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_ui_welcome = 68 }'
+          xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_ui_welcome = 69 }'
       - name: Check the tool helper over pipes and loopback HTTP on Linux
         if: inputs.test_filter == ''
         working-directory: blood
@@ -429,7 +429,7 @@ jobs:
         working-directory: blood
         env:
           BLOOD_UI_FORCE_WARP: "1"
-        run: ./test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_ui_welcome = 68 }
+        run: ./test-ui.ps1 -Expected @{ raktar_ui_base = 114; raktar_ui_welcome = 69 }
       - name: Check the tool helper over pipes and loopback HTTP on Windows
         working-directory: blood
         run: |

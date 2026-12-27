@@ -93,6 +93,33 @@ test "canceling Browse without a catalog keeps the typed path and sends no refus
     assert app.sent.len() == 2 && app.page.project.ticket != ticket
 }
 
+test "a Browse failure keeps the system reason when the local catalog disappears and returns" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = fixture(true)
+    let ticket = browse_without_catalog(mut scene, mut app)
+    reply(mut scene, mut app, .Folder { ticket: ticket - 1, result: .Failed("Old failure") })
+    assert app.page.project.step.dialog_open && app.page.take_announcements().is_empty()
+    let reason = "No desktop service."
+    reply(mut scene, mut app, .Folder { ticket, result: .Failed(reason.clone()) })
+    assert !app.page.project.step.dialog_open && app.page.project_active(root())
+    assert app.page.project.step.path == "/typed" && app.sent.len() == 1
+    let message = "No project was added. No desktop service."
+    let text = raktar_ui_base.area_field(refusal_card().child("message"))
+    assert app.page.project.banner.queue.notices[0].message == message
+    assert scene.a11y.speak(text).contains(reason)
+    assert app.page.take_announcements() == [message]
+    app.page.catalogs.push(catalog("local"))
+    app.page.refresh_home(0)
+    redraw(mut scene, mut app)
+    assert scene.a11y.speak(text).contains(reason) && app.page.take_announcements().is_empty()
+    click(mut scene, mut app, refusal_card().child("actions").child("copy"))
+    assert app.sent[1] == .Copy { target: .Notice("refusal"), text: reason }
+    deliver(mut scene, mut app, .Focus { id: path_field() })
+    press(mut scene, mut app, .Enter)
+    assert app.sent[2] == create_intent("local", "/typed", "typed", true)
+}
+
 test "a folder choice still requires the original catalog" {
     let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
     defer scene.close()

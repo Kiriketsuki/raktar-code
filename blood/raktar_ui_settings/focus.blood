@@ -3,7 +3,7 @@ namespace raktar_ui_settings
 priv struct Stop {
     key: str,
     id: ui.Id,
-    viewport: ui.Id = ui.Id.none(),
+    area: ui.Id = ui.Id.none(),
 }
 
 priv struct Focus {
@@ -28,17 +28,21 @@ priv fn dialog_id(root: ui.Id) -> ui.Id { root.child("question").child("dialog")
 priv fn list_area(area: ui.Id) -> ui.Id { area.child("list") }
 priv fn viewport(area: ui.Id) -> ui.Id { list_area(area).child("viewport") }
 priv fn items(area: ui.Id) -> ui.Id { viewport(area).child("content").child("items") }
-priv fn close_id(root: ui.Id) -> ui.Id { panel_id(root).child("header").child("close") }
+priv fn close_id(root: ui.Id) -> ui.Id { panel_id(root).child("header").child("close").child("action") }
 
 priv fn row_id(row: Row, area: ui.Id) -> ui.Id {
     let id = items(area).child(row.key)
-    if row.kind is .Field(_) { id.child("field") } else { id }
+    match row.kind {
+        .Field(_) => id.child("field"),
+        .Icon(_) | .Toggle(_) => id.child("action"),
+        _ => id,
+    }
 }
 
 priv fn control_id(s: Settings, root: ui.Id, key: str) -> ui.Id {
     if key == "close" { return close_id(root) }
     if s.confirming() {
-        for row in confirm_rows(s) {
+        for row in s.rows.dialog {
             if key == row.key { return row_id(row, dialog_id(root)) }
         }
     }
@@ -51,10 +55,10 @@ priv fn control_id(s: Settings, root: ui.Id, key: str) -> ui.Id {
             return card.child("actions").child("dismiss")
         }
     }
-    for row in navigation(s) {
+    for row in s.rows.nav {
         if key == row.key { return row_id(row, nav_area(root)) }
     }
-    for row in page_rows(s) {
+    for row in s.rows.page {
         if key == row.key { return row_id(row, page_area(root)) }
     }
     ui.Id.none()
@@ -62,20 +66,21 @@ priv fn control_id(s: Settings, root: ui.Id, key: str) -> ui.Id {
 
 priv fn add_stops(mut stops: Vec<Stop>, area: ui.Id, rows: Vec<Row>) {
     for row in rows {
-        if tab_stop(row) { stops.push(Stop { key: row.key.clone(), id: row_id(row, area), viewport: viewport(area) }) }
+        if tab_stop(row) { stops.push(Stop { key: row.key.clone(), id: row_id(row, area), area }) }
     }
 }
 
 priv fn Settings.stops<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> Vec<Stop> {
     let stops: Vec<Stop> = []
     if s.confirming() {
-        add_stops(mut stops, dialog_id(root), confirm_rows(s))
+        if s.question.busy { stops.push(Stop { key: "busy", id: dialog_id(root) }) }
+        add_stops(mut stops, dialog_id(root), s.rows.dialog)
         return stops
     }
     if !s.modal.open { return stops }
     stops.push(Stop { key: "close", id: close_id(root) })
-    add_stops(mut stops, nav_area(root), navigation(s))
-    add_stops(mut stops, page_area(root), page_rows(s))
+    add_stops(mut stops, nav_area(root), s.rows.nav)
+    add_stops(mut stops, page_area(root), s.rows.page)
     for row in s.notices() {
         let name = row.id
         let card = notice_area(root).child(name)
@@ -125,22 +130,22 @@ priv fn focus_index(stops: Vec<Stop>, id: ui.Id) -> Option<u64> {
 
 priv fn in_view<Msg>(scene: ui.Scene<Msg>, item: Stop) -> bool {
     if scene.control(item.id) is .None { return false }
-    if item.viewport.is_none() { return true }
-    let .Some(view) = scene.rect_of(item.viewport) else { return false }
+    if item.area.is_none() { return true }
+    let .Some(view) = scene.rect_of(viewport(item.area)) else { return false }
     let .Some(rect) = scene.rect_of(item.id) else { return false }
     rect.bottom() > view.y && rect.y < view.bottom()
 }
 
 priv fn Focus.nearest<Msg>(focus: Focus, scene: ui.Scene<Msg>, at: u64, stops: Vec<Stop>) -> Stop {
-    let area = focus.stops[at].viewport
+    let area = focus.stops[at].area
     for distance in 1..focus.stops.len() {
         for i in [at + distance, at.saturating_sub(distance)] {
-            if i >= focus.stops.len() || focus.stops[i].viewport != area { continue }
+            if i >= focus.stops.len() || focus.stops[i].area != area { continue }
             if find_stop(stops, focus.stops[i].key) is .Some(row) && in_view(scene, row) { return row.clone() }
         }
     }
     for row in stops {
-        if row.viewport == area { return row.clone() }
+        if row.area == area { return row.clone() }
     }
     stops[0].clone()
 }
@@ -175,6 +180,11 @@ pub fn Settings.focus_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui
     if !s.blocks_background() {
         if !s.focus.returning { return .None }
         s.focus.returning = false
+        if s.focus.requested == "reset-notice" {
+            s.focus.requested = ""
+            let reset = control_id(s, root, "reset-notice")
+            if scene.control(reset) is .Some(_) { return .Some(.Focus { id: reset }) }
+        }
         let id = if scene.control(s.focus.opener) is .Some(_) { s.focus.opener } else { s.focus.fallback }
         if scene.control(id) is .Some(_) { return .Some(.Focus { id }) }
         return .None
@@ -184,8 +194,8 @@ pub fn Settings.focus_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui
     s.focus.current = scene.focused()
     s.focus.stops = move stops
     let item = target?
-    if !item.viewport.is_none() && item.id != s.focus.revealing {
-        if raktar_ui_base.reveal_input(scene, item.viewport, item.id) is .Some(wheel) {
+    if !item.area.is_none() && item.id != s.focus.revealing {
+        if raktar_ui_base.reveal_input(scene, viewport(item.area), item.id) is .Some(wheel) {
             s.focus.revealing = item.id
             s.focus.requested = item.key.clone()
             return .Some(move wheel)

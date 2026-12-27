@@ -26,8 +26,12 @@ priv fn reset_allowed(s: Settings, target: str) -> bool {
 
 priv fn ask_confirmation(mut s: Settings, key: str, move action: Confirmation) {
     if s.confirming() { return }
-    if action is .Reset(id) && !reset_allowed(s, id) { return }
-    if action is .Restore(value) && value.changed().is_empty() { return }
+    let allowed = match action {
+        .Reset(id) => reset_allowed(s, id),
+        .Restore(value) => !value.changed().is_empty(),
+        .None => false,
+    }
+    if !allowed { return }
     s.question = Question { action: move action, opener: key.clone() }
     s.revision += 1
     s.request_focus("cancel")
@@ -71,6 +75,7 @@ priv fn confirm_action(mut s: Settings, mut out: Vec<Request>) {
     let .Some(intent) = s.servers[i].catalog.environment.reset_settings(true) else { return }
     let id = target.clone()
     s.question.busy = true
+    s.request_focus("busy")
     s.revision += 1
     issue_request(mut s, mut out, id, .Reset, move intent)
 }

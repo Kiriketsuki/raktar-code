@@ -60,7 +60,8 @@ priv fn Settings.activate(mut s: Settings, key: str, mut out: Vec<Request>) {
     }
 }
 
-pub fn Settings.handle(mut s: Settings, root: ui.Id, move event: SettingsEvent) -> Vec<Request> {
+pub fn Settings.handle(mut s: Settings, move event: SettingsEvent) -> Vec<Request> {
+    defer refresh_rows(mut s)
     let out: Vec<Request> = []
     if event is .Notice(input) {
         notice_event(mut s, mut out, input.clone())

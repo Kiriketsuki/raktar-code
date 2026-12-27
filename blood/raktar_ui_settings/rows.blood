@@ -48,6 +48,31 @@ priv struct Row {
     enabled: bool = true,
 }
 
+// Field callbacks and the focus order need the same rows until the next layout.
+priv struct Rendered {
+    nav: Vec<Row> = [],
+    page: Vec<Row> = [],
+    dialog: Vec<Row> = [],
+    title: str = "",
+    now: i64 = 0,
+    clock: raktar_view.ClockFormat = .System,
+    appearance: raktar_view.Appearance = .Light,
+    palette: raktar_ui_base.Palette = raktar_ui_base.palette(raktar_view.Preferences {}, .Light),
+    preferences: raktar_view.Preferences = raktar_view.Preferences {},
+}
+
+priv fn refresh_rows(mut s: Settings) {
+    let rows = Rendered { now: s.now, clock: s.system_clock, preferences: s.preferences,
+        appearance: s.system_appearance, palette: s.palette() }
+    if s.modal.open {
+        rows.title = s.modal.page.name()
+        rows.nav = navigation(s)
+        rows.page = page_rows(s)
+    }
+    if s.confirming() { rows.dialog = confirm_rows(s) }
+    s.rows = move rows
+}
+
 priv fn tab_stop(row: Row) -> bool {
     row.enabled && !(row.kind is .Text(_) | .Heading)
 }
@@ -72,8 +97,19 @@ priv fn value_row(key: str, label: str, selected: bool, value: DeviceValue) -> R
     choice(key, label, selected, .Change(value))
 }
 
-priv fn field_row(key: str, label: str, field: Field, enabled: bool) -> Row {
-    Row { key: key.clone(), label: label.clone(), kind: .Field(field), enabled }
+priv fn field_key(field: Field) -> str {
+    match field {
+        .Search => "search",
+        .DisplayName => "display-name",
+        .Executable => "executable",
+        .Argument(i) => "arg-$i",
+        .Name(i) => "name-$i",
+        .Value(i) => "value-$i",
+    }
+}
+
+priv fn field_row(label: str, field: Field, enabled: bool) -> Row {
+    Row { key: field_key(field), label: label.clone(), kind: .Field(field), enabled }
 }
 
 priv fn page_rows(s: Settings) -> Vec<Row> {
@@ -100,7 +136,7 @@ priv fn Settings.server_rows(s: Settings, mut rows: Vec<Row>) {
         rows.push(button("environment", "Environment · $title", .Menu))
         if s.choosing {
             for item in targets {
-                let key = match item.target { .AllEnvironments => "target-all", .One(id) => "target-$id" }
+                let key = match item.target { .AllEnvironments => "all-environments", .One(id) => "target-$id" }
                 let name = item.name
                 let text = if item.offline { "$name (offline)" } else { name.clone() }
                 rows.push(choice(key, text, selection == item.target, .Choose(item.target.clone())))

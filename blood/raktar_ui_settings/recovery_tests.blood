@@ -35,6 +35,21 @@ test "the local rejection notice persists across reconnect and can start recover
     assert !app.screen.confirming() && app.sent.is_empty()
 }
 
+test "Cancel returns to the rejection notice when settings was already closed" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([rejected()])
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.open
+    click(mut scene, mut app, "reset-notice")
+    assert app.screen.confirming() && scene.focused() == id_of(app, "cancel")
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.blocks_background() && scene.focused() == id_of(app, "reset-notice")
+    assert app.sent.len() == 1 && app.sent[0].intent == .CloseSettings
+}
+
 test "dismissal leaves the page warning until a clean snapshot and a new problem warns again" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
@@ -96,6 +111,24 @@ test "a reset refusal permits retry and a competing reset closes without false s
     activate(mut scene, mut app, "confirm")
     finish(mut scene, mut app, 1, .NoLongerRejected)
     assert !app.screen.confirming() && app.screen.notices()[0].message.contains("no longer")
+}
+
+test "a busy reset keeps focus on the visible dialog while both buttons are disabled" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    reset_dialog(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    assert scene.control(dialog_id(root())) is .Some(_)
+    assert scene.focused() == dialog_id(root())
+    assert scene.a11y.speak(scene.focused()).contains("Resetting")
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .Space)
+    assert scene.focused() == dialog_id(root()) && app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Failed("Retry later."))
+    assert scene.focused() == id_of(app, "cancel")
 }
 
 test "a clean snapshot retires the pending question without a success notice" {

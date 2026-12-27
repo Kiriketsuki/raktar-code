@@ -22,9 +22,36 @@ priv fn Agent.patch(mut agent: Agent, write: ProviderWrite) {
 priv fn submitted_variables(form: ProviderForm) -> raktar_view.ProviderLists {
     let lists = raktar_view.ProviderLists {}
     for i in 0..form.lists.variables.len() {
-        if form.pristine != .Some(i) { lists.variables.push(form.lists.variables[i].clone()) }
+        if form.pristine == .Some(i) { continue }
+        let item = form.lists.variables[i].clone()
+        if form.replacements[i] != NO_WRITE {
+            item.value = ""
+            item.redacted = true
+        }
+        lists.variables.push(move item)
     }
     lists
+}
+
+// Subsequent saves reference the stored value. Only the matching reply can clear the private draft.
+priv fn track_replacements(mut form: ProviderForm, ticket: u64) {
+    for i in 0..form.lists.variables.len() {
+        let item = form.lists.variables[i]
+        if form.replacements[i] == NO_WRITE && item.sensitive && !item.redacted && !item.value.is_empty() {
+            form.replacements[i] = ticket
+        }
+    }
+}
+
+priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool) {
+    for i in 0..form.replacements.len() {
+        if form.replacements[i] != ticket { continue }
+        form.replacements[i] = NO_WRITE
+        if saved {
+            form.lists.variables[i].value = ""
+            form.lists.variables[i].redacted = true
+        }
+    }
 }
 
 priv fn write_variables(mut s: Settings, mut out: Vec<Request>) {
@@ -62,7 +89,9 @@ priv fn write_agent(mut s: Settings, mut out: Vec<Request>, move write: Provider
         } },
     }
     if command.intent(server.catalog.environment) is .Some(intent) {
+        let replacing = write is .Variables { private_value: true, .. }
         issue_request(mut s, mut out, command.environment_id, .Provider(move write), move intent)
+        if replacing { track_replacements(mut s.form, s.next) }
     } else {
         show_error(mut s, "This connection cannot change the local agent.")
     }
@@ -89,19 +118,15 @@ priv fn refused(mut form: ProviderForm, stored: Agent, write: ProviderWrite, rea
 priv fn accepted(mut form: ProviderForm, write: ProviderWrite) {
     if write is .Arguments(_) {
         form.lists = form.lists.saved(.Arguments, .None)
-    } else if write is .Variables { fields, .. } {
+    } else if write is .Variables { .. } {
         form.lists = form.lists.saved(.Variables, .None)
-        let submitted = stored_lists(submitted_variables(form))
-        if submitted.variables == fields && form.editing is .None {
-            form.lists.variables = fields.clone()
-            if form.pristine is .Some(_) { form.lists.variables.push(raktar_view.VariableField {}) }
-        }
     }
 }
 
-priv fn provider_reply(mut s: Settings, target: str, visit: u64, write: ProviderWrite, result: Outcome) {
+priv fn provider_reply(mut s: Settings, target: str, visit: u64, ticket: u64, write: ProviderWrite, result: Outcome) {
     let index = index_of(s, target)
     let same = s.modal.open && s.modal.page == .Providers && s.form.target == target && s.visit == visit
+    if same && write is .Variables { .. } { finish_replacements(mut s.form, ticket, result is .Saved) }
     if result is .Failed(reason) {
         let text = provider_error(write, reason)
         if write is .Variables { private_value: true, .. } { post_notice(mut s, text, .Danger) }

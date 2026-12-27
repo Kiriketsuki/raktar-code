@@ -213,7 +213,40 @@ test "the environment menu takes Escape before settings" {
     let app = fixture(true)
     bindings(mut app, mut scene)
     activate(mut scene, mut app, "environment")
-    assert scene.control(id_of(app, "target-all")) is .Some(_)
+    assert scene.control(id_of(app, "all-environments")) is .Some(_)
     press(mut scene, mut app, .Escape)
     assert app.screen.modal.open && scene.focused() == id_of(app, "environment")
+}
+
+test "the sidebar shortcut uses local rules while the page edits another environment" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let local = server()
+    for rule in mut local.bindings {
+        if rule.rule.action == "sidebar_show_hide" { rule.rule.chord = "ctrl+j" }
+    }
+    app.screen.observe([local, server("remote")])
+    bindings(mut app, mut scene)
+    choose(mut scene, mut app, "target-remote")
+    let mods = ui.Mods { ctrl: true }
+    press(mut scene, mut app, .Char { ch: 'b' }, mods)
+    assert !app.screen.take_sidebar_toggle()
+    press(mut scene, mut app, .Char { ch: 'j' }, mods)
+    assert app.screen.take_sidebar_toggle()
+    press(mut scene, mut app, .Char { ch: 'j' }, mods, true)
+    assert !app.screen.take_sidebar_toggle() && app.sent.is_empty()
+}
+
+test "an environment named all cannot turn a single binding save into a broadcast" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    app.screen.observe([server(), server("all")])
+    bindings(mut app, mut scene)
+    choose(mut scene, mut app, "target-all")
+    assert speaks(scene, app, "environment", "Machine all")
+    chord(mut scene, mut app, 'j')
+    activate(mut scene, mut app, "save-binding")
+    assert app.sent.len() == 1 && app.sent[0].intent is .Dispatch(c) && c.environment_id == "all"
 }

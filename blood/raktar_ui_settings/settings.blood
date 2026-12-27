@@ -76,6 +76,7 @@ pub struct Settings {
     priv focus: Focus = Focus {},
     priv pointer: Pointer = Pointer {},
     priv scroll: Scroll = Scroll {},
+    priv rows: Rendered = Rendered {},
 }
 
 pub fn Settings.new(input: SettingsInput, opener: ui.Id, fallback: ui.Id) -> Settings {
@@ -100,6 +101,7 @@ pub fn Settings.open(mut s: Settings, opener: ui.Id, fallback: ui.Id, provider: 
     s.pointer = Pointer {}
     s.sidebar = false
     new_visit(mut s)
+    refresh_rows(mut s)
 }
 
 pub fn Settings.blocks_background(s: Settings) -> bool { s.modal.open || s.confirming() }
@@ -109,7 +111,7 @@ pub fn Settings.palette(s: Settings) -> raktar_ui_base.Palette {
 }
 
 pub fn Settings.slot(s: Settings) -> Option<raktar_view.SettingsPage> {
-    if !s.remote || !s.modal.open { return .None }
+    if !s.remote || !s.modal.open || s.modal.search_overlay { return .None }
     if s.modal.page is .Environments | .Access { return .Some(s.modal.page) }
     .None
 }
@@ -152,7 +154,7 @@ priv fn take_at<T>(mut rows: Vec<T>, index: u64) -> Option<T> {
     try {
         let row = rows.remove(index)?
         .Some(move row)
-    } catch { _ => .None }
+    } catch { std.NotFound {} => .None }
 }
 
 priv fn Settings.take_pending(mut s: Settings, ticket: u64) -> Option<Pending> {
@@ -165,6 +167,7 @@ priv fn Settings.take_pending(mut s: Settings, ticket: u64) -> Option<Pending> {
 
 pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) {
     let .Some(call) = s.take_pending(ticket) else { return }
+    defer refresh_rows(mut s)
     s.revision += 1
     match call.kind {
         .Device { previous, theme } => {
@@ -175,7 +178,7 @@ pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) {
         },
         .Reset => reset_reply(mut s, call.target, result),
         .Binding(edit) => binding_reply(mut s, call.target, edit, result),
-        .Provider(write) => provider_reply(mut s, call.target, call.visit, write, result),
+        .Provider(write) => provider_reply(mut s, call.target, call.visit, ticket, write, result),
         .Check => {
             if result is .Failed(reason) { show_error(mut s, reason) }
             else if index_of(s, call.target) is .Some(i) { s.servers[i].agent.checked_at = .Some(s.now) }

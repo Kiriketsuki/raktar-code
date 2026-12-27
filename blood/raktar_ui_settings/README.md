@@ -21,6 +21,8 @@ Use milliseconds for `now` and `checked_at`.
 
 1. Draw the main view inside `raktar_ui_base.modal_background` with `blocks_background()`.
 2. Draw `settings` above it with a stable key. Keep the window buttons above the modal.
+   Supply one callback for settings events and one for scroll requests.
+   Wrap each scroll request in `SettingsEvent.Scroll`.
 3. Before each native input, call `intercept` with the scene, root ID, input and key repeat flag.
 4. If it returns an event, send that event to `handle`. Otherwise, pass the input to the scene.
 5. Send each settings message from the scene to `handle`. Dispatch the returned requests in order.
@@ -65,7 +67,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 75 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 84 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

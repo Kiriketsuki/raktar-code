@@ -1,5 +1,7 @@
 namespace raktar_ui_settings
 
+priv const NO_WRITE: u64 = 0
+
 @derive(Copy, Eq)
 priv enum Field { Search, DisplayName, Executable, Argument(u64), Name(u64), Value(u64) }
 
@@ -12,6 +14,7 @@ priv struct ProviderForm {
     executable: str = "",
     enabled: bool = false,
     lists: raktar_view.ProviderLists = raktar_view.ProviderLists {},
+    replacements: Vec<u64> = [],
     editing: Option<Field> = .None,
     before: str = "",
     text: ui.TextField = ui.TextField {},
@@ -23,8 +26,11 @@ priv fn load_agent(mut s: Settings) {
     let server = s.servers[i]
     if !connected(server) { return }
     let agent = server.agent
+    let replacements: Vec<u64> = []
+    for _ in agent.lists.variables { replacements.push(NO_WRITE) }
     s.form = ProviderForm { target: server_id(server), enabled: agent.enabled,
-        name: agent.display_name.clone(), executable: agent.executable.clone(), lists: agent.lists.clone() }
+        name: agent.display_name.clone(), executable: agent.executable.clone(), lists: agent.lists.clone(),
+        replacements: move replacements }
 }
 
 priv fn stored_lists(lists: raktar_view.ProviderLists) -> raktar_view.ProviderLists {
@@ -51,6 +57,7 @@ priv fn ProviderForm.field_value(form: ProviderForm, field: Field) -> str {
         .Executable => form.executable.clone(),
         .Argument(i) => form.lists.arguments[i].clone(),
         .Name(i) => form.lists.variables[i].name.clone(),
+        .Value(i) if form.replacements[i] != NO_WRITE => "",
         .Value(i) => form.lists.variables[i].value.clone(),
         .Search => "",
     }
@@ -85,6 +92,7 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
         .Value(i) => {
             let item = form.lists.variables[i]
             if item.redacted && text.is_empty() { return }
+            form.replacements[i] = NO_WRITE
             form.lists.variables[i] = item.replace_value(text)
             if form.pristine == .Some(i) { form.pristine = .None }
         },
@@ -171,10 +179,13 @@ priv fn Settings.add_variable(mut s: Settings) {
     }
     s.form.pristine = .Some(index)
     s.form.lists.variables.push(raktar_view.VariableField {})
+    s.form.replacements.push(NO_WRITE)
     s.request_focus("name-$index")
 }
 
 priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: u64) {
+    if index >= s.form.lists.variables.len() || index >= s.form.replacements.len() { return }
+    if take_at(mut s.form.replacements, index) is .None { return }
     if take_at(mut s.form.lists.variables, index) is .None { return }
     if s.form.pristine == .Some(index) {
         s.form.pristine = .None
@@ -187,7 +198,7 @@ priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: 
 priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: u64) {
     if index >= s.form.lists.variables.len() { return }
     let variable = s.form.lists.variables[index].clone()
-    if !variable.can_relabel() { return }
+    if !variable.can_relabel() || s.form.replacements[index] != NO_WRITE { return }
     if s.form.pristine == .Some(index) { s.form.pristine = .None }
     s.form.lists.variables[index].sensitive = !variable.sensitive
     write_variables(mut s, mut out)

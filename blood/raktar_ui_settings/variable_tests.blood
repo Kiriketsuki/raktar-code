@@ -43,7 +43,8 @@ test "a new sensitive value goes only to the outgoing save and the stored mark r
     finish(mut scene, mut app, 0, .Saved)
     assert !speaks(scene, app, "value-0", SAMPLE) && speaks(scene, app, "value-0", "Stored")
     assert speaks(scene, app, "sensitive-0", "dimmed")
-    activate(mut scene, mut app, "enabled")
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
     assert provider_config(app, 1).body is .SaveProviderConfig { config: next } && next.variables[0].value is .None
 }
 
@@ -137,4 +138,67 @@ test "a scope change during an edit disables the field and prevents submission" 
     assert !scene.focused().is_none() && scene.focused() != id_of(app, "value-0")
     press(mut scene, mut app, .Escape)
     assert app.sent.len() == 1 && app.sent[0].intent == .CloseSettings
+}
+
+test "a sensitive save restores the stored mark during an unrelated text edit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", SAMPLE)
+    press(mut scene, mut app, .Enter)
+    edit(mut scene, mut app, "display-name", "New agent")
+    finish(mut scene, mut app, 0, .Saved)
+    assert speaks(scene, app, "value-0", "Stored") && speaks(scene, app, "name-0", "dimmed")
+    assert scene.focused() == id_of(app, "display-name")
+    press(mut scene, mut app, .Enter)
+    let .SaveProviderConfig { config } = provider_config(app, 1).body else {
+        assert false
+        return
+    }
+    assert config.display_name == .Some("New agent") && config.variables[0].value is .None
+}
+
+test "a second variable save cannot replay a private replacement that awaits a reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = stored_agent()
+    local.agent.lists.variables.push(.{ name: "REGION", value: "east", sensitive: false })
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", SAMPLE)
+    press(mut scene, mut app, .Enter)
+    edit(mut scene, mut app, "value-1", "west")
+    press(mut scene, mut app, .Enter)
+    let .SaveProviderConfig { config } = provider_config(app, 1).body else {
+        assert false
+        return
+    }
+    assert config.variables[0].redacted && config.variables[0].value is .None
+    assert config.variables[1].value == .Some("west")
+    finish(mut scene, mut app, 0, .Saved)
+    focus(mut scene, mut app, "value-0")
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", SAMPLE)
+    finish(mut scene, mut app, 1, .Saved)
+    focus(mut scene, mut app, "value-1")
+    assert speaks(scene, app, "value-1", "west")
+}
+
+test "an earlier reply cannot erase a replacement in the same sensitive field" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", SAMPLE)
+    press(mut scene, mut app, .Enter)
+    edit(mut scene, mut app, "value-0", "second replacement")
+    finish(mut scene, mut app, 0, .Saved)
+    press(mut scene, mut app, .Enter)
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables[0].value == .Some("second replacement")
+    finish(mut scene, mut app, 1, .Saved)
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", "second replacement")
 }

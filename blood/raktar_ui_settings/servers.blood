@@ -129,6 +129,7 @@ priv fn clean_servers(incoming: Vec<Server>) -> Vec<Server> {
 }
 
 pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
+    defer refresh_rows(mut s)
     let next = clean_servers(incoming)
     if next == s.servers { return }
     let before = binding_targets(s)

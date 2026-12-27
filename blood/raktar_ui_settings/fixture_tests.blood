@@ -38,12 +38,12 @@ priv fn draw(app: Fixture, mut v: ui.View<SettingsEvent>) {
             if app.opener { v.button("open", "Open settings", .Ignore) }
             v.button("composer", "Composer", .Ignore)
         })
-        settings(mut v, "settings", app.screen, |move event| move event)
+        settings(mut v, "settings", app.screen, |move event| move event, |r| .Scroll(r))
     }
 }
 
 priv fn dispatch(mut app: Fixture, move event: SettingsEvent) {
-    for request in app.screen.handle(root(), move event) { app.sent.push(request.clone()) }
+    for request in app.screen.handle(move event) { app.sent.push(request.clone()) }
 }
 
 priv fn update(mut app: Fixture, move event: SettingsEvent,

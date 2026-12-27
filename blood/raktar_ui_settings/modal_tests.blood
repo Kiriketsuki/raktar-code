@@ -73,6 +73,19 @@ test "the two remote pages select typed slots in the same group" {
     assert app.screen.slot() is .None && app.sent.is_empty()
 }
 
+test "compact search hides the access slot and restores it on Escape" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "access")
+    assert app.screen.slot() == .Some(.Access)
+    click(mut scene, mut app, "find")
+    assert app.screen.slot() is .None && scene.focused() == id_of(app, "search")
+    press(mut scene, mut app, .Escape)
+    assert app.screen.slot() == .Some(.Access) && scene.focused() == id_of(app, "find")
+}
+
 test "wide search filters live and keeps its match after a jump to a setting" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()

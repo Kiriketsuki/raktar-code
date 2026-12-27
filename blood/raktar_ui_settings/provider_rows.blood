@@ -60,8 +60,8 @@ priv fn provider_rows(s: Settings, mut rows: Vec<Row>, server: Server) {
     }
     rows.push(Row { key: "enabled", label: "Enable local agent", kind: .Toggle(s.form.enabled),
         action: .Provider(.Switch), enabled: edit })
-    rows.push(field_row("display-name", "Display name", .DisplayName, edit))
-    rows.push(field_row("executable", "Executable", .Executable, edit))
+    rows.push(field_row("Display name", .DisplayName, edit))
+    rows.push(field_row("Executable", .Executable, edit))
     argument_rows(s.form, mut rows, edit)
     variable_rows(s.form, mut rows, edit)
 }
@@ -73,7 +73,7 @@ priv fn argument_rows(form: ProviderForm, mut rows: Vec<Row>, edit: bool) {
     }
     for i in 0..form.lists.arguments.len() {
         let n = i + 1
-        rows.push(field_row("arg-$i", "Argument $n", .Argument(i), edit))
+        rows.push(field_row("Argument $n", .Argument(i), edit))
         rows.push(button("remove-arg-$i", "Remove argument $n", .Provider(.RemoveArgument(i)), edit))
     }
     rows.push(button("add-argument", "Add argument", .Provider(.AddArgument), edit))
@@ -88,14 +88,14 @@ priv fn variable_rows(form: ProviderForm, mut rows: Vec<Row>, edit: bool) {
     for i in 0..form.lists.variables.len() {
         let item = form.lists.variables[i]
         let n = i + 1
-        let relabel = edit && item.can_relabel()
-        rows.push(field_row("name-$i", "Variable $n name", .Name(i), relabel))
+        let relabel = edit && item.can_relabel() && form.replacements[i] == NO_WRITE
+        rows.push(field_row("Variable $n name", .Name(i), relabel))
         if form.pristine != .Some(i) && invalid.contains(i) {
             rows.push(note("invalid-$i", "Enter a valid variable name.", .Danger))
         }
         let label = if item.redacted { "Stored value · Type a replacement" }
             else if item.sensitive { "Sensitive value $n" } else { "Value $n" }
-        rows.push(field_row("value-$i", label, .Value(i), edit))
+        rows.push(field_row(label, .Value(i), edit))
         rows.push(Row { key: "sensitive-$i", label: "Sensitive", kind: .Toggle(item.sensitive),
             action: .Provider(.Sensitive(i)), enabled: relabel })
         rows.push(button("remove-var-$i", "Remove variable $n", .Provider(.RemoveVariable(i)), edit))

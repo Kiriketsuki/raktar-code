@@ -1,5 +1,6 @@
 namespace raktar_ui_settings
 
+@derive(Copy)
 priv struct Pointer {
     down: bool = false,
     outside: bool = false,
@@ -56,6 +57,16 @@ priv fn Settings.native_chord(s: Settings, key: ui.KeyIn, mods: ui.Mods) -> str 
     "$ctrl$command$alt$shift$name"
 }
 
+priv fn sidebar_key(s: Settings, chord: str) -> bool {
+    let rules = raktar_view.default_bindings()
+    if index_of(s, local_id(s)) is .Some(i) {
+        rules.clear()
+        for edit in s.servers[i].bindings { rules.push(edit.rule.clone()) }
+    }
+    let context = raktar_view.ShortcutContext { platform: s.platform, settings: true }
+    raktar_view.resolve_shortcut(rules, chord, context) == .Some("sidebar_show_hide")
+}
+
 priv fn Settings.key_event(s: Settings, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> Option<SettingsEvent> {
     if repeat && (key == .Escape || s.recording()) { return .Some(.Ignore) }
     if !s.search.marked_line.is_empty() || !s.form.text.marked_line.is_empty() { return .None }
@@ -67,10 +78,12 @@ priv fn Settings.key_event(s: Settings, key: ui.KeyIn, mods: ui.Mods, repeat: bo
     if key == .Escape && (mods == ui.Mods {}) { return .Some(.Escape) }
     if key == .Tab && !mods.ctrl && !mods.cmd && !mods.opt { return .Some(.Tab(mods.shift)) }
     if s.confirming() { return .None }
+    if sidebar_key(s, s.native_chord(key, mods)) {
+        return if repeat { .Some(.Ignore) } else { .Some(.Sidebar) }
+    }
     let primary = mods.cmd || (mods.ctrl && s.platform != .Mac)
     let symbol = if key is .Char { ch } { ch } else { 0u32 }
     if primary && !mods.shift && !mods.opt {
-        if symbol == 'b' && !repeat { return .Some(.Sidebar) }
         if symbol == 'f' { return .Some(.Find) }
         if symbol == 'n' || symbol == 'w' { return .Some(.Ignore) }
     }

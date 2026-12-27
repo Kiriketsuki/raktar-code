@@ -33,7 +33,7 @@ priv fn draw_field<Msg>(mut v: ui.View<Msg>, s: Settings, row: Row, field: Field
     if field != .Search { label(mut v, "label-$key", row.label, p.muted, .Caption) }
     let editor = raktar_ui_base.RenameEditor { field: move text }
     raktar_ui_base.inline_rename(mut v, key, row.label, editor, p, state,
-        |move event| send(field_event(row.key.clone(), s.revision, move event)))
+        |move event| send(field_event(row.key, s.revision, move event)))
 }
 
 priv fn draw_control<Msg>(mut v: ui.View<Msg>, s: Settings, row: Row, p: raktar_ui_base.Palette,
@@ -62,21 +62,30 @@ priv fn draw_control<Msg>(mut v: ui.View<Msg>, s: Settings, row: Row, p: raktar_
     }
 }
 
-priv fn draw_rows<Msg>(mut v: ui.View<Msg>, s: Settings, rows: Vec<Row>, p: raktar_ui_base.Palette,
-    metrics: raktar_ui_base.ScrollMetrics, title: str, rail: bool, send: |move SettingsEvent| -> Msg from {}) {
-    let area = v.scope_id().child("list")
+priv fn page_keys<Msg>(mut v: ui.View<Msg>, send: |move SettingsEvent| -> Msg from {}) {
+    raktar_ui_base.scroll_keys(mut v, ui.Id.none(), |r| send(.Scroll(r)))
+}
+
+priv fn draw_items<Msg>(mut v: ui.View<Msg>, s: Settings, rows: Vec<Row>, p: raktar_ui_base.Palette,
+    send: |move SettingsEvent| -> Msg from {}) {
+    let rail = !rows.is_empty() && rows[0].kind is .Icon(_)
     let inset = if rail { SMALL } else { GAP }
     let box = ui.Box { gap: GAP, pad: ui.Insets.all(inset) }
     if rail { box.align = .Center }
-    raktar_ui_base.scrollable(mut v, "list", title, metrics, p, |r| send(.Scroll(r)),
-        |mut v| {
-            v.col("items", box) { mut v =>
-                for row in rows {
-                    draw_control(mut v, s, row, p, send)
-                    if tab_stop(row) && !(row.kind is .Field(_)) {
-                        raktar_ui_base.scroll_keys(mut v, area, |r| send(.Scroll(r)))
-                    }
-                }
+    v.col("items", box) { mut v =>
+        for i in 0..rows.len() {
+            draw_control(mut v, s, rows[i], p, send)
+            if tab_stop(rows[i]) && !(rows[i].kind is .Field(_)) {
+                page_keys(mut v, send)
             }
-        })
+        }
+    }
+}
+
+priv fn draw_rows<Msg>(mut v: ui.View<Msg>, s: Settings, rows: Vec<Row>, p: raktar_ui_base.Palette,
+    metrics: raktar_ui_base.ScrollMetrics, title: str,
+    send: |move SettingsEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {}) {
+    raktar_ui_base.scrollable(mut v, "list", title, metrics, p, scroll, |mut v| {
+        draw_items(mut v, s, rows, p, send)
+    })
 }

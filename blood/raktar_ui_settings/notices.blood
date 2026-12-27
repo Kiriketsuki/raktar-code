@@ -13,9 +13,7 @@ priv struct Alerts {
 pub fn Settings.notices(s: Settings) -> Vec<raktar_view.Notice> { s.alerts.queue.visible() }
 
 pub fn Settings.announcements(mut s: Settings) -> Vec<str> {
-    let messages = s.alerts.announcements.clone()
-    s.alerts.announcements = []
-    messages
+    std.mem.take(mut s.alerts.announcements)
 }
 
 pub fn Settings.copied(mut s: Settings, id: str) {
@@ -92,6 +90,19 @@ priv fn rejection_card<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.
     }
 }
 
+priv fn show_notice<Msg>(mut v: ui.View<Msg>, alerts: Alerts, id: str,
+    p: raktar_ui_base.Palette, width: f32, height: f32, send: |move raktar_ui_base.NoticeEvent| -> Msg from {}) {
+    for i in 0..alerts.queue.notices.len() {
+        if alerts.queue.notices[i].id != id { continue }
+        for j in 0..alerts.styles.len() {
+            if alerts.styles[j].id != id { continue }
+            raktar_ui_base.notice_banner(mut v, alerts.queue.notices[i], alerts.styles[j],
+                alerts.selection, p, width, height, send)
+            return
+        }
+    }
+}
+
 priv fn notices_view<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.Palette,
     send: |move SettingsEvent| -> Msg from {}) {
     if s.alerts.queue.notices.is_empty() { return }
@@ -105,12 +116,7 @@ priv fn notices_view<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.Pa
                     rejection_card(mut v, s, p, send)
                     continue
                 }
-                for style in s.alerts.styles {
-                    if style.id == row.id {
-                        raktar_ui_base.notice_banner(mut v, row.clone(), style.clone(), s.alerts.selection, p, width, h,
-                            |move event| send(.Notice(move event)))
-                    }
-                }
+                show_notice(mut v, s.alerts, row.id, p, width, h, |move event| send(.Notice(move event)))
             }
         }
     }

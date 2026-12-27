@@ -16,28 +16,28 @@ priv fn keys<Msg>(mut v: ui.View<Msg>, send: |move SettingsEvent| -> Msg from {}
 }
 
 priv fn panel_body<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.Palette, nav: f32,
-    send: |move SettingsEvent| -> Msg from {}) {
+    send: |move SettingsEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {}) {
     let pane = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.panel)) })
     v.row("body", ui.Box { h: .Fill }) { mut v =>
         v.col("nav", ui.Box { style: pane, w: .Fixed(nav), h: .Fill }) { mut v =>
             let groups = raktar_view.settings_navigation(s.remote)
             if !groups.is_empty() { v.describe(0u8, groups[0].heading) }
-            draw_rows(mut v, s, navigation(s), p, s.scroll.nav, "Settings navigation", s.compact, send)
+            draw_rows(mut v, s, s.rows.nav, p, s.scroll.nav, "Settings navigation", send, scroll)
         }
         v.col("page", ui.Box { h: .Fill, pad: ui.Insets.all(SMALL) }) { mut v =>
-            draw_rows(mut v, s, page_rows(s), p, s.scroll.page, s.modal.page.name(), false, send)
+            draw_rows(mut v, s, s.rows.page, p, s.scroll.page, s.rows.title, send, scroll)
         }
     }
 }
 
 priv fn panel_view<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.Palette,
-    send: |move SettingsEvent| -> Msg from {}) {
+    send: |move SettingsEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {}) {
     let w = ui.nonneg_f32(v.width())
     let h = ui.nonneg_f32(v.height())
     let layout = raktar_view.settings_layout(w.to_u64(), h.to_u64(), WINDOW_STRIP.to_u64())
     let width = if layout.full { w } else { layout.width.to_f32() }
     let height = if layout.full { ui.nonneg_f32(h - WINDOW_STRIP) }
-        else { std.f32.min(layout.height.to_f32(), ui.nonneg_f32(h - WINDOW_STRIP * 2.0)) }
+        else { std.f32.min(raktar_view.SETTINGS_MAX_HEIGHT.to_f32(), ui.nonneg_f32(h - WINDOW_STRIP * 2.0)) }
     let top = if layout.full { WINDOW_STRIP } else { std.f32.max(WINDOW_STRIP, (h - height) * HALF) }
     let border = surface(mut v, p)
     let frame = ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top } }
@@ -52,13 +52,13 @@ priv fn panel_view<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.Pale
                 let close = send(.Press { key: "close", revision: s.revision })
                 raktar_ui_base.icon_button(mut v, "close", "Close settings", "×", p, move close)
             }
-            panel_body(mut v, s, p, layout.navigation.to_f32(), send)
+            panel_body(mut v, s, p, layout.navigation.to_f32(), send, scroll)
         }
     }
 }
 
 priv fn question_view<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.Palette,
-    send: |move SettingsEvent| -> Msg from {}) {
+    send: |move SettingsEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {}) {
     let width = std.f32.min(QUESTION_WIDTH, ui.nonneg_f32(v.width() - PAD * 2.0))
     let height = std.f32.min(QUESTION_HEIGHT, ui.nonneg_f32(v.height() - WINDOW_STRIP - PAD))
     let frame = ui.Box { style: scrim(mut v, p), h: .Fill, align: .Center, justify: .Center,
@@ -68,24 +68,26 @@ priv fn question_view<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.P
         keys(mut v, send)
         v.col("dialog", panel) { mut v =>
             v.describe_dialog()
-            draw_rows(mut v, s, confirm_rows(s), p, s.scroll.dialog, "Confirmation", false, send)
+            if s.question.busy { v.describe(0u8, "Resetting the settings file") }
+            draw_rows(mut v, s, s.rows.dialog, p, s.scroll.dialog, "Confirmation", send, scroll)
         }
+        if s.question.busy { v.on_input(|move _e| .Pass) }
     }
 }
 
-pub fn settings<Msg>(mut v: ui.View<Msg>, key: str, s: Settings, send: |move SettingsEvent| -> Msg from {}) {
+pub fn settings<Msg>(mut v: ui.View<Msg>, key: str, s: Settings,
+    send: |move SettingsEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {}) {
     if !s.blocks_background() && s.alerts.queue.notices.is_empty() { return }
-    let p = s.palette()
-    v.stack(key, ui.Box.fill()) { mut v =>
+    // The dim layer must enclose its controls so that it cannot cover their accessibility nodes.
+    let bounds = ui.Box.fill()
+    if s.modal.open { bounds.style = scrim(mut v, s.rows.palette) }
+    v.stack(key, bounds) { mut v =>
         if s.modal.open {
-            let shade = scrim(mut v, p)
-            v.rect("dim", ui.Box { h: .Fill, style: shade })
-            v.decorative()
             raktar_ui_base.modal_background(mut v, "screen", s.confirming(), |mut v| {
-                panel_view(mut v, s, p, send)
+                panel_view(mut v, s, s.rows.palette, send, scroll)
             })
         }
-        if s.confirming() { question_view(mut v, s, p, send) }
-        notices_view(mut v, s, p, send)
+        if s.confirming() { question_view(mut v, s, s.rows.palette, send, scroll) }
+        notices_view(mut v, s, s.rows.palette, send)
     }
 }

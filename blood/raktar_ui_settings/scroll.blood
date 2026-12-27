@@ -10,6 +10,12 @@ priv struct Scroll {
 pub fn Settings.scroll_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>) -> Option<ui.Input> {
     if s.scroll.request is .Some(request) {
         s.scroll.request = .None
+        if request.area.is_none() {
+            let i = focus_index(s.focus.stops, scene.focused())?
+            let area = list_area(s.focus.stops[i].area)
+            let key = raktar_ui_base.ScrollRequest { area, step: request.step }
+            return key.input(scene)
+        }
         return request.input(scene)
     }
     s.alerts.selection.scroll_input(scene)
@@ -32,6 +38,11 @@ pub fn Settings.sync_scroll<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root
     let changed = s.resize(scene.vp().w < raktar_view.SETTINGS_COMPACT_WIDTH.to_f32())
     if s.question.action is .Restore(before) && !s.question.busy && before != s.preferences {
         dismiss_question(mut s)
+        changed = true
+    }
+    if changed || s.rows.preferences != s.preferences || s.rows.clock != s.system_clock ||
+        s.rows.appearance != s.system_appearance || s.rows.now != s.now {
+        refresh_rows(mut s)
         changed = true
     }
     let banner = s.alerts.selection.sync_scroll(mut scene, notice_area(root), s.alerts.queue)

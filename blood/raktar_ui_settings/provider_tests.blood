@@ -133,7 +133,7 @@ test "offline and missing state read replace both server pages without blocking 
     providers(mut scene, mut app)
     click(mut scene, mut app, "environment")
     assert speaks(scene, app, "target-second", "offline")
-    assert scene.rect_of(id_of(app, "target-all")) is .None
+    assert scene.rect_of(id_of(app, "all-environments")) is .None
     activate(mut scene, mut app, "target-second")
     assert speaks(scene, app, "offline", "Machine second")
     assert scene.rect_of(id_of(app, "check")) is .None
@@ -181,6 +181,24 @@ test "Enter and blur save changed text once and leave unchanged fields alone" {
     finish(mut scene, mut app, 1, .Failed("Name refused."))
     assert !speaks(scene, app, "display-name", "My agent")
     assert app.screen.notices()[0].message.contains("Name refused")
+}
+
+test "a pointer move between inputs saves the old field and routes typing to the new one" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    click(mut scene, mut app, "display-name")
+    deliver(mut scene, mut app, .Commit { text: "Updated name" })
+    assert app.sent.is_empty()
+    click(mut scene, mut app, "executable")
+    assert app.sent.len() == 1
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.display_name == .Some("Updated name")
+    press(mut scene, mut app, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    deliver(mut scene, mut app, .Commit { text: "updated" })
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } && config.executable == "updated"
 }
 
 test "Escape submits the edited executable before close and a later refusal survives the modal" {

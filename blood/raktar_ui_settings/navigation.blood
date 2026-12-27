@@ -27,7 +27,7 @@ priv fn glyph(page: raktar_view.SettingsPage) -> str {
 priv fn results(s: Settings) -> Vec<Row> {
     let hits = raktar_view.settings_search(raktar_view.settings_index(s.remote), s.modal.query)
     let rows: Vec<Row> = []
-    if s.modal.search_overlay { rows.push(field_row("search", "Search settings", .Search, true)) }
+    if s.modal.search_overlay { rows.push(field_row("Search settings", .Search, true)) }
     for i in 0..hits.len() {
         let item = hits[i]
         rows.push(button("result-$i", item.name, .Result(item.clone())))
@@ -43,7 +43,7 @@ priv fn navigation(s: Settings) -> Vec<Row> {
     if s.compact {
         rows.push(Row { key: "find", label: "Search settings", kind: .Icon("⌕"), action: .OpenSearch })
     } else {
-        rows.push(field_row("search", "Search settings", .Search, true))
+        rows.push(field_row("Search settings", .Search, true))
         if !s.modal.query.is_empty() {
             for row in results(s) { rows.push(row.clone()) }
             return rows
@@ -63,20 +63,22 @@ priv fn navigation(s: Settings) -> Vec<Row> {
     rows
 }
 
-priv fn first_control(page: raktar_view.SettingsPage, entry: str) -> str {
-    match page {
-        .Basic if entry.contains("lock") => "clock-system",
-        .Basic if entry.contains("estore") => "restore",
+priv fn first_control(item: raktar_view.SettingEntry) -> str {
+    let anchor = item.anchor
+    match item.page {
+        .Basic if anchor.contains("clock") || item.name.contains("Clock") => "clock-system",
+        .Basic if anchor.contains("restore") || item.name.contains("Restore") => "restore",
         .Basic => "language-system",
         .Look => "system",
         .Composer => "enter",
         .KeyboardBindings => "binding-0",
-        .Providers if entry.contains("heck") => "check",
-        .Providers if entry.contains("xecutable") => "executable",
-        .Providers if entry.contains("rgument") => "add-argument",
-        .Providers if entry.contains("ariable") => "add-variable",
+        .Providers if anchor.contains("check") || item.name.contains("Check") => "check",
+        .Providers if anchor.contains("display") || item.name.contains("Display name") => "display-name",
+        .Providers if anchor.contains("executable") || item.name.contains("Executable") => "executable",
+        .Providers if anchor.contains("argument") || item.name.contains("Argument") => "add-argument",
+        .Providers if anchor.contains("variable") || item.name.contains("variable") => "add-variable",
         .Providers => "enabled",
-        .Environments | .Access => page_key(page),
+        .Environments | .Access => page_key(item.page),
     }
 }
 
@@ -91,7 +93,7 @@ priv fn show_page(mut s: Settings, page: raktar_view.SettingsPage, hit: Option<r
     if hit is .Some(item) {
         s.modal = s.modal.select(item)
         if !s.modal.search_overlay && s.compact { clear_search(mut s) }
-        s.request_focus(first_control(page, item.name))
+        s.request_focus(first_control(item))
     } else {
         clear_search(mut s)
         s.request_focus(page_key(page))

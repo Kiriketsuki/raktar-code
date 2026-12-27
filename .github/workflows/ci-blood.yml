@@ -155,6 +155,9 @@ jobs:
             run_tests "$core_tests" raktar_core
             run_tests "$query_tests" raktar_queries
             run_tests "$tool_tests" raktar_tools
+            helper_tests=60
+            expected_tests=$((expected_tests + helper_tests))
+            run_tests "$helper_tests" raktar_tool_helper
             run_tests "$file_tests" raktar_files
             run_tests "$device_tests" raktar_device
             run_tests "$view_tests" raktar_view
@@ -171,6 +174,15 @@ jobs:
           blood build raktar_fake_agent.main -o $peer
           if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
+      - name: Check the tool helper over pipes and loopback HTTP on Linux
+        if: inputs.test_filter == ''
+        working-directory: blood
+        shell: pwsh
+        run: |
+          $helper = Join-Path $env:RUNNER_TEMP 'raktar-tool-helper'
+          blood build raktar_tool_helper.main -o $helper
+          if ($LASTEXITCODE -ne 0) { throw 'Tool helper build failed' }
+          ./raktar_tool_helper/smoke.ps1 -Binary $helper
       - name: Build the Blood program
         if: inputs.test_filter == ''
         working-directory: blood
@@ -321,6 +333,7 @@ jobs:
           Test-BloodPackage raktar_paths 62
           Test-BloodPackage raktar_git 62
           Test-BloodPackage raktar_transport 42
+          Test-BloodPackage raktar_tool_helper 60
           Test-BloodPackage raktar_launch 44
           Test-BloodPackage raktar_core 132
           Test-BloodPackage raktar_queries 77
@@ -337,6 +350,13 @@ jobs:
           blood build raktar_fake_agent.main -o $peer
           if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
+      - name: Check the tool helper over pipes and loopback HTTP on Windows
+        working-directory: blood
+        run: |
+          $helper = Join-Path $env:RUNNER_TEMP 'raktar-tool-helper.exe'
+          blood build raktar_tool_helper.main -o $helper
+          if ($LASTEXITCODE -ne 0) { throw 'Tool helper build failed' }
+          ./raktar_tool_helper/smoke.ps1 -Binary $helper
       - name: Build capture on Windows
         working-directory: blood
         run: blood build capture.main -o "$env:RUNNER_TEMP\raktar-capture.exe"

@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - "blood/**"
+      - "docs/specs/cases/approval-cases.json"
       - ".github/actions/windows-build-toolchain/**"
       - ".github/workflows/ci-blood.yml"
   push:
@@ -13,6 +14,7 @@ on:
       - main
     paths:
       - "blood/**"
+      - "docs/specs/cases/approval-cases.json"
       - ".github/actions/windows-build-toolchain/**"
       - ".github/workflows/ci-blood.yml"
   workflow_dispatch:
@@ -133,17 +135,17 @@ jobs:
               exit 1
             fi
             if [ "${1:-}" = raktar_checks ] && [ "$executed" -ne "$expected" ]; then
-              echo "Blood ran $executed workspace guards. Expected $expected." >&2
+              echo "Blood ran $executed raktar_checks tests. Expected $expected." >&2
               exit 1
             fi
           }
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             run_tests 1 -k "$BLOOD_TEST_FILTER"
           else
-            # Count the guards separately so extra tests cannot hide a missing guard.
-            expected_guards=112
-            expected_tests=$((expected_tests + expected_guards + runtime_tests + acp_tests))
-            run_tests "$expected_guards" raktar_checks
+            # Count 112 guards, 19 parity tests, 29 approval tests and 30 archive tests.
+            verification_tests=190
+            expected_tests=$((expected_tests + verification_tests + runtime_tests + acp_tests))
+            run_tests "$verification_tests" raktar_checks
             run_tests "$git_tests" raktar_git
             run_tests "$store_tests" raktar_store
             run_tests "$runtime_tests" raktar_runtime
@@ -299,10 +301,10 @@ jobs:
               throw "Blood ran $executed tests for $Package. Expected at least $ExpectedTests."
             }
             if ($Package -eq 'raktar_checks' -and $executed -ne $ExpectedTests) {
-              throw "Blood ran $executed workspace guards. Expected $ExpectedTests."
+              throw "Blood ran $executed raktar_checks tests. Expected $ExpectedTests."
             }
           }
-          Test-BloodPackage raktar_checks 112
+          Test-BloodPackage raktar_checks 190
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
           Test-BloodPackage raktar_addresses 44

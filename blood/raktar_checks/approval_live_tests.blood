@@ -1,0 +1,145 @@
+namespace raktar_checks
+
+const WINDOWS_LIVE_TOTAL: u64 = 496
+const UNIX_LIVE_TOTAL: u64 = 480
+
+priv fn live_case(cases: Vec<ApprovalCase>, name: str) -> ApprovalCase fails { NotFound } {
+    let .Some(item) = cases.find({ candidate => candidate.name == name }) else { fail NotFound {} }
+    item
+}
+
+priv fn check_script_turn(input: ApprovalTurn, script: LiveTurn) needs { std.r#test.Asserts } {
+    let messages: u64 = 0
+    let after: u64 = 0
+    let requests: u64 = 0
+    for message in input.messages {
+        messages += message.times
+        if message.method == PERMISSION_METHOD { requests += message.times }
+    }
+    for message in input.after {
+        after += message.times
+        if message.method == PERMISSION_METHOD { requests += message.times }
+    }
+    assert script.messages == messages
+    assert script.after == after
+    assert script.replies.len() == requests
+}
+
+test "approval independent table covers every case name turn and request on both hosts" {
+    provide { std.sys.SystemFs } {
+        let cases = load_approvals(".")?
+        let table = live_scripts()
+        assert cases.len() == CASE_TOTAL && table.len() == CASE_TOTAL
+        let names: Set<str> = Set.new()
+        let windows: u64 = 0
+        let unix: u64 = 0
+        for item in cases {
+            assert names.insert(item.name.clone())
+            let .Some(script) = table.lookup(item.name) else {
+                std.r#test.fail_msg("Missing independent observations for ${item.name}.")
+                return
+            }
+            assert item.mode == script.mode && item.system == script.system
+            assert item.turns.len() == script.turns.len()
+            if !(script.system is .Unix) { windows += 1 }
+            if !(script.system is .Windows) { unix += 1 }
+            for index in 0..item.turns.len() {
+                check_script_turn(item.turns[index], script.turns[index])
+            }
+        }
+        for name in table.keys() {
+            std.r#test.assert_msg(names.contains(name), "Unexpected observation row for $name.")
+        }
+        assert windows == WINDOWS_LIVE_TOTAL && unix == UNIX_LIVE_TOTAL
+    }
+}
+
+test "approval live scripts run every applicable case with independent observations and real staging" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let table = live_scripts()
+        let skipped: Vec<SkippedLinkCase> = []
+        let executed: u64 = 0
+        for item in load_approvals(".")? {
+            if !applies_to_host(item.system) { continue }
+            let trace = LiveTrace {}
+            let result = run_live_script(table, item, mut trace) catch {
+                ReplayError.OutcomeMismatch { at, expected, actual } => {
+                    std.r#test.fail_msg("Outcome mismatch in ${at.name} at turn ${at.turn}. Expected $expected and got $actual.")
+                    return
+                },
+                ReplayError.CardMismatch { at, .. } => {
+                    std.r#test.fail_msg("Card mismatch in ${at.name} at turn ${at.turn} and message ${at.message}.")
+                    return
+                },
+                _ => ?,
+            }
+            match result {
+                .Ran => executed += 1,
+                .Skipped(record) => {
+                    assert item.make.any({ entry => entry.kind is .Link })
+                    assert record.name == item.name && !record.reason.trim().is_empty()
+                    assert trace.turn == 0
+                    skipped.push(record.clone())
+                },
+                .OtherSystem(_) => std.r#test.fail_msg("An applicable script did not run."),
+            }
+        }
+        let total = if std.os.target() is .Windows { WINDOWS_LIVE_TOTAL } else { UNIX_LIVE_TOTAL }
+        assert skipped.len() <= LINK_TOTAL
+        std.r#test.assert_msg(executed + skipped.len() == total,
+            "Ran $executed cases and skipped ${skipped.len()} link cases. Expected $total cases.")
+        report_link_skips(skipped)
+    }
+}
+
+test "approval live replay rejects a changed outcome in the direct and first message read cases" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let table = live_scripts()
+        let cases = load_approvals(".")?
+        for (name, index) in [
+            ("read kind in request under ask-first", 0u64), ("read kind in first message under ask-first", 1u64),
+        ] {
+            let item = live_case(cases, name)?
+            item.turns[0].messages[index].expect = .Error
+            let trace = LiveTrace {}
+            let mismatch = try {
+                let status = run_live_script(table, item, mut trace)?
+                std.r#test.fail_msg("Accepted a changed outcome. ${std.text.show(status)}")
+                false
+            } catch {
+                ReplayError.OutcomeMismatch { at, expected: .Error, actual: .Pass } => at.name == name
+                    && at.turn == 1 && at.message == index + 1 && at.copy == 1 && !at.after,
+                _ => ?,
+            }
+            assert mismatch
+            assert !trace.project.is_empty() && !std.sys.Fs.exists(trace.project)?
+        }
+    }
+}
+
+test "approval live replay rejects changed command cards from earlier input and direct commands" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let table = live_scripts()
+        let cases = load_approvals(".")?
+        for (name, index, command) in [
+            ("input with no field beside earlier command", 1u64, "echo hi"),
+            ("command as list of texts", 0u64, "git diff --stat"),
+        ] {
+            let item = live_case(cases, name)?
+            item.turns[0].messages[index].card = .Some(.Command("git status"))
+            let trace = LiveTrace {}
+            let mismatch = try {
+                let status = run_live_script(table, item, mut trace)?
+                std.r#test.fail_msg("Accepted a changed command. ${std.text.show(status)}")
+                false
+            } catch {
+                ReplayError.CardMismatch { at, expected: .Command("git status"), actual: .Command(text) } =>
+                    at.name == name && at.turn == 1 && at.message == index + 1
+                    && at.copy == 1 && !at.after && text == command,
+                _ => ?,
+            }
+            assert mismatch
+            assert !trace.project.is_empty() && !std.sys.Fs.exists(trace.project)?
+        }
+    }
+}

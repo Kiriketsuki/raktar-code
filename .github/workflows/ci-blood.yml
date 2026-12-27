@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - "blood/**"
+      - "docs/specs/cases/approval-cases.json"
       - ".github/actions/windows-build-toolchain/**"
       - ".github/workflows/ci-blood.yml"
   push:
@@ -13,6 +14,7 @@ on:
       - main
     paths:
       - "blood/**"
+      - "docs/specs/cases/approval-cases.json"
       - ".github/actions/windows-build-toolchain/**"
       - ".github/workflows/ci-blood.yml"
   workflow_dispatch:
@@ -134,17 +136,17 @@ jobs:
               exit 1
             fi
             if [ "${1:-}" = raktar_checks ] && [ "$executed" -ne "$expected" ]; then
-              echo "Blood ran $executed workspace guards. Expected $expected." >&2
+              echo "Blood ran $executed raktar_checks tests. Expected $expected." >&2
               exit 1
             fi
           }
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             run_tests 1 -k "$BLOOD_TEST_FILTER"
           else
-            # Count the guards separately so extra tests cannot hide a missing guard.
-            expected_guards=112
-            expected_tests=$((expected_tests + expected_guards + runtime_tests))
-            run_tests "$expected_guards" raktar_checks
+            # Count 112 guards, 19 parity tests, 29 approval tests and 30 archive tests.
+            verification_tests=190
+            expected_tests=$((expected_tests + verification_tests + runtime_tests))
+            run_tests "$verification_tests" raktar_checks
             run_tests "$git_tests" raktar_git
             run_tests "$store_tests" raktar_store
             run_tests "$runtime_tests" raktar_runtime
@@ -153,6 +155,9 @@ jobs:
             run_tests "$core_tests" raktar_core
             run_tests "$query_tests" raktar_queries
             run_tests "$tool_tests" raktar_tools
+            helper_tests=60
+            expected_tests=$((expected_tests + helper_tests))
+            run_tests "$helper_tests" raktar_tool_helper
             run_tests "$file_tests" raktar_files
             run_tests "$device_tests" raktar_device
             run_tests "$view_tests" raktar_view
@@ -221,6 +226,15 @@ jobs:
           blood build raktar_fake_agent.main -o $peer
           if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
+      - name: Check the tool helper over pipes and loopback HTTP on Linux
+        if: inputs.test_filter == ''
+        working-directory: blood
+        shell: pwsh
+        run: |
+          $helper = Join-Path $env:RUNNER_TEMP 'raktar-tool-helper'
+          blood build raktar_tool_helper.main -o $helper
+          if ($LASTEXITCODE -ne 0) { throw 'Tool helper build failed' }
+          ./raktar_tool_helper/smoke.ps1 -Binary $helper
       - name: Build the Blood program
         if: inputs.test_filter == ''
         working-directory: blood
@@ -352,10 +366,10 @@ jobs:
               throw "Blood ran $executed tests for $Package. Expected at least $ExpectedTests."
             }
             if ($Package -eq 'raktar_checks' -and $executed -ne $ExpectedTests) {
-              throw "Blood ran $executed workspace guards. Expected $ExpectedTests."
+              throw "Blood ran $executed raktar_checks tests. Expected $ExpectedTests."
             }
           }
-          Test-BloodPackage raktar_checks 112
+          Test-BloodPackage raktar_checks 190
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
           Test-BloodPackage raktar_addresses 44
@@ -371,6 +385,7 @@ jobs:
           Test-BloodPackage raktar_paths 62
           Test-BloodPackage raktar_git 62
           Test-BloodPackage raktar_transport 42
+          Test-BloodPackage raktar_tool_helper 60
           Test-BloodPackage raktar_launch 44
           Test-BloodPackage raktar_core 132
           Test-BloodPackage raktar_queries 77
@@ -392,6 +407,13 @@ jobs:
           blood build raktar_fake_agent.main -o $peer
           if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
+      - name: Check the tool helper over pipes and loopback HTTP on Windows
+        working-directory: blood
+        run: |
+          $helper = Join-Path $env:RUNNER_TEMP 'raktar-tool-helper.exe'
+          blood build raktar_tool_helper.main -o $helper
+          if ($LASTEXITCODE -ne 0) { throw 'Tool helper build failed' }
+          ./raktar_tool_helper/smoke.ps1 -Binary $helper
       - name: Build capture on Windows
         working-directory: blood
         run: blood build capture.main -o "$env:RUNNER_TEMP\raktar-capture.exe"

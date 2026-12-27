@@ -1,0 +1,41 @@
+namespace raktar_tool_helper
+
+test "05 B53 accept only plain HTTP on literal loopback or localhost" {
+    for host in ["127.0.0.1", "127.0.2.3", "127.255.255.254", "localhost", "LOCALHOST", "[::1]", "[0:0:0:0:0:0:0:1]"] {
+        let service = loopback_http("http://$host:9123/mcp")?
+        assert service.url.target == "/mcp"
+        assert service.destination.port() == 9123
+        if host.starts_with("[") { assert service.destination.is_v6() }
+        if host.eq_ignore_ascii_case("localhost") { assert service.destination.ip().text() == "127.0.0.1" }
+    }
+    assert loopback_http("http://localhost/")?.destination.port() == 80
+}
+
+test "05 B53 refuse user info, fragments, bad ports and other hosts before connecting" {
+    assert (try loopback_http("http://localhost:/mcp")) is .Err(.Endpoint)
+    assert (try loopback_http("http://127.1/mcp")) is .Err(.Endpoint)
+    assert (try loopback_http("http://[127.0.0.1]/mcp")) is .Err(.Endpoint)
+    for url in ["https://localhost/mcp", "http://host/mcp", "http://localhost.example/mcp",
+        "http://126.255.255.255/mcp", "http://128.0.0.0/mcp", "http://[::ffff:127.0.0.1]/mcp",
+        "http://0.0.0.0/mcp", "http://[::]/mcp", "http://[2001:db8::1]/mcp",
+        "http://127.0.0.1@host/mcp", "http://u@localhost/mcp", "http://@localhost/mcp",
+        "http://127.0.0.1:0/mcp", "http://127.0.0.1:65536/mcp",
+        "http://127.0.0.1/mcp#bad", "http://localhost/a b", "http://localhost/a\r\nX: bad",
+        "http://127.0.0.1/%XX"] {
+        assert (try loopback_http(url)) is .Err(.Endpoint)
+    }
+}
+
+test "05 B158 open a plain loopback socket without name resolution" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let service = loopback_http("http://localhost:$port/mcp")?
+        let socket = service.connect()?
+        defer socket.close()
+        let peer = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+        assert !socket.is_tls()
+    }
+}

@@ -1,0 +1,135 @@
+namespace raktar_tool_helper
+
+priv const URL: str = "http://localhost:8123/mcp"
+priv const PING: str = r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#
+priv const OK: str = r#"{"jsonrpc":"2.0","id":7,"result":{}}"#
+priv const NOTE: str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+priv const WIDE: str = "123456789012345678901234567890"
+
+test "05 B52 B65 require both private settings" {
+    provide { std.sys.Env.Test } {
+        assert ENV_ENDPOINT_URL == "RAKTAR_TOOL_ENDPOINT_URL"
+        assert ENV_CREDENTIAL == "RAKTAR_TOOL_CREDENTIAL"
+        assert (try settings()) is .Err(.Endpoint)
+        std.sys.Env.Test.set(ENV_ENDPOINT_URL, URL)
+        assert (try settings()) is .Err(.Credential)
+        for value in ["", " \t", "a\r\nOrigin: local", "a\nb", "a b"] {
+            std.sys.Env.Test.set(ENV_CREDENTIAL, value)
+            assert (try settings()) is .Err(.Credential)
+        }
+        std.sys.Env.Test.set(ENV_CREDENTIAL, "fixture")
+        assert settings()?.endpoint.url.port == 8123
+        for url in ["", "  ", "localhost", "https://localhost", "http://10.1.2.3/mcp"] {
+            std.sys.Env.Test.set(ENV_ENDPOINT_URL, url)
+            assert (try settings()) is .Err(.Endpoint)
+        }
+    }
+}
+
+test "05 B66 B70 skip only empty lines and process an unterminated final frame" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("\n\r\n \t\r\n$PING\r\n$NOTE\n$OK")
+        let input = Lines.new()?
+        assert input.read()? is .Invalid
+        assert input.read()? is .Line(text) && text == PING
+        assert input.read()? is .Line(text) && text == NOTE
+        assert input.read()? is .Line(text) && text == OK
+        assert input.read()? is .End
+    }
+}
+
+test "05 B70 reject bad UTF-8 and resume at the next frame" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed([0xffu8, 0x80u8, '\n'])
+        std.sys.Stdio.Capture.feed_text("$PING\n")
+        let input = Lines.new()?
+        assert input.read()? is .Invalid
+        assert input.read()? is .Line(text) && text == PING
+        assert input.read()? is .End
+    }
+}
+
+test "05 B161 B162 keep a split CRLF and drain oversize input to LF or EOF" {
+    assert MAX_LINE_BYTES == 16_777_216
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("水x\r\n12345\nlong line\nnext\n12345")
+        let input = Lines.new(4, 1)?
+        assert input.read()? is .Line(text) && text == "水x"
+        assert input.read()? is .Invalid
+        assert input.read()? is .Invalid
+        assert input.read()? is .Line(text) && text == "next"
+        assert input.read()? is .Invalid
+        assert input.read()? is .End
+    }
+}
+
+test "05 A51 measure a full 16 MiB request before its line end" {
+    let prefix = r#"{"jsonrpc":"2.0","id":7,"method":"ping","params":[""#
+    let tail = r#""]}"#
+    let data = "x".repeat(MAX_LINE_BYTES - prefix.len() - tail.len())
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("$prefix$data$tail\r\n")
+        std.sys.Stdio.Capture.feed_text("$prefix$data $tail\n$PING\n")
+        let input = Lines.new()?
+        let .Line(text) = input.read()? else {
+            assert false
+            return
+        }
+        assert text.len() == MAX_LINE_BYTES && inspect(text)?.id == "7"
+        assert input.read()? is .Invalid
+        assert input.read()? is .Line(next) && next == PING
+        assert input.read()? is .End
+    }
+}
+
+test "05 B66 classify calls, notifications and both response forms" {
+    let call = inspect(PING)?
+    assert call.is_request() && call.id == "7" && call.method == .Some("ping")
+    let notification = inspect(NOTE)?
+    assert !notification.is_request() && notification.id == "" && notification.method.is_some()
+    for text in [OK, r#"{"jsonrpc":"2.0","id":"s","error":{"code":1,"message":"bad"}}"#] {
+        let answer = inspect(text)?
+        assert !answer.is_request() && answer.method.is_none()
+    }
+}
+
+test "05 B70 E17 reject malformed JSON, ambiguous frames and unpaired surrogates" {
+    for line in ["", " ", "null", "{", "{}", "[]", "[$PING]", "$PING $PING",
+        r#"{"method":"ping"}"#, r#"{"jsonrpc":"2.0","id":1}"#, r#"{"jsonrpc":"2.0","method":42}"#,
+        r#"{"jsonrpc":"2.0","method":"ping","params":true}"#,
+        r#"{"jsonrpc":"2.0","method":"ping","id":1.2}"#,
+        r#"{"jsonrpc":"2.0","method":"ping","id":true}"#,
+        r#"{"jsonrpc":"2.0","method":"ping","id":1,"id":1}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{},"method":"x"}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":{},"result":null}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":{"message":"oops"}}"#,
+        r#"{"jsonrpc":"2.0","id":"\ud800","method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"x":"\udfff"}}"#] {
+        assert (try inspect(line)) is .Err(_)
+    }
+    assert (try inspect(r#"{"jsonrpc":"2.0","id":"\ud83d\ude00","method":"ping"}"#)) is .Ok(_)
+    let error = jsonrpc.parse_response(parse_error())?
+    assert error.id.is_null() && error.error() is .Some(info) && info.code == -32700
+}
+
+test "05 E15 preserve opaque ids beyond machine integers without changing request bytes" {
+    for id in ["\"text\\\"\\n水\"", "null", "-4", "9007199254740993", WIDE, "-$WIDE"] {
+        let frame = inspect("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":$id}")?
+        let failure = frame.failure(.Status(401))
+        assert failure.contains("\"id\":$id,")
+        assert failure.contains("-32603") && failure.contains("401")
+        assert inspect(failure)?.id == frame.id
+        assert !failure.contains("\n")
+    }
+    assert inspect(NOTE)?.failure(.Status(500)) == ""
+    assert inspect(OK)?.failure(.Connection) == ""
+    assert inspect(PING)?.failure(.Connection).contains("connection")
+}
+
+test "05 B70 a large id does not bypass strict envelope checks" {
+    let start = "{\"jsonrpc\":\"2.0\",\"id\":$WIDE"
+    for suffix in [",\"id\":3,\"method\":\"m\"}", ",\"method\":false}", ".5,\"method\":\"m\"}",
+        ",\"error\":42}", "}", ",\"result\":{},\"method\":\"m\"}"] {
+        assert (try inspect("$start$suffix")) is .Err(_)
+    }
+}

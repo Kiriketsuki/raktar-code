@@ -1,0 +1,268 @@
+namespace raktar_checks
+
+const APPROVAL_FILE: str = "docs/specs/cases/approval-cases.json"
+const APPROVAL_FORM: u64 = 1
+const UPDATE_METHOD: str = "session/update"
+const PERMISSION_METHOD: str = "session/request_permission"
+const LAST_PROVIDER_RULE: u64 = 215
+const OMITTED_PROVIDER_RULE: u64 = 205
+
+@derive(Show)
+priv enum CaseError {
+    MissingFile,
+    Io(std.sys.IoError),
+    Json,
+    Form,
+    Field(str),
+    DuplicateName(str),
+    Mode,
+    System,
+    MakeKind,
+    Target,
+    Method,
+    Times,
+    Expectation,
+    Card,
+}
+
+@derive(Copy, Eq)
+priv enum CaseSystem { Any, Windows, Unix }
+
+@derive(Copy, Eq)
+priv enum MakeKind { File, Folder, Link }
+
+priv struct MakeEntry {
+    kind: MakeKind,
+    path: str,
+    target: str = "",
+}
+
+@derive(Copy, Eq, Show)
+priv enum ExpectedReply { Quiet, Ask, Pass, Cancelled, Error }
+
+@derive(Eq, Show)
+priv enum CardText { Command(str), Title(str), Empty }
+
+priv struct ApprovalMessage {
+    method: str,
+    params: str,
+    times: u64,
+    expect: ExpectedReply,
+    card: Option<CardText>,
+}
+
+priv struct ApprovalTurn {
+    messages: Vec<ApprovalMessage>,
+    after: Vec<ApprovalMessage>,
+}
+
+priv struct ApprovalCase {
+    name: str,
+    rules: Vec<str>,
+    mode: str,
+    system: CaseSystem,
+    make: Vec<MakeEntry>,
+    turns: Vec<ApprovalTurn>,
+}
+
+priv fn approval_path(start: str) -> str needs { std.sys.Fs } fails { CaseError } {
+    let path = std.sys.Fs.resolve(start) catch { error => fail CaseError.Io(error) }
+    let dir = path.replace("\\", "/")
+    while true {
+        let candidate = "$dir/$APPROVAL_FILE"
+        let found = std.sys.Fs.exists(candidate) catch { error => fail CaseError.Io(error) }
+        if found { return candidate }
+        let .Some(parent) = std.path.parent_view_in(std.path.host_flavor(), dir) else { break }
+        if parent == dir || parent.is_empty() { break }
+        dir = parent.to_owned()
+    }
+    fail CaseError.MissingFile
+}
+
+priv fn load_approvals(start: str) -> Vec<ApprovalCase> needs { std.sys.Fs } fails { CaseError } {
+    let file = approval_path(start)?
+    let text = std.sys.Fs.read_text(file) catch {
+        std.Malformed { .. } => fail CaseError.Json,
+        error => fail CaseError.Io(error),
+    }
+    parse_approvals(text)?
+}
+
+priv fn check_fields(node: std.json.DocNode, allowed: Vec<str>) fails { CaseError } {
+    if !node.is_object() { fail CaseError.Field("record") }
+    let seen: Set<str> = Set.new()
+    let keys = node.fields()
+    while keys.next(node) is .Some(field) {
+        let name = field.key_str()
+        if !allowed.contains(name) || !seen.insert(name.clone()) { fail CaseError.Field(name) }
+    }
+}
+
+priv fn case_text(node: std.json.DocNode, key: str) -> str fails { CaseError } {
+    let .Some(field) = node.get(key) else { fail CaseError.Field(key.clone()) }
+    let .Some(text) = field.as_str() else { fail CaseError.Field(key.clone()) }
+    if text.trim().is_empty() { fail CaseError.Field(key.clone()) }
+    text
+}
+
+priv fn case_array(node: std.json.DocNode, key: str) -> std.json.DocNode from { node } fails { CaseError } {
+    let .Some(array) = node.get(key) else { fail CaseError.Field(key.clone()) }
+    if !array.is_array() { fail CaseError.Field(key.clone()) }
+    array
+}
+
+priv fn case_rules(node: std.json.DocNode) -> Vec<str> fails { CaseError } {
+    let array = case_array(node, "rules")?
+    let rules: Vec<str> = []
+    let entries = array.elems()
+    while entries.next(array) is .Some(entry) {
+        let .Some(rule) = entry.as_str() else { fail CaseError.Field("rules") }
+        if rule.len() < 2 || !rule.starts_with("B") || rule.byte(1) == '0' { fail CaseError.Field("rules") }
+        let id = std.num.parse_u64(rule[1..]) catch {
+            std.Malformed { .. } | std.Overflow { .. } => fail CaseError.Field("rules"),
+        }
+        if id > LAST_PROVIDER_RULE || id == OMITTED_PROVIDER_RULE || rule != "B$id" { fail CaseError.Field("rules") }
+        rules.push(rule)
+    }
+    if rules.is_empty() { fail CaseError.Field("rules") }
+    rules
+}
+
+priv fn case_system(node: std.json.DocNode) -> CaseSystem fails { CaseError } {
+    let .Some(system) = node.get("system") else { return .Any }
+    match system.as_str() {
+        .Some("windows") => .Windows,
+        .Some("unix") => .Unix,
+        _ => fail CaseError.System,
+    }
+}
+
+priv fn parse_make_entry(node: std.json.DocNode) -> MakeEntry fails { CaseError } {
+    check_fields(node, ["kind", "path", "target"])?
+    let kind = match case_text(node, "kind")? {
+        "file" => MakeKind.File,
+        "folder" => MakeKind.Folder,
+        "link" => MakeKind.Link,
+        _ => fail CaseError.MakeKind,
+    }
+    let path = case_text(node, "path")?
+    let .Some(field) = node.get("target") else {
+        if kind is .Link { fail CaseError.Target }
+        return MakeEntry { kind, path }
+    }
+    let .Some(target) = field.as_str() else { fail CaseError.Target }
+    if !(kind is .Link) || target.trim().is_empty() { fail CaseError.Target }
+    MakeEntry { kind, path, target }
+}
+
+priv fn case_make(node: std.json.DocNode) -> Vec<MakeEntry> fails { CaseError } {
+    if node.get("make") is .None { return [] }
+    let array = case_array(node, "make")?
+    let entries = array.elems()
+    let make: Vec<MakeEntry> = []
+    while entries.next(array) is .Some(entry) {
+        make.push(parse_make_entry(entry)?)
+    }
+    make
+}
+
+priv fn case_expect(node: std.json.DocNode, method: str) -> ExpectedReply fails { CaseError } {
+    if method == UPDATE_METHOD {
+        if node.get("expect") is .Some(_) { fail CaseError.Expectation }
+        return .Quiet
+    }
+    if method != PERMISSION_METHOD { fail CaseError.Method }
+    let .Some(expect) = node.get("expect") else { fail CaseError.Expectation }
+    match expect.as_str() {
+        .Some("ask") => .Ask,
+        .Some("pass") => .Pass,
+        .Some("cancelled") => .Cancelled,
+        .Some("error") => .Error,
+        _ => fail CaseError.Expectation,
+    }
+}
+
+priv fn case_card(node: std.json.DocNode, expect: ExpectedReply) -> Option<CardText> fails { CaseError } {
+    let .Some(card) = node.get("card") else { return .None }
+    if !(expect is .Ask) || !card.is_object() || card.len() > 1 { fail CaseError.Card }
+    if card.len() == 0 { return .Some(.Empty) }
+    if card.get("command") is .Some(command) {
+        let .Some(text) = command.as_str() else { fail CaseError.Card }
+        return .Some(.Command(text))
+    }
+    let .Some(title) = card.get("title") else { fail CaseError.Card }
+    let .Some(text) = title.as_str() else { fail CaseError.Card }
+    .Some(.Title(text))
+}
+
+priv fn parse_message(node: std.json.DocNode) -> ApprovalMessage fails { CaseError } {
+    check_fields(node, ["method", "params", "times", "expect", "card"])?
+    let method = case_text(node, "method")?
+    let expect = case_expect(node, method)?
+    let card = case_card(node, expect)?
+    let times: u64 = 1
+    if node.get("times") is .Some(count) {
+        let .Some(repeat) = count.as_u64() else { fail CaseError.Times }
+        if repeat == 0 { fail CaseError.Times }
+        times = repeat
+    }
+    let .Some(record) = node.get("params") else { fail CaseError.Field("params") }
+    if !record.is_object() { fail CaseError.Field("params") }
+    // Bad ACP fields are deliberate inputs. Keep their JSON types and decode escaped marks once.
+    let params = record.to_value().encode()
+    ApprovalMessage { method, params, times, expect, card }
+}
+
+priv fn case_messages(node: std.json.DocNode, key: str) -> Vec<ApprovalMessage> fails { CaseError } {
+    if key == "after" && node.get(key) is .None { return [] }
+    let array = case_array(node, key)?
+    let entries = array.elems()
+    let messages: Vec<ApprovalMessage> = []
+    while entries.next(array) is .Some(entry) {
+        messages.push(parse_message(entry)?)
+    }
+    messages
+}
+
+priv fn case_turns(node: std.json.DocNode) -> Vec<ApprovalTurn> fails { CaseError } {
+    let array = case_array(node, "turns")?
+    let entries = array.elems()
+    let turns: Vec<ApprovalTurn> = []
+    while entries.next(array) is .Some(turn) {
+        check_fields(turn, ["messages", "after"])?
+        let messages = case_messages(turn, "messages")?
+        let after = case_messages(turn, "after")?
+        turns.push(ApprovalTurn { messages, after })
+    }
+    if turns.is_empty() { fail CaseError.Field("turns") }
+    turns
+}
+
+priv fn parse_case(node: std.json.DocNode) -> ApprovalCase fails { CaseError } {
+    check_fields(node, ["name", "rules", "mode", "system", "make", "turns"])?
+    let name = case_text(node, "name")?
+    let mode = case_text(node, "mode")?
+    if !(mode is "ask-first" | "accept-edits" | "routine-actions" | "unrestricted") { fail CaseError.Mode }
+    ApprovalCase {
+        name, mode, rules: case_rules(node)?, system: case_system(node)?, make: case_make(node)?, turns: case_turns(node)?,
+    }
+}
+
+priv fn parse_approvals(text: str) -> Vec<ApprovalCase> fails { CaseError } {
+    let options = std.json.ParseOptions { surrogates: .Reject }
+    let doc = std.json.Doc.parse_with(text, options) catch { std.json.Bad { .. } => fail CaseError.Json }
+    let root = doc.root()
+    check_fields(root, ["form", "cases"])?
+    let .Some(form) = root.get("form") else { fail CaseError.Form }
+    if form.as_u64() != .Some(APPROVAL_FORM) { fail CaseError.Form }
+    let array = case_array(root, "cases")?
+    let names: Set<str> = Set.new()
+    let cases: Vec<ApprovalCase> = []
+    let entries = array.elems()
+    while entries.next(array) is .Some(entry) {
+        let item = parse_case(entry)?
+        if !names.insert(item.name.clone()) { fail CaseError.DuplicateName(item.name) }
+        cases.push(item)
+    }
+    cases
+}

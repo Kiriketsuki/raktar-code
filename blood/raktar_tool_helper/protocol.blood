@@ -1,0 +1,139 @@
+namespace raktar_tool_helper
+
+priv const VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"
+priv const RPC_OPTIONS: jsonrpc.Options = jsonrpc.Options { max_payload_bytes: jsonrpc.MAX_SAFE_PAYLOAD_BYTES }
+
+@derive(Copy, Eq, Show)
+pub enum Failure { Invalid, Connection, Status(u16), Output }
+
+// The empty string denotes an absent id. A string id always includes its JSON quotes.
+pub struct Frame {
+    pub id: str = "",
+    pub method: Option<str> = .None,
+    pub target: Option<str> = .None,
+    pub version: str = "",
+    pub success: bool = false,
+}
+
+pub fn Frame.is_request(frame: Frame) -> bool { frame.method.is_some() && !frame.id.is_empty() }
+
+pub fn Frame.answers(frame: Frame, call: Frame) -> bool {
+    if frame.method.is_some() || !call.is_request() { return false }
+    if frame.id == call.id { return true }
+    let .Ok(left) = try jsonrpc.parse_id(frame.id) else { return false }
+    let .Ok(right) = try jsonrpc.parse_id(call.id) else { return false }
+    left == right
+}
+
+priv struct Identifier {
+    raw: str = "",
+    end: u64 = 0,
+}
+
+priv fn identifier(text: str) -> Identifier fails { std.json.Bad } {
+    let input = std.json.Pull.with_surrogates(text, .Reject)
+    input.enter_object()?
+    let key = std.bytes.Bytes.new()
+    while input.next_field_key_bytes(mut key)? is .Some(name) {
+        if std.bytes.eq(name, "id") {
+            let raw = input.read_raw()?
+            return Identifier { raw: std.text.from_utf8_lossy(raw), end: input.offset() }
+        }
+        input.skip_value()?
+    }
+    Identifier {}
+}
+
+priv fn integer(raw: str) -> bool {
+    let start = if raw.starts_with("-") { 1u64 } else { 0u64 }
+    if raw.len() == start { return false }
+    for i in start..raw.len() {
+        if !std.text.is_ascii_digit(raw.byte(i)) { return false }
+    }
+    true
+}
+
+// The codec stores integers in i64. Validate a wider id separately and check the
+// remaining envelope with a placeholder. The POST always carries the original bytes.
+priv fn message(text: str, id: Identifier) -> jsonrpc.Message fails { Failure } {
+    let parsed = try jsonrpc.parse_message_bytes_with(text, RPC_OPTIONS)
+    if move parsed is .Ok(value) { return move value }
+    if !integer(id.raw) || (try jsonrpc.parse_id(id.raw)).is_ok() { fail .Invalid }
+    let copy = text[0..id.end - id.raw.len()].clone()
+    copy.push("0")
+    copy.push(text[id.end..text.len()])
+    jsonrpc.parse_message_bytes_with(copy, RPC_OPTIONS) ?? fail .Invalid
+}
+
+// The codec has validated the full object. Look up only routing fields without
+// building a node table for a large array of tool arguments.
+priv fn member(node: std.json.Cursor, key: str) -> Option<std.json.Cursor> from { node } fails { Failure } {
+    if !((node.kind() ?? fail .Invalid) is .Object) { return .None }
+    node.get_field(key) ?? fail .Invalid
+}
+
+priv fn field(node: std.json.Cursor, key: str) -> Option<str> fails { Failure } {
+    let .Some(value) = member(node, key)? else { return .None }
+    if !((value.kind() ?? fail .Invalid) is .Str) { return .None }
+    .Some(value.as_str() ?? fail .Invalid)
+}
+
+priv fn target(node: std.json.Cursor) -> Option<str> fails { Failure } {
+    if field(node, "name")? is .Some(name) { return .Some(move name) }
+    field(node, "uri")?
+}
+
+priv fn describe(move method: str, params: Option<str>) -> Frame fails { Failure } {
+    let frame = Frame { method: .Some(move method) }
+    let .Some(raw) = params else { return frame }
+    let root = std.json.Cursor.new(raw)
+    if member(root, "_meta")? is .Some(meta) { frame.version = field(meta, VERSION_KEY)? ?? "" }
+    if frame.method == .Some("completion/complete") && member(root, "ref")? is .Some(reference) {
+        frame.target = target(reference)?
+    } else {
+        frame.target = target(root)?
+    }
+    frame
+}
+
+priv fn response(reply: jsonrpc.Response) -> Frame fails { Failure } {
+    let .Result(raw) = reply.outcome else { return Frame {} }
+    Frame { success: true, version: field(std.json.Cursor.new(raw), "protocolVersion")? ?? "" }
+}
+
+pub fn inspect(text: str) -> Frame fails { Failure } {
+    let id = identifier(text) ?? fail .Invalid
+    let frame = match message(text, id)? {
+        .Request(rpc) => describe(rpc.method, rpc.params)?,
+        .Notification(note) => describe(note.method, note.params)?,
+        .Response(reply) => response(reply)?,
+    }
+    frame.id = move id.raw
+    frame
+}
+
+pub fn parse_error() -> str {
+    let out = std.bytes.Bytes.new()
+    jsonrpc.encode_error_into(.Null, jsonrpc.RpcError.parse_error(), mut out)
+    out.into_str_lossy()
+}
+
+pub fn Frame.failure(frame: Frame, problem: Failure) -> str {
+    if !frame.is_request() { return "" }
+    let reason = match problem {
+        .Status(status) => "The tool endpoint returned HTTP $status.",
+        _ => "The connection to the tool endpoint failed.",
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_str(frame.id)
+    out.push_str(",\"error\":")
+    jsonrpc.encode_rpc_error_object_into(jsonrpc.RpcError.internal_error(reason), mut out)
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+// JSON forbids literal CR and LF in strings. Remove only layout bytes after validation.
+pub fn one_line(text: str) -> str {
+    text.replace("\r", "").replace("\n", "")
+}

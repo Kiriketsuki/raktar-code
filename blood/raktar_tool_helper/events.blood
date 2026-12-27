@@ -1,0 +1,65 @@
+namespace raktar_tool_helper
+
+priv const BYTE_ORDER_MARK: str = "\u{feff}"
+priv const DATA_PREFIX: str = "data:"
+
+// The HTTP package caps a single SSE line at 1 MiB. Keep one message here, with no
+// lifetime budget for the stream, and pass complete data fields to the RPC codec.
+pub struct Events {
+    priv line: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv data: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv pending_lf: bool = false,
+    priv first: bool = true,
+    priv have_data: bool = false,
+}
+
+priv fn Events.dispatch(mut stream: Events) -> Option<str> fails { Failure } {
+    if !stream.have_data { return .None }
+    stream.have_data = false
+    let text = stream.data.to_str() ?? fail .Invalid
+    stream.data.clear()
+    .Some(text)
+}
+
+priv fn Events.field(mut stream: Events) -> Option<str> fails { Failure } {
+    let line = stream.line.to_str() ?? fail .Invalid
+    stream.line.clear()
+    let start = if stream.first && line.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len() } else { 0u64 }
+    stream.first = false
+    let field = line[start..line.len()]
+    if field.is_empty() { return stream.dispatch()? }
+    if field != "data" && !field.starts_with(DATA_PREFIX) { return .None }
+    let offset = std.num.min(field.len(), DATA_PREFIX.len())
+    if offset < field.len() && field.byte(offset) == ' ' { offset += 1 }
+    if stream.have_data { stream.data.push_byte('\n') }
+    if stream.data.len() + field.len() - offset > raktar_transport.MAX_REPLY_BYTES { fail .Invalid }
+    stream.data.push_str(field[offset..field.len()])
+    stream.have_data = true
+    .None
+}
+
+pub fn Events.next(mut stream: Events, bytes: [u8], mut at: u64) -> Option<str> fails { Failure } {
+    while at < bytes.len() {
+        if stream.pending_lf {
+            stream.pending_lf = false
+            if bytes[at] == '\n' {
+                at += 1
+                continue
+            }
+        }
+        let stop = std.bytes.find_byte2(bytes, at, bytes.len(), '\r', '\n')
+        if stream.line.len() + stop - at > raktar_transport.MAX_REPLY_BYTES { fail .Invalid }
+        stream.line.push_bytes(bytes[at..stop])
+        at = stop
+        if stop == bytes.len() { break }
+        stream.pending_lf = bytes[stop] == '\r'
+        at += 1
+        if stream.field()? is .Some(event) { return .Some(move event) }
+    }
+    .None
+}
+
+pub fn Events.finish(mut stream: Events) -> Option<str> fails { Failure } {
+    if !stream.line.is_empty() && stream.field()? is .Some(event) { return .Some(move event) }
+    stream.dispatch()?
+}

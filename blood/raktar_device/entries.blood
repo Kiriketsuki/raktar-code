@@ -60,7 +60,7 @@ priv fn valid_route(route: StoredRoute, address: ParsedAddress) -> bool {
     if !valid_id(route.route_id) || !valid_optional_id(route.token_entry_id) { return false }
     if route.reported {
         if address.route_class == .Loopback || route.token_entry_id is .None { return false }
-        if route.route_class == .Tailnet { return true }
+        if route.route_class == .Tailnet && address.route_class != .Public { return true }
     }
     address.route_class == route.route_class
 }

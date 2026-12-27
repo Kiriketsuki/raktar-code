@@ -1,0 +1,97 @@
+namespace raktar_shell
+
+priv fn device() -> raktar_device.DeviceStore {
+    raktar_device.DeviceStore { directory: "/shell" }
+}
+
+priv fn network() -> Vec<raktar_addresses.Interface> {
+    [
+        raktar_addresses.Interface {
+            name: "tailscale0", ipv4: [raktar_addresses.Ipv4 { address: "100.64.1.2" }],
+        },
+        raktar_addresses.Interface {
+            name: "eth0", ipv4: [raktar_addresses.Ipv4 { address: "192.168.0.2" }],
+        },
+    ]
+}
+
+test "default launch stays local and a remote request cannot change it" {
+    provide { std.sys.MemFs } {
+        let binding = load_binding(device(), network(), false)?
+        assert binding.host == "127.0.0.1" && binding.running is .Loopback
+        assert reachable(binding, 28173, network())?.is_empty()
+        assert (try change_exposure(device(), binding, .Network, 28173, network(), .Remote)) is .Err(.NotLocal)
+        assert (try change_exposure(device(), binding, .Network, 28173, network(), .Unconfirmed, .Slice2)) is .Err(.Confirm)
+        assert device().load_exposure()? is .Loopback
+    }
+}
+
+test "successful mode changes persist before the controlled relaunch" {
+    provide { std.sys.MemFs } {
+        let binding = load_binding(device(), [], false)?
+        let changed = change_exposure(device(), binding, .Network, 28173, network(), .LocalConfirmed, .Slice2)?
+        assert changed && device().load_exposure()? is .Network
+        let current = load_binding(device(), network(), false, .Slice2)?
+        assert current.host == "0.0.0.0"
+        assert !change_exposure(device(), current, .Network, 28173, network(), .LocalConfirmed, .Slice2)?
+        let rows = reachable(current, 28173, network())?
+        assert rows.len() == 3 && rows[0].address == "http://127.0.0.1:28173"
+        assert rows[1].class is .LocalNetwork && rows[2].class is .Tailnet
+        assert change_exposure(device(), current, .Loopback, 28173, [], .LocalConfirmed, .Slice2)?
+        assert device().load_exposure()? is .Loopback
+    }
+}
+
+test "missing addresses or a failed wildcard bind preserve the network preference" {
+    provide { std.sys.MemFs } {
+        device().save_exposure(.Network)?
+        let fallback = load_binding(device(), [], false, .Slice2)?
+        assert fallback.running is .Loopback && fallback.saved is .Network
+        assert reachable(fallback, 28174, network())?.is_empty()
+        assert (try change_exposure(device(), fallback, .Network, 28174, [], .LocalConfirmed, .Slice2))
+            is .Err(.NoUsableAddress(28174))
+        let failed = load_binding(device(), network(), true, .Slice2)?
+        assert failed.running is .Loopback && failed.saved is .Network
+        assert change_exposure(device(), failed, .Network, 28174, network(), .LocalConfirmed, .Slice2)?
+        assert device().load_exposure()? is .Network
+        let links = network()
+        assert load_binding(device(), links[0..1], false, .Slice2)?.running is .Network
+    }
+}
+
+test "disabling exposure never depends on the network adapter query" {
+    let shared = raktar_addresses.shell_binding(.Network, network())
+    let local_only = raktar_addresses.shell_binding(.Loopback, [])
+    let fallback = raktar_addresses.shell_binding(.Network, [])
+    assert !needs_addresses(shared, .Loopback, .LocalConfirmed)
+    assert !needs_addresses(shared, .Network, .LocalConfirmed)
+    assert !needs_addresses(local_only, .Network, .Remote)
+    assert !needs_addresses(local_only, .Network, .Unconfirmed)
+    assert needs_addresses(local_only, .Network, .LocalConfirmed)
+    assert needs_addresses(fallback, .Network, .LocalConfirmed)
+}
+
+test "an invalid port or unreadable preference cannot enable network access" {
+    provide { std.sys.MemFs } {
+        let binding = load_binding(device(), [], false)?
+        assert (try reachable(binding, 0, network())) is .Err(.InvalidPort)
+        assert (try change_exposure(device(), binding, .Network, 0, network(), .LocalConfirmed)) is .Err(.InvalidPort)
+        std.sys.Fs.make_dir_all("/shell")?
+        std.sys.write_text("/shell/exposure.json", "broken")?
+        assert (try load_binding(device(), network(), false)) is .Err(.Preference)
+    }
+}
+
+test "the first slice ignores a saved network preference without changing it" {
+    provide { std.sys.MemFs } {
+        device().save_exposure(.Network)?
+        let launch = load_binding(device(), network(), false)?
+        assert launch.saved == .Network && launch.running == .Loopback
+        assert launch.host == "127.0.0.1"
+        for mode in [raktar_addresses.ExposureMode.Loopback, .Network] {
+            assert (try change_exposure(device(), launch, mode, 28173, network(), .LocalConfirmed))
+                is .Err(.ExposureUnavailable)
+        }
+        assert device().load_exposure()? == .Network
+    }
+}

@@ -1,0 +1,153 @@
+namespace raktar_shell
+
+priv const MS_NS: u64 = 1_000_000
+priv const READY_NS: u64 = 180_000 * MS_NS
+priv const FIRST_RETRY_MS: u64 = 500
+priv const LAST_RETRY_MS: u64 = 10_000
+priv const NOTICE_AFTER: u64 = 3
+priv const OWNED_EXIT: u32 = 10
+priv const INCOMPATIBLE_EXIT: u32 = 11
+
+@derive(Copy, Eq)
+pub enum Phase { Idle, Launching, Running, Waiting, Stopping, Refused }
+
+@derive(Copy, Eq)
+pub enum ShellEvent {
+    None, Launched, Migration, Ready { version: u64 }, StartupTimeout,
+    Ended { retry_ms: u64, notify: bool }, Owned, Incompatible, Rescan,
+    SendStop, ForceStop, Stopped, Relaunch,
+}
+
+@derive(Copy, Eq)
+pub struct Progress {
+    pub active: bool = false,
+    pub number: u64 = 0,
+    pub total: u64 = 0,
+    pub long_step: bool = false,
+    priv since: u64 = 0,
+    priv finished: bool = false,
+}
+
+pub fn Progress.elapsed_ms(progress: Progress, now: u64) -> u64 {
+    if !progress.active { return 0 }
+    now.saturating_sub(progress.since) / MS_NS
+}
+
+@derive(Copy)
+pub struct Supervisor {
+    pub phase: Phase = .Idle,
+    pub failures: u64 = 0,
+    pub progress: Progress = Progress {},
+    priv deadline: raktar_host.Deadline = raktar_host.Deadline { end_ns: 0 },
+    priv warned: bool = false,
+    priv relaunch: bool = false,
+    priv delay_ms: u64 = FIRST_RETRY_MS,
+}
+
+pub fn Supervisor.started(mut state: Supervisor, now: u64) -> bool {
+    if state.phase == .Waiting && state.deadline.remaining_at(now) != 0 { return false }
+    if !(state.phase is .Waiting | .Idle) { return false }
+    state.phase = .Launching
+    state.deadline = raktar_host.Deadline.from_start(now, READY_NS)
+    state.warned = false
+    state.progress = Progress {}
+    true
+}
+
+pub fn Supervisor.tick(mut state: Supervisor, now: u64) -> ShellEvent {
+    if state.deadline.remaining_at(now) > 0 { return .None }
+    match state.phase {
+        .Launching if !state.warned => {
+            state.warned = true
+            .StartupTimeout
+        },
+        .Waiting => .Rescan,
+        .Stopping => .ForceStop,
+        _ => .None,
+    }
+}
+
+priv fn Progress.update(mut progress: Progress, report: raktar_launch.ControlReport, now: u64) -> bool {
+    match report {
+        .MigrationStartReport if !progress.active && !progress.finished => {
+            progress = Progress { active: true, since: now }
+        },
+        .MigrationStepReport { step_number, step_count, is_long_step } if progress.active => {
+            if step_number <= progress.number || step_number > step_count { return false }
+            if progress.total != 0 && progress.total != step_count { return false }
+            progress.number = step_number
+            progress.total = step_count
+            progress.long_step = is_long_step
+        },
+        .MigrationFinishReport if progress.active => {
+            progress.active = false
+            progress.finished = true
+            progress.long_step = false
+        },
+        _ => return false,
+    }
+    true
+}
+
+pub fn Supervisor.report(mut state: Supervisor, report: raktar_launch.ControlReport, now: u64) -> ShellEvent {
+    if state.phase != .Launching { return .None }
+    if report is .ReadinessReport { protocol_version, state: label } {
+        if state.progress.active || protocol_version == 0 || label != "ready" { return .None }
+        state.phase = .Running
+        state.progress = Progress {}
+        state.failures = 0
+        state.delay_ms = FIRST_RETRY_MS
+        return .Ready { version: protocol_version }
+    }
+    let repeated = match report {
+        .MigrationStartReport => state.progress.active && state.progress.number == 0,
+        .MigrationStepReport { step_number, step_count, is_long_step } =>
+            state.progress.active && state.progress.number == step_number &&
+            state.progress.total == step_count && state.progress.long_step == is_long_step,
+        _ => false,
+    }
+    if repeated {
+        state.deadline = raktar_host.Deadline.from_start(now, READY_NS)
+        return .None
+    }
+    if !state.progress.update(report, now) { return .None }
+    state.deadline = raktar_host.Deadline.from_start(now, READY_NS)
+    .Migration
+}
+
+pub fn Supervisor.exited(mut state: Supervisor, status: raktar_host.ExitStatus, now: u64) -> ShellEvent {
+    if state.phase == .Stopping {
+        let relaunch = state.relaunch
+        state = Supervisor {}
+        return if relaunch { .Relaunch } else { .Stopped }
+    }
+    if !(state.phase is .Launching | .Running) { return .None }
+    state.progress = Progress {}
+    if status is .Code(OWNED_EXIT) | .Code(INCOMPATIBLE_EXIT) {
+        state.phase = .Refused
+        return if status is .Code(OWNED_EXIT) { .Owned } else { .Incompatible }
+    }
+    let delay = state.delay_ms
+    if state.phase == .Launching {
+        state.failures = state.failures.saturating_add(1)
+        state.delay_ms = std.num.min(delay * 2, LAST_RETRY_MS)
+    }
+    state.phase = .Waiting
+    state.deadline = raktar_host.Deadline.from_start(now, delay * MS_NS)
+    .Ended { retry_ms: delay, notify: state.failures == NOTICE_AFTER }
+}
+
+pub fn Supervisor.stop(mut state: Supervisor, relaunch: bool, now: u64) -> ShellEvent {
+    if state.phase == .Stopping {
+        if !relaunch { state.relaunch = false }
+        return .None
+    }
+    if !(state.phase is .Launching | .Running) {
+        state = Supervisor {}
+        return if relaunch { .Relaunch } else { .Stopped }
+    }
+    state.phase = .Stopping
+    state.relaunch = relaunch
+    state.deadline = raktar_host.Shutdown.at(now).end
+    .SendStop
+}

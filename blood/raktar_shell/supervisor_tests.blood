@@ -1,0 +1,124 @@
+namespace raktar_shell
+
+priv fn begin() -> Supervisor {
+    let state = Supervisor {}
+    assert state.started(10)
+    state
+}
+
+priv fn ready() -> raktar_launch.ControlReport {
+    .ReadinessReport { protocol_version: 1, state: "ready" }
+}
+
+test "the shell keeps waiting after one timeout notice" {
+    let state = begin()
+    assert state.tick(180_000_000_009) is .None
+    assert state.tick(180_000_000_010) is .StartupTimeout
+    assert state.phase is .Launching
+    assert state.tick(540_000_000_000) is .None
+    assert state.report(ready(), 580_000_000_000) is .Ready(1)
+    assert state.phase is .Running
+    assert state.report(ready(), 590_000_000_000) is .None
+}
+
+test "migration progress renews the wait and repeats have no visible effect" {
+    let state = begin()
+    assert state.report(.MigrationStartReport, 170_000_000_000) is .Migration
+    let step = raktar_launch.ControlReport.MigrationStepReport { step_number: 1, step_count: 2, is_long_step: true }
+    assert state.tick(200_000_000_000) is .None
+    assert state.report(step, 300_000_000_000) is .Migration
+    assert state.report(step, 310_000_000_000) is .None
+    assert state.progress.number == 1 && state.progress.total == 2
+    assert state.progress.long_step && state.progress.elapsed_ms(311_000_000_000) == 141_000
+    assert state.report(.MigrationFinishReport, 440_000_000_000) is .Migration
+    assert !state.progress.active
+    assert state.tick(610_000_000_000) is .None
+    assert state.report(ready(), 611_000_000_000) is .Ready(1)
+}
+
+test "an active migration can report the same step while a long scan continues" {
+    let state = begin()
+    assert state.report(.MigrationStartReport, 20) is .Migration
+    let step = raktar_launch.ControlReport.MigrationStepReport { step_number: 1, step_count: 1, is_long_step: true }
+    assert state.report(step, 30) is .Migration
+    assert state.report(step, 179_000_000_000) is .None
+    assert state.tick(180_000_000_030) is .None
+    assert state.tick(359_000_000_000) is .StartupTimeout
+}
+
+test "an empty migration run finishes without granting readiness" {
+    let state = begin()
+    assert state.report(.MigrationStartReport, 100) is .Migration
+    assert state.report(.MigrationStartReport, 101) is .None
+    assert state.report(ready(), 101) is .None
+    assert state.progress.active && state.phase == .Launching
+    assert state.report(.MigrationFinishReport, 102) is .Migration
+    assert state.report(.MigrationFinishReport, 103) is .None
+    assert state.report(.MigrationStartReport, 104) is .None
+    assert !state.progress.active
+    assert state.phase is .Launching
+    assert state.tick(180_000_000_102) is .StartupTimeout
+}
+
+test "the third failed start gives one notice and backoff saturates" {
+    let state = begin()
+    let now = 10u64
+    let delays = [500u64, 1000, 2000, 4000, 8000, 10000, 10000]
+    for i in 0..delays.len() {
+        let event = state.exited(.Code { value: 1 }, now)
+        assert event == .Ended { retry_ms: delays[i], notify: i == 2 }
+        now += delays[i] * 1_000_000
+        assert !state.started(now - 1)
+        assert state.tick(now) is .Rescan
+        assert state.started(now)
+    }
+    assert state.report(ready(), now) is .Ready(1)
+    assert state.failures == 0
+    assert state.exited(.Signal { number: 9 }, now) == .Ended { retry_ms: 500, notify: false }
+    assert state.failures == 0
+}
+
+test "only exact refusal codes stop new launches" {
+    for value in [10u32, 11] {
+        let state = begin()
+        let event = state.exited(.Code { value: value }, 11)
+        assert event == if value == 10 { ShellEvent.Owned } else { ShellEvent.Incompatible }
+        assert state.phase is .Refused
+        assert state.tick(std.u64.MAX) is .None && !state.started(std.u64.MAX)
+        assert state.stop(false, 100) is .Stopped
+        assert state.phase is .Idle
+    }
+    let other = begin()
+    assert other.exited(.Code { value: 266 }, 11) is .Ended
+    let signalled = begin()
+    assert signalled.exited(.Signal { number: 10 }, 12) is .Ended
+}
+
+test "shutdown has one five second budget and never schedules a restart" {
+    let state = begin()
+    assert state.stop(false, 20) is .SendStop
+    assert state.stop(false, 30) is .None
+    assert state.report(ready(), 40) is .None
+    assert state.tick(5_000_000_019) is .None
+    assert state.tick(5_000_000_020) is .ForceStop
+    assert state.exited(.Code { value: 10 }, 5_000_000_021) is .Stopped
+    assert state.tick(std.u64.MAX) is .None && state.phase is .Idle
+}
+
+test "a controlled relaunch waits for exit and a quit can cancel it" {
+    let state = begin()
+    assert state.stop(true, 20) is .SendStop
+    assert state.exited(.Code { value: 0 }, 30) is .Relaunch
+    assert state.phase is .Idle
+    let cancelled = begin()
+    assert cancelled.stop(true, 20) is .SendStop
+    assert cancelled.stop(false, 25) is .None
+    assert cancelled.exited(.Code { value: 0 }, 30) is .Stopped
+}
+
+test "quit during backoff cancels the pending rescan" {
+    let state = begin()
+    assert state.exited(.Code { value: 0 }, 11) is .Ended
+    assert state.stop(false, 12) is .Stopped
+    assert state.tick(5_000_000_012) is .None
+}

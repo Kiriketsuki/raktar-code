@@ -1,0 +1,79 @@
+namespace raktar_shell
+
+priv fn sample_path() -> str {
+    if std.os.target() is .Windows { r"C:\Example folder\A & B.txt" } else { "/tmp/Example folder/A & B.txt" }
+}
+
+test "only approved web URLs can reach the native opener" {
+    provide { ui.desktop.Host.Memory, std.sys.SystemProcess } {
+        for invalid in ["file:///private", "data:text/plain,test", "mailto:user@example.com",
+            "https://user:password@example.com/", "javascript:alert(1)", "http://", "https://example.com/\n"] {
+            assert (try open_url(invalid)) is .Err(.InvalidTarget)
+        }
+        assert ui.desktop.MemoryDesktopCtrl.opened_urls().is_empty()
+        open_url("https://example.com/a?q=1&b=2")?
+        assert ui.desktop.MemoryDesktopCtrl.opened_urls() == ["https://example.com/a?q=1&b=2"]
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Failed { message: "unavailable" }))
+        assert (try open_url("http://127.0.0.1:28173")) is .Err(.Open)
+    }
+}
+
+test "file and folder dialogs distinguish cancellation from failure and leave the initial folder unset" {
+    provide { ui.desktop.Host.Memory, std.sys.SystemProcess } {
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some([sample_path()]))
+        assert pick(.File)? == .Some(sample_path())
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.None)
+        assert pick(.Folder)? is .None
+        let calls = ui.desktop.MemoryDesktopCtrl.open_calls()
+        assert calls.len() == 2 && calls[0].can_choose_files && !calls[0].can_choose_directories
+        assert calls[1].can_choose_directories && !calls[1].can_choose_files
+        assert !calls[1].allows_multiple && calls[1].directory is .None
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Failed { message: "unavailable" }))
+        assert (try pick(.Folder)) is .Err(.Dialog)
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["relative"]))
+        assert (try pick(.File)) is .Err(.InvalidTarget)
+    }
+}
+
+test "a file manager receives one absolute path without command interpretation" {
+    provide { ui.desktop.Host.Memory, std.sys.SystemProcess } {
+        assert (try reveal_path("relative")) is .Err(.InvalidTarget)
+        assert (try reveal_path("bad\0path")) is .Err(.InvalidTarget)
+        reveal_path(sample_path())?
+        assert ui.desktop.MemoryDesktopCtrl.revealed_files() == [sample_path()]
+    }
+}
+
+test "editor arguments keep names with spaces and metacharacters in a single argument" {
+    let editor = if std.os.target() is .Windows { r"C:\Tools\Editor.exe" } else { "/usr/bin/editor" }
+    let command = editor_command(editor, ["--new-window"], sample_path())?
+    assert command.program == editor && command.args == ["--new-window", sample_path()]
+    assert (try editor_command("relative", [], sample_path())) is .Err(.InvalidTarget)
+    assert (try editor_command(editor, ["\0"], sample_path())) is .Err(.InvalidTarget)
+    assert (try editor_command(editor, [], "--version")) is .Err(.InvalidTarget)
+    let opener = linux_opener("https://example.com/?x=1&y=2")
+    assert opener.program == "/usr/bin/xdg-open" && opener.args == ["https://example.com/?x=1&y=2"]
+}
+
+test "the Linux picker validates output and never interprets it as a second option" {
+    let folder = picker_command(.Folder, .Zenity)
+    let file = picker_command(.File, .KDialog)
+    assert folder.program == "/usr/bin/zenity" && folder.args == ["--file-selection", "--directory"]
+    assert file.program == "/usr/bin/kdialog" && file.args == ["--getopenfilename"]
+    assert picker_result(.Code { code: 1 }, "", false)? is .None
+    assert picker_result(.Code { code: 0 }, "/tmp/Some folder  \n", false)? == .Some("/tmp/Some folder  ")
+    assert (try picker_result(.Code { code: 0 }, "/tmp/a\n/tmp/b\n", false)) is .Err(.Dialog)
+    assert (try picker_result(.Code { code: 0 }, "--version", false)) is .Err(.Dialog)
+    assert (try picker_result(.Code { code: 0 }, "/tmp/a", true)) is .Err(.Dialog)
+    assert (try picker_result(.Code { code: 2 }, "", false)) is .Err(.Dialog)
+}
+
+test "file clipboard requests use the desktop service and reject relative paths" {
+    provide { ui.desktop.Host.Memory } {
+        assert (try copy_files(["relative"])) is .Err(.InvalidTarget)
+        copy_files([sample_path()])?
+        assert ui.desktop.MemoryDesktopCtrl.clipboard_files_history() == [[sample_path()]]
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_files([sample_path()])
+        assert paste_files()? == [sample_path()]
+    }
+}

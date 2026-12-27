@@ -23,21 +23,29 @@ pub linear struct Child {
     priv stderr_closed: bool = false,
     priv lines: Lines,
     priv discard: std.bytes.Bytes,
+    priv diagnostics: Diagnostics = Diagnostics {},
 }
 
 pub fn spawn(spec: SpawnSpec) -> Child
     needs { std.sys.Env, ProcessHost, std.sys.Clock }
     fails { HostError, std.sys.IoError }
 {
-    let command = command_for(spec)?
-    let limit = run_limit(spec.timeout_ns)?
+    prepare_spawn(spec)?.spawn()?
+}
+
+// Start the lifetime budget at each spawn. A prepared command can outlive a retry delay.
+pub fn PreparedSpawn.spawn(prepared: PreparedSpawn) -> Child
+    needs { ProcessHost, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let limit = run_limit(prepared.timeout_ns)?
     if std.os.target() is .Windows {
-        let win = launch_windows(command, spec.own_group, JOB_KILL_ON_CLOSE)?
+        let win = launch_windows(prepared.command, prepared.own_group, JOB_KILL_ON_CLOSE)?
         return windows_child(win, limit)
     }
     let options = std.sys.SpawnOptions.piped()
-    options.own_group = spec.own_group
-    let io = std.sys.spawn_io(command, options)?
+    options.own_group = prepared.own_group
+    let io = std.sys.spawn_io(prepared.command, options)?
     let id = io.pid().to_u64()
     if id <= 1 || id > MAX_PID {
         io.abort()
@@ -46,7 +54,7 @@ pub fn spawn(spec: SpawnSpec) -> Child
     let unix: Vec<std.sys.IoChild> = Vec.new()
     unix.push(move io)
     Child {
-        id, own_group: spec.own_group, unix, win: WinChild {}, watch: .None, run: limit,
+        id, own_group: prepared.own_group, unix, win: WinChild {}, watch: .None, run: limit,
         lines: new_lines(AGENT_LIMIT), discard: std.bytes.Bytes.new(),
     }
 }

@@ -1,0 +1,64 @@
+namespace raktar_host
+
+priv const STDERR_LINE_BYTES: u64 = 4096
+priv const STDERR_LINE_COUNT: u64 = 128
+
+pub struct DiagnosticLine {
+    pub bytes: std.bytes.Bytes,
+    pub truncated: bool,
+    pub dropped: u64,
+}
+
+priv struct Diagnostics {
+    enabled: bool = false,
+    partial: std.bytes.Bytes = std.bytes.Bytes.new(),
+    truncated: bool = false,
+    dropped: u64 = 0,
+    lines: Vec<DiagnosticLine> = [],
+}
+
+priv fn finish_diagnostic(mut buffer: Diagnostics) {
+    if buffer.lines.len() == STDERR_LINE_COUNT {
+        buffer.dropped = buffer.dropped.saturating_add(1)
+        buffer.partial.clear()
+    } else {
+        let bytes = std.mem.take(mut buffer.partial)
+        let size = bytes.len()
+        if size != 0 && bytes.view_of()[size - 1] == '\r' { bytes.truncate(size - 1) }
+        buffer.lines.push(DiagnosticLine { bytes, truncated: buffer.truncated, dropped: buffer.dropped })
+        buffer.dropped = 0
+    }
+    buffer.truncated = false
+}
+
+priv fn record_diagnostics(mut buffer: Diagnostics, bytes: [u8]) {
+    let start = 0u64
+    while start < bytes.len {
+        let end = std.bytes.find_byte(bytes, start, bytes.len, '\n')
+        let count = std.num.min(end - start, STDERR_LINE_BYTES - buffer.partial.len())
+        buffer.partial.push_bytes(bytes[start..start + count])
+        if start + count < end { buffer.truncated = true }
+        if end < bytes.len { finish_diagnostic(mut buffer) }
+        start = end + 1
+    }
+}
+
+priv fn take_diagnostics(mut buffer: Diagnostics) -> Vec<DiagnosticLine> {
+    std.mem.take(mut buffer.lines)
+}
+
+// Enable only for a peer that writes diagnostics. Agent stderr must stay discarded.
+pub fn Child.capture_stderr(mut child: Child) {
+    child.diagnostics.enabled = true
+}
+
+pub fn Child.take_stderr(mut child: Child) -> Vec<DiagnosticLine> {
+    take_diagnostics(mut child.diagnostics)
+}
+
+// The last batch can fill the queue before another line carries the drop count.
+pub fn Child.take_stderr_drops(mut child: Child) -> u64 {
+    let count = child.diagnostics.dropped
+    child.diagnostics.dropped = 0
+    count
+}

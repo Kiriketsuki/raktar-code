@@ -1,0 +1,202 @@
+namespace raktar_shell
+
+// The pinned toolkit reports only the active output. A separate client needs just the core registry.
+priv const WL_DISPLAY: u32 = 1
+priv const WL_REGISTRY: u32 = 2
+priv const WL_GLOBALS_DONE: u32 = 3
+priv const WL_FIRST_OUTPUT: u32 = 4
+priv const WL_OUTPUT_LIMIT: u64 = 64
+priv const WL_OUTPUT_VERSION: u32 = 2
+priv const WL_BYTE_LIMIT: u64 = 262_144
+priv const WL_HEADER: u64 = 8
+priv const WL_WORD: u64 = 4
+priv const WL_CURRENT: u32 = 1
+priv const WL_LAST_TRANSFORM: u32 = 7
+
+@derive(Copy)
+priv struct WaylandOutput {
+    name: u32,
+    version: u32,
+    id: u32 = 0,
+    width: u32 = 0,
+    height: u32 = 0,
+    scale: u32 = 1,
+    rotated: bool = false,
+    done: bool = false,
+}
+
+priv struct WaylandRegistry {
+    outputs: Vec<WaylandOutput> = [],
+    decorations: u32 = 0,
+}
+
+priv struct WaylandStream {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    offset: u64 = 0,
+}
+
+priv fn wayland_server_frame(registry: WaylandRegistry) -> bool {
+    registry.decorations != 0
+}
+
+priv fn wayland_screens(registry: WaylandRegistry, active: Option<raktar_device.WindowPlacement>)
+    -> Vec<raktar_device.WindowPlacement> fails { WindowError } {
+    let work: Vec<raktar_device.WindowPlacement> = []
+    if active is .Some(rect) && sane(rect) {
+        let first = rect
+        first.x = 0
+        first.y = 0
+        work.push(first)
+    }
+    for output in registry.outputs {
+        if output.name == 0 || output.width == 0 || output.height == 0 { continue }
+        if output.version == WL_OUTPUT_VERSION && !output.done { continue }
+        let width = if output.rotated { output.height } else { output.width }
+        let height = if output.rotated { output.width } else { output.height }
+        let area = NativeRect { right: width.to_i32(), bottom: height.to_i32() }
+        let .Ok(size) = try logical_rect(area, output.scale.to_f32()) else { continue }
+        if !work.contains(size) { work.push(size) }
+    }
+    if work.is_empty() { fail .Display }
+    work
+}
+
+priv fn wl_sync(mut requests: std.bytes.Bytes, callback: u32) {
+    requests.push_u32_le(WL_DISPLAY)
+    requests.push_u32_le(12 << 16)
+    requests.push_u32_le(callback)
+}
+
+priv fn wayland_requests() -> std.bytes.Bytes {
+    let requests = std.bytes.Bytes.new()
+    requests.push_u32_le(WL_DISPLAY)
+    requests.push_u32_le((12 << 16) | 1)
+    requests.push_u32_le(WL_REGISTRY)
+    wl_sync(mut requests, WL_GLOBALS_DONE)
+    requests
+}
+
+priv fn bind_outputs(mut registry: WaylandRegistry) -> (std.bytes.Bytes, u32) {
+    let requests = std.bytes.Bytes.new()
+    let id = WL_FIRST_OUTPUT
+    for index in 0u64..registry.outputs.len() {
+        if registry.outputs[index].name == 0 { continue }
+        registry.outputs[index].id = id
+        requests.push_u32_le(WL_REGISTRY)
+        requests.push_u32_le(36 << 16)
+        requests.push_u32_le(registry.outputs[index].name)
+        requests.push_u32_le(10)
+        requests.push_str("wl_output\0\0\0")
+        requests.push_u32_le(registry.outputs[index].version)
+        requests.push_u32_le(id)
+        id += 1
+    }
+    wl_sync(mut requests, id)
+    (requests, id)
+}
+
+priv fn wl_string_end(body: [u8], offset: u64) -> u64 fails { WindowError } {
+    let start = offset + WL_WORD
+    if start > body.len { fail .Display }
+    let count = std.bytes.load_u32_le(body, offset).to_u64()
+    let end = start + ((count + 3) / WL_WORD) * WL_WORD
+    if count == 0 || end > body.len || body[start + count - 1] != 0 { fail .Display }
+    end
+}
+
+priv fn WaylandRegistry.global(mut registry: WaylandRegistry, opcode: u32, body: [u8]) fails { WindowError } {
+    if body.len < WL_WORD { fail .Display }
+    let name = std.bytes.load_u32_le(body, 0)
+    if name == 0 { fail .Display }
+    if opcode == 1 {
+        if body.len != WL_WORD { fail .Display }
+        if registry.decorations == name { registry.decorations = 0 }
+        for index in 0u64..registry.outputs.len() {
+            if registry.outputs[index].name == name { registry.outputs[index].name = 0 }
+        }
+        return
+    }
+    if opcode != 0 || body.len < 12 { fail .Display }
+    let end = wl_string_end(body, WL_WORD)?
+    if end + WL_WORD != body.len { fail .Display }
+    let count = std.bytes.load_u32_le(body, WL_WORD).to_u64()
+    let version = std.bytes.load_u32_le(body, end)
+    if version == 0 { fail .Display }
+    let interface_name = body[8..7 + count]
+    // Standard windows use the decoration manager even if layer surfaces are available.
+    if std.bytes.eq(interface_name, "zxdg_decoration_manager_v1") {
+        registry.decorations = name
+    } else if std.bytes.eq(interface_name, "wl_output") {
+        if registry.outputs.len() >= WL_OUTPUT_LIMIT { fail .Display }
+        registry.outputs.push(WaylandOutput { name, version: std.num.min(version, WL_OUTPUT_VERSION) })
+    }
+}
+
+priv fn output_event(mut output: WaylandOutput, opcode: u32, body: [u8]) fails { WindowError } {
+    if opcode == 0 {
+        // The transform follows both variable length make and model strings.
+        let model = wl_string_end(body, 5 * WL_WORD)?
+        let at = wl_string_end(body, model)?
+        if at + WL_WORD != body.len { fail .Display }
+        let transform = std.bytes.load_u32_le(body, at)
+        if transform > WL_LAST_TRANSFORM { fail .Display }
+        output.rotated = (transform & 1) != 0
+    } else if opcode == 1 {
+        if body.len != 16 { fail .Display }
+        if (std.bytes.load_u32_le(body, 0) & WL_CURRENT) == 0 { return }
+        let width = std.bytes.load_u32_le(body, 4)
+        let height = std.bytes.load_u32_le(body, 8)
+        if width == 0 || width > BOUND.to_u32() || height == 0 || height > BOUND.to_u32() { fail .Display }
+        output.width = width
+        output.height = height
+    } else if opcode == 2 {
+        if body.len != 0 { fail .Display }
+        output.done = true
+    } else if opcode == 3 {
+        if body.len != WL_WORD { fail .Display }
+        let scale = std.bytes.load_u32_le(body, 0)
+        if scale == 0 || scale.to_f32() > MAX_SCALE { fail .Display }
+        output.scale = scale
+    } else { fail .Display }
+}
+
+priv fn WaylandRegistry.receive(mut registry: WaylandRegistry, id: u32, opcode: u32, body: [u8])
+    fails { WindowError } {
+    if id == WL_DISPLAY {
+        // An error from wl_display invalidates the whole snapshot. Only delete_id is benign.
+        if opcode != 1 || body.len != WL_WORD { fail .Display }
+    } else if id == WL_REGISTRY {
+        registry.global(opcode, body)?
+    } else {
+        for index in 0u64..registry.outputs.len() {
+            if registry.outputs[index].id == id {
+                output_event(mut registry.outputs[index], opcode, body)?
+                return
+            }
+        }
+        fail .Display
+    }
+}
+
+priv fn feed_wayland(mut stream: WaylandStream, mut registry: WaylandRegistry,
+    incoming: [u8], callback: u32) -> bool fails { WindowError } {
+    if incoming.len > WL_BYTE_LIMIT - stream.bytes.len() { fail .Display }
+    stream.bytes.push_bytes(incoming)
+    let data = stream.bytes.view_of()
+    while data.len - stream.offset >= WL_HEADER {
+        let at = stream.offset
+        let id = std.bytes.load_u32_le(data, at)
+        let header = std.bytes.load_u32_le(data, at + WL_WORD)
+        let size = (header >> 16).to_u64()
+        let opcode = header & 0xffff
+        if id == 0 || size < WL_HEADER || size % WL_WORD != 0 { fail .Display }
+        if data.len - at < size { return false }
+        stream.offset += size
+        if id == callback {
+            if opcode != 0 || size != WL_HEADER + WL_WORD { fail .Display }
+            return true
+        }
+        registry.receive(id, opcode, data[at + WL_HEADER..at + size])?
+    }
+    false
+}

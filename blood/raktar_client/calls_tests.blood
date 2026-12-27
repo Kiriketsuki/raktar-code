@@ -1,0 +1,159 @@
+namespace raktar_client
+
+priv fn send_input() -> Call {
+    .Command(raktar_messages.Command {
+        command_id: "confirm-9",
+        body: .SendMessage { thread_id: "t", message_id: "m", text: "Ready", delivery: .Automatic },
+    })
+}
+
+priv fn all_scopes(call: Call) -> Request fails { Failure } {
+    build_call(call, raktar_wire.STANDARD_GRANT_SCOPES)?
+}
+
+test "send preserves the command id in the envelope and the checked domain command" {
+    let request = all_scopes(send_input())?
+    assert request.target == "/v1/commands" && request.timeout == 60_000
+    let frame = raktar_wire.decode_envelope(request.body, .HttpRequest)?
+    assert frame.name == "send-message" && frame.id == .Some("confirm-9")
+    let decoded = raktar_messages.decode_command(frame.payload)?
+    assert decoded.command_id == "confirm-9" && decoded.body is .SendMessage { .. }
+    assert decode_output(request, r#"{"cursor":98}"#)? is .Command(out) && out.cursor.sequence == 98
+    assert (try decode_output(request, "{}")) is .Err(.InvalidReply)
+    assert (try build_call(send_input(), [.StateRead])) is .Err(.MissingScope)
+}
+
+test "send retries a break and never a timeout or a refused HTTP call" {
+    let request = all_scopes(send_input())?
+    assert repeat_send(request, .Break, 0) && repeat_send(request, .Break, 1)
+    assert !repeat_send(request, .Break, 2)
+    for reason in [Failure.Timeout, .Rejected, .TooLarge, .InvalidRequest, .Server] {
+        assert !repeat_send(request, reason, 0)
+    }
+    let stop = all_scopes(.Command(raktar_messages.Command { command_id: "s", body: .StopThread { thread_id: "t" } }))?
+    assert stop.timeout == 0 && stop.name == "stop-thread" && !repeat_send(stop, .Break, 0)
+}
+
+test "settings and provider commands use their own scopes and reject untrusted tool operations" {
+    let reset = Call.Command(raktar_messages.Command { command_id: "reset", body: .ResetServerSettings })
+    assert (try build_call(reset, [.StateOperate])) is .Err(.MissingScope)
+    assert build_call(reset, [.SettingsUpdate, .ProvidersConfigure])?.name == "server-settings-reset"
+    let check = Call.Command(raktar_messages.Command {
+        command_id: "check", body: .RequestProviderCheck { provider_id: .None },
+    })
+    assert (try build_call(check, [.StateOperate])) is .Err(.MissingScope)
+    assert (try build_call(check, [.StateRead])) is .Err(.MissingScope)
+    assert build_call(check, [.StateRead, .StateOperate])?.name == "check-request"
+    let caller = raktar_messages.ToolCaller { thread_id: "t", provider_id: "agent" }
+    let tool = Call.Command(raktar_messages.Command {
+        command_id: "tool", body: .ToolStopThread { caller, thread_id: "two", reason: .None },
+    })
+    assert (try all_scopes(tool)) is .Err(.InvalidRequest)
+}
+
+test "management operations use eight seconds and never repeat a lost reply" {
+    let calls: Vec<Call> = [
+        .CreateInvitation { label: .Some("  Tablet  "), scopes: .Some([.StateRead]) },
+        .RevokeInvitation("i"), .RevokeSession("s"), .RevokeOthers, .End,
+    ]
+    let paths = ["/v1/access/invitations", "/v1/access/invitations/revoke",
+        "/v1/access/sessions/revoke", "/v1/access/sessions/revoke-others", "/v1/session/end"]
+    for i in 0..calls.len() {
+        let request = all_scopes(calls[i])?
+        assert request.target == paths[i] && request.timeout == 8000
+        assert !repeat_send(request, .Break, 0) && request.id.is_none()
+    }
+    assert all_scopes(calls[0])?.body.contains(r#""label":"Tablet""#)
+    assert all_scopes(calls[1])?.body.contains(r#""invitation_id":"i""#)
+    assert all_scopes(calls[2])?.body.contains(r#""access_session_id":"s""#)
+    assert build_call(.End, [])?.name == "own-session-end"
+    assert (try build_call(.RevokeOthers, [.SessionsRead])) is .Err(.MissingScope)
+    let blank = Call.CreateInvitation { label: .Some(" "), scopes: .None }
+    assert !all_scopes(blank)?.body.contains("label")
+    assert (try build_call(blank, [.SessionsManage])) is .Err(.MissingScope)
+}
+
+test "access replies keep the invitation code only in the create result" {
+    let create = all_scopes(.CreateInvitation { label: .None, scopes: .None })?
+    let body = r#"{"invitation_id":"i","invitation_code":"ABCD2345WXYZ","expires_at":700}"#
+    assert decode_output(create, body)? is .Invitation(value) && value.invitation_id == "i"
+    let revoke = all_scopes(.RevokeSession("s"))?
+    assert decode_output(revoke, r#"{"revoked":false}"#)? is .Revoked(false)
+    assert (try decode_output(revoke, "{}")) is .Err(.InvalidReply)
+    assert decode_output(all_scopes(.RevokeOthers)?, r#"{"ended_count":3}"#)? is .Ended(3)
+}
+
+test "history escapes both path and opaque cursor and validates the page boundary" {
+    let read = all_scopes(.History { thread_id: "a/b ?", cursor: "t+1=&" })?
+    assert read.target == "/v1/threads/a%2Fb%20%3F/history?cursor=t%2B1%3D%26"
+    assert read.body.is_empty() && read.scope == .Some(.StateRead)
+    let page = r#"{"items":[],"has_older_items":false,"next_cursor":null}"#
+    assert decode_output(read, page)? is .History(p) && !p.has_older_items
+    let next = "{\"items\":[${std.json.encode(item())}],\"has_older_items\":true,\"next_cursor\":\"before\"}"
+    let another = all_scopes(.History { thread_id: "t", cursor: "now" })?
+    assert decode_output(another, next)? is .History(p) && p.next_cursor == .Some("before")
+    assert (try decode_output(another, next.replace("before", "now"))) is .Err(.InvalidReply)
+    assert (try decode_output(read, page.replace("null", "\"a\""))) is .Err(.InvalidReply)
+    assert (try decode_output(read, page.replace("false", "true"))) is .Err(.InvalidReply)
+    assert (try all_scopes(.History { thread_id: "t", cursor: "" })) is .Err(.InvalidRequest)
+}
+
+test "file folder and path stay in POST bodies and honor file scope" {
+    let call = Call.Diff {
+        folder: "/project", file_path: "after", previous_path: .Some("before"), ignore_white_space: true,
+    }
+    assert (try build_call(call, [.StateRead])) is .Err(.MissingScope)
+    let request = build_call(call, [.FilesRead])?
+    assert request.target == "/v1/files/diff"
+    assert request.body.contains(r#""previous_path":"before""#)
+    assert request.body.contains(r#""ignore_white_space":true"#)
+    assert decode_output(request, r#"{"file_change":null,"patch":"","is_truncated":false}"#)? is .Diff(_)
+    let content = all_scopes(.Content { folder: "C:\\dev", file_path: "file.md" })?
+    assert content.target == "/v1/files/content" && content.body.contains("file.md")
+    let long = Call.Content { folder: "/dev", file_path: "x".repeat(4097) }
+    assert (try all_scopes(long)) is .Err(.InvalidRequest)
+}
+
+test "preview rejects larger text and accepts the full file size of a truncated result" {
+    let request = all_scopes(.Content { folder: "/project", file_path: "a" })?
+    let text = r#"{"file_path":"a","contents":"body","size_in_bytes":1100000,"is_truncated":true}"#
+    assert decode_output(request, text)? is .Content(c) && c.size_in_bytes == 1_100_000
+    let huge = text.replace("body", "b".repeat(1_048_577))
+    assert (try decode_output(request, huge)) is .Err(.TooLarge)
+    assert (try decode_output(request, text.replace("true", "false"))) is .Err(.InvalidReply)
+}
+
+test "diff results preserve partial reads and enforce the patch size and rename fields" {
+    let request = all_scopes(.Diff { folder: "/project", file_path: "after" })?
+    let row = r#"{"path":"after","previous_path":"before","change_kind":"renamed","added_lines":2,"removed_lines":1}"#
+    let text = "{\"file_change\":$row,\"patch\":\"change\",\"is_truncated\":true}"
+    assert decode_output(request, text)? is .Diff(d) && d.is_truncated && d.patch == "change"
+    let partial = r#"{"file_change":null,"patch":"","is_truncated":true}"#
+    assert decode_output(request, partial)? is .Diff(d) && d.is_truncated
+    assert (try decode_output(request, text.replace("renamed", "added"))) is .Err(.InvalidReply)
+    let patch = "x".repeat(1_048_577)
+    let big = text.replace("patch\":\"change", "patch\":\"$patch")
+    assert (try decode_output(request, big)) is .Err(.TooLarge)
+}
+
+test "file and repository failures preserve the named public reason" {
+    for reason in ["index-locked", "git-error", "unreadable-as-text", "folder-not-allowed", "path-outside-repository"] {
+        let error = raktar_wire.ErrorPayload {
+            tag: .InvalidRequest, message: "private", details: raktar_wire.ErrorDetails { reason: .Some(reason.clone()) },
+        }
+        let result = refusal(error, 400)
+        assert result.details.reason == .Some(reason.clone())
+    }
+}
+
+test "provider records and repository state require read access" {
+    let providers = build_call(.Providers, [.StateRead])?
+    assert providers.target == "/v1/providers/records" && providers.body.is_empty()
+    assert decode_output(providers, r#"{"records":[]}"#)? is .Providers(list) && list.is_empty()
+    assert (try build_call(.Providers, [.FilesRead])) is .Err(.MissingScope)
+    let repo = build_call(.Repository("/project"), [.StateRead])?
+    assert repo.target == "/v1/repository/state" && repo.body.contains("/project")
+    let body = r#"{"is_repository":false,"branch_name":null,"has_working_tree_changes":false,"changed_files":[],"added_lines":0,"removed_lines":0}"#
+    assert decode_output(repo, body)? is .Repository(state) && !state.is_repository
+    assert (try decode_output(repo, "{}")) is .Err(.InvalidReply)
+}

@@ -1,0 +1,26 @@
+namespace raktar_device
+
+@target(os: "windows")
+test "the Windows worker uses the same protection and purpose checks as the device" {
+    let cipher = provide { WindowsWorkerStorage, SecureBackend.Worker } {
+        check_protection()?
+        SecureBackend.protect("/state", .Environments, "crossing")?
+    }
+    provide { WindowsStorage } {
+        let restored = SecureBackend.unprotect("/state", .Environments, cipher.view_of())?
+        defer restored.zeroize()
+        assert std.bytes.eq(restored.view_of(), "crossing")
+    }
+}
+
+@target(os: "linux")
+test "the Linux worker reports an unavailable keyring without writing a substitute" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Process.Test, LinuxWorkerStorage } {
+        provide { SecureBackend.Worker } {
+            assert (try device().check_secure_storage()) is .Err(.SecureStorageUnavailable)
+            assert (try SecureBackend.protect("/state", .Possession, "test")) is .Err(.SecureStorageUnavailable)
+            assert (try SecureBackend.unprotect("/state", .Possession, "sealed")) is .Err(.SecureStorageUnavailable)
+        }
+        assert !std.sys.Fs.exists("/state/keyring-id")?
+    }
+}

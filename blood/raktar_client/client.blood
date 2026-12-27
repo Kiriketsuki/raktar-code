@@ -1,0 +1,168 @@
+namespace raktar_client
+
+// Each environment owns its delivery queue and socket. Network waits run outside the pump.
+pub linear struct Driver {
+    pub supervisor: Supervisor
+    priv workers: Vec<std.sys.Thread<()>>
+    priv flights: Vec<Flight>
+    priv results: std.sync.Channel<Notice>
+    // The last sender closes its channel. Keep one between network workers.
+    priv sender: std.sync.Sink<Notice>
+    priv writes: Option<std.sync.Sink<Write>> = .None
+    priv owner: Option<u64> = .None
+}
+
+priv fn new_driver(move supervisor: Supervisor) -> Driver {
+    let results = std.sync.Channel.new<Notice>(MAX_NOTICES)
+    let sender = results.sink()
+    Driver {
+        supervisor, workers: Vec.new(), flights: Vec.new(), results, sender,
+    }
+}
+
+priv fn reap(mut client: Driver) {
+    let workers = std.mem.take(mut client.workers)
+    workers.drain_with({ move worker =>
+        if worker.is_finished() { worker.join() } else { client.workers.push(move worker) }
+    })
+}
+
+priv fn start_http(mut client: Driver, move job: HttpJob, now: Time)
+    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let stop = std.sync.Shared.new_atomic(false)
+    client.flights.push(Flight { id: job.id, stop: stop.share() })
+    let transfer = Transfer { job, results: client.results.sink(), stop }
+    match std.sys.Thread.spawn(move transfer, std.sys.Thread.Options {}, perform_http) {
+        .Ok(worker) => client.workers.push(move worker),
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let Transfer { job: failed, results, stop: unused } = move arg
+            unused.release_atomic()
+            results.release()
+            failed_job(mut client.supervisor, failed.id, .Network, now)
+        },
+    }
+}
+
+priv fn replace_writes(mut client: Driver, move next: Option<std.sync.Sink<Write>>, owner: Option<u64>) {
+    let previous = std.mem.replace(mut client.writes, move next)
+    client.owner = owner
+    if move previous is .Some(sink) {
+        sink.close()
+        sink.release()
+    }
+}
+
+priv fn stop_writes(mut client: Driver) {
+    replace_writes(mut client, .None, .None)
+}
+
+priv fn start_socket(mut client: Driver, move job: DialJob, now: Time)
+    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let writes = std.sync.Channel.new<Write>(MAX_NOTICES)
+    replace_writes(mut client, .Some(writes.sink()), .Some(job.id))
+    let stop = std.sync.Shared.new_atomic(false)
+    client.flights.push(Flight { id: job.id, stop: stop.share() })
+    let task = SocketTask { job, results: client.results.sink(), writes, stop }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_socket) {
+        .Ok(worker) => client.workers.push(move worker),
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let SocketTask { job: failed, results, writes, stop: unused } = move arg
+            unused.release_atomic()
+            writes.release()
+            results.release()
+            stop_writes(mut client)
+            upgrade_failed(mut client.supervisor, failed.id, .Network, now)
+        },
+    }
+}
+
+priv fn deliver(mut client: Driver, notice: Notice, now: Time)
+    needs { std.sys.Fs, raktar_device.SecureBackend } {
+    match notice {
+        .Reply { id, status, body } => respond(mut client.supervisor, id, status, body, now),
+        .Failed { id, reason } => failed_job(mut client.supervisor, id, reason, now),
+        .Opened(id) => {
+            opened(mut client.supervisor, id, now)
+            if client.owner == .Some(id) && client.supervisor.socket != .Some(id) { stop_writes(mut client) }
+        },
+        .Refused { id, error } => upgrade_refused(mut client.supervisor, id, error, now),
+        .Text { id, text } => received(mut client.supervisor, id, text, now),
+        .Heard(id) => heard(mut client.supervisor, id, now),
+        .Dropped { id, reason } => dropped(mut client.supervisor, id, reason, now),
+    }
+}
+
+priv fn post_write(mut client: Driver, move message: Write, now: Time) {
+    let .Some(writes) = client.writes else { return }
+    if writes.try_send(move message) is .Err(_) && client.owner is .Some(id) {
+        dropped(mut client.supervisor, id, .Break, now)
+    }
+}
+
+priv fn driver_step(mut client: Driver)
+    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        http.HostLookup, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    reap(mut client)
+    defer cancel_obsolete(mut client, false)
+    for _ in 0..MAX_NOTICES {
+        match client.results.recv_timeout(0) {
+            .Ok(notice) => deliver(mut client, notice, current_time()),
+            .Err(.Timeout) => break,
+            .Err(.Closed) => fail .Cancelled,
+        }
+    }
+    loop {
+        let now = current_time()
+        let .Some(action) = next_action(mut client.supervisor, now)? else { break }
+        match action {
+            .Http(job) => start_http(mut client, move job, now),
+            .Upgrade(job) => start_socket(mut client, move job, now),
+            .Send(frame) => post_write(mut client, .Text(frame), now),
+            .Ping => post_write(mut client, .Ping, now),
+            .Close(id) => {
+                if client.owner == .Some(id) { stop_writes(mut client) }
+            },
+        }
+    }
+}
+
+priv fn stop_driver(move client: Driver) -> Vec<std.sys.Thread<()>> {
+    cancel_obsolete(mut client, true)
+    stop_writes(mut client)
+    client.results.close()
+    reap(mut client)
+    let Driver { workers, flights, writes, results, sender, .. } = move client
+    flights.drain_with({ move flight => cancel_flight(move flight) })
+    if move writes is .Some(sink) { sink.release() }
+    sender.release()
+    results.release()
+    move workers
+}
+
+priv fn close_driver(move client: Driver) {
+    let pending = stop_driver(move client)
+    pending.drain_with({ move worker => worker.join() })
+}
+
+priv fn join_exchange(store: raktar_device.DeviceStore, address: str, request: Request, auth: Authorization)
+    -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup,
+        std.sys.Fs, raktar_device.SecureBackend } fails { Refusal } {
+    let call = try { prepare(store, address, request, auth, current_time().seconds)? } catch {
+        reason => fail Refusal { reason },
+    }
+    let reply = try { raktar_transport.request(call)? } catch {
+        error => fail Refusal { reason: transport_reason(error) },
+    }
+    read_reply(request, reply.status, reply.body)?
+}
+
+/// A single join has no implicit repeat. Its caller can refresh an existing supervisor after replacement.
+pub fn join_environment(store: raktar_device.DeviceStore, input: Join) -> raktar_device.EnvironmentEntry
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup,
+        std.sys.Fs, raktar_device.SecureBackend } fails { Refusal } {
+    let check = try { start_join(store, input)? } catch { reason => fail Refusal { reason } }
+    let card = join_exchange(store, check.address, check.card, .Public)?
+    let offer = try { redeem(store, check, card)? } catch { reason => fail Refusal { reason } }
+    let payload = join_exchange(store, offer.address, offer.call, .Device)?
+    try { save_join(store, offer, payload, current_time().seconds)? } catch { reason => fail Refusal { reason } }
+}

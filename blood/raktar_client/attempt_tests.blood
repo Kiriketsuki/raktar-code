@@ -1,0 +1,168 @@
+namespace raktar_client
+
+priv fn machine(id: str = "east") -> raktar_device.EnvironmentEntry {
+    raktar_device.EnvironmentEntry {
+        environment_id: id.clone(), display_name: "Machine", enabled: true, pinned: false,
+        order: 1, routes: [], last_used_route: .None, token_entries: [],
+    }
+}
+
+priv fn saved(entry: raktar_device.EnvironmentEntry, id: str, address: str)
+    -> raktar_device.EnvironmentEntry fails { raktar_device.DeviceError } {
+    let token = raktar_device.TokenEntry {
+        token_entry_id: "key-$id", token: "fixture-$id", expires_at: .Some(3600),
+        origin: raktar_device.TokenOrigin { route_class: .Public, is_https: true },
+    }
+    entry.add_route(id, address, token)?
+}
+
+priv fn routes() -> raktar_device.EnvironmentEntry fails { raktar_device.DeviceError } {
+    let one = saved(machine(), "public", "https://host.example")?
+    let two = saved(one, "vpn", "http://100.64.0.7")?
+    let three = saved(two, "old", "http://older.lan")?
+    saved(three, "new", "http://new.lan")?
+}
+
+test "one route connects immediately without a probe delay" {
+    let entry = saved(machine(), "one", "http://desk.local")?
+    let attempt = begin_attempt(entry, true, 120)
+    assert !probing(attempt)
+    assert select_route(mut attempt, 120) == .Route(0)
+    assert attempt.deadline == 15_120
+}
+
+test "answers in the same millisecond keep delivery order within and across classes" {
+    let attempt = begin_attempt(routes()?, false, 0)
+    probe_answer(mut attempt, 3, 50)
+    probe_answer(mut attempt, 1, 50)
+    probe_answer(mut attempt, 0, 50)
+    assert select_route(mut attempt, 50) == .Route(1)
+    route_failed(mut attempt, .Mismatch)
+    assert select_route(mut attempt, 500) == .Route(3)
+    route_failed(mut attempt, .Mismatch)
+    assert select_route(mut attempt, 501) == .Route(0)
+}
+
+test "the first answer within a contiguous class wins before the common wait ends" {
+    let attempt = begin_attempt(routes()?, true, 0)
+    assert probing(attempt)
+    probe_answer(mut attempt, 3, 10)
+    assert select_route(mut attempt, 10) == .Wait
+    probe_answer(mut attempt, 1, 90)
+    assert select_route(mut attempt, 90) == .Route(1)
+    route_failed(mut attempt, .Mismatch)
+    assert select_route(mut attempt, 499) == .Wait
+    assert select_route(mut attempt, 500) == .Route(3)
+}
+
+test "after the wait use arrival order across classes without a new wait per failure" {
+    let attempt = begin_attempt(routes()?, false, 5)
+    probe_answer(mut attempt, 2, 230)
+    probe_answer(mut attempt, 3, 200)
+    probe_answer(mut attempt, 0, 503)
+    assert select_route(mut attempt, 505) == .Route(3)
+    route_failed(mut attempt, .Rejected)
+    assert select_route(mut attempt, 506) == .Route(2)
+    route_failed(mut attempt, .Expired)
+    assert select_route(mut attempt, 507) == .Route(0)
+}
+
+test "only the first attempt reserves the wait for the previous route" {
+    let entry = routes()?.with_last_used("vpn")?
+    let attempt = begin_attempt(entry, true, 10)
+    probe_answer(mut attempt, 0, 50)
+    assert select_route(mut attempt, 50) == .Wait
+    probe_answer(mut attempt, 2, 100)
+    assert select_route(mut attempt, 100) == .Route(2)
+    route_failed(mut attempt, .Mismatch)
+    assert select_route(mut attempt, 101) == .Route(0)
+    let retry = begin_attempt(entry, false, 200)
+    probe_answer(mut retry, 0, 210)
+    assert select_route(mut retry, 210) == .Route(0)
+}
+
+test "an absent last route loses priority at 500 ms and unanswered routes follow saved order" {
+    let entry = routes()?.with_last_used("public")?
+    let attempt = begin_attempt(entry, true, 0)
+    probe_answer(mut attempt, 2, 10)
+    assert select_route(mut attempt, 499) == .Wait
+    assert select_route(mut attempt, 500) == .Route(2)
+    route_failed(mut attempt, .Rejected)
+    assert select_route(mut attempt, 2499) == .Wait
+    probe_answer(mut attempt, 3, 2501)
+    assert select_route(mut attempt, 2501) == .Route(0)
+    route_failed(mut attempt, .Mismatch)
+    assert select_route(mut attempt, 2501) == .Route(1)
+}
+
+test "a temporary failure takes priority and skips unanswered routes" {
+    let attempt = begin_attempt(routes()?, true, 0)
+    probe_answer(mut attempt, 0, 1)
+    probe_answer(mut attempt, 1, 2)
+    assert select_route(mut attempt, 3) == .Route(0)
+    route_failed(mut attempt, .Network)
+    assert select_route(mut attempt, 4) == .Route(1)
+    route_failed(mut attempt, .Revoked)
+    assert select_route(mut attempt, 2500) == .End(.Network)
+}
+
+test "version refusal stops the entire attempt and synchronization adds to the pool" {
+    let attempt = begin_attempt(routes()?, false, 100)
+    assert attempt.deadline == 60_100
+    probe_answer(mut attempt, 0, 105)
+    assert select_route(mut attempt, 105) == .Route(0)
+    synchronizing(mut attempt)
+    assert attempt.deadline == 135_100
+    route_failed(mut attempt, .Version)
+    assert select_route(mut attempt, 110) == .End(.Version)
+}
+
+test "manual order defines separate runs of the same class" {
+    let entry = routes()?.reorder_routes(["old", "vpn", "new", "public"])?
+    let attempt = begin_attempt(entry, true, 0)
+    probe_answer(mut attempt, 2, 40)
+    probe_answer(mut attempt, 1, 80)
+    assert select_route(mut attempt, 80) == .Wait
+    probe_answer(mut attempt, 0, 125)
+    assert select_route(mut attempt, 125) == .Route(0)
+    route_failed(mut attempt, .Revoked)
+    assert select_route(mut attempt, 126) == .Route(1)
+}
+
+test "the attempt ends at the pooled deadline even when a route answered" {
+    let attempt = begin_attempt(routes()?, false, 10)
+    probe_answer(mut attempt, 0, 15)
+    assert select_route(mut attempt, 60_010) == .End(.Timeout)
+}
+
+test "a live drop uses the short delay then doubles up to five minutes" {
+    let backoff = Backoff {}
+    assert next_delay(mut backoff, false, 0) == 1000
+    assert next_delay(mut backoff, false, 0) == 2000
+    reset_delay(mut backoff)
+    assert next_delay(mut backoff, true, 0) == 125
+    assert next_delay(mut backoff, false, 2000) == 4000
+    assert next_delay(mut backoff, false, 0) == 4000
+    for _ in 0..30 { let _ = next_delay(mut backoff, false, 0) }
+    assert next_delay(mut backoff, false, 42) == 300_000
+    reset_delay(mut backoff)
+    assert next_delay(mut backoff, false, 1000) == 2000
+}
+
+test "idle ping is single and every received frame starts a new interval" {
+    let beat = Heartbeat { received: 50 }
+    assert heartbeat(mut beat, 10_049) == .Wait
+    assert heartbeat(mut beat, 10_050) == .Ping
+    assert heartbeat(mut beat, 15_049) == .Wait
+    assert heartbeat(mut beat, 15_050) == .Close
+    frame_arrived(mut beat, 16_000)
+    assert heartbeat(mut beat, 25_999) == .Wait
+    assert heartbeat(mut beat, 26_000) == .Ping
+}
+
+test "a wake after fifteen seconds still gives the first ping five seconds" {
+    let beat = Heartbeat { received: 0 }
+    assert heartbeat(mut beat, 300_000) == .Ping
+    assert heartbeat(mut beat, 304_999) == .Wait
+    assert heartbeat(mut beat, 305_000) == .Close
+}

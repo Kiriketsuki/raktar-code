@@ -1,0 +1,252 @@
+namespace raktar_client
+
+priv const CATALOG_AGE_MS: u64 = 43_200_000
+priv const CATALOG_IDLE_MS: u64 = 30_000
+priv const THREAD_IDLE_MS: u64 = 300_000
+priv const STREAM_DELAY_MS: u64 = 250
+priv const STREAM_RETRY_MAX_MS: u64 = 30_000
+priv const MAX_MISMATCHES: u64 = 2
+
+@derive(Eq)
+pub enum Topic { Environment, Catalog, Thread(str), Access }
+
+@derive(Copy, Eq)
+pub enum StreamPhase { Closed, WaitingForSnapshot, WaitingForMarker, Live, Retrying, Failed, Deleted }
+
+pub struct StreamState {
+    pub phase: StreamPhase = .Closed
+    pub id: Option<str> = .None
+    pub cursor: Option<raktar_wire.Cursor> = .None
+    pub reason: Option<Failure> = .None
+    pub generation: u64 = 0
+}
+
+priv struct Stamp {
+    at: u64
+    server_version: str
+    migration_head: Option<i64>
+}
+
+priv struct Feed {
+    topic: Topic
+    readers: u64 = 0
+    idle_until: Option<u64> = .None
+    state: StreamState = StreamState {}
+    stamp: Option<Stamp> = .None
+    parts: Option<raktar_wire.SnapshotAssembler> = .None
+    history_checks: Map<str, str> = Map.new<str, str>()
+    fresh: bool = false
+    replay: bool = false
+    mismatches: u64 = 0
+    retry_at: u64 = 0
+    delay: u64 = STREAM_DELAY_MS
+}
+
+pub struct Streams {
+    priv feeds: Vec<Feed> = []
+    priv pages: Vec<ThreadPage> = []
+    priv outbox: Vec<str> = []
+    priv serial: u64 = 0
+    priv generation: u64 = 0
+    priv expected: str = ""
+    priv verified: bool = false
+    priv granted: Option<Vec<raktar_wire.Scope>> = .None
+    pub environment: Option<Environment> = .None
+    pub catalog: Option<Catalog> = .None
+    pub access: Option<Access> = .None
+}
+
+priv fn topic_name(topic: Topic) -> str {
+    match topic {
+        .Environment => "environment",
+        .Catalog => "catalog",
+        .Thread(_) => "thread",
+        .Access => "access",
+    }
+}
+
+priv fn feed_index(book: Streams, topic: Topic) -> Option<u64> {
+    for i in 0..book.feeds.len() {
+        if book.feeds[i].topic == topic { return .Some(i) }
+    }
+    .None
+}
+
+priv fn ensure_feed(mut book: Streams, topic: Topic) -> u64 {
+    if feed_index(book, topic) is .Some(i) { return i }
+    book.feeds.push(Feed { topic: topic.clone() })
+    book.feeds.len() - 1
+}
+
+priv fn page_index(book: Streams, id: str) -> Option<u64> {
+    for i in 0..book.pages.len() {
+        if book.pages[i].projection.thread.thread_id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Streams.thread(book: Streams, id: str) -> Option<ThreadPage> {
+    let index = page_index(book, id)?
+    .Some(book.pages[index].clone())
+}
+
+pub fn Streams.status(book: Streams, topic: Topic) -> StreamState {
+    if feed_index(book, topic) is .Some(i) { return book.feeds[i].state.clone() }
+    StreamState {}
+}
+
+priv fn resume_cursor(book: Streams, feed: Feed, now: u64) -> Option<raktar_wire.Cursor> {
+    if feed.fresh { return .None }
+    if feed.topic is .Thread(_) { return feed.state.cursor }
+    if !(feed.topic is .Catalog) { return .None }
+    let .Some(stamp) = feed.stamp else { return .None }
+    let .Some(environment) = book.environment else { return .None }
+    let profile = environment.environment_profile
+    if now < stamp.at || now - stamp.at >= CATALOG_AGE_MS { return .None }
+    if stamp.server_version != profile.server_version || stamp.migration_head != profile.migration_head {
+        return .None
+    }
+    feed.state.cursor
+}
+
+priv fn stream_frame(kind: raktar_wire.EnvelopeKind, id: str, topic: Topic, move payload: str)
+    -> str fails { Failure } {
+    let frame = raktar_wire.Envelope { kind, name: topic_name(topic), id: .Some(id.clone()), payload }
+    let .Ok(text) = try raktar_wire.encode_envelope(frame, .SocketFrame) else { fail .InvalidRequest }
+    text
+}
+
+priv fn subscribe(mut book: Streams, i: u64, now: u64) fails { Failure } {
+    let topic = book.feeds[i].topic.clone()
+    if book.expected.is_empty() || book.feeds[i].state.id.is_some() { return }
+    let .Ok(stream) = try raktar_wire.StreamName.parse(topic_name(topic)) else { fail .InvalidRequest }
+    if !(topic is .Environment) {
+        if !book.verified { return }
+        let .Some(scopes) = book.granted else { return }
+        if !raktar_wire.has_scope(scopes, stream.required_scope()) {
+            if topic is .Access { book.access = .None }
+            book.feeds[i].state.phase = .Failed
+            book.feeds[i].state.reason = .Some(.MissingScope)
+            return
+        }
+    }
+    let cursor = resume_cursor(book, book.feeds[i], now)
+    let sub = raktar_wire.SubscribePayload {
+        cursor, wait_for_marker: stream.supports_marker(),
+        stream_text: (topic is .Thread(_)) && book.feeds[i].mismatches < MAX_MISMATCHES,
+        thread_id: match topic { .Thread(id) => .Some(id.clone()), _ => .None },
+    }
+    let .Ok(payload) = try sub.encode(stream) else { fail .InvalidRequest }
+    book.serial += 1
+    let id = "sub-${book.serial}"
+    book.outbox.push(stream_frame(.Subscribe, id, topic, move payload)?)
+    book.feeds[i].state.id = .Some(id)
+    book.feeds[i].state.phase = if cursor.is_some() { .WaitingForMarker } else { .WaitingForSnapshot }
+    book.feeds[i].state.reason = .None
+    book.feeds[i].replay = cursor.is_some()
+}
+
+priv fn close_feed(mut feed: Feed) {
+    feed.state.id = .None
+    feed.parts = .None
+    feed.replay = false
+    if feed.state.phase != .Deleted { feed.state.phase = .Closed }
+}
+
+priv fn unsubscribe(mut book: Streams, i: u64) fails { Failure } {
+    if book.feeds[i].state.id is .Some(id) {
+        let text = stream_frame(.Unsubscribe, id, book.feeds[i].topic, "{}")?
+        book.outbox.push(text)
+    }
+    close_feed(mut book.feeds[i])
+}
+
+priv fn socket_started(mut book: Streams, expected: str, now: u64) fails { Failure } {
+    disconnected(mut book)
+    book.expected = expected.clone()
+    let env = ensure_feed(mut book, .Environment)
+    book.feeds[env].readers = 1
+    subscribe(mut book, env, now)?
+}
+
+priv fn clear_access(mut book: Streams) fails { Failure } {
+    // The previous session can still have a snapshot in flight.
+    book.access = .None
+    if feed_index(book, .Access) is .Some(i) { unsubscribe(mut book, i)? }
+}
+
+priv fn suspend_grants(mut book: Streams) fails { Failure } {
+    book.granted = .None
+    clear_access(mut book)?
+}
+
+priv fn grant_streams(mut book: Streams, scopes: [raktar_wire.Scope], now: u64) fails { Failure } {
+    if !raktar_wire.has_scope(scopes, .StateRead) {
+        suspend_grants(mut book)?
+        fail .MissingScope
+    }
+    if !raktar_wire.has_scope(scopes, .SessionsRead) { clear_access(mut book)? }
+    book.granted = .Some([scope for scope in scopes])
+    for i in 0..book.feeds.len() {
+        if book.feeds[i].readers == 0 || book.feeds[i].state.phase == .Deleted { continue }
+        if book.feeds[i].state.phase != .Retrying { subscribe(mut book, i, now)? }
+    }
+}
+
+priv fn disconnected(mut book: Streams) {
+    book.expected = ""
+    book.verified = false
+    book.granted = .None
+    book.access = .None
+    book.outbox = []
+    for feed in mut book.feeds { close_feed(mut feed) }
+}
+
+priv fn take_frames(mut book: Streams) -> Vec<str> {
+    let frames = move book.outbox
+    book.outbox = []
+    frames
+}
+
+pub fn Streams.watch(mut book: Streams, topic: Topic, now: u64) fails { Failure } {
+    if topic is .Environment { fail .InvalidRequest }
+    if topic is .Thread(id) && require_id(id)? != id { fail .InvalidRequest }
+    stream_tick(mut book, now)?
+    let i = ensure_feed(mut book, topic)
+    if book.feeds[i].state.phase == .Deleted { fail .InvalidRequest }
+    if book.feeds[i].readers == 0 { subscribe(mut book, i, now)? }
+    book.feeds[i].readers += 1
+    book.feeds[i].idle_until = .None
+}
+
+pub fn Streams.release(mut book: Streams, topic: Topic, now: u64) fails { Failure } {
+    let .Some(i) = feed_index(book, topic) else { fail .InvalidRequest }
+    if topic is .Environment || book.feeds[i].readers == 0 { fail .InvalidRequest }
+    book.feeds[i].readers -= 1
+    if book.feeds[i].readers > 0 { return }
+    if topic is .Catalog {
+        book.feeds[i].idle_until = .Some(now + CATALOG_IDLE_MS)
+    } else {
+        unsubscribe(mut book, i)?
+        if topic is .Thread(_) { book.feeds[i].idle_until = .Some(now + THREAD_IDLE_MS) }
+    }
+}
+
+priv fn stream_tick(mut book: Streams, now: u64) fails { Failure } {
+    let i = book.feeds.len()
+    while i > 0 {
+        i -= 1
+        if book.feeds[i].idle_until is .Some(until) && now >= until {
+            unsubscribe(mut book, i)?
+            book.feeds[i].idle_until = .None
+            if book.feeds[i].topic is .Thread(id) {
+                if page_index(book, id) is .Some(p) { remove_at(mut book.pages, p) }
+                remove_at(mut book.feeds, i)
+            }
+            continue
+        }
+        if book.feeds[i].readers > 0 && book.feeds[i].state.phase == .Retrying && now >= book.feeds[i].retry_at {
+            subscribe(mut book, i, now)?
+        }
+    }
+}

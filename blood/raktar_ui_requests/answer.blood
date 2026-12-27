@@ -1,0 +1,76 @@
+namespace raktar_ui_requests
+
+priv fn notice(id: str, message: str, move copy: raktar_view.NoticeCopy = .None) -> Option<RequestEffect> {
+    let n = raktar_view.Notice { id: id.clone(), message: message.clone(), copy: move copy }
+    .Some(.Intent(.Notify(move n)))
+}
+
+priv fn answer_error(reason: str, ticket: u64) -> Option<RequestEffect> {
+    let id = "answer-failed-$ticket"
+    let safe = raktar_view.safe_text(reason).plain()
+    let summary = "The app could not send the answer."
+    if reason.is_empty() { return notice(id, summary) }
+    notice(id, "$summary $safe", .Reason(reason.clone()))
+}
+
+priv fn command_for(state: Requests, src: RequestSource, id: str, decision: Decision)
+    -> Option<raktar_view.ServerCommand> {
+    for item in state.pending {
+        if item.request.request_id != id || !item.visible || item.answering { continue }
+        if decision == .Approve { return raktar_view.answer_request(item, src.machine, .Approve) }
+        return raktar_view.answer_request(item, src.machine, .Decline)
+    }
+    .None
+}
+
+priv fn dispatch(mut state: Requests, src: RequestSource, id: str, decision: Decision,
+    move command: raktar_view.ServerCommand) -> (u64, RequestEffect) {
+    let ticket = serial(mut state)
+    state.flights.push(Flight { ticket, thread: src.timeline.key.clone(), id: id.clone(), decision })
+    project(mut state, src, false)
+    (ticket, .Answer { ticket, command: move command })
+}
+
+pub fn Requests.handle(mut state: Requests, src: RequestSource, move event: RequestEvent) -> Option<RequestEffect> {
+    match move event {
+        .Scroll(request) => {
+            state.scroll = .Some(move request)
+            .None
+        },
+        .Answer { revision, id, decision } => {
+            state.refresh(src)
+            if !state.rows.any({ row => row.revision == revision && row.id == id && row.actions == .Enabled }) {
+                return .None
+            }
+            let command = command_for(state, src, id, decision)?
+            let (_, effect) = dispatch(mut state, src, id, decision, move command)
+            observe_batch(mut state, src)
+            .Some(move effect)
+        },
+    }
+}
+
+priv fn flight_index(state: Requests, ticket: u64) -> Option<u64> {
+    for index in 0..state.flights.len() {
+        if state.flights[index].ticket == ticket { return .Some(index) }
+    }
+    .None
+}
+
+pub fn Requests.reply(mut state: Requests, src: RequestSource, ticket: u64, failure: Option<str>)
+    -> Option<RequestEffect> {
+    let index = flight_index(state, ticket)?
+    let .Ok(flight) = try state.flights.swap_remove(index) else {
+        return answer_error("The app could not match the reply.", ticket)
+    }
+    state.refresh(src)
+    if failure is .None {
+        state.accepted.push(flight.clone())
+        project(mut state, src, false)
+    }
+    if state.batch is .Some(batch) && batch.ticket == ticket {
+        return continue_send(mut state, src, flight, failure)
+    }
+    if flight.thread == src.timeline.key && failure is .Some(reason) { return answer_error(reason, ticket) }
+    .None
+}

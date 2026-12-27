@@ -1,0 +1,139 @@
+namespace raktar_client
+
+test "own session timeouts double to a minute and only missing state read blocks the connection" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = local_ready()?
+        local_start(mut client, at(0))?
+        let id = dial(mut client, at(1))?
+        verify_socket(mut client, id, snapshot_data(), at(2))?
+        let now: u64 = 2
+        for limit in [6000u64, 12_000, 24_000, 48_000, 60_000, 60_000] {
+            let own = http_job(mut client, at(now))?
+            assert own.request.timeout_ms == limit
+            now += limit
+            heard(mut client, id, at(now))
+            failed_job(mut client, own.id, .Timeout, at(now))
+        }
+        let own = http_job(mut client, at(now))?
+        let read_only = r#"{"authenticated":true,"access_session_id":"one","scopes":["state-read"],"token_expires_at":2000}"#
+        reply(mut client, own, read_only, at(now))?
+        assert client.state == .Connected
+        assert (try client.submit(send_input(), at(now))) is .Err(.MissingScope)
+        let other = local_ready()?
+        local_start(mut other, at(0))?
+        let socket = dial(mut other, at(1))?
+        verify_socket(mut other, socket, snapshot_data(), at(2))?
+        let check = http_job(mut other, at(2))?
+        reply(mut other, check, read_only.replace("state-read", "state-operate"), at(3))?
+        assert other.state == .Failed && other.reason == .Some(.MissingScope)
+    }
+}
+
+test "send retries a broken request twice with the same body and a fresh proof" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let ticket = client.submit(send_input(), at(10))?
+        let first = http_job(mut client, at(10))?
+        failed_job(mut client, first.id, .Break, at(11))
+        let second = http_job(mut client, at(11))?
+        assert second.request.body == first.request.body && second.id != first.id
+        assert header(second.request.headers, "DPoP") != header(first.request.headers, "DPoP")
+        failed_job(mut client, second.id, .Break, at(12))
+        let last = http_job(mut client, at(12))?
+        assert last.request.body == first.request.body && last.request.timeout_ms == 60_000
+        failed_job(mut client, last.id, .Break, at(13))
+        assert next_action(mut client, at(14))?.is_none()
+        assert client.take(ticket) is .Some(.Failed(error)) && error.reason == .Break
+    }
+}
+
+test "a reply beyond the byte limit retries only a public card in the next attempt" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = local_ready()?
+        let card = http_job(mut client, at(0))?
+        failed_job(mut client, card.id, .TooLarge, at(1))
+        assert client.state == .Reconnecting && client.reason == .Some(.NoAnswer)
+        assert next_action(mut client, at(1000))?.is_none()
+        assert http_job(mut client, at(1001))?.name == "environment-card-request"
+        let connected = live_local()?
+        let ticket = connected.submit(send_input(), at(5))?
+        let send = http_job(mut connected, at(5))?
+        failed_job(mut connected, send.id, .TooLarge, at(6))
+        assert connected.take(ticket) is .Some(.Failed(error)) && error.reason == .TooLarge
+        assert next_action(mut connected, at(7))?.is_none()
+    }
+}
+
+test "a send timeout ends just that command while other commands live until socket failure" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let ticket = client.submit(send_input(), at(10))?
+        let stop = client.submit(.Command(raktar_messages.Command {
+            command_id: "stop", body: .StopThread { thread_id: "t" },
+        }), at(10))?
+        let send = http_job(mut client, at(10))?
+        let _ = http_job(mut client, at(10))?
+        let socket = client.socket ?? fail Failure.NotConnected
+        heard(mut client, socket, at(60_010))
+        reply(mut client, send, r#"{"cursor":10}"#, at(60_010))?
+        assert client.take(ticket) is .Some(.Failed(error)) && error.reason == .Timeout
+        assert next_action(mut client, at(60_011))?.is_none() && client.take(stop).is_none()
+        dropped(mut client, socket, .Break, at(60_012))
+        assert client.take(stop) is .Some(.Failed(e)) && e.reason == .Break
+    }
+}
+
+test "a refused remote call renews once and repeats with the new proof and token" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let ticket = client.submit(.RevokeOthers, at(5))?
+        let first = http_job(mut client, at(5))?
+        refuse(mut client, first, .Unauthenticated, "expired-session", at(6))?
+        let renewal = http_job(mut client, at(6))?
+        assert renewal.name == "session-renewal"
+        reply(mut client, renewal, TOKEN, at(7))?
+        let own = http_job(mut client, at(7))?
+        assert own.name == "own-session-read"
+        reply(mut client, own, OWN, at(8))?
+        let retry = http_job(mut client, at(8))?
+        assert retry.request.body == first.request.body && retry.request.timeout_ms == 8000
+        assert header(retry.request.headers, "Authorization") == "Bearer fixture"
+        refuse(mut client, retry, .Unauthenticated, "expired-session", at(9))?
+        assert client.state == .Failed && client.reason == .Some(.Expired)
+        assert next_action(mut client, at(9))? is .Some(.Close(_))
+        assert client.take(ticket) is .Some(.Failed(error)) && error.status == 401
+    }
+}
+
+test "an invitation loss or a non-retryable command refusal never creates a second HTTP job" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let invite = client.submit(.CreateInvitation { scopes: .Some([.StateRead]) }, at(5))?
+        let issue = http_job(mut client, at(5))?
+        failed_job(mut client, issue.id, .Break, at(6))
+        assert client.take(invite) is .Some(.Failed(error)) && error.reason == .Break
+        let send = client.submit(send_input(), at(7))?
+        let job = http_job(mut client, at(7))?
+        refuse(mut client, job, .InvalidRequest, "bad-input", at(8))?
+        assert client.take(send) is .Some(.Failed(error)) && error.status == 400
+        assert next_action(mut client, at(8))?.is_none()
+    }
+}
+
+test "history request is unique and a snapshot invalidates a delayed page with the same cursor" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let topic = Topic.Thread("t")
+        client.streams.watch(topic, 5)?
+        let _ = incoming(mut client.streams, topic, .Snapshot, std.json.encode(sample_page()))?
+        assert next_action(mut client, at(6))? is .Some(.Send(_))
+        let ticket = client.older("t", at(7))?
+        assert (try client.older("t", at(7))) is .Err(.Duplicate)
+        let call = http_job(mut client, at(7))?
+        let _ = incoming(mut client.streams, topic, .Snapshot, std.json.encode(sample_page(10)))?
+        reply(mut client, call, r#"{"items":[],"has_older_items":false,"next_cursor":null}"#, at(8))?
+        assert client.take(ticket) is .Some(.Failed(error)) && error.reason == .Cancelled
+        assert client.streams.thread("t") is .Some(page) && page.has_older_items
+        let _ = client.older("t", at(9))?
+    }
+}

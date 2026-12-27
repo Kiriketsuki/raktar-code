@@ -1,0 +1,218 @@
+namespace raktar_client
+
+// A live row can change ordinal. History still starts at the original server position.
+priv fn remember_boundary(mut page: ThreadPage) fails { Failure } {
+    if !page.has_older_items || page.boundary.is_some() { return }
+    let keys = [row_key(row) for row in page.projection.items]
+    page.boundary = .Some(checked_boundary(keys, run_order(page.projection.runs))?)
+}
+
+priv fn before_boundary(page: ThreadPage, row: raktar_messages.ActivityItemRecord) -> bool {
+    let .Some(edge) = page.boundary else { return false }
+    let first = if row.run_id.is_some() { edge.grouped.clone() } else { edge.standalone.clone() }
+    if first is .Some(key) { return precedes(row_key(row), key, run_order(page.projection.runs)) }
+    // With only the other sequence visible, an update before every original row still belongs to history.
+    let .Some(oldest) = edge.earliest else { return false }
+    position(row.ordinal, row.item_id, oldest.ordinal, oldest.id) is .Less
+}
+
+priv fn has_standalone(page: ThreadPage) -> bool {
+    if page.boundary is .Some(edge) && edge.standalone.is_some() { return true }
+    page.projection.items.any({ item => item.run_id.is_none() })
+}
+
+priv fn has_grouped(page: ThreadPage) -> bool {
+    if page.boundary is .Some(edge) && edge.grouped.is_some() { return true }
+    if page.has_older_items && !page.projection.runs.is_empty() { return true }
+    page.projection.items.any({ item => item.run_id.is_some() })
+}
+
+// History can include a reply and its next edit before the socket delivers the insertion.
+priv fn edits_history_text(old: raktar_messages.ActivityItemRecord, row: raktar_messages.ActivityItemRecord) -> bool {
+    if old.item_type != row.item_type || old.body.role != row.body.role ||
+        old.body.message_id != row.body.message_id || row.updated_at < old.updated_at { return false }
+    let .Some(before) = old.body.text else { return false }
+    let .Some(after) = row.body.text else { return false }
+    // With equal timestamps only a strict extension preserves the text that history supplied.
+    row.updated_at > old.updated_at || (after.len() > before.len() && after.starts_with(before))
+}
+
+priv fn needs_server_order(page: ThreadPage, row: raktar_messages.ActivityItemRecord, visible: Option<u64>) -> bool {
+    if row.run_id.is_none() {
+        if !has_grouped(page) { return false }
+    } else if !has_standalone(page) { return false }
+    if visible is .Some(i) {
+        let old = page.projection.items[i]
+        if old.ordinal != row.ordinal || old.run_id != row.run_id { return true }
+        if row.run_id.is_some() && response_kind(old) != response_kind(row) { return true }
+        return page.older_loaded.contains(row.item_id) && !edits_history_text(old, row)
+    }
+    if row.run_id.is_none() || page.older_loaded.contains(row.item_id) { return true }
+    // A snapshot also includes plans outside its first page.
+    if row.item_type == .Plan {
+        for plan in page.projection.plans {
+            if plan.item_id == row.item_id && plan.ordinal == row.ordinal && plan.run_id == row.run_id { return false }
+        }
+    }
+    true
+}
+
+// A new notice can arrive between the snapshot and the history response.
+priv fn opposite_edge(page: ThreadPage, edge: Boundary) -> Option<RowKey> {
+    let saved = if edge.anchor_in_run { edge.standalone.clone() } else { edge.grouped.clone() }
+    if saved.is_some() { return saved }
+    for row in page.projection.items {
+        if row.run_id.is_some() != edge.anchor_in_run { return .Some(row_key(row)) }
+    }
+    .None
+}
+
+priv fn crossed_anchor(page: ThreadPage, keys: [RowKey], order: Map<str, u64>) -> bool {
+    let .Some(edge) = page.boundary else { return false }
+    if opposite_edge(page, edge) is .Some(first) {
+        for key in keys {
+            if key.run_id.is_some() != edge.anchor_in_run && !precedes(key, first, order) { return true }
+        }
+    }
+    false
+}
+
+priv fn in_order(rows: [raktar_messages.ActivityItemRecord], order: Map<str, u64>) -> bool {
+    let edge = Boundary {}
+    let i = rows.len
+    while i > 0 {
+        i -= 1
+        if !advance_edge(mut edge, row_key(rows[i]), order) { return false }
+    }
+    true
+}
+
+priv fn newer_row(page: ThreadPage, row: raktar_messages.ActivityItemRecord)
+    -> raktar_messages.ActivityItemRecord {
+    if row.item_type == .Plan {
+        for plan in page.projection.plans {
+            if plan.item_id == row.item_id && plan.updated_at >= row.updated_at { return plan.clone() }
+        }
+    } else {
+        for saved in page.deferred {
+            if saved.item_id == row.item_id && saved.updated_at >= row.updated_at { return saved.clone() }
+        }
+    }
+    row.clone()
+}
+
+priv fn merge_older(mut page: ThreadPage, older: HistoryPage, order: Map<str, u64>, incoming: Set<str>) {
+    let items: Vec<raktar_messages.ActivityItemRecord> = []
+    let moved = false
+    for row in older.items {
+        let latest = newer_row(page, row)
+        if omitted_activity(latest, page.projection.runs) { continue }
+        if latest.ordinal != row.ordinal || latest.run_id != row.run_id { moved = true }
+        items.push(move latest)
+    }
+    for row in items {
+        let _ = page.older_loaded.insert(row.item_id.clone())
+        if row.item_type == .Plan { update_item(mut page.projection.plans, row, page.projection.runs) }
+    }
+    let held = move page.deferred
+    page.deferred = []
+    for row in move held {
+        if incoming.contains(row.item_id) { continue }
+        if older.has_older_items { page.deferred.push(move row) }
+        else {
+            items.push(move row)
+            moved = true
+        }
+    }
+    let visible = move page.projection.items
+    for row in move visible { items.push(move row) }
+    if moved || !in_order(items, order) { order_rows(mut items, order) }
+    page.projection.items = move items
+    // History can contain the answer before its socket event reaches this client.
+    filter_responses(mut page)
+}
+
+priv fn prepend(mut page: ThreadPage, token: str, older: HistoryPage, confirmed: bool = false) -> bool fails { Failure } {
+    if page.older_page_token != .Some(token.clone()) { return false }
+    validate_older(older.next_cursor, older.has_older_items)?
+    let order = run_order(page.projection.runs)
+    let range = if older.range.is_empty() {
+        for row in older.items { validate_item(row, page.projection.thread.thread_id)? }
+        [row_key(row) for row in older.items]
+    } else { older.range.clone() }
+    history_limits(page.projection, older, range.len())?
+    if older.has_older_items && (range.is_empty() || older.next_cursor == page.older_page_token) { fail .InvalidReply }
+    remember_boundary(mut page)?
+    let prior = page.boundary ?? Boundary {}
+    let shifted = crossed_anchor(page, range, order) || (!confirmed && missing_slots(page.projection.items, range))
+    if shifted {
+        // Validate the page and the anchor sequence even when the other sequence has moved.
+        if prior.anchor_in_run { prior.standalone = .None } else { prior.grouped = .None }
+    }
+    let edge = checked_boundary(range, order, prior)?
+    if shifted { return false }
+    let incoming = Set.new<str>()
+    for row in older.items { let _ = incoming.insert(row.item_id.clone()) }
+    for row in page.projection.items {
+        if incoming.contains(row.item_id) { fail .InvalidReply }
+    }
+    // A notice first seen in history can depend on a blank slot absent from both pages.
+    if page.live_run_change && range.any({ key => key.run_id.is_none() }) { return false }
+    merge_older(mut page, older, order, incoming)
+    page.boundary = .Some(edge)
+    page.older_page_token = older.next_cursor.clone()
+    page.has_older_items = older.has_older_items
+    true
+}
+
+priv fn place_activity(mut page: ThreadPage, row: raktar_messages.ActivityItemRecord, visible: Option<u64>) {
+    // A strictly newer event confirms the row. A tied timestamp can still hide a later replacement.
+    if visible is .Some(i) && row.updated_at > page.projection.items[i].updated_at {
+        let _ = page.older_loaded.remove(row.item_id)
+    }
+    let hidden = page.has_older_items && visible.is_none()
+    let before = hidden && before_boundary(page, row)
+    let known = hidden && row.item_type == .Plan && page.projection.plans.any({ item => item.item_id == row.item_id })
+    if row.item_type == .Plan {
+        update_item(mut page.projection.plans, row, page.projection.runs)
+        if known || before { return }
+    } else if before || (hidden && page.deferred.any({ item => item.item_id == row.item_id })) {
+        update_item(mut page.deferred, row, page.projection.runs)
+        return
+    }
+    update_item(mut page.projection.items, row, page.projection.runs)
+}
+
+priv fn prior_response(page: ThreadPage, row: raktar_messages.ActivityItemRecord, visible: Option<u64>)
+    -> (ResponseKind, bool) {
+    if visible is .Some(i) {
+        let old = page.projection.items[i]
+        return (response_kind(old), old.run_id != row.run_id)
+    }
+    for old in page.deferred {
+        if old.item_id == row.item_id { return (response_kind(old), old.run_id != row.run_id) }
+    }
+    (.Other, false)
+}
+
+priv fn update_activity(mut page: ThreadPage, row: raktar_messages.ActivityItemRecord) -> Applied {
+    if omitted_activity(row, page.projection.runs) { return .Applied }
+    let visible: Option<u64> = for i in 0..page.projection.items.len() {
+        if page.projection.items[i].item_id == row.item_id { break .Some(i) }
+    } else { .None }
+    if needs_server_order(page, row, visible) { return .Refresh }
+    if row.run_id.is_none() {
+        place_activity(mut page, row, visible)
+        return .Applied
+    }
+    let (prior, moved) = prior_response(page, row, visible)
+    let next = response_kind(row)
+    // Only the server still has siblings hidden by an answer that just disappeared.
+    if prior == .Answer && (moved || next != .Answer) { return .Refresh }
+    if page.has_older_items && visible.is_none() && prior == .Other && (next is .Blank | .Stopped) { return .Refresh }
+    let same_position = visible is .Some(i) && page.projection.items[i].ordinal == row.ordinal && !moved
+    if page.has_older_items && (!same_position || prior != next) { page.live_run_change = true }
+    place_activity(mut page, row, visible)
+    if (moved || prior != next) && next != .Other { filter_responses(mut page, row.run_id) }
+    .Applied
+}

@@ -1,0 +1,135 @@
+namespace raktar_ui_sidebar
+
+pub struct SidebarSource {
+    pub catalogs: Vec<raktar_view.Catalog> = [],
+    pub drafts: Vec<raktar_view.Draft> = [],
+    pub texts: Vec<raktar_view.ThreadText> = [],
+    pub history: raktar_view.RouteHistory = raktar_view.RouteHistory.new(),
+    pub saved_order: Vec<raktar_view.ProjectKey> = [],
+    pub now: i64 = 0,
+}
+
+priv fn open_thread(route: raktar_view.Route) -> Option<raktar_view.ThreadKey> {
+    let .Thread { environment_id, thread_id } = route else { return .None }
+    .Some(raktar_view.ThreadKey { environment_id: environment_id.clone(), thread_id: thread_id.clone() })
+}
+
+priv fn current_project(source: SidebarSource) -> Option<raktar_view.ProjectKey> {
+    let route = source.history.current()
+    if route is .Draft(id) {
+        for draft in source.drafts {
+            if draft.draft_id == id { return .Some(draft.project.clone()) }
+        }
+    }
+    let .Some(key) = open_thread(route) else { return .None }
+    for catalog in source.catalogs {
+        if catalog.environment.environment_id != key.environment_id { continue }
+        for row in catalog.threads {
+            if row.record.thread_id == key.thread_id && row.available() {
+                return .Some(raktar_view.ProjectKey {
+                    environment_id: key.environment_id.clone(), project_id: row.record.project_id.clone(),
+                })
+            }
+        }
+    }
+    .None
+}
+
+priv fn new_target(source: SidebarSource, projects: Vec<raktar_view.ProjectEntry>) -> Option<raktar_view.ProjectKey> {
+    raktar_view.new_thread_target(projects, current_project(source), source.saved_order)
+}
+
+priv fn next_draft(source: SidebarSource) -> Option<raktar_view.ViewIntent> {
+    let project = new_target(source, raktar_view.project_entries(source.catalogs))?
+    if raktar_view.empty_draft(source.drafts, project) is .Some(draft) {
+        return .Some(.Navigate { route: .Draft(draft.draft_id.clone()), change: .Push })
+    }
+    .Some(.NewDraft { project: move project, change: .Push })
+}
+
+// A missing project hides its name. The draft still belongs to its environment.
+priv fn draft_visible(source: SidebarSource, draft: raktar_view.Draft) -> bool {
+    for catalog in source.catalogs {
+        if catalog.environment.environment_id == draft.project.environment_id {
+            return !(catalog.environment.connection is .Off)
+        }
+    }
+    false
+}
+
+priv fn visible_drafts(source: SidebarSource) -> Vec<raktar_view.Draft> {
+    let entries: Vec<raktar_view.Draft> = []
+    for draft in source.drafts {
+        if draft_visible(source, draft) { entries.push(draft.clone()) }
+    }
+    entries
+}
+
+// Keep the opening text even when it was blank. Edits appear only after the draft closes.
+priv fn opening_text(previous: Option<raktar_view.DraftSnapshot>, route: raktar_view.Route,
+    drafts: Vec<raktar_view.Draft>) -> Option<raktar_view.DraftSnapshot> {
+    let .Draft(id) = route else { return .None }
+    if previous is .Some(old) && old.draft_id == id { return .Some(old.clone()) }
+    for draft in drafts {
+        if draft.draft_id != id { continue }
+        return .Some(raktar_view.DraftSnapshot { draft_id: id.clone(), text: draft.text.clone() })
+    }
+    .None
+}
+
+priv fn active_thread(source: SidebarSource, key: raktar_view.ThreadKey) -> Option<(raktar_view.Environment, str)> {
+    for catalog in source.catalogs {
+        let machine = catalog.environment
+        if machine.environment_id != key.environment_id || machine.connection is .Off { continue }
+        for row in catalog.threads {
+            if row.record.thread_id == key.thread_id && row.active() {
+                return .Some((machine.clone(), row.record.title.clone()))
+            }
+        }
+    }
+    .None
+}
+
+priv fn active_machine(source: SidebarSource, key: raktar_view.ThreadKey) -> Option<raktar_view.Environment> {
+    let (machine, _) = active_thread(source, key)?
+    .Some(move machine)
+}
+
+priv fn may_edit(source: SidebarSource, key: raktar_view.ThreadKey) -> bool {
+    active_machine(source, key) is .Some(machine) && machine.can_operate()
+}
+
+// A response to an earlier delete must not replace a route the person opened in the meantime.
+pub fn SidebarSource.deleted(source: SidebarSource, key: raktar_view.ThreadKey, project_id: str)
+    -> Option<raktar_view.ViewIntent> {
+    if source.history.current() != key.route() { return .None }
+    let route = raktar_view.after_delete(key, project_id, source.catalogs)
+    .Some(.Navigate { route, change: .Replace })
+}
+
+pub fn thread_key(key: raktar_view.ThreadKey) -> str {
+    raktar_view.thread_address(key)
+}
+
+pub fn draft_key(id: str) -> str { "draft/$id" }
+
+// A held snapshot, a switched off environment and a route change do not prove deletion.
+pub fn SidebarSource.remote_removal(source: SidebarSource, key: raktar_view.ThreadKey, entries_ready: bool)
+    -> Option<raktar_view.ViewIntent> {
+    if source.history.current() != key.route() { return .None }
+    if raktar_view.thread_view(key, source.catalogs, entries_ready) != .ReplaceHome { return .None }
+    .Some(raktar_view.return_home())
+}
+
+@derive(Copy)
+pub enum SidebarFailure { Rename, Delete, Navigation }
+
+pub fn SidebarFailure.notice(failure: SidebarFailure, reason: str) -> raktar_view.ViewIntent {
+    let (id, summary) = match failure {
+        .Rename => ("rename-failed", "Could not rename the thread."),
+        .Delete => ("delete-failed", "Could not delete the thread."),
+        .Navigation => ("navigation-failed", "Could not open the next view."),
+    }
+    if reason.is_empty() { return warning(id, summary) }
+    .Notify(raktar_view.Notice { id, message: "$summary $reason", copy: .Reason(reason.clone()) })
+}

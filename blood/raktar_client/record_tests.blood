@@ -1,0 +1,192 @@
+namespace raktar_client
+
+priv fn valid_provider() -> raktar_messages.ProviderCheckResult {
+    raktar_messages.ProviderCheckResult {
+        provider_id: "acp", status: .Ready, found: true, sign_in_status: .Unknown, checked_at: 8,
+        models: [raktar_messages.ModelEntry { id: "default", name: "Default", is_default: true }],
+    }
+}
+
+priv fn provider_reply(row: raktar_messages.ProviderCheckResult) -> str {
+    std.json.encode(Providers { records: [row.clone()] })
+}
+
+test "provider reads reject missing IDs and empty model lists" {
+    let request = all_scopes(.Providers)?
+    let row = valid_provider()
+    assert decode_output(request, provider_reply(row))? is .Providers(list) && list.len() == 1
+    row.provider_id = ""
+    assert (try decode_output(request, provider_reply(row))) is .Err(.InvalidReply)
+    row.provider_id = "acp"
+    row.models = []
+    assert (try decode_output(request, provider_reply(row))) is .Err(.InvalidReply)
+}
+
+test "model entries need distinct bounded IDs and names" {
+    let request = all_scopes(.Providers)?
+    for id in ["", " spaced", "x".repeat(129)] {
+        let row = valid_provider()
+        row.models[0].id = id.clone()
+        assert (try decode_output(request, provider_reply(row))) is .Err(.InvalidReply)
+    }
+    let duplicate = valid_provider()
+    duplicate.models.push(valid_provider().models[0].clone())
+    assert (try decode_output(request, provider_reply(duplicate))) is .Err(.InvalidReply)
+    for name in ["", "w".repeat(161)] {
+        let row = valid_provider()
+        row.models[0].name = name.clone()
+        assert (try decode_output(request, provider_reply(row))) is .Err(.InvalidReply)
+    }
+}
+
+test "an environment snapshot refuses an invalid provider before it marks itself verified" {
+    let book = Streams {}
+    socket_started(mut book, "east", 0)?
+    let row = valid_provider()
+    row.provider_id = ""
+    let data = snapshot_data().replace("provider_records\":[]", "provider_records\":[${std.json.encode(row)}]")
+    assert (try incoming(mut book, .Environment, .Snapshot, data)) is .Err(.InvalidReply)
+    assert book.environment.is_none() && !book.verified
+}
+
+test "a malformed provider update preserves the prior list" {
+    let book = online()?
+    let row = valid_provider()
+    let update = "{\"part\":\"provider-records\",\"value\":[${std.json.encode(row)}]}"
+    let _ = incoming(mut book, .Environment, .Update, update)?
+    let bad = row.clone()
+    bad.models = []
+    let change = "{\"part\":\"provider-records\",\"value\":[${std.json.encode(bad)}]}"
+    assert (try incoming(mut book, .Environment, .Update, change)) is .Err(.InvalidReply)
+    assert book.environment is .Some(value) && value.provider_records[0] == row
+}
+
+test "a folder outside Git has no branch or root and zero totals" {
+    let request = all_scopes(.Repository("/work"))?
+    let state = Repository {
+        is_repository: false, branch_name: .None, has_working_tree_changes: false,
+        changed_files: [], added_lines: 0, removed_lines: 0,
+    }
+    assert decode_output(request, std.json.encode(state))? is .Repository(_)
+    for invalid in [
+        Repository { branch_name: .Some("main"), ..state.clone() },
+        Repository { repository_root: .Some("/repo"), ..state.clone() },
+        Repository { added_lines: 1, ..state.clone() },
+        Repository { removed_lines: 1, ..state.clone() },
+    ] {
+        assert (try decode_output(request, std.json.encode(invalid))) is .Err(.InvalidReply)
+    }
+}
+
+priv fn approval_row() -> raktar_messages.ActivityItemRecord {
+    let row = plan_row("request", 2, "")
+    row.run_id = .Some("run-1")
+    row.item_type = .Request
+    row.status = .Waiting
+    row.body.request_id = .Some("check")
+    row.body.request_kind = .Some(.Command)
+    row
+}
+
+priv fn bad_item(which: str) -> raktar_messages.ActivityItemRecord {
+    let row = answered(2, "run-1")
+    match which {
+        "item" => row.item_id = " \t ",
+        "attempt" => row.attempt_id = .Some("\n "),
+        "message" => row.body.message_id = .Some(""),
+        "request" => {
+            row = approval_row()
+            row.body.request_id = .None
+            row.body.request_kind = .None
+        },
+        "missing id" => {
+            row = approval_row()
+            row.body.request_id = .None
+        },
+        "blank id" => {
+            row = approval_row()
+            row.body.request_id = .Some(" \t")
+        },
+        _ => {
+            row = approval_row()
+            row.body.request_kind = .None
+        },
+    }
+    assert (try raktar_messages.encode_record(.ActivityItem(row.clone()))).is_err()
+    row
+}
+
+priv fn invalid_snapshot_row(which: str) {
+    let page = plain_run()
+    page.projection.items.push(bad_item(which))
+    assert (try read_thread("t", std.json.encode(page))) is .Err(.InvalidReply)
+    assert (try std.json.decode<ThreadPage>(std.json.encode(page))).is_err()
+}
+
+priv fn invalid_history_row(which: str) fails { Failure } {
+    let page = final_history([bad_item(which)])
+    let data = std.json.encode(page)
+    let request = history_request("t", "previous")?
+    assert (try decode_history(request, data)) is .Err(.InvalidReply)
+    assert (try std.json.decode<HistoryPage>(data)).is_err()
+    let held = user_starts(2)
+    held.projection.items = [held.projection.items[1].clone()]
+    let before = std.json.encode(held)
+    assert (try prepend(mut held, "previous", page)) is .Err(.InvalidReply)
+    assert std.json.encode(held) == before
+}
+
+test "snapshots reject an item ID with only white space" {
+    invalid_snapshot_row("item")
+}
+
+test "history rejects an item ID with only white space" {
+    invalid_history_row("item")?
+}
+
+test "snapshots reject an attempt ID with only white space" {
+    invalid_snapshot_row("attempt")
+}
+
+test "history rejects an attempt ID with only white space" {
+    invalid_history_row("attempt")?
+}
+
+test "snapshots reject an empty message ID" {
+    invalid_snapshot_row("message")
+}
+
+test "history rejects an empty message ID" {
+    invalid_history_row("message")?
+}
+
+test "snapshots require both a request ID and a request kind" {
+    for which in ["request", "missing id", "missing kind", "blank id"] { invalid_snapshot_row(which) }
+}
+
+test "history requires both a request ID and a request kind" {
+    for which in ["request", "missing id", "missing kind", "blank id"] { invalid_history_row(which)? }
+}
+
+test "a malformed HTTP history reply leaves its token available for a valid request row" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let first = user_starts(2)
+        first.projection.items = [first.projection.items[1].clone()]
+        watch_page(mut client, first)?
+        for which in ["item", "attempt", "message", "request", "missing id", "missing kind", "blank id"] {
+            let ticket = client.older("t", at(5))?
+            let call = http_job(mut client, at(5))?
+            reply(mut client, call, std.json.encode(final_history([bad_item(which)])), at(6))?
+            assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .InvalidReply
+            let held = client.streams.thread("t") ?? fail Failure.InvalidReply
+            assert std.json.encode(held) == std.json.encode(first)
+        }
+        let final = client.older("t", at(7))?
+        let call = http_job(mut client, at(7))?
+        reply(mut client, call, std.json.encode(final_history([approval_row()])), at(8))?
+        assert client.take(final) is .Some(.Done(.History(_)))
+        let view = client.streams.thread("t") ?? fail Failure.InvalidReply
+        assert view.projection.items[0] == approval_row() && !view.has_older_items
+    }
+}

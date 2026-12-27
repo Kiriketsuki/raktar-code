@@ -1,0 +1,137 @@
+namespace raktar_ui_requests
+
+pub struct RequestSource {
+    pub timeline: raktar_view.TimelineInput,
+    pub machine: raktar_view.Environment,
+    pub draft: str = "",
+    pub focused: bool = false,
+    pub changed_at: Option<i64> = .None,
+    pub answering: Vec<str> = [],
+}
+
+@derive(Copy, Eq)
+pub enum RowState { Waiting, Completed, Cancelled, Failed, Interrupted }
+
+@derive(Copy, Eq)
+pub enum Decision { Approve, Decline }
+
+pub struct RequestRow {
+    pub item_id: str,
+    pub ordinal: u64,
+    pub id: str,
+    pub kind: str,
+    pub state: RowState,
+    pub actions: raktar_view.CardActions,
+    pub detail: raktar_view.SafeText,
+    pub reason: raktar_view.SafeText,
+    pub paths_unknown: bool,
+    priv revision: u64 = 0,
+    priv detail_scroll: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    priv reason_scroll: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+}
+
+pub struct WaitSummary {
+    pub request_id: str,
+    pub kind: str,
+    pub created_at: i64,
+}
+
+pub enum RequestEvent {
+    Answer { revision: u64, id: str, decision: Decision },
+    Scroll(raktar_ui_base.ScrollRequest),
+}
+
+pub enum RequestEffect {
+    Answer { ticket: u64, command: raktar_view.ServerCommand },
+    Send { thread: raktar_view.ThreadKey, text: str },
+    Intent(raktar_view.ViewIntent),
+}
+
+priv struct Flight {
+    priv ticket: u64,
+    priv thread: raktar_view.ThreadKey,
+    priv id: str,
+    priv decision: Decision,
+}
+
+pub struct Requests {
+    pub rows: Vec<RequestRow> = [],
+    priv thread: Option<raktar_view.ThreadKey> = .None,
+    priv pending: Vec<raktar_view.ApprovalInput> = [],
+    priv painted: Vec<raktar_view.ApprovalInput> = [],
+    priv summary: Option<WaitSummary> = .None,
+    priv flights: Vec<Flight> = [],
+    priv accepted: Vec<Flight> = [],
+    priv batch: Option<Batch> = .None,
+    priv next: u64 = 0,
+    priv scroll: Option<raktar_ui_base.ScrollRequest> = .None,
+    priv focus: CardFocus = CardFocus {},
+}
+
+pub fn Requests.new() -> Requests { Requests {} }
+
+pub fn RequestRow.key(row: RequestRow) -> str { "request-${row.revision}" }
+
+pub fn RequestRow.answer(row: RequestRow, decision: Decision) -> RequestEvent {
+    .Answer { revision: row.revision, id: row.id.clone(), decision }
+}
+
+priv fn serial(mut state: Requests) -> u64 {
+    state.next = state.next.wrapping_add(1)
+    state.next
+}
+
+priv const ID_LIMIT: u64 = 256
+priv const FIRST_SUPPLEMENTARY: u32 = 0x10000
+priv const NEXT_LINE: u32 = 0x0085
+priv const BYTE_ORDER_MARK: u32 = 0xfeff
+
+// The wire checks UTF-16 length after trimming. Only an interior space counts.
+priv fn valid_id(id: str) -> bool {
+    let units: u64 = 0
+    for c in id.chars() {
+        let space = c == BYTE_ORDER_MARK || (c != NEXT_LINE && std.text.is_whitespace(c))
+        if space && units == 0 { continue }
+        units += if c < FIRST_SUPPLEMENTARY { 1u64 } else { 2u64 }
+        if !space && units > ID_LIMIT { return false }
+    }
+    units > 0
+}
+
+priv fn valid_source(src: RequestSource) -> bool {
+    let key = src.timeline.key
+    src.machine.environment_id == key.environment_id && valid_id(key.thread_id) && valid_id(key.environment_id)
+}
+
+pub fn Requests.warn(state: Requests) -> bool {
+    state.rows.any({ row => row.actions is .Enabled | .Disabled })
+}
+
+pub fn Requests.waiting(state: Requests) -> Option<WaitSummary> { state.summary.clone() }
+
+// Snapshots include all request records but only one page of activity.
+priv fn pending_summary(state: Requests, src: RequestSource) -> Option<WaitSummary> {
+    if !valid_source(src) { return .None }
+    let result: Option<WaitSummary> = .None
+    for request in src.timeline.requests {
+        if request.thread_id != src.timeline.key.thread_id || request.status != .Pending { continue }
+        if !valid_id(request.request_id) || answered(state, request.request_id) is .Some(_) { continue }
+        if state.rows.any({ row => row.id == request.request_id && row.state != .Waiting }) { continue }
+        if result is .Some(latest) && latest.created_at > request.created_at { continue }
+        let kind = match request.kind {
+            .Command => COMMAND,
+            .FileChange => CHANGE,
+            .FileRead => READ,
+        }
+        result = .Some(WaitSummary { request_id: request.request_id.clone(), kind, created_at: request.created_at })
+    }
+    result
+}
+
+pub fn Requests.reveal_in(state: Requests, src: RequestSource) -> Option<u64> {
+    if !src.focused || !state.pending.any({ item => !item.visible }) { return .None }
+    let edited = src.changed_at?
+    let elapsed = src.timeline.now.saturating_sub(edited)
+    if elapsed >= raktar_view.APPROVAL_TYPING_HIDE_MS { return .Some(0) }
+    .Some((raktar_view.APPROVAL_TYPING_HIDE_MS - std.num.max(0i64, elapsed)).to_u64())
+}

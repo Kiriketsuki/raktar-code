@@ -1,0 +1,181 @@
+namespace raktar_client
+
+priv fn promotion() -> Call {
+    .Command(raktar_messages.Command {
+        command_id: "create-1",
+        body: .CreateThread {
+            thread_id: .Some("new"), project_id: "p", title: "Start", provider_id: "local", model: "default",
+            permission_mode: .AskFirst, work_style: .NormalWork,
+            first_message: .Some(raktar_messages.FirstMessage { message_id: .Some("first"), text: "Ready" }),
+        },
+    })
+}
+
+priv fn resume_local(mut client: Supervisor, now: Time) -> u64
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let card = http_job(mut client, now)?
+    assert card.name == "environment-card-request" && card.request.headers.is_empty()
+    reply(mut client, card, PROFILE, now)?
+    let socket = dial(mut client, now)?
+    verify_socket(mut client, socket, snapshot_data(), now)?
+    let own = http_job(mut client, now)?
+    assert own.name == "own-session-read"
+    reply(mut client, own, OWN, now)?
+    socket
+}
+
+test "a first message keeps the same create command for two reconnects without a send deadline" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let ticket = client.submit(promotion(), at(10))?
+        let first = http_job(mut client, at(10))?
+        assert first.request.timeout_ms == 0 && first.command_id == .Some("create-1")
+        let socket = client.socket ?? fail Failure.NotConnected
+        for i in 1..=2 {
+            let time = i * 70_000u64
+            heard(mut client, socket, at(time))
+            assert next_action(mut client, at(time))?.is_none()
+            dropped(mut client, socket, .Break, at(time))
+            assert client.take(ticket).is_none()
+            assert next_action(mut client, at(time))? is .Some(.Close(_))
+            socket = resume_local(mut client, at(time + 1000))?
+            let again = http_job(mut client, at(time + 1000))?
+            assert again.id != first.id && again.command_id == first.command_id
+            assert again.request.body == first.request.body && again.request.timeout_ms == 0
+        }
+        dropped(mut client, socket, .Break, at(141_100))
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Break
+        assert client.resend.is_empty()
+    }
+}
+
+test "a lost create reply waits for a new connection before sending its first message again" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let ticket = client.submit(promotion(), at(10))?
+        let first = http_job(mut client, at(10))?
+        failed_job(mut client, first.id, .Break, at(11))
+        assert client.take(ticket).is_none() && client.state == .Reconnecting
+        assert next_action(mut client, at(12))? is .Some(.Close(_))
+        let _ = resume_local(mut client, at(1011))?
+        let repeated = http_job(mut client, at(1011))?
+        assert repeated.request.body == first.request.body && repeated.request.timeout_ms == 0
+        reply(mut client, repeated, r#"{"cursor":10}"#, at(100_000))?
+        assert client.take(ticket) is .Some(.Done(.Command(_)))
+    }
+}
+
+test "a send keeps its ticket across transient reconnect failures and gets a fresh timer on dispatch" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let ticket = client.submit(send_input(), at(10))?
+        let send = http_job(mut client, at(10))?
+        dropped(mut client, client.socket ?? 0, .Break, at(20))
+        assert next_action(mut client, at(21))? is .Some(.Close(_))
+        let card = http_job(mut client, at(200))?
+        failed_job(mut client, card.id, .Network, at(201))
+        assert client.take(ticket).is_none()
+        let _ = resume_local(mut client, at(40_010))?
+        let second = http_job(mut client, at(40_010))?
+        assert second.request.body == send.request.body && second.request.timeout_ms == 60_000
+        reply(mut client, second, r#"{"cursor":11}"#, at(90_010))?
+        assert client.take(ticket) is .Some(.Done(.Command(_)))
+    }
+}
+
+test "a socket loss at the send deadline cannot turn a timeout into another try" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let ticket = client.submit(send_input(), at(10))?
+        let _ = http_job(mut client, at(10))?
+        dropped(mut client, client.socket ?? 0, .Break, at(60_010))
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Timeout
+        assert client.resend.is_empty()
+    }
+}
+
+test "a send that expires during reconnect cannot return when a session becomes available" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let ticket = client.submit(send_input(), at(10))?
+        let _ = http_job(mut client, at(10))?
+        dropped(mut client, client.socket ?? 0, .Break, at(20))
+        assert next_action(mut client, at(21))? is .Some(.Close(_))
+        let _ = resume_local(mut client, at(60_100))?
+        assert next_action(mut client, at(60_100))?.is_none()
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Timeout
+    }
+}
+
+test "local identity replacement discards old invitations and provider results including late replies" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let issued = client.submit(.CreateInvitation { scopes: .Some([.StateRead]) }, at(3))?
+        let invite = http_job(mut client, at(3))?
+        let body = r#"{"invitation_id":"i","invitation_code":"ABCD2345WXYZ","expires_at":700}"#
+        reply(mut client, invite, body, at(4))?
+        let done = client.submit(.Providers, at(5))?
+        let read = http_job(mut client, at(5))?
+        reply(mut client, read, r#"{"records":[]}"#, at(6))?
+        let waiting = client.submit(.Providers, at(7))?
+        let late = http_job(mut client, at(7))?
+        client.process_ended()
+        assert next_action(mut client, at(8))? is .Some(.Close(_))
+        client.ready(8124, "new-start")?
+        let card = http_job(mut client, at(10))?
+        reply(mut client, card, PROFILE.replace("east", "west"), at(11))?
+        reply(mut client, late, r#"{"records":[]}"#, at(12))?
+        assert client.environment_id() == .Some("west")
+        assert client.take(issued).is_none() && client.take(done).is_none()
+        assert client.take(waiting).is_none() && client.resend.is_empty()
+    }
+}
+
+test "a reported HTTP address that loses tailnet status cannot receive another credential" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let owner = saved(machine(), "web", BASE)?
+        let old = Report { address: "http://100.70.2.1:8090", class: "tailnet" }
+        let entry = owner.apply_reports("web", .Some(as_reports([old.clone()])))?
+        assert entry.routes[0].reported
+        stored(entry)?
+        let client = Supervisor.remote(device(), entry)?
+        let vpn = http_job(mut client, at(0))?
+        let _ = http_job(mut client, at(0))?
+        assert vpn.request.url.starts_with(old.address)
+        reply(mut client, vpn, PROFILE, at(1))?
+        let id = dial(mut client, at(2))?
+        let changed = Report { address: old.address.clone(), class: "local network" }
+        verify_socket(mut client, id, snapshot_data(PROFILE, .Some([changed])), at(3))?
+        assert device().load_environments()?.entries[0].routes == owner.routes
+        assert client.active_route().is_none() && client.session.is_none()
+        assert next_action(mut client, at(4))? is .Some(.Close(_))
+        let check = http_job(mut client, at(5))?
+        assert check.request.url == "$BASE/v1/environment/card" && check.request.headers.is_empty()
+        reply(mut client, check, PROFILE, at(6))?
+        let pass = http_job(mut client, at(6))?
+        assert pass.request.url == "$BASE/v1/session/pass" && !pass.request.headers.is_empty()
+    }
+}
+
+test "a change to the active route blocks calls queued before a report update" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let owner = saved(machine(), "web", BASE)?
+        let entry = owner.apply_reports("web", .Some(as_reports(reports())))?
+        stored(entry)?
+        let client = Supervisor.remote(device(), entry)?
+        let vpn = http_job(mut client, at(0))?
+        let _ = http_job(mut client, at(0))?
+        reply(mut client, vpn, PROFILE, at(1))?
+        let id = dial(mut client, at(2))?
+        verify_socket(mut client, id, snapshot_data(), at(3))?
+        let own = http_job(mut client, at(3))?
+        reply(mut client, own, OWN, at(4))?
+        let ticket = client.submit(.RevokeOthers, at(5))?
+        let stream = client.streams.status(.Environment).id ?? fail Failure.NotConnected
+        let change = r#"{"part":"reported-addresses","value":[]}"#
+        received(mut client, id, wire_frame(stream, "environment", .Update, change)?, at(6))
+        assert next_action(mut client, at(7))? is .Some(.Close(_))
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Cancelled
+        assert http_job(mut client, at(7))?.request.headers.is_empty()
+    }
+}

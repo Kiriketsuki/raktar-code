@@ -1,0 +1,162 @@
+namespace raktar_transport
+
+test "dispatch writes a complete sign out POST without waiting for the reply" {
+    provide {
+        std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live,
+        std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let url = "http://127.0.0.1:${listener.local.port()}/v1/session/end"
+        let call = test_call(url)
+        post_without_reply(call)?
+        wait_for_client(listener)?
+        let peer = accepted_client(listener)?.plain()?
+        defer peer.close()
+        let incoming = peer.read_request(test_deadline())?
+        assert incoming.method() is .Post && incoming.target() == "/v1/session/end"
+        assert incoming.header("Authorization") == .Some("Bearer test")
+        assert std.bytes.eq(incoming.body(), JSON)
+        assert (try post_without_reply(ClientRequest { timeout_ms: 0, ..call.clone() })) is .Err(.Timeout)
+        assert (try post_without_reply(ClientRequest { method: .Get, ..call })) is .Err(.InvalidRequest)
+    }
+}
+
+priv fn checked_refusal(url: str, cap: u64, expected: str) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let result = try connect_websocket_checked(url, [], TEST_TIMEOUT_MS, MAX_FRAME_BYTES, cap)
+    match move result {
+        .Err(.Refused(reply)) => reply.status == 401 && std.bytes.eq(reply.body, expected),
+        .Err(.Transport(.ReplyTooLarge)) => expected.is_empty(),
+        .Err(_) => false,
+        .Ok(client) => {
+            client.abort()
+            false
+        },
+    }
+}
+
+priv const REFUSAL_HEAD: str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 4\r\n\r\n"
+
+test "a refused upgrade returns its bounded HTTP body with each byte charged once" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        for too_large in [false, true] {
+            let cap = REFUSAL_HEAD.len() + if too_large { 3 } else { 4 }
+            let expected = if too_large { "" } else { "body" }
+            scope {
+                let task = fork { if checked_refusal("ws://127.0.0.1:$port/v1/socket", cap, expected) { "ok" } else { "failed" } }
+                defer {
+                    let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+                    assert result is .Ok("ok")
+                }
+                wait_for_client(listener)?
+                let server = accepted_client(listener)?.plain()?
+                defer server.close()
+                assert server.read_request(test_deadline())?.target() == "/v1/socket"
+                server.socket.write_all(REFUSAL_HEAD, test_deadline())?
+                if !too_large { server.socket.write_all("body", test_deadline())? }
+            }
+        }
+    }
+}
+
+test "a rejected secure upgrade retains a chunked error without losing host verification" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, TestLookup,
+    } {
+        let (identity, root) = credentials()?
+        defer identity.close()
+        std.sys.TlsRoots.Test.set_der([root])
+        let listener = listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        scope {
+            let task = fork { if checked_refusal("wss://$HOST:$port/v1/socket", MAX_REPLY_BYTES, "body") { "ok" } else { "failed" } }
+            defer {
+                let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+                assert result is .Ok("ok")
+            }
+            wait_for_client(listener)?
+            let server = accepted_client(listener)?.secure(identity, test_deadline())?
+            defer server.close()
+            let request = server.read_request(test_deadline())?
+            assert server.is_tls() && request.target() == "/v1/socket"
+            assert request.header("Host") == .Some("$HOST:$port")
+            let head = "HTTP/1.1 401 Unauthorized\r\nTransfer-Encoding: chunked\r\n\r\n"
+            server.socket.write_all("${head}2\r\nbo\r\n2\r\ndy\r\n0\r\n\r\n", test_deadline())?
+        }
+    }
+}
+
+priv fn checked_open(url: str) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let .Ok(client) = try connect_websocket_checked(url, [("DPoP", "proof")], TEST_TIMEOUT_MS, 4) else {
+        return false
+    }
+    defer client.abort()
+    if (try client.send_text("longer", test_deadline())) is .Ok(_) { return false }
+    (try client.send_text("four", test_deadline())) is .Ok(_)
+}
+
+test "a successful checked upgrade preserves frame limits and handshake validation" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        scope {
+            let task = fork { if checked_open("ws://127.0.0.1:$port/v1/socket") { "ok" } else { "failed" } }
+            defer {
+                let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+                assert result is .Ok("ok")
+            }
+            wait_for_client(listener)?
+            check_four(accepted_client(listener)?)?
+        }
+    }
+}
+
+priv fn check_accept_key(url: str) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    match try connect_websocket_checked(url, [], TEST_TIMEOUT_MS) {
+        .Err(.Socket(.Protocol(.BadAcceptKey))) => true,
+        .Err(_) => false,
+        .Ok(client) => {
+            client.abort()
+            false
+        },
+    }
+}
+
+test "a checked upgrade refuses an invalid accept key even after the 101 prefix" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        scope {
+            let task = fork { if check_accept_key("ws://127.0.0.1:$port/v1/socket") { "ok" } else { "failed" } }
+            defer {
+                let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+                assert result is .Ok("ok")
+            }
+            wait_for_client(listener)?
+            let server = accepted_client(listener)?.plain()?
+            defer server.close()
+            let _ = server.read_request(test_deadline())?
+            let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            server.socket.write_all("${head}Sec-WebSocket-Accept: wrong\r\n\r\n", test_deadline())?
+        }
+    }
+}

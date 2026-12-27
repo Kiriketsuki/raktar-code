@@ -1,0 +1,147 @@
+namespace raktar_client
+
+priv fn join_input() -> Join {
+    Join {
+        local_id: "here", address: "wss://DESK.example:443/join#code=abcd-2345-wxyz",
+        operating_system: "Windows",
+    }
+}
+
+priv fn stored(entry: raktar_device.EnvironmentEntry)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { raktar_device.DeviceError } {
+    let _ = device().load_environments()?.put_entry(entry)?
+}
+
+test "a join checks storage before even a public request" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Unavailable } {
+        assert (try start_join(device(), join_input())) is .Err(.Storage)
+    }
+}
+
+test "join reports an empty address then a bad code then a malformed address" {
+    provide { raktar_device.SecureBackend.Memory } {
+        let blank = Join { address: " ", code: "", ..join_input() }
+        assert (try start_join(device(), blank)) is .Err(.InvalidAddress)
+        let bad = Join { address: "https://user@host/path", code: "", ..join_input() }
+        assert (try start_join(device(), bad)) is .Err(.InvalidCode)
+        let valid = Join { code: "abcd-2345-wxyz", ..bad }
+        assert (try start_join(device(), valid)) is .Err(.InvalidAddress)
+    }
+}
+
+test "typed invitation and link forms both normalize before the public card" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+        let check = start_join(device(), join_input())?
+        assert check.address == BASE && check.card.timeout == 10_000
+        assert check.card.target == CARD_PATH && check.card.body.is_empty()
+        let input = Join { address: "desk.example/path?q=x", code: "abcd 2345-wxyz", ..join_input() }
+        let second = start_join(device(), input)?
+        assert second.address == check.address
+        let request = redeem(device(), second, PROFILE)?
+        assert request.call.target == REMOTE_PATH && request.call.timeout == 10_000
+        let body = raktar_wire.decode_envelope(request.call.body, .HttpRequest)?
+        assert body.payload.contains("ABCD2345WXYZ")
+        assert body.payload.contains("desktop") && !body.payload.contains("scopes")
+        assert device().load_environments()?.entries.is_empty()
+    }
+}
+
+test "a bad address or invitation cannot create a join" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+        let bad = Join { address: "https://user@host/path", code: "abcd-2345-wxyz", ..join_input() }
+        assert (try start_join(device(), bad)) is .Err(.InvalidAddress)
+        assert (try start_join(device(), Join { address: "desk.example", ..join_input() })) is .Err(.InvalidCode)
+    }
+}
+
+test "a local card or an existing entry at a different address cannot spend the invitation" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+        let local = start_join(device(), Join { local_id: "east", ..join_input() })?
+        assert (try redeem(device(), local, PROFILE)) is .Err(.LocalEnvironment)
+        let original = saved(machine(), "office", "https://office.example")?
+        stored(original)?
+        let check = start_join(device(), join_input())?
+        assert (try redeem(device(), check, PROFILE)) is .Err(.Duplicate)
+        let other = start_join(device(), Join { add_to: .Some("west"), ..join_input() })?
+        assert (try redeem(device(), other, PROFILE)) is .Err(.Mismatch)
+        assert device().load_environments()?.entries[0] == original
+    }
+}
+
+test "a join commits only a valid grant and a same address reuses its token entry" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let check = start_join(device(), join_input())?
+        let selected = redeem(device(), check, PROFILE)?
+        assert (try save_join(device(), selected, "{}", 100)) is .Err(.InvalidReply)
+        assert device().load_environments()?.entries.is_empty()
+        let entry = save_join(device(), selected, TOKEN, 100)?
+        assert entry.enabled && entry.environment_id == "east" && entry.display_name == "On site"
+        let updated = redeem(device(), check, PROFILE)?
+        let next = save_join(device(), updated, TOKEN.replace("fixture", "next"), 120)?
+        assert next.routes.len() == 1 && next.token_entries.len() == 1
+        assert next.routes[0] == entry.routes[0] && next.token_entries[0].token == "next"
+        assert device().load_environments()?.entries[0] == next
+    }
+}
+
+test "a new route keeps the old credential and a changed store prevents a stale join" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let old = saved(machine(), "home", "http://home.lan")?
+        stored(old)?
+        let input = Join { add_to: .Some("east"), ..join_input() }
+        let offer = redeem(device(), start_join(device(), input)?, PROFILE)?
+        let next = save_join(device(), offer, TOKEN, 100)?
+        assert next.routes.len() == 2 && next.token_for("home") == old.token_for("home")
+        assert (try save_join(device(), offer, TOKEN, 101)) is .Err(.Cancelled)
+    }
+}
+
+priv fn reports() -> Vec<Report> {
+    [
+        Report { address: "http://127.0.0.1:80/", class: "local network" },
+        Report { address: "http://192.168.0.50:9000/", class: "local network" },
+        Report { address: "http://100.70.2.1:8090/", class: "tailnet" },
+    ]
+}
+
+test "profile reports obey token restrictions and an omitted list preserves routes" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+        let initial = saved(machine(), "web", BASE)?
+        stored(initial)?
+        let binding = bind_route(initial, 0)?
+        let with_reports = save_profile(device(), binding, "Machine", .Some(reports()), true)?
+        assert with_reports.routes.len() == 2 && with_reports.last_used_route == .Some("web")
+        assert with_reports.routes[0].reported && with_reports.routes[0].route_class == .Tailnet
+        let unchanged = save_profile(device(), binding, "New", .None, false)?
+        assert unchanged.routes == with_reports.routes && unchanged.display_name == "New"
+        let empty = save_profile(device(), binding, "New", .Some([]), false)?
+        assert empty.routes == initial.routes
+    }
+}
+
+test "a pruned reported route still renews through its owner and never recreates itself" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+        let first = saved(machine(), "office", "http://office.local")?
+        stored(first)?
+        let all = save_profile(device(), bind_route(first, 0)?, "Machine", .Some(reports()), true)?
+        assert all.routes.len() == 3
+        let active = bind_route(all, 1)?
+        let next = save_profile(device(), active, "Machine", .Some([]), true)?
+        assert next.routes.len() == 1 && next.last_used_route.is_none()
+        let renewed = save_renewal(device(), active, Token { value: "rotated", expires: 4200 })?
+        assert renewed.routes.len() == 1
+        assert renewed.token_for("office") is .Some(t) && t.token == "rotated"
+    }
+}
+
+test "renewal and profile updates cannot overwrite a newly replaced credential" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+        let first = saved(machine(), "web", BASE)?
+        let active = bind_route(first, 0)?
+        let changed = saved(first, "replaced", BASE)?
+        stored(changed)?
+        assert (try save_renewal(device(), active, Token { value: "stale", expires: 4200 })) is .Err(.Cancelled)
+        assert (try save_profile(device(), active, "Stale", .None, true)) is .Err(.Cancelled)
+        assert device().load_environments()?.entries[0] == changed
+    }
+}

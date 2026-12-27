@@ -1,0 +1,109 @@
+namespace raktar_engine
+
+// The runtime supplies the action kind and body without the stored queue columns.
+priv linear struct BodyOnly {
+    bridge: StoreBridge,
+}
+
+impl raktar_store.Session for BodyOnly {
+    fn report(mut _s: Self, _step: raktar_store.MigrationReport) {}
+
+    fn action_error(_s: Self, row: raktar_store.Action) -> Option<str> {
+        action_error(row.kind, row.request_body)
+    }
+
+    fn ready(mut s: Self, settings: raktar_store.Settings, recovery: raktar_store.Recovery) {
+        assert (try s.bridge.begin(settings, recovery)).is_ok()
+    }
+
+    fn publish(mut s: Self, snapshot: raktar_store.Snapshot) {
+        assert (try s.bridge.offer(snapshot)).is_ok()
+    }
+
+    fn next(mut s: Self) -> Option<raktar_store.Request> {
+        (try s.bridge.worker.inbox.recv()).ok()
+    }
+
+    fn reply(mut s: Self, move result: Result<raktar_store.Reply, raktar_store.StoreError>) {
+        assert (try s.bridge.respond(move result)).is_ok()
+    }
+}
+
+priv fn BodyOnly.release(move session: BodyOnly) {
+    let BodyOnly { bridge } = move session
+    bridge.release()
+}
+
+priv fn damage_start(root: str) needs { std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
+    let log = Trace {}
+    let writer = open(boot(root), mut log)?
+    defer writer.close(mut log)?
+    setup(mut writer, mut log)?
+    let .Some(row) = writer.action("send-one:0")? else { fail EngineError.InvalidRecord }
+    let action = decode_action(row)?
+    action.command_id = "broken"
+    action.action_id = "broken:0"
+    let bad = enqueue(action)?
+    assert bad.is_repeatable && action_error(bad.kind, bad.request_body).is_none()
+    bad.is_repeatable = false
+    let batch = raktar_store.Commit {
+        command: raktar_store.Command {
+            command_id: "broken", target_kind: "thread", target: "t", command_name: "seed", accepted_at: 4,
+        },
+        actions: [bad],
+    }
+    let _ = commit(mut writer, move batch)?
+}
+
+priv fn check_damaged_start(mut writer: Engine, log: Trace) fails { EngineError } {
+    assert log.started && log.recovery is .Some(report) && report.unreadable == 1 && report.cancelled == 0
+    let .Some(row) = writer.action("broken:0")? else { fail EngineError.InvalidRecord }
+    assert row.status == "failed" && row.last_error.is_some() && row.cancel_reason.is_none()
+    assert writer.action("send-one:0")? is .Some(valid) && valid.status == "cancelled"
+}
+
+priv fn inspect_flag(move port: Attachment) -> Result<(), EngineError> needs { Storage } {
+    try {
+        let log = Trace {}
+        let writer = attach(move port, mut log)?
+        defer writer.close(mut log)?
+        check_damaged_start(mut writer, log)?
+    }
+}
+
+priv fn run_body_check(config_: Startup) needs { Storage, std.sys.Clock, std.sys.Threads } fails { EngineError } {
+    let (port, bridge) = store_channel(config_)
+    let job = match std.sys.Thread.spawn(move port, std.sys.Thread.Options {}, inspect_flag) {
+        .Ok(started) => move started,
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            arg.release()
+            bridge.release()
+            fail EngineError.WorkerUnavailable
+        },
+    }
+    let session = BodyOnly { bridge }
+    let stored_ = try raktar_store.open(config_.path, config_.now_ms, mut session)
+    session.release()
+    let outcome = job.join()
+    if stored_ is .Err(error) { fail EngineError.Store(error.clone()) }
+    outcome?
+}
+
+test "standalone and attached startup fail a damaged start flag before cancelling old process work" {
+    provide { TestHost } {
+        for attached in [false, true] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            damage_start(dir.path())?
+            let startup_ = boot(dir.path(), 5)
+            if attached {
+                run_body_check(startup_)?
+            } else {
+                let log = Trace {}
+                let writer = open(startup_, mut log)?
+                defer writer.close(mut log)?
+                check_damaged_start(mut writer, log)?
+            }
+        }
+    }
+}

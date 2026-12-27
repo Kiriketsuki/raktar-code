@@ -1,0 +1,169 @@
+namespace raktar_engine
+
+priv const RECOVERY: str = "recover_on_startup"
+priv const ACCESS_KIND: str = "engine_access"
+priv const ACCESS_KEY: str = "current"
+priv const MS_PER_SECOND: i64 = 1_000
+
+@derive(std.Json)
+priv struct ProviderIdentity {
+    provider_id: str,
+}
+
+priv struct SettingsIndex {
+    reset: i64 = 0,
+    keyboard: i64 = 0,
+    server: i64 = 0,
+    providers: Map<str, i64> = Map.new<str, i64>(),
+}
+
+priv fn provider_id(text: str) -> Option<str> {
+    let .Ok(row) = try std.json.decode<ProviderIdentity>(text) else { return .None }
+    .Some(raktar_messages.trim_text(row.provider_id))
+}
+
+priv fn index_settings(rows: Vec<raktar_store.Event>) -> SettingsIndex {
+    let last = SettingsIndex {}
+    for row in rows {
+        match row.event_type {
+            "settings.reset" => last.reset = row.seq,
+            "settings.keyboard_bindings" | "settings.keyboard_reset" => last.keyboard = row.seq,
+            "settings.server" => last.server = row.seq,
+            "settings.provider_config" => if provider_id(row.payload) is .Some(id) { last.providers.insert(id.clone(), row.seq) },
+            _ => (),
+        }
+    }
+    last
+}
+
+priv fn current_setting(row: raktar_store.Event, last: SettingsIndex) -> bool {
+    match row.event_type {
+        "settings.keyboard_bindings" | "settings.keyboard_reset" => row.seq == last.keyboard,
+        "settings.reset" => row.seq == last.reset,
+        "settings.server" => row.seq > last.reset && row.seq == last.server,
+        "settings.provider_config" => {
+            if row.seq <= last.reset { return false }
+            let .Some(id) = provider_id(row.payload) else { return true }
+            last.providers.lookup(id) == .Some(row.seq)
+        },
+        _ => false,
+    }
+}
+
+priv fn bad_key(row: raktar_store.Event) -> raktar_core.SettingKey {
+    if row.event_type == "settings.server" { return .Server }
+    if row.event_type == PROVIDER_SETTING && provider_id(row.payload) is .Some(id) { return .Provider(id.clone()) }
+    .File
+}
+
+priv fn replay(rows: Vec<raktar_store.Event>) -> raktar_core.CoreState fails { EngineError } {
+    let last = index_settings(rows)
+    let events: Vec<raktar_messages.EventEnvelope> = []
+    let unreadable: Vec<raktar_core.SettingKey> = []
+    let previous = 0i64
+    for row in rows {
+        if row.seq <= previous { fail .InvalidRecord }
+        previous = row.seq
+        let setting = raktar_messages.is_setting_event(row.event_type)
+        if setting && !current_setting(row, last) { continue }
+        // The keyboard file has its own lifetime and cannot reject server settings.
+        let keyboard = row.seq == last.keyboard
+        match try decode_event(row) {
+            .Ok(event) => {
+                if event.payload.is_unknown() && keyboard { continue }
+                if event.payload.is_unknown() { fail .InvalidRecord }
+                events.push(event)
+            },
+            .Err(error) => {
+                if !setting { fail error }
+                if !keyboard { unreadable.push(bad_key(row)) }
+            },
+        }
+    }
+    let state = try { raktar_core.replay_events(events)? } catch { e => fail EngineError.Decision(e) }
+    for bad in unreadable { state = raktar_core.unreadable_setting(state, bad) }
+    state
+}
+
+priv fn restore_access(engine: Engine, seconds: i64) -> raktar_sessions.AccessState fails { EngineError } {
+    let state = raktar_sessions.AccessState {}
+    if engine.current.lookup(ACCESS_KIND, ACCESS_KEY) is .Some(row) {
+        let .Ok(restored) = try raktar_sessions.decode_access(row.record_text, seconds) else { fail EngineError.InvalidRecord }
+        state = restored
+    }
+    if !(exchange(engine.db, .PurgeProofs(seconds))? is .Number(_)) { fail .InvalidRecord }
+    let .Proofs(rows) = exchange(engine.db, .Proofs)? else { fail EngineError.InvalidRecord }
+    for row in rows { state.proofs.insert(row.proof_id.clone(), row.used_at) }
+    state
+}
+
+priv fn sync_setting(
+    snapshot: raktar_store.Snapshot, mut batch: raktar_store.Commit, id: str, move value: raktar_messages.ReadModelRecord,
+) fails { EngineError } {
+    let change = raktar_messages.ReadModelChange.Upsert { key: id.clone(), thread_id: .None, place: .None, record: value }
+    let model = model_change(change, batch.command.accepted_at)?
+    if model is .Upsert(row) && snapshot.lookup(row.kind, id) is .Some(old) && old.record_text == row.record_text { return }
+    batch.changes.push(model)
+}
+
+priv fn sync_settings(engine: Engine, mut batch: raktar_store.Commit) fails { EngineError } {
+    let state = engine.state
+    if state.settings.problem is .Some(problem) {
+        sync_setting(engine.current, mut batch, "server", .SettingsFileProblem(problem.clone()))?
+    } else if engine.current.lookup("settings_file_problem", "server").is_some() {
+        batch.changes.push(.Delete { kind: "settings_file_problem", key: "server" })
+    }
+    if state.rejected || !state.settings.display_name.is_empty() || engine.current.lookup("server_settings", "server").is_some() {
+        sync_setting(engine.current, mut batch, "server", .ServerSettings(state.settings.clone()))?
+    }
+    let active = Set.new<str>()
+    for config in state.configs {
+        let _ = active.insert(config.provider_id.clone())
+        sync_setting(engine.current, mut batch, config.provider_id, .ProviderConfig(config.clone()))?
+    }
+    for row in engine.current.records("provider_config") {
+        if !active.contains(row.key) { batch.changes.push(.Delete { kind: "provider_config", key: row.key.clone() }) }
+    }
+}
+
+priv fn recovery_batch(config: Startup) -> raktar_store.Commit {
+    let cmd = raktar_store.Command {
+        command_id: config.source_id.clone(), command_name: RECOVERY, accepted_at: config.now_ms,
+        target_kind: "thread", target: config.environment_id.clone(),
+    }
+    raktar_store.Commit { command: cmd }
+}
+
+priv fn recover(mut engine: Engine, config: Startup, move changes: raktar_store.Commit)
+    -> Publication fails { EngineError } {
+    let supplied = raktar_core.DecisionFacts { now: config.now_ms, source_id: config.source_id.clone() }
+    let input = current_facts(engine, supplied, .None)?
+    let decision = try { raktar_core.recover_on_startup(engine.state, input)? } catch {
+        e => fail EngineError.Decision(e),
+    }
+    let batch = prepare_batch(engine, changes.command, decision)?
+    batch.linked = changes.linked
+    for change in changes.changes { batch.changes.push(change.clone()) }
+    sync_settings(engine, mut batch)?
+    if batch.events.is_empty() && batch.changes.is_empty() && batch.cancellations.is_empty() &&
+        batch.linked.is_empty() && batch.actions.is_empty() {
+        return Publication {}
+    }
+    let saved = commit(mut engine, move batch)?
+    engine.state = decision.state
+    Publication { events: saved.events }
+}
+
+priv fn startup<O: ?Discard + Observer>(mut engine: Engine, config: Startup, mut observer: O)
+    -> Publication needs { raktar_values.Storage } fails { EngineError } {
+    let page = engine.events(raktar_store.EventRange {})?
+    let batch = recovery_batch(config)
+    let unreadable = migrate_history(engine, mut page.events, mut batch)?
+    engine.state = replay(page.events)?
+    engine.access = restore_access(engine, std.i64.div_floor(config.now_ms, MS_PER_SECOND))?
+    let change = recover(mut engine, config, move batch)?
+    if unreadable { observer.warning(.UnreadableHistory) }
+    if engine.state.rejected { observer.warning(.RejectedSettings) }
+    sweep(engine, mut observer)?
+    change
+}

@@ -101,8 +101,9 @@ jobs:
         run: |
           set -euo pipefail
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
-          # It also runs 53 crypto tests, 52 ACP tests, 114 message tests, 59 store tests and 45 tool key tests.
-          # The sessions package adds 68 tests.
+          # It also runs 53 crypto tests, 52 fake agent tests, 114 message tests and 67 store tests.
+          # The sessions package adds 73 tests.
+          # Run the ACP tests separately and in the workspace.
           # The host package adds 50 tests on Linux. The path package adds 57.
           # The transport package adds 47 tests.
           # The core adds 132 tests.
@@ -113,9 +114,11 @@ jobs:
           # The stream package adds 65 tests.
           # The values package adds 45 tests.
           git_tests=62
-          store_tests=59
+          store_tests=67
+          session_tests=73
           runtime_tests=80
           tool_key_tests=45
+          acp_tests=306
           launch_tests=44
           core_tests=132
           query_tests=77
@@ -127,7 +130,8 @@ jobs:
           view_tests=238
           stream_tests=65
           value_tests=45
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + 68 + 50 + 57 + git_tests + transport_tests + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests))
+          engine_tests=89
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + session_tests + 50 + 57 + git_tests + transport_tests + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests + engine_tests))
           run_tests() {
             local expected=$1
             shift
@@ -146,14 +150,16 @@ jobs:
           if [ -n "$BLOOD_TEST_FILTER" ]; then
             run_tests 1 -k "$BLOOD_TEST_FILTER"
           else
-            # Count 112 guards, 19 parity tests, 29 approval tests and 30 archive tests.
-            verification_tests=190
-            expected_tests=$((expected_tests + verification_tests + runtime_tests + client_tests))
-            run_tests "$verification_tests" raktar_checks
+            # Count 129 guards, 19 parity tests, 29 approval tests and 30 archive tests.
+            verification_tests=207
+            expected_tests=$((expected_tests + verification_tests + runtime_tests + acp_tests + client_tests))
+            run_tests "$verification_tests" raktar_checks --slowest 24
             run_tests "$git_tests" raktar_git
             run_tests "$store_tests" raktar_store
+            run_tests "$session_tests" raktar_sessions
             run_tests "$runtime_tests" raktar_runtime
             run_tests "$tool_key_tests" raktar_tool_keys
+            run_tests "$acp_tests" raktar_provider_acp
             run_tests "$launch_tests" raktar_launch
             run_tests "$core_tests" raktar_core
             run_tests "$query_tests" raktar_queries
@@ -168,6 +174,7 @@ jobs:
             run_tests "$view_tests" raktar_view
             run_tests "$stream_tests" raktar_streams
             run_tests "$value_tests" raktar_values
+            run_tests "$engine_tests" raktar_engine
             # Native UI tests use the pinned host packages in a separate workspace.
             targets=()
             for manifest in */package.blood; do
@@ -360,7 +367,7 @@ jobs:
         working-directory: blood
         run: |
           function Test-BloodPackage([string]$Package, [int]$ExpectedTests) {
-            blood test $Package 2>&1 | Tee-Object -Variable lines
+            blood test $Package @args 2>&1 | Tee-Object -Variable lines
             if ($LASTEXITCODE -ne 0) { throw "Blood tests failed for $Package" }
             $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
             if ($summary -notmatch '\bexecuted=(\d+)\b') {
@@ -374,18 +381,19 @@ jobs:
               throw "Blood ran $executed raktar_checks tests. Expected $ExpectedTests."
             }
           }
-          Test-BloodPackage raktar_checks 190
+          Test-BloodPackage raktar_checks 207 --slowest 24
           Test-BloodPackage windows_host 8
           Test-BloodPackage capture 3
           Test-BloodPackage raktar_addresses 44
           Test-BloodPackage raktar_wire 80
           Test-BloodPackage raktar_crypto 53
           Test-BloodPackage raktar_fake_agent 52
+          Test-BloodPackage raktar_provider_acp 306
           Test-BloodPackage raktar_messages 114
-          Test-BloodPackage raktar_store 59
+          Test-BloodPackage raktar_store 67
           Test-BloodPackage raktar_runtime 78
           Test-BloodPackage raktar_tool_keys 45
-          Test-BloodPackage raktar_sessions 68
+          Test-BloodPackage raktar_sessions 73
           Test-BloodPackage raktar_host 58
           Test-BloodPackage raktar_paths 62
           Test-BloodPackage raktar_git 62
@@ -401,6 +409,7 @@ jobs:
           Test-BloodPackage raktar_view 238
           Test-BloodPackage raktar_streams 65
           Test-BloodPackage raktar_values 45
+          Test-BloodPackage raktar_engine 89
       - name: Run native UI tests on Windows
         working-directory: blood
         env:

@@ -1,0 +1,46 @@
+namespace raktar_engine
+
+// A server can implement the observer without importing internal packages.
+pub bundle Storage = { raktar_values.Storage }
+pub bundle LiveStorage = { raktar_values.LiveStorage }
+
+pub struct Migration {
+    pub step: raktar_store.MigrationReport,
+}
+
+pub linear struct Generation {
+    pub snapshot: raktar_store.Snapshot,
+}
+
+pub fn Generation.share(view_: Generation) -> Generation {
+    Generation { snapshot: view_.snapshot.share() }
+}
+
+pub fn Generation.release(move view_: Generation) {
+    let Generation { snapshot } = move view_
+    snapshot.release()
+}
+
+pub fn Engine.generation(engine: Engine) -> Generation {
+    Generation { snapshot: engine.snapshot() }
+}
+
+priv fn publish<O: ?Discard + Observer>(engine: Engine, change: Publication, mut observer: O) {
+    let view_ = engine.generation()
+    defer view_.release()
+    observer.publish(view_, change)
+}
+
+pub fn decision_facts(now_ms: i64, source_id: str) -> raktar_core.DecisionFacts {
+    raktar_core.DecisionFacts { now: now_ms, source_id: source_id.clone() }
+}
+
+pub fn provider_facts(id: str) -> raktar_core.ProviderFacts {
+    raktar_core.ProviderFacts { provider_id: id.clone() }
+}
+
+pub fn event_range() -> raktar_store.EventRange { raktar_store.EventRange {} }
+
+pub fn provider_directory(root: str) -> str fails { EngineError } {
+    try { raktar_values.values_directory(root)? } catch { e => fail EngineError.Values(e) }
+}

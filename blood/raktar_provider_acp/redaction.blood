@@ -1,0 +1,340 @@
+namespace raktar_provider_acp
+
+priv const REDACTED: str = "[redacted]"
+priv const MESSAGE_UNITS: u64 = 4_096
+// A field name can itself be escaped before the surrounding JSON is quoted.
+priv const KEY_ESCAPE_LAYERS: u64 = 4
+// The final backslash and the Unicode escape suffice to find any encoded space.
+priv const MAX_SPACE_ESCAPE: u64 = 6
+
+pub fn clean_message(message: str, credential: str) -> str {
+    let input = if credential.is_empty() { message.clone() } else { message.replace(credential, REDACTED) }
+    let text = clean_controls(input)
+    let out = ""
+    let quotes: Vec<u64> = []
+    let checked = JsonRun {}
+    let labels: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        let enclosing: Option<u64> = if quotes.is_empty() { .None } else { .Some(quotes[quotes.len() - 1]) }
+        let gap = escaped_space_end(text, at)
+        if web_address(text, at) {
+            let finish = url_end(text, at, enclosing, mut checked)
+            out.push(public_url(text[at..finish]))
+            at = finish
+        } else if gap > at {
+            out.push(text[at..gap])
+            at = gap
+        } else if label_value(text, at, mut labels) is .Some(value) {
+            out.push(text[at..value])
+            out.push(REDACTED)
+            at = marked_value_end(text, at, value, enclosing)
+        } else if (b == ':' || b == '=') && secret_field(text, at) {
+            let value = whitespace_end(text, at + 1)
+            out.push(text[at..value])
+            if b == ':' && field_absent(text, value, enclosing) {
+                at = value
+                continue
+            }
+            out.push(REDACTED)
+            at = marked_value_end(text, at, value, enclosing)
+        } else if std.text.is_ascii_alnum(b) {
+            at = clean_word(text, at, enclosing, mut out)
+        } else {
+            if b == '"' { record_quote(text, at, mut quotes) }
+            let next = at + std.text.scalar_len(b)
+            out.push(text[at..next])
+            at = next
+        }
+    }
+    if trimmed(out).is_empty() { return "The turn failed." }
+    limit_message(move out)
+}
+
+priv fn clean_controls(input: str) -> str {
+    let text = ""
+    for ch in input.chars() {
+        if (ch < 32 && ch != '\t' && ch != '\r' && ch != '\n') || (ch >= 127 && ch <= 159) {
+            text.push(" ")
+        } else {
+            text.push_char(ch)
+        }
+    }
+    text
+}
+
+priv fn word_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_' || b == '-'
+}
+
+// A quote in an escaped JSON string has one backslash. An embedded quote has three.
+priv fn boundary_quote(slashes: u64, opening: u64) -> bool {
+    slashes % (2 * (opening + 1)) == opening
+}
+
+// The same JSON string can be quoted again in a diagnostic or in another JSON value.
+priv fn quote_level(text: str, at: u64) -> u64 {
+    let slashes = at - text.rskip_bytes(at) { b => b == '\\' }
+    let level: u64 = 0
+    while !boundary_quote(slashes, level) { level = 2 * level + 1 }
+    level
+}
+
+priv fn record_quote(text: str, at: u64, mut quotes: Vec<u64>) {
+    let level = quote_level(text, at)
+    while !quotes.is_empty() {
+        let .Ok(active) = try quotes.pop() else { break }
+        if active == level { return }
+        if active < level {
+            quotes.push(active)
+            break
+        }
+    }
+    quotes.push(level)
+}
+
+// A subscript belongs to the key only when it balances before the assignment.
+priv fn subscript_start(text: str, end: u64) -> u64 {
+    let start = end
+    while start > 0 && text.byte(start - 1) == ']' {
+        let at = start - 1
+        let depth: u64 = 1
+        while at > 0 && depth > 0 {
+            at -= 1
+            let b = text.byte(at)
+            if b == '=' || b == '\n' || b == '\r' { return start }
+            if b == ']' { depth += 1 }
+            if b == '[' { depth -= 1 }
+        }
+        if depth > 0 { break }
+        start = at
+    }
+    start
+}
+
+// Read back from the assignment so that spaces and punctuation can belong to a key.
+priv fn field_name(text: str, end: u64) -> view str from { text } {
+    let full = whitespace_start(text, end)
+    let base = subscript_start(text, full)
+    if base == 0 { return text[..full] }
+    let stop = base
+    let quote = text.byte(stop - 1)
+    let quoted = quote == '"' || quote == '\''
+    let opening: u64 = 0
+    if quoted {
+        let end_quote = stop - 1
+        stop = text.rskip_bytes(end_quote) { b => b == '\\' }
+        opening = end_quote - stop
+    }
+    let start = stop
+    while start > 0 {
+        let prev = text.char_start_before(start)
+        let b = text.byte(prev)
+        if quoted && b == quote {
+            let before = text.rskip_bytes(prev) { ch => ch == '\\' }
+            if boundary_quote(prev - before, opening) { break }
+        }
+        if !quoted && b == '\\' && escaped_space_end(text, prev) > prev {
+            start = text.rskip_bytes(prev) { ch => ch == '\\' }
+            continue
+        }
+        if !quoted && b == ']' && start < stop && text.byte(start) == '.' {
+            let sub = subscript_start(text, start)
+            if sub == start { break }
+            start = sub
+            continue
+        }
+        if !quoted && !word_byte(b) && b != '.' && !protocol_space(text.decode_char(prev).c) { break }
+        start = prev
+    }
+    if base == full { text[start..stop] } else { text[start..full] }
+}
+
+priv fn secret_field(text: str, end: u64) -> bool {
+    let key: view str = field_name(text, end)
+    if !key.contains("\\") { return sensitive_name(key) }
+    let name = key.to_owned()
+    for _ in 0..KEY_ESCAPE_LAYERS {
+        let .Ok(decoded) = try std.json.decode<str>("\"$name\"") else { return true }
+        if !decoded.contains("\\") { return sensitive_name(decoded) }
+        name = move decoded
+    }
+    true
+}
+
+priv fn sensitive_name(key: str) -> bool {
+    let compact = ""
+    for ch in key.chars() {
+        if ch != '_' && ch != '-' && ch != '.' && !protocol_space(ch) { compact.push_char(ch) }
+    }
+    let name = compact.ascii_lower_str()
+    if name == "bearer" || name == "basic" { return true }
+    for indicator in ["token", "apikey", "authorization", "credential", "password", "secret"] {
+        if name.contains(indicator) { return true }
+    }
+    false
+}
+
+priv fn escaped_space_end(text: str, start: u64) -> u64 {
+    if text.byte(start) != '\\' { return start }
+    let code = start + 1
+    // JSON quoting doubles a run each time. Scan it only at its first byte.
+    if start == 0 || text.byte(start - 1) != '\\' {
+        code = text.skip_bytes(code) { b => b == '\\' }
+    }
+    if code == text.len() { return start }
+    let b = text.byte(code)
+    if b == 'n' || b == 'r' || b == 't' { return code + 1 }
+    if b == 'u' {
+        for spelling in ["u0020", "u0009", "u000a", "u000d"] {
+            if prefix_at(text, code, spelling) { return code + spelling.len() }
+        }
+    }
+    start
+}
+
+priv fn whitespace_start(text: str, end: u64) -> u64 {
+    let at = end
+    while at > 0 {
+        let prev = text.char_start_before(at)
+        if protocol_space(text.decode_char(prev).c) {
+            at = prev
+            continue
+        }
+        // Use the longest match so that the first backslash cannot become part of the key.
+        let start = if at > MAX_SPACE_ESCAPE { at - MAX_SPACE_ESCAPE } else { 0 }
+        while start < at && escaped_space_end(text, start) != at { start += 1 }
+        if start == at { break }
+        at = text.rskip_bytes(start) { b => b == '\\' }
+    }
+    at
+}
+
+priv fn whitespace_end(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() {
+        let scalar = text.decode_char(at)
+        if protocol_space(scalar.c) {
+            at += scalar.len
+            continue
+        }
+        let next = escaped_space_end(text, at)
+        if next == at { break }
+        at = next
+    }
+    at
+}
+
+priv fn quoted_end(text: str, start: u64) -> u64 {
+    let opening = text.skip_bytes(start) { b => b == '\\' }
+    if opening == text.len() { return text.len() }
+    let quote = text.byte(opening)
+    if quote != '"' && quote != '\'' { return text.len() }
+    let at = opening + 1
+    let slashes: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == quote && boundary_quote(slashes, opening - start) { return at + 1 }
+        slashes = if b == '\\' { slashes + 1 } else { 0 }
+        at += 1
+    }
+    text.len()
+}
+
+// A broken container has no trustworthy end. Hide the rest of the field.
+priv fn container_end(text: str, start: u64) -> u64 {
+    let closing: Vec<u8> = []
+    let at = start
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == '"' || b == '\'' || b == '\\' {
+            let next = escaped_space_end(text, at)
+            at = if next > at { next } else { quoted_end(text, at) }
+            continue
+        }
+        if b == '{' { closing.push('}') }
+        if b == '[' { closing.push(']') }
+        if b == '}' || b == ']' {
+            let .Ok(expected) = try closing.pop() else { return text.len() }
+            if expected != b { return text.len() }
+            if closing.is_empty() { return at + 1 }
+        }
+        at += 1
+    }
+    text.len()
+}
+
+// A colon at the end of a sentence can follow an already masked assignment.
+priv fn field_absent(text: str, start: u64, enclosing: Option<u64>) -> bool {
+    if start == text.len() { return true }
+    let .Some(level) = enclosing else { return false }
+    let end = text.skip_bytes(start) { b => b == '\\' }
+    if end == text.len() || text.byte(end) != '"' || end - start != level { return false }
+    text.skip_bytes(end + 1) { b => b == '\\' || b == '"' } == text.len()
+}
+
+priv fn credential_name(word: str) -> bool {
+    word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic")
+}
+
+// A field can contain a scheme followed by literal or escaped whitespace.
+priv fn credential_start(text: str, start: u64, end: u64) -> u64 {
+    if start > 0 && emphasis(text.byte(start - 1)) {
+        let open = text.rskip_bytes(start) { b => emphasis(b) }
+        if marked_label(text, open, start, true) is .Some(label) { return label.end }
+    }
+    if !credential_name(text[start..end]) { return start }
+    let value = whitespace_end(text, end)
+    if value < text.len() && (text.byte(value) == ':' || text.byte(value) == '=') {
+        return whitespace_end(text, value + 1)
+    }
+    if value > end { value } else { start }
+}
+
+priv fn prefix_at(text: str, start: u64, prefix: str) -> bool {
+    let end = start + prefix.len()
+    end <= text.len() && std.bytes.eq_ignore_ascii_case(text, start, end, prefix)
+}
+
+priv fn clean_word(text: str, start: u64, enclosing: Option<u64>, mut out: str) -> u64 {
+    if prefix_at(text, start, "sk-") {
+        out.push(REDACTED)
+        return marked_value_end(text, start, start, enclosing)
+    }
+    // A scheme can follow a word with no separator. Compound field names are read backwards.
+    let end = start + 1
+    while end < text.len() && std.text.is_ascii_alnum(text.byte(end)) && !web_address(text, end) {
+        end += 1
+    }
+    let value = credential_start(text, start, end)
+    if value > start {
+        out.push(text[start..value])
+        out.push(REDACTED)
+        return marked_value_end(text, start, value, enclosing)
+    }
+    out.push(text[start..end])
+    end
+}
+
+priv fn limit_message(move text: str) -> str {
+    if text.len() <= MESSAGE_UNITS { return text }
+    let at: u64 = 0
+    let units: u64 = 0
+    let cut: u64 = 0
+    while at < text.len() {
+        let end = text.next_grapheme(at)
+        while at < end {
+            let width = std.text.scalar_len(text.byte(at))
+            units += if width == 4 { 2 } else { 1 }
+            at += width
+        }
+        if units > MESSAGE_UNITS {
+            let short = text[..cut].clone()
+            short.push("…")
+            return short
+        }
+        if units < MESSAGE_UNITS { cut = at }
+    }
+    text
+}

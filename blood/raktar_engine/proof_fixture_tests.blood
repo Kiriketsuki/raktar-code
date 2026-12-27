@@ -1,0 +1,48 @@
+namespace raktar_engine
+
+// Fixed public fixtures exercise proof checks without a signing dependency.
+priv const PROOF_HEADER: str = "eyJhbGciOiJFUzI1NiIsInR5cCI6ImRwb3Arand0IiwiandrIjp7ImNydiI6IlAtMjU2Iiwia3R5IjoiRUMiLCJ4Ijoia2JjR2JLMGR3MjBScTNmTFNCY1ZKcVc2OU84RlhIQTYxQmVNN0lSTHJtZyIsInkiOiJLeDA4OEdpVXZMUTFFcXVxTkdrWjZhQ0NyVXphVU5qVjlMSl8zTGh3V2pRIn19"
+
+priv const JOIN_URL: str = "https://example.test/v1/session/remote-start"
+priv fn join_proof() -> str {
+    let payload = "eyJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9leGFtcGxlLnRlc3QvdjEvc2Vzc2lvbi9yZW1vdGUtc3RhcnQiLCJqdGkiOiJlbmdpbmUtam9pbiIsImlhdCI6MTIzNH0"
+    let signature = "510JrlL2s7IAECXs_4nHzyUeXe7lob5BCOwvJc0-r2f7lBQpKZdXzMC9TzR1QL-5sr0PMySHYS3uJWFXVlHoTQ"
+    "$PROOF_HEADER.$payload.$signature"
+}
+
+priv const RENEW_URL: str = "https://example.test/v1/session/renew"
+priv fn renew_proof() -> str {
+    let payload = "eyJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9leGFtcGxlLnRlc3QvdjEvc2Vzc2lvbi9yZW5ldyIsImp0aSI6ImVuZ2luZS1yZW5ldyIsImlhdCI6MTIzNH0"
+    let signature = "Xad0htJHMmq_blBuydNsWa2fx_HEMqKoDlQq08VBtMSR0gDv09TkRujZjH5BEc561G8GkxAcE61sdoTsHWuyIg"
+    "$PROOF_HEADER.$payload.$signature"
+}
+
+priv const ISSUE_URL: str = "https://example.test/v1/session/pass"
+priv fn issue_proof() -> str {
+    let payload = "eyJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9leGFtcGxlLnRlc3QvdjEvc2Vzc2lvbi9wYXNzIiwianRpIjoiZW5naW5lLWlzc3VlIiwiaWF0IjoxMjM0LCJhdGgiOiJiQjFqdTlxME44VkRhTXU5aUlhb2hxZWEyWGNwZmlaZTZfSDE5ZkFWTTdrIn0"
+    let signature = "y1ws_ePpG9J8yinbuuGi1sGZXVXv-qpjmJ4vfKLVRX8nofyn-eNKutkObH5qfwGz2g1BL4qiYzUfHO2tYfHqgA"
+    "$PROOF_HEADER.$payload.$signature"
+}
+
+priv const SOCKET_URL: str = "wss://example.test/v1/socket"
+priv fn socket_proof() -> str {
+    let payload = "eyJodG0iOiJHRVQiLCJodHUiOiJ3c3M6Ly9leGFtcGxlLnRlc3QvdjEvc29ja2V0IiwianRpIjoiZW5naW5lLXNvY2tldCIsImlhdCI6MTIzNCwiYXRoIjoiZzc3Z2N2dlRRajkwZ2Z3V09DRmphdGpQdHotdThOMEZnZk9YbnFESE1iayJ9"
+    let signature = "LuV61uk7v9bBPFOaziJuc_6whq-jjel1vvxb3r3ORc70-qnSTD2xuvh8NwxS5fytA2szKdp6qs97a-f_I3hhNw"
+    "$PROOF_HEADER.$payload.$signature"
+}
+
+// The read proof is bound to the session from Draw(7) at NOW_MS.
+priv const READER_HEADER: str = "eyJhbGciOiJFUzI1NiIsInR5cCI6ImRwb3Arand0IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiWHpKLW4yd3hId0xKRlZXaXpaa054QkdDT2F0emVIdkoxVTBndDF5ZGNHdyIsInkiOiJUQkJCOWNWbVlzUnZWTVZVUzEwZVdaUy1kLUUyZS1UZWhxUzJ0a1R2Y0lrIn19"
+priv const READER_URL: str = "https://example.test/v1/session/own"
+
+priv fn reader_start_proof() -> str {
+    let payload = "eyJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9leGFtcGxlLnRlc3QvdjEvc2Vzc2lvbi9yZW1vdGUtc3RhcnQiLCJqdGkiOiJyZWFkZXItc3RhcnQiLCJpYXQiOjEyMzR9"
+    let signature = "u5iAzjjg5uXGux5Fi-lyt0lW-63NRYOVfpy6WNSE-U0d7Ldgz7xihRHqh4bniV5wYDaFJNZRRh8wMhp8TaxHjQ"
+    "$READER_HEADER.$payload.$signature"
+}
+
+priv fn reader_own_proof() -> str {
+    let payload = "eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL2V4YW1wbGUudGVzdC92MS9zZXNzaW9uL293biIsImp0aSI6InJlYWRlci1vd24iLCJpYXQiOjEyMzQsImF0aCI6IjNFdjRESGRIUFJNUG9ONkd1a0FZX3BpN0lVQUY1cVdKSFJLNmtVUnZub0UifQ"
+    let signature = "x-ZM7HtGyV-yqIwqlGZkxpN5xWVi1rwNo3FvUmT1XbcA2igmAWZl2iF291zlrwpB9p1JHXI_xU155sO9qRbXEw"
+    "$READER_HEADER.$payload.$signature"
+}

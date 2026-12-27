@@ -1,0 +1,160 @@
+namespace raktar_engine
+
+priv const NOW_MS: i64 = 1_234_000
+
+priv layer Draw(seed: u8): std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } { Vec.filled<u8>(n, seed) }
+}
+
+priv fn fresh_session(seed: u8) -> raktar_sessions.FreshSession fails { EngineError } {
+    provide { Draw(seed) } {
+        let .Ok(fresh) = try raktar_sessions.FreshSession.generate() else { fail EngineError.InvalidRequest }
+        fresh
+    }
+}
+
+priv fn fresh_token(seed: u8) -> raktar_sessions.FreshToken fails { EngineError } {
+    provide { Draw(seed) } {
+        let .Ok(fresh) = try raktar_sessions.FreshToken.generate() else { fail EngineError.InvalidRequest }
+        fresh
+    }
+}
+
+priv fn local_request(seed: u8) -> AccessRequest fails { EngineError } {
+    let tag = std.crypto.hmac_sha256("fixture", "raktar/startup/v1/0")
+    AccessRequest.Local("fixture", std.enc.base64_str(tag, .UrlNoPad), fresh_session(seed)?)
+}
+
+priv fn local(mut writer: Engine, mut log: Trace, seed: u8 = 1)
+    -> raktar_sessions.Credentials fails { EngineError } {
+    let request = local_request(seed)?
+    let .Local(reply) = writer.apply_access("local-$seed", NOW_MS, move request, mut log)? else {
+        fail EngineError.InvalidRecord
+    }
+    raktar_sessions.Credentials { session_token: reply.session_token }
+}
+
+priv fn invite(mut writer: Engine, caller: raktar_sessions.Credentials, mut log: Trace, seed: u8 = 5)
+    -> raktar_sessions.InvitationReply fails { EngineError } {
+    let fresh = provide { Draw(seed) } {
+        try { raktar_sessions.FreshInvitation.generate()? } catch { _ => fail EngineError.InvalidRequest }
+    }
+    let request = AccessRequest.Invite(caller.clone(), raktar_sessions.InvitationInput {}, fresh)
+    let .Invitation(reply) = writer.apply_access("invite-$seed", NOW_MS, move request, mut log)? else {
+        fail EngineError.InvalidRecord
+    }
+    reply
+}
+
+priv fn join_request(code: str, seed: u8 = 2, order: raktar_sessions.StartOrder = .Ordered)
+    -> AccessRequest fails { EngineError } {
+    let request = raktar_sessions.RemoteStart {
+        invitation_code: code.clone(), proof: .Some(join_proof()), url: JOIN_URL,
+    }
+    .Join(request, fresh_session(seed)?, order)
+}
+
+priv fn joined(mut writer: Engine, manager: raktar_sessions.Credentials, mut log: Trace)
+    -> raktar_sessions.Credentials fails { EngineError } {
+    let invitation = invite(mut writer, manager, mut log)?
+    let request = join_request(invitation.invitation_code)?
+    let .Remote(reply) = writer.apply_access("join", NOW_MS, move request, mut log)? else {
+        fail EngineError.InvalidRecord
+    }
+    raktar_sessions.Credentials { session_token: reply.session_token }
+}
+
+priv fn issue_pass(mut writer: Engine, caller: raktar_sessions.Credentials, mut log: Trace)
+    -> raktar_sessions.SocketRequest fails { EngineError } {
+    let request = AccessRequest.Pass(caller.clone(), fresh_token(3)?)
+    let .Pass(reply) = writer.apply_access("pass", NOW_MS, move request, mut log)? else {
+        fail EngineError.InvalidRecord
+    }
+    raktar_sessions.SocketRequest { pass: reply.pass, url: SOCKET_URL }
+}
+
+test "a desktop can open thirty two sockets then replace its session and close its sockets" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let caller = local(mut writer, mut log)?
+        let pass = issue_pass(mut writer, caller, mut log)?
+        let id = writer.access.sessions[0].access_session_id.clone()
+        let (snapshot, stream) = writer.subscribe_access(id, NOW_MS)?
+        assert snapshot.sessions.len() == 1 && !snapshot.sessions[0].connected
+        for i in 0u64..32 {
+            let result = writer.apply_access("socket-$i", NOW_MS, .Open(pass.clone()), mut log)?
+            assert result is .Socket(grant) && grant.access_session_id == id
+            assert (try stream.encode(log.updates[i + 1])).is_ok()
+        }
+        let failed = try writer.apply_access("extra", NOW_MS, .Open(pass.clone()), mut log)
+        assert failed is .Err(.Access(error)) && error.contains("too-many-sockets")
+        assert writer.record("extra")?.is_none() && writer.access.sessions[0].open_socket_count == 32
+        let _ = writer.apply_access("close", NOW_MS, .Close(id.clone()), mut log)?
+        assert writer.access.sessions[0].open_socket_count == 31
+        let _ = local(mut writer, mut log, 4)?
+        assert log.closed == [id.clone()] && (try writer.access_snapshot(id, NOW_MS)).is_err()
+        let result = writer.apply_access("own", NOW_MS, .Own(caller), mut log)?
+        assert result is .Own(own) && !own.authenticated
+        assert (try writer.apply_access("old", NOW_MS, .Open(pass), mut log)).is_err()
+    }
+}
+
+test "a replay spends a fresh invitation after restart and publishes only its removal" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let invitation = {
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let manager = local(mut writer, mut log)?
+            let _ = joined(mut writer, manager, mut log)?
+            invite(mut writer, manager, mut log, 6)?
+        }
+        let _ = {
+            let log = Trace {}
+            let writer = open(boot(dir.path(), NOW_MS), mut log)?
+            defer writer.close(mut log)?
+            assert writer.access.sessions.len() == 2 && writer.access.proofs.len() == 1
+            let again = join_request(invitation.invitation_code, 7)?
+            let failure = try writer.apply_access("replay", NOW_MS, move again, mut log)
+            assert failure is .Err(.Access(error)) && error.contains("proof-replayed")
+            assert log.generations.len() == 2 && log.updates.len() == 1 && log.events.is_empty()
+            assert log.updates[0].change is .InvitationRemoved(id) && id == invitation.invitation_id
+        }
+        let log = Trace {}
+        let writer = open(boot(dir.path(), NOW_MS + 1), mut log)?
+        defer writer.close(mut log)?
+        let again = join_request(invitation.invitation_code, 7)?
+        let failure = try writer.apply_access("try", NOW_MS, move again, mut log)
+        assert failure is .Err(.Access(error)) && error.contains("invalid-invitation")
+        assert writer.access.sessions.len() == 2 && log.generations.len() == 1
+    }
+}
+
+test "a failed store write discards both spends and validation errors leave an invitation open" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let manager = local(mut writer, mut log)?
+        let invitation = invite(mut writer, manager, mut log)?
+        let request = join_request(invitation.invitation_code)?
+        let .Join(invalid, fresh, order) = request.clone() else { fail EngineError.InvalidRequest }
+        invalid.proof = .None
+        let refused = try writer.apply_access("invalid", NOW_MS, .Join(invalid, fresh, order), mut log)
+        assert refused is .Err(.Access(_)) && writer.record("invalid")?.is_none()
+        let conflict = try writer.apply_access("local-1", NOW_MS, request.clone(), mut log)
+        assert conflict is .Err(.Store(.Conflict)) && writer.access.proofs.is_empty()
+        assert writer.access.invitations[0].status is .Open && log.generations.len() == 3
+        let _ = writer.apply_access("fresh", NOW_MS, move request, mut log)?
+        assert writer.access.proofs.len() == 1 && writer.access.invitations[0].status is .Spent
+        assert log.updates.len() == 4 && log.generations.len() == 4
+    }
+}

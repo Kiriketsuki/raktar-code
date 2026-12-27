@@ -2,7 +2,7 @@ Package {
     name: "raktar_transport"
     version: "0.1.0"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
-    test_caps: []
+    test_caps: [.Env]
     ffi: Ffi { symbols: ["getpeername", "getsockname", "WSAGetLastError"] }
     deps: [
         Dep { name: "raktar_addresses", caps: [] }

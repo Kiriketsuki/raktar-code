@@ -41,6 +41,13 @@ pub fn provider_facts(id: str) -> raktar_core.ProviderFacts {
 
 pub fn event_range() -> raktar_store.EventRange { raktar_store.EventRange {} }
 
+pub fn Engine.latest_thread_sequence(mut engine: Engine, thread: str) -> i64 fails { EngineError } {
+    let id = checked_id(thread)?
+    let .Number(seq) = exchange(engine.db, .LatestStreamSequence(id))? else { fail .InvalidRecord }
+    if seq < 0 { fail .InvalidRecord }
+    seq
+}
+
 pub fn provider_directory(root: str) -> str fails { EngineError } {
     try { raktar_values.values_directory(root)? } catch { e => fail EngineError.Values(e) }
 }

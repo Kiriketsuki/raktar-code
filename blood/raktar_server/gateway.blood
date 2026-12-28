@@ -1,0 +1,148 @@
+namespace raktar_server
+
+priv const WAIT_POLL_MS: u64 = 25
+priv const PROBE_MS: u64 = 1
+
+priv enum Stage {
+    Incoming,
+    Wait(raktar_tools.WaitState, u64),
+    Write(raktar_tools.CommandIntent, raktar_engine.Admission),
+}
+
+priv struct PendingTool {
+    call: raktar_tools.Call,
+    stage: Stage = .Incoming,
+}
+
+priv struct Gateway {
+    endpoint: raktar_tools.Endpoint,
+    pending: Map<u64, PendingTool> = Map.new<u64, PendingTool>(),
+    queued: Map<u64, u64> = Map.new<u64, u64>(),
+    repeats: Map<str, raktar_tools.Prior> = Map.new<str, raktar_tools.Prior>(),
+}
+
+priv fn new_gateway() -> Gateway fails { raktar_engine.EngineError } {
+    let .Ok(endpoint) = try raktar_tools.Endpoint.new() else { fail .WorkerUnavailable }
+    Gateway { endpoint }
+}
+
+priv fn tool_response(move response: raktar_tools.Response) -> Reply needs { std.sys.Stdio } {
+    if response.warning is .Some(category) {
+        std.sys.Stdio.eprintln("Rejected a session tool request (${std.Name.name(category)}).")
+    }
+    let result = Reply { status: response.status.to_u16(), body: move response.body }
+    for header in move response.headers { result.headers.push((move header.name, move header.value)) }
+    result
+}
+
+priv fn park(mut gateway: Gateway, client: u64, move call: raktar_tools.Call, move stage: Stage,
+    delay: u64 = PROBE_MS) -> Reply {
+    gateway.pending.insert(client, PendingTool { call, stage })
+    Reply { poll_ms: delay }
+}
+
+priv fn open_tool(mut service: Service, client: u64, input: raktar_tools.Request)
+    -> Reply needs { Workers } {
+    let .Ok(id) = try fresh_id() else { return Reply { status: 500 } }
+    let action = service.gateway.endpoint.handle(
+        mut service.keys.store, input, service.id, reading(raktar_provider.Time.now()), id,
+    )
+    match move action {
+        .Reply(response) => tool_response(move response),
+        .Dispatch(call) => park(mut service.gateway, client, move call, .Incoming),
+        .Queued(ticket) => {
+            service.gateway.queued.insert(client, ticket)
+            Reply { poll_ms: WAIT_POLL_MS }
+        },
+    }
+}
+
+priv fn wake_tool(mut gateway: Gateway, move next: Option<raktar_tools.Call>) {
+    while move next.take() is .Some(call) {
+        for (id, ticket) in gateway.queued.entries() {
+            if ticket != call.ticket { continue }
+            let _ = gateway.queued.remove(id)
+            gateway.pending.insert(id, PendingTool { call })
+            return
+        }
+        next = gateway.endpoint.abandon(move call)
+    }
+}
+
+priv fn abandon_tool(mut gateway: Gateway, move call: raktar_tools.Call) -> Reply {
+    let next = gateway.endpoint.abandon(move call)
+    wake_tool(mut gateway, move next)
+    Reply { close: true }
+}
+
+priv fn finish_tool(mut service: Service, move call: raktar_tools.Call,
+    move outcome: Result<std.json.Value, raktar_tools.Failure>) -> Reply needs { std.sys.Stdio } {
+    let guard = service.keys.store.credential_filter()
+    let result = service.gateway.endpoint.complete(move call, outcome, .Some(move guard))
+    wake_tool(mut service.gateway, move result.wake)
+    tool_response(move result.response)
+}
+
+priv fn plan_tool(service: Service, call: raktar_tools.Call, stage: Stage, start: u64)
+    -> raktar_tools.Plan needs { std.sys.Clock, std.Log } fails { raktar_tools.Failure } {
+    let data = tool_snapshot(service, call.intent)?
+    if stage is .Wait(wait, _) {
+        let elapsed = (raktar_host.now_ns() - start).to_f64() / 1_000_000.0
+        return wait.poll(data, elapsed, true)?
+    }
+    let trace = call.trace()
+    let span = std.Log.span("${trace.method}.${std.Name.name(trace.tool)}")
+    defer span.end()
+    let previous = prior_call(service.gateway, raktar_tools.repeat_key(call.caller, call.intent))
+    let plan = call.plan(data, previous)?
+    if plan is .Execute(intent) { return raktar_tools.recheck(intent, data, previous)? }
+    move plan
+}
+
+priv fn drive_tool(mut service: Service, client: u64, move pending: PendingTool) -> Reply needs { Workers } {
+    let PendingTool { call, stage } = move pending
+    let start = if stage is .Wait(_, since) { since } else { raktar_host.now_ns() }
+    let plan = match try plan_tool(service, call, stage, start) {
+        .Ok(value) => value,
+        .Err(error) => return finish_tool(mut service, move call, .Err(move error)),
+    }
+    match move plan {
+        .Answer(result) => finish_tool(mut service, move call, .Ok(move result)),
+        .Disconnected => abandon_tool(mut service.gateway, move call),
+        .Waiting(wait) => park(mut service.gateway, client, move call, .Wait(move wait, start), WAIT_POLL_MS),
+        .Join(_) => park(mut service.gateway, client, move call, .Incoming, WAIT_POLL_MS),
+        .Execute(intent) => admit_tool(mut service, client, move call, move intent),
+    }
+}
+
+priv fn continue_tool(mut service: Service, client: u64, connected: bool) -> Reply needs { Workers } {
+    let .Some(pending) = service.gateway.pending.remove(client) else {
+        if connected && service.gateway.queued.lookup(client).is_some() { return Reply { poll_ms: WAIT_POLL_MS } }
+        if service.gateway.queued.remove(client) is .Some(ticket) && !service.gateway.endpoint.cancel_queued(ticket) {
+            service.log.fatal = true
+        }
+        return Reply { close: true }
+    }
+    if pending.stage is .Write(intent, admission) {
+        return resolve_write(mut service, move pending.call, intent, admission, connected)
+    }
+    if !connected { return abandon_tool(mut service.gateway, move pending.call) }
+    drive_tool(mut service, client, move pending)
+}
+
+priv fn close_gateway(mut service: Service) needs { std.sys.Stdio } {
+    for ticket in service.gateway.queued.values_view() {
+        if !service.gateway.endpoint.cancel_queued(ticket) { service.log.fatal = true }
+    }
+    service.gateway.queued.clear()
+    for id in service.gateway.pending.keys() {
+        let .Some(pending) = service.gateway.pending.remove(id) else { continue }
+        if move pending.stage is .Write(_, admission) {
+            if (try service.engine.withdraw_call(move admission)).is_err() {
+                std.sys.Stdio.eprintln("The server could not withdraw a pending message.")
+                service.log.fatal = true
+            }
+        }
+        let _ = abandon_tool(mut service.gateway, move pending.call)
+    }
+}

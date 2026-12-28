@@ -25,6 +25,9 @@ priv fn file_error<Msg>(mut v: ui.View<Msg>, book: ThreadFiles, file: raktar_vie
 
 priv fn preview_view<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel,
     tab: raktar_view.PreviewTab, p: raktar_ui_base.Palette, send: fn(FileEvent) -> Msg) {
+    if tab.pending is .Some(_) && tab.state is .Loaded { .. } | .Empty {
+        label(mut v, "refresh", "Refreshing file", p.muted, .Caption)
+    }
     match tab.state {
         .Loading => label(mut v, "loading", "Loading file", p.muted),
         .ScopeDenied => label(mut v, "denied", DENIED, p.warning),
@@ -33,7 +36,6 @@ priv fn preview_view<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel,
         .Loaded { truncated, .. } => {
             tool_row(mut v, files, tab.wrap, if truncated { "" } else { "Copy contents" }, p, send)
             if truncated { label(mut v, "limit", "Only the first 1 MiB is available.", p.warning, .Caption) }
-            if tab.pending is .Some(_) { label(mut v, "refresh", "Refreshing file", p.muted, .Caption) }
             scroll_body(mut v, files, true, p, send)
         },
     }

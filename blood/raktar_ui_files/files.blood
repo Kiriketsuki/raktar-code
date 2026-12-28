@@ -58,6 +58,7 @@ pub struct FileEvent {
 
 priv struct Place {
     offset: f32 = 0.0,
+    point: Option<SourcePoint> = .None,
     horizontal: u64 = 0,
     target: Option<u64> = .None,
     center: bool = false,
@@ -133,7 +134,8 @@ priv fn install(mut files: WorkPanel, move update: raktar_view.PanelUpdate) -> O
     if update.state.tabs.len() > files.threads[index].places.len() {
         files.threads[index].places.push(Place {})
     }
-    if page is .Some(i) && update.state.tabs[i] is .Diff(tab) && !(tab.state is .Rendered(_) | .Raw(_)) {
+    // A partial response with no patch also has the NoChange state.
+    if page is .Some(i) && update.state.tabs[i] is .Diff(tab) && tab.state is .Loading | .Failed(_) | .ScopeDenied {
         files.threads[index].record_path = ""
         files.threads[index].patch = Patch {}
     }

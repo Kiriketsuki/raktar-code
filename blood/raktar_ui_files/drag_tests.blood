@@ -1,0 +1,90 @@
+namespace raktar_ui_files
+
+priv fn thumb() -> ui.Id { body().child("track").child("thumb") }
+
+priv fn start_thumb(mut scene: ui.Scene<Message>, mut app: Sample) -> (f32, f32) {
+    let rect = bounds(scene, thumb())
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.5
+    deliver(mut scene, mut app, .Down { x, y })
+    assert scene.pressed() == thumb()
+    (x, y)
+}
+
+priv fn drag_thumb(mut scene: ui.Scene<Message>, mut app: Sample) {
+    let (x, y) = start_thumb(mut scene, mut app)
+    let viewport = body().child("viewport")
+    deliver(mut scene, mut app, .Move { x, y: y + 50.0 })
+    let first = scene.scroll_of(viewport)
+    assert first > 0.0 && scene.pressed() == thumb()
+    deliver(mut scene, mut app, .Move { x, y: y + 80.0 })
+    let second = scene.scroll_of(viewport)
+    assert second > first && scene.pressed() == thumb()
+    deliver(mut scene, mut app, .Up { x, y: y + 80.0 })
+    assert scene.scroll_of(viewport) == second && scene.pressed().is_none()
+}
+
+test "a preview thumb follows a drag through consecutive layout passes" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1250.0, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "long.txt")
+    loaded(mut scene, mut app, numbered(250))
+    drag_thumb(mut scene, mut app)
+}
+
+test "a diff thumb follows a drag through consecutive layout passes" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1250.0, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    changes(mut scene, mut app)
+    let patch = "@@ -0,0 +1,250 @@\n"
+    for i in 1..251 { patch.push("+line $i\n") }
+    reply(mut scene, mut app, .Diff(example_diff(patch)))
+    drag_thumb(mut scene, mut app)
+}
+
+test "a resize or replacement tab cancels a thumb press before release" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1250.0, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "first.txt")
+    loaded(mut scene, mut app, numbered(250))
+    let (x, y) = start_thumb(mut scene, mut app)
+    deliver(mut scene, mut app, .Resize { width: 850.0, height: 640.0 })
+    assert scene.pressed().is_none()
+    deliver(mut scene, mut app, .Up { x, y: y + 70.0 })
+    assert scene.scroll_of(body().child("viewport")) == 0.0
+    let (next_x, next_y) = start_thumb(mut scene, mut app)
+    preview(mut scene, mut app, "second.txt")
+    loaded(mut scene, mut app, numbered(250))
+    assert scene.pressed().is_none()
+    deliver(mut scene, mut app, .Up { x: next_x, y: next_y + 70.0 })
+    assert scene.scroll_of(body().child("viewport")) == 0.0
+}
+
+test "canceling a live drag cannot scroll another preview at the same control address" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1360.0, 620.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "destination", .Some(120))
+    loaded(mut scene, mut app, numbered(250))
+    let viewport = body().child("viewport")
+    let saved = scene.scroll_of(viewport)
+    assert saved > 0.0
+    preview(mut scene, mut app, "start")
+    loaded(mut scene, mut app, numbered(250))
+    let (x, y) = start_thumb(mut scene, mut app)
+    deliver(mut scene, mut app, .Move { x, y: y + 50.0 })
+    assert scene.is_dragging() && scene.scroll_of(viewport) > 0.0
+    preview(mut scene, mut app, "destination", .Some(120))
+    assert !scene.is_dragging() && scene.scroll_of(viewport) == saved
+    deliver(mut scene, mut app, .Up { x, y: y + 80.0 })
+    assert scene.scroll_of(viewport) == saved
+    loaded(mut scene, mut app, numbered(250))
+    assert scene.scroll_of(viewport) == saved
+}

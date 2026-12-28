@@ -26,6 +26,7 @@ priv fn open_preview(mut files: WorkPanel, target: raktar_view.PathReference,
         files.threads[slot].places[index].target = target.line
         files.threads[slot].places[index].center = target.line is .Some(_)
         files.threads[slot].places[index].horizontal = 0
+        files.threads[slot].places[index].point = .None
         if target.line is .None { files.threads[slot].places[index].offset = 0.0 }
     }
     move output

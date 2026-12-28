@@ -29,6 +29,7 @@ priv fn preview_result(mut place: Place, reply: FileReply, local: bool) -> Optio
         .Failed { reason, resolved } => {
             place.attempted = if withheld(reason, local) { .None } else { resolved.clone() }
             place.offset = 0.0
+            place.point = .None
             place.horizontal = 0
             place.center = place.target is .Some(_)
             .Some(.Failed(if reason.is_empty() { "file-access-failed" } else { reason.clone() }))
@@ -41,6 +42,20 @@ priv fn preview_result(mut place: Place, reply: FileReply, local: bool) -> Optio
             .Some(.Text { text: text.clone(), truncated: truncated || end < contents.len() })
         },
     }
+}
+
+// The text area treats a bare carriage return as a line break. Copy contents uses the original bytes.
+priv fn align_target(mut book: ThreadFiles, index: u64) {
+    let .Some(target) = book.places[index].target else { return }
+    let .Preview(file) = book.state.tabs[index] else { return }
+    let .Loaded { text, .. } = file.state else { return }
+    let count = if text.contains("\r") { diff.line_count(text.replace("\r\n", "\n").replace("\r", "\n")) }
+        else { diff.line_count(text) }
+    let line = std.num.clamp(target, 1u64, count)
+    if file.line == .Some(line) { return }
+    let shown = file.clone()
+    shown.line = .Some(line)
+    book.state.tabs[index] = .Preview(move shown)
 }
 
 priv fn kind_name(kind: ChangeKind) -> str {
@@ -75,6 +90,7 @@ priv fn receive_tab(mut book: ThreadFiles, i: u64, request: raktar_view.PanelRea
             if tab.pending != .Some(generation) || path != tab.path { return false }
             let .Some(reply) = preview_result(mut book.places[i], result, book.local) else { return false }
             book.state = book.state.receive_preview(generation, reply)
+            align_target(mut book, i)
         },
         .Diff { generation, path, ignore_whitespace, .. } => {
             let .Diff(tab) = book.state.tabs[i] else { return false }

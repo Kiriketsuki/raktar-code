@@ -23,7 +23,7 @@ priv fn belongs<Msg>(scene: ui.Scene<Msg>, root: ui.Id, target: ui.Id) -> bool {
     node >= start && node < decl.end[start.to_u64()]
 }
 
-priv fn remember<Msg>(mut input: PanelInput, scene: ui.Scene<Msg>, root: ui.Id) {
+priv fn remember<Msg>(mut input: PanelInput, scene: ui.Scene<Msg>, root: ui.Id, same_track: bool) {
     let current = scene.focused()
     if input.inside && input.next == .Keep && (current.is_none() || scene.control(current) is .None) {
         input.next = .Panel
@@ -31,8 +31,10 @@ priv fn remember<Msg>(mut input: PanelInput, scene: ui.Scene<Msg>, root: ui.Id) 
     input.inside = belongs(scene, dock_id(root), current)
     let pressed = scene.pressed()
     let rect = scene.rect_of(pressed).unwrap_or(ui.Rect.zero())
-    if pressed == input.pressed && !pressed.is_none() && (rect != input.rect || scene.control(pressed) is .None) {
-        input.cancel = true
+    if pressed == input.pressed && !pressed.is_none() {
+        let thumb = pressed == body_id(root).child("track").child("thumb")
+        let moved = if thumb { !same_track } else { rect != input.rect }
+        if moved || scene.control(pressed) is .None { input.cancel = true }
     }
     let own = pressed == toggle_id(root) || belongs(scene, dock_id(root), pressed)
     input.pressed = if own { pressed } else { ui.Id.none() }
@@ -60,13 +62,31 @@ priv fn store_offset(mut files: WorkPanel) {
     if !visible(files) || files.restore || files.sheet.rows.is_empty() { return }
     let slot = files.index
     let .Some(i) = files.threads[slot].state.active_tab else { return }
-    files.threads[slot].places[i].offset = files.metrics.offset
+    save_position(mut files.threads[slot].places[i], files.sheet, files.metrics)
+}
+
+priv fn resize_sheet(mut files: WorkPanel, width: f32, advance: f32) {
+    let slot = files.index
+    let next = build_sheet(files.threads[slot], width, advance)
+    if next.area.read_only && files.sheet.area.read_only && files.sheet.text == next.text {
+        let selection = files.sheet.area.target().selection
+        next.area.select(selection.anchor, selection.caret)
+        next.area.focused = files.sheet.area.focused
+    }
+    if files.threads[slot].state.active_tab is .Some(i) {
+        let limit = next.widest.saturating_sub(next.columns)
+        let at = files.threads[slot].places[i].horizontal
+        files.threads[slot].places[i].horizontal = std.num.min(at, limit)
+    }
+    files.sheet = move next
+    files.restore = true
 }
 
 pub fn WorkPanel.sync_layout<Msg>(mut files: WorkPanel, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
-    remember(mut files.focus, scene, root)
-    let changed = files.advance_hints(scene, 0)
     let next = raktar_ui_base.measure_scroll(scene, body_id(root))
+    let same_track = next.viewport == files.metrics.viewport && next.content == files.metrics.content
+    remember(mut files.focus, scene, root, same_track)
+    let changed = files.advance_hints(scene, 0)
     if next != files.metrics {
         files.metrics = next
         changed = true
@@ -75,14 +95,7 @@ pub fn WorkPanel.sync_layout<Msg>(mut files: WorkPanel, mut scene: ui.Scene<Msg>
         let measure = scene.rect_of(root.child("advance")).unwrap_or(ui.Rect.zero())
         let advance = if measure.w > 0.0 { measure.w } else { FALLBACK_ADVANCE }
         if files.sheet.width != next.viewport.w || files.sheet.advance != advance {
-            let slot = files.index
-            files.sheet = build_sheet(files.threads[slot], next.viewport.w, advance)
-            if files.threads[slot].state.active_tab is .Some(i) {
-                let limit = files.sheet.widest.saturating_sub(files.sheet.columns)
-                let at = files.threads[slot].places[i].horizontal
-                files.threads[slot].places[i].horizontal = std.num.min(at, limit)
-            }
-            files.restore = true
+            resize_sheet(mut files, next.viewport.w, advance)
             changed = true
         }
         store_offset(mut files)
@@ -97,15 +110,16 @@ priv fn restore_position<Msg>(mut files: WorkPanel, scene: ui.Scene<Msg>, root: 
     let slot = files.index
     let i = files.threads[slot].state.active_tab?
     let place = files.threads[slot].places[i]
-    let offset = place.offset
+    let maximum = files.metrics.maximum()
+    let offset = reflow_offset(files.sheet, place, maximum)
     if place.center && files.sheet.target_row is .Some(line) &&
         files.threads[slot].state.tabs[i] is .Preview(raktar_view.PreviewTab { pending: .None, .. }) {
         offset = GAP + (line.to_f32() + 0.5) * ROW_HEIGHT - files.metrics.viewport.h * 0.5
         files.threads[slot].places[i].center = false
     }
-    let maximum = files.metrics.maximum()
     offset = std.f32.clamp(offset, 0.0, maximum)
-    files.threads[slot].places[i].offset = offset
+    let restored = raktar_ui_base.ScrollMetrics { offset, ..files.metrics }
+    save_position(mut files.threads[slot].places[i], files.sheet, restored)
     if maximum == 0.0 { return .None }
     let request = raktar_ui_base.ScrollRequest { area: body_id(root), step: .Fraction(offset / maximum) }
     request.input(scene)

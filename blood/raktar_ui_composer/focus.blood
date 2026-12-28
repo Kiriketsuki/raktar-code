@@ -1,0 +1,133 @@
+namespace raktar_ui_composer
+
+@derive(Copy, Eq)
+priv enum FocusRequest { None, Editor, Menu }
+
+priv struct Focus {
+    priv request: FocusRequest = .None,
+    priv last: ui.Id = ui.Id.none(),
+    priv pressed: ui.Id = ui.Id.none(),
+    priv captured: ui.Rect = ui.Rect.zero(),
+    priv revision: u64 = 0,
+    priv cancel: bool = false,
+    priv reveal: bool = false,
+    priv metrics: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    priv scroll: Option<raktar_ui_base.ScrollRequest> = .None,
+}
+
+priv fn editor_scroll(root: ui.Id) -> ui.Id {
+    root.child("body").child("form").child("text").child("scroll")
+}
+
+pub fn composer_field(root: ui.Id) -> ui.Id {
+    let item = editor_scroll(root).child("viewport").child("content").child("composer")
+    raktar_ui_base.area_field(item)
+}
+
+priv fn menu_item(root: ui.Id, index: u64) -> ui.Id {
+    root.child("layer").child("popup").child("list").child("viewport").child("content").child("item-$index").child("pick")
+}
+
+priv fn inside<Msg>(scene: ui.Scene<Msg>, scope: ui.Id, target: ui.Id) -> bool {
+    if target.is_none() { return false }
+    let nodes = scene.slab.v.decl
+    let .Some(first) = nodes.find(scope) else { return false }
+    let .Some(item) = nodes.find(target) else { return false }
+    item >= first && item < nodes.end[first.to_u64()]
+}
+
+// The native scene resolves a press against the release frame. Do not reuse it for a changed control.
+priv fn remember_press<Msg>(mut state: Composer, scene: ui.Scene<Msg>, root: ui.Id) {
+    let pressed = scene.pressed()
+    let old = state.focus.pressed
+    let rect = scene.rect_of(pressed).unwrap_or(ui.Rect.zero())
+    if !old.is_none() && pressed == old {
+        if scene.control(pressed) is .None || (pressed != composer_field(root) &&
+            (state.focus.revision != state.revision || state.focus.captured != rect)) {
+            state.focus.cancel = true
+        }
+    }
+    state.focus.pressed = if inside(scene, root, pressed) { pressed } else { ui.Id.none() }
+    state.focus.revision = state.revision
+    state.focus.captured = rect
+}
+
+priv fn remember_focus<Msg>(mut state: Composer, scene: ui.Scene<Msg>, root: ui.Id) {
+    let current = scene.focused()
+    let was = state.focus.last
+    // A press on an inert row can drop native focus. Keep keyboard navigation in the open menu.
+    if state.menu.kind != .Closed && (current.is_none() ||
+        (inside(scene, root, current) && !inside(scene, root.child("layer").child("popup"), current))) {
+        state.focus.request = .Menu
+    }
+    if !was.is_none() && scene.control(was) is .None && state.focus.request == .None &&
+        (current.is_none() || current == was) {
+        state.focus.request = if state.menu.kind == .Closed { .Editor } else { .Menu }
+    }
+    state.focus.last = if inside(scene, root, current) { current } else { ui.Id.none() }
+}
+
+pub fn Composer.sync_scroll<Msg>(mut state: Composer, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    remember_press(mut state, scene, root)
+    remember_focus(mut state, scene, root)
+    let text = raktar_ui_base.measure_scroll(scene, editor_scroll(root))
+    let list = raktar_ui_base.measure_scroll(scene, root.child("layer").child("popup").child("list"))
+    if state.focus.metrics == text && state.menu.metrics == list { return false }
+    state.focus.metrics = text
+    state.menu.metrics = list
+    scene.invalidate()
+    true
+}
+
+priv fn caret_scroll<Msg>(state: Composer, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    let metrics = state.focus.metrics
+    if metrics.maximum() <= 0.0 { return .None }
+    let spec = editor_spec(metrics.viewport.w, state.face.shortcut)
+    let rows = spec.lines(state.area.display())
+    let caret = state.area.target().selection.caret
+    let line = 0u64
+    for i in 1..rows.len() {
+        if rows[i].start > caret { break }
+        line = i
+    }
+    let top = line.to_f32() * spec.line_height
+    let bottom = top + spec.line_height + 2.0 * raktar_ui_base.SPACE_SMALL
+    let offset = if top < metrics.offset { top }
+        else if bottom > metrics.offset + metrics.viewport.h { bottom - metrics.viewport.h }
+        else { return .None }
+    let step = raktar_ui_base.ScrollStep.Fraction(offset / metrics.maximum())
+    raktar_ui_base.ScrollRequest { area: editor_scroll(root), step }.input(scene)
+}
+
+priv fn focus_input<Msg>(mut state: Composer, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    let request = state.focus.request
+    if request == .None { return .None }
+    let target = composer_field(root)
+    if request == .Menu && state.menu.kind != .Closed {
+        let row = menu_item(root, state.menu.highlight)
+        let viewport = root.child("layer").child("popup").child("list").child("viewport")
+        if raktar_ui_base.reveal_input(scene, viewport, row) is .Some(input) { return .Some(input.clone()) }
+        target = if state.menu.kind == .Projects { root.child("layer").child("popup").child("search").child("field") }
+            else { row }
+    }
+    state.focus.request = .None
+    if scene.focused() == target || scene.control(target) is .None { return .None }
+    .Some(.Focus { id: target })
+}
+
+pub fn Composer.next_input<Msg>(mut state: Composer, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    if state.focus.cancel {
+        state.focus.cancel = false
+        if !scene.pressed().is_none() { return .Some(.Cancel) }
+    }
+    if focus_input(mut state, scene, root) is .Some(input) { return .Some(input.clone()) }
+    if state.focus.scroll is .Some(request) {
+        state.focus.scroll = .None
+        if inside(scene, root, request.area) { return request.input(scene) }
+    }
+    if state.focus.reveal && state.menu.kind == .Closed {
+        state.focus.reveal = false
+        return caret_scroll(state, scene, root)
+    }
+    .None
+}

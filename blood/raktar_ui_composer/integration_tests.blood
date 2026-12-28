@@ -1,0 +1,85 @@
+namespace raktar_ui_composer
+
+test "a restored Windows text sends the line endings shown in both editors" {
+    let src = source()?
+    let text = "one\r\ntwo\rthree"
+    let state = started(src, text)
+    assert state.text() == "one\ntwo\nthree"
+    let sent = next_call(mut state, src)
+    assert sent[0] is .Command { intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SendMessage { text: "one\ntwo\nthree", .. }
+    let first = editing(src, text)
+    let ticket = stored(send_now(mut first, src))
+    let created = first.reply(src, ticket, .Saved)
+    assert created[0] is .Command { intent: .Promote { command, .. }, .. } &&
+        command.body is .CreateThread { first_message: .Some(msg), .. } && msg.text == "one\ntwo\nthree"
+}
+
+test "live evidence can confirm a promotion before its late reply" {
+    let src = source()?
+    let state = editing(src, "first", "east")
+    let ticket = first_call(mut state, src)
+    let _ = state.replace_text(src, "next")
+    let key = thread("east", "new")
+    let result = state.observed(src, key, .Some("m"), false)
+    assert has_intent(result, .Navigate { route: key.route(), change: .Replace })
+    assert has_intent(result, .Persist(.RemoveDraft("d"))) && state.book.drafts.is_empty()
+    assert state.route == key.route() && state.text() == "next" && state.early() is .None
+    assert state.reply(src, ticket, .Failed("late")).is_empty() && state.text() == "next"
+    assert state.observed(src, key, .Some("m"), true).is_empty()
+}
+
+test "a disabled local agent keeps provider settings and the fixed thread model available" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 390.0, 600.0)
+    defer scene.close()
+    let app = example("hold", true)?
+    app.width = 390
+    app.src.profiles[0].agents[0].record.status = .Disabled
+    app.src.catalogs[0].environment.scopes = .None
+    paint(mut scene, mut app)
+    assert scene.control(button("primary")) is .None && app.state.face.notice is .None
+    assert bounds(scene, button("settings")).right() <= bounds(scene, button("models")).x
+    click(mut scene, mut app, button("settings"))
+    assert has_intent(app.effects, .OpenSettings { page: .Providers, target: .Some(.One("local")) })
+    click(mut scene, mut app, button("models"))
+    assert app.state.menu.rows[0].selected && app.state.menu.rows[1].disabled
+}
+
+test "the queue slot draws the count followed by each matching message" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("", true)?
+    let slot = body().child("history").child("queue")
+    paint(mut scene, mut app)
+    assert scene.rect_of(slot) is .None
+    for id in ["first", "second", "other"] {
+        let target = if id == "other" { run("east") } else { run() }
+        app.src.queue.push(raktar_view.QueueRow {
+            target, message_id: id.clone(), text: "Queued $id", agent: .None, editing: false,
+        })
+    }
+    paint(mut scene, mut app)
+    assert scene.a11y.speak(slot.child("count")).contains("Queued (2)")
+    assert bounds(scene, slot.child("first")).bottom() <= bounds(scene, slot.child("second")).y
+    assert scene.rect_of(slot.child("other")) is .None
+}
+
+test "the editor follows a new shortcut preference without losing its text or focus" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("message")?
+    paint(mut scene, mut app)
+    press(mut scene, mut app, .Enter, ui.Mods { cmd: true })
+    assert !app.effects.any({ e => e is .Send(_) })
+    app.src.shortcut = .Always
+    paint(mut scene, mut app)
+    press(mut scene, mut app, .Enter)
+    assert app.state.text() == "message\n" && !app.effects.any({ e => e is .Send(_) })
+    press(mut scene, mut app, .Enter, ui.Mods { cmd: true })
+    assert app.effects.any({ e => e is .Send(_) })
+    app.effects = []
+    app.src.shortcut = .Enter
+    paint(mut scene, mut app)
+    press(mut scene, mut app, .Enter)
+    assert app.effects.any({ e => e is .Send(_) }) && scene.focused() == field()
+}

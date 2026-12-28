@@ -1,0 +1,109 @@
+namespace raktar_ui_composer
+
+priv fn pick(mut state: Composer, src: ComposerSource, target: raktar_view.ProjectKey) -> Vec<ComposerEffect> {
+    let _ = act(mut state, src, .Projects)
+    act(mut state, src, .Project(target.clone()))
+}
+
+test "the picker lists equal projects separately including held catalogs and excluding off machines" {
+    let src = source()?
+    src.catalogs.push(catalog("away")?)
+    src.catalogs.push(catalog("off")?)
+    src.catalogs[2].environment.connection = .Reconnecting
+    src.catalogs[2].live = false
+    src.catalogs[3].environment.connection = .Off
+    let state = editing(src, "", "east")
+    let _ = act(mut state, src, .Projects)
+    let rows = state.menu.rows
+    assert rows.len() == 4 && rows[0].selected && rows[0].control == .Project(project("east"))
+    assert rows[0].mark == "Machine east" && rows[1].mark == "Machine away"
+    assert rows[2].mark.is_empty() && rows[2].label == "Harbor" && rows[3].control == .AddProject
+    assert state.menu.highlight == 0
+    src.catalogs[0].environment.connection = .Off
+    src.catalogs[2].environment.connection = .Off
+    state.refresh(src)
+    assert state.menu.rows.len() == 2 && state.menu.rows[0].mark.is_empty()
+}
+
+test "picker order uses the last person message then creation or project update" {
+    let src = source()?
+    src.catalogs.push(catalog("away")?)
+    src.catalogs.push(catalog("work")?)
+    src.catalogs[1].threads[0].latest_person_message = .Some(30)
+    src.catalogs[2].threads[0].latest_user_message = .Some(90)
+    src.catalogs[2].threads[0].record.created_at = 10
+    src.catalogs[3].threads = []
+    src.catalogs[3].projects[0].updated_at = 20
+    let state = editing(src)
+    let _ = act(mut state, src, .Projects)
+    let rows = state.menu.rows
+    assert rows[0].control == .Project(project()) && rows[1].control == .Project(project("east"))
+    assert rows[2].control == .Project(project("work")) && rows[3].control == .Project(project("away"))
+}
+
+test "moving a filled draft keeps its identity mode and choice and removes only an empty draft" {
+    let src = source()?
+    let state = editing(src, "keep")
+    state.book.drafts.push(draft(" ", "empty", "east"))
+    state.book.drafts.push(draft("other", "saved", "east"))
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AskFirst))
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Model("one"))
+    let effects = pick(mut state, src, project("east"))
+    assert has_intent(effects, .Persist(.RemoveDraft("empty")))
+    assert state.route == .Draft("d") && state.text() == "keep" && state.face.mode == .AskFirst
+    assert state.book.drafts.len() == 2 && state.book.drafts[0].project == project("east")
+    assert state.book.drafts[0].choice == .Some(choice("one")) && state.book.drafts[1].text == "other"
+    assert state.face.mark == "Machine east" && state.menu.kind == .Closed
+}
+
+test "a missing provider falls back but a missing chosen model stays on a move" {
+    let src = source()?
+    let state = editing(src)
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Model("one"))
+    src.profiles[1].agents[0].record.models = [src.profiles[1].agents[0].record.models[1].clone()]
+    let _ = pick(mut state, src, project("east"))
+    assert state.face.choice() == .Some(choice("one")) && state.face.label.contains("unavailable")
+    src.profiles[0].agents[0].record.provider_id = "other"
+    let _ = pick(mut state, src, project())
+    assert state.face.choice() == .Some(choice("two", "other"))
+    assert state.book.drafts[0].choice == state.face.choice()
+}
+
+test "an empty draft opens another draft without moving or overwriting either one" {
+    let src = source()?
+    let state = editing(src, "  ")
+    state.book.drafts.push(draft("keep", "full", "east"))
+    let effects = pick(mut state, src, project("east"))
+    assert has_intent(effects, .NewDraft { project: project("east"), change: .Push })
+    assert state.book.drafts.len() == 2 && state.book.drafts[1].text == "keep"
+    state.book.drafts.push(draft("", "empty", "east"))
+    let again = pick(mut state, src, project("east"))
+    assert has_intent(again, .Navigate { route: .Draft("empty"), change: .Push })
+    assert state.book.drafts[0].project == project() && state.book.drafts[0].text == "  "
+}
+
+test "choosing the same project closes the picker without a write" {
+    let src = source()?
+    let state = editing(src)
+    assert pick(mut state, src, project()).is_empty() && state.menu.kind == .Closed
+    assert state.text() == "hello" && state.route == .Draft("d")
+}
+
+test "a route change during promotion preserves its target and cannot steal navigation back" {
+    let src = source()?
+    let state = editing(src)
+    let ticket = stored(send_now(mut state, src))
+    let call = dispatched(state.reply(src, ticket, .Saved))
+    let effects = state.select_project(src, project("east"))
+    assert has_intent(effects, .NewDraft { project: project("east"), change: .Push })
+    let _ = state.create(src, project("east"), "d2", .Push)
+    assert state.book.drafts[0].phase is .Promoting { thread_id: "new", .. }
+    let done = state.reply(src, call, .Accepted)
+    assert !done.any({ item => item is .Intent(.Navigate { .. }) })
+    assert state.route == .Draft("d2") && state.book.drafts.len() == 2
+    let _ = state.observed(src, thread("local", "new"), .Some("m"), false)
+    assert state.book.drafts.len() == 1 && state.book.drafts[0].draft_id == "d2"
+}

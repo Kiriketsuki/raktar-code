@@ -1,0 +1,176 @@
+namespace raktar_ui_composer
+
+priv fn draft_index(book: Book, id: str) -> Option<u64> {
+    for i in 0..book.drafts.len() {
+        if book.drafts[i].draft_id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn current_draft(state: Composer) -> Option<raktar_view.Draft> {
+    let .Draft(id) = state.route else { return .None }
+    let i = draft_index(state.book, id)?
+    .Some(state.book.drafts[i].clone())
+}
+
+priv fn save_draft(mut book: Book, value: raktar_view.Draft) -> ComposerEffect {
+    if draft_index(book, value.draft_id) is .Some(i) { book.drafts[i] = value.clone() }
+    else { book.drafts.push(value.clone()) }
+    .Intent(.Persist(.SaveDraft(value.clone())))
+}
+
+priv fn remove_draft(mut book: Book, id: str) -> ComposerEffect {
+    let keep: Vec<raktar_view.Draft> = []
+    for item in book.drafts {
+        if item.draft_id != id { keep.push(item.clone()) }
+    }
+    book.drafts = move keep
+    .Intent(.Persist(.RemoveDraft(id.clone())))
+}
+
+priv fn saved_text(book: Book, key: raktar_view.ThreadKey) -> str {
+    for item in book.texts {
+        if item.key != key { continue }
+        // Restored text must compare equal to the editor even when it came from a Windows file.
+        if item.text.contains("\r") { return raktar_ui_base.TextArea.new(item.text).value() }
+        return item.text.clone()
+    }
+    ""
+}
+
+priv fn save_text(mut book: Book, key: raktar_view.ThreadKey, text: str) -> ComposerEffect {
+    let saved = raktar_view.ThreadText { key: key.clone(), text: text.clone() }
+    let keep: Vec<raktar_view.ThreadText> = []
+    for item in book.texts {
+        if item.key != key { keep.push(item.clone()) }
+    }
+    if !text.is_empty() { keep.push(saved.clone()) }
+    book.texts = move keep
+    .Intent(.Persist(.SaveThreadText(move saved)))
+}
+
+priv fn promoting_key(value: raktar_view.Draft) -> Option<raktar_view.ThreadKey> {
+    let .Promoting { thread_id, .. } = value.phase else { return .None }
+    .Some(raktar_view.ThreadKey { environment_id: value.project.environment_id.clone(), thread_id: thread_id.clone() })
+}
+
+priv fn route_text(book: Book, route: raktar_view.Route) -> str {
+    if current_thread(route) is .Some(key) { return saved_text(book, key) }
+    if route is .Draft(id) && draft_index(book, id) is .Some(i) {
+        let item = book.drafts[i]
+        if promoting_key(item) is .Some(target) { return saved_text(book, target) }
+        return item.text.clone()
+    }
+    ""
+}
+
+priv fn reset_area(mut state: Composer, text: str) {
+    let focused = state.area.focused
+    state.area = raktar_ui_base.TextArea.new(text)
+    state.area.focused = focused
+    state.visit = state.visit.wrapping_add(1)
+    state.focus.reveal = true
+    revise(mut state)
+}
+
+pub fn Composer.open(mut state: Composer, src: ComposerSource, route: raktar_view.Route) -> Vec<ComposerEffect> {
+    let missing = if route is .Draft(id) { draft_index(state.book, id) is .None } else { false }
+    let target: raktar_view.Route = if missing { .Home } else { route.clone() }
+    if state.route != target {
+        state.route = target
+        state.selected = .None
+        state.changed_at = .None
+        state.menu = Menu {}
+        state.focus.request = if allows_focus(src.owner) { .Editor } else { .None }
+        let text = route_text(state.book, state.route)
+        reset_area(mut state, text)
+    }
+    state.refresh(src)
+    if missing { return intent(raktar_view.return_home()) }
+    []
+}
+
+priv fn inherit(state: Composer, src: ComposerSource, mut value: raktar_view.Draft) {
+    let selected = raktar_view.inherited_choice(state.face.choice(), state.book.last_choice)
+    value.chosen_by_person = selected is .Some(_)
+    value.choice = selected
+    let chooser = draft_chooser(src, value)
+    if chooser is .Active(model) { value.choice = .Some(model.choice.clone()) }
+}
+
+pub fn Composer.create(mut state: Composer, src: ComposerSource, key: raktar_view.ProjectKey,
+    id: str, change: raktar_view.HistoryChange) -> Vec<ComposerEffect> {
+    if !raktar_view.project_entries(src.catalogs).any({ row => row.key == key }) {
+        return problem("project-missing", "The project is unavailable.")
+    }
+    if current_draft(state) is .Some(open) && open.project == key && open.phase == .Saved &&
+        raktar_view.validate_message(open.text) is .Blank { return [] }
+    let value = match raktar_view.empty_draft(state.book.drafts, key) {
+        .Some(old) => old.clone(),
+        .None => {
+            if !valid_id(id) || draft_index(state.book, id) is .Some(_) {
+                return problem("draft-id", "The draft needs a new identifier.")
+            }
+            raktar_view.Draft { draft_id: id.clone(), project: key.clone(), text: "", created_at: src.now }
+        },
+    }
+    inherit(state, src, mut value)
+    let route = raktar_view.Route.Draft(value.draft_id.clone())
+    let save = save_draft(mut state.book, value)
+    let _ = state.open(src, route)
+    [move save, .Intent(.Navigate { route, change })]
+}
+
+priv fn switch_project(mut state: Composer, src: ComposerSource, item: raktar_view.Draft,
+    key: raktar_view.ProjectKey) -> Vec<ComposerEffect> {
+    let providers = providers_for(src, key.environment_id) ?? []
+    let inherited = raktar_view.inherited_choice(state.face.choice(), state.book.last_choice)
+    match raktar_view.select_project(item, key, state.book.drafts, inherited, providers) {
+        .Unchanged => [],
+        .Move { draft, remove_empty } => {
+            let effects = [save_draft(mut state.book, draft)]
+            if remove_empty is .Some(id) { effects.push(remove_draft(mut state.book, id)) }
+            state.visit = state.visit.wrapping_add(1)
+            revise(mut state)
+            effects
+        },
+        .OpenOther { project, reuse_id } => {
+            if reuse_id is .Some(id) { return state.create(src, project, id, .Push) }
+            intent(.NewDraft { project: project.clone(), change: .Push })
+        },
+    }
+}
+
+pub fn Composer.select_project(mut state: Composer, src: ComposerSource,
+    key: raktar_view.ProjectKey) -> Vec<ComposerEffect> {
+    let .Some(item) = current_draft(state) else { return [] }
+    if !raktar_view.project_entries(src.catalogs).any({ row => row.key == key }) { return [] }
+    close_menu(mut state)
+    let effects = switch_project(mut state, src, item, key)
+    state.refresh(src)
+    effects
+}
+
+pub fn Composer.removed(mut state: Composer, src: ComposerSource, environment_id: str) -> Vec<ComposerEffect> {
+    let effects: Vec<ComposerEffect> = []
+    let ids: Vec<str> = []
+    for item in state.book.drafts {
+        if item.project.environment_id == environment_id { ids.push(item.draft_id.clone()) }
+    }
+    let leave = if state.route is .Draft(id) { ids.contains(id) }
+        else if current_thread(state.route) is .Some(key) { key.environment_id == environment_id }
+        else { false }
+    for id in ids { effects.push(remove_draft(mut state.book, id)) }
+    let keep: Vec<raktar_view.ThreadText> = []
+    for item in state.book.texts {
+        if item.key.environment_id != environment_id { keep.push(item.clone()) }
+    }
+    state.book.texts = move keep
+    forget_deliveries(mut state, environment_id)
+    if leave {
+        let _ = state.open(src, .Home)
+        effects.push(.Intent(raktar_view.return_home()))
+    }
+    state.refresh(src)
+    effects
+}

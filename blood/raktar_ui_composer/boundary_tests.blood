@@ -1,0 +1,73 @@
+namespace raktar_ui_composer
+
+test "an empty identifier cannot start a save and a malformed model cannot leave the device" {
+    let src = source()?
+    let state = editing(src)
+    let invalid = ids()
+    invalid.command_id = ""
+    let stamp = state.revision
+    let result = state.begin(src, stamp, invalid, "mode")
+    assert has_notice(result, "identifiers") && state.book.drafts[0].phase is .Saved
+    src.profiles[0].agents[0].record.models[1].id = " "
+    state.refresh(src)
+    assert !send_now(mut state, src).any({ e => e is .Store { .. } | .Command { .. } })
+    assert state.text() == "hello"
+}
+
+test "a first send cannot reuse another thread identifier or erase its text" {
+    let src = source()?
+    let state = editing(src, "first")
+    state.book.texts.push(raktar_view.ThreadText { key: thread(), text: "unrelated" })
+    let invalid = ids()
+    invalid.thread_id = "t"
+    let stamp = state.revision
+    let result = state.begin(src, stamp, invalid, "mode")
+    assert !result.any({ e => e is .Store { .. } | .Command { .. } })
+    assert state.book.texts[0].text == "unrelated" && state.text() == "first"
+}
+
+test "a discarded profile cannot reuse a project row event in another search" {
+    let src = source()?
+    let state = editing(src)
+    let _ = act(mut state, src, .Projects)
+    let old = state.event(.Project(project("east")))
+    src.catalogs[1].environment.connection = .Off
+    state.refresh(src)
+    src.catalogs[1].environment.connection = .Connected
+    state.refresh(src)
+    assert state.handle(src, move old).is_empty() && state.book.drafts[0].project == project()
+}
+
+test "a stale approval release cannot deliver twice" {
+    let src = source()?
+    let state = started(src)
+    let effects = send_now(mut state, src)
+    let .Approvals { ticket, .. } = effects[0] else {
+        assert false
+        return
+    }
+    assert state.reply(src, ticket, .Accepted).is_empty()
+    let saved = stored(state.reply(src, ticket, .Released))
+    assert state.reply(src, ticket, .Released).is_empty()
+    assert state.reply(src, saved, .Released).is_empty()
+    let call = dispatched(state.reply(src, saved, .Saved))
+    assert state.reply(src, saved, .Saved).is_empty()
+    assert state.reply(src, call, .Accepted).len() == 1
+}
+
+test "a long pasted message still shows the excess and keeps the cursor reachable" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example()?
+    paint(mut scene, mut app)
+    let text = std.text.repeat("a\n", 60_002)
+    let _ = app.state.replace_text(app.src, text)
+    paint(mut scene, mut app)
+    assert app.state.face.excess == 3 && app.state.text() == text
+    assert scene.control(button("primary")) is .None
+    let viewport = form().child("text").child("scroll").child("viewport")
+    assert bounds(scene, viewport).h == 208.0 && scene.scroll_of(viewport) > 0.0
+    assert scene.focused() == field()
+    press(mut scene, mut app, .Enter)
+    assert !app.effects.any({ e => e is .Send(_) })
+}

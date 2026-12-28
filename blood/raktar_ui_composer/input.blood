@@ -1,0 +1,181 @@
+namespace raktar_ui_composer
+
+priv fn allows_focus(owner: Owner) -> bool { owner is .None | .Composer | .Button }
+
+pub fn Composer.activated(mut state: Composer, src: ComposerSource) {
+    if !src.selection && allows_focus(src.owner) && state.menu.kind == .Closed {
+        state.focus.request = .Editor
+    }
+}
+
+priv fn edit_saved(mut state: Composer, src: ComposerSource) -> Vec<ComposerEffect> {
+    state.changed_at = .Some(src.now)
+    state.focus.reveal = true
+    revise(mut state)
+    let text = state.text()
+    if current_draft(state) is .Some(old) {
+        if promoting_key(old) is .Some(key) { return [save_text(mut state.book, key, text)] }
+        let item = old.clone()
+        item.text = text
+        return [save_draft(mut state.book, item)]
+    }
+    if current_thread(state.route) is .Some(key) {
+        interrupt_send(mut state, key)
+        return [save_text(mut state.book, key, text)]
+    }
+    []
+}
+
+pub fn Composer.replace_text(mut state: Composer, src: ComposerSource, text: str) -> Vec<ComposerEffect> {
+    if !(state.route is .Thread { .. } | .Draft(_)) { return [] }
+    reset_area(mut state, text)
+    let effects = edit_saved(mut state, src)
+    state.refresh(src)
+    effects
+}
+
+pub fn Composer.clipboard(mut state: Composer, src: ComposerSource, visit: u64, target: raktar_ui_base.EditTarget,
+    text: str) -> Vec<ComposerEffect> {
+    if visit != state.visit || state.menu.kind != .Closed || !state.area.replace(target, text) { return [] }
+    let effects = edit_saved(mut state, src)
+    state.refresh(src)
+    effects
+}
+
+pub fn Composer.unfocused(mut state: Composer, src: ComposerSource, text: str,
+    mods: ui.Mods, paste: bool) -> Vec<ComposerEffect> {
+    if src.owner != .None || state.menu.kind != .Closed || text.is_empty() || state.area.composing() { return [] }
+    if !paste && (mods.cmd || mods.ctrl || mods.opt) { return [] }
+    if !(state.route is .Thread { .. } | .Draft(_)) { return [] }
+    let end = state.text().len()
+    state.area.select(end, end)
+    let target = state.area.target()
+    let visit = state.visit
+    state.focus.request = .Editor
+    state.clipboard(src, visit, target, text)
+}
+
+priv fn request_send(state: Composer) -> Vec<ComposerEffect> {
+    if state.area.composing() || state.face.blocked || state.face.excess > 0 { return [] }
+    if raktar_view.validate_message(state.text()) is .Blank { return [] }
+    if state.face.machine.connection != .Connected {
+        return problem("offline", "The environment is not connected. The message was not sent.")
+    }
+    if !state.face.available { return problem("missing-project", "The project is unavailable.") }
+    if state.face.action is .Send | .Steer { return [.Send(state.revision)] }
+    []
+}
+
+priv fn edit(mut state: Composer, src: ComposerSource, input: ui.InputEvent,
+    spec: raktar_ui_base.AreaSpec) -> Vec<ComposerEffect> {
+    if state.menu.kind != .Closed && !(input.kind is .Blur | .Cancel) { return [] }
+    let before = state.area.target()
+    let action = state.area.input(input, spec)
+    if state.area.target() != before || input.kind is .Composing { .. } { state.focus.reveal = true }
+    match action {
+        .Changed => edit_saved(mut state, src),
+        .Submit => request_send(state),
+        .Handled => [],
+        _ => [.Clipboard { visit: state.visit, action: move action }],
+    }
+}
+
+priv fn stop_thread(mut state: Composer, src: ComposerSource) -> Vec<ComposerEffect> {
+    let .Some(run) = state.face.run else { return [] }
+    let .Some(row) = thread_for(src, run.thread) else { return [] }
+    // The active run can precede the catalog status or a newer queued run.
+    let status = row.record.status
+    if !raktar_view.at_work(status) { status = .Running }
+    let result = raktar_view.StopState.Idle.request(run, status, state.face.machine, src.now)
+    let .Some(command) = result.command else { return [] }
+    state.stopping.push(result.state.clone())
+    [.Stop { command: command.clone(), pending: result.state.clone() }]
+}
+
+priv fn service_control(mut state: Composer, control: Control) -> Vec<ComposerEffect> {
+    let id = state.face.machine.environment_id
+    match control {
+        .Settings => {
+            if state.face.chooser is .Setup || fixed_disabled(state.face) || state.face.notice is .Some(_) {
+                return intent(.OpenSettings { page: .Providers, target: .Some(.One(id.clone())) })
+            }
+        },
+        .Check => {
+            if state.face.check_enabled && state.face.notice is .Some(n) {
+                return [.Check { environment_id: id.clone(), provider_id: n.provider_id.clone() }]
+            }
+        },
+        .Dismiss => {
+            if state.face.notice is .Some(n) { state.dismissed.push(n.clone()) }
+        },
+        .Retry => {
+            if state.face.banner is .Some(b) {
+                let action: raktar_view.EnvironmentIntent = if b.retry == .SwitchOn { .Switch(true) } else { .Retry }
+                return intent(.Environment { environment_id: id.clone(), action })
+            }
+        },
+        .Disconnect => {
+            if state.face.banner is .Some(b) && b.disconnect {
+                return intent(.Environment { environment_id: id.clone(), action: .Switch(false) })
+            }
+        },
+        _ => (),
+    }
+    []
+}
+
+priv fn activate(mut state: Composer, src: ComposerSource, control: Control) -> Vec<ComposerEffect> {
+    if control == .Close {
+        close_menu(mut state)
+        return []
+    }
+    if state.menu.kind != .Closed { return menu_control(mut state, src, control) }
+    match control {
+        .Projects if state.face.position == .Draft && state.face.project is .Some(_) => {
+            if !state.face.has_projects { return add_step(src) }
+            show_menu(mut state, src, .Projects)
+        },
+        .Models if state.face.chooser is .Active(_) && state.face.position != .Promoting => {
+            show_menu(mut state, src, .Models)
+        },
+        .Modes if state.face.extra_mode() && !state.face.modes.is_empty() && state.face.position != .Promoting => {
+            show_menu(mut state, src, .Modes)
+        },
+        .Primary => {
+            if state.face.action == .Stop { return stop_thread(mut state, src) }
+            return request_send(state)
+        },
+        _ => return service_control(mut state, control),
+    }
+    []
+}
+
+priv fn route_input(mut state: Composer, src: ComposerSource, move event: ComposerEvent) -> Vec<ComposerEffect> {
+    match move event {
+        .Edit { visit, input, spec } if visit == state.visit => edit(mut state, src, input, spec),
+        .Activate { revision, control } if revision == state.revision => activate(mut state, src, control),
+        .Search { visit, change } if visit == state.visit && state.menu.kind == .Projects => {
+            let _ = state.menu.search.apply_change(change)
+            state.menu.highlight = 0
+            state.focus.request = .Menu
+            []
+        },
+        .Browse { revision, key, back } if revision == state.revision => browse(mut state, src, key, back),
+        .Scroll(request) => {
+            state.focus.scroll = .Some(request)
+            []
+        },
+        _ => [],
+    }
+}
+
+pub fn Composer.handle(mut state: Composer, src: ComposerSource, move event: ComposerEvent) -> Vec<ComposerEffect> {
+    state.refresh(src)
+    if state.route is .Home | .Unknown { .. } { return [] }
+    if src.owner is .Dialog | .Settings && !(event is .Edit { input: ui.InputEvent { kind: .Blur, .. }, .. }) {
+        return []
+    }
+    let effects = route_input(mut state, src, move event)
+    state.refresh(src)
+    effects
+}

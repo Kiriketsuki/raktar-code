@@ -1,0 +1,137 @@
+namespace raktar_ui_composer
+
+priv fn hold(mut scene: ui.Scene<ComposerEvent>, mut app: Example, id: ui.Id) -> ui.Input {
+    let r = bounds(scene, id)
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    deliver(mut scene, mut app, .Down { x, y })
+    .Up { x, y }
+}
+
+test "a held send cannot switch to a different route or become steer" {
+    for switch_run in [true, false] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+        defer scene.close()
+        let app = example("old", true)?
+        paint(mut scene, mut app)
+        let up = hold(mut scene, mut app, button("primary"))
+        if switch_run { app.src.runs = [run()] } else {
+            app.state.book.texts.push(raktar_view.ThreadText { key: thread("east"), text: "next" })
+            let _ = app.state.open(app.src, thread("east").route())
+        }
+        paint(mut scene, mut app)
+        deliver(mut scene, mut app, move up)
+        assert !app.effects.any({ e => e is .Send(_) })
+        click(mut scene, mut app, button("primary"))
+        assert app.effects.any({ e => e is .Send(_) })
+    }
+}
+
+test "a lost permission invalidates a held press even after permission returns" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("old")?
+    paint(mut scene, mut app)
+    let up = hold(mut scene, mut app, button("primary"))
+    app.src.catalogs[0].environment.scopes = .None
+    paint(mut scene, mut app)
+    app.src.catalogs[0].environment = machine("local")
+    paint(mut scene, mut app)
+    deliver(mut scene, mut app, move up)
+    assert !app.effects.any({ e => e is .Send(_) }) && scene.pressed().is_none()
+}
+
+test "a held model row cannot choose a replacement at the same position" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("send")?
+    paint(mut scene, mut app)
+    click(mut scene, mut app, button("models"))
+    let up = hold(mut scene, mut app, option_at(0))
+    app.src.profiles[0].agents[0].record.models[0].id = "changed"
+    paint(mut scene, mut app)
+    deliver(mut scene, mut app, move up)
+    assert app.state.face.choice() == .Some(choice()) && app.state.book.last_choice is .None
+    click(mut scene, mut app, option_at(0))
+    assert app.state.face.choice() == .Some(choice("changed")) && scene.focused() == field()
+}
+
+test "stop targets the active remote run and ignores duplicate presses until timeout" {
+    let src = source()?
+    src.runs = [run(), run("east")]
+    let state = started(src, "", "east")
+    assert state.face.action == .Stop
+    let result = act(mut state, src, .Primary)
+    assert result[0] is .Stop { command, pending } && command.environment_id == "east" &&
+        command.body is .StopThread("t") && pending is .Pending { target, .. } && target == run("east")
+    assert act(mut state, src, .Primary).is_empty()
+    src.now += 10_000
+    state.refresh(src)
+    assert state.face.action == .Stop
+    src.runs = [run()]
+    assert act(mut state, src, .Primary).is_empty()
+    assert state.face.action == .Disabled
+}
+
+test "a stopped run cannot inherit a pending stop and a read only session cannot stop" {
+    let src = source()?
+    src.runs = [run()]
+    let state = started(src, "")
+    let _ = act(mut state, src, .Primary)
+    src.runs = [run("local", "other")]
+    state.refresh(src)
+    assert state.face.action == .Stop
+    src.catalogs[0].environment.scopes = .None
+    state.refresh(src)
+    assert state.face.action == .Disabled && act(mut state, src, .Primary).is_empty()
+}
+
+test "the banner follows only the active connection and sits below a draft or above a thread" {
+    for live in [false, true] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+        defer scene.close()
+        let app = example("keep", live, "east")?
+        paint(mut scene, mut app)
+        let top = bounds(scene, form()).y
+        app.src.catalogs[1].environment.connection = .Reconnecting
+        app.src.now = 1_999
+        paint(mut scene, mut app)
+        assert app.state.face.banner is .None && app.state.face.action == .Disabled
+        assert has_notice(send_now(mut app.state, app.src), "not sent")
+        app.src.now = 2_000
+        paint(mut scene, mut app)
+        let banner = bounds(scene, body().child("connection"))
+        assert bounds(scene, form()).y == top && app.state.text() == "keep"
+        if live { assert banner.bottom() == top } else { assert banner.y >= bounds(scene, form()).bottom() }
+        click(mut scene, mut app, body().child("connection").child("retry"))
+        assert has_intent(app.effects, .Environment { environment_id: "east", action: .Retry })
+    }
+}
+
+test "a notice names the agent and opens settings for the same machine" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("test", false, "east")?
+    app.src.profiles[1].agents[0].record.status = .Warning
+    app.src.profiles[1].agents[0].record.message = "Program missing"
+    paint(mut scene, mut app)
+    let warning = body().child("agent")
+    assert bounds(scene, warning).y == BAR.to_f32()
+    click(mut scene, mut app, warning.child("settings"))
+    assert has_intent(app.effects, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+    click(mut scene, mut app, warning.child("dismiss"))
+    assert scene.rect_of(warning) is .None && app.state.text() == "test"
+}
+
+test "the timeline queue slot exposes only rows for this environment and thread" {
+    let src = source()?
+    for key in [run(), run("east"), run("east", "r2")] {
+        src.queue.push(raktar_view.QueueRow {
+            target: key.clone(), message_id: "id", text: "queued", agent: .None, editing: false,
+        })
+    }
+    let state = started(src, "", "east")
+    assert state.face.queue.len() == 2 && state.face.queue[0].target == run("east")
+    let other = editing(src)
+    assert other.face.queue.is_empty()
+}

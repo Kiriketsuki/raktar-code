@@ -1,0 +1,170 @@
+namespace raktar_ui_composer
+
+@derive(Copy, Eq)
+pub struct Space {
+    pub width: u64,
+    pub height: u64,
+    pub window_width: u64,
+    pub window_height: u64,
+}
+
+priv const LINE: u64 = 20
+priv const TEXT_PAD: u64 = 8
+priv const CONTROL: u64 = 32
+priv const BANNER: u64 = 40
+priv const NARROW: u64 = 480
+priv const GAP: f32 = raktar_ui_base.SPACE_SMALL
+priv const PAD: f32 = raktar_ui_base.SPACE_MEDIUM
+priv const SCROLL_GUTTER: f32 = raktar_ui_base.SCROLLBAR_WIDTH + GAP
+priv const ADVANCE: f32 = 8.0
+priv const ACTION_WIDTH: f32 = 76.0
+priv const MODE_WIDTH: f32 = 146.0
+priv const CHOOSER_WIDTH: f32 = 286.0
+priv const SETTINGS_WIDTH: f32 = 144.0
+
+@derive(Copy)
+priv struct Layout {
+    priv width: f32,
+    priv left: f32,
+    priv remaining: f32,
+    priv editor: f32,
+    priv draft: bool,
+    priv banner: f32,
+    priv notice: f32,
+    priv excess: f32,
+}
+
+priv fn editor_spec(width: f32, shortcut: raktar_view.SendShortcut) -> raktar_ui_base.AreaSpec {
+    raktar_ui_base.AreaSpec {
+        width: ui.nonneg_f32(width - SCROLL_GUTTER), advance: ADVANCE,
+        line_height: LINE.to_f32(), mode: .Composer, shortcut,
+    }
+}
+
+priv fn layout(state: Composer, size: Space) -> Layout {
+    let column = raktar_view.timeline_layout(size.window_width, size.width)
+    let width = column.width.to_f32()
+    let spec = editor_spec(width, state.face.shortcut)
+    let lines = std.num.max(raktar_view.COMPOSER_MIN_LINES, spec.lines(state.area.display()).len())
+    let draft = state.face.position == .Draft
+    let heading = if draft { CONTROL } else { 0u64 }
+    let notice = if state.face.notice is .None { 0u64 } else if column.width < NARROW { BANNER * 2 } else { BANNER }
+    let banner = if state.face.banner is .None { 0u64 } else { BANNER }
+    let excess = if state.face.excess > 0 { LINE } else { 0u64 }
+    let controls = CONTROL + heading + excess
+    let measured = raktar_view.composer_layout(state.face.position, raktar_view.ComposerMetrics {
+        window_height: size.window_height, area_height: size.height, line_height: LINE,
+        text_height: lines.saturating_mul(LINE).saturating_add(TEXT_PAD), controls_height: controls,
+        banner_height: banner,
+    })
+    let room = size.height.saturating_sub(notice + heading + controls + banner)
+    let editor = std.num.min(measured.text_height, room)
+    let max_top = size.height.saturating_sub(editor + controls + banner)
+    let top = if draft { std.num.min(measured.top, max_top) } else { size.height.saturating_sub(editor + controls) }
+    let before = notice + heading + if draft { 0u64 } else { banner }
+    Layout {
+        width, left: column.left.to_f32(), remaining: top.saturating_sub(before).to_f32(),
+        editor: editor.to_f32(), draft, banner: banner.to_f32(), notice: notice.to_f32(), excess: excess.to_f32(),
+    }
+}
+
+priv fn label<Msg>(mut v: ui.View<Msg>, key: str, text: str, color: u32, size: raktar_ui_base.TypeSize = .Body) {
+    let style = v.style(ui.Style { color: .Some(raktar_ui_base.color(color)), font: raktar_ui_base.font(size) })
+    v.text_box(key, text, .Fill, .Hug, style)
+}
+
+priv fn tool<Msg>(mut v: ui.View<Msg>, key: str, text: str, width: f32, p: raktar_ui_base.Palette,
+    move message: Msg, disabled: bool = false, primary: bool = false) {
+    let fill = if primary { p.primary } else { p.raised }
+    let style = v.style(ui.Style {
+        font: ui.Font.aligned(raktar_ui_base.font(.Body).effective_pt(), ui.FACE_MEDIUM, .Center),
+        bg: .Some(raktar_ui_base.color(fill)), color: .Some(raktar_ui_base.color(p.text)),
+        hover_bg: .Some(raktar_ui_base.color(p.hover)), pressed_bg: .Some(raktar_ui_base.color(p.pressed)),
+        radius: raktar_ui_base.RADIUS_CONTROL, clip_children: true, opacity: if disabled { 0.55 } else { 1.0 },
+        pad: ui.Insets.xy(GAP, GAP), focus_for: v.scope_id().child(key),
+    })
+    v.button_box(key, text, .Fixed(ui.nonneg_f32(width)), .Fixed(raktar_ui_base.CONTROL_HEIGHT), style, move message)
+    if disabled { v.describe(ui.DISABLED, "") }
+}
+
+priv fn main_label(face: Face) -> str {
+    if face.stopping && face.action == .Disabled { return "Stopping" }
+    match face.action {
+        .Steer => "Steer", .Stop => "Stop", _ => "Send",
+    }
+}
+
+priv fn tools<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, box: Layout, p: raktar_ui_base.Palette,
+    send: fn(ComposerEvent) -> Msg) {
+    let face = state.face
+    let action = std.f32.min(ACTION_WIDTH, box.width / 3.0)
+    let settings = if fixed_disabled(face) { std.f32.min(SETTINGS_WIDTH, box.width * 0.25) } else { 0.0 }
+    let room = ui.nonneg_f32(box.width - action - GAP - if settings > 0.0 { settings + GAP } else { 0.0 })
+    let extra = !box.draft && face.extra_mode()
+    let mode = if extra { std.f32.min(MODE_WIDTH, room * 0.45) } else { 0.0 }
+    let available = ui.nonneg_f32(room - mode - if extra { GAP } else { 0.0 })
+    let models = std.f32.min(CHOOSER_WIDTH, available)
+    let busy = face.position == .Promoting
+    let row = ui.Box { h: .Fixed(raktar_ui_base.CONTROL_HEIGHT), gap: GAP, align: .Center, justify: .End }
+    v.row("tools", row) { mut v =>
+        if settings > 0.0 {
+            let name = if settings < SETTINGS_WIDTH { "Settings" } else { "Provider settings" }
+            tool(mut v, "settings", name, settings, p, send(state.event(.Settings)))
+        }
+        if extra {
+            tool(mut v, "mode", face.mode.label(), mode, p, send(state.event(.Modes)), busy || face.modes.is_empty())
+        }
+        let open: Control = if face.chooser is .Setup { .Settings } else { .Models }
+        let disabled = face.chooser is .Loading || (busy && open == .Models)
+        tool(mut v, "models", face.label, models, p, send(state.event(open)), disabled)
+        tool(mut v, "primary", main_label(face), action, p, send(state.event(.Primary)), face.action == .Disabled, true)
+    }
+}
+
+priv fn form_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, box: Layout, p: raktar_ui_base.Palette,
+    send: fn(ComposerEvent) -> Msg) {
+    let style = v.style(ui.Style {
+        bg: .Some(raktar_ui_base.color(p.panel)), radius: raktar_ui_base.RADIUS_PANEL, clip_children: true,
+    })
+    let height = box.editor + raktar_ui_base.CONTROL_HEIGHT + box.excess
+    v.col("form", ui.Box { w: .Fixed(box.width), h: .Fixed(height), style }) { mut v =>
+        text_view(mut v, state, box, p, send)
+        if box.excess > 0.0 {
+            let extra = state.face.excess
+            v.row("limit", ui.Box { h: .Fixed(box.excess) }) { mut v =>
+                label(mut v, "notice", "Remove $extra UTF-16 code units to send.", p.danger, .Caption)
+            }
+        }
+        tools(mut v, state, box, p, send)
+    }
+}
+
+priv fn body_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, box: Layout, p: raktar_ui_base.Palette,
+    send: fn(ComposerEvent) -> Msg, timeline: |mut ui.View<Msg>| -> ()) {
+    let pad = ui.Insets { left: box.left, right: box.left }
+    let style = v.style(ui.Style { clip_children: true })
+    v.col("body", ui.Box { h: .Fill, pad, style }) { mut v =>
+        if state.menu.kind != .Closed { v.describe(ui.DISABLED, "") }
+        if box.notice > 0.0 { agent_notice(mut v, state, box, p, send) }
+        v.col("history", ui.Box { h: .Fixed(box.remaining), style }, timeline)
+        if box.draft {
+            let button = raktar_ui_base.Button { kind: .Subtle, fill: true }
+            raktar_ui_base.button(mut v, "heading", state.face.heading, p, send(state.event(.Projects)), button)
+        } else if box.banner > 0.0 { connection(mut v, state, box, p, send) }
+        form_view(mut v, state, box, p, send)
+        if box.draft {
+            draft_strip(mut v, state, box, p, send)
+            if box.banner > 0.0 { connection(mut v, state, box, p, send) }
+        }
+    }
+}
+
+pub fn composer<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Composer, size: Space,
+    p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg, timeline: |mut ui.View<Msg>| -> ()) {
+    if !(state.route is .Draft(_) | .Thread { .. }) { return }
+    let box = layout(state, size)
+    v.stack(key, ui.Box.fixed(size.width.to_f32(), size.height.to_f32())) { mut v =>
+        body_view(mut v, state, box, p, send, timeline)
+        if state.menu.kind != .Closed { popup(mut v, state, size, p, send) }
+    }
+}

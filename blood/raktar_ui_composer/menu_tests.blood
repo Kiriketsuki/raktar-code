@@ -1,0 +1,70 @@
+namespace raktar_ui_composer
+
+test "the picker reveals the keyboard highlight in a long list and selects the visible row" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 390.0, 480.0)
+    defer scene.close()
+    let app = example("keep")?
+    app.width = 390
+    app.height = 480
+    for i in 0..32 {
+        let item = app.src.catalogs[0].projects[0].clone()
+        item.project_id = "item-$i"
+        item.title = "Harbor $i"
+        item.updated_at = i.to_i64() + 10
+        app.src.catalogs[0].projects.push(move item)
+    }
+    paint(mut scene, mut app)
+    click(mut scene, mut app, body().child("heading"))
+    for _ in 0..15 { press(mut scene, mut app, .Down) }
+    assert app.state.menu.highlight == 15 && scene.focused() == search()
+    let viewport = list().child("viewport")
+    assert scene.scroll_of(viewport) > 0.0 && bounds(scene, option_at(15)).bottom() <= bounds(scene, viewport).bottom()
+    let chosen = app.state.menu.rows[15].control.clone()
+    press(mut scene, mut app, .Enter)
+    assert chosen == .Project(app.state.book.drafts[0].project.clone())
+    assert app.state.text() == "keep" && app.state.menu.kind == .Closed
+}
+
+test "a click on a remote project shows the environment only in the draft strip" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("move")?
+    paint(mut scene, mut app)
+    click(mut scene, mut app, body().child("heading"))
+    click(mut scene, mut app, option_at(1))
+    assert app.state.book.drafts[0].project == project("east")
+    assert scene.focused() == field()
+    assert scene.rect_of(body().child("strip").child("machine").child("icon")) is .Some(_)
+    assert !scene.a11y.speak(body().child("heading")).contains("east")
+}
+
+test "a disabled model in a thread cannot change the selection or dismiss the menu" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 390.0, 600.0)
+    defer scene.close()
+    let app = example("", true)?
+    app.width = 390
+    paint(mut scene, mut app)
+    click(mut scene, mut app, button("models"))
+    assert scene.control(option_at(1)) is .None
+    click(mut scene, mut app, option_at(1))
+    assert app.state.menu.kind == .Models && app.state.face.choice() == .Some(choice("one"))
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == option_at(2)
+    press(mut scene, mut app, .Enter)
+    assert app.state.menu.kind == .Modes
+    press(mut scene, mut app, .Escape)
+    assert scene.focused() == field()
+}
+
+test "a late profile for a different environment cannot change an open menu" {
+    let src = source()?
+    let state = editing(src, "move")
+    let _ = act(mut state, src, .Models)
+    let revision = state.revision
+    src.profiles[1].agents[0].record.models = []
+    state.refresh(src)
+    assert state.revision == revision && state.menu.rows.len() == 3
+    src.profiles[0].agents = []
+    state.refresh(src)
+    assert state.menu.kind == .Closed && state.face.chooser == .Setup
+}

@@ -1,0 +1,85 @@
+namespace raktar_ui_composer
+
+priv fn forget_deliveries(mut state: Composer, id: str) {
+    let deliveries: Vec<Delivery> = []
+    for item in state.deliveries {
+        if item.pending.key.environment_id != id { deliveries.push(item.clone()) }
+    }
+    state.deliveries = move deliveries
+    let copies: Vec<CopyNotice> = []
+    for copy in state.copies {
+        if copy.pending.key.environment_id != id { copies.push(copy.clone()) }
+    }
+    state.copies = move copies
+    let dismissed: Vec<raktar_view.AgentNotice> = []
+    for item in state.dismissed {
+        if item.environment_id != id { dismissed.push(item.clone()) }
+    }
+    state.dismissed = move dismissed
+}
+
+priv fn acknowledge(mut state: Composer, src: ComposerSource, draft: raktar_view.Draft) -> Vec<ComposerEffect> {
+    let effects: Vec<ComposerEffect> = []
+    let keep: Vec<Delivery> = []
+    for item in state.deliveries {
+        if item.first is .Some(first) && first.draft.phase == draft.phase && first.draft.draft_id == draft.draft_id {
+            for effect in accept_first(mut state, src, first) { effects.push(effect.clone()) }
+        } else { keep.push(item.clone()) }
+    }
+    state.deliveries = move keep
+    effects.push(remove_draft(mut state.book, draft.draft_id))
+    effects
+}
+
+// A create reply supplies the route. Only the matching message or a run retires the saved draft.
+pub fn Composer.observed(mut state: Composer, src: ComposerSource, key: raktar_view.ThreadKey,
+    message_id: Option<str>, has_run: bool) -> Vec<ComposerEffect> {
+    for item in state.book.drafts {
+        if promoting_key(item) != .Some(key.clone()) { continue }
+        let .Promoting { message_id: expected, .. } = item.phase else { continue }
+        if !has_run && message_id != .Some(expected.clone()) { continue }
+        let saved = item.clone()
+        let effects = acknowledge(mut state, src, saved)
+        state.refresh(src)
+        return effects
+    }
+    []
+}
+
+pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource) -> Vec<ComposerEffect> {
+    let effects: Vec<ComposerEffect> = []
+    let drafts = state.book.drafts.clone()
+    for draft in drafts {
+        let .Some(key) = promoting_key(draft) else { continue }
+        if state.deliveries.any({ item => item.pending.key == key }) { continue }
+        let .Some(catalog) = catalog_for(src, key.environment_id) else { continue }
+        let .Some(action) = draft.recover(catalog) else { continue }
+        match action {
+            .Persist(.RemoveDraft(id)) => {
+                effects.push(remove_draft(mut state.book, id))
+                if state.route == .Draft(id.clone()) {
+                    let _ = state.open(src, key.route())
+                    effects.push(.Intent(.Navigate { route: key.route(), change: .Replace }))
+                }
+            },
+            .Persist(.SaveDraft(saved)) => {
+                effects.push(save_draft(mut state.book, saved))
+                if state.route == .Draft(saved.draft_id.clone()) { reset_area(mut state, saved.text) }
+            },
+            _ => effects.push(.Intent(action.clone())),
+        }
+    }
+    state.refresh(src)
+    effects
+}
+
+pub fn Composer.recover_message(mut state: Composer, src: ComposerSource, pending: raktar_view.PendingText,
+    key: raktar_view.ThreadKey, evidence: raktar_view.MessageEvidence) -> Vec<ComposerEffect> {
+    if pending.key != key || evidence == .Waiting { return [] }
+    if state.deliveries.any({ item => item.pending == pending }) { return [] }
+    if evidence == .Accepted { return intent(pending.remove()) }
+    let id = pending.message_id
+    let effects = recover_text(mut state, pending, "The message was not sent.", "recover-$id")
+    state.refresh(src)
+    effects
+}

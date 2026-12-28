@@ -1,0 +1,49 @@
+namespace raktar_ui_composer
+
+priv const FULL_EDITOR_LINES: u64 = 64
+priv const EXTRA_LINES: u64 = 3
+
+priv fn editor<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, area: raktar_ui_base.TextArea,
+    spec: raktar_ui_base.AreaSpec, offset: f32, p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg) {
+    let visit = state.visit
+    raktar_ui_base.multi_line(mut v, "composer", "Message", area, p, spec, raktar_ui_base.FieldState {},
+        |move event| {
+            event.y += offset
+            send(.Edit { visit, input: move event, spec })
+        })
+}
+
+// A pasted message can have more lines than the scene has nodes. Only the visible rows need paint.
+priv fn visible_editor<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, spec: raktar_ui_base.AreaSpec,
+    p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg) {
+    let text = state.area.display()
+    let rows = spec.lines(text)
+    if rows.len() <= FULL_EDITOR_LINES {
+        editor(mut v, state, state.area, spec, 0.0, p, send)
+        return
+    }
+    let metrics = state.focus.metrics
+    let count = (raktar_view.COMPOSER_MAX_HEIGHT / LINE) + EXTRA_LINES
+    let first = std.num.min((metrics.offset / spec.line_height).to_u64(), rows.len() - count)
+    let end = first + count
+    let top = first.to_f32() * spec.line_height
+    let start = rows[first].start
+    let part = raktar_ui_base.TextArea.new(text[start..rows[end - 1].end])
+    let selection = state.area.target().selection
+    part.select(selection.anchor.saturating_sub(start), selection.caret.saturating_sub(start))
+    part.focused = state.area.focused && selection.caret >= start && selection.caret <= rows[end - 1].end
+    if first > 0 { v.spacer("before", .Fill, .Fixed(top)) }
+    editor(mut v, state, part, spec, top, p, send)
+    if end < rows.len() { v.spacer("after", .Fill, .Fixed((rows.len() - end).to_f32() * spec.line_height)) }
+}
+
+priv fn text_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, box: Layout,
+    p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg) {
+    let spec = editor_spec(box.width, state.face.shortcut)
+    v.col("text", ui.Box { h: .Fixed(box.editor) }) { mut v =>
+        raktar_ui_base.scrollable(mut v, "scroll", "Scroll message", state.focus.metrics, p,
+            |request| send(.Scroll(request)), |mut v| {
+                visible_editor(mut v, state, spec, p, send)
+            })
+    }
+}

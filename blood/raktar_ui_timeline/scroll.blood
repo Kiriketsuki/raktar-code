@@ -134,14 +134,17 @@ priv fn pin_page(mut state: Timeline, anchor: Anchor, target: f32) {
         state.view.pin = .Some(anchor.clone())
         return
     }
-    // The end control changes the viewport height. Wait for its layout before computing a scroll fraction.
+    // Removing the loading row can move the anchor above the start of the thread.
+    let maximum = m.maximum()
+    let offset = std.f32.clamp(target, 0.0, maximum)
     let control = state.memory.follow.show_end_control()
-    state.release(m.maximum() - target <= END_BAND)
+    state.release(maximum - offset <= END_BAND)
+    // The end control changes the viewport height. Wait for its layout before computing a scroll fraction.
     if control != state.memory.follow.show_end_control() {
         state.view.pin = .Some(anchor.clone())
         return
     }
-    set_position(mut state, target)
+    set_position(mut state, offset)
 }
 
 priv fn reposition<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, old: raktar_ui_base.ScrollMetrics) {

@@ -43,6 +43,68 @@ test "an immediate empty Home reply has no end control when all messages fit" {
     assert app.state.memory.follow is .Released(true) && scene.control(root().child("end")) is .None
 }
 
+priv fn home_with_more_history(mut scene: ui.Scene<Message>, mut app: Window) fails { std.json.Bad } {
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Focus { id: composer() })
+    assert composer_scroll(mut app, .Home) is .Some(.LoadHistory { token: "cursor", generation: 7, .. })
+    refresh(mut scene, mut app)
+    let page = sample()
+    add_item(mut page, 1, "user", "First")?
+    assert app.state.prepend(mut app.src, page.timeline, "cursor", 7, .Some("last"))
+    refresh(mut scene, mut app)
+    assert app.state.rows.len() == 2 && scene.control(column().child("older")).is_some()
+    assert app.state.metrics.maximum() == 0.0 && app.state.memory.follow is .Released(true)
+}
+
+priv fn check_empty_last_page(mut scene: ui.Scene<Message>, mut app: Window) fails { std.json.Bad } {
+    assert app.sent.len() == 1 && app.sent[0] is .LoadHistory { token: "last", generation: 7, .. }
+    assert shows(scene, root(), "Loading older messages")
+    let first = row(app, 0)
+    assert app.state.prepend(mut app.src, sample().timeline, "last", 7, .None)
+    refresh(mut scene, mut app)
+    assert app.state.rows.len() == 2 && app.state.history is .Hidden
+    assert scene.control(column().child("older")) is .None && !shows(scene, root(), "Loading older messages")
+    assert app.state.metrics.offset == 0.0 && app.state.metrics.maximum() == 0.0
+    assert app.state.memory.follow is .Released(true) && scene.control(root().child("end")) is .None
+    let top = bounds(scene, first).y
+    assert top >= app.state.metrics.viewport.y && bounds(scene, first).bottom() <= app.state.metrics.viewport.bottom()
+    app.src.timeline.now += 1_000
+    refresh(mut scene, mut app)
+    assert app.state.memory.follow is .Released(true) && scene.control(root().child("end")) is .None
+    add_item(mut app.src, 21, "user", "Third")?
+    refresh(mut scene, mut app)
+    assert app.state.metrics.maximum() == 0.0 && app.state.memory.follow is .Released(true)
+    assert bounds(scene, first).y == top && scene.control(root().child("end")) is .None
+    for i in 22..32 {
+        add_item(mut app.src, i, "user", "Next $i")?
+        refresh(mut scene, mut app)
+        assert app.state.memory.follow is .Released(_) && bounds(scene, first).y == top
+    }
+    assert app.state.metrics.maximum() > 0.0 && app.state.metrics.offset == 0.0
+    assert app.state.memory.follow is .Released(false) && scene.control(root().child("end")).is_some()
+    assert app.state.rows.len() == 13 && app.sent.len() == 1
+    click(mut scene, mut app, root().child("end"))
+    assert app.state.memory.follow is .Following && app.state.metrics.offset == app.state.metrics.maximum()
+}
+
+test "an empty final page after a wheel at the top keeps Home released through later growth" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 510.0, 489.0)
+    defer scene.close()
+    let app = short_history()?
+    home_with_more_history(mut scene, mut app)?
+    wheel(mut scene, mut app, -100.0)
+    check_empty_last_page(mut scene, mut app)?
+}
+
+test "an empty final page from the older messages button keeps Home released through later growth" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 510.0, 489.0)
+    defer scene.close()
+    let app = short_history()?
+    home_with_more_history(mut scene, mut app)?
+    click(mut scene, mut app, column().child("older"))
+    check_empty_last_page(mut scene, mut app)?
+}
+
 test "Home from a short thread to a long page stops at the start and exposes the end control" {
     let scene = ui.Scene.open<Message>(CAPACITY, 460.0, 440.0)
     defer scene.close()
@@ -69,6 +131,25 @@ priv fn earlier_page() -> raktar_view.TimelineInput fails { std.json.Bad } {
     let page = sample()
     for i in 1..10 { add_item(mut page, i, "user", "Prior $i")? }
     move page.timeline
+}
+
+test "an empty final page at the top of a long thread keeps the end control available" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 510.0, 489.0)
+    defer scene.close()
+    let app = long_history()?
+    refresh(mut scene, mut app)
+    wheel(mut scene, mut app, -4_000.0)
+    assert app.sent.len() == 1 && shows(scene, root(), "Loading older messages")
+    let first = row(app, 0)
+    assert app.state.prepend(mut app.src, sample().timeline, "cursor", 0, .None)
+    refresh(mut scene, mut app)
+    assert app.state.history is .Hidden && scene.control(column().child("older")) is .None
+    assert app.state.metrics.maximum() > 0.0 && app.state.metrics.offset == 0.0
+    assert app.state.memory.follow is .Released(false) && scene.control(root().child("end")).is_some()
+    let viewport = app.state.metrics.viewport
+    assert bounds(scene, first).y >= viewport.y && bounds(scene, first).bottom() <= viewport.bottom()
+    click(mut scene, mut app, root().child("end"))
+    assert app.state.memory.follow is .Following && app.state.metrics.offset == app.state.metrics.maximum()
 }
 
 test "End after Home follows new messages even when the older page arrives before redraw" {

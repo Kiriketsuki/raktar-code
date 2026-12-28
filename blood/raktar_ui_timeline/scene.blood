@@ -102,7 +102,7 @@ priv fn link_hint<Msg: std.Storable>(mut v: ui.View<Msg>, hint: LinkHint, above:
     }
 }
 
-// A wheel at the top cannot move the native viewport. Observe the input before it gets clamped.
+// Observe upward wheel input before the native viewport clamps it at the top.
 priv fn top_wheel<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, send: fn(TimelineEvent) -> Msg) {
     v.on_input(|move event| {
         if event.kind is .Wheel { dy, .. } && dy < 0.0 && state.metrics.offset <= SCROLL_EPSILON &&

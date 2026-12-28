@@ -1,0 +1,116 @@
+namespace raktar_ui_timeline
+
+priv fn large() -> TimelineSource fails { std.json.Bad } {
+    let src = sample()
+    for i in 10..30 { add_item(mut src, i, "user", "Message $i")? }
+    src
+}
+
+priv fn wheel(mut scene: ui.Scene<Message>, mut app: Window, dy: f32) {
+    let area = app.state.metrics.viewport
+    send(mut scene, mut app, .Wheel { x: area.x + 5.0, y: area.y + 10.0, dy })
+}
+
+test "live growth follows until the user scrolls away and the end button follows again" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 500.0, 460.0)
+    defer scene.close()
+    let app = Window { src: large()? }
+    refresh(mut scene, mut app)
+    assert app.state.metrics.maximum() > 0.0 && app.state.metrics.offset == app.state.metrics.maximum()
+    add_item(mut app.src, 30, "user", "new")?
+    refresh(mut scene, mut app)
+    assert app.state.metrics.offset == app.state.metrics.maximum()
+    wheel(mut scene, mut app, -180.0)
+    let offset = app.state.metrics.offset
+    assert app.state.memory.follow is .Released(false)
+    add_item(mut app.src, 31, "user", "later")?
+    refresh(mut scene, mut app)
+    assert app.state.metrics.offset == offset
+    click(mut scene, mut app, root().child("end"))
+    assert app.state.metrics.offset == app.state.metrics.maximum() && app.state.memory.follow is .Following
+}
+
+test "a top scroll requests history once and preserves the first visible message through prepend" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 500.0, 460.0)
+    defer scene.close()
+    let app = Window { src: large()? }
+    app.src.older = .Some("more")
+    refresh(mut scene, mut app)
+    assert app.sent.is_empty()
+    wheel(mut scene, mut app, -4_000.0)
+    assert app.sent.len() == 1 && app.sent[0] is .LoadHistory { token: "more", .. }
+    let before = bounds(scene, row(app, 0)).y
+    wheel(mut scene, mut app, -100.0)
+    assert app.sent.len() == 1 && shows(scene, root(), "Loading older messages")
+    let page = sample()
+    add_item(mut page, 1, "user", "Old\nmessage")?
+    assert app.state.prepend(mut app.src, page.timeline, "more", 0, .None)
+    refresh(mut scene, mut app)
+    assert bounds(scene, row(app, 1)).y == before
+    assert scene.control(column().child("older")) is .None
+}
+
+test "a manual page load shows a persistent error and retries only on activation" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 420.0, 400.0)
+    defer scene.close()
+    let app = Window { src: sample() }
+    app.src.older = .Some("more")
+    refresh(mut scene, mut app)
+    let target = column().child("older")
+    click(mut scene, mut app, target)
+    assert app.sent.len() == 1 && scene.control(target) is .None
+    app.state.failed(app.src, "more", 0, "Offline")
+    refresh(mut scene, mut app)
+    assert shows(scene, column(), "Older messages did not load. Offline")
+    click(mut scene, mut app, target)
+    assert app.sent.len() == 2
+}
+
+test "returning to a visited thread restores its scroll offset" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 460.0, 400.0)
+    defer scene.close()
+    let app = Window { src: large()? }
+    refresh(mut scene, mut app)
+    wheel(mut scene, mut app, -280.0)
+    let offset = app.state.metrics.offset
+    app.src = sample("away")
+    refresh(mut scene, mut app)
+    app.src = large()?
+    refresh(mut scene, mut app)
+    assert app.state.metrics.offset == offset && app.state.memory.follow is .Released(false)
+}
+
+test "a stale diff press cannot open a replacement path under the same item" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 600.0, 510.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    add_item(mut app.src, 2, "change", "change")?
+    app.src.timeline.items[1].body.changed_files = ["one", "two"]
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, row(app, 2).child("control").child("toggle"))
+    let id = row(app, 2).child("file-1").child("diff")
+    assert scene.a11y.speak(id).contains("last commit")
+    let area = bounds(scene, id)
+    let x = area.x + 5.0
+    let y = area.y + 5.0
+    send(mut scene, mut app, .Down { x, y })
+    app.src.timeline.items[1].body.changed_files[1] = "replacement"
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Up { x, y })
+    assert app.sent.is_empty()
+    click(mut scene, mut app, id)
+    assert app.sent.len() == 1 && app.sent[0] is .OpenDiff { path: "replacement", .. }
+}
+
+test "a selected text range has its own clipboard intent and handles a copy failure" {
+    let src = running()?
+    let state = project(src)
+    let id = state.rows[0].id.clone()
+    let intent = state.copy_selection(id, 1, 4)
+    assert intent is .Some(.Copy { text: "tar", .. })
+    assert state.copy_selection(id, 10, 11) is .None
+    let target = raktar_view.CopyTarget.Message { key: src.timeline.key.clone(), item_id: "i1" }
+    assert state.copied(target, 100, .Some("Denied")) is .Some(.Notify(n)) && n.message.contains("Denied")
+    assert state.copied(target, 200, .None) is .None
+    assert state.copy_mark is .Some(mark) && mark.shown(target, 201) && !mark.shown(target, 2_201)
+}

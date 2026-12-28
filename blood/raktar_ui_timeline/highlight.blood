@@ -1,0 +1,75 @@
+namespace raktar_ui_timeline
+
+priv const LANGUAGES: [str; 22] = [
+    "rust", "rs", "blood", "c", "cpp", "c++", "csharp", "java", "go", "python", "py",
+    "javascript", "js", "typescript", "ts", "jsx", "tsx", "json", "sh", "bash", "sql", "ruby",
+]
+
+priv fn keyword(value: str) -> bool {
+    match value {
+        "let" | "var" | "fn" | "def" | "mut" | "pub" | "priv" | "const" | "static" | "enum" | "struct" |
+        "class" | "async" | "await" | "return" | "true" | "false" | "null" | "None" | "True" | "False" |
+        "match" | "if" | "else" | "elif" | "for" | "while" | "break" | "continue" | "in" | "use" | "mod" |
+        "import" | "export" | "from" | "function" | "func" | "type" | "impl" | "trait" | "int" | "void" |
+        "select" | "where" | "as" | "and" | "or" | "SELECT" | "FROM" | "WHERE" | "AS" | "AND" | "OR" => true,
+        _ => false,
+    }
+}
+
+priv fn quoted_end(text: str, start: u64) -> u64 {
+    let quote = text.byte(start)
+    let i = start + 1
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '\n' { break }
+        i += 1
+        if c == quote { break }
+        if c == '\\' && i < text.len() { i += 1 }
+    }
+    i
+}
+
+priv fn token(text: str, at: u64, comment: str) -> (u64, Tint) {
+    let c = text.byte(at)
+    if c == '"' || c == 39 || c == 96 { return (quoted_end(text, at), .Literal) }
+    if !comment.is_empty() && text[at..text.len()].starts_with(comment) {
+        let i = at
+        while i < text.len() && text.byte(i) != '\n' { i += 1 }
+        return (i, .Comment)
+    }
+    let end = at
+    while end < text.len() {
+        let point = std.text.decode_char(text, end)
+        if !std.text.is_alphanumeric(point.c) && point.c != '_' { break }
+        end += point.len
+    }
+    if end == at { return (at + std.text.decode_char(text, at).len, .Plain) }
+    if std.text.is_ascii_digit(c) { return (end, .Number) }
+    if keyword(text[at..end]) { return (end, .Keyword) }
+    (end, .Plain)
+}
+
+priv fn highlight(language: str, code: str) -> Vec<Span> {
+    let name = std.text.lower(language)
+    let known = for item in LANGUAGES { if name == item { break true } } else { false }
+    if !known { return [Span { text: code.clone(), style: Marks { code: true } }] }
+    let comment = match name {
+        "ruby" | "sh" | "bash" | "python" | "py" => "#",
+        "sql" => "--", "json" => "", _ => "//",
+    }
+    let parts: Vec<Span> = []
+    let at: u64 = 0
+    let start: u64 = 0
+    let style = Marks { code: true }
+    while at < code.len() {
+        let (end, tint) = token(code, at, comment)
+        if tint != style.tint {
+            if start < at { parts.push(Span { text: code[start..at].clone(), style }) }
+            style.tint = tint
+            start = at
+        }
+        at = end
+    }
+    if start < at { parts.push(Span { text: code[start..at].clone(), style }) }
+    parts
+}

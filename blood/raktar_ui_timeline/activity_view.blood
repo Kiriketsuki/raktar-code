@@ -1,0 +1,107 @@
+namespace raktar_ui_timeline
+
+priv fn status_mark<Msg: std.Storable>(mut v: ui.View<Msg>, text: str, p: raktar_ui_base.Palette) {
+    let tone: raktar_ui_base.Tone = match text {
+        "Failed" => raktar_ui_base.Tone.Danger,
+        "Stopped" | "Warning" | "Declined" | "Cancelled" | "Interrupted" => .Warning,
+        _ => .Info,
+    }
+    raktar_ui_base.badge(mut v, "status", text, tone, p)
+}
+
+priv fn activity_toggle<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, paint: Paint, send: fn(TimelineEvent) -> Msg) {
+    let arrow = if row.open { "▾" } else { "▸" }
+    let prefix = if row.icon.is_empty() { arrow.clone() } else { "$arrow ${row.icon}" }
+    let shown = if row.jump.is_some() { "Details" } else { row.label.clone() }
+    let layout = BlockLayout { room: paint.width }
+    let line = Line {}
+    let title = Span { text: "$prefix $shown" }
+    flow(mut v, mut layout, mut line, title, title.text, .Paragraph)
+    new_line(mut layout, mut line)
+    let height = std.f32.max(ACTION_HEIGHT, layout.lines.len().to_f32() * LINE_HEIGHT)
+    let style = v.style(ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), font: ui.Font.sized(1.0, ui.FACE_REGULAR),
+        hover_bg: .Some(raktar_ui_base.color(paint.p.hover)), pressed_bg: .Some(raktar_ui_base.color(paint.p.pressed)),
+        radius: raktar_ui_base.RADIUS_CONTROL, focus_for: v.scope_id().child("toggle"),
+    })
+    let speech = if row.open { "Collapse ${row.speech}" } else { "Expand ${row.speech}" }
+    v.button_box("toggle", speech, .Fill, .Fixed(height), style, send(.Activate { revision: row.revision, action: .Toggle }))
+    scroll_keys(mut v, paint, send)
+    v.col("label", ui.Box { h: .Fixed(height), justify: .Center }) { mut v =>
+        v.decorative()
+        let style = ink(mut v, paint.p.text)
+        for i in 0..layout.lines.len() {
+            let text = ""
+            for part in layout.lines[i].parts { text.push(part.text) }
+            v.text_box("line-$i", text, .Fill, .Fixed(LINE_HEIGHT), style)
+        }
+    }
+}
+
+priv const DIFF_TITLE: str = "Changes since the last commit"
+
+priv fn diff_lines<Msg>(mut v: ui.View<Msg>, name: raktar_view.SafeText, width: f32) -> Vec<Line> {
+    let layout = BlockLayout { room: width }
+    let line = Line {}
+    let title = Span { text: DIFF_TITLE }
+    flow(mut v, mut layout, mut line, title, title.text, .Paragraph)
+    new_line(mut layout, mut line)
+    for word in name.spans {
+        let text = match word {
+            .Literal(value) => value.replace("\t", "    "),
+            .Escape(value) => value.clone(),
+            .Omitted(1) => "\n[1 UTF-16 code unit hidden]\n",
+            .Omitted(count) => "\n[$count UTF-16 code units hidden]\n",
+        }
+        let tint = if word is .Literal(_) { Tint.Plain } else { Tint.Escape }
+        let span = Span { text, style: Marks { code: true, tint } }
+        flow(mut v, mut layout, mut line, span, span.text, .Paragraph)
+    }
+    new_line(mut layout, mut line)
+    move layout.lines
+}
+
+priv fn diff_button<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, index: u64, paint: Paint, send: fn(TimelineEvent) -> Msg) {
+    let name = row.files[index].name
+    let lines = diff_lines(mut v, name, paint.width)
+    let height = LINE_HEIGHT * lines.len().to_f32()
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("file-$index", ui.Box { style: clip, h: .Fixed(height) }) { mut v =>
+        let style = v.style(ui.Style {
+            color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), font: ui.Font.sized(HEADING_SIZE, ui.FACE_REGULAR),
+            hover_bg: .Some(raktar_ui_base.color(paint.p.hover)), pressed_bg: .Some(raktar_ui_base.color(paint.p.pressed)),
+            radius: raktar_ui_base.RADIUS_CONTROL, focus_for: v.scope_id().child("diff"),
+        })
+        let intent = TimelineEvent.Activate { revision: row.revision, action: .Diff(index) }
+        v.button_box("diff", "$DIFF_TITLE · ${name.plain()}", .Fill, .Fill, style, send(intent))
+        scroll_keys(mut v, paint, send)
+        v.col("path", ui.Box { h: .Fill }) { mut v =>
+            v.decorative()
+            for i in 0..lines.len() {
+                v.row("line-$i", ui.Box { h: .Fixed(LINE_HEIGHT) }) { mut v =>
+                    for j in 0..lines[i].parts.len() {
+                        text_part(mut v, lines[i].parts[j], "part-$j", LINE_HEIGHT, Block {}, paint.p)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn activity_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row,
+    paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: LinkHint) {
+    let clip = v.style(ui.Style { clip_children: true })
+    if row.record.toggle.is_some() {
+        v.stack("control", ui.Box { style: clip }) { mut v => activity_toggle(mut v, row, paint, send) }
+    } else { label(mut v, "label", row.label, paint.p.muted) }
+    if !row.mark.is_empty() { status_mark(mut v, row.mark, paint.p) }
+    if row.jump.is_some() { action(mut v, "jump", row.label, row, paint, .Jump, send) }
+    for i in 0..row.details.len() {
+        label(mut v, "detail-$i", row.details[i], paint.p.text, .Code)
+    }
+    if !row.document.blocks.is_empty() {
+        let layout = layout_document(mut v, state, row, paint.width)
+        paint_document(mut v, state, row, layout, layout.height, paint, send, mut hint)
+    }
+    for i in 0..row.files.len() { diff_button(mut v, row, i, paint, send) }
+}

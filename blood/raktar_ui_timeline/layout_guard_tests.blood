@@ -1,0 +1,68 @@
+namespace raktar_ui_timeline
+
+test "a brief snapshot gap stays silent and a visible sync note stays for its minimum time" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 420.0, 400.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    refresh(mut scene, mut app)
+    let gap = raktar_view.TextChunk { thread_id: "t", item_id: "gone", offset: 0, text: "Lost" }
+    let note = "Syncing this thread"
+    let _ = app.state.stream(mut app.src, gap)
+    app.src.timeline.now += 399
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), note)
+    app.src.timeline.now += 1
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), note)
+    app.src.generation += 1
+    app.src.timeline.now += 399
+    refresh(mut scene, mut app)
+    assert !app.state.syncing && shows(scene, root(), note)
+    app.src.timeline.now += 1
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), note)
+}
+
+test "a focused address survives a new snapshot when only other text changes" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 460.0, 430.0)
+    defer scene.close()
+    let app = answer("[visit](https://same.example) before")?
+    refresh(mut scene, mut app)
+    let link = first_link(app)
+    send(mut scene, mut app, .Focus { id: link })
+    app.src.generation += 1
+    app.src.timeline.items[1].body.text = .Some("[visit](https://same.example) after")
+    refresh(mut scene, mut app)
+    assert scene.focused() == link
+    key(mut scene, mut app, .Enter)
+    assert app.sent == [.OpenWeb("https://same.example")]
+}
+
+test "a long thought wraps at the measured width of the closed row" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 260.0, 660.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    let thought = "Inspect the first module and compare the control flow with the second module across several edits and several more changes"
+    add_item(mut app.src, 2, "reasoning", thought)?
+    app.src.timeline.items[1].status = .Running
+    refresh(mut scene, mut app)
+    let group = row(app, 2).child("control")
+    let narrow = bounds(scene, group).h
+    send(mut scene, mut app, .Resize { width: 820.0, height: 660.0 })
+    assert narrow >= 3.0 * 16.0 && narrow > bounds(scene, group).h
+}
+
+test "the end band stays released until a scroll leaves the band and comes back" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 480.0, 440.0)
+    defer scene.close()
+    let app = Window { src: large()? }
+    refresh(mut scene, mut app)
+    wheel(mut scene, mut app, -2.0)
+    assert app.state.memory.follow is .Released(true)
+    wheel(mut scene, mut app, 2.0)
+    assert app.state.memory.follow is .Released(true)
+    wheel(mut scene, mut app, -125.0)
+    assert app.state.memory.follow is .Released(false)
+    wheel(mut scene, mut app, 500.0)
+    assert app.state.memory.follow is .Following
+}

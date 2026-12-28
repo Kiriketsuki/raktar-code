@@ -1,0 +1,186 @@
+namespace raktar_ui_timeline
+
+priv const LIST_INSET: f32 = 14.0
+priv const MAX_INDENT: u64 = 8
+priv const CELL_SPACE: f32 = 16.0
+priv const TITLE_HEIGHT: f32 = 30.0
+
+pub const ITALIC_FACE: u8 = ui.FACE_USER
+pub const BOLD_ITALIC_FACE: u8 = ui.FACE_USER + 1u8
+
+priv struct Fragment {
+    text: str,
+    style: Marks,
+    font: ui.Font,
+    width: f32,
+    link: Option<u64>,
+}
+
+priv struct Line {
+    parts: Vec<Fragment> = [],
+    width: f32 = 0.0,
+}
+
+priv struct BlockLayout {
+    lines: Vec<Line> = [],
+    height: f32 = 0.0,
+    pitch: f32 = LINE_HEIGHT,
+    inset: f32 = 0.0,
+    room: f32,
+    maximum: f32 = 0.0,
+    offset: f32 = 0.0,
+    wrap: bool = true,
+}
+
+priv struct Layout {
+    blocks: Vec<BlockLayout> = [],
+    height: f32 = 0.0,
+}
+
+priv fn span_font(style: Marks, kind: BlockKind) -> ui.Font {
+    if kind is .Heading(level) {
+        let size = if level == 1 { 20.0 } else if level == 2 { 18.0 } else { 16.0 }
+        return ui.Font.sized(size, if style.em { BOLD_ITALIC_FACE } else { ui.FACE_BOLD })
+    }
+    if style.code { return raktar_ui_base.font(.Code) }
+    if style.em { return ui.Font.sized(14.0, if style.strong { BOLD_ITALIC_FACE } else { ITALIC_FACE }) }
+    if style.strong { return ui.Font.sized(14.0, ui.FACE_BOLD) }
+    raktar_ui_base.font(.Body)
+}
+
+priv fn append_part(mut line: Line, part: Fragment) {
+    line.width += part.width
+    let n = line.parts.len()
+    if n > 0 && line.parts[n - 1].style == part.style && line.parts[n - 1].link == part.link &&
+        line.parts[n - 1].font == part.font && !part.text.is_empty() && !line.parts[n - 1].text.is_empty() {
+        line.parts[n - 1].text.push(part.text)
+        line.parts[n - 1].width += part.width
+    } else { line.parts.push(part.clone()) }
+}
+
+priv fn new_line(mut layout: BlockLayout, mut line: Line) {
+    layout.maximum = std.f32.max(layout.maximum, line.width - layout.room)
+    layout.lines.push(move line)
+    line = Line {}
+}
+
+priv fn split_word<Msg>(mut v: ui.View<Msg>, mut layout: BlockLayout, mut line: Line, part: Fragment) {
+    let start: u64 = 0
+    while start < part.text.len() {
+        let end = std.text.next_grapheme(part.text, start)
+        let text = part.text[start..end].clone()
+        let width = v.measure_text(text, part.font)
+        if line.width > 0.0 && line.width + width > layout.room { new_line(mut layout, mut line) }
+        append_part(mut line, Fragment { text, width, ..part })
+        start = end
+    }
+}
+
+priv fn next_word(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() {
+        let point = std.text.decode_char(text, at)
+        if point.c == '\n' { break }
+        at += point.len
+        if std.text.is_whitespace(point.c) { break }
+    }
+    at
+}
+
+priv fn flow<Msg>(mut v: ui.View<Msg>, mut layout: BlockLayout, mut line: Line,
+    span: Span, text: str, kind: BlockKind) {
+    let font = span_font(span.style, kind)
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) == '\n' {
+            new_line(mut layout, mut line)
+            at += 1
+            continue
+        }
+        let end = next_word(text, at)
+        let word = text[at..end].clone()
+        let width = v.measure_text(word, font)
+        let part = Fragment { text: word, style: span.style, font, width, link: span.link }
+        if layout.wrap && line.width > 0.0 && line.width + width > layout.room { new_line(mut layout, mut line) }
+        if layout.wrap && width > layout.room { split_word(mut v, mut layout, mut line, part) }
+        else { append_part(mut line, part) }
+        at = end
+    }
+}
+
+priv fn cell_line<Msg>(mut v: ui.View<Msg>, cell: Cell, doc: Document, head: bool) -> Line {
+    let line = Line {}
+    for span in cell.spans {
+        let text = if span.link is .Some(i) { doc.links[i].words.clone() } else { span.text.clone() }
+        let style = span.style
+        if head { style.strong = true }
+        let font = span_font(style, .Table)
+        let width = v.measure_text(text, font)
+        append_part(mut line, Fragment { text, style, font, width, link: span.link })
+    }
+    line
+}
+
+priv fn table_layout<Msg>(mut v: ui.View<Msg>, mut layout: BlockLayout, block: Block, doc: Document) {
+    if block.columns == 0 { return }
+    let widths = Vec.filled<f32>(block.columns, 0.0)
+    let cells: Vec<Line> = []
+    for i in 0..block.cells.len() {
+        let cell = cell_line(mut v, block.cells[i], doc, i < block.columns)
+        let index = i % block.columns
+        widths[index] = std.f32.max(widths[index], cell.width)
+        cells.push(move cell)
+    }
+    let line = Line {}
+    for i in 0..cells.len() {
+        let index = i % block.columns
+        for part in cells[i].parts { append_part(mut line, part) }
+        let gap = widths[index] - cells[i].width + CELL_SPACE
+        append_part(mut line, Fragment {
+            text: "", style: Marks {}, font: raktar_ui_base.font(.Body), width: gap, link: .None,
+        })
+        if index + 1 == block.columns { new_line(mut layout, mut line) }
+    }
+}
+
+priv fn layout_block<Msg>(mut v: ui.View<Msg>, state: Timeline, row: Row, i: u64, room: f32) -> BlockLayout {
+    let block = row.document.blocks[i]
+    let key = BlockKey { row: row.id.clone(), block: i }
+    let indent = std.num.min(block.indent, MAX_INDENT).to_f32() * LIST_INSET
+    let inset = std.f32.min(room * 0.5, indent + if block.quote { LIST_INSET } else { 0.0 })
+    let layout = BlockLayout { room: ui.nonneg_f32(room - inset), inset, wrap: !state.unwrapped.contains(key) }
+    if block.kind is .Heading(_) { layout.pitch = TITLE_HEIGHT }
+    if block.kind is .Table { table_layout(mut v, mut layout, block, row.document) }
+    else if !(block.kind is .Rule) {
+        let line = Line {}
+        if !block.prefix.is_empty() {
+            flow(mut v, mut layout, mut line, Span { text: "" }, block.prefix, block.kind)
+        }
+        for span in block.spans {
+            let text = if span.link is .Some(index) { row.document.links[index].words.clone() } else { span.text.clone() }
+            flow(mut v, mut layout, mut line, span, text, block.kind)
+        }
+        new_line(mut layout, mut line)
+    }
+    layout.height = layout.pitch * layout.lines.len().to_f32()
+    if block.kind is .Rule { layout.height = PAD }
+    if block.kind is .Code { layout.height += ACTION_HEIGHT }
+    if layout.maximum > 0.0 {
+        layout.height += ACTION_HEIGHT
+        for pan in state.pans {
+            if pan.key == key { layout.offset = std.f32.min(pan.offset, layout.maximum) }
+        }
+    }
+    layout
+}
+
+priv fn layout_document<Msg>(mut v: ui.View<Msg>, state: Timeline, row: Row, room: f32) -> Layout {
+    let layout = Layout {}
+    for i in 0..row.document.blocks.len() {
+        let block = layout_block(mut v, state, row, i, room)
+        if i > 0 { layout.height += PAD }
+        layout.height += block.height
+        layout.blocks.push(move block)
+    }
+    layout
+}

@@ -1,0 +1,234 @@
+namespace raktar_ui_timeline
+
+@derive(Eq)
+pub struct ThreadRead {
+    pub item_id: str,
+    pub key: raktar_view.ThreadKey,
+}
+
+pub struct TimelineSource {
+    pub timeline: raktar_view.TimelineInput,
+    pub machine: raktar_view.Environment,
+    pub title: str,
+    pub older: Option<str> = .None,
+    pub generation: u64 = 0,
+    pub available: bool = true,
+    pub composing: bool = false,
+    pub reads: Vec<ThreadRead> = [],
+}
+
+@derive(Eq)
+pub struct Row {
+    pub id: str,
+    pub record: raktar_view.TimelineRow,
+    pub label: str = "",
+    pub heading: str = "",
+    pub mark: str = "",
+    pub icon: str = "",
+    pub speech: str = "",
+    pub time: str = "",
+    pub open: bool = false,
+    pub document: Document = Document {},
+    pub copy: Option<str> = .None,
+    pub jump: Option<raktar_view.ViewIntent> = .None,
+    pub files: Vec<raktar_view.ChangedFile> = [],
+    pub details: Vec<str> = [],
+    priv revision: u64 = 0,
+}
+
+priv struct Visit {
+    key: raktar_view.ThreadKey,
+    presented: Option<str>,
+    history: raktar_view.HistoryState,
+    anchor: Option<Anchor>,
+    generation: u64,
+    syncing: bool,
+    sync_start: i64,
+    sync_visible: Option<i64>,
+}
+
+@derive(Eq)
+priv struct BlockKey {
+    row: str,
+    block: u64,
+}
+
+priv struct Pan {
+    key: BlockKey,
+    offset: f32,
+}
+
+priv struct Anchor {
+    row: str,
+    y: f32,
+}
+
+pub struct Timeline {
+    pub key: Option<raktar_view.ThreadKey> = .None,
+    pub title: str = "",
+    pub rows: Vec<Row> = [],
+    pub memory: raktar_view.TimelineMemory = raktar_view.TimelineMemory {},
+    pub history: raktar_view.HistoryState = .Hidden,
+    pub metrics: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    pub syncing: bool = false,
+    priv sync_start: i64 = 0,
+    priv sync_visible: Option<i64> = .None,
+    pub rename_ticket: u64 = 0,
+    pub copy_mark: Option<raktar_view.CopyMark> = .None,
+    priv editor: raktar_ui_base.RenameEditor = raktar_ui_base.RenameEditor { field: ui.TextField {}, active: false },
+    priv pending_rename: bool = false,
+    priv editable: bool = false,
+    priv composing: bool = false,
+    priv focus_editor: bool = false,
+    priv blur: bool = false,
+    priv cache: raktar_view.TimelineCache = raktar_view.TimelineCache {},
+    priv presented: Option<str> = .None,
+    priv visits: Vec<Visit> = [],
+    priv senders: Vec<str> = [],
+    priv expanded: Vec<str> = [],
+    priv unwrapped: Vec<BlockKey> = [],
+    priv pans: Vec<Pan> = [],
+    priv now: i64 = 0,
+    priv active: bool = false,
+    priv windows: bool = false,
+    priv generation: u64 = 0,
+    priv older: Option<str> = .None,
+    priv serial: u64 = 0,
+    priv epoch: u64 = 0,
+    priv view: Viewport = Viewport {},
+    priv selection: Option<Selection> = .None,
+}
+
+pub fn Timeline.new() -> Timeline { Timeline {} }
+
+priv fn serial(mut state: Timeline) -> u64 {
+    state.serial = state.serial.wrapping_add(1)
+    state.serial
+}
+
+priv fn current(state: Timeline, src: TimelineSource) -> bool {
+    src.available && state.key is .Some(key) && key == src.timeline.key &&
+        src.machine.environment_id == key.environment_id && src.generation == state.generation
+}
+
+priv fn remember(mut state: Timeline) {
+    let .Some(key) = state.key else { return }
+    if state.memory.follow is .Following { state.memory.follow = .Released(at_end(state.metrics)) }
+    state.cache = state.cache.leave(key, state.memory)
+    let visits: Vec<Visit> = [Visit {
+        key: key.clone(), presented: state.presented.clone(), history: state.history.clone(),
+        anchor: if state.view.pin.is_some() { state.view.pin.clone() } else { state.view.anchor.clone() },
+        generation: state.generation, syncing: state.syncing,
+        sync_start: state.sync_start, sync_visible: state.sync_visible,
+    }]
+    for visit in state.visits {
+        if visits.len() == raktar_view.TIMELINE_CACHE_LIMIT { break }
+        if visit.key != key { visits.push(visit.clone()) }
+    }
+    state.visits = move visits
+}
+
+pub fn Timeline.leave(mut state: Timeline) {
+    remember(mut state)
+    let next = Timeline {
+        cache: move state.cache, visits: move state.visits, serial: state.serial,
+        rename_ticket: state.rename_ticket, epoch: state.epoch.wrapping_add(1),
+    }
+    next.view.cancel = state.view.cancel || !state.view.pressed.is_none()
+    next.view.recover = if state.view.focused.is_none() { state.view.recover } else { state.view.focused }
+    state = move next
+}
+
+priv fn enter(mut state: Timeline, key: raktar_view.ThreadKey) {
+    state.leave()
+    state.key = .Some(key.clone())
+    let restored = state.cache.restore(key)
+    state.memory = move restored.memory
+    state.cache = move restored.cache
+    for visit in state.visits {
+        if visit.key != key { continue }
+        state.presented = visit.presented.clone()
+        state.view.pin = visit.anchor.clone()
+        state.generation = visit.generation
+        state.syncing = visit.syncing
+        state.sync_start = visit.sync_start
+        state.sync_visible = visit.sync_visible
+        state.older = history_cursor(visit.history)
+        state.history = visit.history.clone()
+        break
+    }
+    state.view.restore = true
+}
+
+priv fn update_run(mut state: Timeline, input: raktar_view.TimelineInput) {
+    let run = raktar_view.presented_run(input.key.thread_id, input.runs, input.hidden_runs)
+    let current_id: Option<str> = .None
+    if run is .Some(top) { current_id = .Some(top.run_id.clone()) }
+    state.active = raktar_view.at_work(raktar_view.thread_status(run))
+    state.memory = state.memory.presented(state.presented, current_id)
+    state.presented = move current_id
+}
+
+priv fn update_header(mut state: Timeline, src: TimelineSource) {
+    let allowed = src.machine.can_operate()
+    if state.title != src.title || state.editable != allowed || state.generation != src.generation {
+        state.epoch = serial(mut state)
+        state.editor.active = false
+        state.focus_editor = false
+        state.blur = false
+    }
+    state.title = src.title.clone()
+    state.editable = allowed
+    state.composing = src.composing
+}
+
+pub fn Timeline.refresh(mut state: Timeline, src: TimelineSource) {
+    if !src.available || src.machine.environment_id != src.timeline.key.environment_id {
+        state.leave()
+        return
+    }
+    if state.key is .None || state.key is .Some(key) && key != src.timeline.key { enter(mut state, src.timeline.key) }
+    update_header(mut state, src)
+    if state.generation != src.generation || state.older != src.older {
+        state.epoch = serial(mut state)
+        state.history = raktar_view.HistoryState.snapshot(src.older, src.generation)
+        state.older = src.older.clone()
+        state.view.home = false
+        state.view.auto_load = false
+    }
+    if state.generation != src.generation { state.syncing = false }
+    state.generation = src.generation
+    state.now = src.timeline.now
+    update_sync_note(mut state)
+    update_run(mut state, src.timeline)
+    project_rows(mut state, src)
+}
+
+pub fn Timeline.toggle(mut state: Timeline, src: TimelineSource, key: raktar_view.FoldKey) {
+    if !current(state, src) { return }
+    for row in state.rows {
+        if row.record.toggle is .Some(toggle) && toggle == key {
+            state.memory = state.memory.toggle(key)
+            break
+        }
+    }
+    state.refresh(src)
+}
+
+priv fn switch_id(mut list: Vec<str>, id: str) {
+    let next: Vec<str> = []
+    for old in list { if old != id { next.push(old.clone()) } }
+    if next.len() == list.len() { next.push(id.clone()) }
+    list = move next
+}
+
+pub fn Timeline.toggle_sender(mut state: Timeline, src: TimelineSource, id: str) {
+    if !current(state, src) { return }
+    for row in state.rows {
+        if row.id == id && row.record.kind is .Message(message) && message.agent.is_some() {
+            switch_id(mut state.senders, id)
+            break
+        }
+    }
+    state.refresh(src)
+}

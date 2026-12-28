@@ -1,0 +1,65 @@
+namespace raktar_ui_composer
+
+// Replies can arrive several changes ahead of the catalog, including a return to the original mode.
+priv struct AcceptedModes {
+    priv key: raktar_view.ThreadKey,
+    priv catalog: Mode,
+    priv changes: Vec<Mode>,
+}
+
+priv fn server_mode(accepted: Vec<AcceptedModes>, key: raktar_view.ThreadKey, catalog: Mode) -> Mode {
+    for modes in accepted {
+        if modes.key == key && !modes.changes.is_empty() { return modes.changes[modes.changes.len() - 1] }
+    }
+    catalog
+}
+
+priv fn accept_mode(mut state: Composer, src: ComposerSource, item: Delivery) {
+    let key = item.pending.key
+    let .Some(original) = item.server_mode else { return }
+    let catalog = if thread_for(src, key) is .Some(row) { thread_mode(row) } else { original }
+    if server_mode(state.accepted, key, catalog) == item.mode { return }
+    for modes in mut state.accepted {
+        if modes.key == key {
+            modes.changes.push(item.mode)
+            return
+        }
+    }
+    state.accepted.push(AcceptedModes { key: key.clone(), catalog, changes: [item.mode] })
+}
+
+priv fn reconcile_modes(mut state: Composer, src: ComposerSource) {
+    let keep: Vec<AcceptedModes> = []
+    for modes in state.accepted {
+        let row = thread_for(src, modes.key)
+        if row is .Some(record) && thread_mode(record) != modes.catalog {
+            let current = thread_mode(record)
+            let remaining: Vec<Mode> = []
+            let seen = false
+            for change in modes.changes {
+                if seen { remaining.push(change) }
+                else if change == current { seen = true }
+            }
+            // A different server choice supersedes all pending confirmations.
+            if !remaining.is_empty() {
+                keep.push(AcceptedModes { key: modes.key.clone(), catalog: current, changes: move remaining })
+            }
+        } else { keep.push(modes.clone()) }
+    }
+    state.accepted = move keep
+}
+
+// The person can choose the old mode while a command for a different mode is still in flight.
+priv fn retire_confirmed_modes(mut state: Composer, src: ComposerSource) {
+    reconcile_modes(mut state, src)
+    let keep: Vec<ThreadMode> = []
+    for choice in state.choices {
+        let changing = state.deliveries.any({ item =>
+            item.phase == .Permission && item.pending.key == choice.key && item.mode != choice.mode
+        })
+        if !changing && thread_for(src, choice.key) is .Some(row) &&
+            server_mode(state.accepted, choice.key, thread_mode(row)) == choice.mode { continue }
+        keep.push(choice.clone())
+    }
+    state.choices = move keep
+}

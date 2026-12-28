@@ -1,0 +1,115 @@
+namespace raktar_ui_composer
+
+priv fn raise_permission(mut state: Composer, src: ComposerSource) -> u64 {
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.Unrestricted))
+    let first = next_call(mut state, src)
+    assert first[0] is .Command { intent: .Dispatch(call), .. } &&
+        call.body is .SetThreadPermissionMode { permission_mode: .Unrestricted, .. }
+    dispatched(first)
+}
+
+priv fn accepted_before_update(mut state: Composer, src: ComposerSource) {
+    let ticket = raise_permission(mut state, src)
+    let sent = state.reply(src, ticket, .Accepted)
+    assert sent[0] is .Command { intent: .Dispatch(call), .. } && call.body is .SendMessage { .. }
+    let _ = state.reply(src, dispatched(sent), .Accepted)
+    let _ = state.replace_text(src, "second")
+}
+
+priv fn next_message(mut state: Composer, src: ComposerSource, message: str) -> Vec<ComposerEffect> {
+    let saved = released(mut state, src, message)
+    state.reply(src, saved, .Saved)
+}
+
+test "the next send can reverse an accepted permission before its catalog update" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let state = started(src)
+    accepted_before_update(mut state, src)
+    ask_first(mut state, src)
+    assert state.face.mode == .AskFirst
+    let next = next_message(mut state, src, "again")
+    assert next[0] is .Command { intent: .Dispatch(call), .. } &&
+        call.body is .SetThreadPermissionMode { permission_mode: .AskFirst, .. }
+    assert state.text() == "second"
+    let _ = state.reply(src, dispatched(next), .Failed("Denied"))
+    assert state.text() == "second" && state.face.mode == .AskFirst
+    let retry = next_message(mut state, src, "retry")
+    assert retry[0] is .Command { intent: .Dispatch(command), .. } &&
+        command.body is .SetThreadPermissionMode { permission_mode: .AskFirst, .. }
+}
+
+test "a new choice survives navigation when a previous permission reaches the catalog" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let state = started(src)
+    accepted_before_update(mut state, src)
+    ask_first(mut state, src)
+    let _ = state.open(src, thread("east").route())
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    state.refresh(src)
+    let _ = state.open(src, thread().route())
+    assert state.face.mode == .AskFirst && state.text() == "second"
+    let next = next_message(mut state, src, "again")
+    assert next[0] is .Command { intent: .Dispatch(call), .. } &&
+        call.body is .SetThreadPermissionMode { permission_mode: .AskFirst, .. }
+}
+
+test "a confirmed permission needs no duplicate command before the catalog catches up" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let state = started(src)
+    accepted_before_update(mut state, src)
+    let again = next_message(mut state, src, "again")
+    assert again[0] is .Command { intent: .Dispatch(call), .. } && call.body is .SendMessage { text: "second", .. }
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    state.refresh(src)
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    state.refresh(src)
+    assert state.face.mode == .AcceptEdits
+}
+
+test "an intervening edit cancels delivery but the permission still took effect" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let state = started(src)
+    let ticket = raise_permission(mut state, src)
+    let _ = state.replace_text(src, "changed")
+    assert !state.reply(src, ticket, .Accepted).any({ result => result is .Command { .. } })
+    let next = next_message(mut state, src, "changed")
+    assert next[0] is .Command { intent: .Dispatch(call), .. } && call.body is .SendMessage { text: "changed", .. }
+}
+
+test "two accepted changes survive the first delayed catalog update" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let state = started(src)
+    accepted_before_update(mut state, src)
+    ask_first(mut state, src)
+    let next = next_message(mut state, src, "again")
+    let sent = state.reply(src, dispatched(next), .Accepted)
+    let _ = state.reply(src, dispatched(sent), .Accepted)
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    state.refresh(src)
+    assert state.face.mode == .AskFirst
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    state.refresh(src)
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    state.refresh(src)
+    assert state.face.mode == .AcceptEdits
+}
+
+test "a choice made while permission waits survives the earlier acceptance" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let state = started(src)
+    let ticket = raise_permission(mut state, src)
+    ask_first(mut state, src)
+    let result = state.reply(src, ticket, .Accepted)
+    assert !result.any({ item => item is .Command { .. } })
+    assert state.text() == "hello" && state.face.mode == .AskFirst
+    let again = next_message(mut state, src, "retry")
+    assert again[0] is .Command { intent: .Dispatch(call), .. } &&
+        call.body is .SetThreadPermissionMode { permission_mode: .AskFirst, .. }
+}

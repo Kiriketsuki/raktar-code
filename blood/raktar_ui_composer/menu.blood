@@ -21,9 +21,18 @@ pub struct Menu {
     priv metrics: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
 }
 
+priv fn project_picker(state: Composer, src: ComposerSource, current: raktar_view.ProjectKey) -> raktar_view.ProjectPicker {
+    if state.withdrawn.is_empty() { return raktar_view.ProjectPicker.new(src.catalogs, current) }
+    let active: Vec<raktar_view.Catalog> = []
+    for catalog in src.catalogs {
+        if !state.withdrawn.contains(catalog.environment.environment_id) { active.push(catalog.clone()) }
+    }
+    raktar_view.ProjectPicker.new(active, current)
+}
+
 priv fn project_rows(state: Composer, src: ComposerSource) -> Vec<Entry> {
     let .Some(current) = state.face.project else { return [] }
-    let picker = raktar_view.ProjectPicker.new(src.catalogs, current).search(state.menu.search.value)
+    let picker = project_picker(state, src, current).search(state.menu.search.value)
     let rows: Vec<Entry> = []
     for index in picker.matches {
         let row = picker.entries[index]
@@ -178,9 +187,11 @@ priv fn set_mode(mut state: Composer, mode: Mode) -> Vec<ComposerEffect> {
     []
 }
 
-priv fn add_step(src: ComposerSource) -> Vec<ComposerEffect> {
+priv fn add_step(state: Composer, src: ComposerSource) -> Vec<ComposerEffect> {
     let machines: Vec<raktar_view.Environment> = []
-    for item in src.catalogs { machines.push(item.environment.clone()) }
+    for item in src.catalogs {
+        if !state.withdrawn.contains(item.environment.environment_id) { machines.push(item.environment.clone()) }
+    }
     [.AddProject(raktar_view.AddProjectStep.new(machines))]
 }
 
@@ -190,7 +201,7 @@ priv fn menu_control(mut state: Composer, src: ComposerSource, control: Control)
         .Project(key) => state.select_project(src, key),
         .AddProject => {
             close_menu(mut state)
-            add_step(src)
+            add_step(state, src)
         },
         .Model(id) => set_model(mut state, id),
         .Mode(mode) => set_mode(mut state, mode),

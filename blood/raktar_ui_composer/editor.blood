@@ -25,6 +25,20 @@ priv fn editor_marks(state: Composer) -> EditorMarks {
     }
 }
 
+priv fn caret_row(area: raktar_ui_base.TextArea, marks: EditorMarks, spec: raktar_ui_base.AreaSpec,
+    rows: Vec<ui.tokens.TextLine>) -> u64 {
+    for i in 1..rows.len() {
+        if rows[i].start > marks.caret { return i - 1 }
+        if marks.composing || rows[i].start != marks.caret || rows[i - 1].end != marks.caret { continue }
+        // Only the editor knows which side of a soft wrap owns this offset. Home follows that same side.
+        let probe = area.clone()
+        let _ = probe.key(.Home, ui.Mods {}, spec)
+        if probe.target().selection.caret < marks.caret { return i - 1 }
+        return i
+    }
+    rows.len() - 1
+}
+
 priv fn editor_input(state: Composer, event: ui.InputEvent) -> bool {
     match event.kind {
         .Down { button: .Left, .. } | .Focus | .Blur | .Composing | .Text => true,
@@ -87,6 +101,7 @@ priv fn visible_rows<Msg>(mut v: ui.View<Msg>, state: Composer, text: str, rows:
     let offset = ui.nonneg_f32(state.focus.metrics.offset - GAP)
     let first = std.num.min((offset / spec.line_height).to_u64(), rows.len() - count)
     let marks = editor_marks(state)
+    let current = caret_row(state.area, marks, spec, rows)
     let ink = v.style(ui.Style { color: .Some(raktar_ui_base.color(p.text)), font: raktar_ui_base.font(.Code) })
     let box = ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }), pad: ui.Insets.xy(PAD, GAP) }
     v.col("lines", box) { mut v =>
@@ -94,8 +109,7 @@ priv fn visible_rows<Msg>(mut v: ui.View<Msg>, state: Composer, text: str, rows:
         if first > 0 { v.spacer("before", .Fill, .Fixed(first.to_f32() * spec.line_height)) }
         for i in first..(first + count) {
             let row = rows[i]
-            let caret = state.area.focused && marks.caret >= row.start &&
-                (i + 1 == rows.len() || marks.caret < rows[i + 1].start)
+            let caret = state.area.focused && i == current
             v.row_ix(i, ui.Box { h: .Fixed(spec.line_height) }) { mut v =>
                 line_marks(mut v, text, row, marks, caret, spec, p)
                 v.text_box("line", text[row.start..row.end], .Fill, .Fill, ink)

@@ -67,7 +67,7 @@ priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
         if machine.connection != .Connected { item.invalid = .Some("The environment is offline. The message was not sent.") }
         else if !machine.can_operate() { item.invalid = .Some(NO_ACCESS) }
         else if item.server_mode is .Some(original) && thread_for(src, item.pending.key) is .Some(row) {
-            let current = thread_mode(row)
+            let current = server_mode(state.accepted, item.pending.key, thread_mode(row))
             if (current != original && current != item.mode) ||
                 selected_mode(state.choices, item.pending.key, current) != item.mode {
                 item.invalid = .Some(CHANGED)
@@ -78,6 +78,7 @@ priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
 
 pub fn Composer.early(state: Composer) -> Option<raktar_view.PendingText> {
     for item in state.deliveries {
+        if state.deleted.contains(item.pending.key) { continue }
         if item.first is .Some(start) && state.route == .Draft(start.draft.draft_id.clone()) {
             return .Some(item.pending.clone())
         }
@@ -127,7 +128,7 @@ priv fn start_message(mut state: Composer, key: raktar_view.ThreadKey, ids: rakt
 priv fn new_target(state: Composer, src: ComposerSource, item: raktar_view.Draft, id: str) -> bool {
     if !valid_id(id) || !valid_id(item.project.project_id) { return false }
     let key = raktar_view.ThreadKey { environment_id: item.project.environment_id.clone(), thread_id: id.clone() }
-    if thread_for(src, key) is .Some(_) || !saved_text(state.book, key).is_empty() { return false }
+    if state.deleted.contains(key) || thread_for(src, key) is .Some(_) || !saved_text(state.book, key).is_empty() { return false }
     !state.book.drafts.any({ other => promoting_key(other) == .Some(key.clone()) })
 }
 
@@ -189,7 +190,7 @@ priv fn transmit(mut state: Composer, src: ComposerSource, move item: Delivery,
     effects
 }
 
-priv fn pending_plan(src: ComposerSource, item: Delivery) -> Option<raktar_view.MessagePlan> {
+priv fn pending_plan(state: Composer, src: ComposerSource, item: Delivery) -> Option<raktar_view.MessagePlan> {
     let key = item.pending.key
     let row = thread_for(src, key)?
     let machine = machine_for(src, key.environment_id)
@@ -201,7 +202,11 @@ priv fn pending_plan(src: ComposerSource, item: Delivery) -> Option<raktar_view.
     }
     let message = raktar_view.ThreadMessage {
         key: key.clone(), message_id: item.pending.message_id.clone(), text: item.pending.text.clone(),
-        current_mode: row.record.permission_mode, selected_mode: match item.mode {
+        current_mode: match server_mode(state.accepted, key, thread_mode(row)) {
+            .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits, .RoutineActions => .RoutineActions,
+            .Unrestricted => .Unrestricted,
+        },
+        selected_mode: match item.mode {
             .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits, .RoutineActions => .RoutineActions,
             .Unrestricted => .Unrestricted,
         },
@@ -213,16 +218,13 @@ priv fn message_ready(mut state: Composer, src: ComposerSource, move item: Deliv
     if saved_text(state.book, item.pending.key) != item.pending.text {
         return abort_send(mut state, item, CHANGED)
     }
-    let .Some(plan) = pending_plan(src, item) else {
+    let .Some(plan) = pending_plan(state, src, item) else {
         return abort_send(mut state, item, "The thread or agent is unavailable. The message was not sent.")
     }
     let machine = machine_for(src, item.pending.key.environment_id)
     let .Some(request) = plan.first.intent(machine) else { return abort_send(mut state, item, NO_ACCESS) }
-    if plan.after_permission(true) is .Some(pending) {
-        if item.phase == .Permission {
-            item.command = .Some(pending.clone())
-            return transmit(mut state, src, move item, .Dispatch(pending.clone()))
-        }
+    if plan.after_permission(true) is .Some(_) {
+        if item.phase == .Permission { return abort_send(mut state, item, CHANGED) }
         let ticket = serial(mut state)
         item.phase = .Permission
         item.ticket = ticket

@@ -3,7 +3,7 @@ namespace raktar_ui_composer
 priv fn allows_focus(owner: Owner) -> bool { owner is .None | .Composer | .Button }
 
 pub fn Composer.activated(mut state: Composer, src: ComposerSource) {
-    if !state.face.no_connection && !src.selection && allows_focus(src.owner) && state.menu.kind == .Closed {
+    if !hidden(state.face) && !src.selection && allows_focus(src.owner) && state.menu.kind == .Closed {
         state.focus.request = .Editor
     }
 }
@@ -27,7 +27,8 @@ priv fn edit_saved(mut state: Composer, src: ComposerSource) -> Vec<ComposerEffe
 }
 
 pub fn Composer.replace_text(mut state: Composer, src: ComposerSource, text: str) -> Vec<ComposerEffect> {
-    if state.face.no_connection { return [] }
+    state.refresh(src)
+    if hidden(state.face) { return [] }
     if !(state.route is .Thread { .. } | .Draft(_)) { return [] }
     reset_area(mut state, text)
     let effects = edit_saved(mut state, src)
@@ -37,7 +38,8 @@ pub fn Composer.replace_text(mut state: Composer, src: ComposerSource, text: str
 
 pub fn Composer.clipboard(mut state: Composer, src: ComposerSource, visit: u64, target: raktar_ui_base.EditTarget,
     text: str) -> Vec<ComposerEffect> {
-    if state.face.no_connection { return [] }
+    state.refresh(src)
+    if hidden(state.face) { return [] }
     if visit != state.visit || state.menu.kind != .Closed || !state.area.replace(target, text) { return [] }
     let effects = edit_saved(mut state, src)
     state.refresh(src)
@@ -46,7 +48,7 @@ pub fn Composer.clipboard(mut state: Composer, src: ComposerSource, visit: u64, 
 
 pub fn Composer.unfocused(mut state: Composer, src: ComposerSource, text: str,
     mods: ui.Mods, paste: bool) -> Vec<ComposerEffect> {
-    if state.face.no_connection { return [] }
+    if hidden(state.face) { return [] }
     if src.owner != .None || state.menu.kind != .Closed || text.is_empty() || state.area.composing() { return [] }
     if !paste && (mods.cmd || mods.ctrl || mods.opt) { return [] }
     if !(state.route is .Thread { .. } | .Draft(_)) { return [] }
@@ -149,7 +151,7 @@ priv fn activate(mut state: Composer, src: ComposerSource, control: Control) -> 
     if state.menu.kind != .Closed { return menu_control(mut state, src, control) }
     match control {
         .Projects if state.face.position == .Draft && state.face.project is .Some(_) => {
-            if !state.face.has_projects { return add_step(src) }
+            if !state.face.has_projects { return add_step(state, src) }
             show_menu(mut state, src, .Projects)
         },
         .Models if state.face.chooser is .Active(_) && state.face.position != .Promoting => {
@@ -188,7 +190,7 @@ priv fn route_input(mut state: Composer, src: ComposerSource, move event: Compos
 
 pub fn Composer.handle(mut state: Composer, src: ComposerSource, move event: ComposerEvent) -> Vec<ComposerEffect> {
     state.refresh(src)
-    if state.face.no_connection || state.route is .Home | .Unknown { .. } { return [] }
+    if hidden(state.face) || state.route is .Home | .Unknown { .. } { return [] }
     if src.owner is .Dialog | .Settings && !(event is .Edit { input: ui.InputEvent { kind: .Blur, .. }, .. }) {
         return []
     }

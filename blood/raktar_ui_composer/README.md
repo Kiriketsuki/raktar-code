@@ -20,7 +20,9 @@ The package needs no capabilities.
    Call `removed` only when the device removes an environment.
    A missing snapshot alone does not remove a draft.
    A removed draft returns home. An open thread keeps its route and clears the editor.
+   The composer ignores the old environment until its entry leaves the catalog.
    When `face.no_connection` is true, show the connection view from the shell.
+   When `face.deleted` is true, let the shell choose the next route.
 6. Draw `composer` in the area below the top bar.
    Give `Space` the size of this area and of the window in logical pixels.
    Draw the timeline in the callback.
@@ -63,15 +65,19 @@ For a cut, use an empty replacement.
 
 Pass each completion to `reply` once.
 Use public failure text.
-Each thread keeps its pending permission choice across visits until its catalog confirms the change.
+Each thread keeps its next permission choice across visits.
+The composer uses the last accepted permission while the catalog catches up.
 Stop stays available for an active run with an empty editor while a message awaits its reply.
-Call `tick` on reconnect and at each send deadline.
+Call `tick` on reconnect, on thread deletion and at each send deadline.
+Deletion retires pending copies without restoring their text.
 A thread message has 60 seconds per try. A first send has no reply deadline.
 A connection break permits two more tries with the same command.
 Use `early` for the timeline preview and `observed` for evidence of the first message or a run.
 After the person closes a copy notice, call `close_notice`.
 
 After a restart, call `recover_drafts` with live catalogs.
+Only promotions from the initial book need this recovery.
+Later sends wait for evidence from `observed`.
 For each pending message, call `recover_message` with its thread and live message evidence.
 Removal of an environment cancels its pending recovery work for this window.
 If a first send failed, the draft keeps any newer text and offers the earlier text for copying.
@@ -80,5 +86,5 @@ Keep the original text until the server accepts it or the person can recover it.
 ## Native checks
 
 Use Blood 0.0.23 with the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
-From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 103 }`.
+From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 123 }`.
 The tests use a headless scene and a fake shell.

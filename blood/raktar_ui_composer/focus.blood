@@ -87,12 +87,7 @@ priv fn caret_scroll<Msg>(state: Composer, scene: ui.Scene<Msg>, root: ui.Id) ->
     if metrics.maximum() <= 0.0 { return .None }
     let spec = editor_spec(metrics.viewport.w, state.face.shortcut)
     let rows = spec.lines(state.area.display())
-    let caret = editor_marks(state).caret
-    let line = 0u64
-    for i in 1..rows.len() {
-        if rows[i].start > caret { break }
-        line = i
-    }
+    let line = caret_row(state.area, editor_marks(state), spec, rows)
     let top = line.to_f32() * spec.line_height
     let bottom = top + spec.line_height + 2.0 * raktar_ui_base.SPACE_SMALL
     let offset = if top < metrics.offset { top }

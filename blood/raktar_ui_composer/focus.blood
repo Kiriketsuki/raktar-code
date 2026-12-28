@@ -9,8 +9,11 @@ priv struct Focus {
     priv pressed: ui.Id = ui.Id.none(),
     priv captured: ui.Rect = ui.Rect.zero(),
     priv revision: u64 = 0,
-    priv cancel: bool = false,
+    priv cancel: ui.Id = ui.Id.none(),
     priv reveal: bool = false,
+    priv dragging: bool = false,
+    priv marked_bytes: u64 = 0,
+    priv clause: u64 = 0,
     priv metrics: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
     priv scroll: Option<raktar_ui_base.ScrollRequest> = .None,
 }
@@ -44,7 +47,7 @@ priv fn remember_press<Msg>(mut state: Composer, scene: ui.Scene<Msg>, root: ui.
     if !old.is_none() && pressed == old {
         if scene.control(pressed) is .None || (pressed != composer_field(root) &&
             (state.focus.revision != state.revision || state.focus.captured != rect)) {
-            state.focus.cancel = true
+            state.focus.cancel = pressed
         }
     }
     state.focus.pressed = if inside(scene, root, pressed) { pressed } else { ui.Id.none() }
@@ -84,7 +87,7 @@ priv fn caret_scroll<Msg>(state: Composer, scene: ui.Scene<Msg>, root: ui.Id) ->
     if metrics.maximum() <= 0.0 { return .None }
     let spec = editor_spec(metrics.viewport.w, state.face.shortcut)
     let rows = spec.lines(state.area.display())
-    let caret = state.area.target().selection.caret
+    let caret = editor_marks(state).caret
     let line = 0u64
     for i in 1..rows.len() {
         if rows[i].start > caret { break }
@@ -116,9 +119,10 @@ priv fn focus_input<Msg>(mut state: Composer, scene: ui.Scene<Msg>, root: ui.Id)
 }
 
 pub fn Composer.next_input<Msg>(mut state: Composer, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
-    if state.focus.cancel {
-        state.focus.cancel = false
-        if !scene.pressed().is_none() { return .Some(.Cancel) }
+    if !state.focus.cancel.is_none() {
+        let target = state.focus.cancel
+        state.focus.cancel = ui.Id.none()
+        if scene.pressed() == target { return .Some(.Cancel) }
     }
     if focus_input(mut state, scene, root) is .Some(input) { return .Some(input.clone()) }
     if state.focus.scroll is .Some(request) {

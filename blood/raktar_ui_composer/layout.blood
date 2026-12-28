@@ -117,7 +117,8 @@ priv fn tools<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, box: Layo
         let open: Control = if face.chooser is .Setup { .Settings } else { .Models }
         let disabled = face.chooser is .Loading || (busy && open == .Models)
         tool(mut v, "models", face.label, models, p, send(state.event(open)), disabled)
-        tool(mut v, "primary", main_label(face), action, p, send(state.event(.Primary)), face.action == .Disabled, true)
+        let inactive = face.action == .Disabled && !face.busy_notice
+        tool(mut v, "primary", main_label(face), action, p, send(state.event(.Primary)), inactive, true)
     }
 }
 
@@ -161,7 +162,7 @@ priv fn body_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, box: 
 
 pub fn composer<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Composer, size: Space,
     p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg, timeline: |mut ui.View<Msg>| -> ()) {
-    if !(state.route is .Draft(_) | .Thread { .. }) { return }
+    if state.face.no_connection || !(state.route is .Draft(_) | .Thread { .. }) { return }
     let box = layout(state, size)
     v.stack(key, ui.Box.fixed(size.width.to_f32(), size.height.to_f32())) { mut v =>
         body_view(mut v, state, box, p, send, timeline)

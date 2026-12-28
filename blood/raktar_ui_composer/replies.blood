@@ -1,8 +1,16 @@
 namespace raktar_ui_composer
 
-priv fn reason_notice(item: Delivery, message: str, copy: Option<str>) -> ComposerEffect {
-    let id = item.command_id
-    let notice = raktar_view.Notice { id: "send-$id", message: message.clone(), copy: .Reason(message.clone()) }
+// Length prefixes keep the key unambiguous when an identifier contains the separator.
+priv fn message_notice_id(key: raktar_view.ThreadKey, message: str) -> str {
+    let machine = key.environment_id
+    let thread_id = key.thread_id
+    let a = machine.len()
+    let b = thread_id.len()
+    "message-$a-$machine-$b-$thread_id-$message"
+}
+
+priv fn reason_notice(id: str, message: str, copy: Option<str>) -> ComposerEffect {
+    let notice = raktar_view.Notice { id: id.clone(), message: message.clone(), copy: .Reason(message.clone()) }
     if copy is .Some(value) {
         notice.persistent = true
         notice.copy = .UnsentText(value.clone())
@@ -10,22 +18,32 @@ priv fn reason_notice(item: Delivery, message: str, copy: Option<str>) -> Compos
     .Intent(.Notify(move notice))
 }
 
-priv fn restore_first(mut state: Composer, item: Delivery, start: raktar_view.Promotion,
-    reason: str) -> Vec<ComposerEffect> {
-    let .Some(i) = draft_index(state.book, start.draft.draft_id) else { return [] }
-    if state.book.drafts[i].phase != start.draft.phase { return [] }
-    let failed = start.reject(saved_text(state.book, item.pending.key))
-    let effects = [save_draft(mut state.book, failed.draft), save_text(mut state.book, item.pending.key, "")]
-    if state.route == .Draft(failed.draft.draft_id.clone()) {
-        if state.text() != failed.draft.text { reset_area(mut state, failed.draft.text) }
+priv fn restore_first(mut state: Composer, draft: raktar_view.Draft, reason: str) -> Vec<ComposerEffect> {
+    let .Some(key) = promoting_key(draft) else { return [] }
+    let .Promoting { message_id, .. } = draft.phase else { return [] }
+    let .Some(i) = draft_index(state.book, draft.draft_id) else { return [] }
+    if state.book.drafts[i].phase != draft.phase { return [] }
+    let saved = state.book.drafts[i].clone()
+    let current = saved_text(state.book, key)
+    let failed = raktar_view.failed_send(saved.text, current)
+    saved.phase = .Saved
+    saved.text = failed.text.clone()
+    let effects = [save_draft(mut state.book, saved)]
+    if !current.is_empty() { effects.push(save_text(mut state.book, key, "")) }
+    if state.route == .Draft(saved.draft_id.clone()) {
+        if state.text() != saved.text { reset_area(mut state, saved.text) }
         state.focus.request = .Editor
     }
-    effects.push(reason_notice(item, reason, failed.copy))
+    if !reason.is_empty() || failed.copy is .Some(_) {
+        let text = if reason.is_empty() { "The draft was not sent. Copy the earlier text." } else { reason.clone() }
+        effects.push(reason_notice(message_notice_id(key, message_id), text, failed.copy))
+    }
     effects
 }
 
-priv fn recover_text(mut state: Composer, pending: raktar_view.PendingText,
-    reason: str, id: str) -> Vec<ComposerEffect> {
+priv fn recover_text(mut state: Composer, pending: raktar_view.PendingText, reason: str) -> Vec<ComposerEffect> {
+    let id = message_notice_id(pending.key, pending.message_id)
+    if state.copies.any({ copy => copy.id == id }) { return [] }
     let current = saved_text(state.book, pending.key)
     let result = pending.recover(pending.key, .Missing, current)
     let effects: Vec<ComposerEffect> = []
@@ -34,9 +52,7 @@ priv fn recover_text(mut state: Composer, pending: raktar_view.PendingText,
             effects.push(save_text(mut state.book, saved.key, saved.text))
             effects.push(.Intent(pending.remove()))
             if state.route == saved.key.route() { reset_area(mut state, saved.text) }
-            effects.push(.Intent(.Notify(raktar_view.Notice {
-                id: id.clone(), message: reason.clone(), copy: .Reason(reason.clone()),
-            })))
+            effects.push(reason_notice(id, reason, .None))
         },
         .OfferCopy(note) => {
             state.copies.push(CopyNotice { id: id.clone(), pending: pending.clone() })
@@ -50,14 +66,13 @@ priv fn recover_text(mut state: Composer, pending: raktar_view.PendingText,
 }
 
 priv fn abort_send(mut state: Composer, item: Delivery, reason: str) -> Vec<ComposerEffect> {
-    if item.first is .Some(start) { return restore_first(mut state, item, start, reason) }
-    if item.phase is .Sent | .Reconnect {
-        let id = item.command_id
-        return recover_text(mut state, item.pending, reason, "send-$id")
-    }
+    if item.first is .Some(start) { return restore_first(mut state, start.draft, reason) }
+    if item.phase is .Sent | .Reconnect { return recover_text(mut state, item.pending, reason) }
     let effects: Vec<ComposerEffect> = []
     if item.phase != .Approvals { effects.push(.Intent(item.pending.remove())) }
-    if !reason.is_empty() { effects.push(reason_notice(item, reason, .None)) }
+    if !reason.is_empty() {
+        effects.push(reason_notice(message_notice_id(item.pending.key, item.pending.message_id), reason, .None))
+    }
     effects
 }
 
@@ -72,21 +87,20 @@ pub fn Composer.close_notice(mut state: Composer, id: str) -> Vec<ComposerEffect
     effects
 }
 
-priv fn accept_first(mut state: Composer, src: ComposerSource, start: raktar_view.Promotion) -> Vec<ComposerEffect> {
-    if state.route != .Draft(start.draft.draft_id.clone()) { return [] }
-    let started = start.accept(state.text())
-    state.route = started.route.clone()
-    state.selected = .None
+priv fn accept_first(mut state: Composer, src: ComposerSource, draft: raktar_view.Draft) -> Vec<ComposerEffect> {
+    if state.route != .Draft(draft.draft_id.clone()) { return [] }
+    let .Some(key) = promoting_key(draft) else { return [] }
+    state.route = key.route()
     state.menu = Menu {}
     state.visit = state.visit.wrapping_add(1)
     state.focus.request = if allows_focus(src.owner) { .Editor } else { .None }
     revise(mut state)
-    intent(.Navigate { route: started.route.clone(), change: .Replace })
+    intent(.Navigate { route: key.route(), change: .Replace })
 }
 
 priv fn successful(mut state: Composer, src: ComposerSource, move item: Delivery) -> Vec<ComposerEffect> {
     if item.phase == .Permission { return message_ready(mut state, src, move item) }
-    if item.first is .Some(start) { return accept_first(mut state, src, start) }
+    if item.first is .Some(start) { return accept_first(mut state, src, start.draft) }
     intent(item.pending.remove())
 }
 

@@ -174,7 +174,7 @@ priv fn set_mode(mut state: Composer, mode: Mode) -> Vec<ComposerEffect> {
         }
         return [save_draft(mut state.book, updated)]
     }
-    state.selected = .Some(mode)
+    if current_thread(state.route) is .Some(key) { choose_thread_mode(mut state, key, mode) }
     []
 }
 

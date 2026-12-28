@@ -19,6 +19,7 @@ priv struct Delivery {
     priv command_id: str,
     priv first: Option<raktar_view.Promotion> = .None,
     priv mode: Mode,
+    priv server_mode: Option<Mode> = .None,
     priv permission_id: str = "",
     priv command: Option<raktar_view.ServerCommand> = .None,
     priv phase: Phase,
@@ -65,9 +66,12 @@ priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
         let machine = machine_for(src, item.pending.key.environment_id)
         if machine.connection != .Connected { item.invalid = .Some("The environment is offline. The message was not sent.") }
         else if !machine.can_operate() { item.invalid = .Some(NO_ACCESS) }
-        else if item.first is .None && item.pending.key.route() == state.route &&
-            thread_for(src, item.pending.key) is .Some(row) && (state.selected ?? thread_mode(row)) != item.mode {
-            item.invalid = .Some(CHANGED)
+        else if item.server_mode is .Some(original) && thread_for(src, item.pending.key) is .Some(row) {
+            let current = thread_mode(row)
+            if (current != original && current != item.mode) ||
+                selected_mode(state.choices, item.pending.key, current) != item.mode {
+                item.invalid = .Some(CHANGED)
+            }
         }
     }
 }
@@ -115,7 +119,7 @@ priv fn start_message(mut state: Composer, key: raktar_view.ThreadKey, ids: rakt
     let pending = raktar_view.PendingText { key: key.clone(), message_id: ids.message_id.clone(), text: text.clone() }
     state.deliveries.push(Delivery {
         ticket, pending: move pending, command_id: ids.command_id.clone(), mode: state.face.selected,
-        phase: .Approvals, permission_id: permission_id.clone(),
+        phase: .Approvals, permission_id: permission_id.clone(), server_mode: state.face.server_mode,
     })
     [.Approvals { ticket, thread: key.clone(), text }]
 }

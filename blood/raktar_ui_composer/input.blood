@@ -3,7 +3,7 @@ namespace raktar_ui_composer
 priv fn allows_focus(owner: Owner) -> bool { owner is .None | .Composer | .Button }
 
 pub fn Composer.activated(mut state: Composer, src: ComposerSource) {
-    if !src.selection && allows_focus(src.owner) && state.menu.kind == .Closed {
+    if !state.face.no_connection && !src.selection && allows_focus(src.owner) && state.menu.kind == .Closed {
         state.focus.request = .Editor
     }
 }
@@ -27,6 +27,7 @@ priv fn edit_saved(mut state: Composer, src: ComposerSource) -> Vec<ComposerEffe
 }
 
 pub fn Composer.replace_text(mut state: Composer, src: ComposerSource, text: str) -> Vec<ComposerEffect> {
+    if state.face.no_connection { return [] }
     if !(state.route is .Thread { .. } | .Draft(_)) { return [] }
     reset_area(mut state, text)
     let effects = edit_saved(mut state, src)
@@ -36,6 +37,7 @@ pub fn Composer.replace_text(mut state: Composer, src: ComposerSource, text: str
 
 pub fn Composer.clipboard(mut state: Composer, src: ComposerSource, visit: u64, target: raktar_ui_base.EditTarget,
     text: str) -> Vec<ComposerEffect> {
+    if state.face.no_connection { return [] }
     if visit != state.visit || state.menu.kind != .Closed || !state.area.replace(target, text) { return [] }
     let effects = edit_saved(mut state, src)
     state.refresh(src)
@@ -44,6 +46,7 @@ pub fn Composer.clipboard(mut state: Composer, src: ComposerSource, visit: u64, 
 
 pub fn Composer.unfocused(mut state: Composer, src: ComposerSource, text: str,
     mods: ui.Mods, paste: bool) -> Vec<ComposerEffect> {
+    if state.face.no_connection { return [] }
     if src.owner != .None || state.menu.kind != .Closed || text.is_empty() || state.area.composing() { return [] }
     if !paste && (mods.cmd || mods.ctrl || mods.opt) { return [] }
     if !(state.route is .Thread { .. } | .Draft(_)) { return [] }
@@ -56,7 +59,9 @@ pub fn Composer.unfocused(mut state: Composer, src: ComposerSource, text: str,
 }
 
 priv fn request_send(state: Composer) -> Vec<ComposerEffect> {
-    if state.area.composing() || state.face.blocked || state.face.excess > 0 { return [] }
+    if state.area.composing() || state.face.excess > 0 { return [] }
+    if state.face.busy_notice { return problem("message-busy", "The app is still sending the previous message.") }
+    if state.face.blocked { return [] }
     if raktar_view.validate_message(state.text()) is .Blank { return [] }
     if state.face.machine.connection != .Connected {
         return problem("offline", "The environment is not connected. The message was not sent.")
@@ -70,8 +75,20 @@ priv fn edit(mut state: Composer, src: ComposerSource, input: ui.InputEvent,
     spec: raktar_ui_base.AreaSpec) -> Vec<ComposerEffect> {
     if state.menu.kind != .Closed && !(input.kind is .Blur | .Cancel) { return [] }
     let before = state.area.target()
+    let composing = state.area.composing()
     let action = state.area.input(input, spec)
-    if state.area.target() != before || input.kind is .Composing { .. } { state.focus.reveal = true }
+    match input.kind {
+        .Down { button: .Left, .. } => { state.focus.dragging = true },
+        .Up { .. } | .Blur | .Cancel => { state.focus.dragging = false },
+        .Composing { text, caret } => {
+            state.focus.marked_bytes = text.len()
+            state.focus.clause = ui.doc.boundary(text, caret, .Before)
+        },
+        _ => (),
+    }
+    if state.area.target() != before || input.kind is .Composing { .. } || composing != state.area.composing() {
+        state.focus.reveal = true
+    }
     match action {
         .Changed => edit_saved(mut state, src),
         .Submit => request_send(state),
@@ -171,7 +188,7 @@ priv fn route_input(mut state: Composer, src: ComposerSource, move event: Compos
 
 pub fn Composer.handle(mut state: Composer, src: ComposerSource, move event: ComposerEvent) -> Vec<ComposerEffect> {
     state.refresh(src)
-    if state.route is .Home | .Unknown { .. } { return [] }
+    if state.face.no_connection || state.route is .Home | .Unknown { .. } { return [] }
     if src.owner is .Dialog | .Settings && !(event is .Edit { input: ui.InputEvent { kind: .Blur, .. }, .. }) {
         return []
     }

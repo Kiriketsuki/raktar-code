@@ -67,6 +67,9 @@ priv fn controls<Msg>(mut v: ui.View<Msg>, item: MessageRow, stacked: bool, send
     if sender {
         let open = raktar_ui_base.Button { fill: stacked, kind: .Subtle }
         raktar_ui_base.button(mut v, "sender", "Open sender", p, send(item.event(.Sender)), open)
+    } else if stacked && item.row.sender_control(true) is .Some(_) {
+        // Hiding the sender must leave the next row under the same pointer coordinates.
+        v.rect("sender-space", ui.Box { w: .Fill, h: .Fixed(raktar_ui_base.CONTROL_HEIGHT) })
     }
 }
 

@@ -26,7 +26,7 @@ priv fn primary_mode(state: Operations, src: OperationSource) -> MainAction {
             raktar_view.validate_message(edit.text) is .Blank { return .DisabledUpdate }
         return .Update
     }
-    if state.header.target is .None { return .Composer }
+    if state.header.target is .None || state.stops.retired { return .Composer }
     if !src.machine.can_operate() { return .DisabledSend }
     if !(raktar_view.validate_message(src.draft) is .Blank) { return .Composer }
     if state.can_stop() { .Stop } else { .Stopping }

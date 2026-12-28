@@ -206,3 +206,75 @@ test "changing threads drops old replies and never puts the old edit in a differ
     assert next != id && state.reply(other, id, .Failed("Old.")) is .None
     assert state.banners.notices.is_empty() && state.composer(other) == "local to remote"
 }
+
+test "an accepted edit cannot reopen the old text before the snapshot arrives" {
+    let src = queued()?
+    src.draft = "prior"
+    let state = Operations.new()
+    let id = submit(mut state, src, "approved replacement")
+    assert state.reply(src, id, .Accepted) is .None && state.edit is .None
+    let stale = state.rows[0].event(.Edit)
+    assert state.handle(src, stale.clone()) is .None
+    replace_message(mut src, 2, "approved replacement")
+    state.refresh(src)
+    assert state.handle(src, state.update_button()) is .None
+    assert state.composer(src) == "prior" && state.edit is .None
+    assert state.handle(src, move stale) is .None && state.edit is .None
+    let _ = begin_edit(mut state, src)
+    assert state.composer(src) == "approved replacement"
+}
+
+test "an accepted edit blocks only its old message across navigation and unrelated updates" {
+    let src = queued()?
+    let state = Operations.new()
+    let id = submit(mut state, src, "confirmed")
+    assert state.reply(src, id, .Accepted) is .None
+    let other = queued()?
+    other.machine.environment_id = "other"
+    other.timeline.key.environment_id = "other"
+    let _ = begin_edit(mut state, other)
+    src.timeline.runs[2].on_hold = false
+    src.connection_id += 1
+    src.changed_at += 1
+    state.refresh(src)
+    assert state.handle(src, state.rows[0].event(.Edit)) is .None && state.edit is .None
+    let _ = begin_edit(mut state, src, 1)
+    assert state.composer(src) == "third"
+    assert state.handle(src, state.rows[1].event(.Cancel)) is .None
+    let .Some(item) = src.timeline.runs[2].queued_message.clone() else {
+        assert false
+        return
+    }
+    item.message_id = "replacement"
+    src.timeline.runs[2].queued_message = .Some(move item)
+    let _ = begin_edit(mut state, src)
+    assert state.composer(src) == "second"
+}
+
+test "a newer queue snapshot and an unchanged edit both leave the editor usable" {
+    let src = queued()?
+    let state = Operations.new()
+    let same = submit(mut state, src, "second")
+    assert state.reply(src, same, .Accepted) is .None
+    let id = submit(mut state, src, "confirmed")
+    assert state.reply(src, id, .Accepted) is .None
+    replace_message(mut src, 2, "newer message")
+    let _ = begin_edit(mut state, src)
+    assert state.composer(src) == "newer message"
+}
+
+test "a reply while another thread is open resolves only its own queue update" {
+    for reply in [OperationReply.Accepted, .Failed("Refused.")] {
+        let src = queued()?
+        let other = other_thread()?
+        let state = Operations.new()
+        let id = submit(mut state, src, "changed")
+        state.refresh(other)
+        assert state.reply(other, id, reply) is .None
+        state.refresh(src)
+        assert state.reply(src, id, .Failed("Duplicate.")) is .None
+        assert state.handle(src, state.rows[0].event(.Edit)) is .None
+        if reply is .Accepted { assert state.edit is .None }
+        else { assert state.edit is .Some(_) && state.composer(src) == "second" }
+    }
+}

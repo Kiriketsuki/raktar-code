@@ -22,6 +22,15 @@ priv struct QueueState {
     priv recovery: Option<Recovery> = .None,
 }
 
+// The HTTP reply can precede the snapshot that replaces the old message.
+priv struct QueueUpdate {
+    priv target: raktar_view.RunKey,
+    priv message_id: str,
+    priv previous: str,
+    priv ticket: Option<u64>,
+    priv seen_at: i64,
+}
+
 @derive(Eq)
 pub struct MessageRow {
     pub row: raktar_view.QueueRow,
@@ -33,11 +42,12 @@ pub struct MessageRow {
     priv can_edit: bool,
     priv can_remove: bool,
     priv can_cancel: bool,
+    priv identity: u64 = 0,
     priv revision: u64 = 0,
 }
 
 pub fn MessageRow.key(item: MessageRow) -> str {
-    let id = item.revision
+    let id = item.identity
     "queued-$id"
 }
 
@@ -66,6 +76,24 @@ priv fn pending_removal(state: Operations, row: raktar_view.QueueRow) -> Option<
     .None
 }
 
+priv fn reconcile_updates(mut state: Operations, data: raktar_view.TimelineInput, runs: Map<str, u64>) {
+    if state.updates.is_empty() { return }
+    let kept: Vec<QueueUpdate> = []
+    for update in state.updates {
+        if update.target.thread != data.key {
+            if data.now.saturating_sub(update.seen_at) < CLOSED_THREAD_MS { kept.push(update.clone()) }
+            continue
+        }
+        let .Some(i) = runs.lookup(update.target.run_id) else { continue }
+        let .Some(message) = data.runs[i].queued_message else { continue }
+        if message.message_id != update.message_id || message.text != update.previous { continue }
+        let next = update.clone()
+        next.seen_at = data.now
+        kept.push(move next)
+    }
+    state.updates = move kept
+}
+
 priv fn queue_item(state: Operations, src: OperationSource, index: u64,
     move row: raktar_view.QueueRow) -> Option<MessageRow> {
     let run = src.timeline.runs[index]
@@ -74,9 +102,10 @@ priv fn queue_item(state: Operations, src: OperationSource, index: u64,
     let removing = removal is .Some(_)
     let sending = state.edit is .Some(raktar_view.QueueEdit { sending: true, .. })
     let editing = row.editing
+    let waiting = state.updates.any({ update => same_message(row, update.target, update.message_id) })
     .Some(MessageRow {
         row: move row, ordinal: run.ordinal, model: run.model.clone(), held: run.on_hold, epoch: state.epoch,
-        removing, can_edit: !removing && state.edit is .None,
+        removing, can_edit: !removing && !waiting && state.edit is .None,
         can_remove: !removing && !editing && src.machine.connection == .Connected,
         can_cancel: editing && !sending,
     })
@@ -89,12 +118,14 @@ priv fn retain_item(mut state: Operations, move item: MessageRow, index: Option<
             if item.row.agent is .Some(agent) && old.row.agent is .Some(prior) && prior.expanded {
                 item.row.agent = .Some(agent.toggle())
             }
+            item.identity = old.identity
             item.revision = old.revision
             if item == old { return move item }
         }
     }
-    // A pointer release looks up the binding in the new frame.
+    // Focus follows the same message. A press also needs the same action and data.
     item.revision = serial(mut state)
+    if item.identity == 0 { item.identity = item.revision }
     move item
 }
 
@@ -112,6 +143,7 @@ priv fn refresh_queue(mut state: Operations, src: OperationSource) {
     }
     for i in 0..state.rows.len() { previous.insert(state.rows[i].row.target.run_id.clone(), i) }
     reconcile_edit(mut state, data, runs)
+    reconcile_updates(mut state, data, runs)
     let rows = raktar_view.queue_rows(data.key, data.runs, data.catalogs, state.edit)
     let items: Vec<MessageRow> = []
     for row in move rows {

@@ -59,16 +59,39 @@ priv fn finish_edit(mut state: Operations, move result: raktar_view.QueueResult)
 
 priv fn submit_edit(mut state: Operations, src: OperationSource) -> Option<OperationEffect> {
     let .Some(edit) = state.edit else { return .None }
-    if !state.rows.any({ item => item.row.editing }) { return .None }
+    let previous = for item in state.rows {
+        if item.row.editing { break item.row.text.clone() }
+    } else { return .None }
     let result = edit.submit(src.machine)
     let command = result.command?
     let ticket = serial(mut state)
+    if previous != result.edit.text {
+        state.updates.push(QueueUpdate {
+            target: result.edit.target.clone(), message_id: state.queue.message_id.clone(),
+            previous: move previous, ticket: .Some(ticket), seen_at: src.timeline.now,
+        })
+    }
     state.edit = .Some(move result.edit)
     state.queue.submission = .Some(ticket)
     .Some(.Command { ticket, command: move command })
 }
 
+priv fn update_reply(mut state: Operations, id: u64, reply: OperationReply) {
+    if !state.updates.any({ update => update.ticket == .Some(id) }) { return }
+    let kept: Vec<QueueUpdate> = []
+    for update in state.updates {
+        let next = update.clone()
+        if next.ticket == .Some(id) {
+            if !(reply is .Accepted) { continue }
+            next.ticket = .None
+        }
+        kept.push(move next)
+    }
+    state.updates = move kept
+}
+
 priv fn queue_reply(mut state: Operations, id: u64, reply: OperationReply) -> Option<raktar_view.ViewIntent> {
+    update_reply(mut state, id, reply)
     if state.queue.submission == .Some(id) {
         let edit = state.edit.clone()?
         let reason: Option<str> = if reply is .Accepted { .None } else { .Some(reason_for(reply)) }

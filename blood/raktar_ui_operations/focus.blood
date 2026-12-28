@@ -13,6 +13,7 @@ priv struct Focus {
     priv control: ui.Id = ui.Id.none(),
     priv hovered: ui.Id = ui.Id.none(),
     priv pressed: ui.Id = ui.Id.none(),
+    priv revision: u64 = 0,
     priv cancel: bool = false,
     priv request: bool = false,
 }
@@ -41,6 +42,14 @@ priv fn belongs<Msg>(scene: ui.Scene<Msg>, areas: OperationAreas, id: ui.Id) -> 
     false
 }
 
+priv fn pressed_revision(state: Operations, areas: OperationAreas, id: ui.Id) -> u64 {
+    if id.is_none() { return 0 }
+    for item in state.rows {
+        if row_focus(areas.tail.child(item.key()), id) { return item.revision }
+    }
+    0
+}
+
 pub fn Operations.sync_scene<Msg>(mut state: Operations, mut scene: ui.Scene<Msg>, areas: OperationAreas) -> bool {
     let current = scene.focused()
     let old = state.focus.control
@@ -53,10 +62,14 @@ pub fn Operations.sync_scene<Msg>(mut state: Operations, mut scene: ui.Scene<Msg
     }
     state.focus.control = if belongs(scene, areas, current) { current } else { ui.Id.none() }
     let pressed = scene.pressed()
-    if !pressed.is_none() && pressed == state.focus.pressed && scene.control(pressed) is .None {
+    let revision = pressed_revision(state, areas, pressed)
+    if !pressed.is_none() && pressed == state.focus.pressed &&
+        (scene.control(pressed) is .None || revision != state.focus.revision) {
         state.focus.cancel = true
+        if current == pressed { state.focus.request = true }
     }
     state.focus.pressed = if belongs(scene, areas, pressed) { pressed } else { ui.Id.none() }
+    state.focus.revision = revision
     let scroll = state.notices.selection.sync_scroll(mut scene, areas.banners, state.banners)
     if state.focus.control == old && before == hovered { return scroll }
     scene.invalidate()

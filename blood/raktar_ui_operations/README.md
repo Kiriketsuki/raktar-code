@@ -16,6 +16,11 @@ The server owns run changes, queue holds, message content and visit times.
 8. Give each `Command` effect to the server once. Keep the ticket and pass it to `reply` with the latest source and result.
 9. Send each `Intent` effect and any intent from `reply` to the window. The window owns timed notices.
 
+The window keeps stop requests and their timers with each closed thread view for five minutes.
+Pass the `Idle` result of `EmergencyStopped` only for the matching run.
+After a successful Emergency stop, the window blocks another stop for that run while the snapshot catches up.
+Each retry starts a new ten-second wait. A late event from an earlier request cannot shorten it.
+
 The visit uses the server change time. The clock only controls throttling and retries.
 Apply the server visit time from each new snapshot. A visit only moves that time forward.
 The server sets the first visit one millisecond before the first message.
@@ -35,6 +40,8 @@ Route each `OperationEvent` to `handle` with the latest source.
 Pass the three control parents and the composer field id in `OperationAreas`.
 After layout, call `sync_scene`. Redraw when it returns true.
 Pass each input from `next_input` through the scene and repeat the layout steps before the next pointer event.
+Keyboard focus follows the same message and control. A change to the action or its data cancels a pointer press.
+Narrow rows reserve space for Open sender so that nearby controls stay in place.
 
 ## Edit a message
 
@@ -43,6 +50,8 @@ Show `composer` in the same field. Use `edit_id` to bind field changes to this e
 Call `change` with that id and the complete field text. Keep the field read only while the update waits for a reply.
 During an edit, route the send shortcut to `update_button`. Never send a new message from this shortcut during an edit.
 After an update or cancellation the field shows the original draft again.
+The server can accept an update before the new text arrives.
+Until the snapshot changes that message, the window disables Edit for its old text.
 
 After each update, check `take_recovery` for a message that left the queue.
 Apply any recovered text to the draft of the named thread. Post the notice once.

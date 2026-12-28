@@ -1,5 +1,36 @@
 namespace raktar_ui_settings
 
+@derive(Copy)
+priv struct HeldSwitch {
+    index: u64,
+    bounds: ui.Rect,
+}
+
+priv fn held_switch<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id, x: f32, y: f32) -> Option<HeldSwitch> {
+    let i = replacement(s.form)?
+    if s.form.relabel != .Some(i) { return .None }
+    let bounds = scene.rect_of(control_id(s, root, "sensitive-$i"))?
+    if !contains_point(bounds, x, y) { return .None }
+    .Some(HeldSwitch { index: i, bounds })
+}
+
+priv fn switch_moved<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let .Some(held) = s.pointer.sensitive else { return false }
+    let i = held.index
+    if s.form.relabel != .Some(i) || !can_relabel(s.form, i) { return true }
+    let .Some(now) = scene.rect_of(control_id(s, root, "sensitive-$i")) else { return true }
+    let old = held.bounds
+    now.x != old.x || now.y != old.y || now.w != old.w || now.h != old.h
+}
+
+priv fn switch_blur(s: Settings, call: Pending) -> bool {
+    let .Some(held) = s.pointer.sensitive else { return false }
+    if !s.pointer.down || s.pointer.moved || s.pointer.revision != s.revision { return false }
+    if call.retired || call.visit != s.visit || call.target != s.form.target { return false }
+    let i = held.index
+    s.form.relabel == .Some(i) && i < s.form.replacements.len() && s.form.replacements[i] == call.ticket
+}
+
 // A blur still writes the replacement. Only the adjacent name or flag can use that draft again.
 priv fn replacement(form: ProviderForm) -> Option<u64> {
     let .Some(.Value(i)) = form.editing else { return .None }

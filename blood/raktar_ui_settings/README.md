@@ -45,7 +45,9 @@ After close, keep the screen state. A late refusal can still show a notice.
 Never log a provider request. It can contain a replacement for a sensitive value.
 
 Replies can arrive out of order.
-The screen keeps a new edit when a previous write fails.
+A successful provider save confirms the full configuration.
+A successful device save also confirms the appearance mode.
+Earlier replies cannot undo a later confirmed change or overwrite a new edit.
 An updated profile refreshes clean fields and keeps refused lists until the user leaves Providers or saves the list.
 To rename a sensitive variable, enter a replacement and move directly to its name.
 To make the replacement plain, move directly to the Sensitive switch and turn it off.
@@ -74,7 +76,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 113 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 136 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

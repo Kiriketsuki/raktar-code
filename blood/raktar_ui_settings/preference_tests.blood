@@ -1,5 +1,50 @@
 namespace raktar_ui_settings
 
+test "a companion save sets the rollback mode without replacing a newer theme draft" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "look")
+    click(mut scene, mut app, "dark")
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "time-24")
+    click(mut scene, mut app, "look")
+    click(mut scene, mut app, "light")
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Failed("Earlier refusal."))
+    assert app.screen.preferences.appearance == .Light
+    finish(mut scene, mut app, 2, .Failed("Latest refusal."))
+    assert app.screen.preferences.appearance == .Dark && app.screen.preferences.clock == .TwentyFourHour
+}
+
+priv fn check_saved_theme(refuse_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "look")
+    click(mut scene, mut app, "dark")
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "time-24")
+    assert app.sent[1].intent is .Persist(.Preferences(p)) && p.appearance == .Dark
+    if refuse_first { finish(mut scene, mut app, 0, .Failed("Old refusal.")) }
+    finish(mut scene, mut app, 1, .Saved)
+    if !refuse_first { finish(mut scene, mut app, 0, .Failed("Old refusal.")) }
+    assert app.screen.preferences.appearance == .Dark
+    assert app.screen.preferences.clock == .TwentyFourHour
+    click(mut scene, mut app, "time-12")
+    assert app.sent[2].intent is .Persist(.Preferences(p)) && p.appearance == .Dark
+}
+
+test "an accepted clock write confirms the theme before the theme write fails" {
+    check_saved_theme(false)
+}
+
+test "an accepted clock write restores its theme after the theme write fails" {
+    check_saved_theme(true)
+}
+
 test "language starts in English and System default still resolves to English" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()

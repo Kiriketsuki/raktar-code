@@ -1,0 +1,223 @@
+namespace raktar_ui_settings
+
+test "a refreshed profile keeps a selection when the executable text has not changed" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    focus(mut scene, mut app, "executable")
+    press(mut scene, mut app, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    let local = server()
+    local.agent.display_name = "Changed name"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert scene.focused() == id_of(app, "executable")
+    deliver(mut scene, mut app, .Commit { text: "new-path" })
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.executable == "new-path" && config.display_name == .Some("Changed name")
+}
+
+test "the blank row keeps focus when the preceding stored variable disappears" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    assert scene.focused() == id_of(app, "name-1")
+    app.screen.observe([server()])
+    redraw(mut scene, mut app)
+    assert scene.focused() == id_of(app, "name-0")
+    deliver(mut scene, mut app, .Commit { text: "SECOND" })
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 1 && config.variables[0].name == "SECOND"
+}
+
+test "a held Sensitive switch cannot follow its blur reply to new bounds" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "replacement")
+    let (x, y) = center(scene, id_of(app, "sensitive-0"))
+    deliver(mut scene, mut app, .Down { x, y })
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    deliver(mut scene, mut app, .Resize { width: WIDE + 600.0, height: TALL + 420.0 })
+    let (after_x, after_y) = center(scene, id_of(app, "sensitive-0"))
+    assert after_x != x || after_y != y
+    deliver(mut scene, mut app, .Up { x: after_x, y: after_y })
+    assert app.sent.len() == 1 && app.screen.variable_sensitive(0)
+    assert !speaks(scene, app, "value-0", "replacement")
+}
+
+test "accepting an entire provider request confirms its arguments and plain variables" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["before"]
+    local.agent.lists.variables = [.{ name: "REGION", value: "east", sensitive: false }]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "arg-0", "after")
+    press(mut scene, mut app, .Enter)
+    edit(mut scene, mut app, "value-0", "west")
+    press(mut scene, mut app, .Enter)
+    submit_path(mut scene, mut app, "new-path")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        config.arguments == ["after"] && config.variables[0].value == .Some("west")
+    finish(mut scene, mut app, 1, .Failed("First variable request."))
+    finish(mut scene, mut app, 2, .Saved)
+    finish(mut scene, mut app, 0, .Failed("First argument request."))
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+    assert scene.rect_of(id_of(app, "argument-error")) is .None
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    assert speaks(scene, app, "arg-0", "after") && speaks(scene, app, "value-0", "west")
+    activate(mut scene, mut app, "enabled")
+    assert provider_config(app, 3).body is .SaveProviderConfig { config } &&
+        config.arguments == ["after"] && config.variables[0].value == .Some("west")
+}
+
+test "a profile change still invalidates a held Sensitive switch across its blur reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = stored_agent()
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "replacement")
+    let (x, y) = center(scene, id_of(app, "sensitive-0"))
+    deliver(mut scene, mut app, .Down { x, y })
+    assert app.sent.len() == 1
+    local.agent.lists.variables[0].name = "DIFFERENT"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Saved)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 1 && app.screen.variable_sensitive(0)
+    assert !speaks(scene, app, "value-0", "replacement")
+}
+
+priv fn check_variable_pair(app: Fixture, index: u64) {
+    let .SaveProviderConfig { config } = provider_config(app, index).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 2
+    let stored = if config.variables[0].name == "FIRST" { 0u64 } else { 1u64 }
+    assert config.variables[stored].name == "FIRST" && config.variables[stored].redacted
+    assert config.variables[stored].sensitive && config.variables[stored].value is .None
+    assert config.variables[1 - stored].name == "SECOND"
+}
+
+test "a stored variable arriving under a blank row survives the next save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    let local = server()
+    local.agent.lists.variables = [.{ name: "FIRST", sensitive: true, redacted: true, value: SAMPLE }]
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert app.sent.is_empty()
+    deliver(mut scene, mut app, .Commit { text: "SECOND" })
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    check_variable_pair(app, 0)
+    assert !speaks(scene, app, "value-0", SAMPLE) && !speaks(scene, app, "value-1", SAMPLE)
+}
+
+test "a save from an earlier visit joins a blank variable row without replacing its focus" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    edit(mut scene, mut app, "name-0", "FIRST")
+    press(mut scene, mut app, .Enter)
+    edit(mut scene, mut app, "value-0", "private-replacement")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    activate(mut scene, mut app, "add-variable")
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    deliver(mut scene, mut app, .Commit { text: "SECOND" })
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 3
+    check_variable_pair(app, 2)
+}
+
+priv fn check_accepted_switch(first_reply: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_path(mut scene, mut app, "winner")
+    click(mut scene, mut app, "enabled")
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        !config.enabled && config.executable == "winner"
+    if first_reply { finish(mut scene, mut app, 0, .Failed("Refused earlier path.")) }
+    finish(mut scene, mut app, 1, .Saved)
+    if !first_reply { finish(mut scene, mut app, 0, .Failed("Refused earlier path.")) }
+    activate(mut scene, mut app, "add-argument")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        !config.enabled && config.executable == "winner"
+    assert speaks(scene, app, "executable", "winner")
+}
+
+test "a full provider save confirms an executable before its own refusal" {
+    check_accepted_switch(false)
+}
+
+test "a full provider save confirms an executable after its own refusal" {
+    check_accepted_switch(true)
+}
+
+test "a selection alone accepts a saved path from the previous visit without resubmitting" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_path(mut scene, mut app, "accepted-path")
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    focus(mut scene, mut app, "executable")
+    press(mut scene, mut app, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    finish(mut scene, mut app, 0, .Saved)
+    assert scene.focused() == id_of(app, "executable")
+    press(mut scene, mut app, .Tab)
+    assert speaks(scene, app, "executable", "accepted-path")
+    assert app.sent.len() == 1
+    activate(mut scene, mut app, "add-argument")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } && config.executable == "accepted-path"
+}
+
+test "a replacement blur reply preserves the held Sensitive switch on the same row" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "replacement")
+    let (x, y) = center(scene, id_of(app, "sensitive-0"))
+    deliver(mut scene, mut app, .Down { x, y })
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert !speaks(scene, app, "value-0", "replacement")
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 2 && !app.screen.variable_sensitive(0)
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables[0].value == .Some("replacement") && !config.variables[0].sensitive
+    assert !speaks(scene, app, "value-0", SAMPLE)
+}

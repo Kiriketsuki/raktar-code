@@ -1,22 +1,58 @@
 namespace raktar_ui_settings
 
-// A pending write keeps the public projection only. The submitted request owns the replacement value.
-priv enum ProviderWrite {
-    Enabled(bool),
-    DisplayName(str),
-    Executable(str),
-    Arguments(Vec<str>),
-    Variables { fields: Vec<raktar_view.VariableField>, private_value: bool },
+// The pending request retains the full configuration with only redacted references for private values.
+priv struct ProviderSave {
+    provider_id: str,
+    part: Part,
+    enabled: bool,
+    display_name: str,
+    executable: str,
+    lists: raktar_view.ProviderLists,
+    private_value: bool = false,
+    argument_ticket: u64 = NO_WRITE,
+    variable_ticket: u64 = NO_WRITE,
 }
 
-priv fn Agent.patch(mut agent: Agent, write: ProviderWrite) {
-    match write {
-        .Enabled(value) => { agent.enabled = value },
-        .DisplayName(text) => { agent.display_name = text.clone() },
-        .Executable(text) => { agent.executable = text.clone() },
-        .Arguments(items) => { agent.lists.arguments = items.clone() },
-        .Variables { fields, .. } => { agent.lists.variables = fields.clone() },
+priv fn include_pending(mut save: ProviderSave, call: Pending, earlier: ProviderSave) {
+    match earlier.part {
+        .Enabled => { save.enabled = earlier.enabled },
+        .Name => { save.display_name = earlier.display_name.clone() },
+        .Executable => { save.executable = earlier.executable.clone() },
+        .Arguments => {
+            save.lists.arguments = earlier.lists.arguments.clone()
+            save.argument_ticket = call.ticket
+        },
+        .Variables => {
+            save.lists.variables = earlier.lists.variables.clone()
+            // A reference to a stored value cannot confirm the replacement itself.
+            save.variable_ticket = if earlier.private_value { NO_WRITE } else { call.ticket }
+        },
     }
+}
+
+priv fn provider_save(s: Settings, agent: Agent, part: Part) -> ProviderSave {
+    let save = ProviderSave { provider_id: agent.provider_id.clone(), part, enabled: agent.enabled,
+        display_name: agent.display_name.clone(), executable: agent.executable.clone(), lists: agent.lists.clone() }
+    for call in s.pending {
+        if call.retired || call.target != s.form.target { continue }
+        if call.kind is .Provider(earlier) && earlier.provider_id == agent.provider_id {
+            include_pending(mut save, call, earlier)
+        }
+    }
+    match part {
+        .Enabled => { save.enabled = s.form.enabled },
+        .Name => { save.display_name = s.form.name.clone() },
+        .Executable => { save.executable = s.form.executable.clone() },
+        .Arguments => { save.lists.arguments = s.form.lists.arguments.clone() },
+        .Variables => {
+            let submitted = submitted_variables(s.form)
+            save.lists.variables = stored_lists(submitted).variables.clone()
+            for item in submitted.variables {
+                if item.sensitive && !item.redacted && !item.value.is_empty() { save.private_value = true }
+            }
+        },
+    }
+    save
 }
 
 priv fn submitted_variables(form: ProviderForm) -> raktar_view.ProviderLists {
@@ -59,91 +95,45 @@ priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool) {
 }
 
 priv fn write_variables(mut s: Settings, mut out: Vec<Request>) {
-    if !invalid_names(s.form).is_empty() { return }
-    let lists = submitted_variables(s.form)
-    let private_value = false
-    for item in lists.variables {
-        if item.sensitive && !item.redacted && !item.value.is_empty() { private_value = true }
-    }
-    let clean = stored_lists(lists)
-    write_agent(mut s, mut out, .Variables { fields: clean.variables.clone(), private_value })
+    if invalid_names(s.form).is_empty() { write_agent(mut s, mut out, .Variables) }
 }
 
-priv fn write_agent(mut s: Settings, mut out: Vec<Request>, move write: ProviderWrite) {
+priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {
     let .Some(i) = selected_server(s) else { return }
     let server = s.servers[i]
     if !can_edit(s, server) || s.form.target != server_id(server) { return }
-    let agent = server.agent.clone()
-    // A save carries the whole configuration. Never include a refused edit from another list.
-    for call in s.pending {
-        if call.retired || call.target != s.form.target { continue }
-        if call.kind is .Provider { id, write: change } && id == agent.provider_id { agent.patch(change) }
-    }
-    agent.patch(write)
-    if write is .Variables { .. } { agent.lists.variables = submitted_variables(s.form).variables.clone() }
-    let .Some(variables) = agent.lists.inputs() else {
+    let save = provider_save(s, server.agent, part)
+    let lists = if part == .Variables { submitted_variables(s.form) } else { save.lists.clone() }
+    let .Some(variables) = lists.inputs() else {
         show_error(mut s, "Check the environment variable names.")
         return
     }
-    let name: Option<str> = if agent.display_name.is_empty() { .None } else { .Some(agent.display_name.clone()) }
+    let name: Option<str> = if save.display_name.is_empty() { .None } else { .Some(save.display_name.clone()) }
     let command = raktar_view.ServerCommand {
         environment_id: server_id(server),
         body: .SaveProviderConfig { config: .{
-            provider_id: agent.provider_id.clone(), enabled: agent.enabled, display_name: move name,
-            executable: agent.executable.clone(), arguments: agent.lists.arguments.clone(), variables: move variables,
+            provider_id: save.provider_id.clone(), enabled: save.enabled, display_name: move name,
+            executable: save.executable.clone(), arguments: save.lists.arguments.clone(), variables: move variables,
         } },
     }
-    if command.intent(server.catalog.environment) is .Some(intent) {
-        let replacing = write is .Variables { private_value: true, .. }
-        let part = write_part(write)
-        let pending = PendingKind.Provider { id: agent.provider_id.clone(), write: move write }
-        issue_request(mut s, mut out, command.environment_id, move pending, move intent)
-        if part == .Arguments { s.form.argument_ticket = s.next }
-        if part == .Variables { s.form.variable_ticket = s.next }
-        if replacing { track_replacements(mut s.form, s.next) }
-    } else {
+    let .Some(intent) = command.intent(server.catalog.environment) else {
         show_error(mut s, "This connection cannot change the local agent.")
+        return
     }
+    let replacing = save.private_value
+    issue_request(mut s, mut out, command.environment_id, .Provider(move save), move intent)
+    if part == .Arguments { s.form.argument_ticket = s.next }
+    if part == .Variables { s.form.variable_ticket = s.next }
+    if replacing { track_replacements(mut s.form, s.next) }
 }
 
-priv fn provider_error(write: ProviderWrite, reason: str) -> str {
-    if write is .Variables { private_value: true, .. } {
-        return "The server refused the sensitive variable change."
+priv fn report_refusal(mut s: Settings, save: ProviderSave, reason: str) -> str {
+    if save.private_value {
+        let message = "The server refused the sensitive variable change."
+        post_notice(mut s, message, .Danger)
+        return message
     }
-    if reason.is_empty() { return "The server did not save the local agent settings." }
-    reason.clone()
-}
-
-priv fn report_refusal(mut s: Settings, write: ProviderWrite, reason: str) -> str {
-    let text = provider_error(write, reason)
-    if write is .Variables { private_value: true, .. } { post_notice(mut s, text, .Danger) }
-    else { show_error(mut s, text) }
+    let text = if reason.is_empty() { "The server did not save the local agent settings." } else { reason.clone() }
+    show_error(mut s, text)
     text
-}
-
-priv fn provider_reply(mut s: Settings, call: Pending, id: str, write: ProviderWrite, result: Outcome) {
-    let error: Option<str> = if result is .Failed(reason) {
-        .Some(report_refusal(mut s, write, reason))
-    } else { .None }
-    let .Some(i) = index_of(s, call.target) else { return }
-    if s.servers[i].agent.provider_id != id { return }
-    let part = write_part(write)
-    let current = s.modal.open && s.modal.page == .Providers && s.form.target == call.target
-    let same = current && s.visit == call.visit
-    if same && part == .Variables { finish_replacements(mut s.form, call.ticket, result is .Saved) }
-    if call.retired { return }
-    if error is .None {
-        retire_writes(mut s, call.target, id, call.ticket, part)
-        s.servers[i].agent.patch(write)
-    }
-    if !current || pending_write(s, part, call.ticket) { return }
-    if same && part is .Arguments | .Variables {
-        let last = if part == .Arguments { s.form.argument_ticket } else { s.form.variable_ticket }
-        if last != call.ticket { return }
-        let list: raktar_view.ProviderList = if part == .Arguments { .Arguments } else { .Variables }
-        s.form.lists = s.form.lists.saved(list, error)
-    }
-    if editing_part(s.form) != .Some(part) {
-        update_part(mut s.form, s.servers[i].agent, part)
-    }
 }

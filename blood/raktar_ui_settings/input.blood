@@ -7,6 +7,7 @@ priv struct Pointer {
     revision: u64 = 0,
     suppress: bool = false,
     moved: bool = false,
+    sensitive: Option<HeldSwitch> = .None,
 }
 
 priv fn contains_point(rect: ui.Rect, x: f32, y: f32) -> bool {
@@ -126,6 +127,7 @@ pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.I
         let outside = s.outside(scene, root, x, y)
         s.pointer = Pointer { down: true, outside, revision: s.revision }
         if outside { return .Some(.Ignore) }
+        s.pointer.sensitive = held_switch(s, scene, root, x, y)
     }
     if input is .Up { x, y } && s.pointer.down {
         let held = s.pointer

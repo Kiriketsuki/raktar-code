@@ -16,6 +16,40 @@ priv fn choose(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str) {
     activate(mut scene, mut app, key)
 }
 
+test "assigning the second shortcut to the first row leaves one saved rule" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    activate(mut scene, mut app, "binding-1")
+    press(mut scene, mut app, .Char { ch: 'j' }, ui.Mods { ctrl: true })
+    activate(mut scene, mut app, "save-binding")
+    finish(mut scene, mut app, 0, .Saved)
+    assert speaks(scene, app, "binding-1", "ctrl+j")
+    chord(mut scene, mut app, 'j')
+    activate(mut scene, mut app, "save-binding")
+    finish(mut scene, mut app, 1, .Saved)
+    assert speaks(scene, app, "binding-0", "ctrl+j")
+    assert scene.control(id_of(app, "binding-1")) is .None
+    assert scene.control(id_of(app, "reset-0")) is .Some(_)
+    assert app.sent.len() == 2
+}
+
+test "accepting a conflicting shortcut keeps the other action on the server" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    chord(mut scene, mut app, 'b')
+    assert speaks(scene, app, "conflict", "sidebar")
+    activate(mut scene, mut app, "save-binding")
+    finish(mut scene, mut app, 0, .Saved)
+    activate(mut scene, mut app, "binding-1")
+    press(mut scene, mut app, .Char { ch: 'b' }, ui.Mods { ctrl: true })
+    assert speaks(scene, app, "conflict", "sidebar")
+    assert app.sent.len() == 1
+}
+
 test "the keyboard page edits only the two new thread defaults" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()

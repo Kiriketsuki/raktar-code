@@ -42,16 +42,16 @@ priv struct ThemeWrites {
     waiting: bool = false,
 }
 
-priv fn theme_reply(mut s: Settings, ticket: u64, mode: Option<raktar_view.Appearance>, result: Outcome) {
-    let .Some(choice) = mode else { return }
-    if result is .Saved && ticket > s.theme.confirmed {
-        s.theme.saved = choice
+priv fn theme_reply(mut s: Settings, ticket: u64, mode: raktar_view.Appearance, result: Outcome) {
+    if ticket <= s.theme.confirmed { return }
+    if result is .Saved {
+        s.theme.saved = mode
         s.theme.confirmed = ticket
-    }
-    if ticket == s.theme.latest {
+        if ticket >= s.theme.latest { s.theme.waiting = false }
+    } else if ticket == s.theme.latest {
         s.theme.waiting = false
         if result is .Failed(_) { show_error(mut s, "The app could not save the theme selection.") }
-    }
+    } else { return }
     if !s.theme.waiting { s.preferences.appearance = s.theme.saved }
 }
 
@@ -59,14 +59,9 @@ priv fn persist(mut s: Settings, mut out: Vec<Request>, next: raktar_view.Prefer
     let previous = s.preferences
     if previous == next { return }
     s.preferences = next
-    let theme: Option<raktar_view.Appearance> = if previous.appearance == next.appearance {
-        .None
-    } else {
-        .Some(next.appearance)
-    }
     let change: raktar_view.DeviceChange = if reset { .ResetPreferences } else { .Preferences(next) }
-    issue_request(mut s, mut out, "", .Device(theme), .Persist(move change))
-    if theme is .Some(_) {
+    issue_request(mut s, mut out, "", .Device(next.appearance), .Persist(move change))
+    if previous.appearance != next.appearance {
         if !s.theme.waiting { s.theme.saved = previous.appearance }
         s.theme.latest = s.next
         s.theme.waiting = true

@@ -3,14 +3,11 @@ namespace raktar_ui_settings
 @derive(Copy, Eq)
 priv enum Part { Enabled, Name, Executable, Arguments, Variables }
 
-priv fn write_part(write: ProviderWrite) -> Part {
-    match write {
-        .Enabled(_) => .Enabled,
-        .DisplayName(_) => .Name,
-        .Executable(_) => .Executable,
-        .Arguments(_) => .Arguments,
-        .Variables { .. } => .Variables,
-    }
+priv fn stored_config(mut agent: Agent, save: ProviderSave) {
+    agent.enabled = save.enabled
+    agent.display_name = save.display_name.clone()
+    agent.executable = save.executable.clone()
+    agent.lists = save.lists.clone()
 }
 
 priv fn editing_part(form: ProviderForm) -> Option<Part> {
@@ -26,23 +23,43 @@ priv fn editing_part(form: ProviderForm) -> Option<Part> {
 priv fn pending_write(s: Settings, part: Part, after: u64 = NO_WRITE) -> bool {
     for call in s.pending {
         if call.retired || call.ticket <= after || call.visit != s.visit || call.target != s.form.target { continue }
-        if call.kind is .Provider { write, .. } && write_part(write) == part { return true }
+        if call.kind is .Provider(save) && save.part == part { return true }
     }
     false
 }
 
-// A later accepted write supersedes earlier requests for the same part of this agent only.
-priv fn retire_writes(mut s: Settings, target: str, provider: str, ticket: u64, part: Part) {
+priv fn retire_writes(mut s: Settings, target: str, provider: str, ticket: u64) {
     for i in 0..s.pending.len() {
         let call = s.pending[i]
         if call.target != target || call.ticket >= ticket { continue }
-        if call.kind is .Provider { id, write } && id == provider && write_part(write) == part {
-            s.pending[i].retired = true
-        }
+        if call.kind is .Provider(save) && save.provider_id == provider { s.pending[i].retired = true }
     }
 }
 
+priv fn sync_variables(mut form: ProviderForm, agent: Agent) {
+    if form.lists.variable_failure is .Some(_) || form.relabel is .Some(_) { return }
+    if !invalid_names(form).is_empty() { return }
+    for ticket in form.replacements {
+        if ticket != NO_WRITE { return }
+    }
+    let rows: Vec<raktar_view.VariableField> = []
+    // Keep the blank row under the focused control when the profile adds stored names.
+    for i in 0..agent.lists.variables.len() {
+        if form.pristine == .Some(i) { rows.push(raktar_view.VariableField {}) }
+        rows.push(agent.lists.variables[i].clone())
+    }
+    if form.pristine is .Some(blank) && blank >= agent.lists.variables.len() {
+        form.pristine = .Some(rows.len())
+        rows.push(raktar_view.VariableField {})
+    }
+    form.lists.variables = move rows
+    form.replacements.clear()
+    for _ in form.lists.variables { form.replacements.push(NO_WRITE) }
+}
+
 priv fn update_part(mut form: ProviderForm, agent: Agent, part: Part) {
+    let active = editing_part(form) == .Some(part)
+    if active && field_changed(form) { return }
     match part {
         .Enabled => { form.enabled = agent.enabled },
         .Name => { form.name = agent.display_name.clone() },
@@ -50,20 +67,70 @@ priv fn update_part(mut form: ProviderForm, agent: Agent, part: Part) {
         .Arguments => {
             if form.lists.argument_failure is .None { form.lists.arguments = agent.lists.arguments.clone() }
         },
-        .Variables => {
-            if form.lists.variable_failure is .Some(_) || form.pristine is .Some(_) { return }
-            if !invalid_names(form).is_empty() || form.relabel is .Some(_) { return }
-            form.lists.variables = agent.lists.variables.clone()
-            form.replacements.clear()
-            for _ in form.lists.variables { form.replacements.push(NO_WRITE) }
-        },
+        .Variables => sync_variables(mut form, agent),
+    }
+    if active && !selection_matches(form) { end_edit(mut form) }
+}
+
+priv fn follow_blank(mut s: Settings, before: Option<u64>) {
+    let .Some(old) = before else { return }
+    let .Some(now) = s.form.pristine else { return }
+    if old == now { return }
+    let key = s.focus.requested.clone()
+    if key.is_empty() {
+        let .Some(i) = focus_index(s.focus.stops, s.focus.current) else { return }
+        key = s.focus.stops[i].key.clone()
+    }
+    for prefix in ["name", "value", "sensitive", "remove-var"] {
+        if key == "$prefix-$old" { s.request_focus("$prefix-$now") }
     }
 }
 
 priv fn reconcile_form(mut s: Settings, agent: Agent) {
+    let blank = s.form.pristine
     let parts: Vec<Part> = [.Enabled, .Name, .Executable, .Arguments, .Variables]
     for part in parts {
-        if editing_part(s.form) == .Some(part) || pending_write(s, part) { continue }
+        if pending_write(s, part) { continue }
         update_part(mut s.form, agent, part)
+    }
+    follow_blank(mut s, blank)
+}
+
+priv fn reconcile_lists(mut form: ProviderForm, ticket: u64, save: ProviderSave, error: Option<str>) {
+    let args = if save.part == .Arguments { ticket } else { save.argument_ticket }
+    let vars = if save.part == .Variables { ticket } else { save.variable_ticket }
+    if args != NO_WRITE && form.argument_ticket == args && (error is .None || save.part == .Arguments) {
+        form.lists = form.lists.saved(.Arguments, error)
+    }
+    if vars != NO_WRITE && form.variable_ticket == vars && (error is .None || save.part == .Variables) {
+        form.lists = form.lists.saved(.Variables, error)
+    }
+}
+
+priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, result: Outcome) {
+    let error: Option<str> = if result is .Failed(reason) {
+        .Some(report_refusal(mut s, save, reason))
+    } else { .None }
+    let .Some(i) = index_of(s, call.target) else { return }
+    if s.servers[i].agent.provider_id != save.provider_id { return }
+    let current = s.modal.open && s.modal.page == .Providers && s.form.target == call.target
+    let same = current && s.visit == call.visit
+    if same && save.private_value {
+        finish_replacements(mut s.form, call.ticket, result is .Saved)
+        if call.retired && s.form.variable_ticket == call.ticket {
+            s.form.lists = s.form.lists.saved(.Variables, error)
+        }
+    }
+    if call.retired { return }
+    if result is .Saved {
+        retire_writes(mut s, call.target, save.provider_id, call.ticket)
+        stored_config(mut s.servers[i].agent, save)
+    }
+    if !current { return }
+    if same { reconcile_lists(mut s.form, call.ticket, save, error) }
+    if result is .Saved {
+        reconcile_form(mut s, s.servers[i].agent)
+    } else if !pending_write(s, save.part, call.ticket) {
+        update_part(mut s.form, s.servers[i].agent, save.part)
     }
 }

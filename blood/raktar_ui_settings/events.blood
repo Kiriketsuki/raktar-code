@@ -81,7 +81,10 @@ pub fn Settings.handle(mut s: Settings, move event: SettingsEvent) -> Vec<Reques
         },
         .Escape => s.escape(mut out),
         .Scroll(request) => { s.scroll.request = .Some(request) },
-        .Find if !s.confirming() => find_settings(mut s),
+        .Find if !s.confirming() => {
+            save_field(mut s, mut out)
+            find_settings(mut s)
+        },
         .Close => close_modal(mut s, mut out),
         .Sidebar if !s.confirming() => { s.sidebar = !s.sidebar },
         .Submit if !s.confirming() => save_field(mut s, mut out),

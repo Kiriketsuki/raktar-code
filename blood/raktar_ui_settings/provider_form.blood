@@ -142,18 +142,35 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
     if text != s.form.field_value(field) { s.form.apply_value(field, text) }
 }
 
+priv fn field_changed(form: ProviderForm) -> bool {
+    let .Some(field) = form.editing else { return false }
+    !form.text.marked_line.is_empty() || form.before != form.field_value(field)
+}
+
+priv fn end_edit(mut form: ProviderForm) {
+    form.editing = .None
+    form.text = ui.TextField {}
+    form.before = ""
+}
+
+priv fn selection_matches(form: ProviderForm) -> bool {
+    let .Some(field) = form.editing else { return false }
+    if field is .Argument(i) && i >= form.lists.arguments.len() { return false }
+    if field is .Name(i) && i >= form.lists.variables.len() { return false }
+    if field is .Value(i) && i >= form.lists.variables.len() { return false }
+    form.before == form.field_value(field)
+}
+
 priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
     let .Some(field) = s.form.editing else { return }
     if !s.form.text.marked_line.is_empty() { return }
-    let changed = s.form.before != s.form.field_value(field)
-    s.form.editing = .None
-    s.form.text = ui.TextField {}
-    s.form.before = ""
+    let changed = field_changed(s.form)
+    end_edit(mut s.form)
     if !changed { return }
     match field {
-        .DisplayName => write_agent(mut s, mut out, .DisplayName(s.form.name.clone())),
-        .Executable => write_agent(mut s, mut out, .Executable(s.form.executable.clone())),
-        .Argument(_) => write_agent(mut s, mut out, .Arguments(s.form.lists.arguments.clone())),
+        .DisplayName => write_agent(mut s, mut out, .Name),
+        .Executable => write_agent(mut s, mut out, .Executable),
+        .Argument(_) => write_agent(mut s, mut out, .Arguments),
         .Name(i) => {
             use_replacement(mut s.form, i)
             write_variables(mut s, mut out)
@@ -170,17 +187,17 @@ priv fn form_action(mut s: Settings, mut out: Vec<Request>, action: FormAction) 
     match action {
         .Switch => {
             s.form.enabled = !s.form.enabled
-            write_agent(mut s, mut out, .Enabled(s.form.enabled))
+            write_agent(mut s, mut out, .Enabled)
         },
         .AddArgument => {
             let index = s.form.lists.arguments.len()
             s.form.lists.arguments.push("")
-            write_agent(mut s, mut out, .Arguments(s.form.lists.arguments.clone()))
+            write_agent(mut s, mut out, .Arguments)
             s.request_focus("arg-$index")
         },
         .RemoveArgument(index) => {
             if take_at(mut s.form.lists.arguments, index) is .None { return }
-            write_agent(mut s, mut out, .Arguments(s.form.lists.arguments.clone()))
+            write_agent(mut s, mut out, .Arguments)
         },
         .AddVariable => s.add_variable(),
         .RemoveVariable(index) => s.remove_variable(mut out, index),

@@ -17,6 +17,10 @@ priv fn new_thread_rules(server: Server) -> Vec<raktar_view.ShortcutEdit> {
     for binding in server.bindings {
         if binding.rule.action == NEW_THREAD { rows.push(raktar_view.ShortcutEdit.begin(binding.rule)) }
     }
+    // An accepted rule moves to the end. Keep the untouched default in its original control.
+    if rows.len() == 2 && (default_slot(rows[0]) == .Some(1) || default_slot(rows[1]) == .Some(0)) {
+        return [rows[1].clone(), rows[0].clone()]
+    }
     rows
 }
 
@@ -31,8 +35,10 @@ priv fn Server.reset_rule(server: Server, edit: raktar_view.ShortcutEdit) -> rak
 }
 
 priv fn Settings.binding_enabled(s: Settings) -> bool {
-    if s.modal.page != .KeyboardBindings { return false }
-    let targets = binding_targets(s)
+    s.modal.page == .KeyboardBindings && binding_available(s, binding_targets(s))
+}
+
+priv fn binding_available(s: Settings, targets: raktar_view.BindingTargets) -> bool {
     if !targets.editable || targets.destinations.is_empty() { return false }
     for id in targets.destinations {
         let .Some(i) = index_of(s, id) else { return false }
@@ -130,11 +136,14 @@ priv fn Settings.draft_rows(s: Settings, mut rows: Vec<Row>, edit: raktar_view.S
         action: .SaveBinding, enabled: valid && s.binding_enabled() })
 }
 
-priv fn default_rule(edit: raktar_view.ShortcutEdit) -> bool {
+priv fn default_slot(edit: raktar_view.ShortcutEdit) -> Option<u64> {
+    let index = 0u64
     for rule in raktar_view.default_bindings() {
-        if raktar_view.same_binding(edit.original, rule) { return true }
+        if rule.action != NEW_THREAD { continue }
+        if raktar_view.same_binding(edit.original, rule) { return .Some(index) }
+        index += 1
     }
-    false
+    .None
 }
 
 priv fn keyboard_rows(s: Settings, mut rows: Vec<Row>, server: Server) {
@@ -151,7 +160,7 @@ priv fn keyboard_rows(s: Settings, mut rows: Vec<Row>, server: Server) {
         }
         rows.push(button("binding-$i", "New thread · $chord", .Record(i), allowed))
         if s.binding.index == i && s.binding.edit is .Some(edit) { s.draft_rows(mut rows, edit) }
-        if !default_rule(list[i]) {
+        if default_slot(list[i]) is .None {
             rows.push(button("reset-$i", "Reset shortcut", .DefaultBinding(i), allowed))
         }
     }
@@ -164,7 +173,7 @@ priv fn save_binding(mut s: Settings, mut out: Vec<Request>, reset: Option<u64>)
     let rules = new_thread_rules(server)
     let draft = s.binding.edit.clone()
     if reset is .Some(index) {
-        if index >= rules.len() || default_rule(rules[index]) { return }
+        if index >= rules.len() || default_slot(rules[index]) is .Some(_) { return }
         draft = .Some(server.reset_rule(rules[index]))
     }
     let .Some(edit) = draft else { return }
@@ -192,11 +201,11 @@ priv fn binding_reply(mut s: Settings, target: str, edit: raktar_view.ShortcutEd
         return
     }
     let .Some(i) = index_of(s, target) else { return }
-    let list = s.servers[i].bindings.clone()
-    for j in 0..list.len() {
-        if raktar_view.same_binding(list[j].rule, edit.original) {
-            s.servers[i].bindings[j] = raktar_view.ShortcutEdit.begin(edit.rule)
-            return
-        }
+    let list: Vec<raktar_view.ShortcutEdit> = []
+    for row in s.servers[i].bindings {
+        if raktar_view.same_binding(row.rule, edit.original) || raktar_view.same_binding(row.rule, edit.rule) { continue }
+        list.push(row.clone())
     }
+    list.push(raktar_view.ShortcutEdit.begin(edit.rule))
+    s.servers[i].bindings = move list
 }

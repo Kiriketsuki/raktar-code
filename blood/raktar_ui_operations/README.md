@@ -7,16 +7,22 @@ The server owns run changes, queue holds, message content and visit times.
 ## Update a window
 
 1. Keep one `Operations` value for each window. Call `leave` when the window closes the thread.
-2. Build `OperationSource` from one thread and its environment. Supply the time of the last server change in `changed_at`.
+2. Build `OperationSource` from one thread and its environment. Set `thread_cursor` to the cursor of the thread snapshot or latest applied update.
+   Supply the time of the last server change in `changed_at`.
 3. Pass the current approval summary as `pending_approval`. Without a summary, the header checks the request records.
 4. If the page lacks the error item, pass the reason of the presented failure in `failure_reason`.
 5. Call `refresh` after each change. Pass `timeline.now` in milliseconds. Refresh each second while a stop line shows.
 6. Pass person and agent stop events through `raktar_view.StopState.event` and `observe_stop`. Use the original stop time on each client.
 7. Call `visit` on open, on changes, on focus and connection changes, and on timer ticks.
-8. Give each `Command` effect to the server once. Keep the ticket and pass it to `reply` with the latest source and result.
+8. Give each `Command` effect to the server once. Pass its ticket, the current window source and the result to `reply`.
+   For a successful queue command, pass `Committed(cursor)` with the commit cursor from the reply.
 9. Send each `Intent` effect and any intent from `reply` to the window. The window owns timed notices.
 
-The window keeps stop requests and their timers with each closed thread view for five minutes.
+The window keeps each closed thread view for five minutes. The environment and thread ids identify the view.
+The view retains stop timers, queue commands, the active edit and any text that needs recovery.
+Each reply applies to the ticket of the original command, even while the window shows a different thread.
+
+The window tracks Emergency stop tickets until their replies arrive, even if the run or view has ended.
 Pass the `Idle` result of `EmergencyStopped` only for the matching run.
 After a successful Emergency stop, the window blocks another stop for that run while the snapshot catches up.
 Each retry starts a new ten-second wait. A late event from an earlier request cannot shorten it.
@@ -48,12 +54,17 @@ Narrow rows reserve space for Open sender so that nearby controls stay in place.
 Keep the original draft in `OperationSource.draft` throughout an edit.
 Show `composer` in the same field. Use `edit_id` to bind field changes to this edit.
 Call `change` with that id and the complete field text. Keep the field read only while the update waits for a reply.
+
 During an edit, route the send shortcut to `update_button`. Never send a new message from this shortcut during an edit.
 After an update or cancellation the field shows the original draft again.
-The server can accept an update before the new text arrives.
-Until the snapshot changes that message, the window disables Edit for its old text.
+
+The server can accept an update before the thread stream reports it.
+Until the thread cursor reaches the commit cursor, the window disables Edit for that message.
+The same rule keeps an accepted removal out of the queue.
+An earlier change can have the same text as the accepted edit, so always pass the commit cursor.
 
 After each update, check `take_recovery` for a message that left the queue.
+Check again whenever the window returns to a thread.
 Apply any recovered text to the draft of the named thread. Post the notice once.
 The server reports the new text or the cancellation through the thread snapshot.
 

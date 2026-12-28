@@ -6,6 +6,7 @@ pub struct OperationSource {
     pub timeline: raktar_view.TimelineInput,
     pub machine: raktar_view.Environment,
     pub changed_at: i64,
+    pub thread_cursor: u64 = 0,
     pub last_visit: Option<i64> = .None,
     pub connection_id: u64,
     pub visible: bool = false,
@@ -33,7 +34,11 @@ pub enum OperationEffect {
     Intent(raktar_view.ViewIntent),
 }
 
-pub enum OperationReply { Accepted, Released, Releasing, Superseded, ScopeDenied, Failed(str) }
+pub enum OperationReply { Accepted, Committed(u64), Released, Releasing, Superseded, ScopeDenied, Failed(str) }
+
+priv fn accepted(reply: OperationReply) -> bool {
+    reply is .Accepted | .Committed(_)
+}
 
 @derive(Copy, Eq)
 priv struct Access {
@@ -52,13 +57,15 @@ pub struct Operations {
     priv access: Option<Access> = .None,
     priv epoch: u64 = 0,
     priv next: u64 = 0,
+    priv cursor: u64 = 0,
+    priv seen_at: i64 = 0,
     priv stops: Stops = Stops {},
-    priv saved_stops: Vec<Stops> = [],
+    priv shutdowns: Vec<Shutdown> = [],
+    priv closed: Vec<ClosedThread> = [],
     priv primary: Primary = Primary {},
     priv visits: Option<raktar_view.VisitState> = .None,
     priv visit_ticket: Option<u64> = .None,
     priv queue: QueueState = QueueState {},
-    priv updates: Vec<QueueUpdate> = [],
     priv dismissed: raktar_view.FailureDismissals = raktar_view.FailureDismissals {},
     priv notices: Notices = Notices {},
     priv focus: Focus = Focus {},
@@ -71,24 +78,12 @@ priv fn serial(mut state: Operations) -> u64 {
     state.next
 }
 
-pub fn Operations.leave(mut state: Operations) {
-    // A command can finish while another thread has the focus.
-    if state.stops.binding.target is .Some(_) && (state.stops.retired || !(state.stops.current is .Idle)) {
-        state.saved_stops.push(state.stops.clone())
-    }
-    state = Operations {
-        next: state.next, dismissed: state.dismissed.clone(), focus: state.focus,
-        updates: state.updates.clone(), saved_stops: state.saved_stops.clone(),
-    }
-    state.focus.request = false
-}
-
 priv fn connect(mut state: Operations, src: OperationSource) {
     if state.key != .Some(src.timeline.key.clone()) {
         state.leave()
         state.key = .Some(src.timeline.key.clone())
         state.visits = .Some(raktar_view.VisitState.new(src.timeline.key))
-        restore_stops(mut state, src.timeline)
+        restore_thread(mut state, src.timeline)
     }
     let access = Access {
         connection_id: src.connection_id, connected: src.machine.connection == .Connected,
@@ -107,6 +102,9 @@ pub fn Operations.refresh(mut state: Operations, src: OperationSource) {
         return
     }
     connect(mut state, src)
+    if src.thread_cursor < state.cursor { return }
+    state.cursor = src.thread_cursor
+    state.seen_at = src.timeline.now
     state.header = header(src)
     refresh_stops(mut state, src)
     refresh_queue(mut state, src)
@@ -117,7 +115,7 @@ pub fn Operations.refresh(mut state: Operations, src: OperationSource) {
 pub fn Operations.handle(mut state: Operations, src: OperationSource, move event: OperationEvent)
     -> Option<OperationEffect> {
     state.refresh(src)
-    if state.key is .None { return .None }
+    if !current_source(state, src) { return .None }
     let effect: Option<OperationEffect> = match event {
         .Stop(id) if id == state.primary.revision && state.primary.mode == .Stop => request_stop(mut state, src),
         .Shortcut(id) if id == state.stops.revision && state.stops.shortcut => request_stop(mut state, src),
@@ -134,16 +132,27 @@ pub fn Operations.handle(mut state: Operations, src: OperationSource, move event
 pub fn Operations.reply(mut state: Operations, src: OperationSource, ticket: u64, reply: OperationReply)
     -> Option<raktar_view.ViewIntent> {
     state.refresh(src)
-    if state.key is .None { return .None }
-    for saved in mut state.saved_stops {
-        if matches_stop(saved, ticket) { return stop_reply(mut saved, ticket, reply, false) }
+    for saved in mut state.closed {
+        if saved.stops.request == .Some(ticket) { return stop_reply(mut saved.stops, ticket, reply, false) }
+        if !queue_ticket(saved.queue, ticket) { continue }
+        let edit = saved.edit.clone()
+        let intent = queue_reply(mut saved.queue, mut edit, ticket, reply, false)
+        saved.edit = move edit
+        return move intent
     }
-    let intent: Option<raktar_view.ViewIntent> = if state.visit_ticket == .Some(ticket) {
+    let intent: Option<raktar_view.ViewIntent> = if shutdown_index(state, ticket) is .Some(index) {
+        shutdown_reply(mut state, index, ticket, reply)
+    } else if state.visit_ticket == .Some(ticket) {
         visit_reply(mut state, reply)
         .None
-    } else if matches_stop(state.stops, ticket) {
+    } else if state.stops.request == .Some(ticket) {
         stop_reply(mut state.stops, ticket, reply, true)
-    } else { queue_reply(mut state, ticket, reply) }
+    } else if queue_ticket(state.queue, ticket) {
+        let edit = state.edit.clone()
+        let result = queue_reply(mut state.queue, mut edit, ticket, reply, true)
+        state.edit = move edit
+        move result
+    } else { .None }
     state.refresh(src)
     move intent
 }

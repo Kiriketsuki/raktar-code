@@ -15,6 +15,7 @@ priv fn latest_finish(data: raktar_view.TimelineInput) -> Option<i64> {
 
 pub fn Operations.visit(mut state: Operations, src: OperationSource) -> Option<OperationEffect> {
     state.refresh(src)
+    if !current_source(state, src) { return .None }
     let .Some(visits) = state.visits else { return .None }
     if visits.reported is .Some(at) && src.changed_at < at { return .None }
     let input = raktar_view.VisitInput {
@@ -33,7 +34,7 @@ pub fn Operations.visit(mut state: Operations, src: OperationSource) -> Option<O
 
 priv fn visit_reply(mut state: Operations, reply: OperationReply) {
     state.visit_ticket = .None
-    if reply is .Accepted { return }
+    if accepted(reply) { return }
     let .Some(visits) = state.visits else { return }
     let .Some(at) = visits.reported else { return }
     state.visits = .Some(visits.refused(at, visits.connection_id))
@@ -42,6 +43,7 @@ priv fn visit_reply(mut state: Operations, reply: OperationReply) {
 // The command is available to clients. Slice 1 has no button or shortcut for it.
 pub fn Operations.mark_unread(mut state: Operations, src: OperationSource) -> Option<raktar_view.ServerCommand> {
     state.refresh(src)
+    if !current_source(state, src) { return .None }
     if !src.machine.can_operate() || state.header.finished is .None { return .None }
     if !(state.header.status is "completed" | "failed") { return .None }
     .Some(raktar_view.ServerCommand {

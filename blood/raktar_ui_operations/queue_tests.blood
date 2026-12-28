@@ -257,8 +257,8 @@ test "a newer queue snapshot and an unchanged edit both leave the editor usable"
     let same = submit(mut state, src, "second")
     assert state.reply(src, same, .Accepted) is .None
     let id = submit(mut state, src, "confirmed")
-    assert state.reply(src, id, .Accepted) is .None
-    replace_message(mut src, 2, "newer message")
+    assert state.reply(src, id, .Committed(2)) is .None
+    at_cursor(mut src, 3, "newer message")
     let _ = begin_edit(mut state, src)
     assert state.composer(src) == "newer message"
 }
@@ -275,6 +275,9 @@ test "a reply while another thread is open resolves only its own queue update" {
         assert state.reply(src, id, .Failed("Duplicate.")) is .None
         assert state.handle(src, state.rows[0].event(.Edit)) is .None
         if reply is .Accepted { assert state.edit is .None }
-        else { assert state.edit is .Some(_) && state.composer(src) == "second" }
+        else {
+            assert state.edit is .Some(_) && state.composer(src) == "changed"
+            assert state.banners.notices.len() == 1 && state.banners.notices[0].message.contains("Refused.")
+        }
     }
 }

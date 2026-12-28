@@ -1,0 +1,59 @@
+namespace raktar_ui_operations
+
+priv struct ClosedThread {
+    priv key: raktar_view.ThreadKey,
+    priv seen_at: i64,
+    priv cursor: u64,
+    priv stops: Stops,
+    priv queue: QueueState,
+    priv edit: Option<raktar_view.QueueEdit>,
+}
+
+// Commands can finish while another thread has the focus. The view creates new control ids on return.
+pub fn Operations.leave(mut state: Operations) {
+    if state.key is .Some(key) {
+        state.closed.push(ClosedThread {
+            key: key.clone(), seen_at: state.seen_at, cursor: state.cursor,
+            stops: state.stops.clone(), queue: state.queue.clone(), edit: state.edit.clone(),
+        })
+    }
+    state = Operations {
+        next: state.next, dismissed: state.dismissed.clone(), focus: state.focus,
+        closed: state.closed.clone(), shutdowns: state.shutdowns.clone(),
+    }
+    state.focus.request = false
+}
+
+priv fn restore_thread(mut state: Operations, data: raktar_view.TimelineInput) {
+    let kept: Vec<ClosedThread> = []
+    for saved in state.closed {
+        let expired = data.now.saturating_sub(saved.seen_at) >= CLOSED_THREAD_MS
+        if expired && !waiting_for_queue(saved) { continue }
+        if saved.key != data.key {
+            kept.push(saved.clone())
+            continue
+        }
+        if !expired { state.stops = saved.stops.clone() }
+        state.seen_at = saved.seen_at
+        state.cursor = saved.cursor
+        state.queue = saved.queue.clone()
+        state.edit = saved.edit.clone()
+    }
+    state.closed = move kept
+    if state.edit is .Some(_) {
+        let session = serial(mut state)
+        state.queue.session = session
+    }
+}
+
+priv fn waiting_for_queue(saved: ClosedThread) -> bool {
+    // A refusal can arrive after the view expires. Keep its text until the person can act.
+    if saved.edit is .Some(raktar_view.QueueEdit { failure: .Some(_), .. }) { return true }
+    let queue = saved.queue
+    queue.submission is .Some(_) || queue.recovery is .Some(_) ||
+        !queue.removals.is_empty() || !queue.updates.is_empty()
+}
+
+priv fn current_source(state: Operations, src: OperationSource) -> bool {
+    state.key == .Some(src.timeline.key.clone()) && src.thread_cursor >= state.cursor
+}

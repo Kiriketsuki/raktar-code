@@ -10,7 +10,6 @@ priv struct Removal {
     priv ticket: u64,
     priv target: raktar_view.RunKey,
     priv message_id: str,
-    priv accepted: bool = false,
 }
 
 priv struct QueueState {
@@ -19,16 +18,17 @@ priv struct QueueState {
     priv text_revision: u64 = 0,
     priv submission: Option<u64> = .None,
     priv removals: Vec<Removal> = [],
+    priv updates: Vec<QueueUpdate> = [],
     priv recovery: Option<Recovery> = .None,
 }
 
-// The HTTP reply can precede the snapshot that replaces the old message.
+// A reply without a cursor can only confirm the exact text or the removal.
+priv enum QueueCommit { EditAt(u64), RemoveAt(u64), EditedText(str), Removed }
+
 priv struct QueueUpdate {
     priv target: raktar_view.RunKey,
     priv message_id: str,
-    priv previous: str,
-    priv ticket: Option<u64>,
-    priv seen_at: i64,
+    priv commit: QueueCommit,
 }
 
 @derive(Eq)
@@ -69,40 +69,36 @@ priv fn reconcile_edit(mut state: Operations, data: raktar_view.TimelineInput, r
     finish_edit(mut state, move result)
 }
 
-priv fn pending_removal(state: Operations, row: raktar_view.QueueRow) -> Option<Removal> {
-    for item in state.queue.removals {
-        if same_message(row, item.target, item.message_id) { return .Some(item.clone()) }
-    }
-    .None
-}
-
-priv fn reconcile_updates(mut state: Operations, data: raktar_view.TimelineInput, runs: Map<str, u64>) {
-    if state.updates.is_empty() { return }
+priv fn reconcile_updates(mut queue: QueueState, src: OperationSource, runs: Map<str, u64>) {
+    if queue.updates.is_empty() { return }
     let kept: Vec<QueueUpdate> = []
-    for update in state.updates {
-        if update.target.thread != data.key {
-            if data.now.saturating_sub(update.seen_at) < CLOSED_THREAD_MS { kept.push(update.clone()) }
+    for update in queue.updates {
+        // An earlier remote edit can even have the same text as the local update.
+        if update.commit is .EditAt(cursor) | .RemoveAt(cursor) {
+            if src.thread_cursor < cursor { kept.push(update.clone()) }
             continue
         }
         let .Some(i) = runs.lookup(update.target.run_id) else { continue }
-        let .Some(message) = data.runs[i].queued_message else { continue }
-        if message.message_id != update.message_id || message.text != update.previous { continue }
-        let next = update.clone()
-        next.seen_at = data.now
-        kept.push(move next)
+        let .Some(message) = src.timeline.runs[i].queued_message else { continue }
+        if message.message_id != update.message_id { continue }
+        if update.commit is .EditedText(text) && message.text == text { continue }
+        kept.push(update.clone())
     }
-    state.updates = move kept
+    queue.updates = move kept
 }
 
 priv fn queue_item(state: Operations, src: OperationSource, index: u64,
     move row: raktar_view.QueueRow) -> Option<MessageRow> {
     let run = src.timeline.runs[index]
-    let removal = pending_removal(state, row)
-    if removal is .Some(Removal { accepted: true, .. }) { return .None }
-    let removing = removal is .Some(_)
+    let waiting = false
+    for update in state.queue.updates {
+        if !same_message(row, update.target, update.message_id) { continue }
+        if update.commit is .RemoveAt(_) | .Removed { return .None }
+        waiting = true
+    }
+    let removing = state.queue.removals.any({ item => same_message(row, item.target, item.message_id) })
     let sending = state.edit is .Some(raktar_view.QueueEdit { sending: true, .. })
     let editing = row.editing
-    let waiting = state.updates.any({ update => same_message(row, update.target, update.message_id) })
     .Some(MessageRow {
         row: move row, ordinal: run.ordinal, model: run.model.clone(), held: run.on_hold, epoch: state.epoch,
         removing, can_edit: !removing && !waiting && state.edit is .None,
@@ -143,7 +139,7 @@ priv fn refresh_queue(mut state: Operations, src: OperationSource) {
     }
     for i in 0..state.rows.len() { previous.insert(state.rows[i].row.target.run_id.clone(), i) }
     reconcile_edit(mut state, data, runs)
-    reconcile_updates(mut state, data, runs)
+    reconcile_updates(mut state.queue, src, runs)
     let rows = raktar_view.queue_rows(data.key, data.runs, data.catalogs, state.edit)
     let items: Vec<MessageRow> = []
     for row in move rows {
@@ -154,14 +150,6 @@ priv fn refresh_queue(mut state: Operations, src: OperationSource) {
         items.push(retain_item(mut state, move item, prior))
     }
     state.rows = move items
-    let kept: Vec<Removal> = []
-    for removal in state.queue.removals {
-        if runs.lookup(removal.target.run_id) is .Some(i) &&
-            data.runs[i].queued_message is .Some(msg) && msg.message_id == removal.message_id {
-            kept.push(removal.clone())
-        }
-    }
-    state.queue.removals = move kept
 }
 
 priv fn remove_row(mut state: Operations, src: OperationSource, row: raktar_view.QueueRow)

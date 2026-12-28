@@ -1,0 +1,265 @@
+namespace raktar_ui_operations
+
+priv fn remote_queue() -> OperationSource fails { std.json.Bad } {
+    let src = queued()?
+    src.machine.environment_id = "remote"
+    src.timeline.key.environment_id = "remote"
+    src.draft = "remote draft"
+    src
+}
+
+priv fn cancel_second(mut src: OperationSource) {
+    src.timeline.runs[2].status = .Cancelled
+    src.timeline.runs[2].completed_at = .Some(120)
+    src.timeline.runs[2].queued_message = .None
+}
+
+test "an earlier remote edit cannot replace a confirmed update in either delivery order" {
+    for reply_first in [true, false] {
+        let src = queued()?
+        let state = Operations.new()
+        let id = submit(mut state, src, "accepted")
+        if reply_first { assert state.reply(src, id, .Accepted) is .None }
+        replace_message(mut src, 2, "earlier remote edit")
+        state.refresh(src)
+        if !reply_first { assert state.reply(src, id, .Accepted) is .None }
+        assert state.handle(src, state.rows[0].event(.Edit)) is .None
+        replace_message(mut src, 2, "accepted")
+        state.refresh(src)
+        assert state.handle(src, state.update_button()) is .None
+        let _ = begin_edit(mut state, src)
+        assert state.composer(src) == "accepted"
+    }
+}
+
+test "a refused edit of a cancelled run recovers once on either side of a thread switch" {
+    for background in [true, false] {
+        let src = queued()?
+        let other = other_thread()?
+        let state = Operations.new()
+        let id = submit(mut state, src, "keep this text")
+        cancel_second(mut src)
+        state.refresh(src)
+        assert state.take_recovery() is .None
+        state.refresh(other)
+        if background { assert state.reply(other, id, .Failed("Gone.")) is .None }
+        assert state.take_recovery() is .None && state.edit is .None
+        state.refresh(src)
+        if !background {
+            assert state.take_recovery() is .None
+            assert state.reply(src, id, .Failed("Gone.")) is .None
+        }
+        let result = state.take_recovery()
+        assert result is .Some(Recovery { thread: key, text: .Some("keep this text"), .. }) && key == thread()
+        assert state.take_recovery() is .None && state.banners.notices.is_empty()
+        assert state.reply(src, id, .Failed("Duplicate.")) is .None
+        assert state.take_recovery() is .None
+    }
+}
+
+test "a refusal after return keeps the edited text and the failure notice in the original thread" {
+    let src = queued()?
+    let state = Operations.new()
+    let id = submit(mut state, src, "corrected")
+    let other = other_thread()?
+    state.refresh(other)
+    state.refresh(src)
+    assert state.edit is .Some(raktar_view.QueueEdit { sending: true, .. })
+    assert state.handle(src, state.update_button()) is .None
+    assert state.reply(src, id, .Failed("Conflict.")) is .None
+    assert state.composer(src) == "corrected" && state.rows[0].row.editing
+    assert state.banners.notices.len() == 1 && state.banners.notices[0].message.contains("Conflict.")
+    let old = state.banners.notices[0].id.clone()
+    assert state.handle(src, .Notice(.Dismiss(old))) is .None
+    state.refresh(other)
+    state.refresh(src)
+    assert state.banners.notices.is_empty() && state.composer(src) == "corrected"
+    let next = ticket(state.handle(src, state.update_button()))
+    assert next != id
+}
+
+test "a refusal while away recovers when the next snapshot drops the queued run" {
+    for draft in ["", "earlier draft"] {
+        let src = queued()?
+        src.draft = draft.clone()
+        let other = remote_queue()?
+        let state = Operations.new()
+        let id = submit(mut state, src, "changed")
+        state.refresh(other)
+        assert state.reply(other, id, .Failed("Gone.")) is .None
+        assert state.composer(other) == "remote draft" && state.banners.notices.is_empty()
+        assert state.take_recovery() is .None
+        cancel_second(mut src)
+        state.refresh(src)
+        let recovery = state.take_recovery()
+        if draft.is_empty() { assert recovery is .Some(Recovery { text: .Some("changed"), .. }) }
+        else { assert recovery is .Some(Recovery { text: .None, .. }) }
+        assert state.edit is .None && state.banners.notices.is_empty()
+    }
+}
+
+test "a recovery waiting for collection survives navigation without crossing environments" {
+    let src = queued()?
+    let state = Operations.new()
+    let id = submit(mut state, src, "local change")
+    cancel_second(mut src)
+    assert state.reply(src, id, .Failed("Missing.")) is .None
+    state.refresh(remote_queue()?)
+    assert state.take_recovery() is .None
+    state.refresh(src)
+    assert state.take_recovery() is .Some(Recovery { text: .Some("local change"), .. })
+    assert state.take_recovery() is .None
+}
+
+test "two environments can await different replies for the same thread and run ids" {
+    let src = queued()?
+    let other = remote_queue()?
+    let state = Operations.new()
+    let local = submit(mut state, src, "local")
+    let remote = submit(mut state, other, "remote")
+    assert state.reply(other, local, .Failed("Local refusal.")) is .None
+    assert state.banners.notices.is_empty() && state.composer(other) == "remote"
+    state.refresh(src)
+    assert state.reply(src, remote, .Accepted) is .None
+    assert state.composer(src) == "local" && state.banners.notices.len() == 1
+    state.refresh(other)
+    assert state.edit is .None && state.composer(other) == "remote draft"
+    assert state.banners.notices.is_empty()
+}
+
+test "an accepted hidden edit of a cancelled run leaves no recovery or notice" {
+    let src = queued()?
+    let state = Operations.new()
+    let id = submit(mut state, src, "approved")
+    cancel_second(mut src)
+    state.refresh(src)
+    let other = other_thread()?
+    state.refresh(other)
+    assert state.reply(other, id, .Accepted) is .None
+    state.refresh(src)
+    assert state.edit is .None && state.take_recovery() is .None && state.banners.notices.is_empty()
+}
+
+test "a pending removal prevents a duplicate after visiting another thread" {
+    let src = queued()?
+    let state = observe(src)
+    let id = ticket(state.handle(src, state.rows[0].event(.Remove)))
+    state.refresh(other_thread()?)
+    state.refresh(src)
+    assert state.handle(src, state.rows[0].event(.Remove)) is .None
+    assert state.handle(src, state.rows[0].event(.Edit)) is .None && state.edit is .None
+    assert state.reply(src, id, .ScopeDenied) is .None
+    let next = ticket(state.handle(src, state.rows[0].event(.Remove)))
+    assert next != id
+}
+
+test "a removed row stays hidden on return before the cancellation arrives" {
+    for background in [true, false] {
+        let src = queued()?
+        let other = remote_queue()?
+        let state = observe(src)
+        let id = ticket(state.handle(src, state.rows[0].event(.Remove)))
+        if !background { assert state.reply(src, id, .Accepted) is .None }
+        state.refresh(other)
+        if background { assert state.reply(other, id, .Accepted) is .None }
+        assert state.rows.len() == 2 && state.rows[0].row.message_id == "u2"
+        state.refresh(src)
+        assert state.rows.len() == 1 && state.rows[0].row.message_id == "u3"
+        cancel_second(mut src)
+        state.refresh(src)
+        assert state.rows.len() == 1 && state.rows[0].row.message_id == "u3"
+    }
+}
+
+test "a shutdown reply after interruption and navigation reaches the window once" {
+    let src = sample()?
+    let state = Operations.new()
+    unanswered(mut state, mut src)
+    let id = ticket(state.handle(src, state.emergency_button()))
+    src.timeline.runs[0].status = .Interrupted
+    state.refresh(src)
+    assert state.line is .None
+    let other = other_thread()?
+    other.timeline.now = src.timeline.now
+    state.refresh(other)
+    let next = ticket(state.handle(other, state.stop_button()))
+    let notice = state.reply(other, id, .Releasing)
+    assert notice is .Some(.Notify(message)) && message.message.contains("still shutting down")
+    assert state.reply(other, id, .Releasing) is .None
+    assert state.line is .Some(raktar_view.StopLine { elapsed_ms: 0, .. })
+    assert state.reply(other, next, .Failed("Refused.")) is .Some(.Notify(_))
+}
+
+test "the shutdown ticket survives the end of the closed thread view" {
+    let src = sample()?
+    let state = Operations.new()
+    unanswered(mut state, mut src)
+    let id = ticket(state.handle(src, state.emergency_button()))
+    src.timeline.runs[0].status = .Interrupted
+    state.refresh(src)
+    state.leave()
+    let other = other_thread()?
+    other.timeline.now = src.timeline.now + CLOSED_THREAD_MS
+    state.refresh(other)
+    assert state.reply(other, id, .Releasing) is .Some(.Notify(_))
+    assert state.reply(other, id, .Releasing) is .None
+    assert state.can_stop() && state.line is .None
+}
+
+test "two shutdown replies match their own thread and cannot cancel each other" {
+    let src = sample()?
+    let state = Operations.new()
+    unanswered(mut state, mut src)
+    let first = ticket(state.handle(src, state.emergency_button()))
+    let other = other_thread()?
+    other.timeline.now = src.timeline.now
+    state.refresh(other)
+    let _ = ticket(state.handle(other, state.stop_button()))
+    other.timeline.now += raktar_view.STOP_TIMEOUT_MS
+    state.refresh(other)
+    let second = ticket(state.handle(other, state.emergency_button()))
+    assert state.reply(other, first, .Released) is .None
+    assert state.handle(other, state.emergency_button()) is .None && state.line is .Some(_)
+    assert state.reply(other, second, .Releasing) is .Some(.Notify(_))
+    assert state.line is .None
+    state.refresh(src)
+    assert state.line is .None && !state.can_stop()
+}
+
+test "a late refusal keeps the submitted text even if the closed view expired" {
+    let src = queued()?
+    let other = other_thread()?
+    let state = Operations.new()
+    let id = submit(mut state, src, "recover after timeout")
+    state.refresh(other)
+    other.timeline.now += CLOSED_THREAD_MS
+    assert state.reply(other, id, .Failed("Timeout.")) is .None
+    src.timeline.now = other.timeline.now
+    state.refresh(src)
+    assert state.composer(src) == "recover after timeout"
+    assert state.banners.notices.len() == 1
+}
+
+test "a rejected edit restores its composer and banner only in the matching window view" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 420.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: queued()? }
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, action(app, "edit"))
+    let session = app.state.edit_id()
+    deliver(mut scene, mut app, .Commit { text: " corrected" })
+    press(mut scene, mut app, .Enter)
+    let id = ticket(.Some(app.effects[0].clone()))
+    app.src = remote_queue()?
+    refresh(mut scene, mut app)
+    assert app.state.reply(app.src, id, .Failed("Rejected.")) is .None
+    refresh(mut scene, mut app)
+    assert app.area.value() == "remote draft" && app.state.banners.notices.is_empty()
+    app.src = queued()?
+    refresh(mut scene, mut app)
+    assert app.area.value() == "second corrected" && app.state.edit_id() != session
+    assert !app.state.change(app.src, session, "old input")
+    assert app.state.banners.notices.len() == 1 && scene.control(action(app, "cancel")) is .Some(_)
+    click(mut scene, mut app, action(app, "cancel"))
+    assert app.area.value().is_empty() && app.state.banners.notices.is_empty()
+}

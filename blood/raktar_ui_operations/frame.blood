@@ -61,7 +61,7 @@ priv fn stop_line<Msg>(mut v: ui.View<Msg>, state: Operations, width: f32, p: ra
     }
     label(mut v, "unanswered", "The agent did not answer Stop. ${seconds}s", p.warning)
     if line.emergency {
-        let button = raktar_ui_base.Button { kind: .Danger, fill: stacked, disabled: state.stops.emergency is .Some(_) }
+        let button = raktar_ui_base.Button { kind: .Danger, fill: stacked, disabled: state.stops.binding.busy }
         raktar_ui_base.button(mut v, state.emergency_key(), "Emergency stop", p, send(state.emergency_button()), button)
     }
 }

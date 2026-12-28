@@ -113,6 +113,8 @@ test "success never hides a later run and a failed ordinary stop allows retry" {
     state.refresh(src)
     assert state.handle(src, move stale) is .None && state.line is .None
     let _ = start_stop(mut state, src)
+    let prior = state.reply(src, old, .Releasing)
+    assert prior is .Some(.Notify(notice)) && notice.message.contains("earlier turn")
     assert state.reply(src, old, .Releasing) is .None
     assert state.line is .Some(raktar_view.StopLine { elapsed_ms: 0, .. })
 }

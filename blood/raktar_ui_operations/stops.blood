@@ -15,26 +15,15 @@ priv struct Stops {
     priv revision: u64 = 0,
     priv current: raktar_view.StopState = .Idle,
     priv request: Option<u64> = .None,
-    priv emergency: Option<u64> = .None,
     priv retired: bool = false,
-    priv seen_at: i64 = 0,
     priv enabled: bool = false,
     priv shortcut: bool = false,
 }
 
-priv fn matches_stop(stops: Stops, id: u64) -> bool {
-    stops.request == .Some(id) || stops.emergency == .Some(id)
-}
-
-priv fn restore_stops(mut state: Operations, data: raktar_view.TimelineInput) {
-    let kept: Vec<Stops> = []
-    for saved in state.saved_stops {
-        let .Some(target) = saved.binding.target else { continue }
-        if data.now.saturating_sub(saved.seen_at) >= CLOSED_THREAD_MS { continue }
-        if target.thread == data.key { state.stops = saved.clone() }
-        else { kept.push(saved.clone()) }
-    }
-    state.saved_stops = move kept
+// The run and its cached view can both end before the process reports its shutdown.
+priv struct Shutdown {
+    priv ticket: u64,
+    priv target: raktar_view.RunKey,
 }
 
 pub fn Operations.can_stop(state: Operations) -> bool { state.stops.enabled }
@@ -53,15 +42,12 @@ pub fn Operations.emergency_key(state: Operations) -> str {
 priv fn refresh_stops(mut state: Operations, src: OperationSource) {
     let target = state.header.target.clone()
     let now = src.timeline.now
-    state.stops.seen_at = now
     if state.stops.binding.target != target {
         state.stops.request = .None
         state.stops.retired = false
-        // The last run can end before its shutdown reply arrives.
-        if target is .Some(_) { state.stops.emergency = .None }
     }
     state.stops.current = state.stops.current.observe(target, now)
-    let busy = state.stops.emergency is .Some(_) || state.stops.retired
+    let busy = state.stops.retired || state.shutdowns.any({ pending => target == .Some(pending.target.clone()) })
     let binding = StopBinding {
         epoch: state.epoch, presented: state.header.presented.clone(), status: state.header.status.clone(),
         stop: state.stops.current.clone(), target: target.clone(), busy,
@@ -93,12 +79,12 @@ priv fn request_stop(mut state: Operations, src: OperationSource) -> Option<Oper
 }
 
 priv fn emergency_stop(mut state: Operations, src: OperationSource) -> Option<OperationEffect> {
-    if state.stops.retired || state.stops.emergency is .Some(_) { return .None }
-    let .Some(target) = state.header.target else { return .None }
+    if state.stops.binding.busy { return .None }
+    let .Some(target) = state.header.target.clone() else { return .None }
     let command = state.stops.current.emergency(target, src.machine)?
     let ticket = serial(mut state)
     state.stops.request = .None
-    state.stops.emergency = .Some(ticket)
+    state.shutdowns.push(Shutdown { ticket, target: move target })
     .Some(.Command { ticket, command: move command })
 }
 
@@ -111,6 +97,7 @@ priv fn retire_stop(mut stops: Stops) {
 
 pub fn Operations.observe_stop(mut state: Operations, src: OperationSource, event: raktar_view.StopState) {
     state.refresh(src)
+    if !current_source(state, src) { return }
     let .Some(active) = state.header.target else { return }
     if state.stops.retired { return }
     let since = match event {
@@ -141,20 +128,39 @@ pub fn Operations.observe_stop(mut state: Operations, src: OperationSource, even
 }
 
 priv fn stop_reply(mut stops: Stops, id: u64, reply: OperationReply, visible: bool) -> Option<raktar_view.ViewIntent> {
-    if stops.request == .Some(id) {
-        stops.request = .None
-        if reply is .Accepted { return .None }
-        stops.current = .Idle
-        if !visible { return .None }
-        return failed_notice(id, "The app could not stop the run.", reply)
+    stops.request = .None
+    if accepted(reply) { return .None }
+    stops.current = .Idle
+    if !visible { return .None }
+    failed_notice(id, "The app could not stop the run.", reply)
+}
+
+priv fn shutdown_index(state: Operations, id: u64) -> Option<u64> {
+    for i in 0..state.shutdowns.len() {
+        if state.shutdowns[i].ticket == id { return .Some(i) }
     }
-    stops.emergency = .None
-    if reply is .Released | .Releasing { retire_stop(mut stops) }
-    match reply {
-        .Releasing if !visible => notify(id, "The turn in another thread stopped. The agent process is still shutting down."),
-        .Releasing => notify(id, "The turn stopped. The agent process is still shutting down."),
-        .Released | .Superseded => .None,
-        _ if !visible => notify(id, "Emergency stop failed in another thread."),
-        _ => failed_notice(id, "Emergency stop failed.", reply),
+    .None
+}
+
+priv fn shutdown_reply(mut state: Operations, index: u64, id: u64, reply: OperationReply)
+    -> Option<raktar_view.ViewIntent> {
+    let .Ok(pending) = try state.shutdowns.swap_remove(index) else {
+        return notify(id, "The app could not match the shutdown reply.")
     }
+    let target: Option<raktar_view.RunKey> = .Some(pending.target.clone())
+    let visible = state.key == .Some(pending.target.thread.clone())
+    let newer = visible && state.header.target is .Some(_) && state.header.target != target
+    if reply is .Released | .Releasing {
+        if state.header.target == target { retire_stop(mut state.stops) }
+        for saved in mut state.closed {
+            if saved.stops.binding.target == target { retire_stop(mut saved.stops) }
+        }
+    }
+    if reply is .Released | .Superseded { return .None }
+    if reply is .Releasing {
+        let turn = if !visible { "The turn in another thread" } else if newer { "The earlier turn" } else { "The turn" }
+        return notify(id, "$turn stopped. The agent process is still shutting down.")
+    }
+    if !visible { return notify(id, "Emergency stop failed in another thread.") }
+    failed_notice(id, "Emergency stop failed.", reply)
 }

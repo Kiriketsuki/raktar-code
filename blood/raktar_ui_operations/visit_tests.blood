@@ -1,0 +1,175 @@
+namespace raktar_ui_operations
+
+priv fn expect_visit(mut state: Operations, src: OperationSource) -> u64 {
+    let effect = state.visit(src)
+    let .Some(.Command { command, .. }) = effect else {
+        assert false
+        return 0
+    }
+    assert command.environment_id == src.timeline.key.environment_id
+    assert command.body == .RecordThreadVisit { thread_id: src.timeline.key.thread_id.clone(), visited_at: src.changed_at }
+    ticket(effect)
+}
+
+test "a visit waits for focus visibility and connection then reports server time only once" {
+    let src = source()
+    let state = Operations.new()
+    src.focused = false
+    assert state.visit(src) is .None
+    src.focused = true
+    src.visible = false
+    assert state.visit(src) is .None
+    src.visible = true
+    src.machine.connection = .Reconnecting
+    assert state.visit(src) is .None
+    src.machine.connection = .Connected
+    src.machine.scopes = .None
+    assert state.visit(src) is .None
+    src.machine = source().machine
+    let id = expect_visit(mut state, src)
+    assert state.reply(src, id, .Accepted) is .None
+    src.timeline.now += raktar_view.VISIT_INTERVAL_MS
+    assert state.visit(src) is .None
+    src.changed_at -= 1
+    assert state.visit(src) is .None
+    src.last_visit = .Some(200)
+    src.changed_at = 199
+    assert state.visit(src) is .None
+}
+
+test "an unseen finish skips the minute limit when the window regains focus" {
+    let src = sample()?
+    let state = Operations.new()
+    let _ = expect_visit(mut state, src)
+    src.changed_at = 21
+    src.timeline.now = 60_099
+    assert state.visit(src) is .None
+    src.timeline.now += 1
+    let _ = expect_visit(mut state, src)
+    src.changed_at = 35
+    src.timeline.runs[0].status = .Completed
+    src.timeline.runs[0].completed_at = .Some(30)
+    src.focused = false
+    src.last_visit = .Some(21)
+    assert state.visit(src) is .None
+    assert state.header.unread == .CompletionUnread
+    src.focused = true
+    let id = expect_visit(mut state, src)
+    src.last_visit = .Some(35)
+    assert state.reply(src, id, .Accepted) is .None
+    assert state.header.unread == .None
+    src.changed_at = 36
+    assert state.visit(src) is .None
+}
+
+test "a refused visit waits for another connection and ten seconds unless the thread reopens" {
+    let src = source()
+    let state = Operations.new()
+    let id = expect_visit(mut state, src)
+    assert state.reply(src, id, .Failed("Refused.")) is .None
+    src.timeline.now = 70_000
+    assert state.visit(src) is .None
+    src.timeline.now = 10_099
+    src.connection_id += 1
+    assert state.visit(src) is .None
+    src.timeline.now += 1
+    let retry = expect_visit(mut state, src)
+    assert state.reply(src, retry, .Failed("Again.")) is .None
+    state.leave(src.timeline.now)
+    let next = expect_visit(mut state, src)
+    assert state.reply(src, retry, .Failed("Late.")) is .None
+    assert state.reply(src, next, .Accepted) is .None
+}
+
+test "a server watermark resumes visits and an old refusal cannot pause a newer report" {
+    let src = source()
+    let state = Operations.new()
+    let id = expect_visit(mut state, src)
+    assert state.reply(src, id, .Failed("Timeout.")) is .None
+    src.last_visit = .Some(src.changed_at)
+    assert state.visit(src) is .None
+    src.timeline.now += raktar_view.VISIT_INTERVAL_MS
+    src.changed_at += 1
+    let older = expect_visit(mut state, src)
+    src.changed_at += 1
+    src.timeline.now += raktar_view.VISIT_INTERVAL_MS
+    let _ = expect_visit(mut state, src)
+    assert state.reply(src, older, .Failed("Late.")) is .None
+    src.changed_at += 1
+    src.timeline.now += raktar_view.VISIT_INTERVAL_MS
+    let _ = expect_visit(mut state, src)
+}
+
+test "mark unread belongs to a finished completion or failure and stays until another change" {
+    for status in ["completed", "failed"] {
+        let src = sample(status, .Some(18))?
+        src.last_visit = .Some(20)
+        let state = Operations.new()
+        assert state.visit(src) is .None
+        let command = state.mark_unread(src)
+        assert command is .Some(raktar_view.ServerCommand { environment_id: "local", body: .MarkThreadUnread("t") })
+        src.last_visit = .Some(17)
+        src.focused = false
+        assert state.visit(src) is .None
+        src.focused = true
+        src.timeline.now += raktar_view.VISIT_INTERVAL_MS
+        assert state.visit(src) is .None && state.header.unread != .None
+        assert src.changed_at == 20
+        src.changed_at = 21
+        let _ = expect_visit(mut state, src)
+        src.machine.scopes = .None
+        assert state.mark_unread(src) is .None
+    }
+}
+
+test "an unfinished hidden or interrupted run cannot be marked unread" {
+    let state = Operations.new()
+    assert state.mark_unread(source()) is .None
+    for name in ["failed", "completed", "running", "interrupted", "cancelled"] {
+        let src = sample(name)?
+        assert state.mark_unread(src) is .None
+        src.timeline.runs[0].completed_at = .Some(20)
+        if name is "failed" | "completed" { src.timeline.hidden_runs = ["r1"] }
+        assert state.mark_unread(src) is .None
+    }
+}
+
+test "a visit belongs to one open thread even when two environments use the same id" {
+    let src = source()
+    let state = Operations.new()
+    let id = expect_visit(mut state, src)
+    src.timeline.key.environment_id = "remote"
+    src.machine.environment_id = "remote"
+    let _ = expect_visit(mut state, src)
+    assert state.reply(src, id, .Failed("Late.")) is .None
+    src.timeline.now += raktar_view.VISIT_INTERVAL_MS
+    src.changed_at += 1
+    let _ = expect_visit(mut state, src)
+}
+
+test "an unseen end still triggers a visit behind a newer queue entry" {
+    let src = queued()?
+    let state = Operations.new()
+    let _ = expect_visit(mut state, src)
+    src.changed_at = 45
+    src.timeline.runs[0].status = .Completed
+    src.timeline.runs[0].completed_at = .Some(41)
+    src.timeline.hidden_runs = ["r1"]
+    assert state.visit(src) is .None
+    src.timeline.hidden_runs = []
+    let _ = expect_visit(mut state, src)
+    assert state.header.status == "queued"
+}
+
+test "a stale snapshot on reconnect cannot retry an earlier change" {
+    let src = source()
+    let state = Operations.new()
+    let id = expect_visit(mut state, src)
+    assert state.reply(src, id, .Failed("Refused.")) is .None
+    src.connection_id += 1
+    src.timeline.now += raktar_view.VISIT_RETRY_MS
+    src.changed_at -= 1
+    assert state.visit(src) is .None
+    src.changed_at += 1
+    let _ = expect_visit(mut state, src)
+}

@@ -1,0 +1,162 @@
+namespace raktar_ui_operations
+
+priv fn at_cursor(mut src: OperationSource, cursor: u64, text: str) {
+    src.thread_cursor = cursor
+    replace_message(mut src, 2, text)
+}
+
+test "a queue edit waits for its commit cursor in both reply orders" {
+    for reply_first in [true, false] {
+        let src = queued()?
+        src.thread_cursor = 40
+        let state = Operations.new()
+        let id = submit(mut state, src, "accepted")
+        if reply_first { assert state.reply(src, id, .Committed(42)) is .None }
+        at_cursor(mut src, 41, "earlier remote edit")
+        state.refresh(src)
+        if !reply_first { assert state.reply(src, id, .Committed(42)) is .None }
+        let stale = state.rows[0].event(.Edit)
+        assert state.handle(src, stale.clone()) is .None && state.edit is .None
+        assert state.reply(src, id, .Committed(41)) is .None
+        assert state.handle(src, state.rows[0].event(.Edit)) is .None && state.edit is .None
+        at_cursor(mut src, 42, "accepted")
+        state.refresh(src)
+        assert state.handle(src, move stale) is .None && state.edit is .None
+        assert state.handle(src, state.update_button()) is .None
+        let _ = begin_edit(mut state, src)
+        assert state.composer(src) == "accepted"
+    }
+}
+
+test "matching text below the commit cursor cannot unlock Edit" {
+    let src = queued()?
+    src.thread_cursor = 21
+    let state = Operations.new()
+    let id = submit(mut state, src, "accepted")
+    at_cursor(mut src, 22, "accepted")
+    assert state.reply(src, id, .Committed(24)) is .None
+    assert state.handle(src, state.rows[0].event(.Edit)) is .None && state.edit is .None
+    at_cursor(mut src, 23, "intervening")
+    state.refresh(src)
+    assert state.handle(src, state.rows[0].event(.Edit)) is .None && state.edit is .None
+    at_cursor(mut src, 25, "newer remote edit")
+    let _ = begin_edit(mut state, src)
+    assert state.composer(src) == "newer remote edit"
+}
+
+test "a snapshot beyond the commit can arrive before the edit reply" {
+    let src = queued()?
+    src.thread_cursor = 8
+    let state = Operations.new()
+    let id = submit(mut state, src, "approved")
+    at_cursor(mut src, 12, "later")
+    state.refresh(src)
+    assert state.edit is .Some(raktar_view.QueueEdit { sending: true, .. })
+    assert state.reply(src, id, .Committed(10)) is .None
+    let _ = begin_edit(mut state, src)
+    assert state.composer(src) == "later"
+}
+
+test "a reply on a different environment cannot use that environment cursor" {
+    let src = queued()?
+    src.thread_cursor = 30
+    let other = remote_queue()?
+    other.thread_cursor = 500
+    let state = Operations.new()
+    let id = submit(mut state, src, "accepted")
+    state.refresh(other)
+    assert state.reply(other, id, .Committed(33)) is .None
+    let _ = begin_edit(mut state, other)
+    assert state.handle(other, state.rows[0].event(.Cancel)) is .None
+    at_cursor(mut src, 31, "intervening")
+    state.refresh(src)
+    assert state.handle(src, state.rows[0].event(.Edit)) is .None && state.edit is .None
+    let _ = begin_edit(mut state, src, 1)
+    assert state.handle(src, state.rows[1].event(.Cancel)) is .None
+    at_cursor(mut src, 33, "accepted")
+    let _ = begin_edit(mut state, src)
+    assert state.composer(src) == "accepted"
+}
+
+test "an older thread view cannot reopen a message after its commit" {
+    let src = queued()?
+    src.thread_cursor = 10
+    let state = Operations.new()
+    let id = submit(mut state, src, "confirmed")
+    assert state.reply(src, id, .Committed(12)) is .None
+    at_cursor(mut src, 12, "confirmed")
+    state.refresh(src)
+    let event = state.rows[0].event(.Edit)
+    at_cursor(mut src, 11, "old")
+    state.refresh(src)
+    assert state.rows[0].row.text == "confirmed"
+    assert state.handle(src, move event) is .None && state.edit is .None
+    at_cursor(mut src, 12, "confirmed")
+    let _ = begin_edit(mut state, src)
+    assert state.composer(src) == "confirmed"
+}
+
+test "an accepted removal stays hidden until the original thread reaches its cursor" {
+    let src = queued()?
+    src.thread_cursor = 14
+    let other = remote_queue()?
+    other.thread_cursor = 50
+    let state = observe(src)
+    let id = ticket(state.handle(src, state.rows[0].event(.Remove)))
+    state.refresh(other)
+    assert state.reply(other, id, .Committed(17)) is .None && state.rows.len() == 2
+    at_cursor(mut src, 15, "first change")
+    state.refresh(src)
+    assert state.rows.len() == 1 && state.rows[0].row.message_id == "u3"
+    assert state.reply(src, id, .Failed("Duplicate.")) is .None
+    state.refresh(other)
+    at_cursor(mut src, 16, "second change")
+    state.refresh(src)
+    assert state.rows.len() == 1 && state.rows[0].row.message_id == "u3"
+    let cached = src.clone()
+    cancel_second(mut src)
+    src.thread_cursor = 17
+    state.refresh(src)
+    assert state.rows.len() == 1 && state.queue.removals.is_empty()
+    state.refresh(cached)
+    assert state.rows.len() == 1 && state.rows[0].row.message_id == "u3"
+}
+
+test "two outstanding removals keep independent tickets across navigation" {
+    let src = queued()?
+    src.thread_cursor = 27
+    let other = other_thread()?
+    let state = observe(src)
+    let first = ticket(state.handle(src, state.rows[0].event(.Remove)))
+    let second = ticket(state.handle(src, state.rows[1].event(.Remove)))
+    state.refresh(other)
+    assert state.reply(other, second, .Committed(30)) is .None
+    assert state.reply(other, first, .ScopeDenied) is .None
+    state.refresh(src)
+    assert state.rows.len() == 1 && state.rows[0].row.message_id == "u2"
+    let retry = ticket(state.handle(src, state.rows[0].event(.Remove)))
+    assert retry != first && retry != second
+    assert state.reply(src, first, .Committed(28)) is .None && state.rows.len() == 1
+}
+
+test "the edit control waits for the commit while the next row remains usable" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 420.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: queued()? }
+    app.src.thread_cursor = 50
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, action(app, "edit"))
+    deliver(mut scene, mut app, .Commit { text: " update" })
+    press(mut scene, mut app, .Enter)
+    let id = ticket(.Some(app.effects[0].clone()))
+    assert app.state.reply(app.src, id, .Committed(53)) is .None
+    at_cursor(mut app.src, 52, "earlier change")
+    refresh(mut scene, mut app)
+    assert scene.control(action(app, "edit")) is .None && scene.control(action(app, "edit", 1)) is .Some(_)
+    click(mut scene, mut app, action(app, "edit"))
+    assert app.state.edit is .None && app.effects.len() == 1
+    at_cursor(mut app.src, 53, "second update")
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, action(app, "edit"))
+    assert app.area.value() == "second update" && scene.focused() == editor()
+}

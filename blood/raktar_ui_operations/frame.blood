@@ -1,0 +1,80 @@
+namespace raktar_ui_operations
+
+priv const GAP: f32 = raktar_ui_base.SPACE_MEDIUM
+priv const SMALL: f32 = raktar_ui_base.SPACE_SMALL
+priv const HEADER_ROW: f32 = 380.0
+priv const STOP_ROW: f32 = 460.0
+
+priv fn label<Msg>(mut v: ui.View<Msg>, key: str, text: str, ink: u32,
+    size: raktar_ui_base.TypeSize = .Body) {
+    let style = v.style(ui.Style { font: raktar_ui_base.font(size), color: .Some(raktar_ui_base.color(ink)) })
+    v.text_box(key, text, .Fill, .Hug, style)
+    if size == .Heading { v.describe_heading() }
+}
+
+priv fn badges<Msg>(mut v: ui.View<Msg>, header: ThreadHeader, p: raktar_ui_base.Palette) {
+    let (name, tone): (str, raktar_ui_base.Tone) = match header.status {
+        "queued" => ("Queued", raktar_ui_base.Tone.Info),
+        "preparing" => ("Preparing", .Info),
+        "starting" => ("Starting", .Info),
+        "running" => ("Running", .Info),
+        "completed" => ("Completed", .Success),
+        "failed" => ("Failed", .Danger),
+        "interrupted" => ("Interrupted", .Warning),
+        "cancelled" => ("Cancelled", .Neutral),
+        _ => ("Idle", .Neutral),
+    }
+    raktar_ui_base.badge(mut v, "status", name, tone, p)
+    if header.pending { raktar_ui_base.badge(mut v, "approval", "Approval pending", .Warning, p) }
+    if header.unread != .None { raktar_ui_base.badge(mut v, "unread", "Unread", tone, p) }
+    let connection = match header.connection {
+        .Connected => return,
+        .Reconnecting => "Reconnecting",
+        .Connecting => "Connecting",
+        .Failed | .Off => "Offline",
+    }
+    raktar_ui_base.badge(mut v, "connection", connection, .Warning, p)
+}
+
+pub fn status_header<Msg>(mut v: ui.View<Msg>, key: str, state: Operations, width: f32, p: raktar_ui_base.Palette) {
+    if state.key is .None { return }
+    let box = ui.Box { w: .Fixed(ui.nonneg_f32(width)), gap: SMALL }
+    if width < HEADER_ROW {
+        v.col(key, box) { mut v => badges(mut v, state.header, p) }
+    } else {
+        v.row(key, box) { mut v => badges(mut v, state.header, p) }
+    }
+}
+
+priv fn stop_line<Msg>(mut v: ui.View<Msg>, state: Operations, width: f32, p: raktar_ui_base.Palette,
+    send: fn(OperationEvent) -> Msg) {
+    let .Some(line) = state.line else { return }
+    let seconds = line.elapsed_ms / raktar_view.SECOND_MS
+    let box = ui.Box { w: .Fixed(width), gap: GAP, align: .Center }
+    let stacked = width < STOP_ROW
+    let group = if stacked { v.open_col("stop", ui.Box { w: .Fixed(width), gap: SMALL }) }
+        else { v.open_row("stop", box) }
+    defer v.end(move group)
+    if !line.unanswered {
+        label(mut v, "elapsed", "Stopping · ${seconds}s", p.muted)
+        return
+    }
+    label(mut v, "unanswered", "The agent did not answer Stop. ${seconds}s", p.warning)
+    if line.emergency {
+        let button = raktar_ui_base.Button { kind: .Danger, fill: stacked, disabled: state.stops.binding.busy }
+        raktar_ui_base.button(mut v, state.emergency_key(), "Emergency stop", p, send(state.emergency_button()), button)
+    }
+}
+
+pub fn timeline_end<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Operations,
+    width: f32, p: raktar_ui_base.Palette, send: fn(OperationEvent) -> Msg) {
+    if state.line is .None && state.rows.is_empty() { return }
+    let room = ui.nonneg_f32(width)
+    v.col(key, ui.Box { w: .Fixed(room), gap: GAP }) { mut v =>
+        stop_line(mut v, state, room, p, send)
+        let count = state.rows.len()
+        if count == 0 { return }
+        label(mut v, "count", "Queued ($count)", p.text, .Heading)
+        for item in state.rows { message_row(mut v, item, state.focus, room, p, send) }
+    }
+}

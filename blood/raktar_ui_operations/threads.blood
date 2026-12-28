@@ -2,18 +2,18 @@ namespace raktar_ui_operations
 
 priv struct ClosedThread {
     priv key: raktar_view.ThreadKey,
-    priv seen_at: i64,
+    priv closed_at: i64,
     priv cursor: u64,
     priv stops: Stops,
     priv queue: QueueState,
     priv edit: Option<raktar_view.QueueEdit>,
 }
 
-// Commands can finish while another thread has the focus. The view creates new control ids on return.
-pub fn Operations.leave(mut state: Operations) {
+// An open thread can sit idle for longer than the entire retention period.
+pub fn Operations.leave(mut state: Operations, closed_at: i64) {
     if state.key is .Some(key) {
         state.closed.push(ClosedThread {
-            key: key.clone(), seen_at: state.seen_at, cursor: state.cursor,
+            key: key.clone(), closed_at, cursor: state.cursor,
             stops: state.stops.clone(), queue: state.queue.clone(), edit: state.edit.clone(),
         })
     }
@@ -26,18 +26,16 @@ pub fn Operations.leave(mut state: Operations) {
 
 priv fn restore_thread(mut state: Operations, data: raktar_view.TimelineInput) {
     let kept: Vec<ClosedThread> = []
-    for saved in state.closed {
-        let expired = data.now.saturating_sub(saved.seen_at) >= CLOSED_THREAD_MS
-        if expired && !waiting_for_queue(saved) { continue }
+    for prior in state.closed {
+        let .Some(saved) = retained_thread(prior, data.now) else { continue }
         if saved.key != data.key {
-            kept.push(saved.clone())
+            kept.push(move saved)
             continue
         }
-        if !expired { state.stops = saved.stops.clone() }
-        state.seen_at = saved.seen_at
         state.cursor = saved.cursor
-        state.queue = saved.queue.clone()
-        state.edit = saved.edit.clone()
+        state.stops = move saved.stops
+        state.queue = move saved.queue
+        state.edit = move saved.edit
     }
     state.closed = move kept
     if state.edit is .Some(_) {
@@ -46,12 +44,23 @@ priv fn restore_thread(mut state: Operations, data: raktar_view.TimelineInput) {
     }
 }
 
-priv fn waiting_for_queue(saved: ClosedThread) -> bool {
-    // A refusal can arrive after the view expires. Keep its text until the person can act.
-    if saved.edit is .Some(raktar_view.QueueEdit { failure: .Some(_), .. }) { return true }
+priv fn retained_thread(saved: ClosedThread, now: i64) -> Option<ClosedThread> {
+    if now.saturating_sub(saved.closed_at) < CLOSED_THREAD_MS { return .Some(saved.clone()) }
+    // A late reply can still need the submitted text. A removal must not extend an unrelated edit.
     let queue = saved.queue
-    queue.submission is .Some(_) || queue.recovery is .Some(_) ||
-        !queue.removals.is_empty() || !queue.updates.is_empty()
+    let keep_edit = queue.submission is .Some(_) || saved.edit is .Some(raktar_view.QueueEdit { failure: .Some(_), .. })
+    if !keep_edit && queue.recovery is .None && queue.removals.is_empty() && queue.updates.is_empty() {
+        return .None
+    }
+    let pending = saved.clone()
+    pending.stops = Stops {}
+    if !keep_edit {
+        pending.edit = .None
+        pending.queue.session = 0
+        pending.queue.message_id = ""
+        pending.queue.text_revision = 0
+    }
+    .Some(move pending)
 }
 
 priv fn current_source(state: Operations, src: OperationSource) -> bool {

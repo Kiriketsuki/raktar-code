@@ -197,7 +197,7 @@ test "the shutdown ticket survives the end of the closed thread view" {
     let id = ticket(state.handle(src, state.emergency_button()))
     src.timeline.runs[0].status = .Interrupted
     state.refresh(src)
-    state.leave()
+    state.leave(src.timeline.now)
     let other = other_thread()?
     other.timeline.now = src.timeline.now + CLOSED_THREAD_MS
     state.refresh(other)

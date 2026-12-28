@@ -58,7 +58,6 @@ pub struct Operations {
     priv epoch: u64 = 0,
     priv next: u64 = 0,
     priv cursor: u64 = 0,
-    priv seen_at: i64 = 0,
     priv stops: Stops = Stops {},
     priv shutdowns: Vec<Shutdown> = [],
     priv closed: Vec<ClosedThread> = [],
@@ -80,7 +79,7 @@ priv fn serial(mut state: Operations) -> u64 {
 
 priv fn connect(mut state: Operations, src: OperationSource) {
     if state.key != .Some(src.timeline.key.clone()) {
-        state.leave()
+        state.leave(src.timeline.now)
         state.key = .Some(src.timeline.key.clone())
         state.visits = .Some(raktar_view.VisitState.new(src.timeline.key))
         restore_thread(mut state, src.timeline)
@@ -98,13 +97,12 @@ priv fn connect(mut state: Operations, src: OperationSource) {
 
 pub fn Operations.refresh(mut state: Operations, src: OperationSource) {
     if !valid_source(src) {
-        state.leave()
+        state.leave(src.timeline.now)
         return
     }
     connect(mut state, src)
     if src.thread_cursor < state.cursor { return }
     state.cursor = src.thread_cursor
-    state.seen_at = src.timeline.now
     state.header = header(src)
     refresh_stops(mut state, src)
     refresh_queue(mut state, src)

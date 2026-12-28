@@ -6,7 +6,7 @@ The server owns run changes, queue holds, message content and visit times.
 
 ## Update a window
 
-1. Keep one `Operations` value for each window. Call `leave` when the window closes the thread.
+1. Keep one `Operations` value for each window. When the window closes a thread, call `leave(closed_at)` with the closure time in milliseconds.
 2. Build `OperationSource` from one thread and its environment. Set `thread_cursor` to the cursor of the thread snapshot or latest applied update.
    Supply the time of the last server change in `changed_at`.
 3. Pass the current approval summary as `pending_approval`. Without a summary, the header checks the request records.
@@ -18,8 +18,12 @@ The server owns run changes, queue holds, message content and visit times.
    For a successful queue command, pass `Committed(cursor)` with the commit cursor from the reply.
 9. Send each `Intent` effect and any intent from `reply` to the window. The window owns timed notices.
 
-The window keeps each closed thread view for five minutes. The environment and thread ids identify the view.
-The view retains stop timers, queue commands, the active edit and any text that needs recovery.
+The window keeps each thread view for five minutes from closure. The environment and thread ids identify the view.
+On a thread switch, `refresh` uses the new source time in `timeline.now` to close the previous view.
+Idle time before closure does not shorten the five minutes. Stop timers still count from the original request.
+When the view expires, the window clears stop timers and unsent edits.
+The window keeps pending queue commands and updates that await a snapshot.
+It also keeps refused edits with an open notice and text that needs recovery.
 Each reply applies to the ticket of the original command, even while the window shows a different thread.
 
 The window tracks Emergency stop tickets until their replies arrive, even if the run or view has ended.

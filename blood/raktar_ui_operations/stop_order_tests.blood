@@ -86,7 +86,7 @@ test "a pending stop uses the full run key and cannot follow a new run" {
     let src = sample()?
     let state = Operations.new()
     let id = start_stop(mut state, src)
-    state.leave()
+    state.leave(src.timeline.now)
     let remote = sample()?
     remote.timeline.key.environment_id = "other"
     remote.machine.environment_id = "other"
@@ -172,8 +172,8 @@ test "an expired thread view cannot restore a stop ticket" {
     let src = sample()?
     let state = Operations.new()
     let id = start_stop(mut state, src)
-    state.leave()
-    src.timeline.now += 300_000
+    state.leave(src.timeline.now)
+    src.timeline.now += FIVE_MINUTES
     state.refresh(src)
     assert state.line is .None && state.can_stop()
     assert state.reply(src, id, .Failed("Expired.")) is .None

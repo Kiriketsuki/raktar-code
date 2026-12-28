@@ -75,7 +75,7 @@ test "a refused visit waits for another connection and ten seconds unless the th
     src.timeline.now += 1
     let retry = expect_visit(mut state, src)
     assert state.reply(src, retry, .Failed("Again.")) is .None
-    state.leave()
+    state.leave(src.timeline.now)
     let next = expect_visit(mut state, src)
     assert state.reply(src, retry, .Failed("Late.")) is .None
     assert state.reply(src, next, .Accepted) is .None

@@ -1,0 +1,112 @@
+namespace raktar_server
+
+priv fn preview_plan(home: str, folder: str, path: str, local: bool)
+    -> ReadPlan fails { raktar_runtime.Failure } {
+    ReadPlan {
+        name: "file-content-read", id: .Some("read"), route: .FileContentRead,
+        input: .{ folder: folder.clone(), file_path: .Some(path.clone()) },
+        local, projects: [folder.clone()], working: folder.clone(), home: home.clone(),
+        files: raktar_runtime.state_home(home)?,
+    }
+}
+
+priv layer SlowPreview: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        std.sys.Clock.sleep(std.time.millis(14_000))
+        std.sys.Fs.read_at(fd, at, len, mut into)?
+    }
+    ..
+}
+
+priv layer RefusedPreview: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(_fd: std.os.Fd, _at: u64, _len: u64, mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, "private detail")
+    }
+    ..
+}
+
+@timeout(secs: 40)
+test "16 E1 a stalled preview returns at the ten second deadline before its worker finishes" {
+    provide { ServerHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        std.sys.write_text(dir.join("slow.txt")?, "late")?
+        let plan = preview_plan(dir.path(), dir.path(), "slow.txt", true)?
+        let jobs: std.sync.Channel<std.sys.Thread<()>> = std.sync.Channel.unbounded()
+        defer jobs.close_drain({ move worker => worker.join() })
+        provide { SlowPreview, LatePreviews(jobs.sink()) } {
+            let start = std.sys.Clock.now()
+            let response = configured_read(plan)
+            let elapsed = (std.sys.Clock.now() - start) / 1_000_000
+            assert response.status == 400 && response.body.contains("file-access-failed")
+            assert elapsed >= 9_800 && elapsed < 12_500
+        }
+        let workers = Vec.new_linear<std.sys.Thread<()>>()
+        defer join_connections(move workers)
+        collect_previews(jobs, mut workers)
+        workers = collect(move workers)
+        assert workers.len() == 1 && jobs.len() == 0
+        let next = provide { LatePreviews(jobs.sink()) } { configured_read(plan) }
+        assert next.status == 200 && next.body.contains("late")
+    }
+}
+
+@derive(std.Json)
+priv struct TargetDetails { resolved_path: Option<str> = .None, reason: str }
+
+@derive(std.Json)
+priv struct TargetError { details: TargetDetails }
+
+priv fn check_preview_target(reply: Reply, target: str, local: bool)
+    fails { raktar_wire.ErrorPayload, std.json.Bad } {
+    assert reply.status == 400 && !reply.body.contains("private detail")
+    let envelope = raktar_wire.decode_envelope(reply.body, .HttpReply)?
+    assert envelope.kind == .Error && envelope.id == .Some("read")
+    let standard = raktar_wire.ErrorPayload.decode(envelope.payload)?
+    assert standard.tag == .InvalidRequest
+    let error = std.json.decode<TargetError>(envelope.payload)?
+    assert standard.details.reason == .Some(error.details.reason.clone())
+    if local {
+        assert error.details.resolved_path == .Some(target.clone())
+    } else {
+        assert !envelope.payload.contains("resolved_path") && !envelope.payload.contains(target)
+    }
+}
+
+test "16 E7 B49 a resolved preview path is visible only to the local desktop" {
+    provide { ServerHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let jobs: std.sync.Channel<std.sys.Thread<()>> = std.sync.Channel.unbounded()
+        defer jobs.close_drain({ move worker => worker.join() })
+        let file = dir.join("unavailable.txt")?
+        std.sys.write_text(file, "private detail")?
+        for local in [true, false] {
+            let plan = preview_plan(dir.path(), dir.path(), "unavailable.txt", local)?
+            provide { RefusedPreview, LatePreviews(jobs.sink()) } {
+                check_preview_target(configured_read(plan), file, local)?
+            }
+        }
+        if !(std.os.target() is .Windows) {
+            std.sys.Fs.symlink("//unknown.invalid/share", dir.join("remote")?)?
+            for local in [true, false] {
+                let plan = preview_plan(dir.path(), dir.path(), "remote/doc", local)?
+                let error = provide { LatePreviews(jobs.sink()) } { configured_read(plan) }
+                assert error.body.contains("path-resolves-outside-folder")
+                check_preview_target(error, "//unknown.invalid/share/doc", local)?
+            }
+        }
+    }
+}
+
+test "19 E1 E3 missing branch change and previous path fields are explicit nulls" {
+    let state = repository(raktar_git.RepositoryState {})
+    assert state.contains("\"branch_name\":null")
+    let clean = patch_payload(raktar_git.FileDiff {})
+    assert clean.contains("\"file_change\":null")
+    let edit = raktar_git.FileChange { path: "note", change_kind: .Changed }
+    assert patch_payload(.{ file_change: .Some(edit.clone()) }).contains("\"previous_path\":null")
+    edit.change_kind = .Renamed
+    edit.previous_path = .Some("old")
+    assert patch_payload(.{ file_change: .Some(edit) }).contains("\"previous_path\":\"old\"")
+}

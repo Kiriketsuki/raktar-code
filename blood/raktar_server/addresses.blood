@@ -10,7 +10,10 @@ pub layer AddressLookup.Empty: AddressLookup {
 }
 
 priv fn addresses(launch: raktar_runtime.Launch) -> Vec<raktar_streams.ReportedAddress> needs { AddressLookup } {
-    if launch.bind_host == "127.0.0.1" { return [] }
+    let host = launch.bind_host
+    if host.eq_ignore_ascii_case("localhost") || host == "[::1]" { return [] }
+    if host.starts_with("127.") && (try std.sys.Ipv4Addr.parse(host)).is_ok() { return [] }
+    if (try std.sys.Ipv6Addr.parse(host)) is .Ok(ip) && ip == std.sys.Ipv6Addr.LOCALHOST { return [] }
     AddressLookup.reported(launch.port.to_u16())
 }
 

@@ -2,7 +2,7 @@ namespace raktar_server
 
 @derive(std.Json)
 priv struct Start {
-    startup_token: str,
+    startup_token: Option<str> = .None,
 }
 
 @derive(std.Json)
@@ -84,7 +84,8 @@ priv fn access_request(launch: raktar_runtime.Launch, request: Request, route: r
     match route.route {
         .SessionStart => {
             let input = decode<Start>(payload)?
-            if !launch.accepts_token(input.startup_token, raktar_host.unix_seconds()) { fail denied() }
+            let .Some(token) = input.startup_token else { fail denied() }
+            if token.is_empty() || !launch.accepts_token(token, raktar_host.unix_seconds()) { fail denied() }
             .VerifiedLocal(fresh_session()?)
         },
         .RemoteSessionStart => join(request, caller, payload)?,

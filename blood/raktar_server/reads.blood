@@ -47,7 +47,8 @@ priv fn plan_read(mut service: Service, caller: raktar_sessions.Principal, route
     Reply { read: .Some(move plan) }
 }
 
-priv fn content(plan: ReadPlan) -> str needs { Workers } fails { raktar_wire.ErrorPayload } {
+priv fn content(plan: ReadPlan) -> str needs { Workers, raktar_files.PreviewSupervisor }
+    fails { raktar_files.PreviewError } {
     let session: raktar_files.SessionKind = if plan.local { .LocalDesktop } else { .Remote }
     let allowed = raktar_files.allowed_roots_in(std.os.target(), session, plan.projects, .Some(plan.working.clone()))
     let request = raktar_files.PreviewRequest {
@@ -56,10 +57,8 @@ priv fn content(plan: ReadPlan) -> str needs { Workers } fails { raktar_wire.Err
         working_dir: plan.working.clone(),
     }
     let reader = raktar_files.PreviewReader.new()
-    defer join_connections(reader.close_within(0))
-    let preview = try { reader.read(request)? } catch {
-        error => fail problem(.InvalidRequest, error.reason.tag()),
-    }
+    defer reader.close()
+    let preview = reader.read(request)?
     let data = std.json.Writer.new()
     data.begin_object()
     data.field_str("file_path", preview.file_path)
@@ -71,12 +70,39 @@ priv fn content(plan: ReadPlan) -> str needs { Workers } fails { raktar_wire.Err
     data.finish()
 }
 
+@derive(std.Json)
+priv struct LinkDetails {
+    reason: str,
+    resolved_path: str,
+}
+
+@derive(std.Json)
+priv struct LinkFailure {
+    tag: raktar_wire.ErrorTag,
+    message: str,
+    retryable: bool,
+    details: LinkDetails,
+}
+
+priv fn preview_failure(plan: ReadPlan, error: raktar_files.PreviewError) -> Reply {
+    let reason = error.reason.tag()
+    let payload = problem(.InvalidRequest, reason)
+    if plan.local && error.resolved_path is .Some(path) {
+        let detail = LinkFailure {
+            tag: payload.tag, message: payload.message, retryable: payload.tag.retryable(),
+            details: .{ reason, resolved_path: path.clone() },
+        }
+        return error_reply(plan.name, plan.id, payload.tag, std.json.encode(detail))
+    }
+    failure(plan.name, plan.id, payload)
+}
+
 priv fn repository(state: raktar_git.RepositoryState) -> str {
     let data = std.json.Writer.new()
     data.begin_object()
     data.field_bool("is_repository", state.is_repository)
     data.field_opt("repository_root", state.repository_root)
-    data.field_opt("branch_name", state.branch_name)
+    data.field("branch_name", state.branch_name)
     data.field_bool("has_working_tree_changes", state.has_working_tree_changes)
     data.field_u64("added_lines", state.added_lines)
     data.field_u64("removed_lines", state.removed_lines)
@@ -106,11 +132,13 @@ priv fn patch_payload(diff: raktar_git.FileDiff) -> str {
         data.key("file_change")
         data.begin_object()
         data.field_str("path", change.path)
-        data.field_opt("previous_path", change.previous_path)
+        data.field("previous_path", change.previous_path)
         data.field_str("change_kind", kind)
         data.field_u64("added_lines", change.added_lines)
         data.field_u64("removed_lines", change.removed_lines)
         data.end_object()
+    } else {
+        data.field("file_change", std.json.Value.Null)
     }
     data.end_object()
     data.finish()
@@ -118,7 +146,6 @@ priv fn patch_payload(diff: raktar_git.FileDiff) -> str {
 
 priv fn execute_read(plan: ReadPlan) -> str needs { Workers, raktar_git.GitHost }
     fails { raktar_wire.ErrorPayload } {
-    if plan.route == .FileContentRead { return content(plan)? }
     let workspace = raktar_git.Workspace {
         folder: plan.input.folder.clone(), session: if plan.local { .Local } else { .Remote },
         roots: plan.projects.clone(), start_folder: .Some(plan.working.clone()),
@@ -134,11 +161,17 @@ priv fn execute_read(plan: ReadPlan) -> str needs { Workers, raktar_git.GitHost 
     } catch { error => fail problem(.InvalidRequest, error.reason()) }
 }
 
-priv fn host_read(plan: ReadPlan, variables: std.sys.EnvMap) -> Reply needs { Workers } {
+priv fn host_read(plan: ReadPlan, variables: std.sys.EnvMap) -> Reply needs { Workers, raktar_files.PreviewSupervisor } {
     provide { std.sys.Env.Fixed(variables.clone()) } { configured_read(plan) }
 }
 
-priv fn configured_read(plan: ReadPlan) -> Reply needs { Workers, std.sys.Env } {
+priv fn configured_read(plan: ReadPlan) -> Reply needs { Workers, std.sys.Env, raktar_files.PreviewSupervisor } {
+    if plan.route == .FileContentRead {
+        return match try content(plan) {
+            .Ok(data) => success(plan.name, plan.id, move data),
+            .Err(error) => preview_failure(plan, error),
+        }
+    }
     provide { raktar_git.WorkerQueries } {
         match try execute_read(plan) {
             .Ok(data) => success(plan.name, plan.id, move data),

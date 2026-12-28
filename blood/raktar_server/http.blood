@@ -35,11 +35,15 @@ priv fn problem(tag: raktar_wire.ErrorTag, reason: str) -> raktar_wire.ErrorPayl
 }
 
 priv fn failure(name: str, id: Option<str>, error: raktar_wire.ErrorPayload) -> Reply {
-    let frame = raktar_wire.Envelope { kind: .Error, name: name.clone(), id: id.clone(), payload: error.encode() }
+    error_reply(name, id, error.tag, error.encode())
+}
+
+priv fn error_reply(name: str, id: Option<str>, tag: raktar_wire.ErrorTag, move payload: str) -> Reply {
+    let frame = raktar_wire.Envelope { kind: .Error, name: name.clone(), id: id.clone(), payload }
     let .Ok(data) = try raktar_wire.encode_envelope(frame, .HttpReply) else {
         return Reply { status: 500, close: true }
     }
-    Reply { status: error.tag.http_status().to_u16(), body: data }
+    Reply { status: tag.http_status().to_u16(), body: data }
 }
 
 priv fn success(name: str, id: Option<str>, move payload: str) -> Reply {
@@ -125,7 +129,8 @@ priv fn route_request(link: Link, request: raktar_transport.Request, tls: bool, 
 }
 
 priv fn serve_peer(move peer: Peer) needs { Workers } {
-    let Peer { connection, link } = move peer
+    let Peer { connection, link, previews } = move peer
+    defer previews.release()
     defer release_link(move link)
     let remote = connection.peer.ip().text()
     let local = connection.local.ip().text()
@@ -138,7 +143,9 @@ priv fn serve_peer(move peer: Peer) needs { Workers } {
         if !connected { return server.close() }
     }
     if reply.poll_ms > 0 { return server.close() }
-    if reply.read is .Some(plan) { reply = host_read(plan, link.variables) }
+    if reply.read is .Some(plan) {
+        reply = provide { LatePreviews(previews.share()) } { host_read(plan, link.variables) }
+    }
     if reply.upgrade {
         let upgrade: Option<raktar_transport.WebSocket> = try server.upgrade(request, deadline(WRITE_MS))
         if move upgrade is .Some(socket) { serve_socket(link, move socket) }

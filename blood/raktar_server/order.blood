@@ -51,11 +51,18 @@ priv fn add_access(mut service: Service, mut pending: Vec<PendingAccess>, move c
     }
 }
 
+priv fn unsigned_read(request: Request) -> bool {
+    if request.proof.is_some() { return false }
+    if request.method == "GET" { return !request.target.starts_with("/v1/socket") }
+    if request.method != "POST" { return false }
+    let .Ok(route) = try raktar_wire.match_route(request.method, request.target) else { return false }
+    route.route is .RepositoryStateRead | .FileDiffRead | .FileContentRead
+}
+
 priv fn unrelated(call: Call) -> bool {
     match call.operation {
         .Take | .Frame(_) | .Continue(_) | .Tools(_) => true,
-        .Http(request) => request.method == "GET" && request.proof.is_none() &&
-            !request.target.starts_with("/v1/socket"),
+        .Http(request) => unsigned_read(request),
         .Close => false,
     }
 }

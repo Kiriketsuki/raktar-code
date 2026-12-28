@@ -1,5 +1,10 @@
 namespace raktar_server
 
+priv fn start_problem(folder: str, fallback: str) -> str needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(folder)) is .Ok(info) && info.kind is .Dir { return fallback.clone() }
+    "The project folder '$folder' is missing or unavailable."
+}
+
 priv fn worker_event(mut service: Service, thread: str, mut current: Attempt, turn: raktar_provider.Turn)
     needs { Workers } fails { raktar_wire.ErrorPayload } {
     let state = raktar_messages.TurnState {
@@ -14,7 +19,8 @@ priv fn worker_event(mut service: Service, thread: str, mut current: Attempt, tu
     if current.started {
         observe(mut service, .TurnEnded(current.run.clone(), move state))?
     } else {
-        let reason = current.start_error.take() ?? "The agent did not start a turn."
+        let message = current.start_error.take() ?? "The agent did not start a turn."
+        let reason = start_problem(current.folder, message)
         observe(mut service, .StartFailed(current.run.clone(), current.id.clone(), move reason))?
     }
     current.ended = true
@@ -52,6 +58,7 @@ priv fn apply_observations(mut service: Service, mut current: Attempt, thread: s
     messages: [raktar_provider.Observation], items: [raktar_messages.ActivityItemRecord])
     needs { Workers } fails { raktar_wire.ErrorPayload } {
     for message in messages {
+        if service.replacements.lookup_str(thread).is_some() { return }
         match message {
             .Worker(_) => (),
             .Conversation(row) => save_conversation(mut service, current, row)?,
@@ -80,7 +87,8 @@ priv fn note_loss(mut service: Service, current: Attempt) needs { Workers } fail
     if current.started {
         observe(mut service, .WorkerFailed(current.run.clone(), current.id.clone()))?
     } else {
-        observe(mut service, .StartFailed(current.run.clone(), current.id.clone(), "The agent process closed."))?
+        let reason = start_problem(current.folder, "The agent process closed.")
+        observe(mut service, .StartFailed(current.run.clone(), current.id.clone(), move reason))?
     }
 }
 
@@ -93,7 +101,14 @@ priv fn poll_agent(mut service: Service, mut agent: raktar_provider.Agent) -> bo
     for line in logs { std.sys.Stdio.eprintln(line) }
     let messages = agent.worker.take_observations()
     apply_observations(mut service, mut current, thread, messages, agent.worker.items)?
-    if poll.is_none() || agent.worker.phase == .Closed || agent.worker.record.status == .Error {
+    let lost = poll.is_none() || agent.worker.phase == .Closed || agent.worker.record.status == .Error
+    if service.replacements.lookup_str(thread).is_some() {
+        if !lost && agent.worker.busy() && !agent.worker.stop_timeout { return true }
+        let _ = service.replacements.remove(thread)
+        schedule(mut service, thread)
+        if lost || agent.worker.stop_timeout { return false }
+        current.ended = true
+    } else if lost {
         note_loss(mut service, current)?
         return false
     }
@@ -115,6 +130,7 @@ priv fn poll_workers(mut service: Service) needs { Workers, std.sys.Env } {
             service.agents.push_linear(move agent)
         } else {
             let _ = service.attempts.remove(thread)
+            if service.replacements.remove(thread).is_some() { schedule(mut service, thread) }
             if (try agent.dispose(mut service.keys)).is_err() { service.log.fatal = true }
         }
     }

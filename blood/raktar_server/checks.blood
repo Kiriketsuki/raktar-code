@@ -42,7 +42,22 @@ priv fn finish_checks(mut service: Service, ticket: u64) needs { Workers } {
     }
 }
 
-priv fn check_result(mut service: Service, publication: raktar_onboarding.Publication) needs { Workers } {
+priv fn save_check(mut service: Service, record: raktar_messages.ProviderCheckResult)
+    needs { Workers } fails { raktar_wire.ErrorPayload } {
+    let id = fresh_id()?
+    let now = raktar_host.unix_millis()
+    try {
+        service.engine.save_provider_check(id, now, record, mut service.log)?
+    } catch { error => {
+        if error is .WorkerUnavailable { service.log.writer_closed = true }
+        fail engine_error(error)
+    } }
+    flush(mut service)
+}
+
+priv fn check_result(mut service: Service, publication: raktar_onboarding.Publication, finished: bool)
+    needs { Workers } fails { raktar_wire.ErrorPayload } {
+    if finished && publication.changed { save_check(mut service, publication.record)? }
     if publication.log is .Some(line) { std.sys.Stdio.eprintln(line) }
     service.records = [publication.record.clone()]
     if publication.changed {
@@ -60,7 +75,12 @@ priv fn check_result(mut service: Service, publication: raktar_onboarding.Public
 
 priv fn poll_checks(mut service: Service) needs { Workers, raktar_onboarding.Native } {
     match try service.monitor.poll() {
-        .Ok(.Some(publication)) => check_result(mut service, publication),
+        .Ok(.Some(publication)) => {
+            if (try check_result(mut service, publication, true)).is_err() && !service.log.writer_closed {
+                std.sys.Stdio.eprintln("The server could not save the provider check.")
+                service.log.fatal = true
+            }
+        },
         .Ok(.None) => (),
         .Err(_) => {
             std.sys.Stdio.eprintln("The server could not close the provider check.")
@@ -107,7 +127,7 @@ priv fn configure(mut service: Service) needs { Workers } fails { raktar_wire.Er
     let input = check_settings(mut service, config)?
     let publication = try { service.monitor.configure(input)? } catch { _ => fail internal() }
     service.configure_agents = true
-    check_result(mut service, publication)
+    check_result(mut service, publication, !config.enabled)?
 }
 
 priv fn init_checks(mut service: Service) -> bool needs { Workers } {

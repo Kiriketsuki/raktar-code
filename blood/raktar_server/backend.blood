@@ -71,6 +71,7 @@ priv linear struct Service {
     gateway: Gateway,
     endpoint: raktar_provider.Endpoint,
     attempts: Map<str, Attempt> = Map.new<str, Attempt>(),
+    replacements: Map<str, Replacement> = Map.new<str, Replacement>(),
     due: Vec<str> = [],
     configure_agents: bool = false,
     checks: Vec<PendingCheck>,
@@ -99,7 +100,9 @@ priv fn result_service(mut service: Service, ticket: u64) -> raktar_engine.Respo
 priv fn work_service(mut service: Service, move request: raktar_engine.Work) -> raktar_engine.Response
     needs { raktar_engine.Storage, std.sys.Stdio } fails { raktar_engine.EngineError } {
     let ticket = submit_service(mut service, move request)?
-    result_service(mut service, ticket)?
+    let result = result_service(mut service, ticket)?
+    if result is .Command(outcome) && !outcome.repeated { track_replacements(mut service, outcome.events) }
+    result
 }
 
 priv fn report_warnings(mut log: Journal) needs { std.sys.Stdio } {
@@ -221,10 +224,11 @@ priv fn open_service(move engine: raktar_engine.Engine, move log: Journal, launc
     errdefer inbox.release()
     let sender = inbox.sender()
     errdefer sender.release()
+    let saved = engine.saved_provider_check(LOCAL)?
     let gateway = new_gateway()?
     let base = raktar_onboarding.load_settings(.{ provider_id: LOCAL })
     let home = user_home()
-    let monitor = try { raktar_onboarding.Onboarding.start(folder, home, base.settings, .None)? }
+    let monitor = try { raktar_onboarding.Onboarding.start(folder, home, base.settings, saved)? }
         catch { _ => fail raktar_engine.EngineError.WorkerUnavailable }
     Service {
         engine, inbox, sender, log, launch: launch.clone(), id: id.clone(), home, folder, machine, version: host.version.clone(),

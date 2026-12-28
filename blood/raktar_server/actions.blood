@@ -3,9 +3,26 @@ namespace raktar_server
 priv struct Attempt {
     run: str,
     id: str,
+    folder: str,
     started: bool = false,
     ended: bool = false,
     start_error: Option<str> = .None,
+}
+
+@derive(Copy)
+priv enum Replacement { Pending, Cancelling }
+
+// A steer supersedes the old attempt before the provider sees its stop request.
+priv fn track_replacements(mut service: Service, events: [raktar_messages.EventEnvelope]) {
+    for event in events {
+        if event.payload is .EmergencyStopped(_) {
+            let _ = service.replacements.remove(event.stream)
+        }
+        let .AttemptStatusChanged(old) = event.payload else { continue }
+        if old.status != .Superseded { continue }
+        let .Some(current) = service.attempts.lookup_str(event.stream) else { continue }
+        if current.id == old.attempt_id { service.replacements.insert(event.stream.clone(), .Pending) }
+    }
 }
 
 priv fn schedule(mut service: Service, thread: str) {
@@ -71,7 +88,9 @@ priv fn start_turn(mut service: Service, thread: str, turn: raktar_messages.Star
     let result = try agent.start(provider, thread, input, mut service.keys)
     release_unclaimed(mut service.keys, turn.attempt_id)
     if result.is_err() { fail problem(.Unavailable, "provider-not-usable") }
-    service.attempts.insert(thread.clone(), Attempt { run: turn.run_id.clone(), id: turn.attempt_id.clone() })
+    service.attempts.insert(thread.clone(), Attempt {
+        run: turn.run_id.clone(), id: turn.attempt_id.clone(), folder: turn.workspace_root.clone(),
+    })
 }
 
 priv fn release_agent(mut service: Service, index: u64)
@@ -79,6 +98,7 @@ priv fn release_agent(mut service: Service, index: u64)
     let .Ok(agent) = try service.agents.swap_remove(index) else { fail internal() }
     let thread = agent.worker.conversation.thread_id.clone()
     let _ = service.attempts.remove(thread)
+    let _ = service.replacements.remove(thread)
     if (try agent.dispose(mut service.keys)).is_err() { fail internal() }
 }
 
@@ -92,7 +112,12 @@ priv fn direct_action(mut service: Service, job: raktar_messages.FollowUpAction)
     let now = raktar_provider.Time.now()
     match job.request {
         .StopTurn(_) | .SteerTurn(_) => {
-            if (try service.agents[index].worker.stop(now)).is_err() { return .Cancel("The turn has ended.") }
+            let replacing = service.replacements.lookup_str(job.thread_id).is_some()
+            if (try service.agents[index].worker.stop(now)).is_err() {
+                if replacing { release_agent(mut service, index)? }
+                return .Cancel("The turn has ended.")
+            }
+            if replacing { service.replacements.insert(job.thread_id.clone(), .Cancelling) }
         },
         .AnswerRequest(answer) => {
             if (try service.agents[index].worker.answer(answer, now)).is_err() {
@@ -126,13 +151,15 @@ priv fn dispatch_action(mut service: Service, thread: str)
     let response = try { work_service(mut service, move resolution)? } catch { error => fail engine_error(error) }
     if !(response is .Done) { fail internal() }
     if failed && job.request is .StartTurn(turn) {
-        observe(mut service, .StartFailed(turn.run_id.clone(), turn.attempt_id.clone(), "The agent could not start."))?
+        let reason = start_problem(turn.workspace_root, "The agent could not start.")
+        observe(mut service, .StartFailed(turn.run_id.clone(), turn.attempt_id.clone(), move reason))?
     }
     schedule(mut service, thread)
 }
 
 priv fn next_action(mut service: Service) needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload } {
     let .Ok(thread) = try service.due.remove(0) else { return }
+    if service.replacements.lookup_str(thread) is .Some(.Cancelling) { return }
     let view_ = projections(service)?
     for run in view_.runs {
         if run.thread_id == thread && run.status == .Preparing {

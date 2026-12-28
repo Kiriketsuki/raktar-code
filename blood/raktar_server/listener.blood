@@ -8,6 +8,7 @@ priv linear struct Network {
 priv linear struct Peer {
     connection: raktar_transport.Accepted,
     link: Link,
+    previews: std.sync.Sink<std.sys.Thread<()>>,
 }
 
 priv fn close_network(move network: Network) needs { std.sys.Net } {
@@ -20,7 +21,8 @@ priv fn accept_peer(mut jobs: Vec<std.sys.Thread<()>>, move peer: Peer) needs { 
     match std.sys.Thread.spawn(move peer, std.sys.Thread.Options {}, serve_peer) {
         .Ok(job) => jobs.push_linear(move job),
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {
-            let Peer { connection, link } = move arg
+            let Peer { connection, link, previews } = move arg
+            previews.release()
             connection.close()
             release_link(move link)
             std.sys.Stdio.eprintln("The server could not start a connection.")
@@ -40,13 +42,41 @@ priv fn join_connections(move jobs: Vec<std.sys.Thread<()>>) {
     for job in move jobs { job.join() }
 }
 
+priv fn release_previews(move sink: std.sync.Sink<std.sys.Thread<()>>) { sink.release() }
+
+// Timed out reads count against the connection limit until the host call returns.
+priv layer LatePreviews(move sink: std.sync.Sink<std.sys.Thread<()>>): raktar_files.PreviewSupervisor {
+    defer release_previews(move sink)
+
+    // The listener keeps this unbounded channel open until every peer exits.
+    fn retain(move worker: std.sys.Thread<()>) {
+        match sink.send(move worker) {
+            .Ok(_) => {},
+            .Err(.Closed { item }) | .Err(.Full { item }) => {
+                item.join()
+                assert false
+            },
+        }
+    }
+}
+
+priv fn collect_previews(previews: std.sync.Channel<std.sys.Thread<()>>, mut jobs: Vec<std.sys.Thread<()>>) {
+    loop {
+        let .Ok(worker) = previews.try_recv() else { break }
+        jobs.push_linear(move worker)
+    }
+}
+
 priv fn listen_loop(move network: Network) -> bool needs { Workers } {
     defer close_network(move network)
     let warnings = raktar_transport.initial_warnings()
+    let previews: std.sync.Channel<std.sys.Thread<()>> = std.sync.Channel.unbounded()
+    defer previews.close_drain({ move worker => worker.join() })
     let jobs = Vec.new_linear<std.sys.Thread<()>>()
     defer join_connections(move jobs)
     let id = 0u64
     while !closed_switch(network.link.flag) {
+        collect_previews(previews, mut jobs)
         jobs = collect(move jobs)
         let .Ok(pending) = try network.listener.pending(POLL_NS) else {
             fail_server_switch(network.link.flag)
@@ -67,7 +97,7 @@ priv fn listen_loop(move network: Network) -> bool needs { Workers } {
             continue
         }
         id += 1
-        accept_peer(mut jobs, Peer { connection, link: client_link(network.link, id) })
+        accept_peer(mut jobs, Peer { connection, link: client_link(network.link, id), previews: previews.sink() })
     }
     true
 }

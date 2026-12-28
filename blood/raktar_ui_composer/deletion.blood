@@ -2,6 +2,47 @@ namespace raktar_ui_composer
 
 priv const RETIRED_SNAPSHOT_LIMIT: u64 = 25
 
+priv struct RetiredList {
+    priv environment_id: str,
+    priv retired_truncated: bool,
+    priv at_limit: bool,
+}
+
+priv fn at_retired_limit(catalog: raktar_view.Catalog) -> bool {
+    if catalog.threads.len() < RETIRED_SNAPSHOT_LIMIT { return false }
+    let retired = 0u64
+    for row in catalog.threads {
+        if row.record.retired && row.available() { retired += 1 }
+        if retired >= RETIRED_SNAPSHOT_LIMIT { return true }
+    }
+    false
+}
+
+priv fn observe_list(mut lists: Vec<RetiredList>, catalog: raktar_view.Catalog, observation: CatalogObservation) {
+    let id = catalog.environment.environment_id
+    let live = live_catalog(catalog)
+    for item in mut lists {
+        if item.environment_id != id { continue }
+        let replaces = full_snapshot(observation, id)
+        if item.retired_truncated && !(live && replaces) { return }
+        let capped = at_retired_limit(catalog)
+        // A held snapshot can resume with a single row. Only a new live snapshot proves completeness.
+        let implicit = capped && !item.at_limit && (!live || observation is .None | .ChangedRecords)
+        if replaces || implicit { item.retired_truncated = capped }
+        item.at_limit = capped
+        return
+    }
+    let capped = at_retired_limit(catalog)
+    lists.push(RetiredList { environment_id: id.clone(), retired_truncated: capped, at_limit: capped })
+}
+
+priv fn observe_lists(mut state: Composer, src: ComposerSource, observation: CatalogObservation) {
+    for catalog in src.catalogs {
+        if state.withdrawn.contains(catalog.environment.environment_id) { continue }
+        observe_list(mut state.retired_lists, catalog, observation)
+    }
+}
+
 priv struct Deletion {
     priv key: raktar_view.ThreadKey,
     priv inferred: bool,
@@ -18,19 +59,18 @@ priv fn live_catalog(catalog: raktar_view.Catalog) -> bool {
     catalog.live && catalog.environment.connection == .Connected
 }
 
-priv fn thread_presence(src: ComposerSource, key: raktar_view.ThreadKey) -> ThreadPresence {
+priv fn thread_presence(src: ComposerSource, key: raktar_view.ThreadKey, lists: Vec<RetiredList>) -> ThreadPresence {
     for catalog in src.catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
         if !live_catalog(catalog) { return .Waiting }
-        let retired = 0u64
         for row in catalog.threads {
             if row.record.thread_id == key.thread_id {
                 return if row.record.deleted_at is .Some(_) { .Deleted } else { .Present }
             }
-            if row.record.retired && row.available() { retired += 1 }
         }
-        // A snapshot omits older retired threads and includes all ties at the limit.
-        return if retired >= RETIRED_SNAPSHOT_LIMIT { .Omitted } else { .Missing }
+        // Updates do not backfill older rows when a newer thread leaves the retired list.
+        if lists.any({ item => item.environment_id == key.environment_id && item.retired_truncated }) { return .Omitted }
+        return .Missing
     }
     .Waiting
 }
@@ -59,7 +99,7 @@ priv fn revisit_missing(mut state: Composer, src: ComposerSource) {
     let keep: Vec<Deletion> = []
     for entry in mut state.deleted {
         if entry.inferred && !state.withdrawn.contains(entry.key.environment_id) {
-            let presence = thread_presence(src, entry.key)
+            let presence = thread_presence(src, entry.key, state.retired_lists)
             if presence == .Present && raktar_view.thread_view(entry.key, src.catalogs, true) is .Show { continue }
             if presence == .Deleted { entry.inferred = false }
         }
@@ -69,15 +109,16 @@ priv fn revisit_missing(mut state: Composer, src: ComposerSource) {
 }
 
 priv fn observe_deletions(mut state: Composer, src: ComposerSource, observation: CatalogObservation = .None) {
+    observe_lists(mut state, src, observation)
     revisit_missing(mut state, src)
     if observation is .Removed(key) && !state.withdrawn.contains(key.environment_id) &&
-        thread_presence(src, key) is .Missing | .Omitted | .Deleted {
+        thread_presence(src, key, state.retired_lists) is .Missing | .Omitted | .Deleted {
         remember_deletion(mut state, key, .Deleted)
     }
     for key in tracked_threads(state) {
         if state.withdrawn.contains(key.environment_id) || is_deleted(state.deleted, key) { continue }
         let known = state.known.contains(key)
-        let presence = thread_presence(src, key)
+        let presence = thread_presence(src, key, state.retired_lists)
         // A new thread can appear after the create reply.
         if !known && presence == .Present { state.known.push(key.clone()) }
         if presence == .Deleted || (known && presence == .Missing) { remember_deletion(mut state, key, presence) }

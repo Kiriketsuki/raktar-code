@@ -16,10 +16,10 @@ The package needs no capabilities.
 4. Supply the run in progress for each thread in `runs`.
    Use `raktar_view.queue_rows` for the queue.
    Pass the current stop states from thread operations in `stops`.
-5. Call `refresh` after a snapshot change. The default covers a new snapshot of all catalogs.
-   Pass `.Environment(id)` for one catalog or `.Thread(key)` for one thread update.
+5. Call `refresh` for each catalog observation. The default covers a new snapshot of all catalogs.
+   Pass `.Environment(id)` for a full snapshot of one environment.
+   Pass `.Thread(key)` for one thread update, even when the permission value repeats.
    Pass `.Removed(key)` for an explicit thread removal in a live update.
-   Call it once per observation, even when the permission value repeats.
    Pass `.None` for a change outside the catalog, such as a new focus owner.
    Actions use `.ChangedRecords` to check for a new thread record supplied with the action.
    Call `removed` only when the device removes an environment.
@@ -72,9 +72,11 @@ For a cut, use an empty replacement.
 Pass each completion to `reply` once.
 Use public failure text.
 Each thread keeps its next permission choice across visits.
-The composer uses the last accepted permission while the catalog catches up.
-A live catalog observation after a permission request takes precedence over a late reply.
-If the mode differs, the composer keeps the text and stops the send.
+The composer uses an accepted permission until the next live thread update or replacement snapshot.
+Before sending, it compares the chosen mode with the latest confirmed mode.
+If they differ, it requests the change first.
+An update that reverses a pending change stops the send and keeps the text.
+A new click on the same mode survives the late reply.
 Stop stays available for an active run with an empty editor while a message awaits its reply.
 
 Call `tick` on reconnect, on thread deletion and at each send deadline.
@@ -82,10 +84,14 @@ Deletion clears saved text, pending copies and drafts that point to the deleted 
 Use the local draft identifier for `RemoveDraft`.
 For `SaveThreadText`, empty text clears the saved text for one environment and thread.
 The composer ignores delayed edits and waits for pending writes before it removes the stored records.
+
 The composer checks for missing threads only in live catalogs from connected machines.
 It waits for a new thread to appear before it treats a missing row as deletion.
 A snapshot with 25 or more retired threads can omit older rows.
-The composer keeps their text until a live row or a complete catalog resolves the omission.
+Removing or reactivating one of those threads does not fill the gap.
+The same rule applies when a held snapshot resumes with a row update.
+The composer keeps the omitted text and pending records until it receives evidence for that thread or a complete snapshot.
+Only a new live snapshot with fewer than 25 retired rows confirms a complete list for that environment.
 
 A thread message has 60 seconds per try. A first send has no reply deadline.
 A connection break permits two more tries with the same command.
@@ -103,5 +109,5 @@ Keep the original text until the server accepts it or the person can recover it.
 ## Native checks
 
 Use Blood 0.0.23 with the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
-From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 170 }`.
+From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 191 }`.
 The tests use a headless scene and a fake shell.

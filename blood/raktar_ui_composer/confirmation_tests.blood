@@ -91,12 +91,12 @@ test "two accepted changes survive the first delayed catalog update" {
     let sent = state.reply(src, dispatched(next), .Accepted)
     let _ = state.reply(src, dispatched(sent), .Accepted)
     src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
-    state.refresh(src)
+    state.refresh(src, .Thread(thread()))
     assert state.face.mode == .AskFirst
     src.catalogs[0].threads[0].record.permission_mode = .AskFirst
-    state.refresh(src)
+    state.refresh(src, .Thread(thread()))
     src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
-    state.refresh(src)
+    state.refresh(src, .Thread(thread()))
     assert state.face.mode == .AcceptEdits
 }
 

@@ -40,6 +40,11 @@ priv fn forget_environment(mut state: Composer, id: str) {
         if key.environment_id != id { known.push(key.clone()) }
     }
     state.known = move known
+    let lists: Vec<RetiredList> = []
+    for item in state.retired_lists {
+        if item.environment_id != id { lists.push(item.clone()) }
+    }
+    state.retired_lists = move lists
     let stops: Vec<raktar_view.StopState> = []
     for stop in state.stopping {
         if stop is .Pending { target, .. } && target.thread.environment_id != id { stops.push(stop.clone()) }
@@ -95,7 +100,7 @@ pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource) -> Vec<
         if draft.phase != entry.phase || draft.project != entry.project { continue }
         let .Some(catalog) = catalog_for(src, entry.project.environment_id) else { continue }
         let .Some(key) = promoting_key(draft) else { continue }
-        if thread_presence(src, key) is .Waiting | .Omitted { continue }
+        if thread_presence(src, key, state.retired_lists) is .Waiting | .Omitted { continue }
         let .Some(action) = draft.recover(catalog) else { continue }
         match action {
             .Persist(.RemoveDraft(_)) => {
@@ -114,12 +119,15 @@ pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource) -> Vec<
 
 pub fn Composer.recover_message(mut state: Composer, src: ComposerSource, pending: raktar_view.PendingText,
     key: raktar_view.ThreadKey, evidence: raktar_view.MessageEvidence) -> Vec<ComposerEffect> {
-    if pending.key != key || evidence == .Waiting { return [] }
+    if pending.key != key { return [] }
     // Results from startup cannot outlive removal, even if the same environment is later added again.
     if state.removed_environments.contains(key.environment_id) { return [] }
-    if state.cleanup.any({ entry => entry.key == key && entry.pending.contains(pending.message_id) }) { return [] }
+    observe_lists(mut state, src, .ChangedRecords)
+    if evidence == .Waiting || state.cleanup.any({ entry => entry.key == key && entry.pending.contains(pending.message_id) }) {
+        return []
+    }
     revisit_missing(mut state, src)
-    let presence = thread_presence(src, key)
+    let presence = thread_presence(src, key, state.retired_lists)
     if presence == .Waiting || state.deliveries.any({ item => item.pending == pending }) { return [] }
     if is_deleted(state.deleted, key) || presence is .Missing | .Deleted {
         remember_deletion(mut state, key, presence)

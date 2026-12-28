@@ -74,6 +74,7 @@ priv fn thread_mode(value: raktar_view.CatalogThread) -> Mode {
 priv struct ThreadMode {
     priv key: raktar_view.ThreadKey,
     priv mode: Mode,
+    priv sequence: u64,
 }
 
 priv fn selected_mode(choices: Vec<ThreadMode>, key: raktar_view.ThreadKey, fallback: Mode) -> Mode {
@@ -84,13 +85,18 @@ priv fn selected_mode(choices: Vec<ThreadMode>, key: raktar_view.ThreadKey, fall
 }
 
 priv fn choose_thread_mode(mut state: Composer, key: raktar_view.ThreadKey, mode: Mode) {
+    let sequence = serial(mut state)
+    for order in mut state.permissions {
+        if order.key == key && order.catalog_seq > order.accepted_seq { order.unseen_rows = 0 }
+    }
     for choice in mut state.choices {
         if choice.key == key {
             choice.mode = mode
+            choice.sequence = sequence
             return
         }
     }
-    state.choices.push(ThreadMode { key: key.clone(), mode })
+    state.choices.push(ThreadMode { key: key.clone(), mode, sequence })
 }
 
 priv fn mode_options(agent: Agent) -> Vec<Mode> {
@@ -189,7 +195,7 @@ priv fn thread_face(state: Composer, src: ComposerSource, key: raktar_view.Threa
         face.title = row.record.title.clone()
         let current = server_mode(state.permissions, key, thread_mode(row))
         face.server_mode = .Some(current)
-        face.selected = selected_mode(state.choices, key, current)
+        face.selected = desired_mode(state.choices, state.permissions, key, current)
         choice = .Some(raktar_view.ModelChoice {
             provider_id: row.record.provider_id.clone(), model_id: row.record.model.clone(),
         })

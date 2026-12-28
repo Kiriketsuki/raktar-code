@@ -34,6 +34,10 @@ pub enum CatalogObservation {
     All, Environment(str), Thread(raktar_view.ThreadKey), Removed(raktar_view.ThreadKey), ChangedRecords, None,
 }
 
+priv fn full_snapshot(observation: CatalogObservation, id: str) -> bool {
+    observation is .All || (observation is .Environment(target) && target == id)
+}
+
 pub struct ComposerSource {
     pub catalogs: Vec<raktar_view.Catalog> = [],
     pub profiles: Vec<Profile> = [],
@@ -149,6 +153,7 @@ pub struct Composer {
     priv removed_environments: Vec<str> = [],
     priv withdrawn: Vec<str> = [],
     priv known: Vec<raktar_view.ThreadKey> = [],
+    priv retired_lists: Vec<RetiredList> = [],
     priv deleted: Vec<Deletion> = [],
     priv cleanup: Vec<Cleanup> = [],
     priv dismissed: Vec<raktar_view.AgentNotice> = [],

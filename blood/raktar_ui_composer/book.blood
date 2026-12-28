@@ -42,14 +42,21 @@ priv fn saved_text(book: Book, key: raktar_view.ThreadKey) -> str {
     ""
 }
 
-priv fn save_text(mut book: Book, key: raktar_view.ThreadKey, text: str) -> ComposerEffect {
-    let saved = raktar_view.ThreadText { key: key.clone(), text: text.clone() }
+priv fn forget_text(mut book: Book, key: raktar_view.ThreadKey) -> bool {
     let keep: Vec<raktar_view.ThreadText> = []
+    let removed = false
     for item in book.texts {
         if item.key != key { keep.push(item.clone()) }
+        else if !item.text.is_empty() { removed = true }
     }
-    if !text.is_empty() { keep.push(saved.clone()) }
     book.texts = move keep
+    removed
+}
+
+priv fn save_text(mut book: Book, key: raktar_view.ThreadKey, text: str) -> ComposerEffect {
+    let saved = raktar_view.ThreadText { key: key.clone(), text: text.clone() }
+    let _ = forget_text(mut book, key)
+    if !text.is_empty() { book.texts.push(saved.clone()) }
     .Intent(.Persist(.SaveThreadText(move saved)))
 }
 
@@ -97,7 +104,7 @@ pub fn Composer.open(mut state: Composer, src: ComposerSource, route: raktar_vie
         let text = route_text(state.book, state.route)
         reset_area(mut state, text)
     }
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     if missing { return intent(raktar_view.return_home()) }
     []
 }
@@ -124,7 +131,7 @@ pub fn Composer.create(mut state: Composer, src: ComposerSource, key: raktar_vie
     let value = match raktar_view.empty_draft(state.book.drafts, key) {
         .Some(old) => old.clone(),
         .None => {
-            if !valid_id(id) || draft_index(state.book, id) is .Some(_) || state.retired.any({ old => old.id == id }) {
+            if !valid_id(id) || draft_index(state.book, id) is .Some(_) || state.cleanup.any({ old => old.drafts.contains(id) }) {
                 return problem("draft-id", "The draft needs a new identifier.")
             }
             raktar_view.Draft { draft_id: id.clone(), project: key.clone(), text: "", created_at: src.now }
@@ -163,12 +170,15 @@ pub fn Composer.select_project(mut state: Composer, src: ComposerSource,
     if !available_project(state, src, key) { return [] }
     close_menu(mut state)
     let effects = switch_project(mut state, src, item, key)
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     effects
 }
 
 pub fn Composer.removed(mut state: Composer, src: ComposerSource, environment_id: str) -> Vec<ComposerEffect> {
-    let effects: Vec<ComposerEffect> = []
+    for key in tracked_threads(state) {
+        if key.environment_id == environment_id { queue_cleanup(mut state, key) }
+    }
+    let effects = collect_cleanup(mut state)
     let ids: Vec<str> = []
     for item in state.book.drafts {
         if item.project.environment_id == environment_id { ids.push(item.draft_id.clone()) }
@@ -178,11 +188,6 @@ pub fn Composer.removed(mut state: Composer, src: ComposerSource, environment_id
         retire_startup(mut state, id)
         effects.push(remove_draft(mut state.book, id))
     }
-    let keep: Vec<raktar_view.ThreadText> = []
-    for item in state.book.texts {
-        if item.key.environment_id != environment_id { keep.push(item.clone()) }
-    }
-    state.book.texts = move keep
     if !state.removed_environments.contains(environment_id) {
         state.removed_environments.push(environment_id.clone())
     }
@@ -190,8 +195,7 @@ pub fn Composer.removed(mut state: Composer, src: ComposerSource, environment_id
         state.withdrawn.push(environment_id.clone())
         revise(mut state)
     }
-    forget_deliveries(mut state, environment_id)
-    for effect in retirements(mut state) { effects.push(effect.clone()) }
+    forget_environment(mut state, environment_id)
     if leave {
         let _ = state.open(src, .Home)
         effects.push(.Intent(raktar_view.return_home()))
@@ -199,6 +203,6 @@ pub fn Composer.removed(mut state: Composer, src: ComposerSource, environment_id
         // The shell keeps this route for its connection view. Invalidate every edit from the old document.
         detach_editor(mut state)
     }
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     effects
 }

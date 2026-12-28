@@ -181,13 +181,13 @@ priv fn thread_face(state: Composer, src: ComposerSource, key: raktar_view.Threa
             position: .Thread, machine: machine_for(src, key.environment_id), blocked: true, no_connection: true,
         }
     }
-    if state.deleted.contains(key) { return Face { position: .Thread, blocked: true, deleted: true } }
+    if is_deleted(state.deleted, key) { return Face { position: .Thread, blocked: true, deleted: true } }
     let face = Face { position: .Thread, machine: machine_for(src, key.environment_id), run: run_for(src, key) }
     let choice: Option<raktar_view.ModelChoice> = .None
     if thread_for(src, key) is .Some(row) {
         face.available = true
         face.title = row.record.title.clone()
-        let current = server_mode(state.accepted, key, thread_mode(row))
+        let current = server_mode(state.permissions, key, thread_mode(row))
         face.server_mode = .Some(current)
         face.selected = selected_mode(state.choices, key, current)
         choice = .Some(raktar_view.ModelChoice {
@@ -261,10 +261,11 @@ priv fn observe_removals(mut state: Composer, src: ComposerSource) {
     state.withdrawn = move stale
 }
 
-pub fn Composer.refresh(mut state: Composer, src: ComposerSource) {
+pub fn Composer.refresh(mut state: Composer, src: ComposerSource, observation: CatalogObservation = .All) {
     observe_removals(mut state, src)
-    observe_deletions(mut state, src)
+    observe_deletions(mut state, src, observation)
     retain_dismissals(mut state, src)
+    observe_permissions(mut state, src, observation)
     retire_confirmed_modes(mut state, src)
     refresh_pending(mut state, src)
     let next = presentation(state, src)

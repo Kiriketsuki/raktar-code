@@ -27,22 +27,22 @@ priv fn edit_saved(mut state: Composer, src: ComposerSource) -> Vec<ComposerEffe
 }
 
 pub fn Composer.replace_text(mut state: Composer, src: ComposerSource, text: str) -> Vec<ComposerEffect> {
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     if hidden(state.face) { return [] }
     if !(state.route is .Thread { .. } | .Draft(_)) { return [] }
     reset_area(mut state, text)
     let effects = edit_saved(mut state, src)
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     effects
 }
 
 pub fn Composer.clipboard(mut state: Composer, src: ComposerSource, visit: u64, target: raktar_ui_base.EditTarget,
     text: str) -> Vec<ComposerEffect> {
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     if hidden(state.face) { return [] }
     if visit != state.visit || state.menu.kind != .Closed || !state.area.replace(target, text) { return [] }
     let effects = edit_saved(mut state, src)
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     effects
 }
 
@@ -189,12 +189,12 @@ priv fn route_input(mut state: Composer, src: ComposerSource, move event: Compos
 }
 
 pub fn Composer.handle(mut state: Composer, src: ComposerSource, move event: ComposerEvent) -> Vec<ComposerEffect> {
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     if hidden(state.face) || state.route is .Home | .Unknown { .. } { return [] }
     if src.owner is .Dialog | .Settings && !(event is .Edit { input: ui.InputEvent { kind: .Blur, .. }, .. }) {
         return []
     }
     let effects = route_input(mut state, src, move event)
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     effects
 }

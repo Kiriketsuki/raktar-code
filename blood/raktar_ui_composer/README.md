@@ -16,7 +16,12 @@ The package needs no capabilities.
 4. Supply the run in progress for each thread in `runs`.
    Use `raktar_view.queue_rows` for the queue.
    Pass the current stop states from thread operations in `stops`.
-5. Call `refresh` after a snapshot change.
+5. Call `refresh` after a snapshot change. The default covers a new snapshot of all catalogs.
+   Pass `.Environment(id)` for one catalog or `.Thread(key)` for one thread update.
+   Pass `.Removed(key)` for an explicit thread removal in a live update.
+   Call it once per observation, even when the permission value repeats.
+   Pass `.None` for a change outside the catalog, such as a new focus owner.
+   Actions use `.ChangedRecords` to check for a new thread record supplied with the action.
    Call `removed` only when the device removes an environment.
    A missing snapshot alone does not remove a draft.
    A removed draft returns home. An open thread keeps its route and clears the editor.
@@ -52,7 +57,8 @@ For a cut, use an empty replacement.
   Reply with `Cancelled` when the request cards stop the send.
   Another press of Send during this step shows a notice and starts no further work.
 - For `Store`, persist the supplied record before any server call.
-  Reply with `Saved` or `Failed`.
+  Reply with `Saved` or `Failed` on the same ticket even after thread or environment removal.
+  Apply the cleanup effects from this reply before you close the window.
 - For `Command`, send the intent with its command identifier to its named environment.
   Reply with `Accepted`, `Failed` or `Lost` for that ticket.
   Use `Lost` for a connection break before the reply.
@@ -67,14 +73,19 @@ Pass each completion to `reply` once.
 Use public failure text.
 Each thread keeps its next permission choice across visits.
 The composer uses the last accepted permission while the catalog catches up.
-After the catalog confirms a change, a late reply cannot override a newer mode.
+A live catalog observation after a permission request takes precedence over a late reply.
+If the mode differs, the composer keeps the text and stops the send.
 Stop stays available for an active run with an empty editor while a message awaits its reply.
 
 Call `tick` on reconnect, on thread deletion and at each send deadline.
 Deletion clears saved text, pending copies and drafts that point to the deleted thread.
-The composer ignores delayed edits and waits for any pending save before it removes the stored draft.
+Use the local draft identifier for `RemoveDraft`.
+For `SaveThreadText`, empty text clears the saved text for one environment and thread.
+The composer ignores delayed edits and waits for pending writes before it removes the stored records.
 The composer checks for missing threads only in live catalogs from connected machines.
 It waits for a new thread to appear before it treats a missing row as deletion.
+A snapshot with 25 or more retired threads can omit older rows.
+The composer keeps their text until a live row or a complete catalog resolves the omission.
 
 A thread message has 60 seconds per try. A first send has no reply deadline.
 A connection break permits two more tries with the same command.
@@ -92,5 +103,5 @@ Keep the original text until the server accepts it or the person can recover it.
 ## Native checks
 
 Use Blood 0.0.23 with the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
-From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 143 }`.
+From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 170 }`.
 The tests use a headless scene and a fake shell.

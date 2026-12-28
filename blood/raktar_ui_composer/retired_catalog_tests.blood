@@ -1,0 +1,129 @@
+namespace raktar_ui_composer
+
+priv fn newer_retired(mut src: ComposerSource, count: u64, index: u64 = 1) {
+    let row = src.catalogs[index].threads[0].clone()
+    row.record.retired = true
+    row.record.updated_at = 99
+    src.catalogs[index].threads = []
+    for i in 0..count {
+        row.record.thread_id = "retired-$i"
+        src.catalogs[index].threads.push(row.clone())
+    }
+}
+
+test "a retired thread outside the newest rows keeps its text when it returns to the catalog" {
+    for count in [25u64, 26u64] {
+        let src = source()?
+        let key = thread("east")
+        let state = started(src, "keep this", "east")
+        src.catalogs[1].threads[0].record.retired = true
+        state.refresh(src)
+        assert state.face.available && !state.face.deleted
+        newer_retired(mut src, count)
+        state.refresh(src)
+        assert state.tick(src).is_empty()
+        src.catalogs[1].threads.push(catalog("east")?.threads[0].clone())
+        state.refresh(src)
+        assert raktar_view.thread_view(key, src.catalogs, true) is .Show
+        assert state.face.available && !state.face.deleted && state.text() == "keep this"
+        assert !state.replace_text(src, "send this").is_empty()
+        let sent = next_call(mut state, src)
+        assert sent[0] is .Command { intent: .Dispatch(command), .. } &&
+            command.environment_id == "east" && command.body is .SendMessage { text: "send this", .. }
+    }
+}
+
+test "a full retired list on one machine cannot hide deletion on another" {
+    let src = source()?
+    let local = raktar_view.ThreadText { key: thread(), text: "remove" }
+    let east = raktar_view.ThreadText { key: thread("east"), text: "retain" }
+    let state = Composer.new(Book { texts: [local, east.clone()] })
+    newer_retired(mut src, 24, 0)
+    newer_retired(mut src, 25)
+    let effects = state.tick(src)
+    assert effects.len() == 1 && has_intent(effects, clear_record(thread()))
+    assert state.book.texts == [east] && state.tick(src).is_empty()
+    src.catalogs[1] = catalog("east")?
+    let _ = state.open(src, thread("east").route())
+    assert state.text() == "retain" && state.face.available
+}
+
+test "a tombstone among retired rows still clears saved text" {
+    let src = source()?
+    let state = started(src, "remove", "east")
+    let row = src.catalogs[1].threads[0].clone()
+    row.record.retired = true
+    row.record.deleted_at = .Some(11)
+    newer_retired(mut src, 25)
+    src.catalogs[1].threads.push(move row)
+    let effects = state.tick(src)
+    assert state.face.deleted && state.text().is_empty()
+    assert effects.len() == 1 && has_intent(effects, clear_record(thread("east")))
+}
+
+test "a live row can replace an inferred absence without accepting an old edit" {
+    let src = source()?
+    let state = started(src, "old")
+    let pressed = state.event(.Primary)
+    delete_row(mut src, false)
+    let _ = state.tick(src)
+    assert state.face.deleted
+    src.catalogs[0] = catalog("local")?
+    state.refresh(src)
+    assert state.face.available && !state.face.deleted
+    assert !state.replace_text(src, "fresh").is_empty()
+    assert state.handle(src, move pressed).is_empty() && state.text() == "fresh"
+}
+
+test "pending message recovery waits for evidence when retired rows can be absent" {
+    let src = source()?
+    let state = started(src, "local")
+    let pending = pending_for(thread("east"), "recover me")
+    newer_retired(mut src, 25)
+    assert state.recover_message(src, pending, pending.key, .Missing).is_empty()
+    src.catalogs[1] = catalog("east")?
+    let restored = state.recover_message(src, pending, pending.key, .Missing)
+    assert has_intent(restored, pending.remove()) && state.text() == "local"
+    let _ = state.open(src, pending.key.route())
+    assert state.text() == "recover me" && state.face.available
+}
+
+test "a restart does not reopen a promotion omitted from a full retired list" {
+    let src = source()?
+    let state = editing(src, "already sent", "east")
+    let _ = first_call(mut state, src)
+    let restarted = Composer.new(state.book)
+    newer_retired(mut src, 25)
+    let _ = restarted.open(src, .Draft("d"))
+    assert restarted.recover_drafts(src).is_empty() && restarted.face.position == .Promoting
+    src.catalogs[1] = catalog("east")?
+    reveal_target(mut restarted, mut src, 1)
+    let done = restarted.recover_drafts(src)
+    assert has_intent(done, .Persist(.RemoveDraft("d"))) && restarted.book.drafts.is_empty()
+    assert restarted.route == thread("east", "new").route() && restarted.face.available
+}
+
+test "a live removal update settles an omission in a full retired list" {
+    let src = source()?
+    let state = started(src, "delete on confirmation", "east")
+    src.catalogs[1].threads[0].record.retired = true
+    state.refresh(src)
+    newer_retired(mut src, 25)
+    state.refresh(src, .Environment("east"))
+    assert !state.face.deleted && state.text() == "delete on confirmation"
+    state.refresh(src, .Removed(thread("east")))
+    let effects = state.tick(src)
+    assert effects.len() == 1 && has_intent(effects, clear_record(thread("east")))
+    assert state.face.deleted && state.text().is_empty()
+    assert state.tick(src).is_empty()
+}
+
+test "positive message evidence survives a full retired list" {
+    let src = source()?
+    let state = started(src, "local")
+    let pending = pending_for(thread("east"), "sent")
+    newer_retired(mut src, 25)
+    let effects = state.recover_message(src, pending, pending.key, .Accepted)
+    assert effects.len() == 1 && has_intent(effects, pending.remove())
+    assert state.text() == "local" && state.book.texts.len() == 1
+}

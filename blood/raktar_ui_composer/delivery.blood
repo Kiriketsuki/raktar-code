@@ -20,7 +20,6 @@ priv struct Delivery {
     priv first: Option<raktar_view.Promotion> = .None,
     priv mode: Mode,
     priv server_mode: Option<Mode> = .None,
-    priv catalog_advanced: bool = false,
     priv permission_id: str = "",
     priv command: Option<raktar_view.ServerCommand> = .None,
     priv phase: Phase,
@@ -64,18 +63,16 @@ priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
     state.stopping = move pending
     for item in mut state.deliveries {
         if item.phase is .Sent | .Reconnect { continue }
-        let changed = mode_changed(mut item, src, state.accepted, state.choices)
         if item.invalid is .Some(_) { continue }
         let machine = machine_for(src, item.pending.key.environment_id)
         if machine.connection != .Connected { item.invalid = .Some("The environment is offline. The message was not sent.") }
         else if !machine.can_operate() { item.invalid = .Some(NO_ACCESS) }
-        else if changed { item.invalid = .Some(CHANGED) }
+        else if mode_changed(item, src, state.permissions, state.choices) { item.invalid = .Some(CHANGED) }
     }
 }
 
 pub fn Composer.early(state: Composer) -> Option<raktar_view.PendingText> {
     for item in state.deliveries {
-        if state.deleted.contains(item.pending.key) { continue }
         if item.first is .Some(start) && state.route == .Draft(start.draft.draft_id.clone()) {
             return .Some(item.pending.clone())
         }
@@ -125,14 +122,14 @@ priv fn start_message(mut state: Composer, key: raktar_view.ThreadKey, ids: rakt
 priv fn new_target(state: Composer, src: ComposerSource, item: raktar_view.Draft, id: str) -> bool {
     if !valid_id(id) || !valid_id(item.project.project_id) { return false }
     let key = raktar_view.ThreadKey { environment_id: item.project.environment_id.clone(), thread_id: id.clone() }
-    if state.deleted.contains(key) || thread_for(src, key) is .Some(_) || !saved_text(state.book, key).is_empty() { return false }
+    if is_deleted(state.deleted, key) || thread_for(src, key) is .Some(_) || !saved_text(state.book, key).is_empty() { return false }
     !state.book.drafts.any({ other => promoting_key(other) == .Some(key.clone()) })
 }
 
 // The caller allocates identifiers only for an enabled action. A delayed answer must still refer to that action.
 pub fn Composer.begin(mut state: Composer, src: ComposerSource, revision: u64,
     ids: raktar_view.PromotionIds, permission_id: str) -> Vec<ComposerEffect> {
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     if state.revision != revision || state.menu.kind != .Closed || src.owner is .Dialog | .Settings { return [] }
     let requested = request_send(state)
     if !requested.any({ e => e is .Send(_) }) { return requested }
@@ -150,7 +147,7 @@ pub fn Composer.begin(mut state: Composer, src: ComposerSource, revision: u64,
         }
         start_message(mut state, key, ids, permission_id)
     } else { return [] }
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     result
 }
 
@@ -187,9 +184,9 @@ priv fn transmit(mut state: Composer, src: ComposerSource, move item: Delivery,
     effects
 }
 
-priv fn pending_plan(state: Composer, src: ComposerSource, item: Delivery) -> Option<raktar_view.MessagePlan> {
+priv fn pending_plan(state: Composer, src: ComposerSource, item: Delivery,
+    row: raktar_view.CatalogThread) -> Option<raktar_view.MessagePlan> {
     let key = item.pending.key
-    let row = thread_for(src, key)?
     let machine = machine_for(src, key.environment_id)
     let pick = raktar_view.ModelChoice { provider_id: row.record.provider_id.clone(), model_id: row.record.model.clone() }
     let chooser = raktar_view.choose_model(providers_for(src, key.environment_id), .Some(pick), .Started)
@@ -199,7 +196,7 @@ priv fn pending_plan(state: Composer, src: ComposerSource, item: Delivery) -> Op
     }
     let message = raktar_view.ThreadMessage {
         key: key.clone(), message_id: item.pending.message_id.clone(), text: item.pending.text.clone(),
-        current_mode: match server_mode(state.accepted, key, thread_mode(row)) {
+        current_mode: match server_mode(state.permissions, key, thread_mode(row)) {
             .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits, .RoutineActions => .RoutineActions,
             .Unrestricted => .Unrestricted,
         },
@@ -215,7 +212,10 @@ priv fn message_ready(mut state: Composer, src: ComposerSource, move item: Deliv
     if saved_text(state.book, item.pending.key) != item.pending.text {
         return abort_send(mut state, item, CHANGED)
     }
-    let .Some(plan) = pending_plan(state, src, item) else {
+    let .Some(row) = thread_for(src, item.pending.key) else {
+        return abort_send(mut state, item, "The thread is unavailable. The message was not sent.")
+    }
+    let .Some(plan) = pending_plan(state, src, item, row) else {
         return abort_send(mut state, item, "The thread or agent is unavailable. The message was not sent.")
     }
     let machine = machine_for(src, item.pending.key.environment_id)
@@ -223,6 +223,7 @@ priv fn message_ready(mut state: Composer, src: ComposerSource, move item: Deliv
     if plan.after_permission(true) is .Some(_) {
         if item.phase == .Permission { return abort_send(mut state, item, CHANGED) }
         let ticket = serial(mut state)
+        request_permission(mut state, item, row, ticket)
         item.phase = .Permission
         item.ticket = ticket
         let command_id = item.permission_id.clone()

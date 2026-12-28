@@ -115,12 +115,8 @@ priv fn handles(phase: Phase, reply: Reply) -> bool {
 }
 
 priv fn advance(mut state: Composer, src: ComposerSource, move item: Delivery, reply: Reply) -> Vec<ComposerEffect> {
-    if state.deleted.contains(item.pending.key) {
-        if item.first is .Some(_) { return retirements(mut state) }
-        return discard_delivery(item)
-    }
     if reply is .Cancelled { return [] }
-    if reply is .Accepted && item.phase == .Permission { accept_mode(mut state, src, item) }
+    if item.phase == .Permission { permission_reply(mut state, item, reply) }
     if item.invalid is .Some(reason) { return abort_send(mut state, item, reason) }
     match reply {
         .Released => store_message(mut state, move item),
@@ -145,17 +141,17 @@ priv fn advance(mut state: Composer, src: ComposerSource, move item: Delivery, r
 }
 
 pub fn Composer.reply(mut state: Composer, src: ComposerSource, ticket: u64, reply: Reply) -> Vec<ComposerEffect> {
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     for i in 0..state.deliveries.len() {
         if state.deliveries[i].ticket != ticket || !handles(state.deliveries[i].phase, reply) { continue }
         let .Ok(item) = try state.deliveries.swap_remove(i) else {
             return problem("send-reply", "The send request is no longer available.")
         }
         let result = advance(mut state, src, move item, reply)
-        state.refresh(src)
+        state.refresh(src, .ChangedRecords)
         return result
     }
-    []
+    cleanup_reply(mut state, ticket, reply)
 }
 
 priv fn repeat_command(mut state: Composer, src: ComposerSource, move item: Delivery) -> Vec<ComposerEffect> {
@@ -173,16 +169,13 @@ pub fn Composer.tick(mut state: Composer, src: ComposerSource) -> Vec<ComposerEf
     observe_deletions(mut state, src)
     let due: Vec<u64> = []
     for item in state.deliveries {
-        if state.deleted.contains(item.pending.key) {
-            if item.phase != .Saving { due.push(item.ticket) }
-        } else if item.phase == .Reconnect {
+        if item.phase == .Reconnect {
             if machine_for(src, item.pending.key.environment_id).connection == .Connected { due.push(item.ticket) }
         } else if item.first is .None && item.phase == .Sent && src.now.saturating_sub(item.since) >= SEND_LIMIT_MS {
             due.push(item.ticket)
         }
     }
-    let effects = discard_copies(mut state)
-    for effect in retirements(mut state) { effects.push(effect.clone()) }
+    let effects = collect_cleanup(mut state)
     for ticket in due {
         for i in 0..state.deliveries.len() {
             if state.deliveries[i].ticket != ticket { continue }
@@ -190,13 +183,12 @@ pub fn Composer.tick(mut state: Composer, src: ComposerSource) -> Vec<ComposerEf
                 effects.push(.Intent(.Notify(raktar_view.Notice { id: "send-timer", message: UNCONFIRMED })))
                 break
             }
-            let next = if state.deleted.contains(item.pending.key) { discard_delivery(item) }
-                else if item.phase == .Reconnect { repeat_command(mut state, src, move item) }
+            let next = if item.phase == .Reconnect { repeat_command(mut state, src, move item) }
                 else { abort_send(mut state, item, UNCONFIRMED) }
             for action in move next { effects.push(move action) }
             break
         }
     }
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     effects
 }

@@ -11,8 +11,8 @@ priv fn delete_row(mut src: ComposerSource, explicit: bool, index: u64 = 0) {
 }
 
 priv fn no_restoration(effects: Vec<ComposerEffect>) -> bool {
-    !effects.any({ effect => effect is .Intent(.Persist(.SaveDraft(_) | .SaveThreadText(_) |
-        .RemovePendingText { .. })) | .Command { .. } | .Store { .. } })
+    !effects.any({ effect => effect is .Intent(.Persist(.SaveDraft(_) | .RemovePendingText { .. })) |
+        .Command { .. } | .Store { .. } || (effect is .Intent(.Persist(.SaveThreadText(value))) && !value.text.is_empty()) })
 }
 
 test "deleting an accepted promotion retires the draft before restart" {
@@ -28,6 +28,7 @@ test "deleting an accepted promotion retires the draft before restart" {
         delete_row(mut src, explicit)
         let retired = state.tick(src)
         assert has_intent(retired, .Persist(.RemoveDraft("d"))) && no_restoration(retired)
+        assert retired.len() == 2 && has_intent(retired, clear_record(key))
         assert state.face.deleted && state.text().is_empty()
         assert state.book.drafts.is_empty() && state.book.texts.is_empty()
         assert state.observed(src, key, .Some("m"), false).is_empty() && state.tick(src).is_empty()
@@ -119,6 +120,8 @@ test "deleting an idle thread clears its saved text while a different thread is 
         delete_row(mut src, explicit)
         state.refresh(src)
         assert state.book.texts.len() == 1 && state.book.texts[0].key == thread("east")
+        let removed = state.tick(src)
+        assert removed.len() == 1 && has_intent(removed, clear_record(thread()))
         assert state.text() == "keep this" && !state.face.deleted && state.tick(src).is_empty()
         let _ = state.open(src, thread().route())
         assert state.text().is_empty() && state.face.deleted && state.replace_text(src, "late").is_empty()
@@ -203,6 +206,8 @@ test "a deleted saved thread needs no visit before its text disappears" {
     delete_row(mut src, true, 1)
     state.refresh(src)
     assert state.book.texts.is_empty() && state.text() == "keep" && state.route == .Draft("d")
+    let effects = state.tick(src)
+    assert effects.len() == 1 && has_intent(effects, clear_record(thread("east")))
     assert state.tick(src).is_empty()
 }
 

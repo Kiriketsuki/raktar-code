@@ -1,49 +1,18 @@
 namespace raktar_ui_composer
 
-priv struct RetiredPromotion {
-    priv id: str,
+priv const RETIRED_SNAPSHOT_LIMIT: u64 = 25
+
+priv struct Deletion {
     priv key: raktar_view.ThreadKey,
-    priv home_visit: Option<u64>,
+    priv inferred: bool,
 }
 
-// Remove the restart record at once. A pending write must finish before its storage cleanup.
-priv fn retire_promotions(mut state: Composer, key: raktar_view.ThreadKey) {
-    let ids: Vec<str> = []
-    for draft in state.book.drafts {
-        if promoting_key(draft) == .Some(key.clone()) { ids.push(draft.draft_id.clone()) }
-    }
-    for id in ids {
-        let home_visit: Option<u64> = .None
-        if state.route == .Draft(id.clone()) {
-            state.route = .Home
-            detach_editor(mut state)
-            home_visit = .Some(state.visit)
-        }
-        retire_startup(mut state, id)
-        forget_draft(mut state.book, id)
-        state.retired.push(RetiredPromotion { id: id.clone(), key: key.clone(), home_visit })
-    }
-}
-
-priv fn retirements(mut state: Composer) -> Vec<ComposerEffect> {
-    let effects: Vec<ComposerEffect> = []
-    let waiting: Vec<RetiredPromotion> = []
-    for entry in state.retired {
-        if state.deliveries.any({ item => item.pending.key == entry.key && item.phase == .Saving }) {
-            waiting.push(entry.clone())
-            continue
-        }
-        effects.push(.Intent(.Persist(.RemoveDraft(entry.id.clone()))))
-        if entry.home_visit == .Some(state.visit) && state.route == .Home {
-            effects.push(.Intent(raktar_view.return_home()))
-        }
-    }
-    state.retired = move waiting
-    effects
+priv fn is_deleted(deletions: Vec<Deletion>, key: raktar_view.ThreadKey) -> bool {
+    deletions.any({ entry => entry.key == key })
 }
 
 @derive(Copy, Eq)
-priv enum ThreadPresence { Waiting, Missing, Present, Deleted }
+priv enum ThreadPresence { Waiting, Omitted, Missing, Present, Deleted }
 
 priv fn live_catalog(catalog: raktar_view.Catalog) -> bool {
     catalog.live && catalog.environment.connection == .Connected
@@ -53,24 +22,23 @@ priv fn thread_presence(src: ComposerSource, key: raktar_view.ThreadKey) -> Thre
     for catalog in src.catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
         if !live_catalog(catalog) { return .Waiting }
+        let retired = 0u64
         for row in catalog.threads {
-            if row.record.thread_id != key.thread_id { continue }
-            return if row.record.deleted_at is .Some(_) { .Deleted } else { .Present }
+            if row.record.thread_id == key.thread_id {
+                return if row.record.deleted_at is .Some(_) { .Deleted } else { .Present }
+            }
+            if row.record.retired && row.available() { retired += 1 }
         }
-        return .Missing
+        // A snapshot omits older retired threads and includes all ties at the limit.
+        return if retired >= RETIRED_SNAPSHOT_LIMIT { .Omitted } else { .Missing }
     }
     .Waiting
 }
 
-priv fn remember_deletion(mut state: Composer, key: raktar_view.ThreadKey) {
-    if state.deleted.contains(key) { return }
-    state.deleted.push(key.clone())
-    let keep: Vec<raktar_view.ThreadText> = []
-    for text in state.book.texts {
-        if text.key != key { keep.push(text.clone()) }
-    }
-    state.book.texts = move keep
-    retire_promotions(mut state, key)
+priv fn remember_deletion(mut state: Composer, key: raktar_view.ThreadKey, presence: ThreadPresence) {
+    if is_deleted(state.deleted, key) { return }
+    state.deleted.push(Deletion { key: key.clone(), inferred: presence == .Missing })
+    queue_cleanup(mut state, key)
     if state.route == key.route() { detach_editor(mut state) }
 }
 
@@ -86,30 +54,32 @@ priv fn tracked_threads(state: Composer) -> Vec<raktar_view.ThreadKey> {
     keys
 }
 
-priv fn observe_deletions(mut state: Composer, src: ComposerSource) {
+priv fn revisit_missing(mut state: Composer, src: ComposerSource) {
+    if state.deleted.is_empty() { return }
+    let keep: Vec<Deletion> = []
+    for entry in mut state.deleted {
+        if entry.inferred && !state.withdrawn.contains(entry.key.environment_id) {
+            let presence = thread_presence(src, entry.key)
+            if presence == .Present && raktar_view.thread_view(entry.key, src.catalogs, true) is .Show { continue }
+            if presence == .Deleted { entry.inferred = false }
+        }
+        keep.push(entry.clone())
+    }
+    state.deleted = move keep
+}
+
+priv fn observe_deletions(mut state: Composer, src: ComposerSource, observation: CatalogObservation = .None) {
+    revisit_missing(mut state, src)
+    if observation is .Removed(key) && !state.withdrawn.contains(key.environment_id) &&
+        thread_presence(src, key) is .Missing | .Omitted | .Deleted {
+        remember_deletion(mut state, key, .Deleted)
+    }
     for key in tracked_threads(state) {
-        if state.withdrawn.contains(key.environment_id) || state.deleted.contains(key) { continue }
+        if state.withdrawn.contains(key.environment_id) || is_deleted(state.deleted, key) { continue }
         let known = state.known.contains(key)
         let presence = thread_presence(src, key)
         // A new thread can appear after the create reply.
         if !known && presence == .Present { state.known.push(key.clone()) }
-        if presence == .Deleted || (known && presence == .Missing) { remember_deletion(mut state, key) }
+        if presence == .Deleted || (known && presence == .Missing) { remember_deletion(mut state, key, presence) }
     }
-}
-
-priv fn discard_delivery(item: Delivery) -> Vec<ComposerEffect> {
-    if item.phase == .Approvals || item.first is .Some(_) { return [] }
-    intent(item.pending.remove())
-}
-
-priv fn discard_copies(mut state: Composer) -> Vec<ComposerEffect> {
-    if state.deleted.is_empty() || state.copies.is_empty() { return [] }
-    let effects: Vec<ComposerEffect> = []
-    let keep: Vec<CopyNotice> = []
-    for copy in state.copies {
-        if state.deleted.contains(copy.pending.key) { effects.push(.Intent(copy.pending.remove())) }
-        else { keep.push(copy.clone()) }
-    }
-    state.copies = move keep
-    effects
 }

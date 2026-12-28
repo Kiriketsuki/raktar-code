@@ -1,7 +1,9 @@
 namespace raktar_ui_composer
 
-priv fn removed_copy(effects: Vec<ComposerEffect>, key: raktar_view.ThreadKey) -> bool {
-    effects.len() == 1 && has_intent(effects, .Persist(.RemovePendingText { key: key.clone(), message_id: "m" }))
+priv fn removed_copy(effects: Vec<ComposerEffect>, key: raktar_view.ThreadKey, clear: bool = false) -> bool {
+    let count = if clear { 2u64 } else { 1u64 }
+    effects.len() == count && has_intent(effects, clear_record(key)) == clear &&
+        has_intent(effects, .Persist(.RemovePendingText { key: key.clone(), message_id: "m" }))
 }
 
 test "a late send failure cannot restore text after deletion and navigation" {
@@ -58,7 +60,7 @@ test "deletion while permission waits removes the saved copy and blocks late edi
     let ticket = dispatched(next_call(mut state, src))
     src.catalogs[0].threads[0].record.deleted_at = .Some(65)
     let effects = state.reply(src, ticket, .Accepted)
-    assert removed_copy(effects, thread())
+    assert removed_copy(effects, thread(), true)
     assert state.book.texts.is_empty() && state.text().is_empty()
     assert state.replace_text(src, "too late").is_empty() && state.book.texts.is_empty()
     assert send_now(mut state, src).is_empty()
@@ -91,7 +93,7 @@ test "deletion dismisses the pending copy of a notice without affecting the othe
     let _ = state.replace_text(src, "other edits")
     let east = copy_id(state.recover_message(src, second, second.key, .Missing), "second")
     src.catalogs[0].threads = []
-    assert removed_copy(state.tick(src), first.key)
+    assert removed_copy(state.tick(src), first.key, true)
     assert state.book.texts.len() == 1 && state.text() == "other edits"
     assert state.close_notice(local).is_empty() && state.tick(src).is_empty()
     assert removed_copy(state.close_notice(east), second.key)
@@ -105,6 +107,6 @@ test "an outstanding pending write finishes before deletion removes its copy" {
     assert state.tick(src).is_empty()
     assert state.face.deleted && state.text().is_empty() && state.book.texts.is_empty()
     let result = state.reply(src, ticket, .Saved)
-    assert removed_copy(result, thread()) && state.reply(src, ticket, .Saved).is_empty()
+    assert removed_copy(result, thread(), true) && state.reply(src, ticket, .Saved).is_empty()
     assert state.tick(src).is_empty() && state.early() is .None
 }

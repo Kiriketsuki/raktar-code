@@ -1,0 +1,172 @@
+namespace raktar_ui_composer
+
+priv fn expect_ask(effects: Vec<ComposerEffect>) -> u64 {
+    assert effects[0] is .Command { intent: .Dispatch(command), .. } &&
+        command.body is .SetThreadPermissionMode { permission_mode: .AskFirst, .. }
+    dispatched(effects)
+}
+
+priv fn accept_and_send(mut state: Composer, src: ComposerSource, ticket: u64) {
+    let sent = state.reply(src, ticket, .Accepted)
+    assert sent[0] is .Command { intent: .Dispatch(command), .. } && command.body is .SendMessage { .. }
+    let _ = state.reply(src, dispatched(sent), .Accepted)
+}
+
+priv fn request_again(mut state: Composer, src: ComposerSource) -> u64 {
+    ask_first(mut state, src)
+    let first = expect_ask(next_message(mut state, src, "first"))
+    accept_and_send(mut state, src, first)
+    let _ = state.replace_text(src, "second")
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.Unrestricted))
+    let second = next_message(mut state, src, "second")
+    assert second[0] is .Command { intent: .Dispatch(command), .. } &&
+        command.body is .SetThreadPermissionMode { permission_mode: .Unrestricted, .. }
+    accept_and_send(mut state, src, dispatched(second))
+    let _ = state.replace_text(src, "third")
+    ask_first(mut state, src)
+    expect_ask(next_message(mut state, src, "third"))
+}
+
+test "repeated catalog modes supersede the third permission request before its reply" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    let state = started(src)
+    let ticket = request_again(mut state, src)
+    confirm_and_reverse(mut state, mut src)
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } }) && has_notice(late, "changed")
+    assert state.face.mode == .Unrestricted && state.text() == "third"
+    assert has_intent(late, .Persist(.RemovePendingText { key: thread(), message_id: "third" }))
+    assert state.reply(src, ticket, .Accepted).is_empty()
+}
+
+test "an edit and a visit to another machine cannot turn a stale reply into permission" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    let state = started(src)
+    let ticket = request_again(mut state, src)
+    confirm_and_reverse(mut state, mut src)
+    let _ = state.replace_text(src, "edited")
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } })
+    let _ = state.open(src, thread("east").route())
+    let _ = state.open(src, thread().route())
+    ask_first(mut state, src)
+    let retry = expect_ask(next_message(mut state, src, "retry"))
+    assert retry != ticket && state.text() == "edited"
+}
+
+test "a new catalog with the original permission still supersedes an outstanding change" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    state.refresh(src)
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } }) && state.text() == "hello"
+    assert state.face.mode == .Unrestricted
+    ask_first(mut state, src)
+    let retry = expect_ask(next_message(mut state, src, "retry"))
+    assert retry != ticket
+}
+
+test "a current permission observation allows delivery when the catalog still agrees" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    let state = started(src)
+    let ticket = request_again(mut state, src)
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    state.refresh(src)
+    state.refresh(src)
+    accept_and_send(mut state, src, ticket)
+    assert state.face.mode == .AskFirst
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    state.refresh(src)
+    assert state.face.mode == .Unrestricted
+}
+
+test "editor and timer work alone do not imply a permission observation" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    src.now += 1000
+    assert state.tick(src).is_empty()
+    let _ = state.open(src, thread("east").route())
+    let _ = state.open(src, thread().route())
+    accept_and_send(mut state, src, ticket)
+    assert state.face.mode == .AskFirst
+}
+
+test "observations in another environment or another thread leave a pending permission alone" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    src.catalogs[1].threads[0].record.permission_mode = .AskFirst
+    state.refresh(src, .Environment("east"))
+    state.refresh(src, .Thread(thread("local", "other")))
+    state.refresh(src, .None)
+    accept_and_send(mut state, src, ticket)
+    assert state.face.mode == .AskFirst
+}
+
+test "a held snapshot supplies no new permission observation" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    src.catalogs[0].live = false
+    state.refresh(src, .Thread(thread()))
+    src.catalogs[0].live = true
+    accept_and_send(mut state, src, ticket)
+    assert state.face.mode == .AskFirst
+}
+
+test "a presentation update without a permission observation leaves the command in flight" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    src.catalogs[0].threads[0].record.title = "Updated title"
+    state.refresh(src, .None)
+    accept_and_send(mut state, src, ticket)
+    assert state.face.mode == .AskFirst && state.face.title == "Updated title"
+}
+
+test "a changed record supplied with a reply takes effect before the matching command" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    let state = started(src)
+    let ticket = request_again(mut state, src)
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } }) && state.text() == "third"
+    assert state.face.mode == .Unrestricted
+    ask_first(mut state, src)
+    let _ = expect_ask(next_message(mut state, src, "retry"))
+}
+
+test "a later local choice survives a conflicting observation and the old reply" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AcceptEdits))
+    state.refresh(src, .Environment("local"))
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } })
+    assert state.face.mode == .AcceptEdits && state.text() == "hello"
+    let next = next_message(mut state, src, "retry")
+    assert next[0] is .Command { intent: .Dispatch(command), .. } &&
+        command.body is .SetThreadPermissionMode { permission_mode: .AcceptEdits, .. }
+}
+
+test "an observation of the same value after acceptance supersedes one unobserved change" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    accept_and_send(mut state, src, ticket)
+    assert state.face.mode == .AskFirst
+    state.refresh(src, .Thread(thread()))
+    assert state.face.mode == .Unrestricted
+    let _ = state.replace_text(src, "again")
+    ask_first(mut state, src)
+    let _ = expect_ask(next_message(mut state, src, "next"))
+}

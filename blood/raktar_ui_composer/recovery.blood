@@ -14,17 +14,7 @@ priv fn retire_startup(mut state: Composer, id: str) {
     state.startup = move waiting
 }
 
-priv fn forget_deliveries(mut state: Composer, id: str) {
-    let deliveries: Vec<Delivery> = []
-    for item in state.deliveries {
-        if item.pending.key.environment_id != id { deliveries.push(item.clone()) }
-    }
-    state.deliveries = move deliveries
-    let copies: Vec<CopyNotice> = []
-    for copy in state.copies {
-        if copy.pending.key.environment_id != id { copies.push(copy.clone()) }
-    }
-    state.copies = move copies
+priv fn forget_environment(mut state: Composer, id: str) {
     let dismissed: Vec<raktar_view.AgentNotice> = []
     for item in state.dismissed {
         if item.environment_id != id { dismissed.push(item.clone()) }
@@ -35,14 +25,14 @@ priv fn forget_deliveries(mut state: Composer, id: str) {
         if choice.key.environment_id != id { choices.push(choice.clone()) }
     }
     state.choices = move choices
-    let accepted: Vec<AcceptedModes> = []
-    for modes in state.accepted {
-        if modes.key.environment_id != id { accepted.push(modes.clone()) }
+    let permissions: Vec<PermissionOrder> = []
+    for order in state.permissions {
+        if order.key.environment_id != id { permissions.push(order.clone()) }
     }
-    state.accepted = move accepted
-    let deleted: Vec<raktar_view.ThreadKey> = []
-    for key in state.deleted {
-        if key.environment_id != id { deleted.push(key.clone()) }
+    state.permissions = move permissions
+    let deleted: Vec<Deletion> = []
+    for entry in state.deleted {
+        if entry.key.environment_id != id { deleted.push(entry.clone()) }
     }
     state.deleted = move deleted
     let known: Vec<raktar_view.ThreadKey> = []
@@ -76,23 +66,27 @@ priv fn acknowledge(mut state: Composer, src: ComposerSource, draft: raktar_view
 // The create reply can precede the first message or run.
 pub fn Composer.observed(mut state: Composer, src: ComposerSource, key: raktar_view.ThreadKey,
     message_id: Option<str>, has_run: bool) -> Vec<ComposerEffect> {
-    state.refresh(src)
-    if state.deleted.contains(key) { return retirements(mut state) }
+    state.refresh(src, .ChangedRecords)
+    if is_deleted(state.deleted, key) { return collect_cleanup(mut state) }
+    // This promotion cannot have sent a message until the device saves it.
+    if state.deliveries.any({ delivery =>
+        delivery.pending.key == key && delivery.first is .Some(_) && delivery.phase == .Saving
+    }) { return [] }
     for item in state.book.drafts {
         if promoting_key(item) != .Some(key.clone()) { continue }
         let .Promoting { message_id: expected, .. } = item.phase else { continue }
         if !has_run && message_id != .Some(expected.clone()) { continue }
         let saved = item.clone()
         let effects = acknowledge(mut state, src, saved)
-        state.refresh(src)
+        state.refresh(src, .ChangedRecords)
         return effects
     }
     []
 }
 
 pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource) -> Vec<ComposerEffect> {
-    state.refresh(src)
-    let effects = retirements(mut state)
+    state.refresh(src, .ChangedRecords)
+    let effects = collect_cleanup(mut state)
     // New sends can precede their catalog entries.
     let startup = state.startup.clone()
     for entry in startup {
@@ -100,7 +94,8 @@ pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource) -> Vec<
         let draft = state.book.drafts[i].clone()
         if draft.phase != entry.phase || draft.project != entry.project { continue }
         let .Some(catalog) = catalog_for(src, entry.project.environment_id) else { continue }
-        if !live_catalog(catalog) { continue }
+        let .Some(key) = promoting_key(draft) else { continue }
+        if thread_presence(src, key) is .Waiting | .Omitted { continue }
         let .Some(action) = draft.recover(catalog) else { continue }
         match action {
             .Persist(.RemoveDraft(_)) => {
@@ -113,7 +108,7 @@ pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource) -> Vec<
             _ => effects.push(.Intent(action.clone())),
         }
     }
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     effects
 }
 
@@ -122,15 +117,20 @@ pub fn Composer.recover_message(mut state: Composer, src: ComposerSource, pendin
     if pending.key != key || evidence == .Waiting { return [] }
     // Results from startup cannot outlive removal, even if the same environment is later added again.
     if state.removed_environments.contains(key.environment_id) { return [] }
+    if state.cleanup.any({ entry => entry.key == key && entry.pending.contains(pending.message_id) }) { return [] }
+    revisit_missing(mut state, src)
     let presence = thread_presence(src, key)
     if presence == .Waiting || state.deliveries.any({ item => item.pending == pending }) { return [] }
-    if state.deleted.contains(key) || presence is .Missing | .Deleted {
-        remember_deletion(mut state, key)
-        state.refresh(src)
-        return intent(pending.remove())
+    if is_deleted(state.deleted, key) || presence is .Missing | .Deleted {
+        remember_deletion(mut state, key, presence)
+        state.refresh(src, .ChangedRecords)
+        let effects = collect_cleanup(mut state)
+        effects.push(.Intent(pending.remove()))
+        return effects
     }
     if evidence == .Accepted { return intent(pending.remove()) }
+    if presence == .Omitted { return [] }
     let effects = recover_text(mut state, pending, "The message was not sent.")
-    state.refresh(src)
+    state.refresh(src, .ChangedRecords)
     effects
 }

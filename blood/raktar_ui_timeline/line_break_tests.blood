@@ -1,0 +1,33 @@
+namespace raktar_ui_timeline
+
+test "a user message keeps blank lines between paragraphs including CRLF" {
+    let doc = markdown("one\r\n\r\n\r\ntwo\nthree", sample(), true)
+    assert doc.plain() == "one\n\n\ntwo\nthree"
+}
+
+test "a user message keeps an outer line break without showing the author name" {
+    let doc = markdown("\n**one**\n", sample(), true)
+    assert doc.plain() == "\none\n"
+}
+
+test "a current history button cannot accept a click captured for an older snapshot" {
+    let src = sample()
+    src.older = .Some("first")
+    let state = project(src)
+    let click = TimelineEvent.Older { epoch: state.epoch, trigger: .Button }
+    src.older = .Some("next")
+    state.refresh(src)
+    assert state.handle(src, move click) is .None && state.history is .Ready { token: "next", .. }
+}
+
+test "a message link to a known environment uses that environment when thread identifiers match" {
+    let src = sample()
+    add_target(mut src)?
+    let remote = src.timeline.catalogs[0].clone()
+    remote.environment.environment_id = "second"
+    remote.threads[0].record.title = "Elsewhere"
+    src.timeline.catalogs.push(move remote)
+    let doc = markdown("[open](raktar://thread/second/other)", src, false)
+    assert doc.links[0].words == "Elsewhere"
+    assert doc.links[0].intent is .Some(.Navigate { route: .Thread { environment_id: "second", thread_id: "other" }, .. })
+}

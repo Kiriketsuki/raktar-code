@@ -1,0 +1,82 @@
+namespace raktar_ui_timeline
+
+priv fn two_links() -> Window fails { std.json.Bad } {
+    answer("[one](https://first.example) [two](https://second.example)")?
+}
+
+priv fn second_link(app: Window) -> ui.Id {
+    block_id(app).child("line-0").child("link-2")
+}
+
+priv fn point_at(mut scene: ui.Scene<Message>, mut app: Window, id: ui.Id, offset: f32) {
+    let box = bounds(scene, id)
+    send(mut scene, mut app, .Move { x: box.x + offset, y: box.y + box.h * 0.5 })
+    assert scene.hovered() == id
+}
+
+test "Tab updates the hint and Enter opens the new address while the pointer rests on the first link" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 520.0, 450.0)
+    defer scene.close()
+    let app = two_links()?
+    refresh(mut scene, mut app)
+    let first = first_link(app)
+    let second = second_link(app)
+    send(mut scene, mut app, .Focus { id: first })
+    point_at(mut scene, mut app, first, 4.0)
+    assert shows(scene, root(), "https://first.example")
+    key(mut scene, mut app, .Tab)
+    assert scene.focused() == second && scene.hovered() == first
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "https://second.example") && !shows(scene, root(), "https://first.example")
+    key(mut scene, mut app, .Enter)
+    assert app.sent == [.OpenWeb("https://second.example")]
+}
+
+test "moving within the same link after Tab returns its hint to the pointer" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 520.0, 450.0)
+    defer scene.close()
+    let app = two_links()?
+    refresh(mut scene, mut app)
+    let first = first_link(app)
+    let second = second_link(app)
+    send(mut scene, mut app, .Focus { id: first })
+    point_at(mut scene, mut app, first, 4.0)
+    key(mut scene, mut app, .Tab)
+    assert shows(scene, root(), "https://second.example")
+    point_at(mut scene, mut app, first, 7.0)
+    assert scene.focused() == second && shows(scene, root(), "https://first.example")
+    assert !shows(scene, root(), "https://second.example")
+    click(mut scene, mut app, first)
+    assert app.sent == [.OpenWeb("https://first.example")]
+}
+
+test "backward keyboard navigation takes the hint from a stationary pointer" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 420.0, 440.0)
+    defer scene.close()
+    let app = two_links()?
+    refresh(mut scene, mut app)
+    let first = first_link(app)
+    let second = second_link(app)
+    send(mut scene, mut app, .Focus { id: second })
+    point_at(mut scene, mut app, second, 4.0)
+    send(mut scene, mut app, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert scene.focused() == first && scene.hovered() == second
+    assert shows(scene, root(), "https://first.example") && !shows(scene, root(), "https://second.example")
+    key(mut scene, mut app, .Enter)
+    assert app.sent == [.OpenWeb("https://first.example")]
+}
+
+test "keyboard focus on a path names the file and line despite a stationary pointer on a web link" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 440.0, 460.0)
+    defer scene.close()
+    let app = answer("[one](https://first.example) [file](src/main.rs#L5)")?
+    refresh(mut scene, mut app)
+    let first = first_link(app)
+    point_at(mut scene, mut app, first, 4.0)
+    send(mut scene, mut app, .Focus { id: second_link(app) })
+    assert shows(scene, root(), "src/main.rs:5") && !shows(scene, root(), "https://first.example")
+    key(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && app.sent[0] is .OpenPreview {
+        target: raktar_view.PathReference { path: "src/main.rs", line: .Some(5) }, ..
+    }
+}

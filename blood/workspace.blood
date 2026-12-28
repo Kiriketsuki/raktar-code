@@ -9,6 +9,7 @@ Workspace {
         "raktar_files", "raktar_device", "raktar_client", "raktar_view",
         "raktar_ui_base", "raktar_shell", "raktar_ui_welcome", "raktar_ui_sidebar", "raktar_ui_requests",
         "raktar_ui_operations",
+        "raktar_ui_timeline",
         "raktar_ui_files",
         "raktar_streams", "raktar_values", "raktar_engine",
         "raktar_git",

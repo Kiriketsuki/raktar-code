@@ -1,0 +1,113 @@
+namespace raktar_ui_files
+
+priv const BYTE_LIMIT: u64 = 1_048_576
+
+priv fn bounded_end(text: str) -> u64 {
+    if text.len() <= BYTE_LIMIT { return text.len() }
+    let end = BYTE_LIMIT
+    while end > 0 && (text.byte(end) & 0xc0) == 0x80 { end -= 1 }
+    end
+}
+
+priv fn withheld(reason: str, local: bool) -> bool {
+    match reason {
+        "path-outside-folder" | "folder-not-allowed" | "scope-denied" => true,
+        "path-resolves-outside-folder" => !local,
+        _ => false,
+    }
+}
+
+priv fn workspace_path(path: str, windows: bool) -> bool {
+    if path.starts_with("~") || path.starts_with("/") || path.starts_with("\\\\") { return false }
+    if windows && path.starts_with("\\") { return false }
+    !std.path.is_abs_in(if windows { .Windows } else { .Posix }, path)
+}
+
+priv fn preview_result(mut place: Place, reply: FileReply, local: bool) -> Option<raktar_view.PreviewReply> {
+    match reply {
+        .Diff(_) => .None,
+        .Failed { reason, resolved } => {
+            place.attempted = if withheld(reason, local) { .None } else { resolved.clone() }
+            place.offset = 0.0
+            place.horizontal = 0
+            place.center = place.target is .Some(_)
+            .Some(.Failed(if reason.is_empty() { "file-access-failed" } else { reason.clone() }))
+        },
+        .Text { contents, truncated } => {
+            place.attempted = .None
+            let end = bounded_end(contents)
+            let text = contents[0..end]
+            if std.bytes.find_byte(text, 0, end, 0) < end { return .Some(.Failed("unreadable-as-text")) }
+            .Some(.Text { text: text.clone(), truncated: truncated || end < contents.len() })
+        },
+    }
+}
+
+priv fn kind_name(kind: ChangeKind) -> str {
+    match kind {
+        .Added => "Added", .Deleted => "Deleted", .Changed => "Changed", .Renamed => "Renamed",
+    }
+}
+
+priv fn diff_result(mut book: ThreadFiles, data: FileDiff) -> raktar_view.DiffReply {
+    let end = bounded_end(data.patch)
+    let cut = data.is_truncated || end < data.patch.len()
+    let patch = data.patch[0..end]
+    let displayed = parse_patch(patch, cut)
+    let info = raktar_view.DiffContent {
+        patch: patch.clone(), truncated: cut, binary: displayed.kind == .Binary, parsed: displayed.kind != .Raw,
+    }
+    book.patch = move displayed
+    if data.file_change is .Some(change) {
+        book.record_path = change.path.clone()
+        info.change = .Some(kind_name(change.kind))
+        if change.kind == .Renamed { info.previous_path = change.previous_path.clone() }
+        info.added = change.added
+        info.removed = change.removed
+    }
+    .Data(move info)
+}
+
+priv fn receive_tab(mut book: ThreadFiles, i: u64, request: raktar_view.PanelRead, result: FileReply) -> bool {
+    match request {
+        .Preview { generation, path, .. } => {
+            let .Preview(tab) = book.state.tabs[i] else { return false }
+            if tab.pending != .Some(generation) || path != tab.path { return false }
+            let .Some(reply) = preview_result(mut book.places[i], result, book.local) else { return false }
+            book.state = book.state.receive_preview(generation, reply)
+        },
+        .Diff { generation, path, ignore_whitespace, .. } => {
+            let .Diff(tab) = book.state.tabs[i] else { return false }
+            if tab.pending != .Some(generation) || path != tab.path || tab.ignore_whitespace != ignore_whitespace {
+                return false
+            }
+            let reply: raktar_view.DiffReply = match result {
+                .Text { .. } => return false,
+                .Failed { reason, .. } => .Failed(if reason.is_empty() { "git-error" } else { reason.clone() }),
+                .Diff(data) => diff_result(mut book, data),
+            }
+            book.state = book.state.receive_diff(generation, reply)
+        },
+    }
+    true
+}
+
+// Generations are local to a thread. A reply can arrive after a route change or a tab close.
+pub fn WorkPanel.receive(mut files: WorkPanel, request: raktar_view.PanelRead, result: FileReply) -> bool {
+    let (key, folder) = match request {
+        .Preview { key, folder, .. } | .Diff { key, folder, .. } => (key.clone(), folder.clone()),
+    }
+    for n in 0..files.threads.len() {
+        if files.threads[n].state.key != key || files.threads[n].state.folder != folder { continue }
+        for i in 0..files.threads[n].state.tabs.len() {
+            if !receive_tab(mut files.threads[n], i, request, result) { continue }
+            if n == files.index && files.threads[n].state.active_tab == .Some(i) { replace_body(mut files) }
+            return true
+        }
+    }
+    false
+}
+
+priv fn shown_path(book: ThreadFiles, tab: raktar_view.DiffTab) -> str {
+    if book.record_path.is_empty() { tab.path.clone() } else { book.record_path.clone() }
+}

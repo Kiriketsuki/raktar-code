@@ -1,0 +1,74 @@
+namespace raktar_ui_files
+
+priv const MAX_RUNS: u64 = 12
+
+priv fn identifier(byte: u8) -> bool {
+    std.text.is_ascii_alpha(byte) || std.text.is_ascii_digit(byte) || byte == '_'
+}
+
+priv fn keyword(word: str) -> bool {
+    match word {
+        "fn" | "pub" | "priv" | "let" | "const" | "var" | "mut" | "return" | "import" | "namespace" |
+        "def" | "class" | "function" | "export" | "while" | "for" | "in" | "if" | "else" | "enum" |
+        "struct" | "match" | "case" | "true" | "false" | "null" | "None" | "Some" => true,
+        _ => false,
+    }
+}
+
+priv fn quoted_end(text: str, start: u64) -> u64 {
+    let end = start + 1
+    while end < text.len() {
+        let c = text.byte(end)
+        end += 1
+        if c == text.byte(start) { break }
+        if c == '\\' && end < text.len() { end += 1 }
+    }
+    end
+}
+
+priv fn token_ink(text: str, mut at: u64, p: raktar_ui_base.Palette) -> u32 {
+    let start = at
+    let c = text.byte(start)
+    if c == '#' || (c == '/' && start + 1 < text.len() && text.byte(start + 1) == '/') {
+        at = text.len()
+        return p.muted
+    }
+    if c == '"' || c == 39 {
+        at = quoted_end(text, start)
+        return p.success
+    }
+    if identifier(c) {
+        while at < text.len() && identifier(text.byte(at)) { at += 1 }
+        if keyword(text[start..at]) { return p.info }
+        if std.text.is_ascii_digit(c) { return p.warning }
+    } else { at += std.text.decode_char(text, start).len }
+    p.text
+}
+
+priv fn run_text<Msg>(mut v: ui.View<Msg>, start: u64, end: u64, text: str, color: u32) {
+    let style = v.style(ui.Style { color: .Some(raktar_ui_base.color(color)), font: raktar_ui_base.font(.Code) })
+    v.text_box("run-$start", text[start..end], .Hug, .Fixed(ROW_HEIGHT), style)
+}
+
+// Keep a bounded number of nodes even on punctuation-heavy minified code.
+priv fn source_text<Msg>(mut v: ui.View<Msg>, text: str, p: raktar_ui_base.Palette) {
+    let at = 0u64
+    let start = 0u64
+    let runs = 0u64
+    let color = p.text
+    while at < text.len() {
+        let before = at
+        let next = token_ink(text, mut at, p)
+        if before > start && color != next {
+            run_text(mut v, start, before, text, color)
+            runs += 1
+            start = before
+            if runs == MAX_RUNS {
+                color = p.text
+                break
+            }
+        }
+        color = next
+    }
+    if start < text.len() { run_text(mut v, start, text.len(), text, color) }
+}

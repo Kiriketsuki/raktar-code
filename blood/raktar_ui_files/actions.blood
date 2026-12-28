@@ -1,0 +1,155 @@
+namespace raktar_ui_files
+
+priv const MAX_PATH_CHARS: u64 = 4_096
+priv const PAN_COLUMNS: u64 = 12
+
+priv fn valid_path(path: str, bounded: bool) -> bool {
+    if path.is_empty() { return false }
+    let count = 0u64
+    for c in path.chars() {
+        if c == 0 { return false }
+        count += 1
+        if bounded && count > MAX_PATH_CHARS { return false }
+    }
+    true
+}
+
+priv fn open_preview(mut files: WorkPanel, target: raktar_view.PathReference,
+    machine: raktar_view.Environment) -> Option<raktar_view.ViewIntent> {
+    if !valid_path(target.path, true) { return .None }
+    let slot = files.index
+    let update = files.threads[slot].state.preview(target, machine)
+    let index = update.state.active_tab?
+    let output = install(mut files, move update)
+    let old = files.threads[slot].places[index].target
+    if target.line != old {
+        files.threads[slot].places[index].target = target.line
+        files.threads[slot].places[index].center = target.line is .Some(_)
+        files.threads[slot].places[index].horizontal = 0
+        if target.line is .None { files.threads[slot].places[index].offset = 0.0 }
+    }
+    move output
+}
+
+pub fn WorkPanel.open(mut files: WorkPanel, intent: raktar_view.ViewIntent) -> Option<raktar_view.ViewIntent> {
+    if !ready(files) { return .None }
+    let src = files.source.clone()?
+    match intent {
+        .OpenPreview { key, target } if key == src.key => open_preview(mut files, target, src.machine),
+        .OpenDiff { key, path } if key == src.key && valid_path(path, false) => {
+            let slot = files.index
+            let update = files.threads[slot].state.diff(path, src.machine)
+            let index = update.state.active_tab?
+            let output = install(mut files, move update)
+            files.threads[slot].places[index] = Place {}
+            move output
+        },
+        _ => .None,
+    }
+}
+
+priv fn hide(mut files: WorkPanel) {
+    let index = files.index
+    files.threads[index].state.open = false
+    files.focus.next = if files.focus.inside { .Composer } else { .Keep }
+    replace_body(mut files)
+}
+
+priv fn close_at(mut files: WorkPanel, index: u64, machine: raktar_view.Environment)
+    -> Option<raktar_view.ViewIntent> {
+    let slot = files.index
+    if index >= files.threads[slot].state.tabs.len() { return .None }
+    let update = files.threads[slot].state.close(index, machine)
+    if files.threads[slot].state.tabs[index] is .Diff(_) {
+        files.threads[slot].patch = Patch {}
+        files.threads[slot].record_path = ""
+    }
+    let _ = files.threads[slot].places.remove(index) catch { NotFound {} => return .None }
+    if update.focus == .Composer && !files.focus.inside { update.focus = .Keep }
+    install(mut files, move update)
+}
+
+priv fn option_change(mut files: WorkPanel, option: raktar_view.PanelOption,
+    machine: raktar_view.Environment) -> Option<raktar_view.ViewIntent> {
+    let slot = files.index
+    let state = files.threads[slot].state
+    let i = state.active_tab?
+    if denied(state.tabs[i]) || !machine.has_scope(raktar_view.FILES_READ) { return .None }
+    if state.tabs[i] is .Preview(_) && option != .Wrap { return .None }
+    if option == .IgnoreWhitespace && machine.connection != .Connected { return .None }
+    let update = state.toggle_option(option, machine)
+    update.focus = .Keep
+    if option == .Wrap || option == .Split { files.threads[slot].places[i].horizontal = 0 }
+    install(mut files, move update)
+}
+
+priv fn copy_action(book: ThreadFiles, machine: raktar_view.Environment) -> Option<raktar_view.ViewIntent> {
+    if !machine.has_scope(raktar_view.FILES_READ) { return .None }
+    let index = book.state.active_tab?
+    let key = book.state.key.clone()
+    match book.state.tabs[index] {
+        .Preview(file) => {
+            let text = book.state.tabs[index].copy_contents()?
+            .Some(.Copy { target: .Contents { key, path: file.path.clone() }, text: move text })
+        },
+        .Diff(tab) => {
+            if !(tab.state is .NoChange | .Raw(_) | .Rendered(_)) { return .None }
+            let path = shown_path(book, tab)
+            let text = raktar_view.copy_path(path, machine.windows)
+            .Some(.Copy { target: .Path { key, path }, text })
+        },
+    }
+}
+
+priv fn pan(mut files: WorkPanel, forward: bool) {
+    let slot = files.index
+    let .Some(i) = files.threads[slot].state.active_tab else { return }
+    let offset = files.threads[slot].places[i].horizontal
+    let max = files.sheet.widest.saturating_sub(files.sheet.columns)
+    files.threads[slot].places[i].horizontal = if forward { std.num.min(offset + PAN_COLUMNS, max) }
+        else { offset.saturating_sub(PAN_COLUMNS) }
+    invalidate(mut files)
+}
+
+priv fn blocked(input: raktar_view.ShortcutContext) -> bool {
+    input.popup || input.settings
+}
+
+priv fn tab_event(mut files: WorkPanel, src: FileSource, move action: Action) -> Option<raktar_view.ViewIntent> {
+    let index = files.index
+    let active = files.threads[index].state.active_tab?
+    match move action {
+        .Activate(i) if i < files.threads[index].state.tabs.len() => {
+            let next = files.threads[index].state.activate(i, src.machine)
+            return install(mut files, move next)
+        },
+        .Close(i) => return close_at(mut files, i, src.machine),
+        .CloseActive => {
+            if src.shortcuts.terminal || src.shortcuts.repeat || src.shortcuts.composing { return .None }
+            return close_at(mut files, active, src.machine)
+        },
+        .Option(option) => return option_change(mut files, option, src.machine),
+        .Copy => return copy_action(files.threads[index], src.machine),
+        .Select(input) => return select_text(mut files, input),
+        .Pan(forward) => pan(mut files, forward),
+        .Scroll(request) => { files.scroll = .Some(request) },
+        _ => (),
+    }
+    .None
+}
+
+pub fn WorkPanel.handle(mut files: WorkPanel, move event: FileEvent) -> Option<raktar_view.ViewIntent> {
+    if event.revision != files.revision || !ready(files) { return .None }
+    let src = files.source.clone()?
+    if blocked(src.shortcuts) { return .None }
+    if event.action is .Toggle && !visible(files) {
+        let update = files.threads[files.index].state.reveal(src.machine)
+        return install(mut files, move update)
+    }
+    if !visible(files) { return .None }
+    if event.action is .Dismiss | .Toggle {
+        hide(mut files)
+        return .None
+    }
+    tab_event(mut files, src, move event.action)
+}

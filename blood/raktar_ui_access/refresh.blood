@@ -108,6 +108,7 @@ priv fn update_invitations(mut state: AccessPages, src: AccessSource, machine: r
     let stream = current_stream(state, src)
     let visit = state.visit
     let recent: Vec<Created> = []
+    let records: Vec<raktar_view.InvitationRecord> = []
     if machine.has_scope(raktar_view.SESSIONS_READ) {
         if stream.loaded {
             for call in mut state.pending {
@@ -115,11 +116,14 @@ priv fn update_invitations(mut state: AccessPages, src: AccessSource, machine: r
             }
         }
         for value in state.recent {
-            if retain_created(value, stream, src.now) is .Some(item) { recent.push(item.clone()) }
+            if retain_created(value, stream, src.now) is .Some(item) {
+                records.push(item.record.clone())
+                recent.push(item.clone())
+            }
         }
     }
     state.recent = move recent
-    let records = invitation_records(state, src)
+    // Only retained local records can keep codes. A snapshot can lag a successful revoke.
     state.page = state.page.reconcile(machine, records, src.now)
     if state.page.code(state.featured, machine) is .None { state.featured = "" }
 }

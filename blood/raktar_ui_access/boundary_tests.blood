@@ -178,3 +178,81 @@ test "the code filter accepts the same separators and case as the join form" {
     }
     assert public_fact(.Some("Retry in 2345 seconds.")) == .Some("Retry in 2345 seconds.")
 }
+
+priv fn route_notice(name: str, code: str, type_link: bool = false) -> str {
+    let src = fixture(.Environments)
+    src.entries[0].machine.display_name = name.clone()
+    let state = opened(src)
+    local_action(mut state, src, .Routes("lab"))
+    local_action(mut state, src, .AddRoute("lab"))
+    if type_link {
+        let last = code.len() - 1
+        state.edit(src, .Primary, "work.ts.net/join#code=${code[0..last]}")
+        let change = ui.FieldChange {
+            operation: .Type, selection: state.form.primary.selection, text: code[last..code.len()].clone(),
+        }
+        field_event(mut state, .Primary, change)
+        assert state.form.primary.value.ends_with(code) && state.form.code.value.is_empty()
+    } else {
+        state.edit(src, .Primary, "work.ts.net")
+        state.edit(src, .Code, code)
+    }
+    let card = start(mut state, src, .Submit)
+    let .Some(call) = state.reply(src, card.ticket, .Card("lab")) else {
+        assert false
+        return ""
+    }
+    let result = state.reply(src, call.ticket, .Done)
+    expect_notice(result, "one more way")
+    let .Some(AccessEffect { intent: .Notify(note), .. }) = result else {
+        assert false
+        return ""
+    }
+    note.message.clone()
+}
+
+test "ordinary diagnostic words survive in failure details and the copy" {
+    let src = fixture(.Environments)
+    src.entries[0].machine.connection = .Failed
+    src.entries[0].machine.display_name = "Shared Server East"
+    src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+        reason: .Rejected, safe_message: .Some("TLS handshake failed."),
+    })
+    let state = opened(src)
+    local_action(mut state, src, .Details("lab"))
+    let effect = start(mut state, src, .CopyDetails("lab"))
+    let .Copy { text, .. } = effect.intent else {
+        assert false
+        return
+    }
+    assert text.contains("TLS handshake failed.") && displayed(state, "TLS handshake failed.")
+    assert text.contains("Shared Server East") && displayed(state, "Shared Server East")
+}
+
+test "a route notice keeps a normal environment name that spans twelve code letters" {
+    let message = route_notice("Shared Server East", EXAMPLE_CODE)
+    assert message.contains("Shared Server East")
+}
+
+test "an actual typed code stays private even if its letters look like two words" {
+    let message = route_notice("Shared Server East", "sHarEd-sERver")
+    assert !message.contains("Shared Server")
+    assert !route_notice("Lab (AbCd 23-45 eFgh)", EXAMPLE_CODE).contains("23-45")
+    assert !route_notice("LabAbCd 23-45 eFghOffice", EXAMPLE_CODE).contains("23-45")
+}
+
+test "a link typed one character at a time still hides a code that looks like ordinary words" {
+    let message = route_notice("Shared Server East", "SHAREDSERVER", true)
+    assert !message.contains("Shared Server")
+}
+
+test "the public text filter distinguishes words from grouped and unbroken codes" {
+    for value in ["TLS handshake failed.", "Shared Server East", "The server has a new address."] {
+        assert public_fact(.Some(value.clone())) == .Some(value.clone())
+    }
+    for code in ["ABCD EFGH JKLM", "abcd efgh jklm", "AbCd-EfGh-JkLm", "aBcDeF gHjKlM",
+        "ABcdef ghjklm", "Abcdefghjklm"] {
+        assert valid_code(normalized_code(code))
+        assert public_fact(.Some("Value ($code).")) is .None
+    }
+}

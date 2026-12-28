@@ -38,6 +38,8 @@ priv fn join_error(check: raktar_view.JoinCheck) -> str {
 }
 
 priv fn start_join(mut state: AccessPages, src: AccessSource) -> Option<AccessEffect> {
+    // A link entered one character at a time can still occupy the address field.
+    normalize_paste(mut state.form)
     let opener = state.form.opener.clone()
     let target = environment_target(opener)
     let dialog = raktar_view.JoinDialog.new(target)

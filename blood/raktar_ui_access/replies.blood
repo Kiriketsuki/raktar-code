@@ -68,9 +68,10 @@ priv fn joined(mut state: AccessPages, src: AccessSource, call: Pending, result:
     }
     if !(result is .Done) { return join_failure(mut state, call, problem(.Rejected)) }
     if call.visit != state.visit || state.form.serial != call.form { return .None }
+    let submitted = normalized_code(state.form.code.value)
     close_form(mut state)
     if call.action is .AddRoute(id) && find_machine(src, id) is .Some(machine) {
-        let name = public_fact(.Some(machine.display_name.clone())) ?? "this environment"
+        let name = public_fact(.Some(machine.display_name.clone()), submitted) ?? "this environment"
         return notice(mut state, "You have one more way to connect to $name.", false)
     }
     notice(mut state, "The app saved the environment and connects to it at each start.", false)
@@ -138,6 +139,8 @@ priv fn finish_request(mut state: AccessPages, src: AccessSource, call: Pending,
         return created(mut state, src, call, record, code)
     }
     if call.action == .Others && reply is .Ended(count) {
+        // The count covers sessions only. Every open invitation ends with this call.
+        state.recent = []
         return notice(mut state, "Ended $count sessions. Other clients need a new invitation link to reconnect.", false)
     }
     if !(reply is .Done) || call.action is .Create | .Others { return failed_request(mut state, call, .Rejected) }
@@ -149,7 +152,14 @@ priv fn finish_request(mut state: AccessPages, src: AccessSource, call: Pending,
         .Rename(_) => {
             if state.form.serial == call.form { close_form(mut state) }
         },
-        .RevokeInvite(_) => return notice(mut state, "Invitation revoked.", false),
+        .RevokeInvite(id) => {
+            let kept: Vec<Created> = []
+            for item in state.recent {
+                if item.record.id != id { kept.push(item.clone()) }
+            }
+            state.recent = move kept
+            return notice(mut state, "Invitation revoked.", false)
+        },
         .RevokeSession(_) => return notice(mut state, "Session revoked.", false),
         _ => (),
     }

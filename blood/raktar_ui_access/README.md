@@ -32,6 +32,8 @@ The page can receive a create reply before the invitation appears in the stream.
 It keeps the code through unrelated updates and gaps in the stream.
 Once a snapshot includes the invitation, a later snapshot without it confirms removal.
 This also applies when the removal arrives before the create reply.
+A successful invitation revoke clears its code immediately, even before the first snapshot.
+Revoking other sessions clears every code on success, even when the server ends zero sessions.
 The closed list shows the new share panel immediately. Its counts stay at zero until the first snapshot.
 
 ## Draw and handle input
@@ -68,4 +70,4 @@ A late failure still shows a notice. A late success leaves a newer form alone.
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
 The tests use a headless scene and a fake shell.
 Run `blood pkg fetch`, `blood check` and `blood lint --frozen` in the Blood workspace.
-Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 92 }` with fresh stores outside the checkout.
+Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 106 }` with fresh stores outside the checkout.

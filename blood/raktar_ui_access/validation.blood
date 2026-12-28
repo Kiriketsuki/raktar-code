@@ -3,6 +3,7 @@ namespace raktar_ui_access
 priv const LABEL_UNITS: u64 = 256
 priv const FIRST_SUPPLEMENTARY: u32 = 0x10000
 priv const CODE_LENGTH: u64 = 12
+priv const CODE_GROUP: u64 = 4
 priv const SESSION_TOKEN_LENGTH: u64 = 43
 priv const CODE_CHARS: str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 priv const JOIN_PATH: str = "/join#"
@@ -63,29 +64,53 @@ priv fn valid_code(value: str) -> bool {
     true
 }
 
-// A code can span several words. Use the separators of the join form for public text too.
-priv fn code_at(upper: str, start: u64) -> bool {
+// Adjacent words can fill a code by chance. Keep compact groups and unusual casing private.
+priv fn ordinary_words(value: str) -> bool {
+    let separated = false
+    let long_word = false
+    let length = 0u64
+    let was_lower = false
+    for c in value.chars() {
+        if c == ' ' {
+            if length == 0 { return false }
+            separated = true
+            length = 0
+            was_lower = false
+            continue
+        }
+        let lower = c >= 'a' && c <= 'z'
+        if lower && !was_lower && length > 1 { return false }
+        if !lower && (was_lower || c < 'A' || c > 'Z') { return false }
+        length += 1
+        if length > CODE_GROUP && lower { long_word = true }
+        was_lower = lower
+    }
+    separated && long_word
+}
+
+priv fn code_at(value: str, start: u64) -> bool {
     let at = start
     let symbols = 0u64
-    while at < upper.len() && symbols < CODE_LENGTH {
-        let ch = std.text.decode_char(upper, at)
+    while at < value.len() && symbols < CODE_LENGTH {
+        let ch = std.text.decode_char(value, at)
         if !code_separator(ch.c) {
-            if !code_symbol(upper, at) { return false }
+            if !std.text.is_ascii_alnum(value.byte(at)) { return false }
             symbols += 1
         }
         at += ch.len
     }
-    symbols == CODE_LENGTH && (at == upper.len() || !std.text.is_ascii_alnum(upper.byte(at)))
+    if symbols != CODE_LENGTH || (at < value.len() && std.text.is_ascii_alnum(value.byte(at))) { return false }
+    let candidate = value[start..at]
+    valid_code(normalized_code(candidate)) && !ordinary_words(candidate)
 }
 
 priv fn private_value(value: str) -> bool {
-    let upper = std.text.upper(value)
     let length = 0u64
     let boundary = true
-    for i in 0..upper.len() {
-        let b = upper.byte(i)
+    for i in 0..value.len() {
+        let b = value.byte(i)
         let alnum = std.text.is_ascii_alnum(b)
-        if boundary && alnum && code_at(upper, i) { return true }
+        if boundary && alnum && code_at(value, i) { return true }
         boundary = !alnum
         if alnum || b == '-' || b == '_' {
             length += 1
@@ -95,13 +120,15 @@ priv fn private_value(value: str) -> bool {
     false
 }
 
-priv fn public_fact(fact: Option<str>) -> Option<str> {
+priv fn public_fact(fact: Option<str>, submitted: str = "") -> Option<str> {
     let value = fact?
     let lower = std.text.lower(value)
     for marker in ["/join#", "#code=", "invitation code", "invitation_code", "token=", "authorization:",
         "bearer ", "bearer\t", "session_token", "session-token", "sessiontoken"] {
         if lower.contains(marker) { return .None }
     }
+    // A submitted code can spell ordinary words or sit inside a longer name.
+    if !submitted.is_empty() && normalized_code(value).contains(submitted) { return .None }
     if private_value(value) { return .None }
     .Some(value.clone())
 }

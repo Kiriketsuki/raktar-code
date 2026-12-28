@@ -12,17 +12,24 @@ priv struct Viewport {
     auto_load: bool = false,
     anchor: Option<Anchor> = .None,
     pin: Option<Anchor> = .None,
-    moving: bool = false,
+    correction: Option<f32> = .None,
     tail: f32 = 0.0,
     focused: ui.Id = ui.Id.none(),
     focus_row: str = "",
     focus_value: u64 = 0,
+    hint_target: ui.Id = ui.Id.none(),
     hint_top: bool = false,
+    pointer_x: f32 = 0.0,
+    pointer_y: f32 = 0.0,
     pressed: ui.Id = ui.Id.none(),
     revision: u64 = 0,
     press_width: f32 = 0.0,
     recover: ui.Id = ui.Id.none(),
     cancel: bool = false,
+}
+
+priv fn at_end(metrics: raktar_ui_base.ScrollMetrics) -> bool {
+    metrics.maximum() - metrics.offset <= END_BAND
 }
 
 pub fn Timeline.release(mut state: Timeline, at_end: bool) {
@@ -36,6 +43,7 @@ pub fn Timeline.reached(mut state: Timeline, at_end: bool) {
 pub fn Timeline.to_end(mut state: Timeline) {
     state.memory.follow = state.memory.follow.go_to_end()
     state.view.step = .Some(.End)
+    state.view.correction = .None
     state.view.tail = 0.0
     state.view.home = false
     state.view.pin = .None
@@ -51,9 +59,10 @@ priv fn scroll_step(mut state: Timeline, step: raktar_ui_base.ScrollStep) {
     let up = step is .Home | .PageUp | .Back ||
         (step is .Fraction(fraction) && fraction * metrics.maximum() < metrics.offset)
     if up {
-        state.release(metrics.maximum() - metrics.offset <= END_BAND)
+        state.release(at_end(metrics))
         if metrics.offset <= NEAR_TOP { state.view.auto_load = true }
     }
+    state.view.correction = .None
     state.view.step = .Some(step)
 }
 
@@ -63,9 +72,9 @@ pub fn Timeline.composer_key(mut state: Timeline, src: TimelineSource, key: rakt
     match raktar_view.timeline_scroll(key, keys, state.history) {
         .Ignore => return .None,
         .LoadOlder => {
-            state.release(false)
+            let request = state.load(src, .Button)?
             state.view.home = true
-            return state.load(src, .Button)
+            return .Some(move request)
         },
         .Start => scroll_step(mut state, .Home),
         .End => state.to_end(),
@@ -104,7 +113,7 @@ priv fn set_position(mut state: Timeline, offset: f32) {
     let delta = state.metrics.offset - target
     if delta < -SCROLL_EPSILON || delta > SCROLL_EPSILON {
         state.view.step = .Some(.Fraction(target / max))
-        state.view.moving = true
+        state.view.correction = .Some(target)
     }
 }
 
@@ -125,7 +134,13 @@ priv fn pin_page(mut state: Timeline, anchor: Anchor, target: f32) {
         state.view.pin = .Some(anchor.clone())
         return
     }
+    // The end control changes the viewport height. Wait for its layout before computing a scroll fraction.
+    let control = state.memory.follow.show_end_control()
     state.release(m.maximum() - target <= END_BAND)
+    if control != state.memory.follow.show_end_control() {
+        state.view.pin = .Some(anchor.clone())
+        return
+    }
     set_position(mut state, target)
 }
 
@@ -141,7 +156,11 @@ priv fn reposition<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, 
     if state.view.restore {
         state.view.restore = false
         if state.memory.follow is .Following { set_position(mut state, state.metrics.maximum()) }
-        else { set_position(mut state, state.memory.offset.to_f32()) }
+        else {
+            let offset = state.memory.offset.to_f32()
+            state.release(state.metrics.maximum() - offset <= END_BAND)
+            set_position(mut state, offset)
+        }
     } else if state.view.step is .None {
         if state.memory.follow is .Following { set_position(mut state, state.metrics.maximum()) }
         else if old.content != state.metrics.content && state.view.anchor is .Some(anchor) &&
@@ -153,12 +172,15 @@ priv fn reposition<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, 
 
 priv fn observe_scroll(mut state: Timeline, old: raktar_ui_base.ScrollMetrics) {
     let next = state.metrics
-    let at_end = next.maximum() - next.offset <= END_BAND
-    if old.content == next.content && old.viewport == next.viewport && next.offset < old.offset {
-        state.release(at_end)
+    let scrolled = old.content == next.content && old.viewport == next.viewport && next.offset != old.offset
+    if scrolled { state.view.home = false }
+    if scrolled && next.offset < old.offset {
+        state.release(at_end(next))
         if next.offset <= NEAR_TOP { state.view.auto_load = true }
+    } else if state.view.home {
+        state.release(at_end(next))
     } else if next != old {
-        state.reached(at_end)
+        state.reached(at_end(next))
     }
     if state.view.tail > 0.0 && next.offset < next.maximum() - state.view.tail - END_BAND {
         state.view.tail = 0.0
@@ -173,18 +195,22 @@ priv fn save_position<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.I
 priv fn measure<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
     let old = state.metrics
     let tail = state.view.tail
+    let control = state.memory.follow.show_end_control()
     state.metrics = raktar_ui_base.measure_scroll(scene, scroll_area(root))
     // Wait for the requested wheel event before interpreting a change in offset as user input.
-    if state.view.moving && state.view.step.is_some() { return old != state.metrics }
-    if tail > 0.0 && state.view.pin is .None && !state.view.moving &&
+    if state.view.correction.is_some() && state.view.step.is_some() {
+        if state.view.step is .Some(.Home) { state.release(state.metrics.maximum() <= END_BAND) }
+        return old != state.metrics || control != state.memory.follow.show_end_control()
+    }
+    if tail > 0.0 && state.view.pin is .None && state.view.correction.is_none() &&
         (old.content != state.metrics.content || old.viewport.h != state.metrics.viewport.h) {
         state.view.pin = state.view.anchor.clone()
     }
-    if !state.view.restore && !state.view.moving && state.view.pin is .None { observe_scroll(mut state, old) }
-    state.view.moving = false
+    if !state.view.restore && state.view.correction.is_none() && state.view.pin is .None { observe_scroll(mut state, old) }
+    state.view.correction = .None
     reposition(mut state, scene, root, old)
-    if !state.view.moving && state.view.pin is .None { save_position(mut state, scene, root) }
-    old != state.metrics || state.view.tail != tail
+    if state.view.correction.is_none() && state.view.pin is .None { save_position(mut state, scene, root) }
+    old != state.metrics || state.view.tail != tail || control != state.memory.follow.show_end_control()
 }
 
 priv fn scroll_input<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
@@ -192,8 +218,13 @@ priv fn scroll_input<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id
     state.view.step = .None
     let request = raktar_ui_base.ScrollRequest { area: scroll_area(root), step }
     let input = request.input(scene)
-    if input is .None && state.view.moving {
-        state.view.moving = false
+    if state.view.correction is .Some(offset) {
+        // Keep the route check and avoid rounding the pixel target twice.
+        if input is .Some(.Wheel { x, y, .. }) {
+            let target = std.f32.clamp(offset, 0.0, state.metrics.maximum())
+            return .Some(.Wheel { x, y, dy: target - state.metrics.offset })
+        }
+        state.view.correction = .None
         save_position(mut state, scene, root)
     }
     input

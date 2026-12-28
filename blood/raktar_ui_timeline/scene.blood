@@ -106,7 +106,7 @@ priv fn link_hint<Msg: std.Storable>(mut v: ui.View<Msg>, hint: LinkHint, above:
 priv fn top_wheel<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, send: fn(TimelineEvent) -> Msg) {
     v.on_input(|move event| {
         if event.kind is .Wheel { dy, .. } && dy < 0.0 && state.metrics.offset <= SCROLL_EPSILON &&
-            !state.view.moving && state.history is .Ready { .. } {
+            state.view.correction.is_none() && state.history is .Ready { .. } {
             return .Send(send(.Older { epoch: state.epoch, trigger: .NearTop }))
         }
         .Pass
@@ -117,7 +117,7 @@ priv fn surface<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, left: f
     send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> ()) {
     let p = paint.p
     v.stack("surface", ui.Box.fill()) { mut v =>
-        let hint = LinkHint {}
+        let hint = LinkHint { target: state.view.hint_target }
         let pad = ui.Insets { left, top: PAD, bottom: PAD + state.view.tail }
         raktar_ui_base.scrollable(mut v, "history", "Scroll messages", state.metrics, p,
             |request| send(.Scroll { epoch: state.epoch, request }), |mut v| {

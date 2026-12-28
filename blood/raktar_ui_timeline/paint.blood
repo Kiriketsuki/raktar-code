@@ -3,8 +3,8 @@ namespace raktar_ui_timeline
 priv const RULE_HEIGHT: f32 = 1.0
 
 priv struct LinkHint {
+    target: ui.Id,
     text: str = "",
-    hovered: bool = false,
 }
 
 priv fn destination_value(link: Link) -> str {
@@ -26,7 +26,7 @@ priv fn part_color(style: Marks, p: raktar_ui_base.Palette) -> u32 {
     }
 }
 
-priv fn link_part<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, state: Timeline, part: Fragment, index: u64, key: str,
+priv fn link_part<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, part: Fragment, index: u64, key: str,
     pitch: f32, paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: LinkHint) {
     let link = row.document.links[index]
     let color = if link.intent.is_some() { paint.p.info } else { paint.p.muted }
@@ -39,12 +39,7 @@ priv fn link_part<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, state: Timel
     v.button_box(key, part.text, .Fixed(part.width), .Fixed(pitch), style, send(event))
     v.describe(0, destination_value(link))
     scroll_keys(mut v, paint, send)
-    if v.is_hovered(id) {
-        hint.text = link.hint.clone()
-        hint.hovered = true
-    } else if !hint.hovered && state.view.focused == id {
-        hint.text = link.hint.clone()
-    }
+    if hint.target == id { hint.text = link.hint.clone() }
 }
 
 priv fn text_part<Msg: std.Storable>(mut v: ui.View<Msg>, part: Fragment, key: str, pitch: f32, block: Block, p: raktar_ui_base.Palette) {
@@ -83,7 +78,7 @@ priv fn shifted<Msg: std.Storable>(mut v: ui.View<Msg>, part: Fragment, shift: f
     adjusted
 }
 
-priv fn paint_line<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row, block: Block, layout: BlockLayout,
+priv fn paint_line<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, block: Block, layout: BlockLayout,
     i: u64, paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: LinkHint) {
     let line = layout.lines[i]
     let box = ui.Box { h: .Fixed(layout.pitch), align: .Center }
@@ -97,7 +92,7 @@ priv fn paint_line<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row:
             if left >= layout.room { break }
             let shown = shifted(mut v, part, -left)
             if shown.link is .Some(index) {
-                link_part(mut v, row, state, shown, index, "link-$j", layout.pitch, paint, send, mut hint)
+                link_part(mut v, row, shown, index, "link-$j", layout.pitch, paint, send, mut hint)
             } else { text_part(mut v, shown, "part-$j", layout.pitch, block, paint.p) }
         }
     }
@@ -151,7 +146,7 @@ priv fn paint_block<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row
         }
         for line in 0..layout.lines.len() {
             if y >= remaining { break }
-            paint_line(mut v, state, row, block, layout, line, paint, send, mut hint)
+            paint_line(mut v, row, block, layout, line, paint, send, mut hint)
             y += layout.pitch
         }
         if layout.maximum > 0.0 && y < remaining { pan_buttons(mut v, row, i, layout, paint, send) }

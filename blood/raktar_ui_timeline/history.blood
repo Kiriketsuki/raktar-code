@@ -13,15 +13,10 @@ priv fn update_sync_note(mut state: Timeline) {
     }
 }
 
-// The next refresh replaces a saved load if the snapshot generation or cursor has changed.
-priv fn restore_history(mut state: Timeline, history: raktar_view.HistoryState) {
+priv fn history_cursor(history: raktar_view.HistoryState) -> Option<str> {
     match history {
-        .Loading { token, generation } | .Failed { token, generation, .. } => {
-            state.generation = generation
-            state.older = .Some(token.clone())
-            state.history = history.clone()
-        },
-        _ => (),
+        .Hidden => .None,
+        .Ready { token, .. } | .Loading { token, .. } | .Failed { token, .. } => .Some(token.clone()),
     }
 }
 
@@ -32,6 +27,8 @@ pub fn Timeline.load(mut state: Timeline, src: TimelineSource,
     let .Loading { token, generation } = next else { return .None }
     let request = raktar_view.ViewIntent.LoadHistory { key: src.timeline.key.clone(), token: token.clone(), generation }
     state.history = move next
+    // Remember the reading position unless a later End command resumes follow.
+    state.release(at_end(state.metrics))
     state.view.auto_load = false
     .Some(request)
 }
@@ -101,12 +98,14 @@ pub fn Timeline.prepend(mut state: Timeline, mut src: TimelineSource, page: rakt
         return true
     }
     let home = state.view.home
-    if !home { state.view.pin = state.view.anchor.clone() }
+    if !home && state.memory.follow is .Released(_) { state.view.pin = state.view.anchor.clone() }
     state.history = state.history.finish(token, generation, next)
     state.refresh(src)
     if home {
+        state.view.pin = .None
+        state.view.tail = 0.0
         state.view.step = .Some(.Home)
-        state.view.moving = true
+        state.view.correction = .Some(0.0)
     }
     state.view.home = false
     true

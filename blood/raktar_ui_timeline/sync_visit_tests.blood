@@ -1,0 +1,85 @@
+namespace raktar_ui_timeline
+
+priv fn missing_chunk() -> raktar_view.TextChunk {
+    raktar_view.TextChunk { thread_id: "t", item_id: "missing", offset: 0, text: "Gap" }
+}
+
+test "a visible sync note and request survive a visit to a matching thread on another machine" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 440.0, 440.0)
+    defer scene.close()
+    let app = Window { src: pending_source() }
+    refresh(mut scene, mut app)
+    assert app.state.stream(mut app.src, missing_chunk()) is .Some(.RefreshThread(_))
+    app.src.timeline.now += 400
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "Syncing this thread")
+    let source = move app.src
+    app.src = sample("t", "remote")
+    app.src.generation = 7
+    refresh(mut scene, mut app)
+    assert !app.state.syncing && !shows(scene, root(), "Syncing this thread")
+    app.src = move source
+    app.src.timeline.now += 60
+    refresh(mut scene, mut app)
+    assert app.state.syncing && shows(scene, root(), "Syncing this thread")
+    assert app.state.stream(mut app.src, missing_chunk()) is .None
+    app.src.generation += 1
+    app.src.timeline.now += 339
+    refresh(mut scene, mut app)
+    assert !app.state.syncing && shows(scene, root(), "Syncing this thread")
+    app.src.timeline.now += 1
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), "Syncing this thread")
+}
+
+test "the sync delay starts at the original gap even when the thread is hidden" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 460.0, 440.0)
+    defer scene.close()
+    let app = Window { src: sample() }
+    refresh(mut scene, mut app)
+    let _ = app.state.stream(mut app.src, missing_chunk())
+    app.state.leave()
+    app.src.timeline.now += 399
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), "Syncing this thread")
+    app.src.timeline.now += 1
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "Syncing this thread")
+    assert app.state.stream(mut app.src, missing_chunk()) is .None
+}
+
+test "an in flight history request and a chunk gap resume together without duplicate requests" {
+    let src = pending_source()
+    let state = project(src)
+    assert state.load(src, .Button).is_some()
+    assert state.stream(mut src, missing_chunk()).is_some()
+    state.refresh(sample("away"))
+    state.refresh(src)
+    assert state.load(src, .Button) is .None
+    assert state.stream(mut src, missing_chunk()) is .None
+    assert state.prepend(mut src, sample().timeline, "cursor", 7, .None)
+    assert state.history is .Hidden && state.syncing
+    src.generation += 1
+    state.refresh(src)
+    assert !state.syncing && state.stream(mut src, missing_chunk()).is_some()
+}
+
+test "a newer snapshot received while away retires a pending gap and starts a new delay" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 470.0, 420.0)
+    defer scene.close()
+    let app = Window { src: pending_source() }
+    refresh(mut scene, mut app)
+    let _ = app.state.stream(mut app.src, missing_chunk())
+    app.state.leave()
+    app.src.generation += 1
+    app.src.timeline.now += 900
+    refresh(mut scene, mut app)
+    assert !app.state.syncing && !shows(scene, root(), "Syncing this thread")
+    assert app.state.stream(mut app.src, missing_chunk()) is .Some(.RefreshThread(_))
+    app.src.timeline.now += 399
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), "Syncing this thread")
+    app.src.timeline.now += 1
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "Syncing this thread")
+}

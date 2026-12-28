@@ -20,8 +20,10 @@ Use `TimelineSource` for the latest state of the open thread.
 Call `refresh` on each change and clock tick.
 Keep the last records during a disconnect.
 Call `leave` when the route leaves the timeline.
-The window remembers scroll positions and folds for the last 100 visits.
-A pending history request stays with its thread during these visits.
+The window remembers scroll positions and folds for the 100 most recently visited threads.
+Leaving a thread stops follow, even at the live end.
+On return, the window restores the visible message and its position.
+Pending history and sync requests stay with their thread during these visits.
 A message from another agent closes on each visit.
 
 ## Draw and route input
@@ -46,6 +48,10 @@ Use the current `rename_ticket` to match a rename reply.
 Pass the ticket and any failure reason to `rename_reply`.
 The server supplies the new title.
 Send notices to the shared notice stack. Use the warning tone for `timeline-title-warning` and the error tone for failures.
+
+The link hint follows the last keyboard focus change or pointer movement.
+With an empty composer, Home stops follow and requests one older page when available.
+End in an empty composer resumes follow even while that page loads.
 
 ## Apply results
 

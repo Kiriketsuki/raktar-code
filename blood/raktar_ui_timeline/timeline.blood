@@ -41,6 +41,10 @@ priv struct Visit {
     presented: Option<str>,
     history: raktar_view.HistoryState,
     anchor: Option<Anchor>,
+    generation: u64,
+    syncing: bool,
+    sync_start: i64,
+    sync_visible: Option<i64>,
 }
 
 @derive(Eq)
@@ -109,11 +113,13 @@ priv fn current(state: Timeline, src: TimelineSource) -> bool {
 
 priv fn remember(mut state: Timeline) {
     let .Some(key) = state.key else { return }
+    if state.memory.follow is .Following { state.memory.follow = .Released(at_end(state.metrics)) }
     state.cache = state.cache.leave(key, state.memory)
-    let reading = state.memory.follow is .Released(_) || state.history is .Loading { .. }
     let visits: Vec<Visit> = [Visit {
         key: key.clone(), presented: state.presented.clone(), history: state.history.clone(),
-        anchor: if reading { state.view.anchor.clone() } else { .None },
+        anchor: if state.view.pin.is_some() { state.view.pin.clone() } else { state.view.anchor.clone() },
+        generation: state.generation, syncing: state.syncing,
+        sync_start: state.sync_start, sync_visible: state.sync_visible,
     }]
     for visit in state.visits {
         if visits.len() == raktar_view.TIMELINE_CACHE_LIMIT { break }
@@ -143,8 +149,12 @@ priv fn enter(mut state: Timeline, key: raktar_view.ThreadKey) {
         if visit.key != key { continue }
         state.presented = visit.presented.clone()
         state.view.pin = visit.anchor.clone()
-        let history = visit.history.clone()
-        restore_history(mut state, history)
+        state.generation = visit.generation
+        state.syncing = visit.syncing
+        state.sync_start = visit.sync_start
+        state.sync_visible = visit.sync_visible
+        state.older = history_cursor(visit.history)
+        state.history = visit.history.clone()
         break
     }
     state.view.restore = true

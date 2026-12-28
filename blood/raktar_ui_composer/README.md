@@ -67,9 +67,15 @@ Pass each completion to `reply` once.
 Use public failure text.
 Each thread keeps its next permission choice across visits.
 The composer uses the last accepted permission while the catalog catches up.
+After the catalog confirms a change, a late reply cannot override a newer mode.
 Stop stays available for an active run with an empty editor while a message awaits its reply.
+
 Call `tick` on reconnect, on thread deletion and at each send deadline.
-Deletion retires pending copies without restoring their text.
+Deletion clears saved text, pending copies and drafts that point to the deleted thread.
+The composer ignores delayed edits and waits for any pending save before it removes the stored draft.
+The composer checks for missing threads only in live catalogs from connected machines.
+It waits for a new thread to appear before it treats a missing row as deletion.
+
 A thread message has 60 seconds per try. A first send has no reply deadline.
 A connection break permits two more tries with the same command.
 Use `early` for the timeline preview and `observed` for evidence of the first message or a run.
@@ -86,5 +92,5 @@ Keep the original text until the server accepts it or the person can recover it.
 ## Native checks
 
 Use Blood 0.0.23 with the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
-From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 123 }`.
+From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 143 }`.
 The tests use a headless scene and a fake shell.

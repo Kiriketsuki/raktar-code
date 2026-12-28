@@ -20,6 +20,7 @@ priv struct Delivery {
     priv first: Option<raktar_view.Promotion> = .None,
     priv mode: Mode,
     priv server_mode: Option<Mode> = .None,
+    priv catalog_advanced: bool = false,
     priv permission_id: str = "",
     priv command: Option<raktar_view.ServerCommand> = .None,
     priv phase: Phase,
@@ -62,17 +63,13 @@ priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
     }
     state.stopping = move pending
     for item in mut state.deliveries {
-        if item.phase is .Sent | .Reconnect || item.invalid is .Some(_) { continue }
+        if item.phase is .Sent | .Reconnect { continue }
+        let changed = mode_changed(mut item, src, state.accepted, state.choices)
+        if item.invalid is .Some(_) { continue }
         let machine = machine_for(src, item.pending.key.environment_id)
         if machine.connection != .Connected { item.invalid = .Some("The environment is offline. The message was not sent.") }
         else if !machine.can_operate() { item.invalid = .Some(NO_ACCESS) }
-        else if item.server_mode is .Some(original) && thread_for(src, item.pending.key) is .Some(row) {
-            let current = server_mode(state.accepted, item.pending.key, thread_mode(row))
-            if (current != original && current != item.mode) ||
-                selected_mode(state.choices, item.pending.key, current) != item.mode {
-                item.invalid = .Some(CHANGED)
-            }
-        }
+        else if changed { item.invalid = .Some(CHANGED) }
     }
 }
 

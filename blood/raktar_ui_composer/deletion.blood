@@ -1,16 +1,65 @@
 namespace raktar_ui_composer
 
-// Only a previously known thread can disappear. A new promotion may still be ahead of the catalog.
-priv fn deleted_thread(src: ComposerSource, key: raktar_view.ThreadKey, known: bool) -> bool {
+priv struct RetiredPromotion {
+    priv id: str,
+    priv key: raktar_view.ThreadKey,
+    priv home_visit: Option<u64>,
+}
+
+// Remove the restart record at once. A pending write must finish before its storage cleanup.
+priv fn retire_promotions(mut state: Composer, key: raktar_view.ThreadKey) {
+    let ids: Vec<str> = []
+    for draft in state.book.drafts {
+        if promoting_key(draft) == .Some(key.clone()) { ids.push(draft.draft_id.clone()) }
+    }
+    for id in ids {
+        let home_visit: Option<u64> = .None
+        if state.route == .Draft(id.clone()) {
+            state.route = .Home
+            detach_editor(mut state)
+            home_visit = .Some(state.visit)
+        }
+        retire_startup(mut state, id)
+        forget_draft(mut state.book, id)
+        state.retired.push(RetiredPromotion { id: id.clone(), key: key.clone(), home_visit })
+    }
+}
+
+priv fn retirements(mut state: Composer) -> Vec<ComposerEffect> {
+    let effects: Vec<ComposerEffect> = []
+    let waiting: Vec<RetiredPromotion> = []
+    for entry in state.retired {
+        if state.deliveries.any({ item => item.pending.key == entry.key && item.phase == .Saving }) {
+            waiting.push(entry.clone())
+            continue
+        }
+        effects.push(.Intent(.Persist(.RemoveDraft(entry.id.clone()))))
+        if entry.home_visit == .Some(state.visit) && state.route == .Home {
+            effects.push(.Intent(raktar_view.return_home()))
+        }
+    }
+    state.retired = move waiting
+    effects
+}
+
+@derive(Copy, Eq)
+priv enum ThreadPresence { Waiting, Missing, Present, Deleted }
+
+priv fn live_catalog(catalog: raktar_view.Catalog) -> bool {
+    catalog.live && catalog.environment.connection == .Connected
+}
+
+priv fn thread_presence(src: ComposerSource, key: raktar_view.ThreadKey) -> ThreadPresence {
     for catalog in src.catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
-        if !catalog.live || catalog.environment.connection != .Connected { return false }
+        if !live_catalog(catalog) { return .Waiting }
         for row in catalog.threads {
-            if row.record.thread_id == key.thread_id { return row.record.deleted_at is .Some(_) }
+            if row.record.thread_id != key.thread_id { continue }
+            return if row.record.deleted_at is .Some(_) { .Deleted } else { .Present }
         }
-        return known
+        return .Missing
     }
-    false
+    .Waiting
 }
 
 priv fn remember_deletion(mut state: Composer, key: raktar_view.ThreadKey) {
@@ -21,27 +70,35 @@ priv fn remember_deletion(mut state: Composer, key: raktar_view.ThreadKey) {
         if text.key != key { keep.push(text.clone()) }
     }
     state.book.texts = move keep
+    retire_promotions(mut state, key)
     if state.route == key.route() { detach_editor(mut state) }
 }
 
+priv fn tracked_threads(state: Composer) -> Vec<raktar_view.ThreadKey> {
+    let keys: Vec<raktar_view.ThreadKey> = []
+    if current_thread(state.route) is .Some(key) { keys.push(key.clone()) }
+    for text in state.book.texts { keys.push(text.key.clone()) }
+    for draft in state.book.drafts {
+        if promoting_key(draft) is .Some(key) { keys.push(key.clone()) }
+    }
+    for item in state.deliveries { keys.push(item.pending.key.clone()) }
+    for copy in state.copies { keys.push(copy.pending.key.clone()) }
+    keys
+}
+
 priv fn observe_deletions(mut state: Composer, src: ComposerSource) {
-    let removed: Vec<raktar_view.ThreadKey> = []
-    for item in state.deliveries {
-        if item.first is .None && deleted_thread(src, item.pending.key, true) {
-            removed.push(item.pending.key.clone())
-        }
+    for key in tracked_threads(state) {
+        if state.withdrawn.contains(key.environment_id) || state.deleted.contains(key) { continue }
+        let known = state.known.contains(key)
+        let presence = thread_presence(src, key)
+        // A new thread can appear after the create reply.
+        if !known && presence == .Present { state.known.push(key.clone()) }
+        if presence == .Deleted || (known && presence == .Missing) { remember_deletion(mut state, key) }
     }
-    for copy in state.copies {
-        if deleted_thread(src, copy.pending.key, true) { removed.push(copy.pending.key.clone()) }
-    }
-    if current_thread(state.route) is .Some(key) && deleted_thread(src, key, false) {
-        removed.push(key.clone())
-    }
-    for key in removed { remember_deletion(mut state, key) }
 }
 
 priv fn discard_delivery(item: Delivery) -> Vec<ComposerEffect> {
-    if item.phase == .Approvals { return [] }
+    if item.phase == .Approvals || item.first is .Some(_) { return [] }
     intent(item.pending.remove())
 }
 

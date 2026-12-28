@@ -45,6 +45,11 @@ priv fn forget_deliveries(mut state: Composer, id: str) {
         if key.environment_id != id { deleted.push(key.clone()) }
     }
     state.deleted = move deleted
+    let known: Vec<raktar_view.ThreadKey> = []
+    for key in state.known {
+        if key.environment_id != id { known.push(key.clone()) }
+    }
+    state.known = move known
     let stops: Vec<raktar_view.StopState> = []
     for stop in state.stopping {
         if stop is .Pending { target, .. } && target.thread.environment_id != id { stops.push(stop.clone()) }
@@ -68,9 +73,11 @@ priv fn acknowledge(mut state: Composer, src: ComposerSource, draft: raktar_view
     effects
 }
 
-// A create reply supplies the route. Only the matching message or a run retires the saved draft.
+// The create reply can precede the first message or run.
 pub fn Composer.observed(mut state: Composer, src: ComposerSource, key: raktar_view.ThreadKey,
     message_id: Option<str>, has_run: bool) -> Vec<ComposerEffect> {
+    state.refresh(src)
+    if state.deleted.contains(key) { return retirements(mut state) }
     for item in state.book.drafts {
         if promoting_key(item) != .Some(key.clone()) { continue }
         let .Promoting { message_id: expected, .. } = item.phase else { continue }
@@ -84,14 +91,16 @@ pub fn Composer.observed(mut state: Composer, src: ComposerSource, key: raktar_v
 }
 
 pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource) -> Vec<ComposerEffect> {
-    let effects: Vec<ComposerEffect> = []
-    // An accepted send from this session can also be waiting for its first catalog entry.
+    state.refresh(src)
+    let effects = retirements(mut state)
+    // New sends can precede their catalog entries.
     let startup = state.startup.clone()
     for entry in startup {
         let .Some(i) = draft_index(state.book, entry.id) else { continue }
         let draft = state.book.drafts[i].clone()
         if draft.phase != entry.phase || draft.project != entry.project { continue }
         let .Some(catalog) = catalog_for(src, entry.project.environment_id) else { continue }
+        if !live_catalog(catalog) { continue }
         let .Some(action) = draft.recover(catalog) else { continue }
         match action {
             .Persist(.RemoveDraft(_)) => {
@@ -113,10 +122,9 @@ pub fn Composer.recover_message(mut state: Composer, src: ComposerSource, pendin
     if pending.key != key || evidence == .Waiting { return [] }
     // Results from startup cannot outlive removal, even if the same environment is later added again.
     if state.removed_environments.contains(key.environment_id) { return [] }
-    if !src.catalogs.any({ c => c.environment.environment_id == key.environment_id && c.live &&
-        c.environment.connection == .Connected }) { return [] }
-    if state.deliveries.any({ item => item.pending == pending }) { return [] }
-    if state.deleted.contains(key) || deleted_thread(src, key, true) {
+    let presence = thread_presence(src, key)
+    if presence == .Waiting || state.deliveries.any({ item => item.pending == pending }) { return [] }
+    if state.deleted.contains(key) || presence is .Missing | .Deleted {
         remember_deletion(mut state, key)
         state.refresh(src)
         return intent(pending.remove())

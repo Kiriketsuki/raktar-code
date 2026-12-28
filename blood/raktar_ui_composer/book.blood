@@ -19,12 +19,16 @@ priv fn save_draft(mut book: Book, value: raktar_view.Draft) -> ComposerEffect {
     .Intent(.Persist(.SaveDraft(value.clone())))
 }
 
-priv fn remove_draft(mut book: Book, id: str) -> ComposerEffect {
+priv fn forget_draft(mut book: Book, id: str) {
     let keep: Vec<raktar_view.Draft> = []
     for item in book.drafts {
         if item.draft_id != id { keep.push(item.clone()) }
     }
     book.drafts = move keep
+}
+
+priv fn remove_draft(mut book: Book, id: str) -> ComposerEffect {
+    forget_draft(mut book, id)
     .Intent(.Persist(.RemoveDraft(id.clone())))
 }
 
@@ -120,7 +124,7 @@ pub fn Composer.create(mut state: Composer, src: ComposerSource, key: raktar_vie
     let value = match raktar_view.empty_draft(state.book.drafts, key) {
         .Some(old) => old.clone(),
         .None => {
-            if !valid_id(id) || draft_index(state.book, id) is .Some(_) {
+            if !valid_id(id) || draft_index(state.book, id) is .Some(_) || state.retired.any({ old => old.id == id }) {
                 return problem("draft-id", "The draft needs a new identifier.")
             }
             raktar_view.Draft { draft_id: id.clone(), project: key.clone(), text: "", created_at: src.now }
@@ -187,6 +191,7 @@ pub fn Composer.removed(mut state: Composer, src: ComposerSource, environment_id
         revise(mut state)
     }
     forget_deliveries(mut state, environment_id)
+    for effect in retirements(mut state) { effects.push(effect.clone()) }
     if leave {
         let _ = state.open(src, .Home)
         effects.push(.Intent(raktar_view.return_home()))

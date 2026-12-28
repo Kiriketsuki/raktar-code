@@ -176,12 +176,12 @@ priv fn current_stop(stops: Vec<raktar_view.StopState>, target: raktar_view.RunK
 }
 
 priv fn thread_face(state: Composer, src: ComposerSource, key: raktar_view.ThreadKey) -> Face {
-    if state.deleted.contains(key) { return Face { position: .Thread, blocked: true, deleted: true } }
     if state.withdrawn.contains(key.environment_id) || raktar_view.thread_view(key, src.catalogs, true) is .NoConnection {
         return Face {
             position: .Thread, machine: machine_for(src, key.environment_id), blocked: true, no_connection: true,
         }
     }
+    if state.deleted.contains(key) { return Face { position: .Thread, blocked: true, deleted: true } }
     let face = Face { position: .Thread, machine: machine_for(src, key.environment_id), run: run_for(src, key) }
     let choice: Option<raktar_view.ModelChoice> = .None
     if thread_for(src, key) is .Some(row) {
@@ -251,7 +251,7 @@ priv fn presentation(state: Composer, src: ComposerSource) -> Face {
     face
 }
 
-// Until the old entry leaves the catalog, a route change cannot prove that the machine was added again.
+// The old catalog can outlive a removed machine.
 priv fn observe_removals(mut state: Composer, src: ComposerSource) {
     if state.withdrawn.is_empty() { return }
     let stale: Vec<str> = []

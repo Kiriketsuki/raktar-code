@@ -1,0 +1,295 @@
+namespace raktar_ui_composer
+
+priv fn reveal_target(mut state: Composer, mut src: ComposerSource, index: u64 = 0) {
+    src.catalogs[index].threads[0].record.thread_id = "new"
+    state.refresh(src)
+}
+
+priv fn delete_row(mut src: ComposerSource, explicit: bool, index: u64 = 0) {
+    if explicit { src.catalogs[index].threads[0].record.deleted_at = .Some(200) }
+    else { src.catalogs[index].threads = [] }
+}
+
+priv fn no_restoration(effects: Vec<ComposerEffect>) -> bool {
+    !effects.any({ effect => effect is .Intent(.Persist(.SaveDraft(_) | .SaveThreadText(_) |
+        .RemovePendingText { .. })) | .Command { .. } | .Store { .. } })
+}
+
+test "deleting an accepted promotion retires the draft before restart" {
+    for explicit in [true, false] {
+        let src = source()?
+        let state = editing(src, "already sent")
+        let ticket = first_call(mut state, src)
+        let _ = state.reply(src, ticket, .Accepted)
+        reveal_target(mut state, mut src)
+        let key = thread("local", "new")
+        assert state.route == key.route() && state.face.available && state.book.drafts.len() == 1
+        let _ = state.replace_text(src, "newer text")
+        delete_row(mut src, explicit)
+        let retired = state.tick(src)
+        assert has_intent(retired, .Persist(.RemoveDraft("d"))) && no_restoration(retired)
+        assert state.face.deleted && state.text().is_empty()
+        assert state.book.drafts.is_empty() && state.book.texts.is_empty()
+        assert state.observed(src, key, .Some("m"), false).is_empty() && state.tick(src).is_empty()
+        src.catalogs[0].threads = []
+        let restarted = Composer.new(state.book)
+        assert restarted.recover_drafts(src).is_empty() && restarted.book.drafts.is_empty()
+        assert has_intent(restarted.open(src, .Draft("d")), raktar_view.return_home())
+        assert send_now(mut restarted, src).is_empty()
+    }
+}
+
+test "a removed promotion cannot redirect or restore text on a late create reply" {
+    for accepted in [true, false] {
+        let src = source()?
+        let state = editing(src, "first")
+        let ticket = first_call(mut state, src)
+        reveal_target(mut state, mut src)
+        let _ = state.open(src, thread("east").route())
+        let _ = state.replace_text(src, "other")
+        delete_row(mut src, false)
+        let effects = state.reply(src, ticket, if accepted { .Accepted } else { .Failed("late") })
+        assert has_intent(effects, .Persist(.RemoveDraft("d"))) && no_restoration(effects)
+        assert state.route == thread("east").route() && state.text() == "other"
+        assert state.book.drafts.is_empty() && state.book.texts.len() == 1
+        assert state.tick(src).is_empty() && state.reply(src, ticket, .Lost).is_empty()
+    }
+}
+
+test "a deleted promoting target cannot send a reopened draft to the deleted route" {
+    let src = source()?
+    let before = editing(src, "already sent")
+    let _ = first_call(mut before, src)
+    let _ = before.replace_text(src, "newer")
+    let state = Composer.new(before.book)
+    let _ = state.open(src, .Draft("d"))
+    src.catalogs[0].threads[0].record.thread_id = "new"
+    delete_row(mut src, true)
+    let removed = state.recover_drafts(src)
+    assert no_restoration(removed) && has_intent(removed, .Persist(.RemoveDraft("d")))
+    assert !has_intent(removed, .Navigate { route: thread("local", "new").route(), change: .Replace })
+    assert state.route == .Home && state.text().is_empty() && state.book.texts.is_empty()
+    assert state.book.drafts.is_empty() && state.recover_drafts(src).is_empty()
+}
+
+test "a thread awaiting its first catalog entry keeps text through a temporary gap" {
+    let src = source()?
+    let state = editing(src, "sent")
+    let ticket = first_call(mut state, src)
+    let _ = state.reply(src, ticket, .Accepted)
+    let _ = state.replace_text(src, "keep")
+    assert state.tick(src).is_empty() && state.text() == "keep" && state.book.drafts.len() == 1
+    reveal_target(mut state, mut src)
+    src.catalogs[0].live = false
+    delete_row(mut src, false)
+    assert state.tick(src).is_empty() && !state.face.deleted && state.text() == "keep"
+    src.catalogs[0] = catalog("local")?
+    reveal_target(mut state, mut src)
+    let done = state.observed(src, thread("local", "new"), .Some("m"), false)
+    assert has_intent(done, .Persist(.RemoveDraft("d"))) && state.text() == "keep" && state.face.available
+}
+
+test "live removal blocks delayed paste in a known thread with no pending send" {
+    for text in ["", "keep until deleted"] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+        defer scene.close()
+        let app = example(text, true)?
+        paint(mut scene, mut app)
+        press(mut scene, mut app, .Char { ch: 'v' }, ui.Mods { cmd: true })
+        let .Clipboard { visit, action: .Paste(target) } = app.effects[0] else {
+            assert false
+            return
+        }
+        delete_row(mut app.src, false)
+        let writes = app.state.clipboard(app.src, visit, target, "late")
+        assert writes.is_empty() && app.state.book.texts.is_empty() && app.state.text().is_empty()
+        assert app.state.face.deleted && app.state.replace_text(app.src, "typed").is_empty()
+        assert app.state.unfocused(app.src, "typed", ui.Mods {}, false).is_empty()
+        paint(mut scene, mut app)
+        assert scene.control(field()) is .None && send_now(mut app.state, app.src).is_empty()
+    }
+}
+
+test "deleting an idle thread clears its saved text while a different thread is open" {
+    for explicit in [true, false] {
+        let src = source()?
+        let state = started(src, "remove this")
+        let _ = state.open(src, thread("east").route())
+        let _ = state.replace_text(src, "keep this")
+        delete_row(mut src, explicit)
+        state.refresh(src)
+        assert state.book.texts.len() == 1 && state.book.texts[0].key == thread("east")
+        assert state.text() == "keep this" && !state.face.deleted && state.tick(src).is_empty()
+        let _ = state.open(src, thread().route())
+        assert state.text().is_empty() && state.face.deleted && state.replace_text(src, "late").is_empty()
+    }
+}
+
+test "a temporary loss of the catalog keeps unsent text until live removal" {
+    let src = source()?
+    let state = started(src, "waiting", "east")
+    src.catalogs[1].live = false
+    delete_row(mut src, false, 1)
+    state.refresh(src)
+    assert !state.face.deleted && state.text() == "waiting"
+    src.catalogs[1].environment.connection = .Reconnecting
+    src.catalogs[1].live = true
+    state.refresh(src)
+    assert !state.face.deleted && state.text() == "waiting"
+    src.catalogs[1].environment.connection = .Connected
+    state.refresh(src)
+    assert state.face.deleted && state.text().is_empty() && state.book.texts.is_empty()
+}
+
+test "a stale deletion on a removed machine cannot block its replacement" {
+    for before in [true, false] {
+        let src = source()?
+        let state = started(src, "old", "east")
+        if before { delete_row(mut src, true, 1) }
+        let _ = state.removed(src, "east")
+        if !before { delete_row(mut src, true, 1) }
+        state.refresh(src)
+        assert state.face.no_connection && !state.face.deleted && state.text().is_empty()
+        assert state.tick(src).is_empty()
+        let _ = state.open(src, thread().route())
+        let _ = state.open(src, thread("east").route())
+        assert state.face.no_connection && !state.face.deleted
+        src.catalogs = [catalog("local")?]
+        state.refresh(src)
+        src.catalogs.push(catalog("east")?)
+        state.refresh(src)
+        assert state.face.available && !state.face.deleted && !state.face.no_connection
+        assert !state.replace_text(src, "fresh").is_empty()
+        delete_row(mut src, false, 1)
+        state.refresh(src)
+        assert state.face.deleted && state.text().is_empty()
+    }
+}
+
+test "deletion retires a promotion on refresh before the next timer or restart" {
+    let src = source()?
+    let state = editing(src, "sent")
+    let ticket = first_call(mut state, src)
+    reveal_target(mut state, mut src)
+    delete_row(mut src, false)
+    state.refresh(src)
+    assert state.book.drafts.is_empty() && state.route == .Home && state.text().is_empty()
+    let restarted = Composer.new(state.book)
+    assert restarted.recover_drafts(src).is_empty()
+    let retired = state.tick(src)
+    assert has_intent(retired, .Persist(.RemoveDraft("d"))) && has_intent(retired, raktar_view.return_home())
+    assert no_restoration(retired) && state.reply(src, ticket, .Accepted).is_empty()
+    assert state.tick(src).is_empty()
+}
+
+test "late message evidence cannot navigate back to a deleted promotion" {
+    let src = source()?
+    let state = editing(src, "sent")
+    let _ = first_call(mut state, src)
+    reveal_target(mut state, mut src)
+    delete_row(mut src, true)
+    let key = thread("local", "new")
+    let evidence = state.observed(src, key, .Some("m"), false)
+    assert has_intent(evidence, .Persist(.RemoveDraft("d"))) && no_restoration(evidence)
+    assert !has_intent(evidence, .Navigate { route: key.route(), change: .Replace })
+    assert state.book.drafts.is_empty() && state.route == .Home && state.tick(src).is_empty()
+}
+
+test "a deleted saved thread needs no visit before its text disappears" {
+    let src = source()?
+    let old = raktar_view.ThreadText { key: thread("east"), text: "deleted" }
+    let state = Composer.new(Book { texts: [old], drafts: [draft("keep")] })
+    let _ = state.open(src, .Draft("d"))
+    delete_row(mut src, true, 1)
+    state.refresh(src)
+    assert state.book.texts.is_empty() && state.text() == "keep" && state.route == .Draft("d")
+    assert state.tick(src).is_empty()
+}
+
+test "a pending draft write finishes before its deleted target is retired from storage" {
+    let src = source()?
+    let state = editing(src)
+    let ticket = stored(send_now(mut state, src))
+    src.catalogs[0].threads[0].record.thread_id = "new"
+    delete_row(mut src, true)
+    let waiting = state.tick(src)
+    assert !has_intent(waiting, .Persist(.RemoveDraft("d"))) && state.book.drafts.is_empty()
+    let _ = state.open(src, thread("east").route())
+    let done = state.reply(src, ticket, .Saved)
+    assert has_intent(done, .Persist(.RemoveDraft("d"))) && no_restoration(done)
+    assert !has_intent(done, raktar_view.return_home()) && state.route == thread("east").route()
+    assert state.tick(src).is_empty()
+}
+
+test "unconfirmed first sends survive catalog refreshes until their target has appeared" {
+    let src = source()?
+    let state = editing(src, "first")
+    let ticket = first_call(mut state, src)
+    let _ = state.replace_text(src, "next")
+    delete_row(mut src, false)
+    assert state.tick(src).is_empty() && state.book.drafts.len() == 1
+    assert state.text() == "next" && state.face.position == .Promoting
+    let accepted = state.reply(src, ticket, .Accepted)
+    let key = thread("local", "new")
+    assert has_intent(accepted, .Navigate { route: key.route(), change: .Replace })
+    assert state.tick(src).is_empty() && state.text() == "next"
+    let seen = state.observed(src, key, .Some("m"), false)
+    assert has_intent(seen, .Persist(.RemoveDraft("d"))) && state.text() == "next"
+    assert state.tick(src).is_empty() && !state.face.deleted
+}
+
+test "restart waits for a connected catalog before judging a promotion" {
+    for explicit in [true, false] {
+        let src = source()?
+        let before = editing(src, "first", "east")
+        let _ = first_call(mut before, src)
+        let state = Composer.new(before.book)
+        let _ = state.open(src, .Draft("d"))
+        src.catalogs[1].threads[0].record.thread_id = "new"
+        src.catalogs[1].environment.connection = .Reconnecting
+        delete_row(mut src, explicit, 1)
+        assert state.recover_drafts(src).is_empty()
+        assert state.book.drafts.len() == 1 && state.face.position == .Promoting
+        src.catalogs[1] = catalog("east")?
+        reveal_target(mut state, mut src, 1)
+        let done = state.recover_drafts(src)
+        assert has_intent(done, .Persist(.RemoveDraft("d"))) && no_restoration(done)
+        assert state.route == thread("east", "new").route() && state.face.available
+    }
+}
+
+test "a remote deletion cannot retire the local promotion with the same thread id" {
+    let src = source()?
+    let state = editing(src, "first", "east")
+    let remote = first_call(mut state, src)
+    let _ = state.reply(src, remote, .Accepted)
+    reveal_target(mut state, mut src, 1)
+    let _ = state.create(src, project(), "local", .Push)
+    let _ = state.replace_text(src, "second")
+    let local = first_call(mut state, src)
+    let _ = state.reply(src, local, .Accepted)
+    reveal_target(mut state, mut src)
+    let _ = state.replace_text(src, "next")
+    delete_row(mut src, false, 1)
+    let retired = state.tick(src)
+    assert retired.len() == 1 && has_intent(retired, .Persist(.RemoveDraft("d")))
+    assert state.text() == "next" && state.face.available && state.book.drafts.len() == 1
+    let done = state.observed(src, thread("local", "new"), .Some("m"), false)
+    assert has_intent(done, .Persist(.RemoveDraft("local"))) && state.book.drafts.is_empty()
+}
+
+test "a held catalog cannot prove that a promoting thread has appeared" {
+    let src = source()?
+    let before = editing(src, "restore on failure", "east")
+    let _ = first_call(mut before, src)
+    let state = Composer.new(before.book)
+    src.catalogs[1].live = false
+    src.catalogs[1].environment.connection = .Reconnecting
+    src.catalogs[1].threads[0].record.thread_id = "new"
+    let _ = state.open(src, .Draft("d"))
+    assert state.recover_drafts(src).is_empty()
+    src.catalogs[1] = catalog("east")?
+    let result = state.recover_drafts(src)
+    assert result[0] is .Intent(.Persist(.SaveDraft(saved))) && saved.phase == .Saved
+    assert state.route == .Draft("d") && state.text() == "restore on failure"
+}

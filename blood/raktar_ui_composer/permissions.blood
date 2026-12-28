@@ -14,7 +14,19 @@ priv fn server_mode(accepted: Vec<AcceptedModes>, key: raktar_view.ThreadKey, ca
     catalog
 }
 
+// A catalog update can confirm the command and then reverse it before the reply arrives.
+priv fn mode_changed(mut item: Delivery, src: ComposerSource, accepted: Vec<AcceptedModes>,
+    choices: Vec<ThreadMode>) -> bool {
+    let .Some(original) = item.server_mode else { return false }
+    let .Some(row) = thread_for(src, item.pending.key) else { return false }
+    let current = server_mode(accepted, item.pending.key, thread_mode(row))
+    if item.phase == .Permission && current != original { item.catalog_advanced = true }
+    if current != item.mode && (current != original || item.catalog_advanced) { return true }
+    selected_mode(choices, item.pending.key, current) != item.mode
+}
+
 priv fn accept_mode(mut state: Composer, src: ComposerSource, item: Delivery) {
+    if item.catalog_advanced { return }
     let key = item.pending.key
     let .Some(original) = item.server_mode else { return }
     let catalog = if thread_for(src, key) is .Some(row) { thread_mode(row) } else { original }

@@ -1,0 +1,79 @@
+namespace raktar_ui_composer
+
+priv fn waiting_for_mode(mut state: Composer, src: ComposerSource) -> u64 {
+    ask_first(mut state, src)
+    let request = next_call(mut state, src)
+    assert request[0] is .Command { intent: .Dispatch(command), .. } &&
+        command.body is .SetThreadPermissionMode { permission_mode: .AskFirst, .. }
+    dispatched(request)
+}
+
+priv fn confirm_and_reverse(mut state: Composer, mut src: ComposerSource) {
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    state.refresh(src)
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    state.refresh(src)
+}
+
+test "a late permission reply cannot replace a newer catalog mode" {
+    let src = source()?
+    let state = started(src, "still here")
+    let ticket = waiting_for_mode(mut state, src)
+    confirm_and_reverse(mut state, mut src)
+    assert state.face.mode == .Unrestricted
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } }) && has_notice(late, "changed")
+    assert state.text() == "still here" && state.face.mode == .Unrestricted
+    assert state.reply(src, ticket, .Accepted).is_empty()
+}
+
+test "choosing the earlier mode again after navigation still requires permission" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    let _ = state.open(src, thread("east").route())
+    let _ = state.replace_text(src, "other")
+    confirm_and_reverse(mut state, mut src)
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } }) && state.text() == "other"
+    let _ = state.open(src, thread().route())
+    ask_first(mut state, src)
+    let retry = next_message(mut state, src, "retry")
+    assert retry[0] is .Command { intent: .Dispatch(command), .. } &&
+        command.body is .SetThreadPermissionMode { permission_mode: .AskFirst, .. }
+    assert state.text() == "hello"
+}
+
+test "an edit that cancels a send does not hide a later catalog confirmation" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    let _ = state.replace_text(src, "new text")
+    confirm_and_reverse(mut state, mut src)
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } })
+    assert state.text() == "new text" && state.face.mode == .Unrestricted
+    let again = next_message(mut state, src, "again")
+    assert again[0] is .Command { intent: .Dispatch(command), .. } &&
+        command.body is .SendMessage { text: "new text", .. }
+}
+
+test "a late acceptance preserves a third mode and a later selection" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    state.refresh(src)
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    state.refresh(src)
+    assert state.face.mode == .AcceptEdits
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.Unrestricted))
+    let _ = state.reply(src, ticket, .Accepted)
+    assert state.face.mode == .Unrestricted && state.text() == "hello"
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AcceptEdits))
+    let again = next_message(mut state, src, "again")
+    assert again[0] is .Command { intent: .Dispatch(command), .. } && command.body is .SendMessage { .. }
+}

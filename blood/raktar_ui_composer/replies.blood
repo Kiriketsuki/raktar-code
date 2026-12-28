@@ -115,7 +115,10 @@ priv fn handles(phase: Phase, reply: Reply) -> bool {
 }
 
 priv fn advance(mut state: Composer, src: ComposerSource, move item: Delivery, reply: Reply) -> Vec<ComposerEffect> {
-    if state.deleted.contains(item.pending.key) { return discard_delivery(item) }
+    if state.deleted.contains(item.pending.key) {
+        if item.first is .Some(_) { return retirements(mut state) }
+        return discard_delivery(item)
+    }
     if reply is .Cancelled { return [] }
     if reply is .Accepted && item.phase == .Permission { accept_mode(mut state, src, item) }
     if item.invalid is .Some(reason) { return abort_send(mut state, item, reason) }
@@ -179,6 +182,7 @@ pub fn Composer.tick(mut state: Composer, src: ComposerSource) -> Vec<ComposerEf
         }
     }
     let effects = discard_copies(mut state)
+    for effect in retirements(mut state) { effects.push(effect.clone()) }
     for ticket in due {
         for i in 0..state.deliveries.len() {
             if state.deliveries[i].ticket != ticket { continue }

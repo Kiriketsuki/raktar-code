@@ -144,7 +144,9 @@ pub struct Composer {
     priv startup: Vec<StartupPromotion> = [],
     priv removed_environments: Vec<str> = [],
     priv withdrawn: Vec<str> = [],
+    priv known: Vec<raktar_view.ThreadKey> = [],
     priv deleted: Vec<raktar_view.ThreadKey> = [],
+    priv retired: Vec<RetiredPromotion> = [],
     priv dismissed: Vec<raktar_view.AgentNotice> = [],
     priv stopping: Vec<raktar_view.StopState> = [],
     priv deliveries: Vec<Delivery> = [],
@@ -159,6 +161,11 @@ pub fn Composer.new(book: Book = Book {}) -> Composer {
             state.startup.push(StartupPromotion {
                 id: item.draft_id.clone(), project: item.project.clone(), phase: item.phase.clone(),
             })
+        }
+    }
+    for saved in book.texts {
+        if !book.drafts.any({ item => promoting_key(item) == .Some(saved.key.clone()) }) {
+            state.known.push(saved.key.clone())
         }
     }
     state

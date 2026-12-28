@@ -1,0 +1,43 @@
+namespace raktar_server
+
+priv fn secure_proof(path: str, token: Option<str> = .None)
+    -> str needs { std.sys.Clock, std.sys.Random } fails { raktar_crypto.ProofError, std.os.Errno } {
+    let key: [u8; 32] = [0; 32]
+    key[31] = 3
+    let target = raktar_crypto.ProofTarget {
+        htm: if token.is_some() { "GET" } else { "POST" }, htu: "https://example.local$path",
+    }
+    raktar_crypto.fresh_proof(key, target, raktar_host.unix_seconds(), token)?
+}
+
+test "02 B63 a TLS request with an uppercase Host and port 443 verifies against the signed origin" {
+    provide { ServerHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let service = test_service(dir.path())?
+        defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+        let .Local(owner) = access(mut service, .VerifiedLocal(fresh_session()?))? else { fail invalid() }
+        let caller = raktar_sessions.Credentials { session_token: owner.session_token }
+        let .Invitation(offer) = access(mut service, invite(caller, "{}")?)? else { fail invalid() }
+        let path = "/v1/session/remote-start"
+        let data = body("remote-session-start", "{\"invitation_code\":\"${offer.invitation_code}\"}")?
+        let request = request_for(path, data, "", .Some(secure_proof(path)?))
+        request.tls = true
+        request.host = "EXAMPLE.LoCal:443"
+        let response = handle_http(mut service, 1, request)
+        assert response.status == 200
+        let grant = raktar_wire.decode_envelope(response.body, .HttpReply)?
+        let token = std.json.decode<raktar_sessions.RemoteReply>(grant.payload)?.session_token
+        let own = "/v1/session/own"
+        request.method = "GET"
+        request.target = own.clone()
+        request.data = ""
+        request.authorization = "DPoP $token"
+        request.proof = .Some(secure_proof(own, .Some(token.clone()))?)
+        let current = handle_http(mut service, 2, request)
+        assert current.status == 200 && current.body.contains("\"authenticated\":true")
+        request.host = "EXAMPLE.LoCal:444"
+        request.proof = .Some(secure_proof(own, .Some(token.clone()))?)
+        assert handle_http(mut service, 3, request).body.contains("\"authenticated\":false")
+    }
+}

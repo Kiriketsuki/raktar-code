@@ -1,0 +1,152 @@
+namespace raktar_server
+
+priv struct Registration {
+    id: str,
+    stream: raktar_wire.StreamName,
+    thread: Option<str> = .None,
+    access: Option<raktar_sessions.AccessSubscription> = .None,
+}
+
+priv fn socket_error(frame: raktar_wire.Envelope, close: bool) -> Reply {
+    match try raktar_wire.encode_envelope(frame, .SocketFrame) {
+        .Ok(body) => Reply { body, close },
+        .Err(_) => Reply { close: true },
+    }
+}
+
+priv fn subscription(mut service: Service, mut client: Client, frame: raktar_wire.Envelope)
+    needs { Workers, AddressLookup } fails { raktar_wire.ErrorPayload } {
+    let .Some(id) = frame.id else { fail invalid() }
+    let stream = raktar_wire.StreamName.parse(frame.name)?
+    if frame.kind == .Unsubscribe {
+        client.streams.unsubscribe(id)
+        client.subscriptions.retain { item => item.id != id }
+        return
+    }
+    raktar_sessions.check_scope(client.grant.scopes, stream.required_scope())?
+    if client.streams.active(id) { fail invalid() }
+    let sub = raktar_wire.SubscribePayload.decode(stream, frame.payload)?
+    let snapshot = fresh_id()?
+    let registration = Registration { id: id.clone(), stream, thread: sub.thread_id }
+    match stream {
+        .Catalog | .Thread => client.streams.subscribe_state(frame, client.grant.scopes, snapshot, mut service)?,
+        .Access => {
+            let owner = client.grant.access_session_id.clone()
+            let (view_, subscription) = try {
+                service.engine.subscribe_access(owner, raktar_host.unix_millis())?
+            } catch { error => fail engine_error(error) }
+            client.streams.subscribe_access(frame, client.grant.scopes, snapshot, access_records(view_)?)?
+            registration.access = .Some(move subscription)
+        },
+        .Environment => watch_environment(service, mut client, frame, id, snapshot)?,
+    }
+    if client.streams.active(id) { client.subscriptions.push(move registration) }
+}
+
+priv fn handle_frame(mut service: Service, client_id: u64, text: str) -> Reply needs { Workers, AddressLookup } {
+    let frame = try { raktar_wire.decode_client_frame(text)? } catch {
+        error => return socket_error(error.frame, error.close),
+    }
+    for index in 0..service.clients.len() {
+        if service.clients[index].id != client_id || service.clients[index].closed { continue }
+        let .Ok(client) = try service.clients.swap_remove(index) else { break }
+        let result = try subscription(mut service, mut client, frame)
+        service.clients.push(move client)
+        if result is .Err(error) {
+            frame.kind = .Error
+            frame.payload = error.encode()
+            return socket_error(frame, false)
+        }
+        return Reply {}
+    }
+    Reply { close: true }
+}
+
+priv fn access_records(view_: raktar_sessions.AccessSnapshot)
+    -> raktar_streams.AccessSnapshot fails { raktar_wire.ErrorPayload } {
+    raktar_streams.AccessSnapshot {
+        invitations: decode<Vec<raktar_streams.AccessInvitation>>(std.json.encode(view_.invitations))?,
+        sessions: decode<Vec<raktar_streams.AccessSession>>(std.json.encode(view_.sessions))?,
+    }
+}
+
+priv fn record_for(owner: str, entry: raktar_sessions.SessionRecord)
+    -> raktar_streams.AccessSession fails { raktar_wire.ErrorPayload } {
+    let session = decode<raktar_streams.AccessSession>(std.json.encode(entry))?
+    session.current = owner == session.access_session_id
+    session
+}
+
+priv fn access_update(owner: str, change: raktar_sessions.AccessChange)
+    -> raktar_streams.AccessChange fails { raktar_wire.ErrorPayload } {
+    match change {
+        .InvitationAdded(row) => .AddInvitation(decode<raktar_streams.AccessInvitation>(std.json.encode(row))?),
+        .InvitationRemoved(id) => .RemoveInvitation(id.clone()),
+        .SessionAdded(row) => .AddSession(record_for(owner, row)?),
+        .SessionChanged(row) => .ChangeSession(record_for(owner, row)?),
+        .SessionRemoved(id) => .RemoveSession(id.clone()),
+    }
+}
+
+priv fn broadcast_access(mut client: Client, mut item: Registration, updates: [raktar_sessions.AccessUpdate])
+    fails { raktar_wire.ErrorPayload } {
+    let .Some(cursor) = item.access.take() else { fail internal() }
+    for update in updates {
+        // The writer sequences the batch. The socket numbers the updates after its snapshot.
+        let _ = cursor.encode(update)?
+        let change = access_update(client.grant.access_session_id, update.change)?
+        client.streams.update_access(item.id, change)?
+    }
+    item.access = .Some(move cursor)
+}
+
+priv fn live_batch(service: Service, change: raktar_engine.Publication) -> Option<raktar_queries.EventBatch> {
+    if change.events.is_empty() { return .None }
+    let generation = service.engine.generation()
+    defer generation.release()
+    let cursor = generation.snapshot.cursor
+    let first = change.events[0].seq
+    if first < 1 || cursor.latest_sequence - first + 1 != change.events.len().to_i64() { return .None }
+    let decoded = try raktar_queries.decode_events(.{
+        events: change.events.clone(), latest_sequence: cursor.latest_sequence, replay_boundary: cursor.replay_boundary,
+    }, .Client)
+    decoded.ok()
+}
+
+priv fn live_state(mut service: Service, mut client: Client, item: Registration) fails { raktar_wire.ErrorPayload } {
+    if item.stream == .Thread && service.live is .Some(batch) && batch.skipped.is_empty() {
+        for event in batch.events {
+            if event.is_setting() || item.thread != .Some(event.stream.clone()) { continue }
+            client.streams.thread_update(item.id, event)?
+        }
+        return
+    }
+    client.streams.recover(item.id, mut service)?
+}
+
+priv fn send_changes(mut service: Service, mut client: Client, change: raktar_engine.Publication)
+    fails { raktar_wire.ErrorPayload } {
+    let registrations = std.mem.replace(mut client.subscriptions, [])
+    for item in move registrations {
+        if !client.streams.active(item.id) { continue }
+        if item.stream == .Access && !change.updates.is_empty() {
+            broadcast_access(mut client, mut item, change.updates)?
+        }
+        if item.stream.supports_marker() && !change.events.is_empty() {
+            live_state(mut service, mut client, item)?
+        }
+        if client.streams.active(item.id) { client.subscriptions.push(move item) }
+    }
+}
+
+priv fn broadcast(mut service: Service, change: raktar_engine.Publication) {
+    if service.clients.is_empty() { return }
+    service.live = live_batch(service, change)
+    defer { service.live = .None }
+    let clients = std.mem.replace(mut service.clients, [])
+    for client in move clients {
+        if change.close_sessions.contains(client.grant.access_session_id) { client.closed = true }
+        if !client.closed && (try send_changes(mut service, mut client, change)).is_err() { client.closed = true }
+        service.clients.push(move client)
+    }
+}

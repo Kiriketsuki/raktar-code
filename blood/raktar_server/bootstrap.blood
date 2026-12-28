@@ -1,0 +1,62 @@
+namespace raktar_server
+
+priv struct Binding {
+    launch: raktar_runtime.Launch,
+    id: str,
+    early: raktar_runtime.EarlyResponse,
+}
+
+priv linear struct Setup {
+    input: std.sync.Channel<Binding>,
+    host: HostFacts,
+}
+
+priv linear struct Starter {
+    input: std.sync.Sink<Binding>,
+    thread: std.sys.Thread<Result<Running, raktar_runtime.Failure>>,
+}
+
+// Keep native services on the worker thread. The runtime shares only the bind request and its result.
+priv fn bind_once(move setup: Setup) -> Result<Running, raktar_runtime.Failure> needs { Workers, AddressLookup } {
+    let Setup { input, host } = move setup
+    defer input.release()
+    let .Ok(request) = try input.recv() else { return .Err(.Listener) }
+    try start_server(request.launch, request.id, request.early, host)
+}
+
+priv fn starter(move host: HostFacts) -> std.sync.Mutex<Option<Starter>>
+    needs { Workers, AddressLookup } fails { raktar_runtime.Failure } {
+    let setup = Setup { input: std.sync.Channel.new<Binding>(1), host }
+    let input = setup.input.sink()
+    match std.sys.Thread.spawn(move setup, std.sys.Thread.Options {}, bind_once) {
+        .Ok(thread) => std.sync.Mutex.new(.Some(Starter { input, thread })),
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            input.release()
+            let Setup { input: channel, .. } = move arg
+            channel.release()
+            fail .Listener
+        },
+    }
+}
+
+priv fn cancel_starter(move stage: std.sync.Mutex<Option<Starter>>) needs { std.sys.Clock, std.sys.Stdio } {
+    let .Some(start) = move stage.into_inner() else { return }
+    let Starter { input, thread } = move start
+    input.close()
+    input.release()
+    if move thread.join() is .Ok(server) && !finish_server(move server) {
+        std.sys.Stdio.eprintln("The server could not stop the listener.")
+    }
+}
+
+priv fn launch_once(stage: std.sync.Mutex<Option<Starter>>, launch: raktar_runtime.Launch,
+    id: str, early: raktar_runtime.EarlyResponse) -> Running fails { raktar_runtime.Failure } {
+    let current = stage.with { item => item.take() }
+    let .Some(start) = move current else { fail .Listener }
+    let Starter { input, thread } = move start
+    defer input.release()
+    let request = Binding { launch: launch.clone(), id: id.clone(), early: early.clone() }
+    if input.try_send(move request).is_err() { input.close() }
+    let result = thread.join()
+    result?
+}

@@ -21,6 +21,8 @@ priv layer LocalCommands: PeerCommands needs { std.sys.Env } {
     }
 }
 
+pub bundle WorkerChecks = { LocalFiles, LocalCommands }
+
 pub bundle Native = {
     std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, raktar_host.ProcessHost, LocalFiles, LocalCommands,
 }

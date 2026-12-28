@@ -1,0 +1,157 @@
+namespace raktar_server
+
+priv const IO_MS: u64 = 10_000
+priv const START_NS: u64 = 30_000_000_000
+priv const TEST_SECRET: str = "session fixture"
+
+priv bundle ClientHost = {
+    std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live,
+    std.sys.TlsRoots.Empty, http.LiteralLookup, std.sys.SystemStdio,
+}
+
+priv fn get(port: u16, path: str, token: str = "") -> http.Reply
+    needs { ClientHost } fails { raktar_transport.ClientError } {
+    let call = raktar_transport.ClientRequest { url: "http://127.0.0.1:$port$path", timeout_ms: IO_MS }
+    if !token.is_empty() { call.headers.push(("Authorization", "Bearer $token")) }
+    raktar_transport.request(call)?
+}
+
+priv fn launch_line(home: str, port: u16) -> str needs { std.sys.Clock } fails { raktar_crypto.StartupError } {
+    let token = raktar_crypto.startup_token(TEST_SECRET, raktar_host.unix_seconds())?
+    let line = std.json.Writer.new()
+    line.begin_object()
+    line.field_str("kind", "local_launch")
+    line.field_str("home_path", home)
+    line.field_str("bind_host", "127.0.0.1")
+    line.field_u64("port", port.to_u64())
+    line.field_str("startup_secret", TEST_SECRET)
+    line.field_str("startup_token", token)
+    line.end_object()
+    line.finish()
+}
+
+priv fn test_port() -> u16 needs { std.sys.Net } fails { raktar_transport.ListenError } {
+    let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+    defer listener.close()
+    listener.local.port()
+}
+
+test "01 B12 the bound listener answers a card request before the store opens" {
+    provide { ServerHost, std.sys.TlsRoots.Empty, http.LiteralLookup, AddressLookup.Empty } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let port = test_port()?
+        let source = raktar_host.Frame.Message(launch_line(dir.path(), port)?)
+        let start = raktar_runtime.decode_start(options(dir.path()), .Some(source))?
+        let .Unavailable(early) = raktar_runtime.gate(.Starting) else { fail raktar_runtime.Failure.Listener }
+        let stage = starter(host_facts(VERSION))?
+        provide { Environment(move stage) } {
+            test_gate(start, port, early)?
+        }
+    }
+}
+
+priv fn test_gate(start: raktar_runtime.Launch, port: u16, early: raktar_runtime.EarlyResponse)
+    needs { ClientHost, std.sys.Fs, raktar_runtime.Server }
+    fails { raktar_runtime.Failure, raktar_transport.ClientError, std.sys.IoError, std.NotFound, std.Malformed } {
+    raktar_runtime.Server.bind(start, "test", early)?
+    let reply = get(port, "/v1/environment/card")?
+    let limits = raktar_host.Shutdown.start()
+    raktar_runtime.Server.stop(.StopRequest, limits)?
+    raktar_runtime.Server.drain(limits)?
+    assert reply.status == 503
+    assert http.reply_header(reply, "Retry-After")? == "1"
+    assert http.body_text(reply)?.contains("unavailable")
+    assert !std.sys.Fs.exists(start.files.database)?
+}
+
+priv fn send_line(mut child: raktar_host.Child, text: str)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError, raktar_host.HostError } {
+    assert child.send_control(text)? == text.len() + 1
+}
+
+priv fn await_ready(mut child: raktar_host.Child, fresh: bool)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError, raktar_host.HostError } {
+    let until = raktar_host.Deadline.after(START_NS)
+    let reports: Vec<str> = []
+    if fresh { reports = ["migration_start_report", "migration_finish_report"] }
+    reports.push("readiness_report")
+    for kind in reports {
+        let .Message(msg) = child.read_control_within(until.remaining_ns())? else {
+            fail std.sys.io(.UnexpectedEof, "readiness")
+        }
+        assert msg.contains(kind) && !msg.contains(TEST_SECRET)
+        if kind == "readiness_report" { assert msg.contains("ready") }
+    }
+}
+
+priv fn stop_child(mut child: raktar_host.Child, home: str)
+    needs { raktar_host.ProcessHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, raktar_host.HostError } {
+    let limit = raktar_host.Shutdown.start()
+    send_line(mut child, r#"{"kind":"stop_request"}"#)?
+    let status = child.wait_until(limit.end)?
+    if !(status is .Code(0)) {
+        let _ = child.drain_stderr()?
+        for line in child.take_stderr() {
+            let data = line.bytes.to_str() ?? ""
+            if data.starts_with("The server could not") || data.starts_with("The writer could not") {
+                std.sys.Stdio.eprintln(data)
+            }
+        }
+        match status {
+            .Code(value) => std.sys.Stdio.eprintln("Server exit code $value."),
+            .Signal(number) => std.sys.Stdio.eprintln("Server signal $number."),
+        }
+        assert false
+    }
+    assert !std.sys.Fs.exists(std.path.join(home, "owner.json"))?
+    let lock = raktar_host.acquire_home(home)?
+    lock.release()?
+}
+
+priv fn launch_server(home: str, port: u16, fresh: bool = true) -> raktar_host.Child
+    needs { raktar_host.ProcessHost, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, raktar_host.HostError, raktar_crypto.StartupError } {
+    let .Some(program) = std.sys.Env.var_non_empty("RAKTAR_SERVER_BIN") else {
+        fail std.sys.io(.NotFound, "RAKTAR_SERVER_BIN")
+    }
+    let child = raktar_host.spawn(raktar_host.SpawnSpec { program, working_folder: home.clone() })?
+    errdefer { try { child.dispose()? } catch { _ => assert false } }
+    child.capture_stderr()
+    send_line(mut child, launch_line(home, port)?)?
+    await_ready(mut child, fresh)?
+    move child
+}
+
+priv bundle Integration = {
+    ClientHost, raktar_host.ProcessHost, std.sys.SystemEnv, std.sys.SystemFs,
+}
+
+@timeout(secs: 90)
+test "01 B7 the server reports readiness after recovery and releases the home within five seconds" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let id = ""
+        for fresh in [true, false] {
+            let port = test_port()?
+            let child = launch_server(dir.path(), port, fresh)?
+            defer child.dispose()?
+            let response = get(port, "/v1/environment/card")?
+            assert response.status == 200
+            let body = http.body_text(response)?
+            let envelope = raktar_wire.decode_envelope(body, .HttpReply)?
+            assert envelope.kind == .Reply && envelope.name == "environment-card-request"
+            let card = std.json.decode<raktar_streams.EnvironmentProfile>(envelope.payload)?
+            assert !card.platform.architecture.is_empty() && !card.platform.os.is_empty()
+            if fresh { id = card.environment_id.clone() }
+            assert card.protocol_version == raktar_wire.PROTOCOL_VERSION && card.server_version == VERSION
+            if std.os.target() is .Windows && (try std.sys.Env.hostname()) is .Ok(machine) && !machine.is_empty() {
+                assert card.display_name == machine
+            }
+            assert !id.is_empty() && card.environment_id == id
+            assert !body.contains(TEST_SECRET) && !body.contains(dir.path())
+            stop_child(mut child, dir.path())?
+        }
+    }
+}

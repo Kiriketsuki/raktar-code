@@ -1,0 +1,45 @@
+namespace raktar_runtime
+
+priv layer RecoverFirst: Server needs { Server } {
+    let step: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+    fn prepare(store: StoreReady) {
+        assert store.settings.foreign_keys == 1
+        step.store(1, .Release)
+    }
+    fn recovered() -> bool { step.load(.Acquire) >= 3 }
+    fn request() -> Option<StoreRequest> {
+        if step.load(.Acquire) == 1 {
+            step.store(2, .Release)
+            return .Some(StoreRequest { value: .LatestSequence })
+        }
+        Server.request()
+    }
+    fn reply(move response: StoreReply) {
+        if step.load(.Acquire) == 2 {
+            assert response.result is .Ok(.Number(0))
+            step.store(3, .Release)
+            return
+        }
+        Server.reply(move response)
+    }
+    fn accept(store: StoreReady) fails { Failure } {
+        assert step.load(.Acquire) == 3
+        Server.accept(store)?
+    }
+    ..
+}
+
+test "the recovery reader can use the single writer before the readiness report" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let frame = local_frame(files.home, "127.0.0.1", 30001)?
+        provide { Scripted(frame, .Stop, files.clone()), RecoverFirst } {
+            let report = run(options_for(files.home), KnownActions {})?
+            assert report.cause == .StopRequest && !report.forced
+            assert Evidence.trace().answered
+        }
+        check_released(files)?
+    }
+}

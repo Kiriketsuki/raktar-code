@@ -1,0 +1,89 @@
+namespace raktar_server
+
+@timeout(secs: 90)
+test "01 02 a restart restores the writer state and live passes before readiness" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let home = dir.path()
+        let port = test_port()?
+        let first = launch_server(home, port)?
+        defer first.dispose()?
+        let token = desktop(port)?
+        let pass = pass_for(port, token)?
+        register_project(port, token, home)?
+        let name = "server-settings-save"
+        let data = r#"{"display_name":"Restored"}"#
+        let _ = command(port, token, name, data, "saved-name")?
+        stop_child(mut first, home)?
+        let next = test_port()?
+        let second = launch_server(home, next, false)?
+        defer second.dispose()?
+        let card = reply(get(next, "/v1/environment/card")?)?
+        assert card.payload.contains("Restored")
+        assert reply(get(next, "/v1/session/own", token)?)?.payload.contains("\"authenticated\":true")
+        let socket = open_socket(next, pass)?
+        defer socket.abort()
+        subscribe(mut socket, "catalog", "restored", r#"{"wait_for_marker":true}"#)?
+        assert receive(mut socket, .Snapshot, "catalog", "restored")?.contains("Work")
+        let _ = receive(mut socket, .Marker, "catalog", "restored")?
+        assert command(next, token, name, data, "saved-name")?.contains("\"repeated\":true")
+        stop_child(mut second, home)?
+    }
+}
+
+@timeout(secs: 90)
+test "02 bad socket input closes its own connection and leaves another subscription live" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let token = desktop(port)?
+        let pass = pass_for(port, token)?
+        let live = open_socket(port, pass)?
+        defer live.abort()
+        subscribe(mut live, "catalog", "watch")?
+        let _ = receive(mut live, .Snapshot, "catalog", "watch")?
+        let wrong = r#"{"version":2,"kind":"subscribe","name":"catalog","id":"s","payload":{}}"#
+        for data in ["{", wrong] {
+            let invalid_socket = open_socket(port, pass)?
+            defer invalid_socket.abort()
+            invalid_socket.send_text(data, until())?
+            let frame = next_frame(mut invalid_socket)?
+            assert frame.name == "socket" && frame.kind == .Error
+            let expected = if data == "{" { "invalid-request" } else { "version-unsupported" }
+            assert frame.payload.contains(expected)
+            assert invalid_socket.next_event(until())? is .Some(.Closed(_))
+        }
+        register_project(port, token, dir.path())?
+        assert receive(mut live, .Update, "catalog", "watch")?.contains("Work")
+        stop_child(mut child, dir.path())?
+    }
+}
+
+@timeout(secs: 90)
+test "01 02 a socket disconnect can race with shutdown and the next server can use the home" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let port = test_port()?
+        let first = launch_server(dir.path(), port)?
+        defer first.dispose()?
+        let token = desktop(port)?
+        let _ = {
+            let socket = open_socket(port, pass_for(port, token)?)?
+            defer socket.abort()
+            subscribe(mut socket, "access", "last")?
+            let _ = receive(mut socket, .Snapshot, "access", "last")?
+        }
+        stop_child(mut first, dir.path())?
+        let next = test_port()?
+        let second = launch_server(dir.path(), next, false)?
+        defer second.dispose()?
+        let own = reply(get(next, "/v1/session/own", token)?)?
+        assert own.payload.contains("\"authenticated\":true")
+        stop_child(mut second, dir.path())?
+    }
+}

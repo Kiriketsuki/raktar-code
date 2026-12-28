@@ -1,0 +1,81 @@
+namespace raktar_server
+
+priv enum Operation {
+    Http(Request),
+    Tools(raktar_tools.Request),
+    Continue(bool),
+    Frame(str),
+    Take,
+    Close,
+}
+
+priv struct Reply {
+    status: u16 = 200,
+    body: str = "",
+    headers: Vec<(str, str)> = [],
+    read: Option<ReadPlan> = .None,
+    check: Option<CheckRequest> = .None,
+    poll_ms: u64 = 0,
+    upgrade: bool = false,
+    close: bool = false,
+}
+
+priv linear struct Call {
+    id: u64,
+    operation: Operation,
+    result: std.sync.Sink<Reply>,
+}
+
+priv fn clear_authorization(move operation: Operation) {
+    if move operation is .Tools(request) {
+        for header in mut request.headers {
+            if std.text.eq_ignore_ascii_case(header.name, "Authorization") { std.text.zeroize(mut header.value) }
+        }
+    }
+}
+
+priv fn abandon(move call: Call) {
+    let Call { result, operation, .. } = move call
+    clear_authorization(move operation)
+    result.close()
+    result.release()
+}
+
+priv fn answer(move call: Call, move reply: Reply) {
+    let Call { result, operation, .. } = move call
+    clear_authorization(move operation)
+    defer result.release()
+    if result.try_send(move reply).is_err() { result.close() }
+}
+
+priv linear struct Link {
+    flag: Switch,
+    requests: std.sync.Sink<Call>,
+    early: raktar_runtime.EarlyResponse,
+    variables: std.sys.EnvMap,
+    id: u64 = 0,
+}
+
+priv fn release_link(move link: Link) {
+    let Link { flag, requests, .. } = move link
+    release_switch(move flag)
+    requests.release()
+}
+
+priv fn client_link(link: Link, id: u64) -> Link {
+    Link { flag: share_switch(link.flag), requests: link.requests.share(), early: link.early.clone(), variables: link.variables.clone(), id }
+}
+
+priv fn ask_link(link: Link, move operation: Operation) -> Reply {
+    let result = std.sync.Channel.new<Reply>(1)
+    defer result.release()
+    let call = Call { id: link.id, operation, result: result.sink() }
+    match link.requests.send(move call) {
+        .Ok(_) => (),
+        .Err(.Closed { item }) | .Err(.Full { item }) => {
+            abandon(move item)
+            return Reply { close: true }
+        },
+    }
+    result.recv() ?? Reply { close: true }
+}

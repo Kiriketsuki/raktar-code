@@ -1,0 +1,134 @@
+namespace raktar_server
+
+priv fn running_attempt(mut socket: raktar_transport.WebSocketClient, previous: str = "") -> (str, str) needs { ClientHost }
+    fails { http.WsConnError, raktar_wire.ErrorPayload, std.json.Bad, raktar_messages.CodecError } {
+    let limit = deadline(30_000)
+    let replaced = previous.is_empty()
+    for _ in 0..64 {
+        let .Some(item) = socket.next_event(limit)? else { fail invalid() }
+        let .Message(.Text(data)) = item else { continue }
+        let frame = raktar_wire.decode_envelope(data, .SocketFrame)?
+        assert frame.kind == .Update && frame.name == "thread" && frame.id == .Some("watch")
+        let update = std.json.decode<TurnUpdate>(frame.payload)?
+        let event = raktar_messages.decode_event(update.event)?
+        if event.payload is .AttemptStatusChanged(old) && old.status == .Superseded {
+            assert old.attempt_id == previous
+            replaced = true
+        }
+        if event.payload is .RunStatusChanged(run) {
+            assert run.status != .Failed && run.status != .Cancelled
+            if run.status == .Running {
+                assert replaced
+                return (run.run_id.clone(), run.current_attempt.clone() ?? "")
+            }
+        }
+    }
+    fail invalid()
+}
+
+priv fn steer_replacement(scenario: str) needs { Integration }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
+        raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload,
+        raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let port = test_port()?
+    let child = launch_server(dir.path(), port)?
+    defer child.dispose()?
+    let token = desktop(port)?
+    let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+    register_project(port, token, dir.path())?
+    configure_peer(port, token, peer, ["--scenario", scenario.clone()])?
+    create_dialog(port, token)?
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    subscribe(mut socket, "thread", "watch", r#"{"thread_id":"thread","wait_for_marker":true}"#)?
+    let _ = receive(mut socket, .Snapshot, "thread", "watch")?
+    let _ = receive(mut socket, .Marker, "thread", "watch")?
+    prompt(port, token)?
+    let (run, first) = running_attempt(mut socket)?
+    let steer = r#"{"thread_id":"thread","message_id":"next","text":"Change","delivery":"steer"}"#
+    let sent = std.sys.Clock.now()
+    let _ = command(port, token, "send-message", steer, "steer")?
+    let (continued, second) = running_attempt(mut socket, first)?
+    if scenario == "ignore-cancel" { assert std.sys.Clock.now() - sent >= 9_500_000_000 }
+    assert run == continued
+    assert !first.is_empty() && !second.is_empty() && second != first
+    let history = reply(get(port, "/v1/threads/thread/history", token)?)?
+    assert history.payload.contains("Change") && !history.payload.contains("The agent could not start.")
+    stop_child(mut child, dir.path())?
+}
+
+@timeout(secs: 120)
+test "04 B20 a steer starts the replacement only after the old worker cancels" {
+    provide { Integration } { steer_replacement("wait")? }
+}
+
+@timeout(secs: 120)
+test "04 A6 a steer replaces a worker that does not acknowledge cancellation" {
+    provide { Integration } { steer_replacement("ignore-cancel")? }
+}
+
+@derive(std.Json)
+priv struct SavedChecks { records: Vec<raktar_messages.ProviderCheckResult> }
+
+@derive(std.Json)
+priv struct ProfileChecks { provider_records: Vec<raktar_messages.ProviderCheckResult> }
+
+@timeout(secs: 120)
+test "06 B36 a restart keeps the saved provider record until the new check completes" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let token = desktop(port)?
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        configure_peer(port, token, peer, ["--scenario", "delayed-models"])?
+        let route = "/v1/providers/records"
+        let before = reply(get(port, route, token)?)?
+        let saved = std.json.decode<SavedChecks>(before.payload)?.records
+        assert saved.len() == 1 && saved[0].status == .Ready && saved[0].models.len() == 2
+        stop_child(mut child, dir.path())?
+        let next = test_port()?
+        let restarted = launch_server(dir.path(), next, false)?
+        defer restarted.dispose()?
+        let after = reply(get(next, route, token)?)?
+        assert std.json.decode<SavedChecks>(after.payload)?.records == saved
+        let socket = open_socket(next, pass_for(next, token)?)?
+        defer socket.abort()
+        subscribe(mut socket, "environment", "restored")?
+        let snapshot = receive(mut socket, .Snapshot, "environment", "restored")?
+        assert std.json.decode<ProfileChecks>(snapshot)?.provider_records == saved
+        let checked = command(next, token, "check-request", r#"{"provider_id":"local"}"#, "fresh")?
+        assert checked.contains("ready") && checked.contains("small")
+        let fresh = reply(get(next, route, token)?)?
+        assert std.json.decode<SavedChecks>(fresh.payload)?.records[0].checked_at > saved[0].checked_at
+        stop_child(mut restarted, dir.path())?
+    }
+}
+
+@timeout(secs: 90)
+test "07 E11 a failed attempt names its missing project folder in history" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let folder = dir.join("original-workspace")?
+        std.sys.Fs.create_dir(folder)?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let token = desktop(port)?
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        register_project(port, token, folder)?
+        configure_peer(port, token, peer, ["--scenario", "basic"])?
+        create_dialog(port, token)?
+        std.sys.Fs.rename(folder, dir.join("moved-workspace")?)?
+        let message = failed_start(port, token)?
+        assert message.contains("original-workspace") && !message.contains("private-fixture")
+        let history = reply(get(port, "/v1/threads/thread/history", token)?)?
+        assert history.payload.contains("original-workspace") && !history.payload.contains("moved-workspace")
+        stop_child(mut child, dir.path())?
+    }
+}

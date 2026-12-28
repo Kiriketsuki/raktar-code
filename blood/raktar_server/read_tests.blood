@@ -1,0 +1,55 @@
+namespace raktar_server
+
+@timeout(secs: 90)
+test "02 B211 authenticated reads protect the database and the secrets directory" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let home = dir.path()
+        let port = test_port()?
+        let child = launch_server(home, port)?
+        defer child.dispose()?
+        let token = desktop(port)?
+        register_project(port, token, home)?
+        std.sys.write_text(dir.join("readme.txt")?, "permitted")?
+        let folder = std.json.encode(home)
+        let path = "/v1/files/content"
+        let text = "{\"folder\":$folder,\"file_path\":\"readme.txt\"}"
+        let file = post(port, path, body("file-content-read", text)?, token)?
+        assert reply(file)?.payload.contains("permitted")
+        let secrets = dir.join("secrets")?
+        if !std.sys.Fs.exists(secrets)? { std.sys.Fs.create_dir(secrets)? }
+        std.sys.write_text(dir.join("secrets/private.txt")?, "forbidden")?
+        for name in ["raktar.db", "server.lock", "secrets/private.txt"] {
+            let input = body("file-content-read", text.replace("readme.txt", name))?
+            let refusal = post(port, path, input, token)?
+            assert refusal.status == 400 && !http.body_text(refusal)?.contains("forbidden")
+        }
+        let state = body("repository-state-read", "{\"folder\":$folder}")?
+        let repository = reply(post(port, "/v1/repository/state", state, token)?)?
+        assert repository.payload.contains("\"is_repository\":false")
+        let diff = body("file-diff-read", text)?
+        let change = post(port, "/v1/files/diff", diff, token)?
+        assert reply(change)?.payload.contains("\"patch\":\"\"")
+        let records = reply(get(port, "/v1/providers/records", token)?)?
+        assert records.name == "provider-record-read"
+        let doc = std.json.Doc.parse(records.payload)?
+        let .Some(rows) = doc.root().get("records") else { fail invalid() }
+        assert rows.is_array() && rows.len() == 1 && records.payload.contains("local")
+        stop_child(mut child, home)?
+    }
+}
+
+test "02 commands check the scope before parsing a choice or touching a project folder" {
+    let frame = raktar_wire.Envelope { kind: .Command, id: .Some("edit"), name: "project-create", payload: "{}" }
+    assert (try checked_input([], frame)) is .Err(raktar_wire.ErrorPayload { tag: .ScopeDenied, .. })
+    frame.name = "server-settings-reset"
+    assert (try checked_input([.SettingsUpdate], frame)) is .Err(raktar_wire.ErrorPayload { tag: .ScopeDenied, .. })
+    frame.name = "check-request"
+    assert (try checked_input([.StateOperate], frame)) is .Err(raktar_wire.ErrorPayload { tag: .ScopeDenied, .. })
+    frame.name = "tool-stop-thread"
+    assert (try checked_input([.StateOperate], frame)).is_err()
+    frame.name = "send-message"
+    frame.payload = r#"{"kind":"stop_thread","thread_id":"other"}"#
+    assert (try checked_input([.StateOperate], frame)).is_err()
+}

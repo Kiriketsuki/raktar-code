@@ -1,0 +1,75 @@
+namespace raktar_server
+
+priv enum Decision {
+    User(str, raktar_messages.Command, Option<str>),
+    Signal(raktar_engine.Observation),
+    Claim(str, str),
+    Admit(str, raktar_messages.Command),
+    Commit(raktar_engine.Admission, Option<str>),
+}
+
+priv fn receiver(body: raktar_messages.CommandBody) -> Option<str> {
+    match body {
+        .SendMessage { thread_id, .. } | .ToolSendMessage { thread_id, .. } => .Some(thread_id.clone()),
+        _ => .None,
+    }
+}
+
+priv fn planned_conversation(service: Service, request: Decision) -> str
+    needs { std.sys.Random } fails { raktar_wire.ErrorPayload } {
+    let target: Option<str> = match request {
+        .User(_, cmd, _) | .Admit(_, cmd) => receiver(cmd.body),
+        .Commit(_, thread) => thread.clone(),
+        _ => .None,
+    }
+    let .Some(thread) = target else { return fresh_id()? }
+    if active_agent(service, thread) is .Some(i) {
+        let current = service.agents[i].worker.conversation.id
+        if !current.is_empty() { return current.clone() }
+    }
+    let saved = try { service.engine.conversation(thread)? } catch { error => fail engine_error(error) }
+    if saved is .Some(row) { return row.conversation_id.clone() }
+    fresh_id()?
+}
+
+priv fn build_work(service: Service, move decision: Decision) -> raktar_engine.Work
+    needs { std.sys.Random, std.sys.Clock } fails { raktar_wire.ErrorPayload } {
+    let facts = raktar_engine.decision_facts(raktar_host.unix_millis(), fresh_id()?)
+    facts.thread_id = fresh_id()?
+    facts.message_id = fresh_id()?
+    facts.run_id = fresh_id()?
+    facts.attempt_id = fresh_id()?
+    facts.conversation_id = planned_conversation(service, decision)?
+    facts.windows_paths = std.os.target() is .Windows
+    for record in service.records {
+        let provider = raktar_engine.provider_facts(record.provider_id)
+        provider.enabled = !(record.status is .Disabled)
+        provider.ready = record.status is .Ready | .Warning
+        provider.modes = record.permission_modes.clone() ?? []
+        provider.steering = .Restart
+        for model in record.models { provider.models.push(model.id.clone()) }
+        facts.providers.push(move provider)
+    }
+    facts.checks = service.records.clone()
+    match move decision {
+        .User(id, cmd, path) => {
+            facts.workspace_root = move path
+            .Command(move id, move cmd, move facts)
+        },
+        .Signal(item) => .Observe(move item, move facts),
+        .Claim(thread, owner) => .Claim(move thread, move owner, move facts),
+        .Admit(id, cmd) => .Admit(move id, move cmd, move facts),
+        .Commit(admission, _) => .CommitCall(move admission, move facts),
+    }
+}
+
+priv fn decide(mut service: Service, move decision: Decision) -> raktar_engine.Response
+    needs { Workers } fails { raktar_wire.ErrorPayload } {
+    let request = build_work(service, move decision)?
+    try { work_service(mut service, move request)? } catch { error => fail engine_error(error) }
+}
+
+priv fn observe(mut service: Service, move item: raktar_engine.Observation)
+    needs { Workers } fails { raktar_wire.ErrorPayload } {
+    let .Command(_) = decide(mut service, .Signal(move item))? else { fail internal() }
+}

@@ -1,0 +1,193 @@
+namespace raktar_server
+
+priv const READ_MS: u64 = 2_000
+priv const WRITE_MS: u64 = 2_000
+priv const FRAME_MS: u64 = 20
+priv const CLOSE_MS: u64 = 200
+
+priv struct Request {
+    method: str,
+    target: str,
+    host: str,
+    tls: bool,
+    peer: str,
+    local: str,
+    authorization: str,
+    proof: Option<str>,
+    data: str,
+}
+
+priv fn deadline(ms: u64) -> u64 needs { std.sys.Clock } { http.read_deadline(std.sys.Clock.now(), ms) }
+
+priv fn internal() -> raktar_wire.ErrorPayload {
+    raktar_wire.ErrorPayload { tag: .InternalError, message: "The server could not complete the request." }
+}
+
+priv fn denied() -> raktar_wire.ErrorPayload {
+    raktar_wire.ErrorPayload { tag: .Unauthenticated, message: "The server could not authenticate this request." }
+}
+
+priv fn problem(tag: raktar_wire.ErrorTag, reason: str) -> raktar_wire.ErrorPayload {
+    raktar_wire.ErrorPayload {
+        tag, message: "The server could not complete the request.",
+        details: .{ reason: .Some(reason.clone()) },
+    }
+}
+
+priv fn failure(name: str, id: Option<str>, error: raktar_wire.ErrorPayload) -> Reply {
+    error_reply(name, id, error.tag, error.encode())
+}
+
+priv fn error_reply(name: str, id: Option<str>, tag: raktar_wire.ErrorTag, move payload: str) -> Reply {
+    let frame = raktar_wire.Envelope { kind: .Error, name: name.clone(), id: id.clone(), payload }
+    let .Ok(data) = try raktar_wire.encode_envelope(frame, .HttpReply) else {
+        return Reply { status: 500, close: true }
+    }
+    Reply { status: tag.http_status().to_u16(), body: data }
+}
+
+priv fn success(name: str, id: Option<str>, move payload: str) -> Reply {
+    let frame = raktar_wire.Envelope { kind: .Reply, name: name.clone(), id: id.clone(), payload }
+    match try raktar_wire.encode_envelope(frame, .HttpReply) {
+        .Ok(data) => Reply { body: data },
+        .Err(error) => failure(name, id, error),
+    }
+}
+
+priv fn early_reply(early: raktar_runtime.EarlyResponse, name: str) -> Reply {
+    let reply = failure(name, .None, .{ tag: .Unavailable, message: "The server is starting." })
+    reply.status = early.status.to_u16()
+    reply.headers.push((early.header.clone(), early.value.clone()))
+    reply
+}
+
+priv fn send_response(mut connection: raktar_transport.ServerConnection, move reply: Reply) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    reply.headers.push(("Connection", "close"))
+    if !reply.headers.any({ header => header.0 == "Cache-Control" }) {
+        reply.headers.push(("Cache-Control", "no-store"))
+    }
+    if !reply.headers.any({ header => header.0 == "Content-Type" }) {
+        reply.headers.push(("Content-Type", "application/json"))
+    }
+    let sent: Option<()> = try connection.write_response(deadline(WRITE_MS), reply.status, reply.headers, reply.body)
+    sent.is_some()
+}
+
+priv fn read_one(mut connection: raktar_transport.ServerConnection) -> raktar_transport.Request
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { raktar_transport.ProtocolError } {
+    try { connection.read_request(deadline(READ_MS))? } catch {
+        raktar_transport.ProtocolError.PayloadTooLarge => {
+            let error = raktar_wire.ErrorPayload { tag: .PayloadTooLarge, message: "The request exceeds the byte limit." }
+            if !send_response(mut connection, failure("unknown", .None, error)) { fail .Closed }
+            fail .PayloadTooLarge
+        },
+        raktar_transport.ProtocolError.InvalidRequest(status) => {
+            let reply = failure("unknown", .None, invalid())
+            reply.status = status
+            if !send_response(mut connection, move reply) { fail .Closed }
+            fail .InvalidRequest(status)
+        },
+        _ => fail .Closed,
+    }
+}
+
+priv fn single_credentials(headers: [(str, str)]) -> bool {
+    let seen = Set.new<str>()
+    for (name, _) in headers {
+        let key = std.text.ascii_lower_str(name)
+        if key == "host" || key == "authorization" || key == "dpop" {
+            if !seen.insert(key) { return false }
+        }
+    }
+    seen.contains("host")
+}
+
+priv fn route_request(link: Link, request: raktar_transport.Request, tls: bool, peer: str, local: str) -> Reply {
+    let method = http.method_name(request.method())
+    let target = request.target()
+    if !get_switch(link.flag).accepting {
+        let route = try raktar_wire.match_route(method, target)
+        return early_reply(link.early, if route is .Ok(found) { found.operation.clone() } else { "unknown" })
+    }
+    let .Ok(fields) = try request.headers() else { return failure("unknown", .None, invalid()) }
+    if target == raktar_tools.ENDPOINT_PATH || target.starts_with("/mcp?") {
+        let input = raktar_tools.Request {
+            method, peer_is_loopback: peer.starts_with("127.") || peer == "::1",
+            body: std.bytes.to_str(request.body()) ?? "",
+        }
+        for (name, value) in move fields { input.headers.push(raktar_tools.Header { name, value }) }
+        return ask_link(link, .Tools(move input))
+    }
+    if !single_credentials(fields) { return failure("unknown", .None, invalid()) }
+    let .Ok(data) = try std.bytes.to_str(request.body()) else { return failure("unknown", .None, invalid()) }
+    ask_link(link, .Http(Request {
+        method, target, tls, peer: peer.clone(), local: local.clone(), data,
+        host: request.header("Host") ?? "", authorization: request.header("Authorization") ?? "",
+        proof: request.header("DPoP"),
+    }))
+}
+
+priv fn serve_peer(move peer: Peer) needs { Workers } {
+    let Peer { connection, link, previews } = move peer
+    defer previews.release()
+    defer release_link(move link)
+    let remote = connection.peer.ip().text()
+    let local = connection.local.ip().text()
+    let .Ok(server) = try connection.plain() else { return }
+    let .Ok(request) = try read_one(mut server) else { return server.close() }
+    let reply = route_request(link, request, server.is_tls(), remote, local)
+    while reply.poll_ms > 0 && !closed_switch(link.flag) {
+        let connected = !(server.disconnected(deadline(reply.poll_ms)) ?? true)
+        reply = ask_link(link, .Continue(connected))
+        if !connected { return server.close() }
+    }
+    if reply.poll_ms > 0 { return server.close() }
+    if reply.read is .Some(plan) {
+        reply = provide { LatePreviews(previews.share()) } { host_read(plan, link.variables) }
+    }
+    if reply.upgrade {
+        let upgrade: Option<raktar_transport.WebSocket> = try server.upgrade(request, deadline(WRITE_MS))
+        if move upgrade is .Some(socket) { serve_socket(link, move socket) }
+        if !closed_switch(link.flag) && ask_link(link, .Close).close { return }
+        return
+    }
+    defer server.close()
+    if !reply.close && !send_response(mut server, move reply) { return }
+}
+
+priv fn read_socket(link: Link, mut socket: raktar_transport.WebSocket, wait_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { raktar_transport.ProtocolError } {
+    let frame = try { socket.next_frame(deadline(wait_ms))? } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return,
+        _ => fail .Closed,
+    }
+    if socket.is_closed() { fail .Closed }
+    if frame.opcode != http.WS_OPCODE_TEXT { return }
+    let .Ok(data) = try frame.payload.to_str() else { fail .MalformedFrame }
+    let reply = ask_link(link, .Frame(move data))
+    if !reply.body.is_empty() {
+        let sent: Option<()> = try socket.send_text(reply.body, deadline(WRITE_MS))
+        if sent.is_none() { fail .Closed }
+    }
+    if reply.close { fail .Closed }
+}
+
+priv fn serve_socket(link: Link, move socket: raktar_transport.WebSocket)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    defer socket.abort()
+    while !closed_switch(link.flag) {
+        let reply = ask_link(link, .Take)
+        if reply.close { break }
+        let idle = reply.body.is_empty()
+        if !idle {
+            let sent: Option<()> = try socket.send_text(reply.body, deadline(WRITE_MS))
+            if sent.is_none() { return }
+        }
+        if (try read_socket(link, mut socket, if idle { FRAME_MS } else { 1 })).is_err() { break }
+    }
+    if !socket.is_closed() {
+        let sent: Option<()> = try socket.send_close(deadline(CLOSE_MS))
+        if sent.is_none() { return }
+    }
+}

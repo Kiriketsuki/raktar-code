@@ -1,0 +1,73 @@
+namespace raktar_server
+
+priv fn test_service(home: str) -> Service needs { ServerHost }
+    fails { raktar_runtime.Failure, raktar_engine.EngineError } {
+    let launch = raktar_runtime.decode_start(options(home), .None)?
+    let config = raktar_engine.Startup {
+        root: home.clone(), path: launch.files.database.clone(), environment_id: "local",
+        now_ms: raktar_host.unix_millis(), source_id: "start",
+    }
+    let log = Journal {}
+    let engine = raktar_engine.open(config, mut log)?
+    open_service(move engine, move log, launch, "local", host_facts(VERSION))?
+}
+
+priv fn request_for(path: str, data: str, token: str = "", proof: Option<str> = .None) -> Request {
+    Request {
+        method: "POST", target: path.clone(), host: "EXAMPLE.LOCAL:80", tls: false,
+        peer: "127.0.0.1", local: "127.0.0.1", data: data.clone(), proof: proof.clone(),
+        authorization: if token.is_empty() { "" } else { "Bearer $token" },
+    }
+}
+
+priv fn place(queue: std.sync.Channel<Call>, id: u64, move request: Request) -> std.sync.Channel<Reply> {
+    queue_call(queue, id, .Http(move request))
+}
+
+priv fn queue_call(queue: std.sync.Channel<Call>, id: u64, move operation: Operation) -> std.sync.Channel<Reply> {
+    let channel = std.sync.Channel.new<Reply>(1)
+    let call = Call { id, operation, result: channel.sink() }
+    match queue.try_send(move call) {
+        .Ok(_) => (),
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            abandon(move item)
+            assert false
+        },
+    }
+    move channel
+}
+
+@timeout(secs: 60)
+test "02 E26 the writer sees both a remote start and a concurrent revoke before it spends the code" {
+    provide { ServerHost, AddressLookup.Empty } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let home = dir.path()
+        let service = test_service(home)?
+        defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+        let .Local(owner) = access(mut service, .VerifiedLocal(fresh_session()?))? else { fail invalid() }
+        let caller = raktar_sessions.Credentials { session_token: owner.session_token.clone() }
+        let .Invitation(offer) = access(mut service, invite(caller, "{}")?)? else { fail invalid() }
+        let path = "/v1/session/remote-start"
+        let data = body("remote-session-start", "{\"invitation_code\":\"${offer.invitation_code}\"}")?
+        let start = request_for(path, data, "", .Some(sign("POST", path)?))
+        let revoke = request_for("/v1/access/sessions/revoke-others", body("other-access-sessions-revoke", "{}")?, owner.session_token)
+        let queue = std.sync.Channel.new<Call>(3)
+        defer queue.close_drain(abandon)
+        let first = place(queue, 1, move revoke)
+        defer first.release()
+        let unrelated = queue_call(queue, 7, .Take)
+        defer unrelated.release()
+        let second = place(queue, 2, move start)
+        defer second.release()
+        let .Ok(call) = queue.try_recv() else { fail invalid() }
+        deliver_batch(mut service, queue, move call)
+        let .Ok(refused) = second.try_recv() else { fail invalid() }
+        assert refused.status == 401 && refused.body.contains("revoked-access")
+        let .Ok(accepted) = first.try_recv() else { fail invalid() }
+        assert accepted.status == 200
+        assert unrelated.try_recv() is .Ok(Reply { close: true, .. })
+        let retry = request_for(path, data, "", .Some(sign("POST", path)?))
+        assert handle_http(mut service, 3, retry).status == 401
+    }
+}

@@ -1,0 +1,68 @@
+namespace raktar_engine
+
+priv const CONVERSATION_KIND: str = "engine_conversation"
+
+/// The native ID belongs to the provider. Only the logical ID can enter a thread event.
+@derive(Eq, std.Json)
+pub struct ProviderConversation {
+    pub thread_id: str,
+    pub provider_id: str,
+    pub conversation_id: str,
+    pub native_id: str,
+}
+
+priv fn valid_conversation(value: ProviderConversation) -> bool {
+    let .Ok(logical) = try checked_id(value.conversation_id) else { return false }
+    let .Ok(thread) = try checked_id(value.thread_id) else { return false }
+    let .Ok(provider) = try checked_id(value.provider_id) else { return false }
+    logical == value.conversation_id && thread == value.thread_id && provider == value.provider_id &&
+        !value.native_id.is_empty()
+}
+
+pub fn Engine.conversation(engine: Engine, thread: str) -> Option<ProviderConversation> fails { EngineError } {
+    require_ready(engine.db)?
+    let key = checked_id(thread)?
+    let .Some(row) = engine.current.lookup(CONVERSATION_KIND, key) else { return .None }
+    let .Ok(value) = try std.json.decode<ProviderConversation>(row.record_text) else { fail EngineError.InvalidRecord }
+    if value.thread_id != key || !valid_conversation(value) { fail .InvalidRecord }
+    for record in engine.state.threads {
+        if record.thread_id == key && record.provider_id == value.provider_id && record.deleted_at.is_none() {
+            return .Some(value.clone())
+        }
+    }
+    .None
+}
+
+priv fn owns_conversation(engine: Engine, attempt: str, value: ProviderConversation, previous: Option<ProviderConversation>) -> bool {
+    for slot in engine.state.runs {
+        let run = slot.record
+        if run.thread_id != value.thread_id || run.provider_id != value.provider_id { continue }
+        if !(run.status is .Starting | .Running) { continue }
+        if run.current_attempt != .Some(attempt.clone()) { continue }
+        if slot.attempt is .Some(row) && row.provider_conversation_id == value.conversation_id { return true }
+        // A queued attempt can bind the conversation that opened while it waited.
+        return previous is .Some(old) && old.conversation_id == value.conversation_id
+    }
+    false
+}
+
+pub fn Engine.save_conversation<O: ?Discard + Observer>(
+    mut engine: Engine, id: str, now_ms: i64, attempt: str, value: ProviderConversation, mut observer: O,
+) fails { EngineError } {
+    require_ready(engine.db)?
+    if !valid_conversation(value) { fail .InvalidRequest }
+    let previous = engine.conversation(value.thread_id)?
+    if !owns_conversation(engine, attempt, value, previous) { fail .InvalidRequest }
+    if previous == .Some(value.clone()) { return }
+    let command = raktar_store.Command {
+        command_id: checked_id(id)?, command_name: "provider_conversation", target_kind: "thread",
+        target: value.thread_id.clone(), accepted_at: now_ms,
+    }
+    let row = raktar_store.ReadModel {
+        kind: CONVERSATION_KIND, key: value.thread_id.clone(), place: 0, updated_at: now_ms,
+        record_text: std.json.encode(value),
+    }
+    let batch = raktar_store.Commit { command, stored_reply: .Some("{}"), changes: [.Upsert(move row)] }
+    let _ = commit(mut engine, move batch)?
+    publish(engine, Publication {}, mut observer)
+}

@@ -1,0 +1,279 @@
+namespace raktar_server
+
+priv linear struct Backend {
+    port: raktar_engine.Attachment,
+    host: HostFacts,
+    requests: std.sync.Channel<Call>,
+    flag: Switch,
+    launch: raktar_runtime.Launch,
+    id: str,
+}
+
+priv struct Client {
+    id: u64,
+    grant: raktar_sessions.SocketGrant,
+    streams: raktar_streams.SocketStreams = raktar_streams.SocketStreams.new(),
+    subscriptions: Vec<Registration> = [],
+    closed: bool = false,
+}
+
+priv struct Journal {
+    ready: bool = false,
+    fatal: bool = false,
+    writer_closed: bool = false,
+    generation: i64 = -1,
+    changes: Vec<raktar_engine.Publication> = [],
+    warnings: Vec<raktar_engine.Warning> = [],
+    replies: Map<u64, Result<raktar_engine.Response, raktar_engine.EngineError>> =
+        Map.new<u64, Result<raktar_engine.Response, raktar_engine.EngineError>>(),
+}
+
+impl raktar_engine.Observer for Journal {
+    fn ready(mut log: Self, info: raktar_engine.Ready) {
+        log.ready = info.settings.foreign_keys == 1 && info.settings.journal_mode == "wal" &&
+            info.recovery.cancelled >= 0 && info.recovery.requeued >= 0 && info.recovery.unreadable >= 0
+    }
+
+    fn report(mut _log: Self, _step: raktar_engine.Migration) {}
+
+    fn warning(mut log: Self, problem: raktar_engine.Warning) { log.warnings.push(problem) }
+
+    fn publish(mut log: Self, generation: raktar_engine.Generation, change: raktar_engine.Publication) {
+        let next = generation.snapshot.cursor.generation
+        if next <= log.generation { log.fatal = true }
+        log.generation = next
+        log.changes.push(change.clone())
+    }
+}
+
+impl raktar_engine.Responses for Journal {
+    fn respond(mut log: Self, ticket: u64, move result: Result<raktar_engine.Response, raktar_engine.EngineError>) {
+        if result is .Err(.WorkerUnavailable) { log.writer_closed = true }
+        log.replies.insert(ticket, move result)
+    }
+}
+
+priv linear struct Service {
+    engine: raktar_engine.Engine,
+    inbox: raktar_engine.Inbox,
+    sender: raktar_engine.Sender,
+    log: Journal,
+    launch: raktar_runtime.Launch,
+    id: str,
+    folder: str,
+    machine: str,
+    version: str,
+    home: str,
+    records: Vec<raktar_messages.ProviderCheckResult> = [],
+    monitor: raktar_onboarding.Onboarding,
+    agents: Vec<raktar_provider.Agent>,
+    keys: Keys,
+    gateway: Gateway,
+    endpoint: raktar_provider.Endpoint,
+    attempts: Map<str, Attempt> = Map.new<str, Attempt>(),
+    replacements: Map<str, Replacement> = Map.new<str, Replacement>(),
+    due: Vec<str> = [],
+    configure_agents: bool = false,
+    checks: Vec<PendingCheck>,
+    startup: Option<raktar_streams.StartupReport> = .None,
+    clients: Vec<Client> = [],
+    live: Option<raktar_queries.EventBatch> = .None,
+    serial: u64 = 0,
+}
+
+priv fn submit_service(mut service: Service, move request: raktar_engine.Work) -> u64 fails { raktar_engine.EngineError } {
+    service.serial += 1
+    let item = raktar_engine.Submission { ticket: service.serial, request }
+    if service.sender.try_send(move item).is_err() { fail .WorkerUnavailable }
+    service.serial
+}
+
+priv fn result_service(mut service: Service, ticket: u64) -> raktar_engine.Response
+    needs { raktar_engine.Storage, std.sys.Stdio } fails { raktar_engine.EngineError } {
+    loop {
+        if service.log.replies.remove(ticket) is .Some(result) { return result? }
+        if !service.engine.step(mut service.inbox, mut service.log) { fail .WorkerUnavailable }
+        flush(mut service)
+    }
+}
+
+priv fn work_service(mut service: Service, move request: raktar_engine.Work) -> raktar_engine.Response
+    needs { raktar_engine.Storage, std.sys.Stdio } fails { raktar_engine.EngineError } {
+    let ticket = submit_service(mut service, move request)?
+    let result = result_service(mut service, ticket)?
+    if result is .Command(outcome) && !outcome.repeated { track_replacements(mut service, outcome.events) }
+    result
+}
+
+priv fn report_warnings(mut log: Journal) needs { std.sys.Stdio } {
+    for warning in log.warnings {
+        let text = match warning {
+            .RejectedSettings => "The server rejected the saved settings.",
+            .UnreadableHistory => "The server could not read part of the history.",
+            .DroppedBindings(_) => "The server skipped an invalid keyboard binding.",
+            .Values(_) => "The server could not clean up a private value.",
+        }
+        std.sys.Stdio.eprintln(text)
+    }
+    log.warnings.clear()
+}
+
+priv fn flush(mut service: Service) needs { std.sys.Stdio } {
+    report_warnings(mut service.log)
+    let changes = std.mem.replace(mut service.log.changes, [])
+    for change in changes {
+        for event in change.events {
+            if event.event_type == "project_created" || raktar_messages.is_setting_event(event.event_type) { continue }
+            if event.event_type == "activity_text_appended" || event.event_type == "activity_item_updated" { continue }
+            schedule(mut service, event.stream)
+        }
+        broadcast(mut service, change)
+    }
+}
+
+priv fn next_reply(mut service: Service, client: u64) -> Reply {
+    for entry in mut service.clients {
+        if entry.id != client || entry.closed { continue }
+        let .Ok(next) = try entry.streams.take() else { return Reply { close: true } }
+        return Reply { body: next ?? "" }
+    }
+    Reply { close: true }
+}
+
+priv fn close_socket(mut service: Service, client: u64) -> Reply needs { Workers } {
+    for index in 0..service.clients.len() {
+        if service.clients[index].id != client { continue }
+        let .Ok(entry) = try service.clients.swap_remove(index) else { break }
+        if (try access(mut service, .Close(entry.grant.access_session_id))) is .Err(error) {
+            if !service.log.writer_closed || error.tag != .Unavailable { service.log.fatal = true }
+        }
+        break
+    }
+    Reply {}
+}
+
+priv fn deliver(mut service: Service, move call: Call) needs { Workers, AddressLookup } {
+    let reply = match call.operation {
+        .Http(request) => handle_http(mut service, call.id, request),
+        .Tools(request) => open_tool(mut service, call.id, request),
+        .Continue(connected) => continue_tool(mut service, call.id, connected),
+        .Take => next_reply(mut service, call.id),
+        .Close => close_socket(mut service, call.id),
+        .Frame(data) => handle_frame(mut service, call.id, data),
+    }
+    if reply.check.take() is .Some(request) {
+        service.checks.push_linear(PendingCheck { call, request })
+        return
+    }
+    answer(move call, move reply)
+}
+
+priv fn serve_requests(mut service: Service, requests: std.sync.Channel<Call>, flag: Switch) -> bool
+    needs { Workers, raktar_onboarding.Native, AddressLookup } {
+    flush(mut service)
+    if !service.log.ready || service.log.fatal || !init_checks(mut service) { return false }
+    if (try resume_actions(mut service)).is_err() { return false }
+    flag.value.with_mutex { state => state.recovered = true }
+    let check = raktar_host.now_ns()
+    while !closed_switch(flag) {
+        poll_checks(mut service)
+        work_tick(mut service)
+        if service.log.fatal { return false }
+        // Stop closes the bridge to wake a pending writer request. A lost writer during service is a failure.
+        if service.log.writer_closed { return get_switch(flag).stop.is_some() }
+        if raktar_host.now_ns() >= check {
+            let _ = service.keys.store.expire_idle(reading(raktar_provider.Time.now()))
+            let expired = service.engine.expired_sockets(raktar_host.unix_millis())
+            for entry in mut service.clients {
+                if expired.contains(entry.grant.access_session_id) { entry.closed = true }
+            }
+            check = raktar_host.now_ns() + 100_000_000
+        }
+        match requests.recv_timeout(POLL_NS) {
+            .Ok(call) => {
+                if closed_switch(flag) {
+                    abandon(move call)
+                    break
+                }
+                deliver_batch(mut service, requests, move call)
+            },
+            .Err(.Closed) => break,
+            .Err(.Timeout) => continue,
+        }
+    }
+    true
+}
+
+priv fn start_engine(move port: raktar_engine.Attachment, launch: raktar_runtime.Launch, id: str,
+    host: HostFacts) -> Service needs { Workers, std.sys.Env } fails { raktar_engine.EngineError } {
+    let log = Journal {}
+    let engine = raktar_engine.attach(move port, mut log)?
+    open_service(move engine, move log, launch, id, host)?
+}
+
+priv fn open_service(move engine: raktar_engine.Engine, move log: Journal, launch: raktar_runtime.Launch, id: str,
+    host: HostFacts) -> Service needs { Workers, std.sys.Env } fails { raktar_engine.EngineError } {
+    errdefer {
+        if (try engine.close(mut log)).is_err() { std.sys.Stdio.eprintln("The writer could not close after startup failed.") }
+    }
+    let folder = try { std.sys.Fs.resolve(".")? } catch { _ => fail raktar_engine.EngineError.WorkerUnavailable }
+    let facts = raktar_runtime.machine_facts(std.os.target(), folder)
+    facts.hostname = host.hostname.clone()
+    let machine = raktar_runtime.display_name(.None, facts, { kind, end => raktar_runtime.query_machine(kind, end) })
+    let inbox = raktar_engine.Inbox.new(CAPACITY)?
+    errdefer inbox.release()
+    let sender = inbox.sender()
+    errdefer sender.release()
+    let saved = engine.saved_provider_check(LOCAL)?
+    let gateway = new_gateway()?
+    let base = raktar_onboarding.load_settings(.{ provider_id: LOCAL })
+    let home = user_home()
+    let monitor = try { raktar_onboarding.Onboarding.start(folder, home, base.settings, saved)? }
+        catch { _ => fail raktar_engine.EngineError.WorkerUnavailable }
+    Service {
+        engine, inbox, sender, log, launch: launch.clone(), id: id.clone(), home, folder, machine, version: host.version.clone(),
+        monitor, checks: Vec.new_linear<PendingCheck>(), agents: Vec.new_linear<raktar_provider.Agent>(),
+        keys: new_keys(id), gateway, endpoint: tool_endpoint(launch),
+    }
+}
+
+priv fn serve_backend(move backend: Backend) -> bool needs { Workers, AddressLookup } {
+    provide { std.sys.Env.Fixed(backend.host.variables.clone()) } { serve_configured(move backend) }
+}
+
+priv fn serve_configured(move backend: Backend) -> bool needs { Workers, std.sys.Env, AddressLookup } {
+    let Backend { port, requests, flag, launch, id, host } = move backend
+    provide { raktar_onboarding.WorkerChecks } {
+        operate(move port, move requests, move flag, launch, id, host)
+    }
+}
+
+priv fn operate(move port: raktar_engine.Attachment, move requests: std.sync.Channel<Call>, move flag: Switch,
+    launch: raktar_runtime.Launch, id: str, host: HostFacts) -> bool needs { Workers, raktar_onboarding.Native, AddressLookup } {
+    defer release_switch(move flag)
+    defer requests.close_drain(abandon)
+    let .Ok(service) = try start_engine(move port, launch, id, host) else {
+        if closed_switch(flag) { return true }
+        fail_server_switch(flag)
+        return false
+    }
+    let result = serve_requests(mut service, requests, flag)
+    if !result { fail_server_switch(flag) }
+    let limits = get_switch(flag).stop ?? raktar_host.Shutdown.start()
+    let stopped = stop_service(move service, limits)
+    result && stopped
+}
+
+priv fn stop_service(move service: Service, limits: raktar_host.Shutdown) -> bool needs { Workers, std.sys.Env } {
+    close_gateway(mut service)
+    let Service { engine, inbox, sender, log, monitor, checks, agents, keys, .. } = move service
+    close_checks(move checks)
+    let stopped = try monitor.stop()
+    let joined = close_workers(move agents, move keys, limits)
+    sender.release()
+    inbox.release()
+    let closed = try engine.close(mut log)
+    report_warnings(mut log)
+    if closed.is_err() { std.sys.Stdio.eprintln("The server could not close the writer.") }
+    !log.fatal && closed.is_ok() && stopped.is_ok() && joined
+}

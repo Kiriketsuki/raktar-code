@@ -1,0 +1,36 @@
+namespace raktar_engine
+
+priv const PROVIDER_CHECK_KIND: str = "engine_provider_check"
+
+priv fn check_key(provider: str) -> str fails { EngineError } {
+    let .Ok(id) = try raktar_messages.checked_provider_id(provider) else { fail EngineError.InvalidRequest }
+    if id != provider { fail .InvalidRequest }
+    id
+}
+
+// Onboarding validates the saved record and can recover from an unreadable result.
+pub fn Engine.saved_provider_check(engine: Engine, provider: str) -> Option<str> fails { EngineError } {
+    require_ready(engine.db)?
+    let key = check_key(provider)?
+    let .Some(row) = engine.current.lookup(PROVIDER_CHECK_KIND, key) else { return .None }
+    .Some(row.record_text.clone())
+}
+
+pub fn Engine.save_provider_check<O: ?Discard + Observer>(
+    mut engine: Engine, id: str, now_ms: i64, record: raktar_messages.ProviderCheckResult, mut observer: O,
+) fails { EngineError } {
+    require_ready(engine.db)?
+    let key = check_key(record.provider_id)?
+    let text = std.json.encode(record)
+    if engine.current.lookup(PROVIDER_CHECK_KIND, key) is .Some(old) && old.record_text == text { return }
+    let command = raktar_store.Command {
+        command_id: checked_id(id)?, command_name: "provider_check_result", target_kind: "environment",
+        target: engine.environment_id.clone(), accepted_at: now_ms,
+    }
+    let row = raktar_store.ReadModel {
+        kind: PROVIDER_CHECK_KIND, key, place: 0, updated_at: now_ms, record_text: text,
+    }
+    let batch = raktar_store.Commit { command, stored_reply: .Some("{}"), changes: [.Upsert(move row)] }
+    let _ = commit(mut engine, move batch)?
+    publish(engine, Publication {}, mut observer)
+}

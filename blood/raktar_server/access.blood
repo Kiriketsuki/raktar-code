@@ -1,0 +1,149 @@
+namespace raktar_server
+
+@derive(std.Json)
+priv struct Start {
+    startup_token: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct Join {
+    invitation_code: str,
+    scopes: Option<Vec<str>> = .None,
+    label: Option<str> = .None,
+    operating_system: Option<str> = .None,
+    device_kind: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct Renewal {
+    session_token: str,
+    scopes: Option<Vec<str>> = .None,
+}
+
+@derive(std.Json)
+priv struct Invitation {
+    label: Option<str> = .None,
+    scopes: Option<Vec<str>> = .None,
+}
+
+@derive(std.Json)
+priv struct InvitationId { invitation_id: str }
+
+@derive(std.Json)
+priv struct SessionId { access_session_id: str }
+
+priv fn decode<T: std.Json>(data: str) -> T fails { raktar_wire.ErrorPayload } {
+    try { std.json.decode<T>(data)? } catch { _ => fail invalid() }
+}
+
+priv fn fresh_id() -> str needs { std.sys.Random } fails { raktar_wire.ErrorPayload } {
+    let .Ok(id) = try raktar_crypto.uuid_v4() else { fail internal() }
+    id.text()
+}
+
+priv fn fresh_session() -> raktar_sessions.FreshSession needs { std.sys.Random } fails { raktar_wire.ErrorPayload } {
+    try { raktar_sessions.FreshSession.generate()? } catch { _ => fail internal() }
+}
+
+priv fn fresh_token() -> raktar_sessions.FreshToken needs { std.sys.Random } fails { raktar_wire.ErrorPayload } {
+    try { raktar_sessions.FreshToken.generate()? } catch { _ => fail internal() }
+}
+
+priv fn credentials(request: Request, socket: bool) -> raktar_sessions.Credentials fails { raktar_wire.ErrorPayload } {
+    let url = proof_url(request.tls, request.host, request.target, socket)?
+    let value = request.authorization
+    let split = value.find(" ") ?? value.len()
+    let scheme = std.text.ascii_lower_str(value[..split].clone())
+    let token = if (scheme == "bearer" || scheme == "dpop") && split < value.len() {
+        value[split + 1..].trim()
+    } else { "" }
+    raktar_sessions.Credentials { session_token: token, proof: request.proof.clone(), url }
+}
+
+priv fn join(request: Request, caller: raktar_sessions.Credentials, payload: str)
+    -> raktar_engine.AccessRequest needs { std.sys.Random } fails { raktar_wire.ErrorPayload } {
+    let input = decode<Join>(payload)?
+    let remote = raktar_sessions.RemoteStart {
+        invitation_code: input.invitation_code, url: caller.url.clone(), proof: caller.proof.clone(),
+        scopes: input.scopes, label: input.label, operating_system: input.operating_system,
+        device_kind: input.device_kind, ip_address: .Some(request.peer.clone()),
+    }
+    .Join(move remote, fresh_session()?, .Ordered)
+}
+
+priv fn invite(caller: raktar_sessions.Credentials, payload: str)
+    -> raktar_engine.AccessRequest needs { std.sys.Random } fails { raktar_wire.ErrorPayload } {
+    let input = decode<Invitation>(payload)?
+    let fresh = try { raktar_sessions.FreshInvitation.generate()? } catch { _ => fail internal() }
+    .Invite(caller.clone(), .{ label: input.label, scopes: input.scopes }, fresh)
+}
+
+priv fn access_request(launch: raktar_runtime.Launch, request: Request, route: raktar_wire.RouteMatch, payload: str)
+    -> raktar_engine.AccessRequest needs { std.sys.Random, std.sys.Clock } fails { raktar_wire.ErrorPayload } {
+    let caller = credentials(request, route.route == .Socket)?
+    match route.route {
+        .SessionStart => {
+            let input = decode<Start>(payload)?
+            let .Some(token) = input.startup_token else { fail denied() }
+            if token.is_empty() || !launch.accepts_token(token, raktar_host.unix_seconds()) { fail denied() }
+            .VerifiedLocal(fresh_session()?)
+        },
+        .RemoteSessionStart => join(request, caller, payload)?,
+        .SessionRenewal => {
+            let input = decode<Renewal>(payload)?
+            caller.session_token = input.session_token
+            .Renew(move caller, input.scopes, fresh_token()?)
+        },
+        .ConnectionPass => .Pass(move caller, fresh_token()?),
+        .Socket => .Open(.{ pass: route.query.pass.clone() ?? "", url: caller.url, proof: caller.proof }),
+        .OwnSessionRead => .Own(move caller),
+        .OwnSessionEnd => .End(move caller),
+        .AccessInvitationCreate => invite(caller, payload)?,
+        .AccessInvitationRevoke => .RevokeInvitation(move caller, decode<InvitationId>(payload)?.invitation_id),
+        .AccessSessionRevoke => .RevokeSession(move caller, decode<SessionId>(payload)?.access_session_id),
+        .OtherAccessSessionsRevoke => .RevokeOthers(move caller),
+        _ => .Authenticate(move caller, request.method.clone()),
+    }
+}
+
+priv fn engine_error(error: raktar_engine.EngineError) -> raktar_wire.ErrorPayload {
+    match error {
+        .Access(text) => raktar_wire.ErrorPayload.decode(text) ?? internal(),
+        .InactiveSession => denied(),
+        .Decision(cause) => {
+            let tag: raktar_wire.ErrorTag = match cause.error.tag {
+                .InvalidRequest => .InvalidRequest,
+                .NotFound => .NotFound,
+                .Conflict => .Conflict,
+                .ScopeDenied => .ScopeDenied,
+                .InternalError => .InternalError,
+            }
+            problem(tag, std.Name.name(cause.error.details.reason))
+        },
+        .InvalidRequest | .Codec(_) => invalid(),
+        .RejectedSettings => problem(.Conflict, "settings-file-rejected"),
+        .WorkerUnavailable => problem(.Unavailable, "writer-unavailable"),
+        _ => internal(),
+    }
+}
+
+priv fn access(mut service: Service, move request: raktar_engine.AccessRequest) -> raktar_engine.AccessReply
+    needs { Workers } fails { raktar_wire.ErrorPayload } {
+    let work = raktar_engine.Work.Access(fresh_id()?, raktar_host.unix_millis(), move request)
+    let result = try { work_service(mut service, move work)? } catch { e => fail engine_error(e) }
+    let .Access(reply) = move result else { fail internal() }
+    reply
+}
+
+priv fn response_payload(reply: raktar_engine.AccessReply) -> str fails { raktar_wire.ErrorPayload } {
+    match reply {
+        .Local(value) => std.json.encode(value),
+        .Remote(value) => std.json.encode(value),
+        .Pass(value) => std.json.encode(value),
+        .Invitation(value) => std.json.encode(value),
+        .Revoke(value) => std.json.encode(value),
+        .End(value) => std.json.encode(value),
+        .Own(value) => std.json.encode(value),
+        _ => fail internal(),
+    }
+}

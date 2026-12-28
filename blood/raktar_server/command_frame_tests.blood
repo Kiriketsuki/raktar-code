@@ -1,0 +1,60 @@
+namespace raktar_server
+
+@derive(Copy, std.Json)
+priv struct ClientCommit { cursor: raktar_wire.Cursor }
+
+priv fn client_command(id: str, body: raktar_messages.CommandBody)
+    -> str fails { raktar_messages.CodecError } {
+    raktar_messages.encode_command(.{ command_id: id.clone(), body: body.clone() })?
+}
+
+test "02 B9 B24 client commands require matching names ids and scopes" {
+    let visit = client_command("one", .RecordThreadVisit { thread_id: "t", visited_at: 17 })?
+    let frame = raktar_wire.Envelope { kind: .Command, id: .Some("one"), name: "visit-thread", payload: visit }
+    assert checked_input([.StateOperate], frame)?.body is .RecordThreadVisit { visited_at: 17, .. }
+    frame.id = .Some("two")
+    assert (try checked_input([.StateOperate], frame)) is .Err(raktar_wire.ErrorPayload { tag: .InvalidRequest, .. })
+    frame.name = "answer-approval-request"
+    frame.payload = client_command("two", .AnswerRequest { thread_id: "t", request_id: "r", decision: .Approve })?
+    assert checked_input([.StateOperate], frame)?.body is .AnswerRequest { decision: .Approve, .. }
+    frame.payload = client_command("two", .ResetServerSettings)?
+    assert (try checked_input([.StateOperate], frame)) is .Err(raktar_wire.ErrorPayload { tag: .InvalidRequest, .. })
+    frame.name = "stop-thread"
+    frame.payload = client_command("two", .ToolStopThread {
+        caller: .{ thread_id: "t", provider_id: "local" }, thread_id: "u", reason: .None,
+    })?
+    assert (try checked_input([.StateOperate], frame)) is .Err(raktar_wire.ErrorPayload { tag: .InvalidRequest, .. })
+    frame.name = "server-settings-reset"
+    frame.payload = client_command("two", .ResetServerSettings)?
+    assert (try checked_input([.SettingsUpdate], frame)) is .Err(raktar_wire.ErrorPayload { tag: .ScopeDenied, .. })
+    assert checked_input([.SettingsUpdate, .ProvidersConfigure], frame)?.body is .ResetServerSettings
+    frame.name = "server-settings-save"
+    frame.payload = r#"{"schema_version":99,"payload":{},"display_name":"invalid"}"#
+    assert (try checked_input([.SettingsUpdate], frame)).is_err()
+}
+
+@timeout(secs: 90)
+test "02 B9 B10 the client command frame commits with the wire cursor on loopback" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let token = desktop(port)?
+        let create = client_command("project", .CreateProject {
+            project_id: "work", title: "Project", workspace_root: dir.path().clone(),
+        })?
+        assert command(port, token, "create-project", create, "wrong", 400)?.contains("invalid-request")
+        assert command(port, token, "stop-thread", create, "project", 400)?.contains("invalid-request")
+        let data = command(port, token, "create-project", create, "project")?
+        let commit = std.json.decode<ClientCommit>(data)?
+        assert commit.cursor.sequence > 0 && data.contains("Project")
+        let update = client_command("display", .SaveServerSettings { display_name: .Some("New name") })?
+        assert command(port, token, "server-settings-save", update, "display")?.contains("New name")
+        let card = reply(get(port, "/v1/environment/card")?)?
+        let profile = std.json.decode<raktar_streams.EnvironmentProfile>(card.payload)?
+        assert profile.display_name == "New name" && !profile.platform.architecture.is_empty()
+        stop_child(mut child, dir.path())?
+    }
+}

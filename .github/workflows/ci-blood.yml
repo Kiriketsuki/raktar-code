@@ -41,7 +41,7 @@ concurrency:
 jobs:
   blood-linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,6 +105,14 @@ jobs:
           "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
           "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
+      - name: Build the environment server on Linux
+        working-directory: blood
+        shell: pwsh
+        run: |
+          $server = Join-Path $env:RUNNER_TEMP 'raktar-server'
+          blood build raktar_server.main -o $server
+          if ($LASTEXITCODE -ne 0) { throw 'Server build failed' }
+          "RAKTAR_SERVER_BIN=$server" >> $env:GITHUB_ENV
       - name: Run Blood tests
         working-directory: blood
         env:
@@ -113,10 +121,10 @@ jobs:
           set -euo pipefail
           # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
           # It also runs 53 crypto tests, 52 fake agent tests, 114 message tests and 67 store tests.
-          # The sessions package adds 73 tests.
+          # The sessions package adds 78 tests.
           # Run the ACP tests separately and in the workspace.
           # The host package adds 55 tests on Linux. The path package adds 57.
-          # The transport package adds 48 tests.
+          # The transport package adds 50 tests.
           # The core adds 132 tests.
           # The query package adds 77 tests.
           # The device package adds 139 tests.
@@ -127,8 +135,8 @@ jobs:
           host_tests=55
           git_tests=62
           store_tests=67
-          session_tests=73
-          runtime_tests=80
+          session_tests=78
+          runtime_tests=81
           tool_key_tests=45
           acp_tests=306
           provider_tests=120
@@ -138,14 +146,15 @@ jobs:
           query_tests=77
           tool_tests=91
           file_tests=61
-          transport_tests=48
+          transport_tests=50
           device_tests=139
           client_tests=321
           view_tests=238
           stream_tests=65
           value_tests=45
-          engine_tests=89
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + session_tests + host_tests + 57 + git_tests + transport_tests + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests + engine_tests))
+          engine_tests=93
+          server_tests=41
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + session_tests + host_tests + 57 + git_tests + transport_tests + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests + engine_tests + server_tests))
           run_tests() {
             local expected=$1
             shift
@@ -196,6 +205,7 @@ jobs:
             run_tests "$stream_tests" raktar_streams
             run_tests "$value_tests" raktar_values
             run_tests "$engine_tests" raktar_engine
+            run_tests "$server_tests" raktar_server
             # Native UI tests use the pinned host packages in a separate workspace.
             targets=()
             for manifest in */package.blood; do
@@ -320,7 +330,7 @@ jobs:
   blood-windows:
     if: inputs.test_filter == ''
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
@@ -393,6 +403,13 @@ jobs:
           "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
           "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
+      - name: Build the environment server on Windows
+        working-directory: blood
+        run: |
+          $server = Join-Path $env:RUNNER_TEMP 'raktar-server.exe'
+          blood build raktar_server.main -o $server
+          if ($LASTEXITCODE -ne 0) { throw 'Server build failed' }
+          "RAKTAR_SERVER_BIN=$server" >> $env:GITHUB_ENV
       - name: Run Windows package tests
         working-directory: blood
         run: |
@@ -427,13 +444,13 @@ jobs:
           if ($report -cne 'Passed 496 of 496 approval cases.') { throw 'Incomplete approval suite' }
           Test-BloodPackage raktar_messages 114
           Test-BloodPackage raktar_store 67
-          Test-BloodPackage raktar_runtime 78
+          Test-BloodPackage raktar_runtime 79
           Test-BloodPackage raktar_tool_keys 45
-          Test-BloodPackage raktar_sessions 73
+          Test-BloodPackage raktar_sessions 78
           Test-BloodPackage raktar_host 63
           Test-BloodPackage raktar_paths 62
           Test-BloodPackage raktar_git 62
-          Test-BloodPackage raktar_transport 48
+          Test-BloodPackage raktar_transport 50
           Test-BloodPackage raktar_tool_helper 60
           Test-BloodPackage raktar_launch 44
           Test-BloodPackage raktar_core 132
@@ -445,7 +462,8 @@ jobs:
           Test-BloodPackage raktar_view 238
           Test-BloodPackage raktar_streams 65
           Test-BloodPackage raktar_values 45
-          Test-BloodPackage raktar_engine 89
+          Test-BloodPackage raktar_engine 93
+          Test-BloodPackage raktar_server 41
       - name: Run native UI tests on Windows
         working-directory: blood
         env:

@@ -1,0 +1,79 @@
+namespace raktar_server
+
+@timeout(secs: 60)
+test "02 malformed requests version limits own session and local socket replacement" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let path = "/v1/session/start"
+        let bad = reply(post(port, path, "{")?, 400)?
+        assert bad.payload.contains("invalid-request")
+        let data = body("session-start", r#"{"startup_token":"bad"}"#)?
+        let version = data.replace("\"version\":1", "\"version\":2")
+        assert reply(post(port, path, version)?, 426)?.payload.contains("version-unsupported")
+        assert reply(post(port, path, data)?, 401)?.payload.contains("unauthenticated")
+        let token = desktop(port)?
+        let base = "GET /v1/session/own HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+        for field in ["HOST: other", "DPoP: a\r\ndpop: b", "Authorization: Bearer x\r\nauthorization: Bearer y"] {
+            assert raw_request(port, "$base$field\r\n\r\n")?.status == 400
+        }
+        let input = body("remote-session-start", "{}", "broken")?
+        let incomplete = reply(post(port, "/v1/session/remote-start", input)?, 400)?
+        assert incomplete.name == "remote-session-start" && incomplete.id == .Some("broken")
+        let own = reply(get(port, "/v1/session/own", token)?)?
+        assert std.json.decode<raktar_sessions.OwnReply>(own.payload)?.authenticated
+        let socket = open_socket(port, pass_for(port, token)?)?
+        defer socket.abort()
+        socket.send_ping([42], until())?
+        assert socket.next_event(until())? == .Some(.Pong([42]))
+        let other = desktop(port)?
+        assert other != token
+        assert socket.next_event(until())? is .Some(.Closed(_))
+        assert reply(get(port, "/v1/session/own", token)?)?.payload.contains("false")
+        assert reply(get(port, "/v1/providers/records", token)?, 401)?.payload.contains("unauthenticated")
+        let huge = "POST $path HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048577\r\n\r\n"
+        assert reply(raw_request(port, huge)?, 413)?.payload.contains("payload-too-large")
+        stop_child(mut child, dir.path())?
+    }
+}
+
+@timeout(secs: 90)
+test "02 B63 remote sessions accept an uppercase Host with the default port and spend each proof once" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let local = desktop(port)?
+        let issue = body("access-invitation-create", r#"{"scopes":["state-operate"]}"#)?
+        let offered = reply(post(port, "/v1/access/invitations", issue, local)?)?
+        let code = std.json.decode<raktar_sessions.InvitationReply>(offered.payload)?.invitation_code
+        let start = "/v1/session/remote-start"
+        let join = body("remote-session-start", "{\"invitation_code\":\"$code\"}")?
+        let grant = reply(signed_call(port, start, join, "", sign("POST", start)?)?)?
+        let token = std.json.decode<raktar_sessions.RemoteReply>(grant.payload)?.session_token
+        let history = "/v1/threads/missing/history"
+        let once = sign("GET", history, .Some(token.clone()))?
+        let denied = reply(signed_call(port, "$history?cursor=invalid", "", token, once)?, 403)?
+        assert denied.payload.contains("state-read") && !denied.payload.contains("unknown-thread")
+        let duplicate = reply(signed_call(port, history, "", token, once)?, 401)?
+        assert duplicate.payload.contains("proof-replayed")
+        let renew = "/v1/session/renew"
+        let renewal = body("session-renewal", "{\"session_token\":\"$token\"}")?
+        let changed = reply(signed_call(port, renew, renewal, "", sign("POST", renew)?)?)?
+        let fresh = std.json.decode<raktar_sessions.RemoteReply>(changed.payload)?.session_token
+        assert fresh != token
+        let own = "/v1/session/own"
+        let current = reply(signed_call(port, own, "", fresh, sign("GET", own, .Some(fresh.clone()))?)?)?
+        let id = std.json.decode<raktar_sessions.OwnReply>(current.payload)?.access_session_id ?? ""
+        assert !id.is_empty()
+        let revoke = body("access-session-revoke", "{\"access_session_id\":\"$id\"}")?
+        assert reply(post(port, "/v1/access/sessions/revoke", revoke, local)?)?.payload.contains("true")
+        assert reply(signed_call(port, own, "", fresh, sign("GET", own, .Some(fresh.clone()))?)?)?.payload.contains("false")
+        stop_child(mut child, dir.path())?
+    }
+}

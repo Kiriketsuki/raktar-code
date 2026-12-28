@@ -1,0 +1,88 @@
+namespace raktar_server
+
+priv fn body(name: str, payload: str, id: str = "test") -> str fails { raktar_wire.ErrorPayload } {
+    raktar_wire.encode_envelope(.{ kind: .Command, name: name.clone(), payload: payload.clone(), id: .Some(id.clone()) },
+        .HttpRequest)?
+}
+
+priv fn post(port: u16, path: str, data: str, token: str = "", proof: str = "") -> http.Reply
+    needs { ClientHost } fails { raktar_transport.ClientError } {
+    let call = raktar_transport.ClientRequest {
+        url: "http://127.0.0.1:$port$path", method: .Post, body: data.clone(), timeout_ms: IO_MS,
+    }
+    if !token.is_empty() { call.headers.push(("Authorization", "Bearer $token")) }
+    if !proof.is_empty() { call.headers.push(("DPoP", proof.clone())) }
+    raktar_transport.request(call)?
+}
+
+priv fn reply(response: http.Reply, status: u16 = 200) -> raktar_wire.Envelope
+    needs { std.sys.Stdio } fails { std.Malformed, raktar_wire.ErrorPayload } {
+    let result = raktar_wire.decode_envelope(http.body_text(response)?, .HttpReply)?
+    if response.status != status {
+        let code = if result.kind == .Error { raktar_wire.ErrorPayload.decode(result.payload)?.details.reason ?? "" } else { "" }
+        std.sys.Stdio.eprintln("${result.name} returned HTTP ${response.status} ($code). Expected $status.")
+        assert false
+    }
+    if status == 200 { assert result.kind == .Reply } else { assert result.kind == .Error }
+    result
+}
+
+priv fn desktop(port: u16) -> str needs { ClientHost }
+    fails { raktar_crypto.StartupError, std.Malformed, std.json.Bad, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let token = raktar_crypto.startup_token(TEST_SECRET, raktar_host.unix_seconds())?
+    let input = body("session-start", "{\"startup_token\":\"$token\"}")?
+    let output = reply(post(port, "/v1/session/start", input)?)?
+    let start = std.json.decode<raktar_sessions.LocalReply>(output.payload)?
+    assert start.scopes.len() == raktar_wire.STANDARD_GRANT_SCOPES.len()
+    start.session_token
+}
+
+priv fn pass_for(port: u16, token: str, proof: str = "") -> str needs { ClientHost }
+    fails { std.Malformed, std.json.Bad, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let input = body("connection-pass", "{}")?
+    let output = reply(post(port, "/v1/session/pass", input, token, proof)?)?
+    std.json.decode<raktar_sessions.PassReply>(output.payload)?.pass
+}
+
+priv fn open_socket(port: u16, pass: str, proof: str = "") -> raktar_transport.WebSocketClient
+    needs { ClientHost } fails { http.WsConnError } {
+    let headers: Vec<(str, str)> = []
+    if !proof.is_empty() { headers.push(("DPoP", proof.clone())) }
+    raktar_transport.connect_websocket("ws://127.0.0.1:$port/v1/socket?pass=$pass", headers, IO_MS)?
+}
+
+priv fn until() -> u64 needs { std.sys.Clock } { http.read_deadline(std.sys.Clock.now(), IO_MS) }
+
+priv fn raw_request(port: u16, text: str) -> http.Reply
+    needs { ClientHost } fails { std.sys.IoError, http.BadReply, http.BodyTooLarge } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    let peer = http.Socket.from_fd(move fd)?
+    defer peer.close()
+    let bytes = std.bytes.Bytes.new()
+    let deadline = until()
+    try {
+        peer.write_all(text, deadline)?
+        while peer.read(mut bytes, 4096, deadline)? > 0 { assert bytes.len() <= 65_536 }
+    } catch {
+        _ => fail std.sys.io(.Other { code: 1 }, "loopback"),
+    }
+    http.parse_reply(bytes.view_of(), false)?
+}
+
+priv fn signed_call(port: u16, path: str, data: str, token: str, proof: str) -> http.Reply
+    needs { ClientHost } fails { std.sys.IoError, http.BadReply, http.BodyTooLarge } {
+    let method = if data.is_empty() { "GET" } else { "POST" }
+    let head = "$method $path HTTP/1.1\r\nHost: EXAMPLE.Local:80\r\nConnection: close\r\n"
+    head.push("DPoP: $proof\r\n")
+    if !token.is_empty() { head.push("Authorization: DPoP $token\r\n") }
+    head.push("Content-Type: application/json\r\nContent-Length: ${data.len()}\r\n\r\n$data")
+    raw_request(port, head)?
+}
+
+priv fn sign(method: str, path: str, token: Option<str> = .None) -> str
+    needs { std.sys.Clock, std.sys.Random } fails { raktar_crypto.ProofError, std.os.Errno } {
+    let key: [u8; 32] = [0; 32]
+    key[31] = 3
+    let target = raktar_crypto.ProofTarget { htm: method.clone(), htu: "http://example.local$path" }
+    raktar_crypto.fresh_proof(key, target, raktar_host.unix_seconds(), token)?
+}

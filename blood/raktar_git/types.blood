@@ -1,5 +1,7 @@
 namespace raktar_git
 
+pub bundle WorkerQueries = { SystemGit }
+
 pub bundle GitHost = {
     raktar_paths.NativePaths, raktar_host.ProcessHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live,
     SystemGit,

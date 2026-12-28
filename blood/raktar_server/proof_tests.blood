@@ -1,0 +1,23 @@
+namespace raktar_server
+
+test "02 B63 normalize the observed authority and keep the signed path bytes" {
+    assert proof_url(false, "EXAMPLE.Local:80", "/v1/session/remote-start?join=1#top")? ==
+        "http://example.local/v1/session/remote-start"
+    assert proof_url(true, "EXAMPLE.Local:443", "/v1/threads/A%2Fb/history?cursor=old")? ==
+        "https://example.local/v1/threads/A%2Fb/history"
+    assert proof_url(true, "[FD00::AB]:443", "/v1/session/own#part")? == "https://[fd00::ab]/v1/session/own"
+}
+
+test "02 B89 keep nondefault ports and omit the socket pass from the signed address" {
+    assert proof_url(false, "HOST:80", "/v1/socket?pass=secret", true)? == "ws://host/v1/socket"
+    assert proof_url(true, "HOST:443", "/v1/socket?pass=secret", true)? == "wss://host/v1/socket"
+    assert proof_url(false, "HOST:443", "/v1/socket?pass=secret")? == "http://host:443/v1/socket"
+    assert proof_url(true, "HOST:80", "/v1/socket?pass=secret")? == "https://host:80/v1/socket"
+    assert proof_url(false, "LOCALHOST:28173", "/v1/socket")? == "http://localhost:28173/v1/socket"
+}
+
+test "02 B63 reject an empty or ambiguous authority before checking a proof" {
+    for host in ["", ":80", "user@host", "a/b", "host?x", "host#x", "host:port", "a:0", "a:65536", "a b", "a:8:9"] {
+        assert (try proof_url(false, host, "/v1/session/own")).is_err()
+    }
+}

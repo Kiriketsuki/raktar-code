@@ -1,0 +1,36 @@
+namespace raktar_engine
+
+test "06 B36 a saved provider check survives reopen without adding an event" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let check = raktar_messages.ProviderCheckResult {
+            provider_id: "local", status: .Ready, found: true, sign_in_status: .Unknown, checked_at: 2,
+            version: .Some("1"), models: [.{ id: "small", name: "Small" }],
+        }
+        let log = Trace {}
+        let _ = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let initial = log.generations.len()
+            let events = log.events.len()
+            assert writer.saved_provider_check("local")?.is_none()
+            writer.save_provider_check("checked", 2, check, mut log)?
+            writer.save_provider_check("same", 3, check, mut log)?
+            assert writer.record("same")?.is_none() && writer.saved_provider_check("other")?.is_none()
+            assert log.generations.len() == initial + 1 && log.events.len() == events
+            check.checked_at = 4
+            check.version = .Some("2")
+            writer.save_provider_check("fresh", 4, check, mut log)?
+            assert log.generations.len() == initial + 2 && log.events.len() == events
+        }
+        let after = Trace {}
+        let reopened = open(boot(dir.path(), 5), mut after)?
+        defer reopened.close(mut after)?
+        let .Some(saved) = reopened.saved_provider_check("local")? else { fail EngineError.InvalidRecord }
+        assert std.json.decode<raktar_messages.ProviderCheckResult>(saved)? == check
+        check.provider_id = ""
+        assert (try reopened.save_provider_check("bad", 6, check, mut after)) is .Err(.InvalidRequest)
+        assert reopened.saved_provider_check("local")? == .Some(saved)
+    }
+}

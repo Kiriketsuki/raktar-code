@@ -33,7 +33,7 @@ priv fn has_gap(page: raktar_store.EventPage, target: ReplayTarget, after_seq: i
     false
 }
 
-priv fn replay_page(page: raktar_store.EventPage, target: ReplayTarget, after_seq: i64) -> Replay
+pub fn replay_page(page: raktar_store.EventPage, target: ReplayTarget, after_seq: i64) -> Replay
     fails { QueryError } {
     let cap = window(target)
     if after_seq < page.replay_boundary || after_seq > page.latest_sequence || page.events.len() > cap.count {

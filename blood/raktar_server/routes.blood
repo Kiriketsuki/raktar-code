@@ -1,0 +1,56 @@
+namespace raktar_server
+
+priv fn input_frame(request: Request, route: raktar_wire.RouteMatch)
+    -> raktar_wire.Envelope fails { raktar_wire.ErrorPayload } {
+    if request.method == "GET" && request.data.is_empty() {
+        return raktar_wire.Envelope { kind: .Command, id: .None, name: route.operation.clone(), payload: "{}" }
+    }
+    let frame = raktar_wire.decode_envelope(request.data, .HttpRequest)?
+    if frame.kind != .Command { fail invalid() }
+    if route.route == .Commands {
+        if frame.id.is_none() { fail invalid() }
+    } else if frame.name != route.operation { fail invalid() }
+    frame
+}
+
+priv fn provider_records(service: Service) -> str {
+    let value = std.json.Writer.new()
+    value.begin_object()
+    value.field("records", service.records)
+    value.end_object()
+    value.finish()
+}
+
+priv fn dispatch(mut service: Service, client: u64, request: Request, route: raktar_wire.RouteMatch,
+    input: raktar_wire.Envelope) -> Reply needs { Workers } fails { raktar_wire.ErrorPayload } {
+    if route.route == .EnvironmentCard { return success(input.name, input.id, environment_card(service)?) }
+    let operation = access_request(service.launch, request, route, input.payload)?
+    let auth = access(mut service, move operation)?
+    if auth is .Socket(grant) {
+        service.clients.push(Client { id: client, grant: grant.clone() })
+        return Reply { upgrade: true }
+    }
+    if auth is .Principal(caller) {
+        if route.required_scope is .Some(scope) { raktar_sessions.check_scope(caller.scopes, scope)? }
+        if route.route == .HistoryPage { return history(mut service, caller, route, input)? }
+        if route.route == .Commands { return perform_command(mut service, caller, input)? }
+        if route.route == .ProviderRecordRead { return success(input.name, input.id, provider_records(service)) }
+        if route.route is .RepositoryStateRead | .FileContentRead | .FileDiffRead {
+            return plan_read(mut service, caller, route.route, input)?
+        }
+        fail problem(.NotFound, "unknown-route")
+    }
+    success(input.name, input.id, response_payload(auth)?)
+}
+
+priv fn handle_http(mut service: Service, client: u64, request: Request) -> Reply needs { Workers } {
+    let route = try { raktar_wire.match_route(request.method, request.target)? } catch {
+        error => return failure("unknown", .None, error),
+    }
+    let input = try { input_frame(request, route)? } catch {
+        error => return failure(route.operation, .None, error),
+    }
+    try { dispatch(mut service, client, request, route, input)? } catch {
+        error => failure(input.name, input.id, error),
+    }
+}

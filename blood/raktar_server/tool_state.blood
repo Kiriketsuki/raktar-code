@@ -1,0 +1,57 @@
+namespace raktar_server
+
+priv fn public_provider(record: raktar_messages.ProviderCheckResult) -> raktar_tools.Provider {
+    raktar_tools.Provider {
+        provider: record.provider_id.clone(), driver: "acp", enabled: record.status != .Disabled,
+        found: record.found, status: record.status, sign_in: record.sign_in_status,
+        models: record.models.clone(), modes: record.permission_modes.clone() ?? [],
+    }
+}
+
+priv fn tool_snapshot(service: Service, intent: raktar_tools.Intent) -> raktar_tools.Snapshot
+    fails { raktar_tools.Failure } {
+    let .Ok(rows) = try projections(service) else { fail raktar_tools.endpoint_fault() }
+    let data = raktar_tools.Snapshot { environment_id: service.id.clone(), projects: move rows.projects }
+    for record in service.records { data.providers.push(public_provider(record)) }
+    let index = Map.new<str, u64>()
+    for record in move rows.threads {
+        index.insert(record.thread_id.clone(), data.threads.len())
+        data.threads.push(raktar_tools.ThreadState { record })
+    }
+    for run in move rows.runs {
+        let .Some(i) = index.lookup_str(run.thread_id) else { continue }
+        if run.status is .Preparing | .Starting | .Running {
+            data.threads[i].stop_requested = run.stopped_by.is_some()
+            data.threads[i].turn_running = run.status == .Running
+        }
+        data.threads[i].runs.push(move run)
+    }
+    for pending in rows.requests {
+        if pending.status == .Pending && index.lookup_str(pending.thread_id) is .Some(i) {
+            data.threads[i].requests_pending += 1
+        }
+    }
+    for item in move rows.items {
+        let .Some(i) = index.lookup_str(item.thread_id) else { continue }
+        data.threads[i].items_total += 1
+        if intent is .Thread(query) && query.thread_id == item.thread_id { data.threads[i].items.push(move item) }
+    }
+    data
+}
+
+priv fn tool_failure(cause: raktar_messages.ErrorReason) -> raktar_tools.Failure {
+    match cause {
+        .UnknownThread => raktar_tools.failure(.AbsentThread, "The thread was not found."),
+        .UnknownRun => raktar_tools.failure(.AbsentRun, "The run was not found."),
+        .UnknownProvider => raktar_tools.failure(.ProviderNotUsable, "The provider is unavailable."),
+        .UnknownModel => raktar_tools.failure(.ModelNotOffered, "The provider does not offer this model."),
+        .PermissionLimitExceeded => raktar_tools.failure(.PermissionAboveLimit, "The permission exceeds the caller limit."),
+        .PolicyLimitExceeded => raktar_tools.failure(.WorkStyleAboveLimit, "The work style exceeds the caller limit."),
+        .InactiveCaller => raktar_tools.failure(.CallerInactive, "The caller has no active run."),
+        .RepeatConflict => raktar_tools.failure(.RepeatConflict, "The repeat ID belongs to another target."),
+        .SteerUnavailable | .StopRequested | .PendingQuestion =>
+            raktar_tools.failure(.CannotSteer, "The current turn cannot accept a steer."),
+        .InvalidField | .UnknownProject => raktar_tools.failure(.InvalidCall, "Check the call arguments."),
+        _ => raktar_tools.endpoint_fault(),
+    }
+}

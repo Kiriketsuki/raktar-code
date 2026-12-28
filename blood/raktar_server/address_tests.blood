@@ -1,0 +1,40 @@
+namespace raktar_server
+
+priv layer ChangingAddresses: AddressLookup {
+    let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+
+    fn reported(port: u16) -> Vec<raktar_streams.ReportedAddress> {
+        count.with { value =>
+            value += 1
+            [raktar_streams.ReportedAddress { address: "http://10.0.0.$value:$port/", class: .LocalNetwork }]
+        }
+    }
+}
+
+test "18 B28 the environment reads addresses at subscribe and once more after the snapshot" {
+    provide { ServerHost, ChangingAddresses } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let service = test_service(dir.path())?
+        defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+        let client = Client { id: 1, grant: .{ access_session_id: "owner", scopes: [.StateRead] } }
+        let frame = raktar_wire.Envelope { kind: .Subscribe, name: "environment", id: .Some("e"), payload: "{}" }
+        subscription(mut service, mut client, frame)?
+        let local = client.streams.take()? ?? ""
+        assert local.contains("\"reported_addresses\":[]") && client.streams.take()?.is_none()
+        // No socket is bound here. Supply a network mode launch to the in-process subscription.
+        service.launch.bind_host = "network"
+        client.streams.unsubscribe("e")
+        subscription(mut service, mut client, frame)?
+        let initial = client.streams.take()? ?? ""
+        let late = client.streams.take()? ?? ""
+        assert initial.contains("10.0.0.1:") && !initial.contains("10.0.0.2:")
+        assert late.contains("reported-addresses") && late.contains("10.0.0.2:")
+        assert client.streams.take()?.is_none()
+        client.streams.unsubscribe("e")
+        subscription(mut service, mut client, frame)?
+        assert (client.streams.take()? ?? "").contains("10.0.0.3:")
+        assert (client.streams.take()? ?? "").contains("10.0.0.4:")
+        assert client.streams.take()?.is_none()
+    }
+}

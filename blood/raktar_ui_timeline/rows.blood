@@ -1,0 +1,168 @@
+namespace raktar_ui_timeline
+
+priv const MILLIS_PER_SECOND: i64 = 1_000
+priv const SECONDS_PER_MINUTE: i64 = 60
+priv const MINUTES_PER_HOUR: i64 = 60
+priv const HOURS_PER_DAY: i64 = 24
+
+priv fn duration(ms: i64) -> str {
+    let seconds = std.num.max(0i64, ms) / MILLIS_PER_SECOND
+    let minutes = seconds / SECONDS_PER_MINUTE
+    let hours = minutes / MINUTES_PER_HOUR
+    if hours > 0 { return "${hours}h ${minutes % MINUTES_PER_HOUR}m" }
+    if minutes > 0 { return "${minutes}m ${seconds % SECONDS_PER_MINUTE}s" }
+    "${seconds}s"
+}
+
+priv fn two(value: i64) -> str { if value < 10 { "0$value" } else { "$value" } }
+
+priv fn timestamp(ms: i64) -> str {
+    let minutes = std.num.max(0i64, ms) / MILLIS_PER_SECOND / SECONDS_PER_MINUTE
+    let hours = (minutes / MINUTES_PER_HOUR) % HOURS_PER_DAY
+    "${two(hours)}:${two(minutes % MINUTES_PER_HOUR)} UTC"
+}
+
+priv fn fold_id(key: raktar_view.FoldKey) -> str {
+    match key {
+        .Run(id) => "run-$id",
+        .Attempt(id) => "attempt-$id",
+        .Group(id) => "group-$id",
+        .Item(id) => "item-$id",
+        .Segment { run_id, message_id } => "part-${run_id.len()}-$run_id-$message_id",
+    }
+}
+
+priv fn row_id(record: raktar_view.TimelineRow) -> str {
+    if record.toggle is .Some(key) { return fold_id(key) }
+    match record.kind {
+        .Message(message) => "message-${message.message_id}",
+        .WorkTime(_) => "work-${record.run_id}",
+        .Interrupted { .. } => "stop-${record.run_id}",
+        .Activity(_) => "activity-${record.run_id}",
+        _ => "item-${record.item_id}",
+    }
+}
+
+// A clock tick or another streamed item must not parse the entire conversation again.
+priv fn message_document(state: Timeline, src: TimelineSource, prior: Option<u64>,
+    message: raktar_view.MessageRow, user: bool) -> Document {
+    if prior is .Some(i) && state.windows == src.machine.windows {
+        let previous = state.rows[i]
+        if previous.document.links.is_empty() && !previous.document.blocks.is_empty() &&
+            previous.record.kind is .Message(old) && old.text == message.text && old.role == message.role {
+            return previous.document.clone()
+        }
+    }
+    markdown(message.text, src, user)
+}
+
+priv fn message_row(mut row: Row, message: raktar_view.MessageRow, state: Timeline, src: TimelineSource,
+    index: Option<u64>, prior: Option<u64>) {
+    let user = message.role is .User
+    row.heading = if user { "You" } else { "Raktar Code" }
+    row.mark = match row.record.status {
+        .Failed => "Failed", .Cancelled => "Cancelled", .Interrupted => "Interrupted", _ => "",
+    }
+    if user { row.time = timestamp(row.record.at) }
+    if message.agent is .Some(agent) {
+        row.icon = "↗"
+        row.heading = agent.sender.clone()
+        row.label = "${agent.sender} · ${agent.summary}"
+        row.open = state.senders.contains(row.id)
+        if !row.open { return }
+        if agent.target is .Some(target) { row.jump = .Some(.Navigate { route: target.route(), change: .Push }) }
+    }
+    if message.empty_response {
+        row.label = "The agent returned an empty response."
+    } else {
+        row.document = message_document(state, src, prior, message, user)
+        if (message.can_copy || user) && !message.text.is_empty() { row.copy = .Some(message.text.clone()) }
+    }
+    if !user && !message.streaming && row.record.status is .Completed && (message.can_copy || message.empty_response) {
+        let time = if index is .Some(i) { src.timeline.items[i].updated_at } else { row.record.at }
+        row.time = timestamp(time)
+    }
+}
+
+priv fn note_label(note: raktar_view.ActivityNote) -> str {
+    if note is .Starting { "Starting" } else { "Working" }
+}
+
+priv fn status_row(mut row: Row) {
+    match row.record.kind {
+        .WorkTime(ms) => row.label = "Working · ${duration(ms)}",
+        .RunFold(fold) => {
+            let name = if fold.interrupted { "Stopped" } else { "Worked" }
+            row.label = "$name for ${duration(fold.duration_ms)}"
+        },
+        .AttemptFold(_) => row.label = "A message cut this work",
+        .Activity(note) => {
+            row.label = note_label(note)
+            row.mark = "Active"
+        },
+        .Interrupted { maker, reason } => {
+            row.mark = "Stopped"
+            row.label = if maker is .Agent { "An agent stopped the run" } else { "A person stopped the run" }
+            if reason is .Some(text) && !text.is_empty() { row.label.push(" · $text") }
+        },
+        .Error { label, reason } => {
+            row.mark = "Failed"
+            row.label = "$label · $reason"
+        },
+        .Notice(text) => {
+            row.mark = "Warning"
+            row.label = text.clone()
+        },
+        .Waiting(_) => row.label = "Waiting for approval",
+        _ => (),
+    }
+}
+
+priv fn project_one(state: Timeline, src: TimelineSource, record: raktar_view.TimelineRow,
+    items: Map<str, u64>, all: raktar_view.Timeline, position: u64, prior: Option<u64>) -> Row {
+    let row = Row { id: row_id(record), record: record.clone() }
+    if record.toggle is .Some(key) { row.open = state.memory.open_folds.contains(key) }
+    let index = items.lookup(record.item_id)
+    match record.kind {
+        .Message(message) => message_row(mut row, message, state, src, index, prior),
+        .Tool(tool) => tool_row(mut row, tool, src, index),
+        .Group(group) => group_row(mut row, group, src, items, all, position),
+        .Plan(plan) => plan_row(mut row, plan, src, index),
+        _ => status_row(mut row),
+    }
+    if row.speech.is_empty() { row.speech = row.label.clone() }
+    row
+}
+
+priv fn project_rows(mut state: Timeline, src: TimelineSource) {
+    let all = raktar_view.timeline(src.timeline)
+    let items = Map.new<str, u64>()
+    for i in 0..src.timeline.items.len() {
+        let item = src.timeline.items[i]
+        if item.thread_id == src.timeline.key.thread_id { items.insert(item.item_id.clone(), i) }
+    }
+    let prior = Map.new<str, u64>()
+    for i in 0..state.rows.len() { prior.insert(state.rows[i].id.clone(), i) }
+    let rows: Vec<Row> = []
+    let senders: Vec<str> = []
+    for i in 0..all.rows.len() {
+        let record = all.rows[i]
+        if !record.shows(state.memory.open_folds) { continue }
+        let previous = prior.lookup(row_id(record))
+        let row = project_one(state, src, record, items, all, i, previous)
+        if record.kind is .Message(message) && message.agent.is_some() && row.open {
+            senders.push(row.id.clone())
+        }
+        if previous is .Some(old) {
+            row.revision = state.rows[old].revision
+            if state.rows[old] != row { row.revision = serial(mut state) }
+        } else { row.revision = serial(mut state) }
+        rows.push(move row)
+    }
+    if state.selection is .Some(active) && !rows.any({ row => row.revision == active.revision }) {
+        state.selection = .None
+    }
+    state.windows = src.machine.windows
+    state.senders = move senders
+    state.rows = move rows
+}

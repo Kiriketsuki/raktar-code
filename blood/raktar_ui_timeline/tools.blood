@@ -1,0 +1,102 @@
+namespace raktar_ui_timeline
+
+priv fn tool_status(state: raktar_view.ToolState) -> str {
+    match state {
+        .Running => "Running", .Completed => "Completed", .Stopped => "Stopped",
+        .Failed => "Failed", .Declined => "Declined",
+    }
+}
+
+priv fn tool_icon(tool: raktar_view.ToolRow) -> str {
+    match tool.kind {
+        .Reasoning => "…", .Command => ">_", .FileChange => "±",
+        .Search => "⌕", .WebSearch => "◎", .Request => "?", _ => "◇",
+    }
+}
+
+priv fn read_label(mut row: Row, src: TimelineSource, tool: raktar_view.ToolRow) {
+    for read in src.reads {
+        if read.item_id != row.record.item_id { continue }
+        let result = raktar_view.thread_read(read.key, tool.label, tool.state, src.timeline.catalogs)
+        row.label = "Read · ${result.title} · ${tool_status(result.state)}"
+        row.jump = result.intent.clone()
+        return
+    }
+}
+
+priv fn add_detail(mut row: Row, name: str, value: std.json.Value) {
+    if value is .Null { return }
+    let text = if value is .Str(words) { words.clone() } else { std.json.encode(value) }
+    if !text.is_empty() { row.details.push("$name · ${raktar_view.command_text(text)}") }
+}
+
+priv fn tool_row(mut row: Row, tool: raktar_view.ToolRow, src: TimelineSource, index: Option<u64>) {
+    row.icon = tool_icon(tool)
+    row.label = raktar_view.command_text(tool.label)
+    if tool.active && !(row.record.status is .Pending | .Waiting) { row.mark = "Active" }
+    else if tool.state is .Failed | .Declined | .Stopped { row.mark = tool_status(tool.state) }
+    let .Some(i) = index else { return }
+    let item = src.timeline.items[i]
+    let text = item.body.text.clone() ?? ""
+    if tool.kind is .Reasoning && !tool.thought.is_empty() { row.label = tool.thought.clone() }
+    if tool.kind is .Command && !text.is_empty() { row.label = raktar_view.command_text(text) }
+    if tool.kind is .Request { row.label = "Approval · ${row.label}" }
+    read_label(mut row, src, tool)
+    if !row.open { return }
+    if tool.kind is .Reasoning { row.document = markdown(text, src, false) }
+    else if !text.is_empty() { row.details.push(raktar_view.command_text(text)) }
+    add_detail(mut row, "Input", item.body.input)
+    add_detail(mut row, "Output", item.body.output)
+    row.files = raktar_view.changed_files(src.timeline.key, item)
+}
+
+priv fn plan_row(mut row: Row, plan: raktar_view.PlanSummary, src: TimelineSource, index: Option<u64>) {
+    row.label = "${plan.done} of ${plan.total}"
+    if plan.current is .Some(text) { row.label.push(" · $text") }
+    if !row.open { return }
+    let .Some(i) = index else { return }
+    for step in src.timeline.items[i].body.steps {
+        let label = match step.status {
+            .Completed => "Completed", .Pending => "Pending", .Running => "Running",
+        }
+        row.details.push("$label · ${step.text}")
+    }
+}
+
+priv fn tail_row(all: raktar_view.Timeline, position: u64, group: raktar_view.ToolGroup) -> Option<u64> {
+    let key = all.rows[position].toggle
+    let .Some(parent) = key else { return .None }
+    let last: Option<u64> = .None
+    for i in position + 1..all.rows.len() {
+        if !all.rows[i].parents.contains(parent) { break }
+        if group.active_item is .Some(id) && id == all.rows[i].item_id { return .Some(i) }
+        last = .Some(i)
+    }
+    if last is .Some(i) && i + 1 < all.rows.len() && all.rows[i + 1].kind is .Activity(_) &&
+        all.rows[i + 1].run_id == all.rows[position].run_id &&
+        group.trailing is .Stopped | .Declined { return .Some(i) }
+    .None
+}
+
+priv fn group_row(mut row: Row, group: raktar_view.ToolGroup, src: TimelineSource,
+    items: Map<str, u64>, all: raktar_view.Timeline, position: u64) {
+    row.speech = group.speech()
+    let visible = group.clone()
+    visible.trailing = .Completed
+    row.label = visible.speech()
+    if group.activity is .Some(note) {
+        row.label = note_label(note)
+        row.mark = "Active"
+        return
+    }
+    let .Some(i) = tail_row(all, position, group) else { return }
+    let target = all.rows[i]
+    let .Tool(tool) = target.kind else { return }
+    let last = Row { id: row_id(target), record: target.clone() }
+    tool_row(mut last, tool, src, items.lookup(target.item_id))
+    row.label = last.label.clone()
+    row.icon = last.icon.clone()
+    row.mark = if group.active_item.is_some() { "Active" } else { last.mark.clone() }
+    if !group.thought.is_empty() && tool.kind != .Reasoning { row.label = "${group.thought}\n${row.label}" }
+    row.speech = "${row.label} · ${row.speech}"
+}

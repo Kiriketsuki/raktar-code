@@ -1,0 +1,123 @@
+namespace raktar_ui_timeline
+
+@derive(Copy, Eq)
+pub enum BlockKind { Paragraph, Heading(u64), Code, Rule, Table }
+
+@derive(Copy, Eq)
+pub enum Tint { Plain, Keyword, Number, Literal, Comment, Escape }
+
+@derive(Copy, Eq)
+pub struct Marks {
+    pub strong: bool = false,
+    pub em: bool = false,
+    pub strike: bool = false,
+    pub code: bool = false,
+    pub tint: Tint = .Plain,
+}
+
+@derive(Eq)
+pub struct Span {
+    pub text: str,
+    pub style: Marks = Marks {},
+    pub link: Option<u64> = .None,
+}
+
+@derive(Eq)
+pub struct Cell {
+    pub spans: Vec<Span> = [],
+}
+
+@derive(Eq)
+pub struct Block {
+    pub kind: BlockKind = .Paragraph,
+    pub spans: Vec<Span> = [],
+    pub quote: bool = false,
+    pub indent: u64 = 0,
+    pub prefix: str = "",
+    pub language: str = "",
+    pub title: str = "",
+    pub code: str = "",
+    pub cells: Vec<Cell> = [],
+    pub columns: u64 = 0,
+}
+
+@derive(Eq)
+pub struct Link {
+    pub words: str,
+    pub hint: str,
+    pub intent: Option<raktar_view.ViewIntent> = .None,
+    priv path: Option<raktar_view.PathReference> = .None,
+}
+
+@derive(Eq)
+pub struct Document {
+    pub blocks: Vec<Block> = [],
+    pub links: Vec<Link> = [],
+}
+
+priv fn span_text(spans: Vec<Span>, links: Vec<Link>) -> str {
+    let result = ""
+    for span in spans {
+        if span.link is .Some(i) { result.push(links[i].words) }
+        else { result.push(span.text) }
+    }
+    result
+}
+
+priv fn block_text(block: Block, links: Vec<Link>) -> str {
+    if block.kind is .Code { return block.code.clone() }
+    let result = block.prefix.clone()
+    result.push(span_text(block.spans, links))
+    for i in 0..block.cells.len() {
+        if i > 0 { result.push(if i % block.columns == 0 { "\n" } else { "\t" }) }
+        result.push(span_text(block.cells[i].spans, links))
+    }
+    result
+}
+
+pub fn Document.plain(doc: Document) -> str {
+    let lines: Vec<str> = []
+    for block in doc.blocks { lines.push(block_text(block, doc.links)) }
+    std.text.join(lines, "\n")
+}
+
+priv fn path_link(src: TimelineSource, path: raktar_view.PathReference, words: str) -> Link {
+    let hint = if path.line is .Some(line) { "${path.path}:$line" } else { path.path.clone() }
+    Link {
+        words: words.clone(), hint, path: .Some(path.clone()),
+        intent: .Some(.OpenPreview { key: src.timeline.key.clone(), target: path.clone() }),
+    }
+}
+
+priv fn thread_link(src: TimelineSource, key: raktar_view.ThreadKey, words: str) -> Link {
+    let target = raktar_view.thread_link(key, src.timeline.key.environment_id, words, src.timeline.catalogs)
+    let hint = match target.hint {
+        .Some(.Missing) => "This thread is no longer available.",
+        .Some(.OtherMachine) => "This thread is on another machine.",
+        .None => target.title.clone(),
+    }
+    let link = Link { words: target.title.clone(), hint }
+    if target.open is .Some(thread) { link.intent = .Some(.Navigate { route: thread.route(), change: .Push }) }
+    link
+}
+
+priv fn destination(src: TimelineSource, address: str, words: str) -> Option<Link> {
+    let label = if words.is_empty() { address.clone() } else { words.clone() }
+    match raktar_view.classify_link(address, src.machine.windows) {
+        .Text => .None,
+        .Inert => .Some(Link { words: label, hint: address.clone() }),
+        .Web(url) => .Some(Link { words: label, hint: url.clone(), intent: .Some(.OpenWeb(url.clone())) }),
+        .File(path) => .Some(path_link(src, path, words)),
+        .Thread(key) => .Some(thread_link(src, key, label)),
+    }
+}
+
+priv fn label_paths(mut doc: Document, windows: bool) {
+    let paths: Vec<raktar_view.PathReference> = []
+    for link in doc.links {
+        if link.path is .Some(path) { paths.push(path.clone()) }
+    }
+    for link in mut doc.links {
+        if link.path is .Some(path) { link.words = path.link_label(link.words, paths, windows) }
+    }
+}

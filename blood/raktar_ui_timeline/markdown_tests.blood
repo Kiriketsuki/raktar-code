@@ -1,0 +1,90 @@
+namespace raktar_ui_timeline
+
+test "GFM marks reach the native document and a user soft break remains a line break" {
+    let source = "# Title\n\n**strong** *em* ~~gone~~ `word`\nnext\n\n> quote\n\n- [x] ready\n- [ ] wait\n\n---"
+    let doc = markdown(source, sample(), false)
+    let user = markdown(source, sample(), true)
+    assert doc.blocks[0].kind is .Heading(1)
+    assert doc.blocks[1].spans[0].style.strong
+    assert doc.blocks[1].spans[2].style.em
+    assert doc.blocks[1].spans[4].style.strike
+    assert doc.blocks[1].spans[6].style.code
+    assert doc.plain().contains("word next")
+    assert user.plain().contains("strong em gone word\nnext")
+    assert doc.blocks[2].quote && doc.plain().contains("quote")
+    assert doc.blocks[3].prefix == "[x] " && doc.blocks[4].prefix == "[ ] "
+    assert doc.blocks[5].kind is .Rule
+}
+
+test "ordered items start at the supplied number and table cells retain their marks" {
+    let doc = markdown("4. First\n5. Second\n\n| A | B |\n|---|---|\n| **One** | Two |", sample(), false)
+    assert doc.blocks[0].prefix == "4. " && doc.blocks[1].prefix == "5. "
+    assert doc.blocks[2].kind is .Table && doc.blocks[2].cells.len() == 4
+    assert doc.blocks[2].columns == 2 && doc.blocks[2].cells[2].spans[0].style.strong
+    assert doc.plain().contains("One\tTwo")
+}
+
+test "fence titles and language survive while copy drops only the final line end" {
+    let doc = markdown("```rust lib.rs file=src/main.rs\nfn f() {}\n\n```", sample(), false)
+    let block = doc.blocks[0]
+    assert block.kind is .Code && block.title == "src/main.rs" && block.language == "rust"
+    assert block.code == "fn f() {}\n" && block.spans[0].style.tint != .Plain
+    for pair in ["rust ./src/lib.rs", "rust /src/lib.rs", "src/main.rs", ""] {
+        let other = markdown("```$pair\n/tmp/file.rs\n```", sample(), false)
+        let expected = match pair {
+            "rust ./src/lib.rs" => "./src/lib.rs", "rust /src/lib.rs" => "rust",
+            "src/main.rs" => "src/main.rs", _ => "text",
+        }
+        assert other.blocks[0].title == expected && other.links.is_empty()
+    }
+}
+
+test "unknown languages do not colour code or turn paths and web addresses into actions" {
+    let doc = markdown("```path/file.md\nfn /tmp/a.md https://example.com\n```", sample(), false)
+    assert doc.links.is_empty()
+    for part in doc.blocks[0].spans { assert part.style.tint == .Plain }
+}
+
+test "link hints name actual destinations and images never load" {
+    let text = "[elsewhere](https://real.example) https://bare.example [mail](mailto:a@b.com) [bad](javascript:bad) ![alt](https://image.example)"
+    let doc = markdown(text, sample(), false)
+    assert doc.links.len() == 3 && doc.links[0].hint == "https://real.example"
+    assert doc.links[0].intent == .Some(.OpenWeb("https://real.example"))
+    assert doc.links[1].intent == .Some(.OpenWeb("https://bare.example"))
+    assert doc.links[2].intent is .None && doc.plain().contains("bad")
+    assert !doc.plain().contains("javascript:") && !doc.plain().contains("image.example")
+}
+
+test "inline paths plain absolute paths and Markdown labels use the view path rules" {
+    let text = "`src/main.rs:12` `./notes` `Makefile:3` `example.com:8080` `1.2.3` `$$HOME/a.txt` /tmp/report.md [guide](docs/guide.md)"
+    let doc = markdown(text, sample(), false)
+    assert doc.links.len() == 5
+    assert doc.links[0].intent is .Some(.OpenPreview { target: raktar_view.PathReference { path: "src/main.rs", line: .Some(12) }, .. })
+    assert doc.links[3].hint == "/tmp/report.md" && doc.links[4].hint == "docs/guide.md"
+    assert doc.links[4].words == "guide"
+}
+
+test "each matching file name includes the shortest distinct folder suffix across paragraphs" {
+    let doc = markdown("`src/one/name.rs:2`\n\n`src/two/name.rs:3`", sample(), false)
+    assert doc.links[0].words == "one/name.rs:2" && doc.links[1].words == "two/name.rs:3"
+}
+
+test "thread links refresh their names and distinguish deletion from an unknown machine" {
+    let src = sample()
+    add_target(mut src)?
+    let text = "[title](raktar://thread/local/other) [remote](raktar://thread/unknown/t)"
+    let doc = markdown(text, src, false)
+    assert doc.links[0].words == "Research"
+    assert doc.links[0].intent is .Some(.Navigate { route: .Thread { thread_id: "other", .. }, .. })
+    assert doc.links[1].intent is .None && doc.links[1].hint.contains("another machine")
+    src.timeline.catalogs.clear()
+    let missing = markdown(text, src, false)
+    assert missing.links[0].words == "title" && missing.links[0].hint.contains("no longer")
+    assert missing.links[0].intent is .None
+}
+
+test "an image nested in a link can show its description without making the source actionable" {
+    let doc = markdown("[![desc](https://image.example)](https://real.example)", sample(), false)
+    assert doc.links.len() == 1 && doc.links[0].intent == .Some(.OpenWeb("https://real.example"))
+    assert doc.plain().contains("desc")
+}

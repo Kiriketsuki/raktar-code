@@ -1,0 +1,96 @@
+namespace raktar_ui_timeline
+
+priv fn contains_id<Msg>(scene: ui.Scene<Msg>, root: ui.Id, id: ui.Id) -> bool {
+    if id.is_none() { return false }
+    let tree = scene.slab.v.decl
+    let .Some(start) = tree.find(root) else { return false }
+    let .Some(node) = tree.find(id) else { return false }
+    node >= start && node < tree.end[start.to_u64()]
+}
+
+priv fn observe_press<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) {
+    let pressed = scene.pressed()
+    let revision = state.epoch
+    if contains_id(scene, root, pressed) {
+        for row in state.rows {
+            if contains_id(scene, folder(root).child(row.id), pressed) {
+                revision = row.revision
+                break
+            }
+        }
+    }
+    // The native release uses the current frame. An old press cannot own a replacement action.
+    if !state.view.pressed.is_none() && state.view.pressed == pressed &&
+        (scene.control(pressed) is .None || revision != state.view.revision) {
+        state.view.cancel = true
+    }
+    state.view.pressed = if contains_id(scene, root, pressed) { pressed } else { ui.Id.none() }
+    state.view.revision = revision
+}
+
+priv fn observe_focus<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let current_id = scene.focused()
+    let prior = state.view.focused
+    let live = scene.control(current_id).is_some()
+    if !prior.is_none() && !live { state.view.recover = true }
+    if live { state.view.recover = false }
+    state.view.focused = if contains_id(scene, root, current_id) { current_id } else { ui.Id.none() }
+    state.view.focus_row = ""
+    if !state.view.focused.is_none() {
+        for row in state.rows {
+            if contains_id(scene, folder(root).child(row.id), current_id) {
+                state.view.focus_row = row.id.clone()
+                break
+            }
+        }
+    }
+    prior != state.view.focused
+}
+
+pub fn Timeline.sync_scroll<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    observe_press(mut state, scene, root)
+    let focus_changed = observe_focus(mut state, scene, root)
+    let changed = measure(mut state, scene, root)
+    if changed || focus_changed { scene.invalidate() }
+    changed || focus_changed
+}
+
+priv fn focus_step<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, composer: ui.Id) -> Option<Step> {
+    let id = root.child("header").child("rename").child("field")
+    if state.focus_editor {
+        state.focus_editor = false
+        if scene.control(id).is_some() { return .Some(.Input(.Focus { id })) }
+    }
+    if state.editor.active && (state.blur || scene.control(id) is .None) {
+        state.blur = true
+        let button = scene.a11y.node(scene.focused()) is .Some(node) && node.role is .Button
+        return .Some(.Event(.FinishBlur { epoch: state.epoch, button }))
+    }
+    if state.selection is .Some(selection) && selection.focus {
+        let area = folder(root).child(selection.id).child("selection")
+        let target = raktar_ui_base.area_field(area)
+        let next = selection.clone()
+        next.focus = false
+        state.selection = .Some(move next)
+        if scene.control(target).is_some() { return .Some(.Input(.Focus { id: target })) }
+    }
+    if state.view.recover {
+        state.view.recover = false
+        if scene.control(composer).is_some() { return .Some(.Input(.Focus { id: composer })) }
+    }
+    .None
+}
+
+pub fn Timeline.next_step<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, composer: ui.Id) -> Option<Step> {
+    if state.view.cancel {
+        state.view.cancel = false
+        if !scene.pressed().is_none() { return .Some(.Input(.Cancel)) }
+    }
+    if focus_step(mut state, scene, root, composer) is .Some(step) { return .Some(step.clone()) }
+    if scroll_input(mut state, scene, root) is .Some(input) { return .Some(.Input(input.clone())) }
+    if state.view.auto_load {
+        state.view.auto_load = false
+        if state.history is .Ready { .. } { return .Some(.Event(.Older { epoch: state.epoch, trigger: .NearTop })) }
+    }
+    .None
+}

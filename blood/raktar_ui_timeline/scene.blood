@@ -1,0 +1,116 @@
+namespace raktar_ui_timeline
+
+priv const PAD: f32 = 8.0
+priv const GAP: f32 = 4.0
+priv const ACTION_HEIGHT: f32 = 28.0
+priv const LINE_HEIGHT: f32 = 22.0
+
+priv const HEADING_SIZE: f32 = 1.0
+
+priv struct Paint {
+    p: raktar_ui_base.Palette,
+    width: f32,
+    user_width: f32,
+    area: ui.Id,
+    epoch: u64,
+}
+
+priv fn scroll_keys<Msg: std.Storable>(mut v: ui.View<Msg>, paint: Paint, send: fn(TimelineEvent) -> Msg) {
+    raktar_ui_base.scroll_keys(mut v, paint.area, |request| send(.Scroll { epoch: paint.epoch, request }))
+}
+
+priv fn ink<Msg: std.Storable>(mut v: ui.View<Msg>, color: u32, size: raktar_ui_base.TypeSize = .Body) -> ui.StyleId {
+    v.style(ui.Style { font: raktar_ui_base.font(size), color: .Some(raktar_ui_base.color(color)) })
+}
+
+priv fn label<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, text: str, color: u32, size: raktar_ui_base.TypeSize = .Body) {
+    let style = ink(mut v, color, size)
+    v.text_box(key, text, .Fill, .Hug, style)
+}
+
+priv fn action_style<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, p: raktar_ui_base.Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(raktar_ui_base.color(p.hover)),
+        pressed_bg: .Some(raktar_ui_base.color(p.pressed)), radius: raktar_ui_base.RADIUS_SMALL,
+        color: .Some(raktar_ui_base.color(p.info)), font: raktar_ui_base.font(.Caption),
+        pad: ui.Insets.xy(GAP, 0.0), focus_for: v.scope_id().child(key), clip_children: true,
+    })
+}
+
+priv fn button<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, text: str, paint: Paint, move event: TimelineEvent,
+    send: fn(TimelineEvent) -> Msg, size: ui.Sizing = .Fill) {
+    let style = action_style(mut v, key, paint.p)
+    v.button_box(key, text, size, .Fixed(ACTION_HEIGHT), style, send(event))
+    scroll_keys(mut v, paint, send)
+}
+
+priv fn action<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, text: str, row: Row, paint: Paint, action: Action,
+    send: fn(TimelineEvent) -> Msg, size: ui.Sizing = .Fill) {
+    button(mut v, key, text, paint, .Activate { revision: row.revision, action }, send, size)
+}
+
+priv fn history<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, paint: Paint, send: fn(TimelineEvent) -> Msg) {
+    let load = TimelineEvent.Older { epoch: state.epoch, trigger: .Button }
+    match state.history {
+        .Hidden => (),
+        .Ready { .. } => button(mut v, "older", "Load older messages", paint, move load, send),
+        .Failed { reason, .. } => {
+            label(mut v, "error", "Older messages did not load. $reason", paint.p.danger)
+            button(mut v, "older", "Try again", paint, move load, send)
+        },
+        .Loading { .. } => {
+            let style = ink(mut v, paint.p.muted, .Caption)
+            v.text_box("loading", "Loading older messages", .Fill, .Fixed(ACTION_HEIGHT), style)
+        },
+    }
+}
+
+priv fn rows<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, paint: Paint,
+    send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> ()) {
+    history(mut v, state, paint, send)
+    if state.syncing { label(mut v, "sync", "Syncing this thread", paint.p.muted) }
+    if state.rows.is_empty() && !state.active {
+        label(mut v, "empty", "Send a message to start this thread.", paint.p.muted)
+    }
+    for row in state.rows {
+        if row.record.kind is .Waiting(id) {
+            request(mut v, id, paint.width)
+            continue
+        }
+        let box = ui.Box { gap: GAP, align: if row.heading == "You" { .End } else { .Start } }
+        v.col(row.id, box) { mut v =>
+            if row.record.kind is .Message(message) { message_view(mut v, state, row, message, paint, send) }
+            else { activity_view(mut v, state, row, paint, send) }
+        }
+    }
+}
+
+pub fn timeline_with_requests<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Timeline, width: f32,
+    p: raktar_ui_base.Palette, send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> ()) {
+    if state.key is .None { return }
+    let layout = raktar_view.timeline_layout(ui.nonneg_f32(v.width()).to_u64(), ui.nonneg_f32(width).to_u64())
+    let area = v.scope_id().child(key).child("history")
+    let paint = Paint { p, width: layout.width.to_f32(), user_width: layout.user_width.to_f32(), area, epoch: state.epoch }
+    v.col(key, ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        header(mut v, state, p, send)
+        raktar_ui_base.scrollable(mut v, "history", "Scroll messages", state.metrics, p,
+            |request| send(.Scroll { epoch: state.epoch, request }), |mut v| {
+                v.col("margin", ui.Box { pad: ui.Insets { left: layout.left.to_f32(), top: PAD, bottom: PAD } }) { mut v =>
+                    v.col("column", ui.Box { w: .Fixed(paint.width), gap: PAD }) { mut v =>
+                        rows(mut v, state, paint, send, request)
+                    }
+                }
+            })
+        if state.memory.follow.show_end_control() {
+            button(mut v, "end", "Scroll to end", paint, .End(state.epoch), send)
+        }
+    }
+}
+
+pub fn timeline<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Timeline, width: f32,
+    p: raktar_ui_base.Palette, send: fn(TimelineEvent) -> Msg) {
+    timeline_with_requests(mut v, key, state, width, p, send, |mut v, id, room| {
+        let style = ink(mut v, p.warning)
+        v.text_box("waiting-$id", "Waiting for approval", .Fixed(room), .Hug, style)
+    })
+}

@@ -1,0 +1,155 @@
+namespace raktar_ui_timeline
+
+priv const RULE_HEIGHT: f32 = 1.0
+
+priv fn part_color(style: Marks, p: raktar_ui_base.Palette) -> u32 {
+    match style.tint {
+        .Plain => p.text,
+        .Keyword => p.info,
+        .Number | .Escape => p.warning,
+        .Literal => p.success,
+        .Comment => p.muted,
+    }
+}
+
+priv fn link_part<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, state: Timeline, part: Fragment, index: u64, key: str,
+    pitch: f32, paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: str) {
+    let link = row.document.links[index]
+    let color = if link.intent.is_some() { paint.p.info } else { paint.p.muted }
+    let id = v.scope_id().child(key)
+    let style = v.style(ui.Style {
+        color: .Some(raktar_ui_base.color(color)), font: part.font, pad: ui.Insets.zero(),
+        hover_bg: .Some(raktar_ui_base.color(paint.p.selected)), bg: .Some(ui.Color.clear()), focus_for: id,
+    })
+    let event = TimelineEvent.Activate { revision: row.revision, action: .Link(index) }
+    v.button_box(key, part.text, .Fixed(part.width), .Fixed(pitch), style, send(event))
+    scroll_keys(mut v, paint, send)
+    if v.is_hovered(id) || state.view.focused == id { hint = link.hint.clone() }
+}
+
+priv fn text_part<Msg: std.Storable>(mut v: ui.View<Msg>, part: Fragment, key: str, pitch: f32, block: Block, p: raktar_ui_base.Palette) {
+    let color = part_color(part.style, p)
+    let bg = if part.style.tint is .Escape { raktar_ui_base.color(p.selected) }
+    else if part.style.code { raktar_ui_base.color(p.panel) } else { ui.Color.clear() }
+    let style = v.style(ui.Style { color: .Some(raktar_ui_base.color(color)), font: part.font, bg: .Some(bg) })
+    if part.text.is_empty() {
+        v.spacer(key, .Fixed(part.width), .Fixed(pitch))
+    } else if part.style.strike {
+        v.stack(key, ui.Box.fixed(part.width, pitch)) { mut v =>
+            v.text_box("word", part.text, .Fill, .Fill, style)
+            v.col("strike", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                let stroke = v.style(ui.Style { bg: .Some(raktar_ui_base.color(color)) })
+                v.rect("stroke", ui.Box { h: .Fixed(RULE_HEIGHT), style: stroke })
+            }
+        }
+    } else {
+        v.text_box(key, part.text, .Fixed(part.width), .Fixed(pitch), style)
+        if block.kind is .Heading(_) { v.describe_heading() }
+    }
+}
+
+priv fn shifted<Msg: std.Storable>(mut v: ui.View<Msg>, part: Fragment, shift: f32) -> Fragment {
+    if shift <= 0.0 { return part.clone() }
+    let start: u64 = 0
+    let skipped = 0.0
+    while skipped < shift && start < part.text.len() {
+        let end = std.text.next_grapheme(part.text, start)
+        skipped += v.measure_text(part.text[start..end], part.font)
+        start = end
+    }
+    let adjusted = part.clone()
+    adjusted.width = ui.nonneg_f32(part.width - shift)
+    adjusted.text = part.text[start..part.text.len()].clone()
+    adjusted
+}
+
+priv fn paint_line<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row, block: Block, layout: BlockLayout,
+    i: u64, paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: str) {
+    let line = layout.lines[i]
+    let box = ui.Box { h: .Fixed(layout.pitch), align: .Center }
+    v.row("line-$i", box) { mut v =>
+        let x = -layout.offset
+        for j in 0..line.parts.len() {
+            let part = line.parts[j]
+            let left = x
+            x += part.width
+            if x <= 0.0 { continue }
+            if left >= layout.room { break }
+            let shown = shifted(mut v, part, -left)
+            if shown.link is .Some(index) {
+                link_part(mut v, row, state, shown, index, "link-$j", layout.pitch, paint, send, mut hint)
+            } else { text_part(mut v, shown, "part-$j", layout.pitch, block, paint.p) }
+        }
+    }
+}
+
+priv fn code_header<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, state: Timeline, i: u64, layout: BlockLayout,
+    paint: Paint, send: fn(TimelineEvent) -> Msg) {
+    let .Some(thread) = state.key else { return }
+    let name = row.document.blocks[i].title
+    let copy = copied_label(state, block_target(thread, row.id, i), "Copy code")
+    let wrap = if layout.wrap { "Unwrap" } else { "Wrap" }
+    v.row("tools", ui.Box { h: .Fixed(ACTION_HEIGHT), align: .Center, gap: GAP }) { mut v =>
+        let style = ink(mut v, paint.p.muted, .Caption)
+        v.text_box("name", name, .Fill, .Fixed(ACTION_HEIGHT), style)
+        action(mut v, "wrap", wrap, row, paint, .Wrap(i), send, .Hug)
+        action(mut v, "copy", copy, row, paint, .Code(i), send, .Hug)
+    }
+}
+
+priv fn pan_buttons<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, i: u64, layout: BlockLayout,
+    paint: Paint, send: fn(TimelineEvent) -> Msg) {
+    v.row("pan", ui.Box { h: .Fixed(ACTION_HEIGHT) }) { mut v =>
+        let offset = layout.offset
+        let step = std.f32.max(1.0, layout.room * 0.8)
+        let left = Action.Pan { block: i, offset: ui.nonneg_f32(offset - step) }
+        let right = Action.Pan { block: i, offset: std.f32.min(layout.maximum, offset + step) }
+        action(mut v, "left", "Scroll left", row, paint, left, send)
+        action(mut v, "right", "Scroll right", row, paint, right, send)
+    }
+}
+
+priv fn paint_block<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row, i: u64, layout: BlockLayout,
+    remaining: f32, paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: str) {
+    let block = row.document.blocks[i]
+    let bg = if block.quote || block.kind is .Code | .Table { raktar_ui_base.color(paint.p.panel) } else { ui.Color.clear() }
+    let style = v.style(ui.Style { clip_children: true, bg: .Some(bg), radius: raktar_ui_base.RADIUS_SMALL })
+    let pad = ui.Insets { left: layout.inset }
+    let box = ui.Box { style, pad, h: .Fixed(std.f32.min(remaining, layout.height)) }
+    v.col("block-$i", box) { mut v =>
+        if block.kind is .Rule {
+            let color = v.style(ui.Style { bg: .Some(raktar_ui_base.color(paint.p.border)) })
+            v.rect("rule", ui.Box { h: .Fixed(RULE_HEIGHT), style: color })
+            return
+        }
+        let y = 0.0
+        if block.kind is .Code {
+            code_header(mut v, row, state, i, layout, paint, send)
+            y += ACTION_HEIGHT
+        }
+        for line in 0..layout.lines.len() {
+            if y >= remaining { break }
+            paint_line(mut v, state, row, block, layout, line, paint, send, mut hint)
+            y += layout.pitch
+        }
+        if layout.maximum > 0.0 && y < remaining { pan_buttons(mut v, row, i, layout, paint, send) }
+    }
+}
+
+priv fn paint_document<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row, layout: Layout,
+    height: f32, paint: Paint, send: fn(TimelineEvent) -> Msg) -> str {
+    let hint = ""
+    let remaining = height
+    for i in 0..layout.blocks.len() {
+        if remaining <= 0.0 { break }
+        if i > 0 {
+            v.spacer("gap-$i", .Fill, .Fixed(PAD))
+            remaining -= PAD
+        }
+        if remaining <= 0.0 { break }
+        let block = layout.blocks[i]
+        paint_block(mut v, state, row, i, block, remaining, paint, send, mut hint)
+        remaining -= block.height
+    }
+    hint
+}

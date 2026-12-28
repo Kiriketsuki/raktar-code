@@ -1,0 +1,148 @@
+namespace raktar_ui_timeline
+
+priv const END_BAND: f32 = 4.0
+priv const NEAR_TOP: f32 = 48.0
+priv const FAST_PAGES: f32 = 2.0
+priv const SCROLL_EPSILON: f32 = 0.25
+
+priv struct Viewport {
+    step: Option<raktar_ui_base.ScrollStep> = .None,
+    restore: bool = false,
+    home: bool = false,
+    auto_load: bool = false,
+    anchor: Option<Anchor> = .None,
+    pin: Option<Anchor> = .None,
+    moving: bool = false,
+    focused: ui.Id = ui.Id.none(),
+    focus_row: str = "",
+    pressed: ui.Id = ui.Id.none(),
+    revision: u64 = 0,
+    recover: bool = false,
+    cancel: bool = false,
+}
+
+pub fn Timeline.release(mut state: Timeline, at_end: bool) {
+    state.memory.follow = state.memory.follow.release(at_end)
+}
+
+pub fn Timeline.reached(mut state: Timeline, at_end: bool) {
+    state.memory.follow = state.memory.follow.reached(at_end)
+}
+
+pub fn Timeline.to_end(mut state: Timeline) {
+    state.memory.follow = state.memory.follow.go_to_end()
+    state.view.step = .Some(.End)
+    state.view.home = false
+    state.view.pin = .None
+    state.view.auto_load = false
+}
+
+priv fn scroll_step(mut state: Timeline, step: raktar_ui_base.ScrollStep) {
+    let metrics = state.metrics
+    if step is .End {
+        state.to_end()
+        return
+    }
+    let up = step is .Home | .PageUp | .Back ||
+        (step is .Fraction(fraction) && fraction * metrics.maximum() < metrics.offset)
+    if up {
+        state.release(metrics.maximum() - metrics.offset <= END_BAND)
+        if metrics.offset <= NEAR_TOP { state.view.auto_load = true }
+    }
+    state.view.step = .Some(step)
+}
+
+pub fn Timeline.composer_key(mut state: Timeline, src: TimelineSource, key: raktar_view.ScrollKey,
+    keys: raktar_view.TimelineKeys) -> Option<raktar_view.ViewIntent> {
+    if !current(state, src) { return .None }
+    match raktar_view.timeline_scroll(key, keys, state.history) {
+        .Ignore => return .None,
+        .LoadOlder => {
+            state.release(false)
+            state.view.home = true
+            return state.load(src, .Button)
+        },
+        .Start => scroll_step(mut state, .Home),
+        .End => state.to_end(),
+        .Page { up, fast } => {
+            scroll_step(mut state, if up { .PageUp } else { .PageDown })
+            if fast && state.metrics.maximum() > 0.0 {
+                let distance = state.metrics.viewport.h * FAST_PAGES
+                let target = state.metrics.offset + if up { -distance } else { distance }
+                state.view.step = .Some(.Fraction(target / state.metrics.maximum()))
+            }
+        },
+    }
+    .None
+}
+
+priv fn folder(root: ui.Id) -> ui.Id {
+    root.child("history").child("viewport").child("content").child("margin").child("column")
+}
+
+priv fn remember_anchor<Msg>(state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) -> Option<Anchor> {
+    let viewport = state.metrics.viewport
+    for row in state.rows {
+        if scene.rect_of(folder(root).child(row.id)) is .Some(rect) && rect.bottom() > viewport.y && rect.y < viewport.bottom() {
+            return .Some(Anchor { row: row.id.clone(), y: rect.y - viewport.y })
+        }
+    }
+    .None
+}
+
+priv fn set_position(mut state: Timeline, offset: f32) {
+    let max = state.metrics.maximum()
+    if max <= 0.0 { return }
+    let target = std.f32.clamp(offset, 0.0, max)
+    let delta = state.metrics.offset - target
+    if delta < -SCROLL_EPSILON || delta > SCROLL_EPSILON {
+        state.view.step = .Some(.Fraction(target / max))
+        state.view.moving = true
+    }
+}
+
+priv fn reposition<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) {
+    if state.view.restore {
+        state.view.restore = false
+        if state.memory.follow is .Following { set_position(mut state, state.metrics.maximum()) }
+        else { set_position(mut state, state.memory.offset.to_f32()) }
+    } else if state.view.pin is .Some(anchor) {
+        if scene.rect_of(folder(root).child(anchor.row)) is .Some(rect) {
+            let y = rect.y - state.metrics.viewport.y
+            set_position(mut state, state.metrics.offset + y - anchor.y)
+        }
+        state.view.pin = .None
+    } else if state.memory.follow is .Following && state.view.step is .None {
+        set_position(mut state, state.metrics.maximum())
+    }
+}
+
+priv fn measure<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let old = state.metrics
+    let next = raktar_ui_base.measure_scroll(scene, root.child("history"))
+    state.metrics = next
+    let same = old.content == next.content && old.viewport == next.viewport
+    let at_end = next.maximum() - next.offset <= END_BAND
+    if !state.view.restore && !state.view.moving && state.view.pin is .None {
+        if same && next.offset < old.offset {
+            state.release(at_end)
+            if next.offset <= NEAR_TOP { state.view.auto_load = true }
+        } else if next.offset != old.offset || !at_end {
+            state.reached(at_end)
+        }
+    }
+    reposition(mut state, scene, root)
+    if !state.view.moving {
+        state.memory.offset = next.offset.to_i64()
+        state.view.anchor = remember_anchor(state, scene, root)
+    }
+    old != next
+}
+
+priv fn scroll_input<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    let step = state.view.step?
+    state.view.step = .None
+    state.view.moving = false
+    let request = raktar_ui_base.ScrollRequest { area: root.child("history"), step }
+    request.input(scene)
+}

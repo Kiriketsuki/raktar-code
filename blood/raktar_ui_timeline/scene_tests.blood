@@ -1,0 +1,241 @@
+namespace raktar_ui_timeline
+
+priv const CAPACITY: u64 = 1_600
+priv const PASSES: u64 = 18
+
+priv enum Message { Timeline(TimelineEvent), Outside }
+
+priv struct Window {
+    src: TimelineSource,
+    state: Timeline = Timeline.new(),
+    sent: Vec<raktar_view.ViewIntent> = [],
+    palette: raktar_ui_base.Palette = raktar_ui_base.light(),
+}
+
+priv fn root() -> ui.Id { ui.key("window").child("timeline") }
+priv fn title() -> ui.Id { root().child("header").child("title") }
+priv fn field() -> ui.Id { root().child("header").child("rename").child("field") }
+priv fn composer() -> ui.Id { ui.key("window").child("composer") }
+priv fn column() -> ui.Id { folder(root()) }
+priv fn row(app: Window, index: u64) -> ui.Id { column().child(app.state.rows[index].id) }
+
+priv fn wrap(event: TimelineEvent) -> Message { .Timeline(event.clone()) }
+
+priv fn draw(app: Window, mut v: ui.View<Message>) {
+    let width = v.width()
+    v.col("window", ui.Box.fill()) { mut v =>
+        timeline(mut v, "timeline", app.state, width, app.palette, wrap)
+        raktar_ui_base.button(mut v, "composer", "Composer", app.palette, .Outside)
+    }
+}
+
+priv fn update(mut app: Window, move msg: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
+    if move msg is .Timeline(event) {
+        if app.state.handle(app.src, move event) is .Some(intent) { app.sent.push(intent.clone()) }
+    }
+    move cmds
+}
+
+priv fn settle(mut scene: ui.Scene<Message>, mut app: Window) {
+    let shell = ui.FakeShell {}
+    for _ in 0..PASSES {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
+        if app.state.sync_scroll(mut scene, root()) { continue }
+        let .Some(step) = app.state.next_step(scene, root(), composer()) else { return }
+        match move step {
+            .Input(input) => scene.input_with(mut app, input, draw, update),
+            .Event(event) => ui.dispatch_with(mut scene, mut app, .Timeline(move event), draw, update),
+        }
+    }
+    assert false
+}
+
+priv fn refresh(mut scene: ui.Scene<Message>, mut app: Window) {
+    scene.prefer(.Instant)
+    app.state.refresh(app.src)
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+priv fn send(mut scene: ui.Scene<Message>, mut app: Window, move input: ui.Input) {
+    scene.input_with(mut app, input, draw, update)
+    settle(mut scene, mut app)
+}
+
+priv fn key(mut scene: ui.Scene<Message>, mut app: Window, pressed: ui.KeyIn) {
+    send(mut scene, mut app, .Key { key: pressed, mods: ui.Mods {} })
+}
+
+priv fn bounds(scene: ui.Scene<Message>, target: ui.Id) -> ui.Rect {
+    let box = scene.rect_of(target).unwrap_or(ui.Rect.zero())
+    assert box.w > 0.0 && box.h > 0.0
+    box
+}
+
+priv fn click(mut scene: ui.Scene<Message>, mut app: Window, target: ui.Id) {
+    let box = bounds(scene, target)
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    send(mut scene, mut app, .Down { x, y })
+    send(mut scene, mut app, .Up { x, y })
+}
+
+priv fn shows(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> bool {
+    let decl = scene.slab.v.decl
+    let .Some(node) = decl.find(parent) else { return false }
+    for i in node.to_u64()..decl.end[node.to_u64()].to_u64() {
+        if decl.text_len[i].to_u64() != text.len() { continue }
+        let start = decl.text_at[i].to_u64()
+        let same = true
+        for j in 0..text.len() {
+            if text.byte(j) != decl.bytes[start + j] { same = false }
+        }
+        if same { return true }
+    }
+    false
+}
+
+priv fn open_editor(mut scene: ui.Scene<Message>, mut app: Window) {
+    click(mut scene, mut app, title())
+    assert !app.state.editor.active
+    send(mut scene, mut app, .Tick { now_ns: 175_000_000 })
+    click(mut scene, mut app, title())
+    assert scene.focused() == field() && app.state.editor.field.selected() == "Review"
+    send(mut scene, mut app, .Commit { text: "Another" })
+}
+
+test "the empty note and live header belong to the active thread" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 360.0)
+    defer scene.close()
+    let app = Window { src: sample() }
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "Send a message to start this thread.")
+    app.src.title = "New title"
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "New title")
+    app.src.available = false
+    refresh(mut scene, mut app)
+    assert scene.rect_of(title()) is .None && !shows(scene, root(), "New title")
+}
+
+test "the selected title opens on double click and Enter submits once" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 520.0, 400.0)
+    defer scene.close()
+    let app = Window { src: sample() }
+    refresh(mut scene, mut app)
+    open_editor(mut scene, mut app)
+    key(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && !app.state.editor.active
+    assert app.sent[0] is .Dispatch(raktar_view.ServerCommand { body: .RenameThread { title: "Another", .. }, .. })
+}
+
+test "Escape and focus to a button cancel while blur elsewhere submits" {
+    for action in ["escape", "button", "blur"] {
+        let scene = ui.Scene.open<Message>(CAPACITY, 520.0, 400.0)
+        defer scene.close()
+        let app = Window { src: sample() }
+        refresh(mut scene, mut app)
+        open_editor(mut scene, mut app)
+        match action {
+            "escape" => key(mut scene, mut app, .Escape),
+            "button" => click(mut scene, mut app, composer()),
+            _ => send(mut scene, mut app, .Focus { id: ui.Id.none() }),
+        }
+        assert !app.state.editor.active
+        if action == "blur" { assert app.sent.len() == 1 } else { assert app.sent.is_empty() }
+    }
+}
+
+test "a read only title stays outside the tab order" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 460.0, 340.0)
+    defer scene.close()
+    let app = Window { src: sample() }
+    app.src.machine.scopes = .Some([])
+    refresh(mut scene, mut app)
+    assert scene.control(title()) is .None && shows(scene, root(), "Review")
+}
+
+test "an accessible heading identifies each message and only the user has a filled bubble" {
+    for width in [1_600.0f32, 639.0, 280.0] {
+        let scene = ui.Scene.open<Message>(CAPACITY, width, 500.0)
+        defer scene.close()
+        let app = Window { src: running()? }
+        add_item(mut app.src, 2, "assistant", "Hello")?
+        end_run(mut app.src)
+        refresh(mut scene, mut app)
+        let box = bounds(scene, column())
+        let expected = raktar_view.timeline_layout(width.to_u64(), width.to_u64())
+        assert box.x == expected.left.to_f32() && box.w == expected.width.to_f32()
+        let user = bounds(scene, row(app, 0).child("body"))
+        assert user.w <= box.w * 0.8 && user.right() == box.right()
+        assert bounds(scene, row(app, 1).child("body")).w == box.w
+        assert scene.a11y.speak(row(app, 0).child("heading")).contains("You")
+        assert scene.a11y.speak(row(app, 1).child("heading")).contains("Raktar Code")
+    }
+}
+
+test "keyboard focus reveals the user time and copies the original text" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 510.0, 480.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    app.src.timeline.items[0].body.text = .Some("A **word**\nNext")
+    refresh(mut scene, mut app)
+    let first = row(app, 0)
+    assert scene.control(first.child("actions").child("copy")) is .None
+    send(mut scene, mut app, .Focus { id: first.child("body") })
+    assert shows(scene, first, app.state.rows[0].time)
+    click(mut scene, mut app, first.child("actions").child("copy"))
+    assert app.sent.len() == 1 && app.sent[0] is .Copy { text: "A **word**\nNext", .. }
+}
+
+test "the folded text of a long user message is 176 pixels tall" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 520.0, 540.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    let text = ""
+    for _ in 0..60 { text.push("Line\n") }
+    app.src.timeline.items[0].body.text = .Some(text)
+    refresh(mut scene, mut app)
+    let first = row(app, 0)
+    let text_id = first.child("body").child("text")
+    assert bounds(scene, text_id).h == 176.0
+    click(mut scene, mut app, first.child("more"))
+    assert bounds(scene, text_id).h >= 352.0
+}
+
+test "a tool toggle keeps focus through an update and returns it to the composer on removal" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 450.0, 530.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    add_item(mut app.src, 2, "command", "test")?
+    refresh(mut scene, mut app)
+    let target = row(app, 2).child("control").child("toggle")
+    send(mut scene, mut app, .Focus { id: target })
+    key(mut scene, mut app, .Enter)
+    assert app.state.rows[2].open && scene.focused() == target
+    app.src.timeline.now += 1_000
+    refresh(mut scene, mut app)
+    assert scene.focused() == target
+    app.src.timeline.items.clear()
+    refresh(mut scene, mut app)
+    assert scene.focused() == composer()
+}
+
+test "a release after a row disappears and returns never toggles it" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 420.0, 500.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    add_item(mut app.src, 2, "command", "old")?
+    refresh(mut scene, mut app)
+    let target = row(app, 2).child("control").child("toggle")
+    let box = bounds(scene, target)
+    let x = box.x + 4.0
+    let y = box.y + 4.0
+    send(mut scene, mut app, .Down { x, y })
+    app.src = running()?
+    refresh(mut scene, mut app)
+    add_item(mut app.src, 2, "command", "new")?
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Up { x, y })
+    assert !app.state.rows[2].open && app.sent.is_empty()
+}

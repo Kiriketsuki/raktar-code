@@ -1,0 +1,85 @@
+namespace raktar_ui_timeline
+
+priv const DOUBLE_CLICK: u32 = 2
+
+priv fn notice(id: str, text: str) -> raktar_view.ViewIntent {
+    .Notify(raktar_view.Notice { id: id.clone(), message: text.clone() })
+}
+
+pub fn Timeline.begin_rename(mut state: Timeline, src: TimelineSource) {
+    if !current(state, src) || state.title != src.title || state.editor.active { return }
+    let field = raktar_view.RenameState.begin(src.timeline.key, src.title, src.machine)
+    if field is .Editing(name) {
+        state.epoch = serial(mut state)
+        state.editor = raktar_ui_base.RenameEditor.begin(name.text)
+        state.focus_editor = true
+        state.blur = false
+    }
+}
+
+pub fn Timeline.edit(mut state: Timeline, src: TimelineSource,
+    move event: raktar_ui_base.RenameEvent) -> Option<raktar_view.ViewIntent> {
+    if !current(state, src) || src.title != state.title || !src.machine.can_operate() {
+        state.editor.active = false
+        state.blur = false
+        state.focus_editor = false
+        return .None
+    }
+    let outcome = state.editor.apply(move event)
+    if outcome is .Pending { return .None }
+    state.blur = false
+    state.focus_editor = false
+    let .Submit(text) = outcome else { return .None }
+    let field = raktar_view.RenameField { key: src.timeline.key.clone(), text: src.title.clone() }
+    match field.commit(text, src.machine) {
+        .Blank => .Some(notice("timeline-title-warning", "The thread title cannot be blank.")),
+        .TooLong => .Some(notice("timeline-title-warning", "The thread title is too long.")),
+        .Send(command) => {
+            let intent = command.intent(src.machine)?
+            state.rename_ticket = serial(mut state)
+            state.pending_rename = true
+            .Some(intent)
+        },
+        _ => .None,
+    }
+}
+
+pub fn Timeline.rename_reply(mut state: Timeline, ticket: u64, reason: Option<str>) -> Option<raktar_view.ViewIntent> {
+    if !state.pending_rename || ticket != state.rename_ticket { return .None }
+    state.pending_rename = false
+    let message = reason?
+    .Some(notice("timeline-title-error", "Could not rename the thread. $message"))
+}
+
+priv fn header<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, p: raktar_ui_base.Palette,
+    send: fn(TimelineEvent) -> Msg) {
+    let epoch = state.epoch
+    let clip = v.style(ui.Style { clip_children: true })
+    let box = ui.Box { h: .Fixed(raktar_ui_base.CONTROL_HEIGHT), style: clip }
+    v.col("header", box) { mut v =>
+        if state.editor.active {
+            let mode = raktar_ui_base.FieldState { composing: state.composing }
+            raktar_ui_base.inline_rename(mut v, "rename", "Rename thread", state.editor, p, mode,
+                |move event| send(.Edit { epoch, event: move event }))
+            return
+        }
+        let style = v.style(ui.Style {
+            color: .Some(raktar_ui_base.color(p.text)), font: raktar_ui_base.font(.Heading),
+            bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(raktar_ui_base.SPACE_MEDIUM, 0.0),
+            focus_for: v.scope_id().child("title"),
+        })
+        if !state.editable {
+            v.text_box("title", state.title, .Fill, .Fill, style)
+            v.describe_heading()
+            return
+        }
+        v.button_box("title", state.title, .Fill, .Fill, style, send(.Idle))
+        v.on_input(|move ev| {
+            if ev.kind is .Down { button: .Left, clicks } && clicks == DOUBLE_CLICK {
+                return .Send(send(.Rename(epoch)))
+            }
+            .Pass
+        })
+        for key in [ui.KeyIn.Enter, .Space, .F { n: 2 }] { v.on_key(key, ui.Mods {}, send(.Rename(epoch))) }
+    }
+}

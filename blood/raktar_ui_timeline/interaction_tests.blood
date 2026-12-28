@@ -1,0 +1,86 @@
+namespace raktar_ui_timeline
+
+test "the user time and both actions appear on hover without moving the next row" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 480.0, 520.0)
+    defer scene.close()
+    let app = answer("Done")?
+    refresh(mut scene, mut app)
+    let first = row(app, 0)
+    let next = row(app, 1)
+    let start = bounds(scene, next).y
+    let bubble = bounds(scene, first.child("body"))
+    assert !shows(scene, first, app.state.rows[0].time)
+    send(mut scene, mut app, .Move { x: bubble.x + 5.0, y: bubble.y + 5.0 })
+    assert shows(scene, first, app.state.rows[0].time)
+    assert shows(scene, first, "Copy") && shows(scene, first, "Select text")
+    assert bounds(scene, next).y == start
+    send(mut scene, mut app, .Move { x: 1.0, y: 1.0 })
+    assert !shows(scene, first, app.state.rows[0].time)
+}
+
+test "a pointer reveals a web address and a release after a rewrite opens nothing" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 420.0, 540.0)
+    defer scene.close()
+    let app = answer("[open](https://first.example)")?
+    refresh(mut scene, mut app)
+    let target = block_id(app).child("line-0").child("link-0")
+    let box = bounds(scene, target)
+    let x = box.x + 4.0
+    let y = box.y + 4.0
+    send(mut scene, mut app, .Move { x, y })
+    assert shows(scene, root(), "https://first.example")
+    send(mut scene, mut app, .Down { x, y })
+    app.src.timeline.items[1].body.text = .Some("[open](https://other.example)")
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Up { x, y })
+    assert app.sent.is_empty()
+    click(mut scene, mut app, target)
+    assert app.sent == [.OpenWeb("https://other.example")]
+}
+
+test "a keyboard selection copies displayed text and keeps the original message intact" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 510.0, 530.0)
+    defer scene.close()
+    let app = answer("A **word**")?
+    refresh(mut scene, mut app)
+    let last = row(app, 1)
+    send(mut scene, mut app, .Focus { id: last.child("body") })
+    click(mut scene, mut app, last.child("actions").child("select"))
+    let target = raktar_ui_base.area_field(last.child("selection"))
+    assert scene.focused() == target
+    let primary = ui.Mods { cmd: true }
+    send(mut scene, mut app, .Key { key: .Char { ch: 'a' }, mods: primary })
+    key(mut scene, mut app, .Backspace)
+    send(mut scene, mut app, .Key { key: .Char { ch: 'c' }, mods: primary })
+    assert app.sent.len() == 1 && app.sent[0] is .Copy { text: "A word", .. }
+    click(mut scene, mut app, last.child("actions").child("select"))
+    assert app.state.selection is .None && app.state.rows[1].copy == .Some("A **word**")
+}
+
+test "Home keeps the composer focused while the page loads and End resumes follow" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 440.0, 420.0)
+    defer scene.close()
+    let app = Window { src: large()? }
+    app.src.older = .Some("next")
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Focus { id: composer() })
+    let keys = raktar_view.TimelineKeys { composer_focused: true, empty: true }
+    assert app.state.composer_key(app.src, .Home, keys) is .Some(.LoadHistory { token: "next", .. })
+    let page = sample()
+    add_item(mut page, 1, "user", "First")?
+    assert app.state.prepend(mut app.src, page.timeline, "next", 0, .None)
+    refresh(mut scene, mut app)
+    assert app.state.metrics.offset == 0.0 && app.state.memory.follow is .Released(false)
+    assert scene.focused() == composer()
+    let _ = app.state.composer_key(app.src, .End, keys)
+    refresh(mut scene, mut app)
+    assert app.state.metrics.offset == app.state.metrics.maximum() && app.state.memory.follow is .Following
+    assert scene.focused() == composer()
+}
+
+test "the Markdown emphasis faces use the italic slots of the window" {
+    let em = span_font(Marks { em: true }, .Paragraph)
+    let both = span_font(Marks { strong: true, em: true }, .Paragraph)
+    assert em.face == ITALIC_FACE && both.face == BOLD_ITALIC_FACE
+    assert em.face != both.face && em.face >= ui.FACE_USER && both.face >= ui.FACE_USER
+}

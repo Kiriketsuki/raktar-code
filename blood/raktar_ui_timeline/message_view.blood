@@ -1,0 +1,100 @@
+namespace raktar_ui_timeline
+
+priv fn heading<Msg: std.Storable>(mut v: ui.View<Msg>, text: str) {
+    let style = v.style(ui.Style { color: .Some(ui.Color.clear()), font: ui.Font.sized(HEADING_SIZE, ui.FACE_REGULAR) })
+    v.text_box("heading", text, .Fixed(HEADING_SIZE), .Fixed(HEADING_SIZE), style)
+    v.describe_heading()
+}
+
+priv fn copied_label(state: Timeline, target: raktar_view.CopyTarget, fallback: str) -> str {
+    if state.copy_mark is .Some(mark) && mark.shown(target, state.now) { "Copied" } else { fallback.clone() }
+}
+
+priv fn actions_visible<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row) -> bool {
+    let id = v.scope_id()
+    state.view.focus_row == row.id || v.hover_within(id)
+}
+
+priv fn message_actions<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row, paint: Paint,
+    user: bool, send: fn(TimelineEvent) -> Msg) {
+    let visible = actions_visible(mut v, state, row)
+    if !row.mark.is_empty() { status_mark(mut v, row.mark, paint.p) }
+    let .Some(key) = state.key else { return }
+    let copy = copied_label(state, message_target(key, row), "Copy")
+    let selected = state.selection is .Some(selection) && selection.id == row.id
+    let tools = visible || selected || copy == "Copied"
+    if row.time.is_empty() && row.copy is .None && row.document.blocks.is_empty() { return }
+    // Keep the next row still when the pointer enters or leaves the message.
+    v.row("actions", ui.Box { h: .Fixed(ACTION_HEIGHT), gap: GAP, align: .Center }) { mut v =>
+        if user { v.spacer("start", .Fill, .Fixed(1.0)) }
+        if !row.time.is_empty() && (!user || visible) {
+            let style = ink(mut v, paint.p.muted, .Caption)
+            v.text_box("time", row.time, .Hug, .Fixed(ACTION_HEIGHT), style)
+        }
+        if !tools { return }
+        if row.copy.is_some() { action(mut v, "copy", copy, row, paint, .Copy, send, .Hug) }
+        if !row.document.blocks.is_empty() {
+            let label = if selected { "Done" } else { "Select text" }
+            action(mut v, "select", label, row, paint, .Select, send, .Hug)
+        }
+    }
+}
+
+priv fn selection_view<Msg: std.Storable>(mut v: ui.View<Msg>, selection: Selection, paint: Paint, send: fn(TimelineEvent) -> Msg) {
+    let advance = std.f32.max(1.0, v.measure_text("M", raktar_ui_base.font(.Code)))
+    let spec = raktar_ui_base.AreaSpec { width: paint.width, advance, line_height: LINE_HEIGHT, mode: .Selectable }
+    raktar_ui_base.multi_line(mut v, "selection", "Select message text", selection.area, paint.p,
+        spec, raktar_ui_base.FieldState {},
+        |move input| send(.Select { revision: selection.revision, spec, input: move input }))
+    scroll_keys(mut v, paint, send)
+}
+
+priv fn message_body<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row, user: bool,
+    paint: Paint, send: fn(TimelineEvent) -> Msg) {
+    let p = paint.p
+    let width = if user { paint.user_width } else { paint.width }
+    let inset = if user { PAD } else { 0.0 }
+    let room = ui.nonneg_f32(width - 2.0 * inset)
+    let layout = layout_document(mut v, state, row, room)
+    let folds = user && layout.height >= raktar_view.MESSAGE_FOLD_HEIGHT.to_f32()
+    let closed = folds && !state.expanded.contains(row.id)
+    let height = if closed { raktar_view.MESSAGE_PREVIEW_HEIGHT.to_f32() } else { layout.height }
+    let style = v.style(ui.Style {
+        bg: if user { .Some(raktar_ui_base.color(p.selected)) } else { .Some(ui.Color.clear()) },
+        radius: raktar_ui_base.RADIUS_PANEL, clip_children: true, focus_for: v.scope_id().child("body"),
+    })
+    let hint = ""
+    v.col("body", ui.Box { w: .Fixed(width), pad: ui.Insets.all(inset), style }) { mut v =>
+        let clip = v.style(ui.Style { clip_children: true })
+        v.col("text", ui.Box { h: .Fixed(height), style: clip }) { mut v =>
+            hint = paint_document(mut v, state, row, layout, height, paint, send)
+        }
+    }
+    v.on_click(send(.Idle))
+    scroll_keys(mut v, paint, send)
+    if !hint.is_empty() { label(mut v, "hint", hint, p.info, .Caption) }
+    if folds {
+        let label = if closed { "Show more" } else { "Show less" }
+        action(mut v, "more", label, row, paint, .More, send, .Hug)
+    }
+}
+
+priv fn message_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row,
+    message: raktar_view.MessageRow, paint: Paint, send: fn(TimelineEvent) -> Msg) {
+    heading(mut v, row.heading)
+    if message.agent.is_some() {
+        let arrow = if row.open { "▾" } else { "▸" }
+        action(mut v, "sender", "$arrow ${row.icon} ${row.label}", row, paint, .Sender, send)
+        if !row.open {
+            if !row.mark.is_empty() { status_mark(mut v, row.mark, paint.p) }
+            return
+        }
+        if row.jump.is_some() { action(mut v, "jump", "Open sending thread", row, paint, .Jump, send) }
+    }
+    let user = message.role is .User && message.agent is .None
+    if message.empty_response { label(mut v, "empty", row.label, paint.p.muted) }
+    else if state.selection is .Some(selection) && selection.revision == row.revision {
+        selection_view(mut v, selection, paint, send)
+    } else { message_body(mut v, state, row, user, paint, send) }
+    message_actions(mut v, state, row, paint, user, send)
+}

@@ -1,0 +1,173 @@
+namespace raktar_server
+
+priv fn start_problem(folder: str, fallback: str) -> str needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(folder)) is .Ok(info) && info.kind is .Dir { return fallback.clone() }
+    "The project folder '$folder' is missing or unavailable."
+}
+
+priv fn worker_event(mut service: Service, thread: str, mut current: Attempt, turn: raktar_provider.Turn)
+    needs { Workers } fails { raktar_wire.ErrorPayload } {
+    let state = raktar_messages.TurnState {
+        turn_id: turn.id.clone(), conversation_id: turn.conversation_id.clone(),
+        status: turn.status, attempt_id: current.id.clone(),
+    }
+    if turn.status == .Running {
+        observe(mut service, .TurnStarted(current.run.clone(), move state))?
+        current.started = true
+        return
+    }
+    if current.started {
+        observe(mut service, .TurnEnded(current.run.clone(), move state))?
+    } else {
+        let message = current.start_error.take() ?? "The agent did not start a turn."
+        let reason = start_problem(current.folder, message)
+        observe(mut service, .StartFailed(current.run.clone(), current.id.clone(), move reason))?
+    }
+    current.ended = true
+    schedule(mut service, thread)
+}
+
+priv fn pending_request(mut service: Service, run: str, request: raktar_messages.RequestRecord,
+    items: [raktar_messages.ActivityItemRecord]) needs { Workers } fails { raktar_wire.ErrorPayload } {
+    if request.status != .Pending { return }
+    for item in items {
+        if item.item_id == request.turn_step_id {
+            return observe(mut service, .RequestRaised(run.clone(), request.clone(), item.body.clone()))?
+        }
+    }
+    fail internal()
+}
+
+priv fn save_conversation(mut service: Service, current: Attempt, row: raktar_provider.Conversation)
+    needs { Workers } fails { raktar_wire.ErrorPayload } {
+    if current.ended { return }
+    let .Some(native) = row.native_id else { return }
+    let binding = raktar_engine.ProviderConversation {
+        thread_id: row.thread_id.clone(), provider_id: row.provider_id.clone(),
+        conversation_id: row.id.clone(), native_id: native.clone(),
+    }
+    let id = fresh_id()?
+    let now = raktar_host.unix_millis()
+    try {
+        service.engine.save_conversation(id, now, current.id, binding, mut service.log)?
+    } catch { error => fail engine_error(error) }
+    flush(mut service)
+}
+
+priv fn apply_observations(mut service: Service, mut current: Attempt, thread: str,
+    messages: [raktar_provider.Observation], items: [raktar_messages.ActivityItemRecord])
+    needs { Workers } fails { raktar_wire.ErrorPayload } {
+    for message in messages {
+        if service.replacements.lookup_str(thread).is_some() { return }
+        match message {
+            .Worker(_) => (),
+            .Conversation(row) => save_conversation(mut service, current, row)?,
+            .ConversationReplaced(row) => {
+                observe(mut service, .ConversationReplaced(
+                    row.run_id.clone(), row.attempt_id.clone(), row.conversation_id.clone(),
+                ))?
+            },
+            .Turn(turn) => worker_event(mut service, thread, mut current, turn)?,
+            .Activity(item) => {
+                if !current.started && item.item_type == .Error && item.attempt_id == .Some(current.id.clone()) {
+                    current.start_error = item.body.text.clone()
+                }
+                if current.started && !current.ended && item.item_type != .Request {
+                    observe(mut service, .Activity(item.clone()))?
+                }
+            },
+            .Request(request) => pending_request(mut service, current.run, request, items)?,
+            .StopTimeout => observe(mut service, .StopUnanswered(current.run.clone()))?,
+        }
+    }
+}
+
+priv fn note_loss(mut service: Service, current: Attempt) needs { Workers } fails { raktar_wire.ErrorPayload } {
+    if current.ended { return }
+    if current.started {
+        observe(mut service, .WorkerFailed(current.run.clone(), current.id.clone()))?
+    } else {
+        let reason = start_problem(current.folder, "The agent process closed.")
+        observe(mut service, .StartFailed(current.run.clone(), current.id.clone(), move reason))?
+    }
+}
+
+priv fn poll_agent(mut service: Service, mut agent: raktar_provider.Agent) -> bool
+    needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload } {
+    let thread = agent.worker.conversation.thread_id.clone()
+    let .Some(current) = service.attempts.lookup_str(thread) else { return false }
+    let poll: Option<()> = try agent.poll(0, mut service.keys)
+    let logs = std.mem.take(mut agent.worker.logs)
+    for line in logs { std.sys.Stdio.eprintln(line) }
+    let messages = agent.worker.take_observations()
+    apply_observations(mut service, mut current, thread, messages, agent.worker.items)?
+    let lost = poll.is_none() || agent.worker.phase == .Closed || agent.worker.record.status == .Error
+    if service.replacements.lookup_str(thread).is_some() {
+        if !lost && agent.worker.busy() && !agent.worker.stop_timeout { return true }
+        let _ = service.replacements.remove(thread)
+        schedule(mut service, thread)
+        if lost || agent.worker.stop_timeout { return false }
+        current.ended = true
+    } else if lost {
+        note_loss(mut service, current)?
+        return false
+    }
+    service.attempts.insert(thread, move current)
+    true
+}
+
+priv fn poll_workers(mut service: Service) needs { Workers, std.sys.Env } {
+    let agents = std.mem.take(mut service.agents)
+    for agent in move agents {
+        let thread = agent.worker.conversation.thread_id.clone()
+        let keep = try { poll_agent(mut service, mut agent)? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("The server could not apply an agent observation.")
+                false
+            },
+        }
+        if keep {
+            service.agents.push_linear(move agent)
+        } else {
+            let _ = service.attempts.remove(thread)
+            if service.replacements.remove(thread).is_some() { schedule(mut service, thread) }
+            if (try agent.dispose(mut service.keys)).is_err() { service.log.fatal = true }
+        }
+    }
+}
+
+priv fn update_workers(mut service: Service) needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload } {
+    service.configure_agents = false
+    let provider = provider_for(mut service, LOCAL)?
+    let agents = std.mem.take(mut service.agents)
+    let failed = false
+    for agent in move agents {
+        if agent.worker.record.provider_id == LOCAL && (try agent.settings(provider, mut service.keys)).is_err() {
+            failed = true
+        }
+        service.agents.push_linear(move agent)
+    }
+    if failed { fail internal() }
+}
+
+priv fn work_tick(mut service: Service) needs { Workers, std.sys.Env } {
+    if service.configure_agents && (try update_workers(mut service)).is_err() {
+        std.sys.Stdio.eprintln("The server could not refresh the agents.")
+        service.log.fatal = true
+        return
+    }
+    poll_workers(mut service)
+    if !service.due.is_empty() && (try next_action(mut service)).is_err() {
+        std.sys.Stdio.eprintln("The server could not dispatch the next action.")
+    }
+}
+
+priv fn close_workers(move agents: Vec<raktar_provider.Agent>, move keys: Keys, limits: raktar_host.Shutdown)
+    -> bool needs { Workers, std.sys.Env } {
+    defer close_keys(move keys)
+    let completed = (try raktar_provider.shutdown_all(mut agents, mut keys, limits)).is_ok()
+    for agent in move agents {
+        if (try agent.dispose(mut keys)).is_err() { completed = false }
+    }
+    completed
+}

@@ -1,0 +1,187 @@
+namespace raktar_server
+
+priv const POLL_NS: u64 = 10_000_000
+priv const CAPACITY: u64 = 256
+
+@derive(Copy)
+priv struct Signal {
+    recovered: bool = false,
+    accepting: bool = false,
+    failed: bool = false,
+    stop: Option<raktar_host.Shutdown> = .None,
+}
+
+priv linear struct Switch {
+    value: std.sync.Shared<std.sync.Mutex<Signal>>,
+}
+
+priv fn new_switch() -> Switch { Switch { value: std.sync.Shared.new_mutex(Signal {}) } }
+
+priv fn share_switch(flag: Switch) -> Switch { Switch { value: flag.value.share() } }
+
+priv fn release_switch(move flag: Switch) {
+    let Switch { value } = move flag
+    value.release_mutex()
+}
+
+priv fn get_switch(flag: Switch) -> Signal { flag.value.with_mutex { state => state } }
+
+priv fn fail_server_switch(flag: Switch) { flag.value.with_mutex { state => state.failed = true } }
+
+priv fn stop_switch(flag: Switch, limits: raktar_host.Shutdown) {
+    flag.value.with_mutex { state =>
+        state.accepting = false
+        if state.stop.is_none() { state.stop = .Some(limits) }
+    }
+}
+
+priv fn closed_switch(flag: Switch) -> bool {
+    let state = get_switch(flag)
+    state.stop.is_some() || state.failed
+}
+
+priv linear struct Running {
+    flag: Switch,
+    bridge: Option<raktar_engine.StoreBridge>,
+    listener: std.sys.Thread<bool>,
+    driver: std.sys.Thread<bool>,
+    generation: i64 = -1,
+}
+
+priv fn Running.stop(mut server: Running, limits: raktar_host.Shutdown) {
+    stop_switch(server.flag, limits)
+    // Closing the bridge wakes an attachment that is still waiting for the first snapshot.
+    if move server.bridge.take() is .Some(connection) { connection.release() }
+}
+
+priv fn finish_server(move server: Running) -> bool needs { std.sys.Clock } {
+    server.stop(raktar_host.Shutdown.start())
+    let Running { flag, bridge, listener, driver, .. } = move server
+    defer release_switch(move flag)
+    if move bridge is .Some(connection) { connection.release() }
+    let network = listener.join()
+    let writer = driver.join()
+    network && writer && !get_switch(flag).failed
+}
+
+priv fn release_server(move slot: std.sync.Mutex<Option<Running>>) needs { std.sys.Clock, std.sys.Stdio } {
+    if move slot.into_inner() is .Some(server) && !finish_server(move server) {
+        std.sys.Stdio.eprintln("The server could not finish cleanup.")
+    }
+}
+
+priv fn publish_generation(mut server: Running, value: raktar_runtime.Publication) {
+    let generation = value.snapshot.cursor.generation
+    let .Some(bridge) = server.bridge else { return fail_server_switch(server.flag) }
+    if generation <= server.generation || (try bridge.offer(value.snapshot)).is_err() {
+        fail_server_switch(server.flag)
+        return
+    }
+    server.generation = generation
+}
+
+priv fn poll_store(server: Running) -> Option<raktar_runtime.StoreRequest> {
+    let .Some(bridge) = server.bridge else { return .None }
+    match try bridge.poll() {
+        .Ok(.Some(value)) => .Some(raktar_runtime.StoreRequest { value }),
+        .Ok(.None) => .None,
+        .Err(_) => {
+            fail_server_switch(server.flag)
+            .None
+        },
+    }
+}
+
+priv fn put_server(mut live: Option<Running>, move next: Running) needs { std.sys.Clock, std.sys.Stdio } {
+    let previous = std.mem.replace(mut live, .Some(move next))
+    if move previous is .Some(old) && !finish_server(move old) {
+        std.sys.Stdio.eprintln("The previous listener could not stop.")
+    }
+}
+
+priv layer Environment(move stage: std.sync.Mutex<Option<Starter>>): raktar_runtime.Server
+    needs { std.sys.Clock, std.sys.Stdio } {
+    defer cancel_starter(move stage)
+    let slot: std.sync.Mutex<Option<Running>> = std.sync.Mutex.new(Option.None)
+    defer release_server(move slot)
+
+    fn phase(_value: raktar_runtime.Phase) {}
+
+    fn bind(launch: raktar_runtime.Launch, id: str, early: raktar_runtime.EarlyResponse)
+        fails { raktar_runtime.Failure } {
+        slot.with { live =>
+            if live.is_some() { fail raktar_runtime.Failure.Listener }
+            put_server(mut live, launch_once(stage, launch, id, early)?)
+        }
+    }
+
+    fn publish(value: raktar_runtime.Publication) {
+        slot.with { live =>
+            if move live.take() is .Some(server) {
+                publish_generation(mut server, value)
+                put_server(mut live, move server)
+            }
+        }
+    }
+
+    fn prepare(store: raktar_runtime.StoreReady) fails { raktar_runtime.Failure } {
+        slot.with { live =>
+            let .Some(server) = live else { fail raktar_runtime.Failure.Database }
+            let .Some(bridge) = server.bridge else { fail raktar_runtime.Failure.Database }
+            if server.generation < 0 || (try bridge.begin(store.settings, store.recovery)).is_err() {
+                fail raktar_runtime.Failure.Database
+            }
+        }
+    }
+
+    fn recovered() -> bool fails { raktar_runtime.Failure } {
+        slot.with { live =>
+            let .Some(server) = live else { fail raktar_runtime.Failure.Database }
+            let status = get_switch(server.flag)
+            if status.failed || server.driver.is_finished() || server.listener.is_finished() {
+                fail raktar_runtime.Failure.Database
+            }
+            status.recovered
+        }
+    }
+
+    fn accept(store: raktar_runtime.StoreReady) fails { raktar_runtime.Failure } {
+        if store.settings.foreign_keys != 1 || store.settings.journal_mode != "wal" { fail .Database }
+        slot.with { live =>
+            let .Some(server) = live else { fail raktar_runtime.Failure.Listener }
+            server.flag.value.with_mutex { state => state.accepting = true }
+        }
+    }
+
+    fn request() -> Option<raktar_runtime.StoreRequest> {
+        slot.with { live =>
+            let .Some(server) = live else { return .None }
+            poll_store(server)
+        }
+    }
+
+    fn reply(move response: raktar_runtime.StoreReply) {
+        slot.with { live =>
+            let .Some(server) = live else { return }
+            let .Some(bridge) = server.bridge else { return fail_server_switch(server.flag) }
+            if (try bridge.respond(response.result.clone())).is_err() { fail_server_switch(server.flag) }
+        }
+    }
+
+    fn warning(event: raktar_runtime.LockWarning) { std.sys.Stdio.eprintln(event.message) }
+
+    fn stop(_cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) {
+        slot.with { live =>
+            if move live.take() is .Some(server) {
+                server.stop(limits)
+                put_server(mut live, move server)
+            }
+        }
+    }
+
+    fn drain(limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        let current = slot.with { live => live.take() }
+        if move current is .Some(server) && !finish_server(move server) { fail .Shutdown }
+        if limits.end.is_expired() { fail .Shutdown }
+    }
+}

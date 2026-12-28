@@ -1,0 +1,9 @@
+namespace raktar_sessions
+
+test "verified starts need only fresh material and grant the desktop scopes" {
+    let result = verified_session_start(AccessState {}, NOW, session_draw("verified"))
+    let reply = result.reply?
+    assert reply.scopes.len() == raktar_wire.STANDARD_GRANT_SCOPES.len()
+    assert result.state.sessions[0].access_session_id == "verified"
+    assert result.updates.len() == 1
+}

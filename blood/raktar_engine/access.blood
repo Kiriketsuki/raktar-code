@@ -2,6 +2,7 @@ namespace raktar_engine
 
 pub enum AccessRequest {
     Local(str, str, raktar_sessions.FreshSession),
+    VerifiedLocal(raktar_sessions.FreshSession),
     Join(raktar_sessions.RemoteStart, raktar_sessions.FreshSession, raktar_sessions.StartOrder),
     Renew(raktar_sessions.Credentials, Option<Vec<str>>, raktar_sessions.FreshToken),
     Pass(raktar_sessions.Credentials, raktar_sessions.FreshToken),
@@ -45,6 +46,8 @@ priv fn transition(move state: raktar_sessions.AccessState, sec: i64, move reque
     match move request {
         .Local(secret, token, fresh) => wrap(
             raktar_sessions.session_start(move state, sec, secret, token, move fresh), { v => .Local(v.clone()) }),
+        .VerifiedLocal(fresh) => wrap(
+            raktar_sessions.verified_session_start(move state, sec, move fresh), { v => .Local(v.clone()) }),
         .Join(input, fresh, order) => wrap(
             raktar_sessions.remote_session_start(move state, sec, input, move fresh, order), { v => .Remote(v.clone()) }),
         .Renew(caller, scopes, fresh) => wrap(

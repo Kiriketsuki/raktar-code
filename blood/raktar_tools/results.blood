@@ -32,7 +32,7 @@ pub struct Failure {
     priv message: str,
 }
 
-priv fn failure(code: FailureCode, message: str) -> Failure {
+pub fn failure(code: FailureCode, message: str) -> Failure {
     Failure { code, message: message.clone() }
 }
 

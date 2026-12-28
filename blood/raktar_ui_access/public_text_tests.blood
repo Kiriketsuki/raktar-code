@@ -235,3 +235,233 @@ test "a fresh window keeps ordinary words that matched a code in a different win
     assert displayed(second, "Shared Server East")
     assert copied_details(mut second, src).contains("Shared Server East")
 }
+
+priv fn cancel_rejected_join(mut state: AccessPages, mut src: AccessSource, reason: str) {
+    expect_notice(act(mut state, src, .Submit), reason)
+    assert state.modal() && state.pending.is_empty()
+    local_action(mut state, src, .Cancel)
+    src.entries[0].machine.display_name = "North${EXAMPLE_CODE}South"
+    show_details(mut state, mut src, "Read prefix${EXAMPLE_CODE}suffix.")
+    let copy = copied_details(mut state, src)
+    assert !copy.contains(EXAMPLE_CODE) && !displayed(state, EXAMPLE_CODE)
+    assert !saved_rows(state, src)[0].title.contains(EXAMPLE_CODE) && copy.contains("0.2.0")
+}
+
+test "a local address error still protects the submitted code after cancel" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "bad host", "abCd 23-45 eFGh")
+    cancel_rejected_join(mut state, mut src, "address")
+}
+
+test "a rejected route protects its code when secure storage is unavailable" {
+    let src = fixture(.Environments)
+    src.secure_storage = false
+    let state = opened(src)
+    local_action(mut state, src, .Routes("lab"))
+    local_action(mut state, src, .AddRoute("lab"))
+    state.edit(src, .Primary, "work.ts.net/join#code=$EXAMPLE_CODE")
+    cancel_rejected_join(mut state, mut src, "cannot save")
+}
+
+test "an invitation fragment with an invalid host still protects the submitted code" {
+    for link in ["bad host/join#code=$EXAMPLE_CODE", "bad host/join#$EXAMPLE_CODE"] {
+        let src = fixture(.Environments)
+        let state = opened(src)
+        add(mut state, src, link, "")
+        cancel_rejected_join(mut state, mut src, "address")
+    }
+}
+
+priv fn rename_during_create(mut state: AccessPages, mut src: AccessSource) -> u64 {
+    let ticket = start_create(mut state, src)
+    src.local.scopes = .Some(["sessions-read", "settings-update"])
+    src.local.display_name = "North${EXAMPLE_CODE}South"
+    state.refresh(src)
+    assert !state.modal()
+    local_action(mut state, src, .Menu("here"))
+    local_action(mut state, src, .Rename("here"))
+    assert state.form.primary.value == src.local.display_name
+    ticket
+}
+
+priv fn late_code(mut state: AccessPages, src: AccessSource, ticket: u64) {
+    let result = state.reply(src, ticket, .Created { record: invitation("late"), code: EXAMPLE_CODE })
+    assert result is .None && state.form.opener == .Rename("here")
+    assert !displayed(state, EXAMPLE_CODE) && missing(state, .CopyCode("late"))
+}
+
+priv fn paste_primary(mut state: AccessPages, src: AccessSource, text: str) {
+    let change = ui.FieldChange { operation: .Paste, selection: state.form.primary.selection, text: text.clone() }
+    let revision = state.revision
+    assert state.handle(src, .Edit { revision, field: .Primary, change }) is .None
+    assert state.form.primary.value == text
+}
+
+test "a late create reply clears a code from an open rename prefill" {
+    let src = fixture()
+    let state = opened(src)
+    let ticket = rename_during_create(mut state, mut src)
+    late_code(mut state, src, ticket)
+    assert !state.form.primary.value.contains(EXAMPLE_CODE) && !available(state, .Submit)
+    paste_primary(mut state, src, "Field office")
+    assert available(state, .Submit)
+}
+
+test "a late create reply leaves the replacement name in the rename field" {
+    let src = fixture()
+    let state = opened(src)
+    let ticket = rename_during_create(mut state, mut src)
+    paste_primary(mut state, src, "Field office")
+    late_code(mut state, src, ticket)
+    assert state.form.primary.value == "Field office" && available(state, .Submit)
+}
+
+test "an invitation label with an embedded known code cannot leave the form" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    local_action(mut state, src, .Create)
+    paste_primary(mut state, src, "Tablet abCd-23 45-eFgh North")
+    assert act(mut state, src, .Submit) is .None && state.pending.is_empty()
+    assert !available(state, .Submit) && displayed(state, "invitation code")
+    state.edit(src, .Primary, "Tablet North")
+    assert available(state, .Submit) && !displayed(state, "invitation code")
+    let _ = start(mut state, src, .Submit)
+}
+
+test "a display name with an embedded known code cannot leave the form" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src)
+    local_action(mut state, src, .Menu("lab"))
+    local_action(mut state, src, .Rename("lab"))
+    paste_primary(mut state, src, "North${EXAMPLE_CODE}South")
+    assert act(mut state, src, .Submit) is .None && state.pending.is_empty()
+    assert !available(state, .Submit) && displayed(state, "invitation code")
+    state.edit(src, .Primary, "North field office")
+    assert available(state, .Submit) && !displayed(state, "invitation code")
+    let _ = start(mut state, src, .Submit)
+}
+
+test "ordinary names remain visible in the row and both name dialogs" {
+    for name in ["Headquarters", "Server East 23", "Server East 234", "Shared Server East"] {
+        let src = fixture(.Environments)
+        src.entries[0].machine.display_name = name.clone()
+        let state = opened(src)
+        assert displayed(state, name)
+        local_action(mut state, src, .Menu("lab"))
+        local_action(mut state, src, .Rename("lab"))
+        assert state.form.primary.value == name && !available(state, .Submit)
+        local_action(mut state, src, .Cancel)
+        local_action(mut state, src, .Menu("lab"))
+        local_action(mut state, src, .Remove("lab"))
+        assert displayed(state, name)
+    }
+}
+
+test "ordinary names and byte counts stay in notices and in copied details" {
+    for name in ["Headquarters", "Server East 23", "Server East 234"] {
+        assert route_notice(name, EXAMPLE_CODE).contains(name)
+        let src = fixture(.Environments)
+        src.entries[0].machine.display_name = name.clone()
+        let state = opened(src)
+        show_details(mut state, mut src, "Server sent 42 bytes.")
+        let copy = copied_details(mut state, src)
+        assert displayed(state, name) && copy.contains(name)
+        assert displayed(state, "Server sent 42 bytes.") && copy.contains("Server sent 42 bytes.")
+    }
+}
+
+test "short numbers in sentences do not change what the page can display" {
+    for text in ["Server East 23", "Server sent 42 bytes.", "Server sent 142 bytes.", "Server  sent  42 bytes.",
+        "HEADQUARTERS", "Headquarters", "headquarters", "Shared Server East", "TLS  HANDSHAKE  FAILED.",
+        "West Data Desk", "EAST DESK NAME", "west data desk", "East Data 2345", "Server rack 23"] {
+        assert public_fact(.Some(text.clone())) == .Some(text.clone())
+    }
+}
+
+test "a numbered hostname remains visible in the route list and removal dialog" {
+    let address = "https://server-east-23.lan"
+    let src = fixture(.Environments)
+    src.entries[0].routes[0].address = address.clone()
+    let state = opened(src)
+    local_action(mut state, src, .Routes("lab"))
+    assert displayed(state, address)
+    local_action(mut state, src, .RemoveRoute { id: "lab", address: address.clone() })
+    assert state.modal() && displayed(state, address)
+    assert available(state, .Submit)
+}
+
+test "a known code still overrides an ordinary name or a numbered hostname" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src, "headquarters")
+    add_route(mut state, src, "server-east-23", "second.ts.net")
+    assert public_text(state, "Headquarters").is_empty()
+    assert public_text(state, "https://server-east-23.lan").is_empty()
+    assert public_text(state, "Server East 23").is_empty()
+}
+
+test "the public filter keeps host labels that look like groups of code symbols" {
+    for origin in ["https://server-east-23.lan", "https://west-data-desk.lan", "https://servereast23.lan",
+        "http://rack-2345-west.lan:4300", "https://headquarters.net"] {
+        assert public_fact(.Some(origin.clone())) == .Some(origin.clone())
+    }
+}
+
+test "a late code blocks a matching typed rename without replacing the draft" {
+    let src = fixture()
+    let state = opened(src)
+    let ticket = rename_during_create(mut state, mut src)
+    state.edit(src, .Primary, "My${EXAMPLE_CODE}desk")
+    late_code(mut state, src, ticket)
+    assert state.form.primary.value == "My${EXAMPLE_CODE}desk"
+    assert act(mut state, src, .Submit) is .None && !available(state, .Submit)
+}
+
+test "a short measurement between two words stays in the details" {
+    for message in ["West 42 ms late.", "East  23  ms  late.", "East 42-ms late."] {
+        let src = fixture(.Environments)
+        let state = opened(src)
+        show_details(mut state, mut src, message)
+        assert displayed(state, message) && copied_details(mut state, src).contains(message)
+    }
+}
+
+test "the intent builder also rejects known codes in both kinds of name" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    local_action(mut state, src, .Create)
+    state.edit(src, .Primary, EXAMPLE_CODE)
+    assert submit_intent(state, src, "here") is .None
+    local_action(mut state, src, .Cancel)
+    local_action(mut state, src, .Menu("here"))
+    local_action(mut state, src, .Rename("here"))
+    state.edit(src, .Primary, "Remote abcd 2345 efgh user")
+    assert submit_intent(state, src, "here") is .None
+}
+
+test "the rename scene keeps focus and replaces a private prefill before Enter" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 360.0, 360.0)
+    defer scene.close()
+    let app = Demo { source: fixture() }
+    render(mut scene, mut app)
+    let ticket = rename_during_create(mut app.state, mut app.source)
+    render(mut scene, mut app)
+    let name = target(app, .Field(.Primary))
+    assert scene.focused() == name
+    late_code(mut app.state, app.source, ticket)
+    render(mut scene, mut app)
+    assert scene.focused() == name && !scene.a11y.speak(name).contains(EXAMPLE_CODE)
+    assert !app.state.form.primary.value.contains(EXAMPLE_CODE)
+    key(mut scene, mut app, .Enter)
+    assert app.effects.is_empty()
+    send(mut scene, mut app, .Commit { text: "Office" })
+    key(mut scene, mut app, .Enter)
+    assert app.effects.len() == 1
+    assert app.effects[0].intent is .Dispatch(raktar_view.ServerCommand {
+        environment_id: "here", body: .SaveServerSettings { display_name: .Some("Office") },
+    })
+}

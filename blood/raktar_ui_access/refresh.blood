@@ -63,6 +63,13 @@ priv fn reconcile_forms(mut state: AccessPages, src: AccessSource) {
         close_form(mut state)
         return
     }
+    // A late create reply can make the automatic name private while Rename is open.
+    if state.form.prefilled && state.form.opener is .Rename(id) {
+        let .Some(machine) = find_machine(src, id) else { return }
+        let name = public_text(state, machine.display_name, "Environment")
+        if state.form.primary.value != name { prefill_name(mut state.form, name) }
+        return
+    }
     if state.form.opener != .Create || state.form.busy { return }
     let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
     let scopes: Vec<str> = []
@@ -105,12 +112,25 @@ priv fn retain_created(value: Created, stream: AccessStream, sub_gen: u64, now: 
     .Some(value.clone())
 }
 
+// A retry or disconnect can replace a subscription before it delivers any snapshot.
+priv fn new_subscription(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> bool {
+    let .Some(old) = state.prior else { return false }
+    if old.page != .Access { return false }
+    if old.generation != src.generation { return true }
+    let id = machine.environment_id
+    let attached = old.stream.environment_id == id
+    if attached && src.stream.environment_id != id { return true }
+    // The last snapshot can still be on screen when the connection drops.
+    if attached && old.stream.loaded { return !src.stream.loaded }
+    let retry = !old.stream.loaded && old.stream.failed && !src.stream.failed
+    if retry && (attached || old.stream.environment_id.is_empty()) { return true }
+    let .Some(previous) = find_machine(old, id) else { return false }
+    previous.connection == .Connected && machine.connection != .Connected
+}
+
 priv fn update_invitations(mut state: AccessPages, src: AccessSource, machine: raktar_view.Environment) {
     let stream = current_stream(state, src)
-    if !stream.loaded && state.prior is .Some(old) && old.page == .Access &&
-        old.stream.loaded && old.stream.environment_id == machine.environment_id {
-        state.sub_gen = state.sub_gen.saturating_add(1)
-    }
+    if new_subscription(state, src, machine) { state.sub_gen = state.sub_gen.saturating_add(1) }
     let visit = state.visit
     let sub_gen = state.sub_gen
     let recent: Vec<Created> = []

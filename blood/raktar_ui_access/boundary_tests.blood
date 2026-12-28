@@ -246,12 +246,23 @@ test "a link typed one character at a time still hides a code that looks like or
     assert !message.contains("Shared Server")
 }
 
-test "the public text filter distinguishes words from grouped and unbroken codes" {
-    for value in ["TLS handshake failed.", "Shared Server East", "The server has a new address."] {
-        assert public_fact(.Some(value.clone())) == .Some(value.clone())
+test "the public text filter distinguishes words from known all letter codes" {
+    let state = AccessPages.new()
+    remember_code(mut state, "ABCDEFGHJKLM")
+    for value in ["TLS handshake failed.", "Shared Server East", "The server has a new address.",
+        "Value (Headquarters).", "Value (West Data Desk)."] {
+        assert public_text(state, value) == value
     }
     for code in ["ABCD EFGH JKLM", "abcd efgh jklm", "AbCd-EfGh-JkLm", "aBcDeF gHjKlM",
         "ABcdef ghjklm", "Abcdefghjklm"] {
+        assert valid_code(normalized_code(code))
+        assert public_text(state, "Value ($code).").is_empty()
+    }
+}
+
+test "clear numeric and mixed code tokens need no prior digest" {
+    for code in ["ABCD2345EFGH", "abcd-2345-efgh", "abcd 2345 efgh", "2345 6789 2345",
+        "2Abc defg hjkm", "ABCD EFGH JKL2", "Abcd 23-45 eFgh"] {
         assert valid_code(normalized_code(code))
         assert public_fact(.Some("Value ($code).")) is .None
     }

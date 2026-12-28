@@ -7,6 +7,7 @@ priv const CODE_GROUP: u64 = 4
 priv const SESSION_TOKEN_LENGTH: u64 = 43
 priv const CODE_CHARS: str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 priv const JOIN_PATH: str = "/join#"
+priv const CODE_FRAGMENT: str = "#code="
 
 priv fn trim_space(c: u32) -> bool {
     c == 0xfeff || (c != 0x85 && std.text.is_whitespace(std.text.Char(c)))
@@ -94,26 +95,54 @@ priv fn contains_known(known: Set<str>, text: str) -> bool {
     false
 }
 
-// Without a known match, look for code formatting. Capitalization and repeated spaces can occur in prose.
-priv fn code_format(value: str) -> bool {
-    let groups = true
-    let length = 0u64
-    let was_lower = false
+priv fn code_digit(c: u32) -> bool { c >= '2' && c <= '9' }
+
+priv fn digit_count(value: str) -> u64 {
+    let count = 0u64
     for c in value.chars() {
-        if code_separator(c) {
-            if length != 0 && length != CODE_GROUP { groups = false }
-            length = 0
-            was_lower = false
-            continue
-        }
-        if c >= '2' && c <= '9' { return true }
-        let lower = c >= 'a' && c <= 'z'
-        if lower && !was_lower && length > 1 { return true }
-        if !lower && was_lower { return true }
-        length += 1
-        was_lower = lower
+        if code_digit(c) { count += 1 }
     }
-    length == CODE_LENGTH || (groups && length == CODE_GROUP)
+    count
+}
+
+priv fn group_breaks(value: str) -> bool {
+    let symbols = 0u64
+    let first = false
+    let second = false
+    let split = false
+    let digit = false
+    for c in value.chars() {
+        if !code_separator(c) {
+            // Keep a short number and its unit separate in a diagnostic.
+            if split && digit != code_digit(c) { return false }
+            split = false
+            digit = code_digit(c)
+            symbols += 1
+        } else if symbols == CODE_GROUP {
+            first = true
+        } else if symbols == CODE_LENGTH - CODE_GROUP {
+            second = true
+        } else { split = true }
+    }
+    first && second
+}
+
+// A word can use exactly the same letters as a code. Only a digest can identify that case.
+priv fn code_format(value: str) -> bool {
+    let code = normalized_code(value)
+    if !valid_code(code) { return false }
+    if value.len() == CODE_LENGTH { return digit_count(code) > 0 }
+    if !group_breaks(value) { return false }
+    // A separate number before or after two words does not identify a code.
+    let last = CODE_LENGTH - CODE_GROUP
+    let left = digit_count(code[0..CODE_GROUP])
+    let right = digit_count(code[last..CODE_LENGTH])
+    (left > 0 && left < CODE_GROUP) || (right > 0 && right < CODE_GROUP) || digit_count(code[CODE_GROUP..last]) > 0
+}
+
+priv fn host_label(value: str, start: u64, end: u64) -> bool {
+    if start > 0 && (value.byte(start - 1) == '/' || value.byte(start - 1) == '.') { return true }
+    end + 1 < value.len() && value.byte(end) == '.' && std.text.is_ascii_alnum(value.byte(end + 1))
 }
 
 priv fn code_at(value: str, start: u64) -> bool {
@@ -128,8 +157,7 @@ priv fn code_at(value: str, start: u64) -> bool {
         at += ch.len
     }
     if symbols != CODE_LENGTH || (at < value.len() && std.text.is_ascii_alnum(value.byte(at))) { return false }
-    let candidate = value[start..at]
-    valid_code(normalized_code(candidate)) && code_format(candidate)
+    !host_label(value, start, at) && code_format(value[start..at])
 }
 
 priv fn private_value(value: str) -> bool {
@@ -151,7 +179,7 @@ priv fn private_value(value: str) -> bool {
 priv fn public_fact(fact: Option<str>, known: Set<str> = Set.new<str>()) -> Option<str> {
     let value = fact?
     let lower = std.text.lower(value)
-    for marker in ["/join#", "#code=", "invitation code", "invitation_code", "token=", "authorization:",
+    for marker in [JOIN_PATH, CODE_FRAGMENT, "invitation code", "invitation_code", "token=", "authorization:",
         "bearer ", "bearer\t", "session_token", "session-token", "sessiontoken"] {
         if lower.contains(marker) { return .None }
     }
@@ -203,14 +231,23 @@ priv fn join_address(value: str) -> str {
     "${text[0..host]}${text[end..text.len()]}"
 }
 
+priv fn invitation_fragment(text: str) -> Option<str> {
+    let .Ok(hash) = try text.find("#") else { return .None }
+    let start = if text[hash..text.len()].starts_with(CODE_FRAGMENT) {
+        hash + CODE_FRAGMENT.len()
+    } else if text[0..hash + 1].ends_with(JOIN_PATH) {
+        hash + 1
+    } else { return .None }
+    let code = normalized_code(text[start..text.len()])
+    if valid_code(code) { .Some(code) } else { .None }
+}
+
 priv fn pasted_link(value: str) -> Option<raktar_view.InvitationLink> {
     let text = join_address(value)
     if raktar_view.parse_invitation(text) is .Some(link) && valid_code(normalized_code(link.code)) {
         return .Some(link.clone())
     }
-    let .Ok(path) = try text.find(JOIN_PATH) else { return .None }
-    let code = normalized_code(text[path + JOIN_PATH.len()..text.len()])
-    if !valid_code(code) { return .None }
+    let code = invitation_fragment(text)?
     let origin = raktar_view.environment_origin(text)?
     .Some(raktar_view.InvitationLink { origin, code })
 }

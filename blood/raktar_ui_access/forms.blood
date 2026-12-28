@@ -23,9 +23,17 @@ priv fn add_form(form: Form) -> Panel {
     panel
 }
 
-priv fn rename_form(form: Form, machine: raktar_view.Environment) -> Panel {
+priv fn safe_name(mut panel: Panel, state: AccessPages) -> bool {
+    if !contains_known(state.known_secrets, state.form.primary.value) { return true }
+    note(mut panel, "private", "Remove the invitation code before you continue.", .Error)
+    false
+}
+
+priv fn rename_form(state: AccessPages, machine: raktar_view.Environment) -> Panel {
+    let form = state.form
     let panel = Panel { key: "rename", title: "Rename environment" }
     form_field(mut panel, .Primary, "Display name", form.busy)
+    let safe = safe_name(mut panel, state)
     let check = raktar_view.rename_environment(machine, form.primary.value, form.busy)
     let reason = match check {
         .NoScope => "Ask for settings-update permission to rename this environment.",
@@ -34,7 +42,7 @@ priv fn rename_form(form: Form, machine: raktar_view.Environment) -> Panel {
         .Busy | .Unchanged | .Ready(_) => "",
     }
     note(mut panel, "reason", reason, .Warning)
-    actions(mut panel, form, if form.busy { "Saving" } else { "Save" }, check is .Ready(_))
+    actions(mut panel, form, if form.busy { "Saving" } else { "Save" }, safe && check is .Ready(_))
     panel
 }
 
@@ -90,6 +98,7 @@ priv fn create_form(state: AccessPages, src: AccessSource, machine: raktar_view.
     let panel = Panel { key: "create", title: "Create invitation" }
     note(mut panel, "lifetime", "The code works once and expires in five minutes.", .Muted)
     form_field(mut panel, .Primary, "Label (optional)", form.busy)
+    let safe = safe_name(mut panel, state)
     let valid = valid_label(form.primary.value)
     if !valid { note(mut panel, "label-error", "Use up to 256 UTF-16 units without control or direction marks.", .Error) }
     permissions(mut panel, form, machine)
@@ -97,7 +106,7 @@ priv fn create_form(state: AccessPages, src: AccessSource, machine: raktar_view.
     if options.empty { note(mut panel, "empty", "Select at least one permission.", .Warning) }
     if options.plain_warning { note(mut panel, "plain", raktar_view.PLAIN_WARNING, .Warning) }
     if machine.connection != .Connected { note(mut panel, "offline", "Connect to create an invitation.", .Warning) }
-    actions(mut panel, form, if form.busy { "Creating" } else { "Create" }, options.create && valid)
+    actions(mut panel, form, if form.busy { "Creating" } else { "Create" }, options.create && valid && safe)
     panel
 }
 
@@ -109,7 +118,7 @@ priv fn form_panels(state: AccessPages, src: AccessSource) -> Vec<Panel> {
             let .Some(machine) = find_machine(src, id) else { return [] }
             let safe = machine.clone()
             safe.display_name = public_text(state, machine.display_name, "Environment")
-            if form.opener is .Rename(_) { return [rename_form(form, safe)] }
+            if form.opener is .Rename(_) { return [rename_form(state, safe)] }
             return [remove_form(form, safe)]
         },
         .RemoveRoute { id, address } => {
@@ -145,14 +154,20 @@ priv fn close_form(mut state: AccessPages) {
     state.form = Form {}
 }
 
+priv fn prefill_name(mut form: Form, name: str) {
+    form.prefilled = true
+    form.primary = ui.TextField {}
+    form.primary.set(name)
+    form.primary.select_all()
+}
+
 priv fn open_form(mut state: AccessPages, src: AccessSource, action: Action) {
     let id = serial(mut state)
     let form = Form { opener: action.clone(), serial: id }
     match action {
         .Rename(key) => {
             let .Some(machine) = find_machine(src, key) else { return }
-            form.primary.set(public_text(state, machine.display_name, "Environment"))
-            form.primary.select_all()
+            prefill_name(mut form, public_text(state, machine.display_name, "Environment"))
         },
         .Create => {
             let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
@@ -183,6 +198,7 @@ pub fn AccessPages.edit(mut state: AccessPages, src: AccessSource, field: InputF
     if field == .Code {
         state.form.code.set(text)
     } else {
+        state.form.prefilled = false
         state.form.primary.set(text)
         normalize_paste(mut state.form)
     }

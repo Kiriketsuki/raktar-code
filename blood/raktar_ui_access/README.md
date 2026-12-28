@@ -17,6 +17,7 @@ This clears the current selection, form and invitation codes.
 - Keep reported routes when a profile update omits them. Replace them when the profile includes a list, even an empty list.
 - Supply the running exposure mode and the reachable addresses of the host. Keep the saved address class in `exposure.preferred`.
 - Supply the current access stream for `selected()`. Set `loaded` to false while a new subscription loads.
+- Set `failed` when the stream fails. Clear it when a retry starts, even before the first snapshot.
 - Pass a full snapshot after each stream update. Include the revision and every open invitation.
 - Advance `generation` when the session changes.
 - Give the page public connection facts and the session records from the stream. Never pass tokens or keys.
@@ -31,6 +32,7 @@ The Environments page lists saved entries only.
 The page can receive a create reply before the invitation appears in the stream.
 Unrelated updates on the same subscription keep the code until the stream confirms removal.
 Set `loaded` to false before a new subscription, even when the next snapshot has the same revision.
+Report each disconnect and retry during loading. Ordinary loading updates keep the same subscription.
 The new snapshot removes older invitations that it omits. A create during loading belongs to the new subscription.
 Once the stream shows an invitation, a later snapshot without it confirms removal, even before the create reply.
 A successful invitation revoke clears its code immediately, even before the first snapshot.
@@ -40,6 +42,10 @@ The closed list shows the new share panel immediately. Its counts stay at zero u
 
 The window keeps digests of submitted and created codes to filter public text.
 This filter also checks codes inside names and diagnostic words.
+The check covers submissions that fail on this device.
+When a late reply identifies a code, the page checks the automatic name in the Rename dialog again.
+The page keeps edits and blocks a name or invitation label that contains a known code.
+An ordinary word can have the same letters as a code. The page uses the digest to check such words.
 The window releases the shareable code when the Access view ends. It saves no code or digest to disk.
 
 ## Draw and handle input
@@ -76,4 +82,4 @@ A late failure still shows a notice. A late success leaves a newer form alone.
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
 The tests use a headless scene and a fake shell.
 Run `blood pkg fetch`, `blood check` and `blood lint --frozen` in the Blood workspace.
-Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 133 }` with fresh stores outside the checkout.
+Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 165 }` with fresh stores outside the checkout.

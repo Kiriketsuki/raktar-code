@@ -99,6 +99,7 @@ priv fn field_event(mut state: AccessPages, field: InputField, change: ui.FieldC
     if field == .Code {
         let _ = state.form.code.apply_change(change)
     } else if state.form.primary.apply_change(change) is .Changed {
+        state.form.prefilled = false
         if change.operation is .Paste | .Commit || change.text.len() > 1 { normalize_paste(mut state.form) }
     }
 }

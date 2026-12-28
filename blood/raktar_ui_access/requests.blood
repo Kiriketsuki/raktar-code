@@ -45,10 +45,15 @@ priv fn start_join(mut state: AccessPages, src: AccessSource) -> Option<AccessEf
     let dialog = raktar_view.JoinDialog.new(target)
     dialog.address = join_address(state.form.primary.value)
     dialog.code = normalized_code(state.form.code.value)
+    remember_code(mut state, dialog.code)
+    // A bad origin can prevent the form from splitting a complete invitation link.
+    if invitation_fragment(dialog.address) is .Some(code) {
+        dialog.code = code.clone()
+        remember_code(mut state, code)
+    }
     let checked = dialog.begin(src.secure_storage)
     let .Some(intent) = checked.intent else { return failed_form(mut state, join_error(checked.check)) }
     if !valid_code(checked.dialog.code) { return failed_form(mut state, "The invitation code is not valid.") }
-    remember_code(mut state, checked.dialog.code)
     let call = pending_call(state, opener, target ?? "")
     call.form = state.form.serial
     call.address = checked.dialog.address.clone()
@@ -66,7 +71,9 @@ priv fn rename_intent(machine: raktar_view.Environment, value: str) -> Option<ra
     save.intent(machine)
 }
 
-priv fn submit_intent(form: Form, src: AccessSource, target: str) -> Option<raktar_view.ViewIntent> {
+priv fn submit_intent(state: AccessPages, src: AccessSource, target: str) -> Option<raktar_view.ViewIntent> {
+    let form = state.form
+    if form.opener is .Rename(_) | .Create && contains_known(state.known_secrets, form.primary.value) { return .None }
     let machine = find_machine(src, target)?
     match form.opener {
         .Rename(_) => rename_intent(machine, form.primary.value),
@@ -93,7 +100,7 @@ priv fn submit_form(mut state: AccessPages, src: AccessSource) -> Option<AccessE
     if state.form.opener is .Add | .AddRoute(_) { return start_join(mut state, src) }
     let action = state.form.opener.clone()
     let id = environment_target(action) ?? state.selected()
-    let intent = submit_intent(state.form, src, id)?
+    let intent = submit_intent(state, src, id)?
     let pending = pending_call(state, action, id)
     pending.form = state.form.serial
     if action == .Create { pending.sub_gen = state.sub_gen }

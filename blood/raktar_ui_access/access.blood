@@ -83,6 +83,7 @@ priv struct Form {
     opener: Action = .Idle,
     serial: u64 = 0,
     primary: ui.TextField = ui.TextField {},
+    prefilled: bool = false,
     code: ui.TextField = ui.TextField {},
     grant: raktar_view.InvitationDialog = raktar_view.InvitationDialog {},
     exposure: Option<raktar_view.ExposureConfirmation> = .None,

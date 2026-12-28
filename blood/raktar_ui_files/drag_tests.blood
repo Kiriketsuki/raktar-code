@@ -34,15 +34,19 @@ test "a preview thumb follows a drag through consecutive layout passes" {
     drag_thumb(mut scene, mut app)
 }
 
+priv fn long_diff(mut scene: ui.Scene<Message>, mut app: Sample) {
+    changes(mut scene, mut app)
+    let patch = "@@ -0,0 +1,250 @@\n"
+    for i in 1..251 { patch.push("+line $i\n") }
+    reply(mut scene, mut app, .Diff(example_diff(patch)))
+}
+
 test "a diff thumb follows a drag through consecutive layout passes" {
     let scene = ui.Scene.open<Message>(CAPACITY, 1250.0, 640.0)
     defer scene.close()
     let app = Sample {}
     refresh(mut scene, mut app)
-    changes(mut scene, mut app)
-    let patch = "@@ -0,0 +1,250 @@\n"
-    for i in 1..251 { patch.push("+line $i\n") }
-    reply(mut scene, mut app, .Diff(example_diff(patch)))
+    long_diff(mut scene, mut app)
     drag_thumb(mut scene, mut app)
 }
 
@@ -87,4 +91,121 @@ test "canceling a live drag cannot scroll another preview at the same control ad
     assert scene.scroll_of(viewport) == saved
     loaded(mut scene, mut app, numbered(250))
     assert scene.scroll_of(viewport) == saved
+}
+
+priv const DOCK_WIDTH: f32 = 1240.0
+priv const OVERLAY_WIDTH: f32 = 360.0
+priv const INITIAL_HEIGHT: f32 = 633.0
+priv const RESIZED_HEIGHT: f32 = 580.0
+priv const DRAG_DISTANCE: f32 = 47.0
+priv const WHEEL_DISTANCE: f32 = 80.0
+priv const OFFSET_TOLERANCE: f32 = 0.01
+
+@derive(Copy)
+priv enum AfterResize { Release, Wheel, Idle }
+
+priv fn wheel_down(mut scene: ui.Scene<Message>, mut app: Sample) {
+    let view = bounds(scene, body().child("viewport"))
+    deliver(mut scene, mut app, .Wheel { x: view.x + INSET, y: view.y + INSET, dy: WHEEL_DISTANCE })
+}
+
+priv fn resized_drag(diff_tab: bool, width: f32, next: AfterResize, scrolled: bool = false) -> bool {
+    let scene = ui.Scene.open<Message>(CAPACITY, DOCK_WIDTH, INITIAL_HEIGHT)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    if diff_tab {
+        long_diff(mut scene, mut app)
+    } else {
+        preview(mut scene, mut app, "long.txt")
+        loaded(mut scene, mut app, numbered(250))
+    }
+    let viewport = body().child("viewport")
+    if scrolled { wheel_down(mut scene, mut app) }
+    let start = scene.scroll_of(viewport)
+    if scrolled { assert start > 0.0 }
+    let (x, start_y) = start_thumb(mut scene, mut app)
+    let y = start_y + DRAG_DISTANCE
+    deliver(mut scene, mut app, .Move { x, y })
+    let moved = scene.scroll_of(viewport)
+    assert scene.is_dragging() && moved > start
+    deliver(mut scene, mut app, .Resize { width, height: RESIZED_HEIGHT })
+    assert !scene.is_dragging() && scene.pressed().is_none()
+    let kept = app.files.scroll is .None && std.f32.abs(scene.scroll_of(viewport) - moved) < OFFSET_TOLERANCE
+    let expected = moved
+    match next {
+        .Release => deliver(mut scene, mut app, .Up { x, y }),
+        .Wheel => {
+            wheel_down(mut scene, mut app)
+            expected += WHEEL_DISTANCE
+        },
+        .Idle => settle(mut scene, mut app),
+    }
+    let after = std.f32.abs(scene.scroll_of(viewport) - expected) < OFFSET_TOLERANCE
+    settle(mut scene, mut app)
+    kept && after && std.f32.abs(scene.scroll_of(viewport) - expected) < OFFSET_TOLERANCE
+}
+
+priv fn check_drag_resize(diff_tab: bool, next: AfterResize) {
+    let dock = resized_drag(diff_tab, DOCK_WIDTH, next)
+    let overlay = resized_drag(diff_tab, OVERLAY_WIDTH, next)
+    assert dock
+    assert overlay
+}
+
+test "release at the old thumb position keeps the moved preview offset after resize" {
+    check_drag_resize(false, .Release)
+}
+
+test "wheel input after resize scrolls from the moved preview offset" {
+    check_drag_resize(false, .Wheel)
+}
+
+test "idle layout after resize keeps the moved preview offset" {
+    check_drag_resize(false, .Idle)
+}
+
+test "release at the old thumb position keeps the moved diff offset after resize" {
+    check_drag_resize(true, .Release)
+}
+
+test "wheel input after resize scrolls from the moved diff offset" {
+    check_drag_resize(true, .Wheel)
+}
+
+test "idle layout after resize keeps the moved diff offset" {
+    check_drag_resize(true, .Idle)
+}
+
+test "canceling a drag below the top cannot restore the previous thumb fraction" {
+    assert resized_drag(false, DOCK_WIDTH, .Release, true)
+    assert resized_drag(true, OVERLAY_WIDTH, .Idle, true)
+}
+
+test "a canceled thumb press drops the queued scroll and permits a new drag to the top" {
+    let scene = ui.Scene.open<Message>(CAPACITY, DOCK_WIDTH, INITIAL_HEIGHT)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "long.txt")
+    loaded(mut scene, mut app, numbered(250))
+    wheel_down(mut scene, mut app)
+    let viewport = body().child("viewport")
+    let saved = scene.scroll_of(viewport)
+    let (x, y) = start_thumb(mut scene, mut app)
+    let request = raktar_ui_base.ScrollRequest { area: body(), step: .Fraction(0.75) }
+    let event = make_event(app.files, .Scroll(request))
+    assert app.files.handle(move event) is .None && app.files.scroll is .Some(_)
+    deliver(mut scene, mut app, .Resize { width: DOCK_WIDTH, height: RESIZED_HEIGHT })
+    deliver(mut scene, mut app, .Up { x, y })
+    assert std.f32.abs(scene.scroll_of(viewport) - saved) < OFFSET_TOLERANCE
+    assert saved > 0.0 && app.files.scroll is .None
+    let (next_x, next_y) = start_thumb(mut scene, mut app)
+    deliver(mut scene, mut app, .Move { x: next_x, y: next_y - DRAG_DISTANCE })
+    deliver(mut scene, mut app, .Up { x: next_x, y: next_y - DRAG_DISTANCE })
+    assert scene.scroll_of(viewport) == 0.0
+    press(mut scene, mut app, .End)
+    assert scene.scroll_of(viewport) > saved
+    press(mut scene, mut app, .Home)
+    assert scene.scroll_of(viewport) == 0.0
 }

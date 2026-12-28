@@ -134,8 +134,10 @@ priv fn focus_target(files: WorkPanel, root: ui.Id, composer_id: ui.Id) -> ui.Id
 pub fn WorkPanel.next_input<Msg>(mut files: WorkPanel, scene: ui.Scene<Msg>, root: ui.Id,
     composer_id: ui.Id) -> Option<ui.Input> {
     if files.focus.cancel {
-        files.focus.cancel = false
+        // The thumb can send its starting fraction when the scene handles Cancel.
+        files.scroll = .None
         if !scene.pressed().is_none() { return .Some(.Cancel) }
+        files.focus.cancel = false
     }
     if files.source is .Some(src) && blocked(src.shortcuts) { return .None }
     if files.focus.next != .Keep {

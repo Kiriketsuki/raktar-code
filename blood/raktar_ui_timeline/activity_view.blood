@@ -13,7 +13,12 @@ priv fn activity_toggle<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, paint:
     let arrow = if row.open { "▾" } else { "▸" }
     let prefix = if row.icon.is_empty() { arrow.clone() } else { "$arrow ${row.icon}" }
     let shown = if row.jump.is_some() { "Details" } else { row.label.clone() }
-    let height = if row.label.contains("\n") { ACTION_HEIGHT * 2.0 } else { ACTION_HEIGHT }
+    let layout = BlockLayout { room: paint.width }
+    let line = Line {}
+    let title = Span { text: "$prefix $shown" }
+    flow(mut v, mut layout, mut line, title, title.text, .Paragraph)
+    new_line(mut layout, mut line)
+    let height = std.f32.max(ACTION_HEIGHT, layout.lines.len().to_f32() * LINE_HEIGHT)
     let style = v.style(ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), font: ui.Font.sized(1.0, ui.FACE_REGULAR),
         hover_bg: .Some(raktar_ui_base.color(paint.p.hover)), pressed_bg: .Some(raktar_ui_base.color(paint.p.pressed)),
@@ -22,9 +27,15 @@ priv fn activity_toggle<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, paint:
     let speech = if row.open { "Collapse ${row.speech}" } else { "Expand ${row.speech}" }
     v.button_box("toggle", speech, .Fill, .Fixed(height), style, send(.Activate { revision: row.revision, action: .Toggle }))
     scroll_keys(mut v, paint, send)
-    let ink = ink(mut v, paint.p.text)
-    v.text_box("label", "$prefix $shown", .Fill, .Fixed(height), ink)
-    v.decorative()
+    v.col("label", ui.Box { h: .Fixed(height), justify: .Center }) { mut v =>
+        v.decorative()
+        let style = ink(mut v, paint.p.text)
+        for i in 0..layout.lines.len() {
+            let text = ""
+            for part in layout.lines[i].parts { text.push(part.text) }
+            v.text_box("line-$i", text, .Fill, .Fixed(LINE_HEIGHT), style)
+        }
+    }
 }
 
 priv const DIFF_TITLE: str = "Changes since the last commit"
@@ -78,7 +89,7 @@ priv fn diff_button<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, index: u64
 }
 
 priv fn activity_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row,
-    paint: Paint, send: fn(TimelineEvent) -> Msg) {
+    paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: LinkHint) {
     let clip = v.style(ui.Style { clip_children: true })
     if row.record.toggle.is_some() {
         v.stack("control", ui.Box { style: clip }) { mut v => activity_toggle(mut v, row, paint, send) }
@@ -90,8 +101,7 @@ priv fn activity_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, r
     }
     if !row.document.blocks.is_empty() {
         let layout = layout_document(mut v, state, row, paint.width)
-        let hint = paint_document(mut v, state, row, layout, layout.height, paint, send)
-        if !hint.is_empty() { label(mut v, "hint", hint, paint.p.info, .Caption) }
+        paint_document(mut v, state, row, layout, layout.height, paint, send, mut hint)
     }
     for i in 0..row.files.len() { diff_button(mut v, row, i, paint, send) }
 }

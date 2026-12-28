@@ -76,17 +76,16 @@ priv fn select_text(mut state: Timeline, row: Row) {
 
 priv fn selection_input(mut state: Timeline, revision: u64, spec: raktar_ui_base.AreaSpec,
     input: ui.InputEvent) -> Option<raktar_view.ViewIntent> {
+    let selection = state.selection.clone()?
+    if selection.revision != revision { return .None }
     if input.kind is .Key { key: .Escape, .. } {
         state.selection = .None
         return .None
     }
-    if state.selection is .Some(selection) && selection.revision == revision {
-        let next = selection.clone()
-        let outcome = next.area.input(input, spec)
-        state.selection = .Some(move next)
-        if outcome is .Copy(text) && !text.is_empty() {
-            return .Some(.Copy { target: .Other("selection"), text: text.clone() })
-        }
+    let outcome = selection.area.input(input, spec)
+    state.selection = .Some(move selection)
+    if outcome is .Copy(text) && !text.is_empty() {
+        return .Some(.Copy { target: .Other("selection"), text: text.clone() })
     }
     .None
 }

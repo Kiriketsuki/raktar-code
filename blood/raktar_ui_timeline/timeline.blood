@@ -39,6 +39,8 @@ pub struct Row {
 priv struct Visit {
     key: raktar_view.ThreadKey,
     presented: Option<str>,
+    history: raktar_view.HistoryState,
+    anchor: Option<Anchor>,
 }
 
 @derive(Eq)
@@ -65,6 +67,8 @@ pub struct Timeline {
     pub history: raktar_view.HistoryState = .Hidden,
     pub metrics: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
     pub syncing: bool = false,
+    priv sync_start: i64 = 0,
+    priv sync_visible: Option<i64> = .None,
     pub rename_ticket: u64 = 0,
     pub copy_mark: Option<raktar_view.CopyMark> = .None,
     priv editor: raktar_ui_base.RenameEditor = raktar_ui_base.RenameEditor { field: ui.TextField {}, active: false },
@@ -106,7 +110,11 @@ priv fn current(state: Timeline, src: TimelineSource) -> bool {
 priv fn remember(mut state: Timeline) {
     let .Some(key) = state.key else { return }
     state.cache = state.cache.leave(key, state.memory)
-    let visits: Vec<Visit> = [Visit { key: key.clone(), presented: state.presented.clone() }]
+    let reading = state.memory.follow is .Released(_) || state.history is .Loading { .. }
+    let visits: Vec<Visit> = [Visit {
+        key: key.clone(), presented: state.presented.clone(), history: state.history.clone(),
+        anchor: if reading { state.view.anchor.clone() } else { .None },
+    }]
     for visit in state.visits {
         if visits.len() == raktar_view.TIMELINE_CACHE_LIMIT { break }
         if visit.key != key { visits.push(visit.clone()) }
@@ -120,8 +128,8 @@ pub fn Timeline.leave(mut state: Timeline) {
         cache: move state.cache, visits: move state.visits, serial: state.serial,
         rename_ticket: state.rename_ticket, epoch: state.epoch.wrapping_add(1),
     }
-    next.view.cancel = !state.view.pressed.is_none()
-    next.view.recover = !state.view.focused.is_none()
+    next.view.cancel = state.view.cancel || !state.view.pressed.is_none()
+    next.view.recover = if state.view.focused.is_none() { state.view.recover } else { state.view.focused }
     state = move next
 }
 
@@ -132,7 +140,12 @@ priv fn enter(mut state: Timeline, key: raktar_view.ThreadKey) {
     state.memory = move restored.memory
     state.cache = move restored.cache
     for visit in state.visits {
-        if visit.key == key { state.presented = visit.presented.clone() }
+        if visit.key != key { continue }
+        state.presented = visit.presented.clone()
+        state.view.pin = visit.anchor.clone()
+        let history = visit.history.clone()
+        restore_history(mut state, history)
+        break
     }
     state.view.restore = true
 }
@@ -176,6 +189,7 @@ pub fn Timeline.refresh(mut state: Timeline, src: TimelineSource) {
     if state.generation != src.generation { state.syncing = false }
     state.generation = src.generation
     state.now = src.timeline.now
+    update_sync_note(mut state)
     update_run(mut state, src.timeline)
     project_rows(mut state, src)
 }

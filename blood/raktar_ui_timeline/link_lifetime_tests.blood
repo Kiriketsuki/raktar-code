@@ -1,0 +1,165 @@
+namespace raktar_ui_timeline
+
+priv fn first_link(app: Window) -> ui.Id { block_id(app).child("line-0").child("link-0") }
+
+priv fn replace_environment(mut app: Window) fails { std.json.Bad } {
+    let other = answer("[go](https://second.example)")?
+    app.src = move other.src
+    app.src.timeline.key.environment_id = "other"
+    app.src.machine.environment_id = "other"
+}
+
+test "a press on a wrapped link cannot activate its neighbour after reflow" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 620.0, 580.0)
+    defer scene.close()
+    let a = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    let b = "BBBBBBBBBBBBBBBBBBBBBBBB"
+    let app = answer("[$a](https://first.example)[$b](https://second.example)")?
+    refresh(mut scene, mut app)
+    let width = bounds(scene, first_link(app)).w
+    send(mut scene, mut app, .Resize { width: width * 0.75 + 24.0, height: 580.0 })
+    let line = block_id(app).child("line-1").child("link-0")
+    let box = bounds(scene, line)
+    let x = box.x + 3.0
+    let y = box.y + 3.0
+    send(mut scene, mut app, .Down { x, y })
+    assert scene.pressed() == line
+    send(mut scene, mut app, .Resize { width: width * 1.25 + 24.0, height: 580.0 })
+    assert shows(scene, line, b)
+    send(mut scene, mut app, .Up { x, y })
+    assert app.sent.is_empty()
+    click(mut scene, mut app, line)
+    assert app.sent == [.OpenWeb("https://second.example")]
+}
+
+test "a leave before immediate entry preserves cancellation of a held link" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 560.0, 520.0)
+    defer scene.close()
+    let app = answer("[go](https://first.example)")?
+    refresh(mut scene, mut app)
+    let box = bounds(scene, first_link(app))
+    let x = box.x + 4.0
+    let y = box.y + 4.0
+    send(mut scene, mut app, .Down { x, y })
+    assert scene.pressed() == first_link(app)
+    app.state.leave()
+    replace_environment(mut app)?
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Up { x, y })
+    assert app.sent.is_empty() && scene.focused() == composer()
+}
+
+test "matching message and link positions cannot inherit focus in a new environment" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 450.0, 500.0)
+    defer scene.close()
+    let app = answer("[go](https://first.example)")?
+    refresh(mut scene, mut app)
+    let link = first_link(app)
+    send(mut scene, mut app, .Focus { id: link })
+    assert scene.focused() == link
+    replace_environment(mut app)?
+    refresh(mut scene, mut app)
+    key(mut scene, mut app, .Enter)
+    assert scene.focused() == composer() && app.sent.is_empty()
+}
+
+test "changing the destination under a focused label gives focus to the composer" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 450.0, 500.0)
+    defer scene.close()
+    let app = answer("[go](https://first.example)")?
+    refresh(mut scene, mut app)
+    let link = first_link(app)
+    send(mut scene, mut app, .Focus { id: link })
+    app.src.generation += 1
+    app.src.timeline.items[1].body.text = .Some("[go](https://second.example)")
+    refresh(mut scene, mut app)
+    key(mut scene, mut app, .Enter)
+    assert scene.focused() == composer() && app.sent.is_empty()
+}
+
+test "the hovered address wins over the focus hint and leaving restores the focus hint" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 520.0, 460.0)
+    defer scene.close()
+    let app = answer("[one](https://first.example) [two](https://second.example)")?
+    refresh(mut scene, mut app)
+    let second = block_id(app).child("line-0").child("link-2")
+    send(mut scene, mut app, .Focus { id: second })
+    assert scene.focused() == second && shows(scene, root(), "https://second.example")
+    let box = bounds(scene, first_link(app))
+    send(mut scene, mut app, .Move { x: box.x + 3.0, y: box.y + 3.0 })
+    assert scene.hovered() == first_link(app)
+    assert shows(scene, root(), "https://first.example")
+    assert !shows(scene, root(), "https://second.example")
+    send(mut scene, mut app, .Move { x: 1.0, y: 1.0 })
+    assert shows(scene, root(), "https://second.example") && scene.focused() == second
+    send(mut scene, mut app, .Move { x: box.x + 3.0, y: box.y + 3.0 })
+    send(mut scene, mut app, .Down { x: box.x + 3.0, y: box.y + 3.0 })
+    send(mut scene, mut app, .Up { x: box.x + 3.0, y: box.y + 3.0 })
+    assert app.sent == [.OpenWeb("https://first.example")]
+}
+
+test "a link at the start of a long message shows its destination inside the viewport" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 500.0, 350.0)
+    defer scene.close()
+    let text = "[go](https://first.example)"
+    for _ in 0..30 { text.push("\n\nParagraph") }
+    let app = answer(text)?
+    refresh(mut scene, mut app)
+    wheel(mut scene, mut app, -4_000.0)
+    assert app.state.metrics.offset == 0.0
+    assert scene.control(first_link(app)).is_some()
+    let box = bounds(scene, first_link(app))
+    let viewport = app.state.metrics.viewport
+    assert box.y >= viewport.y && box.bottom() <= viewport.bottom()
+    send(mut scene, mut app, .Move { x: box.x + 3.0, y: box.y + 3.0 })
+    assert scene.hovered() == first_link(app)
+    assert shows(scene, root(), "https://first.example")
+    let hint = text_bounds(scene, "https://first.example")
+    assert hint.y >= viewport.y && hint.bottom() <= viewport.bottom()
+    assert hint.x >= viewport.x && hint.right() <= viewport.right()
+}
+
+test "a path in an open thought takes precedence over a focused web link in another row" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 500.0, 650.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    add_item(mut app.src, 2, "reasoning", "[source](src/main.rs#L42)")?
+    add_item(mut app.src, 3, "assistant", "[site](https://real.example)")?
+    refresh(mut scene, mut app)
+    app.state.toggle(app.src, .Item("i2"))
+    refresh(mut scene, mut app)
+    let path = row(app, 2).child("block-0").child("line-0").child("link-0")
+    let reply = row(app, 3).child("body").child("text").child("block-0").child("line-0").child("link-0")
+    send(mut scene, mut app, .Focus { id: reply })
+    assert shows(scene, root(), "https://real.example")
+    let box = bounds(scene, path)
+    send(mut scene, mut app, .Move { x: box.x + 4.0, y: box.y + 4.0 })
+    assert scene.hovered() == path && scene.focused() == reply
+    assert shows(scene, root(), "src/main.rs:42") && !shows(scene, root(), "https://real.example")
+    assert scene.a11y.speak(path).contains("src/main.rs:42")
+    click(mut scene, mut app, path)
+    assert app.sent.len() == 1 && app.sent[0] is .OpenPreview {
+        target: raktar_view.PathReference { path: "src/main.rs", line: .Some(42) }, ..
+    }
+}
+
+test "two thread links with the same title keep separate keyboard targets" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 480.0, 520.0)
+    defer scene.close()
+    let app = answer("[read](raktar://thread/local/other)")?
+    add_target(mut app.src)?
+    let another = app.src.timeline.catalogs[0].threads[0].clone()
+    another.record.thread_id = "third"
+    app.src.timeline.catalogs[0].threads.push(move another)
+    refresh(mut scene, mut app)
+    let link = first_link(app)
+    send(mut scene, mut app, .Focus { id: link })
+    assert scene.a11y.speak(link).contains("raktar://thread/local/other")
+    app.src.timeline.items[1].body.text = .Some("[read](raktar://thread/local/third)")
+    refresh(mut scene, mut app)
+    assert shows(scene, link, "Research") && scene.focused() == composer()
+    key(mut scene, mut app, .Enter)
+    assert app.sent.is_empty()
+    click(mut scene, mut app, link)
+    assert app.sent.len() == 1 && app.sent[0] is .Navigate { route: .Thread { thread_id: "third", .. }, .. }
+}

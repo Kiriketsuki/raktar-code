@@ -21,6 +21,7 @@ Call `refresh` on each change and clock tick.
 Keep the last records during a disconnect.
 Call `leave` when the route leaves the timeline.
 The window remembers scroll positions and folds for the last 100 visits.
+A pending history request stays with its thread during these visits.
 A message from another agent closes on each visit.
 
 ## Draw and route input
@@ -50,11 +51,13 @@ Send notices to the shared notice stack. Use the warning tone for `timeline-titl
 
 Use `stream` for an assistant or reasoning text chunk.
 Pass the resulting snapshot request to the client when the target or UTF-16 offset does not match.
+The sync note appears at the end after 400 milliseconds and stays for at least 400 milliseconds.
 Supply the completed record through `refresh` when the reply ends.
 Replace the snapshot generation after a fresh snapshot.
 
 For a history reply, call `prepend` with the original token and generation, the older records and the next token.
 Use `failed` for an error. The retry control stays beside the error.
+Pass the source of the requesting thread even when another thread is open.
 Keep the updated source for the next refresh.
 
 A copy intent contains the original message, code or selected text.

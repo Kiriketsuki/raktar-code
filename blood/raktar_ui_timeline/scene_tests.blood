@@ -80,9 +80,9 @@ priv fn click(mut scene: ui.Scene<Message>, mut app: Window, target: ui.Id) {
     send(mut scene, mut app, .Up { x, y })
 }
 
-priv fn shows(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> bool {
+priv fn text_id(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> Option<ui.Id> {
     let decl = scene.slab.v.decl
-    let .Some(node) = decl.find(parent) else { return false }
+    let node = decl.find(parent)?
     for i in node.to_u64()..decl.end[node.to_u64()].to_u64() {
         if decl.text_len[i].to_u64() != text.len() { continue }
         let start = decl.text_at[i].to_u64()
@@ -90,9 +90,17 @@ priv fn shows(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> bool {
         for j in 0..text.len() {
             if text.byte(j) != decl.bytes[start + j] { same = false }
         }
-        if same { return true }
+        if same { return .Some(decl.id[i]) }
     }
-    false
+    .None
+}
+
+priv fn shows(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> bool {
+    text_id(scene, parent, text).is_some()
+}
+
+priv fn text_bounds(scene: ui.Scene<Message>, text: str) -> ui.Rect {
+    bounds(scene, text_id(scene, root(), text) ?? ui.Id.none())
 }
 
 priv fn open_editor(mut scene: ui.Scene<Message>, mut app: Window) {

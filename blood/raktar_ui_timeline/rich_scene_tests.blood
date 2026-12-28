@@ -36,7 +36,8 @@ test "a focused Markdown link names and opens its real destination" {
     refresh(mut scene, mut app)
     let link = block_id(app).child("line-0").child("link-0")
     send(mut scene, mut app, .Focus { id: link })
-    assert shows(scene, row(app, 1), "https://actual.example")
+    assert shows(scene, root(), "https://actual.example")
+    assert scene.a11y.speak(link).contains("https://actual.example")
     key(mut scene, mut app, .Enter)
     assert app.sent.len() == 1 && app.sent[0] == .OpenWeb("https://actual.example")
 }

@@ -11,6 +11,7 @@ priv fn contains_id<Msg>(scene: ui.Scene<Msg>, root: ui.Id, id: ui.Id) -> bool {
 priv fn observe_press<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) {
     let pressed = scene.pressed()
     let revision = state.epoch
+    let width = scene.rect_of(folder(root)).unwrap_or(ui.Rect.zero()).w
     if contains_id(scene, root, pressed) {
         for row in state.rows {
             if contains_id(scene, folder(root).child(row.id), pressed) {
@@ -21,19 +22,42 @@ priv fn observe_press<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.I
     }
     // The native release uses the current frame. An old press cannot own a replacement action.
     if !state.view.pressed.is_none() && state.view.pressed == pressed &&
-        (scene.control(pressed) is .None || revision != state.view.revision) {
+        (scene.control(pressed) is .None || revision != state.view.revision || state.view.press_width != width) {
         state.view.cancel = true
     }
     state.view.pressed = if contains_id(scene, root, pressed) { pressed } else { ui.Id.none() }
     state.view.revision = revision
+    state.view.press_width = width
+}
+
+// Link fragments can reuse a layout position after wrapping. Their accessible value names the destination.
+priv fn button_value<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> u64 {
+    if !id.is_none() && scene.a11y.node(id) is .Some(node) && node.role is .Button && node.value_len > 0 {
+        return node.value
+    }
+    0
+}
+
+priv fn hint_above<Msg>(scene: ui.Scene<Msg>, focus: ui.Id, viewport: ui.Rect) -> bool {
+    let hover = scene.hovered()
+    let active = if button_value(scene, hover) != 0 { hover } else { focus }
+    if button_value(scene, active) == 0 { return false }
+    let .Some(rect) = scene.rect_of(active) else { return false }
+    rect.y > viewport.y + viewport.h * 0.5
 }
 
 priv fn observe_focus<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
     let current_id = scene.focused()
     let prior = state.view.focused
     let live = scene.control(current_id).is_some()
-    if !prior.is_none() && !live { state.view.recover = true }
-    if live { state.view.recover = false }
+    let value = button_value(scene, current_id)
+    if !prior.is_none() && (!live || (prior == current_id && state.view.focus_value != value)) {
+        state.view.recover = prior
+    }
+    if live && current_id != state.view.recover { state.view.recover = ui.Id.none() }
+    state.view.focus_value = value
+    let above = state.view.hint_top
+    state.view.hint_top = hint_above(scene, current_id, state.metrics.viewport)
     state.view.focused = if contains_id(scene, root, current_id) { current_id } else { ui.Id.none() }
     state.view.focus_row = ""
     if !state.view.focused.is_none() {
@@ -44,7 +68,7 @@ priv fn observe_focus<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.I
             }
         }
     }
-    prior != state.view.focused
+    prior != state.view.focused || above != state.view.hint_top
 }
 
 pub fn Timeline.sync_scroll<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
@@ -74,8 +98,8 @@ priv fn focus_step<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, 
         state.selection = .Some(move next)
         if scene.control(target).is_some() { return .Some(.Input(.Focus { id: target })) }
     }
-    if state.view.recover {
-        state.view.recover = false
+    if !state.view.recover.is_none() {
+        state.view.recover = ui.Id.none()
         if scene.control(composer).is_some() { return .Some(.Input(.Focus { id: composer })) }
     }
     .None

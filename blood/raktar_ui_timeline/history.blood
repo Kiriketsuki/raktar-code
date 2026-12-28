@@ -1,5 +1,30 @@
 namespace raktar_ui_timeline
 
+priv const SYNC_DELAY_MS: i64 = 400
+priv const SYNC_MINIMUM_MS: i64 = 400
+
+priv fn update_sync_note(mut state: Timeline) {
+    if state.syncing {
+        if state.sync_visible is .None && state.now.saturating_sub(state.sync_start) >= SYNC_DELAY_MS {
+            state.sync_visible = .Some(state.now)
+        }
+    } else if state.sync_visible is .Some(shown) && state.now.saturating_sub(shown) >= SYNC_MINIMUM_MS {
+        state.sync_visible = .None
+    }
+}
+
+// The next refresh replaces a saved load if the snapshot generation or cursor has changed.
+priv fn restore_history(mut state: Timeline, history: raktar_view.HistoryState) {
+    match history {
+        .Loading { token, generation } | .Failed { token, generation, .. } => {
+            state.generation = generation
+            state.older = .Some(token.clone())
+            state.history = history.clone()
+        },
+        _ => (),
+    }
+}
+
 pub fn Timeline.load(mut state: Timeline, src: TimelineSource,
     trigger: raktar_view.PageTrigger) -> Option<raktar_view.ViewIntent> {
     if !current(state, src) || state.older != src.older || state.history is .Loading { .. } { return .None }
@@ -16,10 +41,24 @@ priv fn accepts(state: Timeline, src: TimelineSource, token: str, generation: u6
         src.older is .Some(expected) && expected == token
 }
 
+priv fn pending_visit(state: Timeline, src: TimelineSource, token: str, generation: u64) -> Option<u64> {
+    if !src.available || src.machine.environment_id != src.timeline.key.environment_id ||
+        src.generation != generation || !(src.older is .Some(cursor) && cursor == token) { return .None }
+    if state.key is .Some(key) && key == src.timeline.key { return .None }
+    for i in 0..state.visits.len() {
+        let visit = state.visits[i]
+        if visit.key == src.timeline.key && visit.history.accepts(token, generation) { return .Some(i) }
+    }
+    .None
+}
+
 pub fn Timeline.failed(mut state: Timeline, src: TimelineSource, token: str, generation: u64, reason: str) {
-    if !accepts(state, src, token, generation) { return }
-    state.history = state.history.fail_page(token, generation, reason)
-    state.view.home = false
+    if accepts(state, src, token, generation) {
+        state.history = state.history.fail_page(token, generation, reason)
+        state.view.home = false
+    } else if pending_visit(state, src, token, generation) is .Some(i) {
+        state.visits[i].history = state.visits[i].history.fail_page(token, generation, reason)
+    }
 }
 
 priv fn merge_page(mut data: raktar_view.TimelineInput, page: raktar_view.TimelineInput) {
@@ -49,17 +88,26 @@ priv fn merge_page(mut data: raktar_view.TimelineInput, page: raktar_view.Timeli
 
 pub fn Timeline.prepend(mut state: Timeline, mut src: TimelineSource, page: raktar_view.TimelineInput,
     token: str, generation: u64, next: Option<str>) -> bool {
-    if page.key != src.timeline.key || !accepts(state, src, token, generation) { return false }
+    if page.key != src.timeline.key { return false }
+    let saved = pending_visit(state, src, token, generation)
+    if saved is .None && !accepts(state, src, token, generation) { return false }
     for item in page.items {
         if item.thread_id != src.timeline.key.thread_id { return false }
     }
     merge_page(mut src.timeline, page)
+    src.older = next.clone()
+    if saved is .Some(i) {
+        state.visits[i].history = state.visits[i].history.finish(token, generation, next)
+        return true
+    }
     let home = state.view.home
     if !home { state.view.pin = state.view.anchor.clone() }
     state.history = state.history.finish(token, generation, next)
-    src.older = next.clone()
     state.refresh(src)
-    if home { state.view.step = .Some(.Home) }
+    if home {
+        state.view.step = .Some(.Home)
+        state.view.moving = true
+    }
     state.view.home = false
     true
 }
@@ -80,6 +128,7 @@ pub fn Timeline.stream(mut state: Timeline, mut src: TimelineSource,
         }
         break
     }
+    state.sync_start = src.timeline.now
     state.syncing = true
     .Some(.RefreshThread(src.timeline.key.clone()))
 }

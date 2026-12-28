@@ -66,9 +66,8 @@ priv fn history<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, paint: 
 }
 
 priv fn rows<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, paint: Paint,
-    send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> ()) {
+    send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> (), mut hint: LinkHint) {
     history(mut v, state, paint, send)
-    if state.syncing { label(mut v, "sync", "Syncing this thread", paint.p.muted) }
     if state.rows.is_empty() && !state.active {
         label(mut v, "empty", "Send a message to start this thread.", paint.p.muted)
     }
@@ -79,9 +78,57 @@ priv fn rows<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, paint: Pai
         }
         let box = ui.Box { gap: GAP, align: if row.heading == "You" { .End } else { .Start } }
         v.col(row.id, box) { mut v =>
-            if row.record.kind is .Message(message) { message_view(mut v, state, row, message, paint, send) }
-            else { activity_view(mut v, state, row, paint, send) }
+            if row.record.kind is .Message(message) { message_view(mut v, state, row, message, paint, send, mut hint) }
+            else { activity_view(mut v, state, row, paint, send, mut hint) }
         }
+    }
+    if state.sync_visible.is_some() { label(mut v, "sync", "Syncing this thread", paint.p.muted) }
+}
+
+priv fn link_hint<Msg: std.Storable>(mut v: ui.View<Msg>, hint: LinkHint, above: bool, p: raktar_ui_base.Palette) {
+    if hint.text.is_empty() { return }
+    let overlay = ui.Box {
+        style: v.style(ui.Style { overlay: true, blocks_input: false, clip_children: true }),
+        h: .Fill, pad: ui.Insets.all(GAP), justify: if above { .Start } else { .End },
+    }
+    v.col("hint", overlay) { mut v =>
+        v.decorative()
+        let style = v.style(ui.Style {
+            bg: .Some(raktar_ui_base.color(p.raised)), color: .Some(raktar_ui_base.color(p.text)),
+            border: .Some(raktar_ui_base.color(p.border)), border_w: RULE_HEIGHT, radius: raktar_ui_base.RADIUS_SMALL,
+            pad: ui.Insets.xy(PAD, GAP), font: raktar_ui_base.font(.Caption),
+        })
+        v.text_box("address", hint.text, .Fill, .Hug, style)
+    }
+}
+
+// A wheel at the top cannot move the native viewport. Observe the input before it gets clamped.
+priv fn top_wheel<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, send: fn(TimelineEvent) -> Msg) {
+    v.on_input(|move event| {
+        if event.kind is .Wheel { dy, .. } && dy < 0.0 && state.metrics.offset <= SCROLL_EPSILON &&
+            !state.view.moving && state.history is .Ready { .. } {
+            return .Send(send(.Older { epoch: state.epoch, trigger: .NearTop }))
+        }
+        .Pass
+    })
+}
+
+priv fn surface<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, left: f32, paint: Paint,
+    send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> ()) {
+    let p = paint.p
+    v.stack("surface", ui.Box.fill()) { mut v =>
+        let hint = LinkHint {}
+        let pad = ui.Insets { left, top: PAD, bottom: PAD + state.view.tail }
+        raktar_ui_base.scrollable(mut v, "history", "Scroll messages", state.metrics, p,
+            |request| send(.Scroll { epoch: state.epoch, request }), |mut v| {
+                v.col("margin", ui.Box { pad }) { mut v =>
+                    v.col("column", ui.Box { w: .Fixed(paint.width), gap: PAD }) { mut v =>
+                        rows(mut v, state, paint, send, request, mut hint)
+                    }
+                }
+            })
+        top_wheel(mut v, state, send)
+        link_hint(mut v, hint, state.view.hint_top, p)
     }
 }
 
@@ -89,18 +136,11 @@ pub fn timeline_with_requests<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, 
     p: raktar_ui_base.Palette, send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> ()) {
     if state.key is .None { return }
     let layout = raktar_view.timeline_layout(ui.nonneg_f32(v.width()).to_u64(), ui.nonneg_f32(width).to_u64())
-    let area = v.scope_id().child(key).child("history")
+    let area = scroll_area(v.scope_id().child(key))
     let paint = Paint { p, width: layout.width.to_f32(), user_width: layout.user_width.to_f32(), area, epoch: state.epoch }
     v.col(key, ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         header(mut v, state, p, send)
-        raktar_ui_base.scrollable(mut v, "history", "Scroll messages", state.metrics, p,
-            |request| send(.Scroll { epoch: state.epoch, request }), |mut v| {
-                v.col("margin", ui.Box { pad: ui.Insets { left: layout.left.to_f32(), top: PAD, bottom: PAD } }) { mut v =>
-                    v.col("column", ui.Box { w: .Fixed(paint.width), gap: PAD }) { mut v =>
-                        rows(mut v, state, paint, send, request)
-                    }
-                }
-            })
+        surface(mut v, state, layout.left.to_f32(), paint, send, request)
         if state.memory.follow.show_end_control() {
             button(mut v, "end", "Scroll to end", paint, .End(state.epoch), send)
         }

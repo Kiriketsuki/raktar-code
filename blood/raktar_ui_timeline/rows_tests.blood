@@ -41,6 +41,7 @@ test "only the final reply can copy and a blank reply cannot hide an answer" {
     add_item(mut src, 4, "assistant", "  \n")?
     let state = project(src)
     assert state.rows[2].copy is .None && state.rows[3].copy is .None
+    assert state.rows[2].time.is_empty() && state.rows[3].time == "00:00 UTC"
     end_run(mut src)
     state.refresh(src)
     assert state.rows.len() == 3 && state.rows[2].copy == .Some("**Last**")

@@ -1,0 +1,110 @@
+namespace raktar_ui_timeline
+
+test "a growing thought above a released viewport keeps the first visible row in place" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 460.0, 420.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    add_item(mut app.src, 2, "reasoning", "Work")?
+    app.src.timeline.items[1].status = .Running
+    for i in 3..23 { add_item(mut app.src, i, "user", "Message $i")? }
+    refresh(mut scene, mut app)
+    app.state.toggle(app.src, .Item("i2"))
+    refresh(mut scene, mut app)
+    wheel(mut scene, mut app, -150.0)
+    let .Some(anchor) = app.state.view.anchor else {
+        assert false
+        return
+    }
+    let target = column().child(anchor.row)
+    let before = bounds(scene, target).y
+    assert app.state.memory.follow is .Released(false)
+    assert bounds(scene, row(app, 2)).bottom() < app.state.metrics.viewport.y
+    let chunk = raktar_view.TextChunk {
+        thread_id: "t", item_id: "i2", offset: 4, text: "\n\nFirst\n\nSecond\n\nThird",
+    }
+    assert app.state.stream(mut app.src, chunk) is .None
+    refresh(mut scene, mut app)
+    assert bounds(scene, target).y == before && app.state.memory.follow is .Released(false)
+    assert app.sent.is_empty()
+}
+
+test "a resize that reaches the live end resumes follow without a wheel event" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 460.0, 420.0)
+    defer scene.close()
+    let app = Window { src: large()? }
+    refresh(mut scene, mut app)
+    wheel(mut scene, mut app, -150.0)
+    let m = app.state.metrics
+    assert app.state.memory.follow is .Released(false)
+    send(mut scene, mut app, .Resize { width: 460.0, height: 420.0 + m.maximum() - m.offset })
+    assert app.state.memory.follow is .Following && scene.control(root().child("end")) is .None
+    add_item(mut app.src, 31, "user", "Next message")?
+    refresh(mut scene, mut app)
+    assert app.state.metrics.offset == app.state.metrics.maximum()
+}
+
+test "a missing chunk shows the sync note at the live end of a long thread" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 470.0, 350.0)
+    defer scene.close()
+    let app = Window { src: large()? }
+    refresh(mut scene, mut app)
+    let gap = raktar_view.TextChunk { thread_id: "t", item_id: "missing", offset: 0, text: "Later" }
+    assert app.state.stream(mut app.src, gap) is .Some(.RefreshThread(_))
+    app.src.timeline.now += 1_000
+    refresh(mut scene, mut app)
+    let note = text_bounds(scene, "Syncing this thread")
+    let m = app.state.metrics
+    assert note.y >= m.viewport.y && note.bottom() <= m.viewport.bottom()
+    assert note.y >= bounds(scene, row(app, 19)).bottom()
+}
+
+test "a completed message shows its time while the run still owns the copy control" {
+    let src = running()?
+    add_item(mut src, 2, "assistant", "Partial")?
+    src.timeline.items[1].status = .Running
+    src.timeline.items[1].body.streaming = .Some(true)
+    let state = project(src)
+    assert state.rows[2].time.is_empty() && state.rows[2].copy is .None
+    src.timeline.items[1].status = .Completed
+    src.timeline.items[1].body.streaming = .Some(false)
+    state.refresh(src)
+    assert state.rows[2].time == "00:00 UTC" && state.rows[2].copy is .None
+    end_run(mut src)
+    state.refresh(src)
+    assert state.rows[1].time == "00:00 UTC" && state.rows[1].copy == .Some("Partial")
+}
+
+test "a closed running thought has room for the whole sentence and every line" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 430.0, 560.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    let thought = "First line\nSecond line\nThird line\nFourth line\nFifth line"
+    add_item(mut app.src, 2, "reasoning", thought)?
+    app.src.timeline.items[1].status = .Running
+    refresh(mut scene, mut app)
+    assert app.state.rows[2].label == thought && !app.state.rows[2].open
+    let group = row(app, 2).child("control")
+    let label = bounds(scene, group.child("label"))
+    assert label.h >= 5.0 * 16.0 && bounds(scene, group).h >= label.h
+    assert bounds(scene, group.child("toggle")).h >= label.h
+    assert shows(scene, group.child("label"), "Fifth line")
+    assert scene.a11y.speak(group.child("toggle")).contains("Fifth line")
+}
+
+test "a delayed Escape for another message cannot dismiss the current selection" {
+    let app = answer("Second")?
+    let state = project(app.src)
+    let old = state.rows[0].revision
+    let current = state.rows[1].revision
+    let _ = state.handle(app.src, .Activate { revision: old, action: .Select })
+    let _ = state.handle(app.src, .Activate { revision: current, action: .Select })
+    let escape = ui.InputEvent {
+        kind: .Key { key: .Escape, repeat: false }, x: 0.0, y: 0.0,
+        rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 0,
+    }
+    let spec = raktar_ui_base.AreaSpec { width: 420.0, mode: .Selectable }
+    let _ = state.handle(app.src, .Select { revision: old, spec, input: escape.clone() })
+    assert state.selection is .Some(active) && active.revision == current
+    let _ = state.handle(app.src, .Select { revision: current, spec, input: move escape })
+    assert state.selection is .None
+}

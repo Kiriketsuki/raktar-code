@@ -57,7 +57,7 @@ priv fn message_document(state: Timeline, src: TimelineSource, prior: Option<u64
 }
 
 priv fn message_row(mut row: Row, message: raktar_view.MessageRow, state: Timeline, src: TimelineSource,
-    index: Option<u64>, prior: Option<u64>) {
+    index: Option<u64>, prior: Option<u64>, final: bool) {
     let user = message.role is .User
     row.heading = if user { "You" } else { "Raktar Code" }
     row.mark = match row.record.status {
@@ -78,7 +78,7 @@ priv fn message_row(mut row: Row, message: raktar_view.MessageRow, state: Timeli
         row.document = message_document(state, src, prior, message, user)
         if (message.can_copy || user) && !message.text.is_empty() { row.copy = .Some(message.text.clone()) }
     }
-    if !user && !message.streaming && row.record.status is .Completed && (message.can_copy || message.empty_response) {
+    if !user && final && !message.streaming && row.record.status is .Completed {
         let time = if index is .Some(i) { src.timeline.items[i].updated_at } else { row.record.at }
         row.time = timestamp(time)
     }
@@ -119,12 +119,12 @@ priv fn status_row(mut row: Row) {
 }
 
 priv fn project_one(state: Timeline, src: TimelineSource, record: raktar_view.TimelineRow,
-    items: Map<str, u64>, all: raktar_view.Timeline, position: u64, prior: Option<u64>) -> Row {
+    items: Map<str, u64>, all: raktar_view.Timeline, position: u64, prior: Option<u64>, final: bool) -> Row {
     let row = Row { id: row_id(record), record: record.clone() }
     if record.toggle is .Some(key) { row.open = state.memory.open_folds.contains(key) }
     let index = items.lookup(record.item_id)
     match record.kind {
-        .Message(message) => message_row(mut row, message, state, src, index, prior),
+        .Message(message) => message_row(mut row, message, state, src, index, prior, final),
         .Tool(tool) => tool_row(mut row, tool, src, index),
         .Group(group) => group_row(mut row, group, src, items, all, position),
         .Plan(plan) => plan_row(mut row, plan, src, index),
@@ -141,6 +141,14 @@ priv fn project_rows(mut state: Timeline, src: TimelineSource) {
         let item = src.timeline.items[i]
         if item.thread_id == src.timeline.key.thread_id { items.insert(item.item_id.clone(), i) }
     }
+    // The last reply can finish before the run grants its copy control.
+    let replies = Map.new<str, u64>()
+    for i in 0..all.rows.len() {
+        let record = all.rows[i]
+        if record.kind is .Message(message) && message.role is .Assistant {
+            replies.insert(record.run_id.clone(), i)
+        }
+    }
     let prior = Map.new<str, u64>()
     for i in 0..state.rows.len() { prior.insert(state.rows[i].id.clone(), i) }
     let rows: Vec<Row> = []
@@ -149,7 +157,8 @@ priv fn project_rows(mut state: Timeline, src: TimelineSource) {
         let record = all.rows[i]
         if !record.shows(state.memory.open_folds) { continue }
         let previous = prior.lookup(row_id(record))
-        let row = project_one(state, src, record, items, all, i, previous)
+        let final = record.run_id.is_empty() || replies.lookup(record.run_id) == .Some(i)
+        let row = project_one(state, src, record, items, all, i, previous, final)
         if record.kind is .Message(message) && message.agent.is_some() && row.open {
             senders.push(row.id.clone())
         }

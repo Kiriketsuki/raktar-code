@@ -1,0 +1,180 @@
+namespace raktar_ui_operations
+
+priv const STOP_NOTICE: str = r#"{"thread_id":"t","run_id":"r1","stopped_by":"agent"}"#
+
+priv fn other_thread() -> OperationSource fails { std.json.Bad } {
+    let src = source()
+    src.timeline.key = thread("other")
+    add_run(mut src, 1, "running")?
+    src
+}
+
+test "a successful emergency reply retires the target before its run snapshot" {
+    for outcome in [OperationReply.Released, .Releasing] {
+        let src = sample()?
+        let state = Operations.new()
+        unanswered(mut state, mut src)
+        let stale = state.emergency_button()
+        let id = ticket(state.handle(src, stale.clone()))
+        let result = state.reply(src, id, outcome)
+        if outcome is .Releasing { assert result is .Some(.Notify(_)) }
+        else { assert result is .None }
+        assert state.handle(src, move stale) is .None
+        assert state.handle(src, state.emergency_button()) is .None
+        assert state.handle(src, state.stop_shortcut()) is .None && state.line is .None
+        state.observe_stop(src, .Unanswered { target: run_key(), since: 100 })
+        assert state.line is .None && !state.can_stop()
+        state.refresh(other_thread()?)
+        state.refresh(src)
+        assert state.line is .None && !state.can_stop()
+        src.timeline.runs[0].status = .Interrupted
+        add_run(mut src, 2, "running")?
+        state.refresh(src)
+        assert state.can_stop() && state.line is .None
+        let _ = start_stop(mut state, src)
+    }
+}
+
+test "a matching emergency event closes the line and preserves a later shutdown notice" {
+    let src = sample()?
+    let state = Operations.new()
+    unanswered(mut state, mut src)
+    let id = ticket(state.handle(src, state.emergency_button()))
+    let prior = raktar_view.StopState.Unanswered { target: run_key(), since: 100 }
+    let result = prior.event(run_key(), .EmergencyStopped(std.json.decode(STOP_NOTICE)?), 10_101)
+    assert result is .Idle
+    state.observe_stop(src, result)
+    assert state.line is .None && !state.can_stop()
+    assert state.reply(src, id, .Releasing) is .Some(.Notify(_))
+    assert state.reply(src, id, .Releasing) is .None
+    assert state.handle(src, state.emergency_button()) is .None
+}
+
+test "an emergency event from another client retires only an observed stop" {
+    let src = sample()?
+    let state = observe(src)
+    state.observe_stop(src, .Idle)
+    assert state.can_stop()
+    unanswered(mut state, mut src)
+    state.observe_stop(src, .Idle)
+    assert state.line is .None && !state.can_stop()
+    assert state.handle(src, state.emergency_button()) is .None
+    assert state.handle(src, state.stop_button()) is .None
+}
+
+test "a pending stop and its ticket survive a round trip to another thread" {
+    let src = sample()?
+    let state = Operations.new()
+    let id = start_stop(mut state, src)
+    let other = other_thread()?
+    state.refresh(other)
+    assert state.can_stop() && state.line is .None
+    let second = ticket(state.handle(other, state.stop_button()))
+    src.timeline.now += 1_000
+    state.refresh(src)
+    assert state.handle(src, state.stop_shortcut()) is .None
+    assert state.line is .Some(raktar_view.StopLine { elapsed_ms: 1_000, unanswered: false, .. })
+    assert state.reply(src, id, .Failed("Refused.")) is .Some(.Notify(_))
+    assert state.can_stop() && state.line is .None
+    other.timeline.now = 10_100
+    state.refresh(other)
+    assert state.line is .Some(raktar_view.StopLine { elapsed_ms: 10_000, emergency: true, .. })
+    assert state.reply(other, second, .Accepted) is .None
+}
+
+test "a pending stop uses the full run key and cannot follow a new run" {
+    let src = sample()?
+    let state = Operations.new()
+    let id = start_stop(mut state, src)
+    state.leave(src.timeline.now)
+    let remote = sample()?
+    remote.timeline.key.environment_id = "other"
+    remote.machine.environment_id = "other"
+    state.refresh(remote)
+    assert state.line is .None && state.can_stop()
+    src.timeline.now = 10_099
+    state.refresh(src)
+    assert !state.can_stop() && state.line is .Some(raktar_view.StopLine { elapsed_ms: 9_999, .. })
+    state.refresh(remote)
+    src.timeline.runs[0].run_id = "replacement"
+    state.refresh(src)
+    assert state.line is .None && state.can_stop()
+    assert state.reply(src, id, .Failed("Old.")) is .None
+}
+
+test "an offscreen stop refusal cannot cancel the visible timer" {
+    let src = sample()?
+    let state = Operations.new()
+    let id = start_stop(mut state, src)
+    let other = other_thread()?
+    state.refresh(other)
+    let second = ticket(state.handle(other, state.stop_button()))
+    assert state.reply(other, id, .Failed("Refused.")) is .None
+    assert !state.can_stop() && state.line is .Some(_)
+    state.refresh(src)
+    assert state.can_stop() && state.line is .None
+    state.refresh(other)
+    assert state.reply(other, second, .Failed("Refused.")) is .Some(.Notify(_))
+}
+
+test "a delayed unanswered event cannot shorten a retry that began five milliseconds ago" {
+    let src = sample()?
+    let state = Operations.new()
+    unanswered(mut state, mut src)
+    src.timeline.now = 10_200
+    let retry = start_stop(mut state, src)
+    let pending = raktar_view.StopState.Pending { target: run_key(), since: 10_200 }
+    let delayed = pending.event(run_key(), .StopUnanswered(std.json.decode(STOP_NOTICE)?), 10_100)
+    assert delayed is .Unanswered { since: 10_200, .. }
+    src.timeline.now = 10_205
+    state.observe_stop(src, delayed)
+    assert state.line is .Some(raktar_view.StopLine { elapsed_ms: 5, emergency: false, unanswered: false })
+    assert state.handle(src, state.emergency_button()) is .None
+    assert state.handle(src, state.stop_shortcut()) is .None
+    assert state.reply(src, retry, .Accepted) is .None
+    src.timeline.now = 20_199
+    state.refresh(src)
+    assert !state.can_stop() && state.line is .Some(raktar_view.StopLine { emergency: false, .. })
+    src.timeline.now += 1
+    state.refresh(src)
+    assert state.line is .Some(raktar_view.StopLine { emergency: true, elapsed_ms: 10_000, .. })
+}
+
+test "a premature unanswered event keeps the local request ticket" {
+    let src = sample()?
+    let state = Operations.new()
+    let id = start_stop(mut state, src)
+    src.timeline.now = 150
+    state.observe_stop(src, .Unanswered { target: run_key(), since: 100 })
+    assert state.reply(src, id, .Failed("Refused.")) is .Some(.Notify(_))
+    assert state.line is .None && state.can_stop()
+}
+
+test "a shutdown reply after navigation reports once and retires only its own target" {
+    let src = sample()?
+    let state = Operations.new()
+    unanswered(mut state, mut src)
+    let id = ticket(state.handle(src, state.emergency_button()))
+    let other = other_thread()?
+    other.timeline.now = src.timeline.now
+    state.refresh(other)
+    let _ = ticket(state.handle(other, state.stop_button()))
+    let notice = state.reply(other, id, .Releasing)
+    assert notice is .Some(.Notify(message)) && message.message.contains("still shutting down")
+    assert state.reply(other, id, .Releasing) is .None
+    assert state.line is .Some(raktar_view.StopLine { elapsed_ms: 0, emergency: false, .. })
+    state.refresh(src)
+    assert state.line is .None && !state.can_stop()
+    assert state.handle(src, state.emergency_button()) is .None
+}
+
+test "an expired thread view cannot restore a stop ticket" {
+    let src = sample()?
+    let state = Operations.new()
+    let id = start_stop(mut state, src)
+    state.leave(src.timeline.now)
+    src.timeline.now += FIVE_MINUTES
+    state.refresh(src)
+    assert state.line is .None && state.can_stop()
+    assert state.reply(src, id, .Failed("Expired.")) is .None
+}

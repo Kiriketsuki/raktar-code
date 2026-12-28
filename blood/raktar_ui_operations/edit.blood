@@ -1,0 +1,127 @@
+namespace raktar_ui_operations
+
+pub fn Operations.composer(state: Operations, src: OperationSource) -> str {
+    if state.edit is .Some(edit) && edit.target.thread == src.timeline.key { return edit.text.clone() }
+    src.draft.clone()
+}
+
+pub fn Operations.edit_id(state: Operations) -> u64 { state.queue.session }
+
+pub fn Operations.take_recovery(mut state: Operations) -> Option<Recovery> {
+    let recovery = state.queue.recovery.clone()
+    state.queue.recovery = .None
+    recovery
+}
+
+priv fn open_edit(mut state: Operations, row: raktar_view.QueueRow, draft: str) {
+    let id = serial(mut state)
+    state.queue.message_id = row.message_id.clone()
+    state.queue.session = id
+    state.queue.text_revision = id
+    state.edit = .Some(raktar_view.QueueEdit.new(row.target, row.text, draft))
+    state.focus.request = true
+}
+
+pub fn Operations.change(mut state: Operations, src: OperationSource, id: u64, text: str) -> bool {
+    state.refresh(src)
+    if !current_source(state, src) { return false }
+    let .Some(edit) = state.edit.clone() else { return false }
+    if id != state.queue.session || edit.sending || edit.gone { return false }
+    if text == edit.text { return true }
+    edit.text = text.clone()
+    state.edit = .Some(move edit)
+    let revision = serial(mut state)
+    state.queue.text_revision = revision
+    refresh_primary(mut state, src)
+    true
+}
+
+priv fn finish_edit(mut state: Operations, move result: raktar_view.QueueResult) {
+    let .Some(thread) = state.key.clone() else { return }
+    let edit = resolve_edit(mut state.queue, thread, move result)
+    state.edit = move edit
+}
+
+priv fn resolve_edit(mut queue: QueueState, thread: raktar_view.ThreadKey, move result: raktar_view.QueueResult)
+    -> Option<raktar_view.QueueEdit> {
+    match move result {
+        .Editing(edit) => .Some(move edit),
+        .Closed { text, notice } => {
+            queue.session = 0
+            queue.submission = .None
+            let id = queue.text_revision
+            let message = match notice {
+                .None => return .None,
+                .Restored => "The message left the queue. The composer kept your changes.",
+                .Dropped => "The message left the queue. The app dropped your changes.",
+            }
+            queue.recovery = .Some(Recovery {
+                thread: thread.clone(), text: if notice == .Restored { .Some(move text) } else { .None },
+                notice: raktar_view.Notice { id: "queue-change-$id", message },
+            })
+            .None
+        },
+    }
+}
+
+priv fn submit_edit(mut state: Operations, src: OperationSource) -> Option<OperationEffect> {
+    let .Some(edit) = state.edit else { return .None }
+    if !state.rows.any({ item => item.row.editing }) { return .None }
+    let result = edit.submit(src.machine)
+    let command = result.command?
+    let ticket = serial(mut state)
+    state.edit = .Some(move result.edit)
+    state.queue.submission = .Some(ticket)
+    .Some(.Command { ticket, command: move command })
+}
+
+priv fn queue_ticket(queue: QueueState, id: u64) -> bool {
+    queue.submission == .Some(id) || queue.removals.any({ removal => removal.ticket == id })
+}
+
+priv fn update_reply(mut queue: QueueState, edit: raktar_view.QueueEdit, reply: OperationReply)
+    -> Option<raktar_view.QueueEdit> {
+    queue.submission = .None
+    if accepted(reply) && !edit.gone {
+        let commit = match reply {
+            .Committed(cursor) => QueueCommit.EditAt(cursor),
+            _ => QueueCommit.EditedText(edit.text.clone()),
+        }
+        queue.updates.push(QueueUpdate {
+            target: edit.target.clone(), message_id: queue.message_id.clone(), commit: move commit,
+        })
+    }
+    let reason: Option<str> = if accepted(reply) { .None } else { .Some(reason_for(reply)) }
+    resolve_edit(mut queue, edit.target.thread, edit.reply(reason))
+}
+
+priv fn queue_reply(mut queue: QueueState, mut edit: Option<raktar_view.QueueEdit>,
+    id: u64, reply: OperationReply, visible: bool) -> Option<raktar_view.ViewIntent> {
+    if queue.submission == .Some(id) {
+        let .Some(pending) = edit.clone() else {
+            return notify(id, "The app could not match the edit reply.")
+        }
+        edit = update_reply(mut queue, pending, reply)
+        return .None
+    }
+    for i in 0..queue.removals.len() {
+        if queue.removals[i].ticket != id { continue }
+        let .Ok(removed) = try queue.removals.swap_remove(i) else {
+            return notify(id, "The app could not match the removal reply.")
+        }
+        if accepted(reply) {
+            let commit = match reply {
+                .Committed(cursor) => QueueCommit.RemoveAt(cursor),
+                _ => QueueCommit.Removed,
+            }
+            queue.updates.push(QueueUpdate {
+                target: removed.target.clone(), message_id: removed.message_id.clone(), commit: move commit,
+            })
+            return .None
+        }
+        if reply is .ScopeDenied { return .None }
+        if !visible { return notify(id, "The app could not remove a message in another thread.") }
+        return failed_notice(id, "The app could not remove the message.", reply)
+    }
+    .None
+}

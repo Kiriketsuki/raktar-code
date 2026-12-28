@@ -1,0 +1,126 @@
+namespace raktar_ui_settings
+
+test "a held removal cannot fire after scrolling the argument away and back" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["one", "two", "three", "four", "five", "six"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    let (x, y) = center(scene, id_of(app, "remove-arg-0"))
+    deliver(mut scene, mut app, .Down { x, y })
+    deliver(mut scene, mut app, .Wheel { x, y, dy: 100.0 })
+    assert app.screen.scroll.page.offset > 0.0
+    deliver(mut scene, mut app, .Wheel { x, y, dy: -100.0 })
+    assert app.screen.scroll.page.offset == 0.0
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.is_empty()
+    click(mut scene, mut app, "remove-arg-0")
+    assert app.sent.len() == 1
+}
+
+test "releasing over a moved removal button cannot act on its old press" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["one", "two", "three", "four", "five", "six"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    let id = id_of(app, "remove-arg-0")
+    let (x, y) = center(scene, id)
+    deliver(mut scene, mut app, .Down { x, y })
+    deliver(mut scene, mut app, .Wheel { x, y, dy: 86.0 })
+    let (after_x, after_y) = center(scene, id)
+    assert after_y < y
+    deliver(mut scene, mut app, .Up { x: after_x, y: after_y })
+    assert app.sent.is_empty()
+}
+
+test "search cannot jump from a deferred deletion preference to language" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    edit(mut scene, mut app, "search", "Confirm deletion")
+    assert scene.control(id_of(app, "result-0")) is .None && speaks(scene, app, "no-match", "No settings")
+    assert scene.focused() == id_of(app, "search")
+}
+
+test "restore appears in search only while it has a control to focus" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    edit(mut scene, mut app, "search", "Restore device defaults")
+    assert scene.control(id_of(app, "result-0")) is .None
+    click(mut scene, mut app, "time-24")
+    activate(mut scene, mut app, "result-0")
+    assert scene.focused() == id_of(app, "restore")
+    click(mut scene, mut app, "clock-system")
+    assert scene.control(id_of(app, "result-0")) is .None
+    assert scene.control(scene.focused()) is .Some(_)
+}
+
+test "the environment menu takes Escape before a hidden shortcut recording" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    bindings(mut app, mut scene)
+    click(mut scene, mut app, "binding-0")
+    assert app.screen.recording()
+    click(mut scene, mut app, "environment")
+    assert scene.control(id_of(app, "target-local")) is .Some(_)
+    press(mut scene, mut app, .Escape)
+    assert scene.control(id_of(app, "target-local")) is .None
+    assert app.screen.modal.open && app.sent.is_empty()
+    assert scene.focused() == id_of(app, "environment")
+}
+
+test "a composed string cannot become a shortcut even if it looks like a chord" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    for value in ["abc", "ctrl+x", "Enter"] {
+        activate(mut scene, mut app, "binding-0")
+        deliver(mut scene, mut app, .Commit { text: value.clone() })
+        let save = id_of(app, "save-binding")
+        if !save.is_none() { deliver(mut scene, mut app, .Activate { id: save }) }
+        assert app.sent.is_empty()
+    }
+    activate(mut scene, mut app, "binding-0")
+    deliver(mut scene, mut app, .Commit { text: "x" })
+    activate(mut scene, mut app, "save-binding")
+    assert app.sent.len() == 1
+}
+
+test "a synthetic capture cannot bypass the single key rule" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    activate(mut scene, mut app, "binding-0")
+    dispatch(mut app, .Capture("ctrl+abc"))
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "save-binding", "dimmed") && app.sent.is_empty()
+}
+
+test "native named keys and a single Unicode character remain valid shortcuts" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    let keys: Vec<ui.KeyIn> = [.Enter, .F { n: 12 }, .PageDown, .Left]
+    for key in keys {
+        activate(mut scene, mut app, "binding-0")
+        press(mut scene, mut app, key, ui.Mods { ctrl: true })
+        assert scene.control(id_of(app, "save-binding")) is .Some(_)
+        assert !speaks(scene, app, "save-binding", "dimmed")
+    }
+    activate(mut scene, mut app, "binding-0")
+    deliver(mut scene, mut app, .Commit { text: "Ö" })
+    activate(mut scene, mut app, "save-binding")
+    assert app.sent.len() == 1 && app.sent[0].intent is .Dispatch(_)
+}

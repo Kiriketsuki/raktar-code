@@ -6,6 +6,7 @@ priv struct Pointer {
     outside: bool = false,
     revision: u64 = 0,
     suppress: bool = false,
+    moved: bool = false,
 }
 
 priv fn contains_point(rect: ui.Rect, x: f32, y: f32) -> bool {
@@ -115,8 +116,10 @@ pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.I
     if input is .Cancel { s.pointer = Pointer {} }
     if !s.blocks_background() { return .None }
     if s.composition(scene, root, input) { return .Some(.Ignore) }
+    if input is .Down { .. } | .Focus { .. } | .Activate { .. } { relabel_input(mut s, scene, root, input) }
     if input is .Key { key, mods } { return s.key_event(key, mods, repeat) }
     if input is .Commit { text, .. } && s.recording() && !s.confirming() {
+        if !single_character(text) { return .Some(.Ignore) }
         return .Some(.Capture(text.clone()))
     }
     if input is .Down { x, y } {
@@ -126,7 +129,7 @@ pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.I
     }
     if input is .Up { x, y } && s.pointer.down {
         let held = s.pointer
-        s.pointer = Pointer { suppress: held.revision != s.revision }
+        s.pointer = Pointer { suppress: held.moved || held.revision != s.revision }
         if held.outside {
             if !s.pointer.suppress && s.outside(scene, root, x, y) && !s.confirming() {
                 if s.choosing || s.modal.search_overlay { return .Some(.Escape) }

@@ -6,6 +6,7 @@ priv struct Alerts {
     styles: Vec<raktar_ui_base.NoticeStyle> = [],
     bindings: raktar_view.BindingWarnings = raktar_view.BindingWarnings {},
     rejected: str = "",
+    generation: u64 = 0,
     announcements: Vec<str> = [],
     sequence: u64 = 0,
 }

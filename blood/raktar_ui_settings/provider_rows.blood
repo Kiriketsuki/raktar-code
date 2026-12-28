@@ -84,11 +84,11 @@ priv fn variable_rows(form: ProviderForm, mut rows: Vec<Row>, edit: bool) {
     if form.lists.variable_failure is .Some(reason) {
         rows.push(note("variable-error", "The app could not save the variables. $reason", .Danger))
     }
-    let invalid = form.lists.invalid_names()
+    let invalid = invalid_names(form)
     for i in 0..form.lists.variables.len() {
         let item = form.lists.variables[i]
         let n = i + 1
-        let relabel = edit && item.can_relabel() && form.replacements[i] == NO_WRITE
+        let relabel = edit && can_relabel(form, i)
         rows.push(field_row("Variable $n name", .Name(i), relabel))
         if form.pristine != .Some(i) && invalid.contains(i) {
             rows.push(note("invalid-$i", "Enter a valid variable name.", .Danger))

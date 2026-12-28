@@ -1,0 +1,159 @@
+namespace raktar_ui_settings
+
+priv fn submit_path(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, path: str) {
+    edit(mut scene, mut app, "executable", path)
+    press(mut scene, mut app, .Enter)
+}
+
+test "an earlier executable refusal cannot change the next submission during typing" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_path(mut scene, mut app, "first-path")
+    edit(mut scene, mut app, "executable", "second-path")
+    finish(mut scene, mut app, 0, .Failed("First refusal."))
+    assert speaks(scene, app, "executable", "second-path")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } && config.executable == "second-path"
+    assert app.screen.notices()[0].message.contains("First refusal")
+}
+
+test "refusing the first of two submissions keeps the second executable visible" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_path(mut scene, mut app, "first-path")
+    submit_path(mut scene, mut app, "second-path")
+    finish(mut scene, mut app, 0, .Failed("First refusal."))
+    assert speaks(scene, app, "executable", "second-path")
+    finish(mut scene, mut app, 1, .Saved)
+    assert speaks(scene, app, "executable", "second-path")
+    assert app.sent.len() == 2
+}
+
+test "an older accepted executable cannot overwrite the latest accepted one on return" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_path(mut scene, mut app, "first-path")
+    submit_path(mut scene, mut app, "second-path")
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    assert speaks(scene, app, "executable", "second-path")
+}
+
+test "a switch profile preserves an unsent executable and its focus" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    click(mut scene, mut app, "enabled")
+    edit(mut scene, mut app, "executable", "edited-path")
+    let local = server()
+    local.agent.enabled = false
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert scene.focused() == id_of(app, "executable")
+    assert speaks(scene, app, "executable", "edited-path")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        !config.enabled && config.executable == "edited-path"
+}
+
+test "a profile update preserves a refused argument and its note until the next visit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-argument")
+    finish(mut scene, mut app, 0, .Failed("Argument refused."))
+    let local = server()
+    local.agent.display_name = "Updated profile"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "display-name", "Updated profile")
+    assert speaks(scene, app, "argument-error", "Argument refused")
+    assert scene.control(id_of(app, "arg-0")) is .Some(_)
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    assert scene.control(id_of(app, "arg-0")) is .None
+    assert scene.rect_of(id_of(app, "argument-error")) is .None
+}
+
+test "a late accepted executable reaches a clean form reopened before the reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_path(mut scene, mut app, "saved-path")
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    finish(mut scene, mut app, 0, .Saved)
+    let local = server()
+    local.agent.executable = "saved-path"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "executable", "saved-path")
+    assert app.sent.len() == 1
+}
+
+test "an old visit cannot overwrite a new display name draft on the same target" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "display-name", "First name")
+    press(mut scene, mut app, .Enter)
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    edit(mut scene, mut app, "display-name", "Second name")
+    let local = server()
+    local.agent.display_name = "First name"
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    assert speaks(scene, app, "display-name", "Second name")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } && config.display_name == .Some("Second name")
+}
+
+test "an older list success cannot erase a newer refusal and its draft" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-argument")
+    edit(mut scene, mut app, "arg-0", "refused-argument")
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 1, .Failed("Second refusal."))
+    finish(mut scene, mut app, 0, .Saved)
+    assert speaks(scene, app, "argument-error", "Second refusal")
+    assert speaks(scene, app, "arg-0", "refused-argument")
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    assert scene.control(id_of(app, "arg-0")) is .Some(_)
+    assert !speaks(scene, app, "arg-0", "refused-argument")
+}
+
+test "a reconnected profile restores the provider target for a new edit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let offline = server()
+    offline.catalog.environment.connection = .Reconnecting
+    app.screen.observe([offline])
+    providers(mut scene, mut app)
+    assert speaks(scene, app, "offline", "Reconnect")
+    app.screen.observe([server()])
+    redraw(mut scene, mut app)
+    submit_path(mut scene, mut app, "after-reconnect")
+    assert app.sent.len() == 1 && provider_config(app, 0).environment_id == "local"
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.executable == "after-reconnect"
+}

@@ -9,10 +9,10 @@ priv struct BindingDraft {
 }
 
 pub fn Settings.recording(s: Settings) -> bool {
-    s.binding.edit is .Some(edit) && edit.recording
+    !s.choosing && s.binding.edit is .Some(edit) && edit.recording
 }
 
-priv fn Server.new_thread_rules(server: Server) -> Vec<raktar_view.ShortcutEdit> {
+priv fn new_thread_rules(server: Server) -> Vec<raktar_view.ShortcutEdit> {
     let rows: Vec<raktar_view.ShortcutEdit> = []
     for binding in server.bindings {
         if binding.rule.action == NEW_THREAD { rows.push(raktar_view.ShortcutEdit.begin(binding.rule)) }
@@ -48,7 +48,7 @@ priv fn Settings.binding_enabled(s: Settings) -> bool {
 priv fn begin_record(mut s: Settings, index: u64) {
     if !s.binding_enabled() { return }
     let .Some(i) = selected_server(s) else { return }
-    let rules = s.servers[i].new_thread_rules()
+    let rules = new_thread_rules(s.servers[i])
     if index >= rules.len() { return }
     s.binding = BindingDraft { index, edit: .Some(rules[index].clone()) }
     s.revision += 1
@@ -70,9 +70,28 @@ priv fn capture_key(mut s: Settings, chord: str) {
     s.revision += 1
 }
 
+priv fn single_character(text: str) -> bool {
+    if text.is_empty() { return false }
+    let scalar = std.text.decode_char(text, 0u64)
+    scalar.len == text.len() && scalar.c > ' ' && !(scalar.c >= 0x7F && scalar.c <= 0x9F)
+}
+
+priv fn shortcut_key(key: str) -> bool {
+    if single_character(key) { return true }
+    let names: Vec<str> = ["escape", "enter", "tab", "space", "delete", "backspace", "insert", "home",
+        "end", "pageup", "pagedown", "left", "right", "up", "down"]
+    if names.contains(key) { return true }
+    for n in 1..25 {
+        if key == "f$n" { return true }
+    }
+    false
+}
+
 priv fn Settings.valid_chord(s: Settings, edit: raktar_view.ShortcutEdit) -> bool {
     let text = edit.rule.chord
-    edit.save_enabled() && text.len() <= MAX_CHORD && raktar_view.parse_chord(text, s.platform) is .Some(_)
+    if !edit.save_enabled() || text.len() > MAX_CHORD { return false }
+    let .Some(chord) = raktar_view.parse_chord(text, s.platform) else { return false }
+    shortcut_key(chord.key)
 }
 
 priv fn action_label(action: str) -> str {
@@ -124,7 +143,7 @@ priv fn keyboard_rows(s: Settings, mut rows: Vec<Row>, server: Server) {
         rows.push(note("read-only", "This connection cannot change keyboard bindings.", .Warning))
     }
     rows.push(heading("new-thread", "New thread"))
-    let list = server.new_thread_rules()
+    let list = new_thread_rules(server)
     for i in 0..list.len() {
         let chord = list[i].rule.chord.clone()
         if s.binding.index == i && s.binding.edit is .Some(edit) {
@@ -142,7 +161,7 @@ priv fn save_binding(mut s: Settings, mut out: Vec<Request>, reset: Option<u64>)
     if !s.binding_enabled() { return }
     let .Some(i) = selected_server(s) else { return }
     let server = s.servers[i]
-    let rules = server.new_thread_rules()
+    let rules = new_thread_rules(server)
     let draft = s.binding.edit.clone()
     if reset is .Some(index) {
         if index >= rules.len() || default_rule(rules[index]) { return }

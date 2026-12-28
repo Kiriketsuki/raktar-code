@@ -46,6 +46,10 @@ priv fn track_replacements(mut form: ProviderForm, ticket: u64) {
 priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool) {
     for i in 0..form.replacements.len() {
         if form.replacements[i] != ticket { continue }
+        if saved && form.relabel == .Some(i) {
+            form.relabel_saved = true
+            continue
+        }
         form.replacements[i] = NO_WRITE
         if saved {
             form.lists.variables[i].value = ""
@@ -55,8 +59,8 @@ priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool) {
 }
 
 priv fn write_variables(mut s: Settings, mut out: Vec<Request>) {
+    if !invalid_names(s.form).is_empty() { return }
     let lists = submitted_variables(s.form)
-    if !lists.invalid_names().is_empty() { return }
     let private_value = false
     for item in lists.variables {
         if item.sensitive && !item.redacted && !item.value.is_empty() { private_value = true }
@@ -72,7 +76,8 @@ priv fn write_agent(mut s: Settings, mut out: Vec<Request>, move write: Provider
     let agent = server.agent.clone()
     // A save carries the whole configuration. Never include a refused edit from another list.
     for call in s.pending {
-        if call.target == s.form.target && call.kind is .Provider(change) { agent.patch(change) }
+        if call.retired || call.target != s.form.target { continue }
+        if call.kind is .Provider { id, write: change } && id == agent.provider_id { agent.patch(change) }
     }
     agent.patch(write)
     if write is .Variables { .. } { agent.lists.variables = submitted_variables(s.form).variables.clone() }
@@ -90,7 +95,11 @@ priv fn write_agent(mut s: Settings, mut out: Vec<Request>, move write: Provider
     }
     if command.intent(server.catalog.environment) is .Some(intent) {
         let replacing = write is .Variables { private_value: true, .. }
-        issue_request(mut s, mut out, command.environment_id, .Provider(move write), move intent)
+        let part = write_part(write)
+        let pending = PendingKind.Provider { id: agent.provider_id.clone(), write: move write }
+        issue_request(mut s, mut out, command.environment_id, move pending, move intent)
+        if part == .Arguments { s.form.argument_ticket = s.next }
+        if part == .Variables { s.form.variable_ticket = s.next }
         if replacing { track_replacements(mut s.form, s.next) }
     } else {
         show_error(mut s, "This connection cannot change the local agent.")
@@ -105,37 +114,36 @@ priv fn provider_error(write: ProviderWrite, reason: str) -> str {
     reason.clone()
 }
 
-priv fn refused(mut form: ProviderForm, stored: Agent, write: ProviderWrite, reason: str) {
-    match write {
-        .Enabled(_) => { form.enabled = stored.enabled },
-        .DisplayName(_) => { form.name = stored.display_name.clone() },
-        .Executable(_) => { form.executable = stored.executable.clone() },
-        .Arguments(_) => { form.lists = form.lists.saved(.Arguments, .Some(reason.clone())) },
-        .Variables { .. } => { form.lists = form.lists.saved(.Variables, .Some(reason.clone())) },
-    }
+priv fn report_refusal(mut s: Settings, write: ProviderWrite, reason: str) -> str {
+    let text = provider_error(write, reason)
+    if write is .Variables { private_value: true, .. } { post_notice(mut s, text, .Danger) }
+    else { show_error(mut s, text) }
+    text
 }
 
-priv fn accepted(mut form: ProviderForm, write: ProviderWrite) {
-    if write is .Arguments(_) {
-        form.lists = form.lists.saved(.Arguments, .None)
-    } else if write is .Variables { .. } {
-        form.lists = form.lists.saved(.Variables, .None)
-    }
-}
-
-priv fn provider_reply(mut s: Settings, target: str, visit: u64, ticket: u64, write: ProviderWrite, result: Outcome) {
-    let index = index_of(s, target)
-    let same = s.modal.open && s.modal.page == .Providers && s.form.target == target && s.visit == visit
-    if same && write is .Variables { .. } { finish_replacements(mut s.form, ticket, result is .Saved) }
-    if result is .Failed(reason) {
-        let text = provider_error(write, reason)
-        if write is .Variables { private_value: true, .. } { post_notice(mut s, text, .Danger) }
-        else { show_error(mut s, text) }
-        if same && index is .Some(i) { refused(mut s.form, s.servers[i].agent, write, text) }
-        return
-    }
-    if index is .Some(i) {
+priv fn provider_reply(mut s: Settings, call: Pending, id: str, write: ProviderWrite, result: Outcome) {
+    let error: Option<str> = if result is .Failed(reason) {
+        .Some(report_refusal(mut s, write, reason))
+    } else { .None }
+    let .Some(i) = index_of(s, call.target) else { return }
+    if s.servers[i].agent.provider_id != id { return }
+    let part = write_part(write)
+    let current = s.modal.open && s.modal.page == .Providers && s.form.target == call.target
+    let same = current && s.visit == call.visit
+    if same && part == .Variables { finish_replacements(mut s.form, call.ticket, result is .Saved) }
+    if call.retired { return }
+    if error is .None {
+        retire_writes(mut s, call.target, id, call.ticket, part)
         s.servers[i].agent.patch(write)
-        if same { accepted(mut s.form, write) }
+    }
+    if !current || pending_write(s, part, call.ticket) { return }
+    if same && part is .Arguments | .Variables {
+        let last = if part == .Arguments { s.form.argument_ticket } else { s.form.variable_ticket }
+        if last != call.ticket { return }
+        let list: raktar_view.ProviderList = if part == .Arguments { .Arguments } else { .Variables }
+        s.form.lists = s.form.lists.saved(list, error)
+    }
+    if editing_part(s.form) != .Some(part) {
+        update_part(mut s.form, s.servers[i].agent, part)
     }
 }

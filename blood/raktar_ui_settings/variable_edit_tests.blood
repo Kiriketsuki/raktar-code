@@ -1,0 +1,137 @@
+namespace raktar_ui_settings
+
+test "clearing the name of an empty stored variable blocks saving the list" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.variables = [.{ name: "EMPTY", sensitive: true }]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "name-0", "")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.is_empty() && speaks(scene, app, "invalid-0", "name")
+    activate(mut scene, mut app, "add-variable")
+    assert !speaks(scene, app, "invalid-1", "name")
+    edit(mut scene, mut app, "name-0", "RENAMED")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 1 && config.variables[0].name == "RENAMED"
+}
+
+test "a new variable that was edited and cleared is no longer a pristine row" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    edit(mut scene, mut app, "name-0", "REMOVE_ME")
+    edit(mut scene, mut app, "name-0", "")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.is_empty() && speaks(scene, app, "invalid-0", "name")
+}
+
+test "clicking Sensitive after typing a replacement sends the new plain value" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "fresh-text")
+    assert !speaks(scene, app, "value-0", "fresh-text")
+    click(mut scene, mut app, "sensitive-0")
+    assert !app.screen.variable_sensitive(0) && !app.sent.is_empty()
+    let last = app.sent.len() - 1
+    let .SaveProviderConfig { config } = provider_config(app, last).body else {
+        assert false
+        return
+    }
+    assert !config.variables[0].sensitive && !config.variables[0].redacted
+    assert config.variables[0].value == .Some("fresh-text")
+    assert !speaks(scene, app, "value-0", SAMPLE)
+}
+
+test "Shift Tab reaches the name after a private replacement and rename uses the new value" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "fresh-text")
+    press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    assert scene.focused() == id_of(app, "name-0")
+    if !app.sent.is_empty() { finish(mut scene, mut app, 0, .Saved) }
+    assert scene.focused() == id_of(app, "name-0")
+    edit(mut scene, mut app, "name-0", "REPLACEMENT")
+    press(mut scene, mut app, .Enter)
+    assert !app.sent.is_empty()
+    let last = app.sent.len() - 1
+    let .SaveProviderConfig { config } = provider_config(app, last).body else {
+        assert false
+        return
+    }
+    assert config.variables[0].name == "REPLACEMENT" && config.variables[0].sensitive
+    assert config.variables[0].value == .Some("fresh-text")
+    assert !speaks(scene, app, "value-0", "fresh-text")
+    finish(mut scene, mut app, last, .Saved)
+    assert speaks(scene, app, "value-0", "Stored") && speaks(scene, app, "name-0", "dimmed")
+}
+
+test "a plain variable and its refusal note survive an unrelated profile update" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.variables = [.{ name: "REGION", value: "east", sensitive: false }]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "west")
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 0, .Failed("Variable refused."))
+    local.agent.lists.arguments = ["updated"]
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "arg-0", "updated")
+    assert speaks(scene, app, "variable-error", "Variable refused")
+    assert speaks(scene, app, "value-0", "west")
+}
+
+test "leaving the adjacent name after a replacement restores masking and prevents replay" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = stored_agent()
+    local.agent.lists.variables.push(.{ name: "REGION", value: "east", sensitive: false })
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "fresh-text")
+    press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert scene.focused() == id_of(app, "name-0")
+    edit(mut scene, mut app, "value-1", "west")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables[0].redacted && config.variables[0].value is .None
+    assert speaks(scene, app, "name-0", "dimmed")
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", "fresh-text")
+}
+
+test "Tab to the flag can make an explicit replacement plain after its blur reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "fresh-text")
+    press(mut scene, mut app, .Tab)
+    assert app.sent.len() == 1 && scene.focused() == id_of(app, "sensitive-0")
+    finish(mut scene, mut app, 0, .Saved)
+    press(mut scene, mut app, .Space)
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        !config.variables[0].sensitive && config.variables[0].value == .Some("fresh-text")
+    assert !speaks(scene, app, "value-0", SAMPLE)
+}

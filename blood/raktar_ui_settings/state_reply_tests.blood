@@ -1,0 +1,79 @@
+namespace raktar_ui_settings
+
+test "a late reset success cannot clear a newer rejection on the same server" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    reset_dialog(mut scene, mut app)
+    activate(mut scene, mut app, "confirm")
+    app.screen.observe([server()])
+    app.screen.observe([rejected()])
+    finish(mut scene, mut app, 0, .Saved)
+    assert !app.screen.confirming()
+    assert speaks(scene, app, "rejection", "rejected")
+    assert scene.control(id_of(app, "reset-file")) is .Some(_)
+    assert app.screen.notices().len() == 1 && app.screen.notices()[0].persistent
+    activate(mut scene, mut app, "reset-file")
+    activate(mut scene, mut app, "confirm")
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Saved)
+    assert scene.control(id_of(app, "reset-file")) is .None && !app.screen.confirming()
+}
+
+test "an obsolete reset refusal cannot reopen the question for another rejection" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    reset_dialog(mut scene, mut app)
+    activate(mut scene, mut app, "confirm")
+    app.screen.observe([server()])
+    app.screen.observe([rejected()])
+    finish(mut scene, mut app, 0, .Failed("Old refusal."))
+    assert !app.screen.confirming() && speaks(scene, app, "rejection", "rejected")
+    assert scene.control(id_of(app, "reset-file")) is .Some(_)
+    assert app.sent.len() == 1
+}
+
+test "two failed appearance writes return to the last saved mode" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "look")
+    click(mut scene, mut app, "dark")
+    click(mut scene, mut app, "light")
+    finish(mut scene, mut app, 0, .Failed("First failure."))
+    assert app.screen.preferences.appearance == .Light
+    finish(mut scene, mut app, 1, .Failed("Second failure."))
+    assert app.screen.preferences.appearance == .System
+    assert app.screen.notices().len() == 1 && app.screen.notices()[0].message.contains("theme")
+}
+
+test "reverse order refusals restore a nondefault initial mode" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let input = SettingsInput { platform: .Linux, preferences: .{ appearance: .Dark } }
+    let app = Fixture { screen: Settings.new(input, opener(), composer()) }
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "look")
+    click(mut scene, mut app, "light")
+    click(mut scene, mut app, "system")
+    finish(mut scene, mut app, 1, .Failed("Second failure."))
+    finish(mut scene, mut app, 0, .Failed("First failure."))
+    assert app.screen.preferences.appearance == .Dark
+}
+
+test "after a successful appearance save later refusals roll back to that choice" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "look")
+    click(mut scene, mut app, "dark")
+    click(mut scene, mut app, "system")
+    click(mut scene, mut app, "light")
+    finish(mut scene, mut app, 0, .Saved)
+    finish(mut scene, mut app, 1, .Failed("Second failure."))
+    finish(mut scene, mut app, 2, .Failed("Third failure."))
+    assert app.screen.preferences.appearance == .Dark
+}

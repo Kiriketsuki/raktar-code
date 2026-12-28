@@ -24,8 +24,36 @@ priv fn glyph(page: raktar_view.SettingsPage) -> str {
     }
 }
 
+priv fn searchable(s: Settings, item: raktar_view.SettingEntry) -> bool {
+    if item.name == item.page.name() { return true }
+    let key = first_control(item)
+    if item.page == .Basic {
+        if key == "restore" { return !s.preferences.changed().is_empty() }
+        return key == "clock-system" || item.anchor.contains("language") || item.name.contains("language")
+    }
+    if !(item.page is .Providers | .KeyboardBindings) { return true }
+    let target: raktar_view.SettingsTarget = if s.remote { s.modal.target(item.page, local_id(s)) }
+        else { .One(local_id(s)) }
+    if item.page == .KeyboardBindings {
+        let targets = raktar_view.binding_targets(target, machines(s))
+        let .Some(id) = targets.display else { return false }
+        let .Some(i) = index_of(s, id) else { return false }
+        return targets.editable && !new_thread_rules(s.servers[i]).is_empty()
+    }
+    let .One(id) = target else { return false }
+    let .Some(i) = index_of(s, id) else { return false }
+    let server = s.servers[i]
+    if !connected(server) || server.agent.provider_id.is_empty() { return false }
+    if key == "check" { return can_check(s, server) }
+    raktar_view.provider_controls(server.catalog, server.agent.provider_id, server.agent.checking).edit
+}
+
 priv fn results(s: Settings) -> Vec<Row> {
-    let hits = raktar_view.settings_search(raktar_view.settings_index(s.remote), s.modal.query)
+    let visible: Vec<raktar_view.SettingEntry> = []
+    for entry in raktar_view.settings_index(s.remote) {
+        if searchable(s, entry) { visible.push(entry.clone()) }
+    }
+    let hits = raktar_view.settings_search(visible, s.modal.query)
     let rows: Vec<Row> = []
     if s.modal.search_overlay { rows.push(field_row("Search settings", .Search, true)) }
     for i in 0..hits.len() {

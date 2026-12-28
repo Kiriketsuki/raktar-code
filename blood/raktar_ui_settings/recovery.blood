@@ -9,6 +9,7 @@ priv struct Question {
     action: Confirmation = .None,
     opener: str = "",
     busy: bool = false,
+    ticket: u64 = 0,
 }
 
 pub fn Settings.confirming(s: Settings) -> bool { !(s.question.action is .None) }
@@ -77,12 +78,19 @@ priv fn confirm_action(mut s: Settings, mut out: Vec<Request>) {
     s.question.busy = true
     s.request_focus("busy")
     s.revision += 1
-    issue_request(mut s, mut out, id, .Reset, move intent)
+    issue_request(mut s, mut out, id, .Reset(s.alerts.generation), move intent)
+    s.question.ticket = s.next
 }
 
-priv fn reset_reply(mut s: Settings, target: str, result: Outcome) {
-    if !(s.question.action is .Reset(id) && id == target) || !s.question.busy { return }
+priv fn reset_reply(mut s: Settings, target: str, ticket: u64, generation: u64, result: Outcome) {
+    if !s.question.busy || s.question.ticket != ticket { return }
+    if !(s.question.action is .Reset(id) && id == target) { return }
     s.question.busy = false
+    if s.alerts.generation != generation {
+        dismiss_question(mut s)
+        if result is .Failed(reason) { show_error(mut s, reason) }
+        return
+    }
     if result is .Failed(reason) {
         show_error(mut s, reason)
         s.request_focus("cancel")
@@ -117,6 +125,7 @@ priv fn observe_problems(mut s: Settings) {
         s.clear_rejection()
         s.dismiss_reset()
     } else if s.alerts.rejected != local {
+        s.alerts.generation += 1
         s.alerts.rejected = local.clone()
         publish(mut s, raktar_view.Notice { id: REJECTION_ID, message: REJECTION_TEXT, persistent: true }, .Warning)
     }

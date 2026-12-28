@@ -36,6 +36,7 @@ priv fn Settings.resize(mut s: Settings, compact: bool) -> bool {
 
 pub fn Settings.sync_scroll<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
     let changed = s.resize(scene.vp().w < raktar_view.SETTINGS_COMPACT_WIDTH.to_f32())
+    if finish_relabel(mut s, scene, root) { changed = true }
     if s.question.action is .Restore(before) && !s.question.busy && before != s.preferences {
         dismiss_question(mut s)
         changed = true
@@ -49,12 +50,16 @@ pub fn Settings.sync_scroll<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root
     if s.modal.open {
         let nav = raktar_ui_base.measure_scroll(scene, list_area(nav_area(root)))
         let page = raktar_ui_base.measure_scroll(scene, list_area(page_area(root)))
+        if s.pointer.down && (nav.offset != s.scroll.nav.offset || page.offset != s.scroll.page.offset) {
+            s.pointer.moved = true
+        }
         changed = changed || nav != s.scroll.nav || page != s.scroll.page
         s.scroll.nav = nav
         s.scroll.page = page
     }
     if s.confirming() {
         let dialog = raktar_ui_base.measure_scroll(scene, list_area(dialog_id(root)))
+        if s.pointer.down && dialog.offset != s.scroll.dialog.offset { s.pointer.moved = true }
         changed = changed || dialog != s.scroll.dialog
         s.scroll.dialog = dialog
     }

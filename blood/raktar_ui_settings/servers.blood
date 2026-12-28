@@ -144,11 +144,10 @@ pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
         let server = s.servers[now]
         if s.modal.page == .KeyboardBindings {
             if before == binding_targets(s) && previous[old].bindings == server.bindings { return }
-        } else if connected(server) && can_edit(s, server) &&
+        } else if s.form.target == server_id(server) && connected(server) && can_edit(s, server) &&
             previous[old].agent.provider_id == server.agent.provider_id {
-            if previous[old].agent.lists == server.agent.lists && previous[old].agent.enabled == server.agent.enabled &&
-                previous[old].agent.display_name == server.agent.display_name &&
-                previous[old].agent.executable == server.agent.executable { return }
+            reconcile_form(mut s, server.agent)
+            return
         }
     }
     new_visit(mut s)

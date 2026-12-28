@@ -44,6 +44,13 @@ Use `Saved`, `Failed` with a safe reason, or `NoLongerRejected` for a competing 
 After close, keep the screen state. A late refusal can still show a notice.
 Never log a provider request. It can contain a replacement for a sensitive value.
 
+Replies can arrive out of order.
+The screen keeps a new edit when a previous write fails.
+An updated profile refreshes clean fields and keeps refused lists until the user leaves Providers or saves the list.
+To rename a sensitive variable, enter a replacement and move directly to its name.
+To make the replacement plain, move directly to the Sensitive switch and turn it off.
+The screen never reveals the old stored value.
+
 When the catalog or profile changes, call `observe` with a complete list of server snapshots.
 Include offline environments and the scopes of each session.
 Supply the local agent configuration, its check result and the catalog with in-flight runs.
@@ -67,7 +74,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 84 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 113 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

@@ -36,11 +36,11 @@ pub enum SettingsEvent {
 }
 
 priv enum PendingKind {
-    Device { previous: raktar_view.Preferences, theme: bool },
-    Provider(ProviderWrite),
+    Device(Option<raktar_view.Appearance>),
+    Provider { id: str, write: ProviderWrite },
     Binding(raktar_view.ShortcutEdit),
     Check,
-    Reset,
+    Reset(u64),
 }
 
 priv struct Pending {
@@ -48,6 +48,7 @@ priv struct Pending {
     target: str,
     visit: u64,
     kind: PendingKind,
+    retired: bool = false,
 }
 
 pub struct Settings {
@@ -62,7 +63,7 @@ pub struct Settings {
     priv next: u64 = 0,
     priv revision: u64 = 1,
     priv visit: u64 = 1,
-    priv last_theme: u64 = 0,
+    priv theme: ThemeWrites = ThemeWrites {},
     priv pending: Vec<Pending> = [],
     priv search: ui.TextField = ui.TextField {},
     priv composing: ui.Id = ui.Id.none(),
@@ -170,15 +171,10 @@ pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) {
     defer refresh_rows(mut s)
     s.revision += 1
     match call.kind {
-        .Device { previous, theme } => {
-            if theme && s.last_theme == ticket && result is .Failed(_) {
-                s.preferences = s.preferences.write_failed(previous)
-                show_error(mut s, "The app could not save the theme selection.")
-            }
-        },
-        .Reset => reset_reply(mut s, call.target, result),
+        .Device(mode) => theme_reply(mut s, ticket, mode, result),
+        .Reset(generation) => reset_reply(mut s, call.target, ticket, generation, result),
         .Binding(edit) => binding_reply(mut s, call.target, edit, result),
-        .Provider(write) => provider_reply(mut s, call.target, call.visit, ticket, write, result),
+        .Provider { id, write } => provider_reply(mut s, call, id, write, result),
         .Check => {
             if result is .Failed(reason) { show_error(mut s, reason) }
             else if index_of(s, call.target) is .Some(i) { s.servers[i].agent.checked_at = .Some(s.now) }

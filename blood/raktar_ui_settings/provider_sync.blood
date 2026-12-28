@@ -1,0 +1,69 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum Part { Enabled, Name, Executable, Arguments, Variables }
+
+priv fn write_part(write: ProviderWrite) -> Part {
+    match write {
+        .Enabled(_) => .Enabled,
+        .DisplayName(_) => .Name,
+        .Executable(_) => .Executable,
+        .Arguments(_) => .Arguments,
+        .Variables { .. } => .Variables,
+    }
+}
+
+priv fn editing_part(form: ProviderForm) -> Option<Part> {
+    match form.editing {
+        .Some(.DisplayName) => .Some(.Name),
+        .Some(.Executable) => .Some(.Executable),
+        .Some(.Argument(_)) => .Some(.Arguments),
+        .Some(.Name(_)) | .Some(.Value(_)) => .Some(.Variables),
+        _ => .None,
+    }
+}
+
+priv fn pending_write(s: Settings, part: Part, after: u64 = NO_WRITE) -> bool {
+    for call in s.pending {
+        if call.retired || call.ticket <= after || call.visit != s.visit || call.target != s.form.target { continue }
+        if call.kind is .Provider { write, .. } && write_part(write) == part { return true }
+    }
+    false
+}
+
+// A later accepted write supersedes earlier requests for the same part of this agent only.
+priv fn retire_writes(mut s: Settings, target: str, provider: str, ticket: u64, part: Part) {
+    for i in 0..s.pending.len() {
+        let call = s.pending[i]
+        if call.target != target || call.ticket >= ticket { continue }
+        if call.kind is .Provider { id, write } && id == provider && write_part(write) == part {
+            s.pending[i].retired = true
+        }
+    }
+}
+
+priv fn update_part(mut form: ProviderForm, agent: Agent, part: Part) {
+    match part {
+        .Enabled => { form.enabled = agent.enabled },
+        .Name => { form.name = agent.display_name.clone() },
+        .Executable => { form.executable = agent.executable.clone() },
+        .Arguments => {
+            if form.lists.argument_failure is .None { form.lists.arguments = agent.lists.arguments.clone() }
+        },
+        .Variables => {
+            if form.lists.variable_failure is .Some(_) || form.pristine is .Some(_) { return }
+            if !invalid_names(form).is_empty() || form.relabel is .Some(_) { return }
+            form.lists.variables = agent.lists.variables.clone()
+            form.replacements.clear()
+            for _ in form.lists.variables { form.replacements.push(NO_WRITE) }
+        },
+    }
+}
+
+priv fn reconcile_form(mut s: Settings, agent: Agent) {
+    let parts: Vec<Part> = [.Enabled, .Name, .Executable, .Arguments, .Variables]
+    for part in parts {
+        if editing_part(s.form) == .Some(part) || pending_write(s, part) { continue }
+        update_part(mut s.form, agent, part)
+    }
+}

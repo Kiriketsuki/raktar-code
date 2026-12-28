@@ -3,12 +3,12 @@ namespace raktar_ui_settings
 priv fn Settings.escape(mut s: Settings, mut out: Vec<Request>) {
     if s.confirming() {
         dismiss_question(mut s)
-    } else if s.recording() {
-        capture_key(mut s, "Escape")
     } else if s.choosing {
         s.choosing = false
         s.revision += 1
         s.request_focus("environment")
+    } else if s.recording() {
+        capture_key(mut s, "Escape")
     } else if !s.modal.query.is_empty() {
         s.modal.query = ""
         s.search = ui.TextField {}
@@ -43,6 +43,7 @@ priv fn Settings.activate(mut s: Settings, key: str, mut out: Vec<Request>) {
         .Change(value) => change_preference(mut s, mut out, value),
         .Restore => ask_confirmation(mut s, key, .Restore(s.preferences)),
         .Menu => {
+            if s.recording() { s.binding = BindingDraft {} }
             s.choosing = !s.choosing
             s.revision += 1
             s.request_focus("environment")
@@ -74,6 +75,7 @@ pub fn Settings.handle(mut s: Settings, move event: SettingsEvent) -> Vec<Reques
     if !s.blocks_background() { return out }
     match move event {
         .Tab(reverse) => {
+            allow_relabel(mut s.form)
             save_field(mut s, mut out)
             cycle_focus(mut s, reverse)
         },

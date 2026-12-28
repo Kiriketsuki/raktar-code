@@ -14,11 +14,24 @@ priv struct ProviderForm {
     executable: str = "",
     enabled: bool = false,
     lists: raktar_view.ProviderLists = raktar_view.ProviderLists {},
+    argument_ticket: u64 = NO_WRITE,
+    variable_ticket: u64 = NO_WRITE,
     replacements: Vec<u64> = [],
+    relabel: Option<u64> = .None,
+    relabel_saved: bool = false,
     editing: Option<Field> = .None,
     before: str = "",
     text: ui.TextField = ui.TextField {},
     pristine: Option<u64> = .None,
+}
+
+priv fn invalid_names(form: ProviderForm) -> Vec<u64> {
+    let invalid = form.lists.invalid_names()
+    for i in 0..form.lists.variables.len() {
+        if form.pristine == .Some(i) || invalid.contains(i) { continue }
+        if form.lists.variables[i].name.is_empty() { invalid.push(i) }
+    }
+    invalid
 }
 
 priv fn load_agent(mut s: Settings) {
@@ -141,7 +154,11 @@ priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
         .DisplayName => write_agent(mut s, mut out, .DisplayName(s.form.name.clone())),
         .Executable => write_agent(mut s, mut out, .Executable(s.form.executable.clone())),
         .Argument(_) => write_agent(mut s, mut out, .Arguments(s.form.lists.arguments.clone())),
-        .Name(_) | .Value(_) => write_variables(mut s, mut out),
+        .Name(i) => {
+            use_replacement(mut s.form, i)
+            write_variables(mut s, mut out)
+        },
+        .Value(_) => write_variables(mut s, mut out),
         .Search => {},
     }
 }
@@ -185,6 +202,10 @@ priv fn Settings.add_variable(mut s: Settings) {
 
 priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: u64) {
     if index >= s.form.lists.variables.len() || index >= s.form.replacements.len() { return }
+    if s.form.relabel is .Some(i) {
+        if index == i { use_replacement(mut s.form, i) }
+        else if index < i { s.form.relabel = .Some(i - 1) }
+    }
     if take_at(mut s.form.replacements, index) is .None { return }
     if take_at(mut s.form.lists.variables, index) is .None { return }
     if s.form.pristine == .Some(index) {
@@ -196,9 +217,9 @@ priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: 
 }
 
 priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: u64) {
-    if index >= s.form.lists.variables.len() { return }
+    if !can_relabel(s.form, index) { return }
+    use_replacement(mut s.form, index)
     let variable = s.form.lists.variables[index].clone()
-    if !variable.can_relabel() || s.form.replacements[index] != NO_WRITE { return }
     if s.form.pristine == .Some(index) { s.form.pristine = .None }
     s.form.lists.variables[index].sensitive = !variable.sensitive
     write_variables(mut s, mut out)

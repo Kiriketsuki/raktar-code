@@ -1,0 +1,72 @@
+namespace raktar_ui_operations
+
+priv const ID_UNITS: u64 = 256
+priv const SUPPLEMENTARY: u32 = 0x10000
+priv const NEXT_LINE: u32 = 0x85
+priv const BYTE_ORDER_MARK: u32 = 0xfeff
+
+// Count UTF-16 units up to the last non-space character, as the wire does.
+priv fn valid_id(value: str) -> bool {
+    let units = 0u64
+    for c in value.chars() {
+        let space = c == BYTE_ORDER_MARK || (c != NEXT_LINE && std.text.is_whitespace(c))
+        if space && units == 0 { continue }
+        units += if c < SUPPLEMENTARY { 1u64 } else { 2u64 }
+        if !space && units > ID_UNITS { return false }
+    }
+    units > 0
+}
+
+priv fn valid_source(src: OperationSource) -> bool {
+    let key = src.timeline.key
+    src.machine.environment_id == key.environment_id && valid_id(key.environment_id) && valid_id(key.thread_id)
+}
+
+pub struct ThreadHeader {
+    pub status: str = "idle",
+    pub presented: Option<raktar_view.RunKey> = .None,
+    pub pending: bool = false,
+    pub unread: raktar_view.Unread = .None,
+    pub finished: Option<i64> = .None,
+    pub connection: raktar_view.Connection = .Connected,
+    priv target: Option<raktar_view.RunKey> = .None,
+}
+
+priv fn approval(src: OperationSource) -> bool {
+    if src.pending_approval is .Some(value) { return value }
+    src.timeline.requests.any({ request =>
+        request.thread_id == src.timeline.key.thread_id && request.status == .Pending && valid_id(request.request_id)
+    })
+}
+
+// A newer unheld message can present as queued while an earlier run owns the provider.
+priv fn stop_target(data: raktar_view.TimelineInput, shown: raktar_view.RunKey) -> Option<raktar_view.RunKey> {
+    for run in data.runs {
+        if run.thread_id != data.key.thread_id || data.hidden_runs.contains(run.run_id) { continue }
+        if run.status is .Preparing | .Starting | .Running {
+            if !valid_id(run.run_id) { return .None }
+            return .Some(raktar_view.RunKey { thread: data.key.clone(), run_id: run.run_id.clone() })
+        }
+    }
+    .Some(shown.clone())
+}
+
+priv fn header(src: OperationSource) -> ThreadHeader {
+    let data = src.timeline
+    let result = ThreadHeader { pending: approval(src), connection: src.machine.connection }
+    let presented = raktar_view.presented_run(data.key.thread_id, data.runs, data.hidden_runs)
+    let .Some(run) = presented else { return result }
+    if !valid_id(run.run_id) { return result }
+    let key = raktar_view.RunKey { thread: data.key.clone(), run_id: run.run_id.clone() }
+    let status = raktar_view.thread_status(presented)
+    result.presented = .Some(key.clone())
+    result.status = match status {
+        .Idle => "idle", .Queued => "queued", .Preparing => "preparing", .Starting => "starting",
+        .Running => "running", .Completed => "completed", .Interrupted => "interrupted",
+        .Failed => "failed", .Cancelled => "cancelled",
+    }
+    if raktar_view.at_work(status) { result.target = stop_target(data, key) }
+    else { result.finished = run.completed_at }
+    result.unread = raktar_view.unread(status, result.finished, src.last_visit)
+    result
+}

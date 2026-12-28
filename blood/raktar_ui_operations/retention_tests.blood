@@ -1,0 +1,171 @@
+namespace raktar_ui_operations
+
+priv const CLOSE_AT: i64 = 1_000
+priv const FIVE_MINUTES: i64 = 300_000
+priv const EXPIRES_AT: i64 = CLOSE_AT + FIVE_MINUTES
+
+priv fn close_idle(mut state: Operations, direct: bool) fails { std.json.Bad } {
+    if direct {
+        state.leave(CLOSE_AT)
+        return
+    }
+    let other = other_thread()?
+    other.timeline.now = CLOSE_AT
+    state.refresh(other)
+}
+
+priv fn unsent_edit(mut state: Operations, src: OperationSource) -> u64 {
+    let id = begin_edit(mut state, src)
+    assert state.change(src, id, "unsent edit")
+    id
+}
+
+test "an unsent edit lasts five minutes from closure after idle time" {
+    for direct in [false, true] {
+        for now in [EXPIRES_AT - 1, EXPIRES_AT, EXPIRES_AT + 1] {
+            let src = queued()?
+            let state = Operations.new()
+            let id = unsent_edit(mut state, src)
+            close_idle(mut state, direct)?
+            src.timeline.now = now
+            state.refresh(src)
+            if now < EXPIRES_AT {
+                assert state.composer(src) == "unsent edit" && state.rows[0].row.editing
+                assert state.edit_id() != id && !state.change(src, id, "stale input")
+            } else {
+                assert state.edit is .None && state.edit_id() == 0
+                assert state.composer(src) == src.draft && !state.rows[0].row.editing
+            }
+        }
+    }
+}
+
+test "a dismissed refusal keeps its edit without a banner until five minutes after closure" {
+    for direct in [false, true] {
+        for now in [EXPIRES_AT - 1, EXPIRES_AT, EXPIRES_AT + 1] {
+            let src = queued()?
+            let state = Operations.new()
+            let id = submit(mut state, src, "refused edit")
+            assert state.reply(src, id, .Failed("Conflict.")) is .None
+            assert state.banners.notices.len() == 1
+            let notice = state.banners.notices[0].id.clone()
+            assert state.handle(src, .Notice(.Dismiss(notice))) is .None
+            close_idle(mut state, direct)?
+            src.timeline.now = now
+            state.refresh(src)
+            assert state.banners.notices.is_empty()
+            if now < EXPIRES_AT {
+                assert state.composer(src) == "refused edit" && state.rows[0].row.editing
+            } else {
+                assert state.edit is .None && state.composer(src) == src.draft
+            }
+        }
+    }
+}
+
+test "a cancellation on return recovers changes only while the closed view still holds the edit" {
+    for direct in [false, true] {
+        for now in [EXPIRES_AT - 1, EXPIRES_AT, EXPIRES_AT + 1] {
+            let src = queued()?
+            let state = Operations.new()
+            let _ = unsent_edit(mut state, src)
+            close_idle(mut state, direct)?
+            cancel_second(mut src)
+            src.timeline.now = now
+            state.refresh(src)
+            assert state.edit is .None
+            if now < EXPIRES_AT {
+                let recovered = state.take_recovery()
+                assert recovered is .Some(Recovery { text: .Some("unsent edit"), thread: key, .. }) && key == thread()
+            }
+            assert state.take_recovery() is .None
+        }
+    }
+}
+
+test "the stop line expires from closure and counts elapsed time from activation" {
+    for direct in [false, true] {
+        for now in [EXPIRES_AT - 1, EXPIRES_AT, EXPIRES_AT + 1] {
+            let src = sample()?
+            let state = Operations.new()
+            let started = src.timeline.now
+            let id = start_stop(mut state, src)
+            assert state.reply(src, id, .Accepted) is .None
+            close_idle(mut state, direct)?
+            src.timeline.now = now
+            state.refresh(src)
+            if now < EXPIRES_AT {
+                assert state.line is .Some(raktar_view.StopLine {
+                    elapsed_ms: elapsed, unanswered: true, emergency: true,
+                }) && elapsed == now - started
+            } else {
+                assert state.line is .None && state.can_stop()
+                assert state.handle(src, state.emergency_button()) is .None
+            }
+        }
+    }
+}
+
+test "an invalid source closes the view at the time of that event" {
+    let src = queued()?
+    let state = Operations.new()
+    let _ = unsent_edit(mut state, src)
+    let invalid = source()
+    invalid.machine.environment_id = "wrong"
+    invalid.timeline.now = CLOSE_AT
+    state.refresh(invalid)
+    assert state.edit is .None && state.rows.is_empty()
+    src.timeline.now = EXPIRES_AT - 1
+    state.refresh(src)
+    assert state.composer(src) == "unsent edit"
+}
+
+test "closing an idle view again starts a new retention period" {
+    let src = queued()?
+    let state = Operations.new()
+    let _ = unsent_edit(mut state, src)
+    close_idle(mut state, false)?
+    src.timeline.now = CLOSE_AT + 1
+    state.refresh(src)
+    assert state.composer(src) == "unsent edit"
+    let other = other_thread()?
+    other.timeline.now = EXPIRES_AT
+    state.refresh(other)
+    src.timeline.now = EXPIRES_AT + FIVE_MINUTES - 1
+    state.refresh(src)
+    assert state.composer(src) == "unsent edit"
+}
+
+test "an outstanding removal survives expiry without keeping an unrelated edit open" {
+    let src = queued()?
+    let state = observe(src)
+    let id = ticket(state.handle(src, state.rows[1].event(.Remove)))
+    let _ = unsent_edit(mut state, src)
+    close_idle(mut state, false)?
+    src.timeline.now = EXPIRES_AT
+    state.refresh(src)
+    assert state.edit is .None && state.edit_id() == 0
+    assert state.handle(src, state.rows[1].event(.Remove)) is .None
+    assert state.reply(src, id, .Committed(2)) is .None
+    assert state.rows.len() == 1 && state.rows[0].row.message_id == "u2"
+}
+
+test "a pending update can recover after both the original view and its next view expire" {
+    let src = queued()?
+    let state = Operations.new()
+    let id = submit(mut state, src, "pending edit")
+    close_idle(mut state, false)?
+    src.timeline.now = EXPIRES_AT + 1
+    cancel_second(mut src)
+    state.refresh(src)
+    assert state.edit is .Some(raktar_view.QueueEdit { sending: true, gone: true, .. })
+    assert state.reply(src, id, .Failed("Gone.")) is .None
+    let other = other_thread()?
+    other.timeline.now = src.timeline.now
+    state.refresh(other)
+    assert state.take_recovery() is .None
+    src.timeline.now += FIVE_MINUTES
+    state.refresh(src)
+    assert state.take_recovery() is .Some(Recovery { text: .Some("pending edit"), .. })
+    assert state.take_recovery() is .None
+}

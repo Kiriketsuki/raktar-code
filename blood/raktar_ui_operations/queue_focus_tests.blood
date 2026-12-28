@@ -1,0 +1,92 @@
+namespace raktar_ui_operations
+
+priv fn adjacent_rows(two_agents: bool) -> OperationSource fails { std.json.Bad } {
+    let src = agent_queue()?
+    queue(mut src, 2, "next")?
+    if !two_agents { return src }
+    let .Some(message) = src.timeline.runs[1].queued_message.clone() else {
+        assert false
+        return src
+    }
+    message.maker = .Agent
+    message.sending_thread_id = .Some("sender")
+    src.timeline.runs[1].queued_message = .Some(move message)
+    src
+}
+
+test "leaving a narrow sender control cannot move Remove under the next Edit" {
+    for width in [180.0f32, 260.0f32] {
+        let scene = ui.Scene.open<Message>(CAPACITY, width, HEIGHT)
+        defer scene.close()
+        let app = Example { src: adjacent_rows(width == 260.0)? }
+        refresh(mut scene, mut app)
+        let (a, b) = center(scene, row(app))
+        deliver(mut scene, mut app, .Move { x: a, y: b })
+        assert scene.control(action(app, "sender")) is .Some(_)
+        let edit = action(app, "edit", 1)
+        let (x, y) = center(scene, edit)
+        deliver(mut scene, mut app, .Move { x, y })
+        assert scene.control(action(app, "sender")) is .None
+        deliver(mut scene, mut app, .Down { x, y })
+        deliver(mut scene, mut app, .Up { x, y })
+        assert app.effects.is_empty()
+        assert app.state.rows[1].row.editing && scene.focused() == editor()
+        assert app.area.value() == "next"
+    }
+}
+
+test "sender visibility preserves row height on hover and keyboard focus without a hidden tab stop" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 180.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: adjacent_rows(false)? }
+    refresh(mut scene, mut app)
+    let top = bounds(scene, row(app, 1)).y
+    let sender = action(app, "sender")
+    assert scene.control(sender) is .None && scene.rect_of(sender) is .None
+    press(mut scene, mut app, .Tab)
+    assert scene.control(sender) is .Some(_) && top == bounds(scene, row(app, 1)).y
+    for _ in 0..3 { press(mut scene, mut app, .Tab) }
+    assert scene.focused() == sender
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == action(app, "edit", 1)
+    assert scene.control(sender) is .None && top == bounds(scene, row(app, 1)).y
+}
+
+test "accepting an edit preserves keyboard focus on the next Remove" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 420.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: queued()? }
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, action(app, "edit"))
+    deliver(mut scene, mut app, .Commit { text: " update" })
+    press(mut scene, mut app, .Enter)
+    let id = ticket(.Some(app.effects[0].clone()))
+    press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    assert scene.focused() == action(app, "remove", 1)
+    assert app.state.reply(app.src, id, .Accepted) is .None
+    refresh(mut scene, mut app)
+    assert scene.focused() == action(app, "remove", 1)
+    press(mut scene, mut app, .Space)
+    assert app.effects.len() == 2
+    assert app.effects[1] is .Command { command: raktar_view.ServerCommand {
+        body: .RemoveQueuedMessage { thread_id: "t", run_id: "r3" }, ..
+    }, .. }
+}
+
+test "a hold update preserves keyboard focus and rejects an earlier Remove action" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 420.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: queued()? }
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == action(app, "remove")
+    let old = app.state.rows[0].event(.Remove)
+    app.src.timeline.runs[2].on_hold = false
+    refresh(mut scene, mut app)
+    assert scene.focused() == action(app, "remove")
+    assert app.state.handle(app.src, move old) is .None
+    app.src.timeline.runs[2].run_id = "different"
+    refresh(mut scene, mut app)
+    assert scene.focused() == editor() && app.effects.is_empty()
+}

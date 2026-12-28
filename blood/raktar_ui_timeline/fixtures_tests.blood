@@ -1,0 +1,67 @@
+namespace raktar_ui_timeline
+
+priv const ITEM: str = r#"{"item_id":"a","thread_id":"t","run_id":"r","attempt_id":"one","ordinal":1,"type":"message","status":"completed","body":{"label":"Action"},"updated_at":1}"#
+priv const RUN: str = r#"{"run_id":"r","thread_id":"t","ordinal":1,"user_message_id":"m1","status":"running","provider_id":"p","model":"default","requested_at":1,"started_at":1000}"#
+priv const THREAD: str = r#"{"thread_id":"other","project_id":"p","title":"Research","status":"idle","provider_id":"p","model":"one","permission_mode":"unrestricted","work_style":"normal_work","created_at":1,"updated_at":1}"#
+
+priv fn sample(id: str = "t", env: str = "local") -> TimelineSource {
+    let key = raktar_view.ThreadKey { environment_id: env.clone(), thread_id: id.clone() }
+    let machine = raktar_view.Environment {
+        environment_id: env.clone(), display_name: "Machine", local: true,
+        connection: .Connected, scopes: .Some([raktar_view.STATE_OPERATE]),
+    }
+    TimelineSource { timeline: raktar_view.TimelineInput { key, now: 66_000 }, machine, title: "Review" }
+}
+
+priv fn add_item(mut src: TimelineSource, n: u64, kind: str, text: str) fails { std.json.Bad } {
+    let i = src.timeline.items.len()
+    src.timeline.items.push(std.json.decode(ITEM)?)
+    let item = src.timeline.items[i].clone()
+    item.thread_id = src.timeline.key.thread_id.clone()
+    item.item_id = "i$n"
+    item.ordinal = n
+    item.updated_at = n.to_i64() * 1_000
+    item.body.text = .Some(text.clone())
+    match kind {
+        "assistant" | "user" => {
+            item.body.message_id = .Some("m$n")
+            item.body.role = if kind == "user" { .Some(.User) } else { .Some(.Assistant) }
+            item.body.streaming = .Some(false)
+        },
+        "command" => item.item_type = .Command,
+        "reasoning" => item.item_type = .Reasoning,
+        "change" => item.item_type = .FileChange,
+        "request" => item.item_type = .Request,
+        "plan" => item.item_type = .Plan,
+        "notice" => item.item_type = .Notice,
+        "error" => item.item_type = .Error,
+        "search" => item.item_type = .Search,
+        _ => assert false,
+    }
+    src.timeline.items[i] = move item
+}
+
+priv fn running() -> TimelineSource fails { std.json.Bad } {
+    let src = sample()
+    src.timeline.runs.push(std.json.decode(RUN)?)
+    add_item(mut src, 1, "user", "Start")?
+    src
+}
+
+priv fn end_run(mut src: TimelineSource) {
+    src.timeline.runs[0].status = .Completed
+    src.timeline.runs[0].completed_at = .Some(66_000)
+}
+
+priv fn add_target(mut src: TimelineSource) fails { std.json.Bad } {
+    let row = raktar_view.CatalogThread { record: std.json.decode(THREAD)? }
+    src.timeline.catalogs = [raktar_view.Catalog {
+        environment: src.machine.clone(), first_catalog: true, live: true, threads: [row],
+    }]
+}
+
+priv fn project(src: TimelineSource) -> Timeline {
+    let state = Timeline.new()
+    state.refresh(src)
+    state
+}

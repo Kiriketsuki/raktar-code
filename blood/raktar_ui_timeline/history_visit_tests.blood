@@ -1,0 +1,171 @@
+namespace raktar_ui_timeline
+
+priv fn pending_source() -> TimelineSource {
+    let src = sample()
+    src.generation = 7
+    src.older = .Some("cursor")
+    src
+}
+
+test "a history request survives a visit to another environment with matching identifiers" {
+    let src = pending_source()
+    let state = project(src)
+    assert state.load(src, .Button) is .Some(.LoadHistory { generation: 7, .. })
+    state.leave()
+    state.refresh(sample("t", "other"))
+    state.refresh(src)
+    assert state.load(src, .Button) is .None && state.load(src, .NearTop) is .None
+    assert state.history is .Loading { token: "cursor", generation: 7 }
+    let page = sample()
+    add_item(mut page, 1, "user", "Prior")?
+    assert state.prepend(mut src, page.timeline, "cursor", 7, .Some("next"))
+    state.failed(src, "cursor", 7, "Late failure")
+    assert state.history is .Ready { token: "next", .. } && state.rows[0].document.plain() == "Prior"
+}
+
+test "a timeout while away restores a retry and cannot fail the visible request" {
+    let src = pending_source()
+    let other = pending_source()
+    other.timeline.key.thread_id = "other"
+    let state = project(src)
+    let _ = state.load(src, .NearTop)
+    state.refresh(other)
+    let _ = state.load(other, .NearTop)
+    state.failed(src, "cursor", 7, "Timed out")
+    assert state.history is .Loading { .. } && state.key == .Some(other.timeline.key.clone())
+    state.refresh(src)
+    assert state.history is .Failed { reason: "Timed out", .. }
+    assert state.load(src, .NearTop) is .None && state.load(src, .Button).is_some()
+}
+
+test "a valid page can finish while away without changing the displayed thread" {
+    let src = pending_source()
+    let state = project(src)
+    let _ = state.load(src, .Button)
+    state.refresh(sample("away"))
+    let page = sample()
+    add_item(mut page, 1, "user", "Prior")?
+    assert state.prepend(mut src, page.timeline, "cursor", 7, .None)
+    assert state.rows.is_empty() && state.key is .Some(key) && key.thread_id == "away"
+    state.refresh(src)
+    assert state.history is .Hidden && state.rows[0].document.plain() == "Prior"
+}
+
+test "a newer snapshot retires the saved request even if it uses the same cursor" {
+    let src = pending_source()
+    let state = project(src)
+    let _ = state.load(src, .Button)
+    state.refresh(sample("away"))
+    src.generation += 1
+    state.refresh(src)
+    assert state.load(src, .Button) is .Some(.LoadHistory { generation: 8, .. })
+    state.failed(src, "cursor", 7, "Stale")
+    assert !state.prepend(mut src, sample().timeline, "cursor", 7, .None)
+    assert state.history is .Loading { generation: 8, .. }
+}
+
+test "a manual prepend preserves a short thread even when the last row already fits" {
+    for ended in [false, true] {
+        let scene = ui.Scene.open<Message>(CAPACITY, 500.0, 400.0)
+        defer scene.close()
+        let app = Window { src: sample() }
+        if ended {
+            app.src.timeline.runs.push(std.json.decode(RUN)?)
+            end_run(mut app.src)
+        }
+        add_item(mut app.src, 31, "user", "Original")?
+        app.src.older = .Some("cursor")
+        refresh(mut scene, mut app)
+        let original = row(app, 0)
+        let start = bounds(scene, original).y
+        click(mut scene, mut app, column().child("older"))
+        assert app.sent.len() == 1
+        let page = large()?
+        assert app.state.prepend(mut app.src, page.timeline, "cursor", 0, .None)
+        refresh(mut scene, mut app)
+        assert bounds(scene, original).y == start
+        refresh(mut scene, mut app)
+        assert bounds(scene, original).y == start
+    }
+}
+
+test "one composer Home cannot trigger another page on the synthetic scroll" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 440.0, 420.0)
+    defer scene.close()
+    let app = Window { src: large()? }
+    app.src.older = .Some("cursor")
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Focus { id: composer() })
+    let keys = raktar_view.TimelineKeys { composer_focused: true, empty: true }
+    assert app.state.composer_key(app.src, .Home, keys) is .Some(.LoadHistory { token: "cursor", .. })
+    let page = sample()
+    add_item(mut page, 1, "user", "Prior")?
+    assert app.state.prepend(mut app.src, page.timeline, "cursor", 0, .Some("next"))
+    refresh(mut scene, mut app)
+    assert app.state.metrics.offset == 0.0 && app.sent.is_empty()
+    assert app.state.history is .Ready { token: "next", .. } && scene.focused() == composer()
+    wheel(mut scene, mut app, -20.0)
+    assert app.sent.len() == 1 && app.sent[0] is .LoadHistory { token: "next", .. }
+}
+
+test "an upward wheel at the top of a short thread loads one page" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 450.0, 520.0)
+    defer scene.close()
+    let app = Window { src: pending_source() }
+    add_item(mut app.src, 20, "user", "Only message")?
+    refresh(mut scene, mut app)
+    assert app.state.metrics.maximum() == 0.0 && app.sent.is_empty()
+    wheel(mut scene, mut app, 50.0)
+    assert app.sent.is_empty()
+    wheel(mut scene, mut app, -50.0)
+    wheel(mut scene, mut app, -50.0)
+    assert app.sent.len() == 1 && app.sent[0] is .LoadHistory { token: "cursor", generation: 7, .. }
+}
+
+test "a page that finishes while away restores the original row on the next visit" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 460.0, 410.0)
+    defer scene.close()
+    let app = Window { src: large()? }
+    app.src.older = .Some("cursor")
+    refresh(mut scene, mut app)
+    wheel(mut scene, mut app, -4_000.0)
+    assert app.sent.len() == 1 && app.state.history is .Loading { .. }
+    let original = row(app, 0)
+    let before = bounds(scene, original).y
+    let source = move app.src
+    app.src = sample("away")
+    refresh(mut scene, mut app)
+    let page = sample()
+    add_item(mut page, 1, "user", "From history")?
+    assert app.state.prepend(mut source, page.timeline, "cursor", 0, .Some("next"))
+    app.src = move source
+    refresh(mut scene, mut app)
+    assert bounds(scene, original).y == before && app.sent.len() == 1
+    assert app.state.history is .Ready { token: "next", .. }
+}
+
+test "a short pinned page survives a visit and gives its spare room to new messages" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 470.0, 420.0)
+    defer scene.close()
+    let app = Window { src: pending_source() }
+    add_item(mut app.src, 31, "user", "Original")?
+    refresh(mut scene, mut app)
+    let original = row(app, 0)
+    let before = bounds(scene, original).y
+    click(mut scene, mut app, column().child("older"))
+    assert app.state.prepend(mut app.src, large()?.timeline, "cursor", 7, .None)
+    refresh(mut scene, mut app)
+    let source = move app.src
+    app.src = sample("away")
+    refresh(mut scene, mut app)
+    app.src = move source
+    refresh(mut scene, mut app)
+    assert bounds(scene, original).y == before
+    for i in 32..40 { add_item(mut app.src, i, "user", "New message $i")? }
+    refresh(mut scene, mut app)
+    assert bounds(scene, original).y == before && app.state.memory.follow is .Released(false)
+    wheel(mut scene, mut app, 5_000.0)
+    let last = row(app, app.state.rows.len() - 1)
+    assert bounds(scene, last).bottom() == app.state.metrics.viewport.bottom() - PAD
+    assert app.state.memory.follow is .Following
+}

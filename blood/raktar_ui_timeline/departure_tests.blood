@@ -1,0 +1,60 @@
+namespace raktar_ui_timeline
+
+test "a return after ten new messages restores the old live end and stays released" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 500.0, 400.0)
+    defer scene.close()
+    let app = Window { src: large()? }
+    refresh(mut scene, mut app)
+    let previous = row(app, 19)
+    let before = bounds(scene, previous).y
+    assert app.state.memory.follow is .Following
+    let source = move app.src
+    app.src = sample("away")
+    refresh(mut scene, mut app)
+    for i in 30..40 { add_item(mut source, i, "user", "While away $i")? }
+    app.src = move source
+    refresh(mut scene, mut app)
+    assert bounds(scene, previous).y == before && app.state.memory.follow is .Released(false)
+    assert scene.control(root().child("end")).is_some()
+    add_item(mut app.src, 40, "user", "After return")?
+    refresh(mut scene, mut app)
+    assert bounds(scene, previous).y == before && app.state.memory.follow is .Released(false)
+    click(mut scene, mut app, root().child("end"))
+    assert app.state.memory.follow is .Following && app.state.metrics.offset == app.state.metrics.maximum()
+}
+
+test "a return without new items is released at the end until the view leaves and returns" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 500.0, 400.0)
+    defer scene.close()
+    let app = Window { src: large()? }
+    refresh(mut scene, mut app)
+    let offset = app.state.metrics.offset
+    app.state.leave()
+    refresh(mut scene, mut app)
+    assert app.state.memory.follow is .Released(true) && app.state.metrics.offset == offset
+    assert scene.control(root().child("end")) is .None
+    add_item(mut app.src, 30, "user", "Another")?
+    refresh(mut scene, mut app)
+    assert app.state.memory.follow is .Released(false) && app.state.metrics.offset == offset
+    wheel(mut scene, mut app, 2_000.0)
+    assert app.state.memory.follow is .Following
+}
+
+test "a short thread keeps its first message in place when it fills up during another visit" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 510.0, 420.0)
+    defer scene.close()
+    let app = Window { src: sample() }
+    add_item(mut app.src, 1, "user", "Start")?
+    refresh(mut scene, mut app)
+    let first = row(app, 0)
+    let y = bounds(scene, first).y
+    let source = move app.src
+    app.src = sample("t", "other")
+    refresh(mut scene, mut app)
+    assert app.state.memory.follow is .Following
+    for i in 2..14 { add_item(mut source, i, "user", "Next $i")? }
+    app.src = move source
+    refresh(mut scene, mut app)
+    assert bounds(scene, first).y == y && app.state.metrics.offset == 0.0
+    assert app.state.memory.follow is .Released(false)
+}

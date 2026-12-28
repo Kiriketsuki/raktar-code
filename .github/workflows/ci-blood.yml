@@ -267,7 +267,7 @@ jobs:
             raktar_ui_welcome = 69
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105
-            raktar_ui_files = 71
+            raktar_ui_files = 77
           }'
       - name: Check the tool helper over pipes and loopback HTTP on Linux
         if: inputs.test_filter == ''
@@ -476,7 +476,7 @@ jobs:
             raktar_ui_welcome = 69
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105
-            raktar_ui_files = 71
+            raktar_ui_files = 77
           }
       - name: Check the tool helper over pipes and loopback HTTP on Windows
         working-directory: blood

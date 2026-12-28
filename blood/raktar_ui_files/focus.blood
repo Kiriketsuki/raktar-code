@@ -88,6 +88,7 @@ pub fn WorkPanel.sync_layout<Msg>(mut files: WorkPanel, mut scene: ui.Scene<Msg>
     remember(mut files.focus, scene, root, same_track)
     let changed = files.advance_hints(scene, 0)
     if next != files.metrics {
+        if files.sheet.area.read_only && next.viewport.h != files.metrics.viewport.h { files.restore = true }
         files.metrics = next
         changed = true
     }
@@ -109,20 +110,17 @@ priv fn restore_position<Msg>(mut files: WorkPanel, scene: ui.Scene<Msg>, root: 
     if files.sheet.rows.is_empty() { return .None }
     let slot = files.index
     let i = files.threads[slot].state.active_tab?
-    let place = files.threads[slot].places[i]
+    let loaded = files.threads[slot].state.tabs[i] is .Preview(raktar_view.PreviewTab { pending: .None, .. })
+    let offset = restore_offset(mut files.threads[slot].places[i], files.sheet, files.metrics, loaded)
     let maximum = files.metrics.maximum()
-    let offset = reflow_offset(files.sheet, place, maximum)
-    if place.center && files.sheet.target_row is .Some(line) &&
-        files.threads[slot].state.tabs[i] is .Preview(raktar_view.PreviewTab { pending: .None, .. }) {
-        offset = GAP + (line.to_f32() + 0.5) * ROW_HEIGHT - files.metrics.viewport.h * 0.5
-        files.threads[slot].places[i].center = false
-    }
-    offset = std.f32.clamp(offset, 0.0, maximum)
-    let restored = raktar_ui_base.ScrollMetrics { offset, ..files.metrics }
-    save_position(mut files.threads[slot].places[i], files.sheet, restored)
     if maximum == 0.0 { return .None }
     let request = raktar_ui_base.ScrollRequest { area: body_id(root), step: .Fraction(offset / maximum) }
-    request.input(scene)
+    let input = request.input(scene)
+    // A rounded scroll fraction must not look like a manual scroll on the next layout pass.
+    if input is .Some(.Wheel { dy, .. }) {
+        files.threads[slot].places[i].offset = files.metrics.offset + dy
+    }
+    move input
 }
 
 priv fn focus_target(files: WorkPanel, root: ui.Id, composer_id: ui.Id) -> ui.Id {

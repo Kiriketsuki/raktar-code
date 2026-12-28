@@ -40,24 +40,44 @@ priv fn source_point(sheet: Sheet, metrics: raktar_ui_base.ScrollMetrics) -> Opt
     if first > index { return .None }
     let line = sheet.rows[first].left?
     .Some(SourcePoint {
-        number: row.new_line, within: row.start - line.start, y: index.to_f32() * ROW_HEIGHT - metrics.offset,
+        number: row.new_line, within: row.start - line.start, y: GAP + index.to_f32() * ROW_HEIGHT - metrics.offset,
     })
 }
 
 priv fn save_position(mut place: Place, sheet: Sheet, metrics: raktar_ui_base.ScrollMetrics) {
-    // The refresh notice changes the viewport height before the next read arrives.
-    if place.point is .Some(_) && place.offset == metrics.offset { return }
+    if place.offset == metrics.offset { return }
     place.offset = metrics.offset
     place.point = source_point(sheet, metrics)
 }
 
-priv fn reflow_offset(sheet: Sheet, place: Place, maximum: f32) -> f32 {
-    let .Some(point) = place.point else { return place.offset }
-    if !sheet.area.read_only { return place.offset }
+priv fn reflow_offset(sheet: Sheet, point: SourcePoint, height: f32) -> Option<f32> {
     let first = source_boundary(sheet, point.number, 0)
-    if first >= sheet.rows.len() { return maximum }
-    let .Some(line) = sheet.rows[first].left else { return place.offset }
+    if first >= sheet.rows.len() { return .None }
+    let line = sheet.rows[first].left?
     let after = source_boundary(sheet, point.number, line.start + point.within + 1)
     let index = after.saturating_sub(1)
-    index.to_f32() * ROW_HEIGHT - point.y
+    let room = ui.nonneg_f32(height - ROW_HEIGHT)
+    let inset = std.f32.min(GAP, room * 0.5)
+    let top = std.f32.clamp(point.y, inset, room - inset)
+    .Some(GAP + index.to_f32() * ROW_HEIGHT - top)
+}
+
+priv fn restore_offset(mut place: Place, sheet: Sheet, metrics: raktar_ui_base.ScrollMetrics, loaded: bool) -> f32 {
+    let offset = place.offset
+    if loaded && place.center && sheet.target_row is .Some(line) {
+        offset = GAP + (line.to_f32() + 0.5) * ROW_HEIGHT - metrics.viewport.h * 0.5
+        place.center = false
+        place.point = .None
+    } else if place.point is .Some(point) && sheet.area.read_only {
+        let next = reflow_offset(sheet, point, metrics.viewport.h)
+        if next is .None { place.point = .None }
+        offset = next ?? metrics.maximum()
+    }
+    place.offset = std.f32.clamp(offset, 0.0, metrics.maximum())
+    // A temporary notice must not replace the saved source row with the row at the new center.
+    if place.point is .None {
+        let restored = raktar_ui_base.ScrollMetrics { offset: place.offset, ..metrics }
+        place.point = source_point(sheet, restored)
+    }
+    place.offset
 }

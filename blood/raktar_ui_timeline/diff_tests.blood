@@ -1,0 +1,21 @@
+namespace raktar_ui_timeline
+
+test "a narrow diff control wraps the path and marks each invisible character by name" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 280.0, 680.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    let path = "source/first-directory/second-directory/file${std.text.from_scalar(0x202e)}.rs"
+    add_item(mut app.src, 2, "change", "write")?
+    app.src.timeline.items[1].body.changed_files = [path.clone()]
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, row(app, 2).child("control").child("toggle"))
+    let card = row(app, 2).child("file-0")
+    let id = card.child("diff")
+    let box = bounds(scene, id)
+    assert box.h >= 3.0 * LINE_HEIGHT && box.right() <= bounds(scene, column()).right()
+    assert shows(scene, card.child("path"), "U+202E")
+    assert scene.a11y.speak(id).contains("last commit") && scene.a11y.speak(id).contains("U+202E")
+    send(mut scene, mut app, .Focus { id })
+    key(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && app.sent[0] == .OpenDiff { key: app.src.timeline.key.clone(), path }
+}

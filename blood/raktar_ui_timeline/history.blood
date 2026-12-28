@@ -1,0 +1,133 @@
+namespace raktar_ui_timeline
+
+priv const SYNC_DELAY_MS: i64 = 400
+priv const SYNC_MINIMUM_MS: i64 = 400
+
+priv fn update_sync_note(mut state: Timeline) {
+    if state.syncing {
+        if state.sync_visible is .None && state.now.saturating_sub(state.sync_start) >= SYNC_DELAY_MS {
+            state.sync_visible = .Some(state.now)
+        }
+    } else if state.sync_visible is .Some(shown) && state.now.saturating_sub(shown) >= SYNC_MINIMUM_MS {
+        state.sync_visible = .None
+    }
+}
+
+priv fn history_cursor(history: raktar_view.HistoryState) -> Option<str> {
+    match history {
+        .Hidden => .None,
+        .Ready { token, .. } | .Loading { token, .. } | .Failed { token, .. } => .Some(token.clone()),
+    }
+}
+
+pub fn Timeline.load(mut state: Timeline, src: TimelineSource,
+    trigger: raktar_view.PageTrigger) -> Option<raktar_view.ViewIntent> {
+    if !current(state, src) || state.older != src.older || state.history is .Loading { .. } { return .None }
+    let next = state.history.request(trigger)
+    let .Loading { token, generation } = next else { return .None }
+    let request = raktar_view.ViewIntent.LoadHistory { key: src.timeline.key.clone(), token: token.clone(), generation }
+    state.history = move next
+    // Remember the reading position unless a later End command resumes follow.
+    state.release(at_end(state.metrics))
+    state.view.auto_load = false
+    .Some(request)
+}
+
+priv fn accepts(state: Timeline, src: TimelineSource, token: str, generation: u64) -> bool {
+    current(state, src) && state.history.accepts(token, generation) &&
+        src.older is .Some(expected) && expected == token
+}
+
+priv fn pending_visit(state: Timeline, src: TimelineSource, token: str, generation: u64) -> Option<u64> {
+    if !src.available || src.machine.environment_id != src.timeline.key.environment_id ||
+        src.generation != generation || !(src.older is .Some(cursor) && cursor == token) { return .None }
+    if state.key is .Some(key) && key == src.timeline.key { return .None }
+    for i in 0..state.visits.len() {
+        let visit = state.visits[i]
+        if visit.key == src.timeline.key && visit.history.accepts(token, generation) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Timeline.failed(mut state: Timeline, src: TimelineSource, token: str, generation: u64, reason: str) {
+    if accepts(state, src, token, generation) {
+        state.history = state.history.fail_page(token, generation, reason)
+        state.view.home = false
+    } else if pending_visit(state, src, token, generation) is .Some(i) {
+        state.visits[i].history = state.visits[i].history.fail_page(token, generation, reason)
+    }
+}
+
+priv fn merge_page(mut data: raktar_view.TimelineInput, page: raktar_view.TimelineInput) {
+    let older = page.items.clone()
+    data.items = raktar_view.merge_history(older, data.items)
+    for run in page.runs {
+        if run.thread_id == data.key.thread_id && !data.runs.any({ known => known.run_id == run.run_id }) {
+            data.runs.push(run.clone())
+        }
+    }
+    for attempt in page.attempts {
+        if data.runs.any({ run => run.run_id == attempt.run_id }) &&
+            !data.attempts.any({ known => known.attempt_id == attempt.attempt_id }) {
+            data.attempts.push(attempt.clone())
+        }
+    }
+    for request in page.requests {
+        if request.thread_id == data.key.thread_id &&
+            !data.requests.any({ known => known.request_id == request.request_id }) {
+            data.requests.push(request.clone())
+        }
+    }
+    for id in page.declined {
+        if !data.declined.contains(id) { data.declined.push(id.clone()) }
+    }
+}
+
+pub fn Timeline.prepend(mut state: Timeline, mut src: TimelineSource, page: raktar_view.TimelineInput,
+    token: str, generation: u64, next: Option<str>) -> bool {
+    if page.key != src.timeline.key { return false }
+    let saved = pending_visit(state, src, token, generation)
+    if saved is .None && !accepts(state, src, token, generation) { return false }
+    for item in page.items {
+        if item.thread_id != src.timeline.key.thread_id { return false }
+    }
+    merge_page(mut src.timeline, page)
+    src.older = next.clone()
+    if saved is .Some(i) {
+        state.visits[i].history = state.visits[i].history.finish(token, generation, next)
+        return true
+    }
+    let home = state.view.home
+    if !home && state.memory.follow is .Released(_) { state.view.pin = state.view.anchor.clone() }
+    state.history = state.history.finish(token, generation, next)
+    state.refresh(src)
+    if home {
+        state.view.pin = .None
+        state.view.tail = 0.0
+        state.view.step = .Some(.Home)
+        state.view.correction = .Some(0.0)
+    }
+    state.view.home = false
+    true
+}
+
+pub fn Timeline.stream(mut state: Timeline, mut src: TimelineSource,
+    chunk: raktar_view.TextChunk) -> Option<raktar_view.ViewIntent> {
+    if !current(state, src) || src.timeline.key.thread_id != chunk.thread_id || state.syncing { return .None }
+    for i in 0..src.timeline.items.len() {
+        let item = src.timeline.items[i]
+        if item.item_id != chunk.item_id { continue }
+        let assistant = item.item_type is .Message && item.body.role is .Some(.Assistant) &&
+            item.body.streaming == .Some(true)
+        if !assistant && !(item.item_type is .Reasoning && item.status is .Running) { break }
+        if raktar_view.apply_chunk(item, chunk) is .Applied(updated) {
+            src.timeline.items[i] = updated.clone()
+            state.refresh(src)
+            return .None
+        }
+        break
+    }
+    state.sync_start = src.timeline.now
+    state.syncing = true
+    .Some(.RefreshThread(src.timeline.key.clone()))
+}

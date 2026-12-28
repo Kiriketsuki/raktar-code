@@ -1,0 +1,128 @@
+namespace raktar_ui_timeline
+
+priv struct InlineState {
+    spans: Vec<Span> = [],
+    style: Marks = Marks {},
+    address: Option<str> = .None,
+    label: str = "",
+    image_depth: u64 = 0,
+    styles: Vec<Marks> = [],
+}
+
+priv fn literal(mut part: InlineState, text: str, style: Marks) {
+    if text.is_empty() { return }
+    if part.address.is_some() {
+        part.label.push(text)
+        return
+    }
+    let n = part.spans.len()
+    if n > 0 && part.spans[n - 1].style == style && part.spans[n - 1].link is .None {
+        part.spans[n - 1].text.push(text)
+        return
+    }
+    part.spans.push(Span { text: text.clone(), style })
+}
+
+priv fn add_link(mut part: InlineState, mut doc: Document, move link: Link) {
+    let index = doc.links.len()
+    part.spans.push(Span { text: link.words.clone(), style: part.style, link: .Some(index) })
+    doc.links.push(move link)
+}
+
+priv fn link_words(mut part: InlineState, mut doc: Document, src: TimelineSource, address: str, words: str) {
+    if part.image_depth == 0 && !part.address.is_some() && destination(src, address, words) is .Some(link) {
+        add_link(mut part, mut doc, link.clone())
+    } else {
+        let style = part.style
+        literal(mut part, words, style)
+    }
+}
+
+priv fn plain_words(mut part: InlineState, mut doc: Document, src: TimelineSource, value: str) {
+    let style = part.style
+    if part.address.is_some() || part.image_depth > 0 || (!value.contains("/") && !value.contains("\\")) {
+        literal(mut part, value, style)
+        return
+    }
+    let at: u64 = 0
+    let start: u64 = 0
+    let left: u64 = 0
+    while at <= value.len() {
+        if at == value.len() || std.text.is_whitespace(std.text.decode_char(value, at).c) {
+            let word = value[start..at]
+            if !word.is_empty() && raktar_view.path_reference(word, .Plain, src.machine.windows) is .Some(path) {
+                literal(mut part, value[left..start].clone(), style)
+                add_link(mut part, mut doc, path_link(src, path, ""))
+                left = at
+            }
+            if at == value.len() { break }
+            start = at + std.text.decode_char(value, at).len
+        }
+        at += std.text.decode_char(value, at).len
+    }
+    literal(mut part, value[left..value.len()].clone(), style)
+}
+
+priv fn code_span(mut part: InlineState, mut doc: Document, src: TimelineSource, value: str) {
+    if part.address is .None && part.image_depth == 0 &&
+        raktar_view.path_reference(value, .Inline, src.machine.windows) is .Some(path) {
+        add_link(mut part, mut doc, path_link(src, path, ""))
+        return
+    }
+    let style = part.style
+    style.code = true
+    literal(mut part, value, style)
+}
+
+priv fn auto_link(mut part: InlineState, mut doc: Document, src: TimelineSource, kind: md.AutoKind, text: str) {
+    let address = match kind {
+        .Email => "mailto:$text",
+        .Uri | .Address => text.clone(),
+        .Www => "http://$text",
+    }
+    link_words(mut part, mut doc, src, address, text)
+}
+
+priv fn inline_event(mut part: InlineState, mut doc: Document, src: TimelineSource, user: bool, ev: md.Inline) {
+    let style = part.style
+    match ev {
+        .Open { tag } => {
+            part.styles.push(style)
+            match tag {
+                .Em => part.style.em = true,
+                .Strong => part.style.strong = true,
+                .Del => part.style.strike = true,
+            }
+        },
+        .Close { .. } => part.style = part.styles.pop() ?? Marks {},
+        .Code { text } => code_span(mut part, mut doc, src, std.text.from_utf8_lossy(text)),
+        .Text { text } => plain_words(mut part, mut doc, src, std.text.from_utf8_lossy(text)),
+        .Html { text } => literal(mut part, std.text.from_utf8_lossy(text), style),
+        .Break { kind } => literal(mut part, if user || kind is .Hard { "\n" } else { " " }, style),
+        .Image { .. } => part.image_depth += 1,
+        .EndImage => part.image_depth = part.image_depth.saturating_sub(1),
+        .Autolink { kind, text, .. } => auto_link(mut part, mut doc, src, kind, std.text.from_utf8_lossy(text)),
+        .Link { dest, .. } => {
+            if part.image_depth == 0 { part.address = .Some(std.text.from_utf8_lossy(dest)) }
+        },
+        .EndLink => {
+            if part.image_depth > 0 { return }
+            let address = part.address.clone() ?? ""
+            let words = part.label.clone()
+            part.address = .None
+            part.label = ""
+            link_words(mut part, mut doc, src, address, words)
+        },
+    }
+}
+
+priv fn parse_inline(mut doc: Document, src: TimelineSource, mut parser: md.Inlines,
+    text: [u8], user: bool, cell: bool = false) -> Vec<Span> {
+    let part = InlineState {}
+    if cell {
+        parser.parse_cell(text) { event => inline_event(mut part, mut doc, src, user, event) }
+    } else {
+        parser.parse(text) { event => inline_event(mut part, mut doc, src, user, event) }
+    }
+    move part.spans
+}

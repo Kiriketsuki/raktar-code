@@ -1,0 +1,51 @@
+namespace raktar_ui_timeline
+
+test "a stale activation cannot dispatch a replacement URL before redraw" {
+    let app = answer("[open](https://first.example)")?
+    let state = project(app.src)
+    let event = TimelineEvent.Activate { revision: state.rows[1].revision, action: .Link(0) }
+    app.src.timeline.items[1].body.text = .Some("[open](https://other.example)")
+    assert state.handle(app.src, move event) is .None
+    let live = TimelineEvent.Activate { revision: state.rows[1].revision, action: .Link(0) }
+    assert state.handle(app.src, move live) == .Some(.OpenWeb("https://other.example"))
+}
+
+test "a disconnected thread retains its messages and stops an open rename" {
+    let src = running()?
+    let state = project(src)
+    state.begin_rename(src)
+    src.machine.connection = .Reconnecting
+    state.refresh(src)
+    assert !state.editor.active && !state.editable
+    assert state.rows[0].document.plain() == "Start"
+}
+
+test "a missing scope denies a direct rename command" {
+    let src = sample()
+    let command = raktar_view.ServerCommand {
+        environment_id: "local", body: .RenameThread { thread_id: "t", title: "Changed" },
+    }
+    src.machine.scopes = .Some([])
+    assert command.intent(src.machine) is .None
+}
+
+test "a fragment with a split Unicode scalar cannot reach the clipboard" {
+    let src = running()?
+    src.timeline.items[0].body.text = .Some("a界b")
+    let state = project(src)
+    let id = state.rows[0].id
+    assert state.copy_selection(id, 1, 2) is .None && state.copy_selection(id, 3, 4) is .None
+    assert state.copy_selection(id, 1, 4) is .Some(.Copy { text: "界", .. })
+}
+
+test "an older page with an unrelated item cannot alter the active thread" {
+    let src = running()?
+    src.older = .Some("more")
+    let state = project(src)
+    let _ = state.load(src, .Button)
+    let page = sample()
+    add_item(mut page, 1, "user", "wrong thread")?
+    page.timeline.items[0].thread_id = "elsewhere"
+    assert !state.prepend(mut src, page.timeline, "more", 0, .None)
+    assert state.rows[0].document.plain() == "Start"
+}

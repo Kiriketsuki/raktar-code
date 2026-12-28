@@ -1,0 +1,141 @@
+namespace raktar_ui_timeline
+
+test "a finished run keeps the final answer and late failures in their original places" {
+    let src = running()?
+    add_item(mut src, 2, "command", "before")?
+    src.timeline.items[1].status = .Failed
+    add_item(mut src, 3, "assistant", "Before")?
+    add_item(mut src, 4, "assistant", "Final")?
+    add_item(mut src, 5, "command", "silent")?
+    add_item(mut src, 6, "command", "late")?
+    src.timeline.items[5].status = .Failed
+    add_item(mut src, 7, "command", "no")?
+    src.timeline.declined = ["i7"]
+    add_item(mut src, 8, "plan", "")?
+    src.timeline.items[7].status = .Running
+    add_item(mut src, 9, "notice", "Restart")?
+    add_item(mut src, 10, "error", "Reason")?
+    end_run(mut src)
+    let state = project(src)
+    assert state.rows.len() == 8 && state.rows[1].label.contains("1m 5s")
+    assert state.rows[2].record.item_id == "i4" && state.rows[3].mark == "Failed"
+    assert state.rows[4].mark == "Declined" && state.rows[5].label == "0 of 0"
+    assert state.rows[6].label == "Restart" && state.rows[6].mark == "Warning"
+    assert state.rows[7].label.contains("Action") && state.rows[7].label.contains("Reason")
+    state.toggle(src, .Run("r"))
+    assert state.rows.len() == 11 && state.rows[2].record.item_id == "i2"
+    assert state.rows[6].mark == "Failed" && state.rows[7].mark == "Declined"
+}
+
+test "a lone answer needs no fold and two commands with no answer do" {
+    let src = running()?
+    end_run(mut src)
+    add_item(mut src, 2, "assistant", "Done")?
+    let state = project(src)
+    assert state.rows.len() == 2 && state.rows[1].record.toggle is .None
+    src.timeline.items[1].item_type = .Command
+    add_item(mut src, 3, "command", "two")?
+    state.refresh(src)
+    assert state.rows.len() == 2 && state.rows[1].record.toggle == .Some(.Run("r"))
+    state.toggle(src, .Run("r"))
+    assert state.rows[2].label == "2 commands"
+    state.toggle(src, .Group("i2"))
+    assert state.rows.len() == 5 && state.rows[3].record.item_id == "i2"
+}
+
+test "summary counts omit thoughts and ended approvals and speak the trailing decline" {
+    let src = running()?
+    add_item(mut src, 2, "reasoning", "Thought")?
+    add_item(mut src, 3, "request", "May I")?
+    add_item(mut src, 4, "command", "one")?
+    add_item(mut src, 5, "command", "two")?
+    src.timeline.declined = ["i5"]
+    add_item(mut src, 6, "assistant", "Done")?
+    let state = project(src)
+    assert state.rows[2].label == "2 commands" && state.rows[2].mark.is_empty()
+    assert state.rows[2].speech.contains("last call declined")
+    state.toggle(src, .Group("i2"))
+    assert state.rows[4].record.item_id == "i3" && state.rows[6].mark == "Declined"
+}
+
+test "a waiting card a plan a notice an error and a different attempt break a tool group" {
+    let src = running()?
+    let kinds = ["command", "request", "command", "plan", "command", "notice", "command", "error", "command", "command"]
+    for i in 0..kinds.len() {
+        add_item(mut src, i + 2, kinds[i], "detail")?
+    }
+    src.timeline.items[2].status = .Waiting
+    src.timeline.items[10].attempt_id = .Some("two")
+    let state = project(src)
+    assert state.rows.len() == 12 && state.rows[3].record.kind is .Waiting(_)
+    for row in state.rows { assert !(row.record.kind is .Group(_)) }
+}
+
+test "a presented interrupted run folds only on a newer presented run" {
+    let src = running()?
+    add_item(mut src, 2, "command", "one")?
+    add_item(mut src, 3, "command", "two")?
+    end_run(mut src)
+    src.timeline.runs[0].status = .Interrupted
+    src.timeline.runs[0].stopped_by = .Some(.Agent)
+    src.timeline.runs[0].stop_reason = .Some("Changed plan")
+    let state = project(src)
+    assert state.rows[1].record.toggle == .Some(.Group("i2"))
+    assert state.rows[2].label.contains("agent") && state.rows[2].label.contains("Changed plan")
+    src.timeline.runs.push(std.json.decode(RUN)?)
+    src.timeline.runs[1].run_id = "new"
+    src.timeline.runs[1].ordinal = 2
+    state.refresh(src)
+    assert state.rows[1].record.toggle == .Some(.Run("r")) && !state.rows[1].open
+    assert state.rows[1].label.contains("Stopped") && state.rows[2].mark == "Stopped"
+}
+
+test "work time stays below the first message and the note tracks the current activity" {
+    let src = running()?
+    src.timeline.runs[0].status = .Starting
+    let state = project(src)
+    assert state.rows[1].label.contains("1m 5s") && state.rows[2].label == "Starting"
+    src.timeline.agent_running = true
+    add_item(mut src, 2, "user", "Also")?
+    state.refresh(src)
+    assert state.rows[1].record.kind is .WorkTime(_) && state.rows[3].label == "Working"
+    add_item(mut src, 3, "reasoning", "First. Second.")?
+    add_item(mut src, 4, "command", "check")?
+    state.refresh(src)
+    assert state.rows.len() == 4 && state.rows[3].mark == "Active"
+    assert state.rows[3].label.contains("First.") && !state.rows[3].label.contains("Second.")
+    assert state.rows[3].label.contains("check")
+    src.timeline.items[3].status = .Failed
+    state.refresh(src)
+    assert state.rows[3].label == "Working" && state.rows[3].record.toggle.is_some()
+    state.toggle(src, .Group("i3"))
+    assert state.rows[5].mark == "Failed"
+    src.timeline.turn_ended = true
+    state.refresh(src)
+    assert state.rows[3].label == "1 command"
+}
+
+test "a superseded attempt folds inside the whole run and each segment opens independently" {
+    let src = running()?
+    src.timeline.attempts.push(std.json.decode(r#"{"attempt_id":"one","run_id":"r","ordinal":1,"status":"superseded","reason":"initial","provider_conversation_id":"p"}"#)?)
+    add_item(mut src, 2, "command", "old")?
+    add_item(mut src, 3, "user", "again")?
+    add_item(mut src, 4, "user", "and again")?
+    add_item(mut src, 5, "command", "new")?
+    add_item(mut src, 6, "assistant", "answer")?
+    src.timeline.items[4].attempt_id = .Some("two")
+    src.timeline.items[5].attempt_id = .Some("two")
+    let state = project(src)
+    assert state.rows[2].label.contains("cut")
+    end_run(mut src)
+    state.refresh(src)
+    assert state.rows.len() == 6 && state.rows[4].label.contains("2s")
+    state.toggle(src, .Segment { run_id: "r", message_id: "m4" })
+    assert !state.rows[1].open && state.rows[5].record.item_id == "i5"
+    state.toggle(src, .Run("r"))
+    state.toggle(src, .Attempt("one"))
+    assert state.rows[3].record.item_id == "i2"
+    src.timeline.runs[0].status = .Failed
+    state.refresh(src)
+    for row in state.rows { assert !(row.record.kind is .AttemptFold(_)) }
+}

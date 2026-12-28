@@ -1,0 +1,132 @@
+namespace raktar_ui_access
+
+priv fn connection_name(connection: raktar_view.Connection) -> str {
+    match connection {
+        .Off => "Paused",
+        .Connecting => "Connecting",
+        .Connected => "Connected",
+        .Reconnecting => "Reconnecting",
+        .Failed => "Failed",
+    }
+}
+
+priv fn pin_title(machine: raktar_view.Environment) -> str {
+    if machine.pinned { "Unpin" } else { "Pin" }
+}
+
+priv fn menu_items(mut panel: Panel, state: AccessPages, machine: raktar_view.Environment, saved: bool) {
+    let id = machine.environment_id
+    if state.menu != id { return }
+    let pin = if saved { Action.MenuPin(id.clone()) } else { Action.Pin(id.clone()) }
+    button(mut panel, "menu-pin", control(pin, pin_title(machine), busy(state, .Pin(id.clone()))))
+    button(mut panel, "menu-rename", control(.Rename(id.clone()), "Rename", busy(state, .Rename(id.clone()))))
+    if !saved { return }
+    let label = if state.routes == id { "Hide routes" } else { "Routes" }
+    button(mut panel, "menu-routes", control(.MenuRoutes(id.clone()), label))
+    button(mut panel, "menu-remove", control(.Remove(id.clone()), "Remove", false, .Danger))
+}
+
+priv fn row_controls(mut panel: Panel, state: AccessPages, machine: raktar_view.Environment, removing: bool) {
+    let id = machine.environment_id
+    let on = machine.connection != .Off
+    let pin = Action.Pin(id.clone())
+    let toggle = Action.Switch(id.clone())
+    let label = if on { "Pause on this device" } else { "Connect on this device" }
+    buttons(mut panel, "actions", [
+        control(pin, pin_title(machine), removing || busy(state, pin)),
+        choice(toggle, label, .Switch, on, removing || busy(state, toggle)),
+        control(.Menu(id.clone()), if removing { "Removing" } else { "Actions" }, removing),
+    ])
+    if !removing { menu_items(mut panel, state, machine, true) }
+}
+
+priv fn failure_lines(mut panel: Panel, state: AccessPages, row: raktar_view.EnvironmentRow) {
+    let .Some(failure) = row.failure else { return }
+    let id = row.environment_id
+    let disabled = !row.controls_enabled
+    note(mut panel, "failure", failure.summary, .Error)
+    let open = state.details == id
+    button(mut panel, "details", control(.Details(id.clone()), if open { "Hide details" } else { "Details" }, disabled))
+    if !open { return }
+    note(mut panel, "facts", failure.text)
+    let retry = Action.Retry(id.clone())
+    let copy = Action.CopyDetails(id.clone())
+    buttons(mut panel, "recovery", [
+        control(retry, "Retry now", disabled || busy(state, retry)),
+        control(copy, "Copy details", disabled || busy(state, copy)),
+    ])
+}
+
+priv fn route_buttons(state: AccessPages, row: raktar_view.EnvironmentRow, i: u64) -> Vec<Control> {
+    let route = row.routes[i]
+    let id = row.environment_id
+    let address = route.address
+    let disabled = !row.controls_enabled || state.pending.any({ call =>
+        call.visit == state.visit && call.target == id && call.action is .Move { .. } | .RemoveRoute { .. }
+    })
+    let items: Vec<Control> = [
+        control(.Move { id: id.clone(), address: address.clone(), up: true }, "Move up", disabled || i == 0),
+        control(.Move { id: id.clone(), address: address.clone(), up: false },
+            "Move down", disabled || i + 1 == row.routes.len()),
+    ]
+    if route.can_remove {
+        items.push(control(.RemoveRoute { id: id.clone(), address: address.clone() }, "Remove route", disabled, .Danger))
+    }
+    items
+}
+
+priv fn route_lines(mut panel: Panel, state: AccessPages, row: raktar_view.EnvironmentRow) {
+    let id = row.environment_id
+    if state.routes != id { return }
+    for i in 0..row.routes.len() {
+        let route = row.routes[i]
+        let marks: Vec<str> = [kind_name(route.kind)]
+        if route.active { marks.push("In use") }
+        if route.reported { marks.push("Found automatically") }
+        note(mut panel, "kind-$i", std.text.join(marks, " / "), .Heading)
+        note(mut panel, "address-$i", route.address, .Code)
+        if route.refused {
+            note(mut panel, "refused-$i", "The server refused this device here. Use Add route to add this address again.", .Warning)
+        }
+        buttons(mut panel, "route-$i", route_buttons(state, row, i))
+    }
+    button(mut panel, "add-route", control(.AddRoute(id.clone()), "Add route", !row.controls_enabled))
+}
+
+priv fn saved_panel(state: AccessPages, row: raktar_view.EnvironmentRow, machine: raktar_view.Environment) -> Panel {
+    let id = row.environment_id
+    let section = match row.group { .Pinned => "Pinned", .Remaining => "Other environments", .None => "" }
+    let panel = Panel { key: "saved-$id", section, title: row.title.clone(), icon: true, dimmed: row.dimmed }
+    row_controls(mut panel, state, machine, !row.controls_enabled)
+    note(mut panel, "connection", connection_name(row.connection), if row.connection == .Connected { .Good } else { .Muted })
+    note(mut panel, "subtitle", row.subtitle, .Muted)
+    let count = row.routes.len()
+    let count_label = if count == 1 { "1 route" } else { "$count routes" }
+    button(mut panel, "routes", control(.Routes(id.clone()), count_label, !row.controls_enabled))
+    failure_lines(mut panel, state, row)
+    route_lines(mut panel, state, row)
+    panel
+}
+
+priv fn environments(state: AccessPages, src: AccessSource) -> Vec<Panel> {
+    let header = Panel { key: "machines", title: "Environments" }
+    button(mut header, "add", control(.Add, "Add environment", false, .Primary))
+    let rows = saved_rows(state, src)
+    if rows.is_empty() { note(mut header, "empty", "No saved environments. Select Add environment to connect to another machine.") }
+    let panels: Vec<Panel> = [move header]
+    for row in rows {
+        let .Some(machine) = find_machine(src, row.environment_id) else { continue }
+        panels.push(saved_panel(state, row, machine))
+    }
+    panels
+}
+
+priv fn route_for(state: AccessPages, src: AccessSource, id: str, address: str) -> Option<raktar_view.RouteRow> {
+    for row in saved_rows(state, src) {
+        if row.environment_id != id { continue }
+        for route in row.routes {
+            if route.address == address && route.can_remove { return .Some(route.clone()) }
+        }
+    }
+    .None
+}

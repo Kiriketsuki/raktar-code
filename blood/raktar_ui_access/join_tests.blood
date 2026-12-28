@@ -1,0 +1,209 @@
+namespace raktar_ui_access
+
+test "the address parser accepts a terminal DNS dot and the short join fragment" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "ws://Lab.TS.NET.:9090/join#$EXAMPLE_CODE", "")
+    assert state.form.primary.value == "http://lab.ts.net:9090"
+    assert state.form.code.value == EXAMPLE_CODE
+    assert !displayed(state, raktar_view.PLAIN_WARNING)
+    let read = start(mut state, src, .Submit)
+    assert read.intent == .ReadEnvironmentCard("http://lab.ts.net:9090")
+}
+
+test "a typed link stays in the address field until its code is complete" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "work/join#code=A", "")
+    assert state.form.primary.value == "work/join#code=A" && state.form.code.value.is_empty()
+    expect_notice(act(mut state, src, .Submit), "not valid")
+}
+
+priv fn add(mut state: AccessPages, src: AccessSource, address: str, code: str = EXAMPLE_CODE) {
+    local_action(mut state, src, .Add)
+    state.edit(src, .Primary, address)
+    if !code.is_empty() { state.edit(src, .Code, code) }
+}
+
+priv fn expect_notice(result: Option<AccessEffect>, words: str) {
+    let .Some(AccessEffect { intent: .Notify(note), .. }) = result else {
+        assert false
+        return
+    }
+    assert note.message.contains(words)
+    assert !note.message.contains(EXAMPLE_CODE) && !note.message.contains("/join#")
+    if note.copy is .Reason(text) { assert !text.contains(EXAMPLE_CODE) }
+}
+
+test "add checks secure storage before the address code and address form" {
+    let src = fixture(.Environments)
+    src.secure_storage = false
+    let state = opened(src)
+    local_action(mut state, src, .Add)
+    expect_notice(act(mut state, src, .Submit), "cannot save")
+    src.secure_storage = true
+    state.refresh(src)
+    expect_notice(act(mut state, src, .Submit), "address")
+    state.edit(src, .Primary, "bad host")
+    expect_notice(act(mut state, src, .Submit), "invitation code")
+    state.edit(src, .Code, EXAMPLE_CODE)
+    expect_notice(act(mut state, src, .Submit), "address")
+    assert state.form.primary.value == "bad host" && state.form.code.value == EXAMPLE_CODE
+}
+
+test "a pasted link fills both fields and only its origin reaches the card reader" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "wss://SUB.EXAMPLE:443/join#code=$EXAMPLE_CODE", "")
+    assert state.form.primary.value == "https://sub.example"
+    assert state.form.code.value == EXAMPLE_CODE
+    let read = start(mut state, src, .Submit)
+    assert read.intent == .ReadEnvironmentCard("https://sub.example")
+    assert !available(state, .Field(.Primary)) && !available(state, .Field(.Code))
+    assert !available(state, .Submit) && available(state, .Cancel)
+    let result = state.reply(src, read.ticket, .Card("new"))
+    assert result is .Some(AccessEffect {
+        intent: .Environment {
+            environment_id: "new", action: .Join { origin: "https://sub.example", code: "ABCD2345EFGH", kind: .AddEnvironment },
+        }, ..
+    })
+    assert state.reply(src, read.ticket, .Card("new")) is .None
+}
+
+test "typed codes allow spaces dashes and lower case with an implicit secure scheme" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "host:7100/path?x=3#other", " abcd-2345 efgh ")
+    let read = start(mut state, src, .Submit)
+    assert read.intent == .ReadEnvironmentCard("https://host:7100")
+    let done = state.reply(src, read.ticket, .Card("second"))
+    assert done is .Some(AccessEffect {
+        intent: .Environment { action: .Join { code: "ABCD2345EFGH", .. }, .. }, ..
+    })
+}
+
+test "a link without a code asks for one and never reads a card" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "host/join?code=$EXAMPLE_CODE#code=", "")
+    expect_notice(act(mut state, src, .Submit), "invitation code")
+}
+
+test "adding this machine or a saved machine at a new address sends no code" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "other:7100")
+    let read = start(mut state, src, .Submit)
+    expect_notice(state.reply(src, read.ticket, .Card("here")), "this machine")
+    assert available(state, .Submit) && state.form.code.value == EXAMPLE_CODE
+    let retry = start(mut state, src, .Submit)
+    expect_notice(state.reply(src, retry.ticket, .Card("lab")), "already saved")
+    assert displayed(state, "settings")
+}
+
+test "an existing route at its canonical origin replaces only its credential" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "https://WORK.example:443/")
+    let read = start(mut state, src, .Submit)
+    assert state.reply(src, read.ticket, .Card("lab")) is .Some(AccessEffect {
+        intent: .Environment { action: .Join { kind: .ReplaceRoute, .. }, .. }, ..
+    })
+}
+
+test "a route starts empty and checks the target identity before it redeems the code" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    local_action(mut state, src, .Routes("lab"))
+    local_action(mut state, src, .AddRoute("lab"))
+    assert state.form.primary.value.is_empty() && state.form.code.value.is_empty()
+    assert displayed(state, "tailnet") && displayed(state, "second environment")
+    state.edit(src, .Primary, "work.ts.net")
+    state.edit(src, .Code, EXAMPLE_CODE)
+    let read = start(mut state, src, .Submit)
+    expect_notice(state.reply(src, read.ticket, .Card("wrong")), "different machine")
+    let retry = start(mut state, src, .Submit)
+    let reply = state.reply(src, retry.ticket, .Card("lab"))
+    let .Some(call) = reply else {
+        assert false
+        return
+    }
+    assert call.intent is .Environment { environment_id: "lab", action: .Join { kind: .AddRoute, .. } }
+    expect_notice(state.reply(src, call.ticket, .Done), "Laboratory")
+    assert state.form.code.value.is_empty()
+}
+
+test "a closed dialog lets a pending join finish without a success notice" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "work.ts.net")
+    let read = start(mut state, src, .Submit)
+    local_action(mut state, src, .Cancel)
+    assert state.form.code.value.is_empty()
+    let reply = state.reply(src, read.ticket, .Card("new"))
+    let .Some(call) = reply else {
+        assert false
+        return
+    }
+    assert call.intent is .Environment { action: .Join { code: "ABCD2345EFGH", .. }, .. }
+    assert state.reply(src, call.ticket, .Done) is .None
+}
+
+test "a failed closed join cannot overwrite the next dialog" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "first")
+    let read = start(mut state, src, .Submit)
+    local_action(mut state, src, .Cancel)
+    add(mut state, src, "second")
+    expect_notice(state.reply(src, read.ticket, .Failed(.NoAnswer)), "No environment")
+    assert state.form.primary.value == "second" && !displayed(state, "No environment")
+}
+
+test "a lost reply keeps the values and needs another explicit press" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "new")
+    let read = start(mut state, src, .Submit)
+    let .Some(call) = state.reply(src, read.ticket, .Card("new")) else {
+        assert false
+        return
+    }
+    expect_notice(state.reply(src, call.ticket, .Failed(.Timeout)), "reply")
+    assert displayed(state, "reply") && state.form.code.value == EXAMPLE_CODE
+    let again = start(mut state, src, .Submit)
+    assert !displayed(state, "reply")
+    let .Some(second) = state.reply(src, again.ticket, .Card("new")) else {
+        assert false
+        return
+    }
+    expect_notice(state.reply(src, second.ticket, .Failed(.InvalidCode)), "not valid")
+}
+
+test "plain address warnings follow the host class and scheme" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, LAN)
+    for safe in [LOOP, "ws://LOCALHOST", "http://[::1]", "http://a.TS.NET", "https://host", "http://[fd7a:115c:a1e0::1]"] {
+        state.edit(src, .Primary, safe)
+        assert !displayed(state, raktar_view.PLAIN_WARNING)
+    }
+    for plain in [LAN, "ws://host", "http://10.0.0.4", "http://100.64.0.8", "http://example.org"] {
+        state.edit(src, .Primary, plain)
+        assert displayed(state, raktar_view.PLAIN_WARNING)
+    }
+    local_action(mut state, src, .Cancel)
+    assert state.form.code.value.is_empty()
+}
+
+test "a public address with no answer offers private access advice only for a public host" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "198.51.100.20")
+    let read = start(mut state, src, .Submit)
+    expect_notice(state.reply(src, read.ticket, .Failed(.NoAnswer)), "internet")
+    state.edit(src, .Primary, "192.168.1.9")
+    let second = start(mut state, src, .Submit)
+    expect_notice(state.reply(src, second.ticket, .Failed(.NoAnswer)), "No environment")
+    assert !displayed(state, "internet")
+}

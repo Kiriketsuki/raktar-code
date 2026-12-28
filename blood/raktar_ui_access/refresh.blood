@@ -1,0 +1,150 @@
+namespace raktar_ui_access
+
+priv fn same_context(left: AccessSource, right: AccessSource) -> bool {
+    left.page == right.page && left.local == right.local && left.entries == right.entries &&
+        left.host == right.host && left.secure_storage == right.secure_storage &&
+        left.exposure == right.exposure && left.stream == right.stream &&
+        left.composing == right.composing && left.generation == right.generation
+}
+
+priv fn reset_view(mut state: AccessPages, id: str) {
+    state.visit = state.visit.wrapping_add(1)
+    state.page = raktar_view.AccessPage.new(id)
+    state.form = Form {}
+    state.recent = []
+    state.featured = ""
+    state.menu = ""
+    state.details = ""
+    state.routes = ""
+    state.addresses = false
+    state.scopes = .Idle
+    state.copied = .None
+    state.copy_address = ""
+    state.list_error = ""
+    state.network_error = ""
+    state.restart = false
+    state.focus.wanted = .Idle
+    state.focus.request = .None
+}
+
+priv fn environment_target(opener: Action) -> Option<str> {
+    match opener {
+        .AddRoute(id) | .Rename(id) | .Remove(id) | .RemoveRoute { id, .. } => .Some(id.clone()),
+        _ => .None,
+    }
+}
+
+priv fn valid_form(state: AccessPages, src: AccessSource) -> bool {
+    let form = state.form
+    if environment_target(form.opener) is .Some(id) {
+        if find_machine(src, id) is .None || removing(state, src, id) { return false }
+    }
+    if form.opener is .RemoveRoute { id, address } {
+        return route_for(state, src, id, address) is .Some(_)
+    }
+    if form.opener == .Exposure {
+        if !can_expose(src, src.local) || state.page.environment_id != src.local.environment_id { return false }
+        let .Some(question) = form.exposure else { return false }
+        return form.busy || src.exposure.confirm(question.mode) is .Some(_)
+    }
+    if form.opener == .Create {
+        let .Some(machine) = find_machine(src, state.page.environment_id) else { return false }
+        return machine.has_scope(raktar_view.SESSIONS_MANAGE)
+    }
+    if form.reveal is .Some(action) {
+        return copy_value(state, src, action) == .Some(form.primary.value.clone())
+    }
+    true
+}
+
+priv fn reconcile_forms(mut state: AccessPages, src: AccessSource) {
+    if !state.modal() { return }
+    if !valid_form(state, src) {
+        close_form(mut state)
+        return
+    }
+    if state.form.opener != .Create || state.form.busy { return }
+    let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
+    let scopes: Vec<str> = []
+    for scope in state.form.grant.selected {
+        if machine.has_scope(scope) { scopes.push(scope.clone()) }
+    }
+    state.form.grant.selected = move scopes
+}
+
+// A create reply can arrive before its stream record. A later snapshot takes precedence.
+priv fn recent_rows(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Vec<Created> {
+    let recent: Vec<Created> = []
+    if !machine.has_scope(raktar_view.SESSIONS_READ) { return recent }
+    let stream = current_stream(state, src)
+    for value in state.recent {
+        if value.record.expires_at <= src.now || stream.revision > value.revision { continue }
+        if stream.invitations.any({ row => row.id == value.record.id }) { continue }
+        recent.push(value.clone())
+    }
+    recent
+}
+
+priv fn reconcile_access(mut state: AccessPages, src: AccessSource) {
+    let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
+    state.recent = recent_rows(state, src, machine)
+    let records = invitation_records(state, src)
+    state.page = state.page.reconcile(machine, records, src.now)
+    if state.page.code(state.featured, machine) is .None { state.featured = "" }
+    let network = exposure(src, machine)
+    if !network.checked() || network.loading {
+        state.addresses = false
+        state.page.sharing = .None
+        state.page.selected = .None
+    } else if state.page.sharing is .Some(_) && state.page.link(machine, network) is .None {
+        state.page.selected = network.share_address(machine)
+        if state.page.selected is .None { state.page.sharing = .None }
+    }
+    if state.copied is .Some(mark) && !mark.shown(mark.target, src.now) { state.copied = .None }
+    if find_machine(src, state.menu) is .None { state.menu = "" }
+}
+
+priv fn update_visit(mut state: AccessPages, src: AccessSource) {
+    if state.prior is .Some(old) {
+        if src.local.environment_id != old.local.environment_id {
+            // An unfinished card read belongs to the original desktop only.
+            state.pending = []
+        } else if src.page == old.page {
+            if src.page == .Access && src.generation != old.generation {
+                let selected = state.selected()
+                reset_view(mut state, selected)
+            }
+            return
+        }
+    }
+    let id = if src.page == .Access { src.local.environment_id.clone() } else { "" }
+    reset_view(mut state, id)
+}
+
+priv fn expiry_changed(state: AccessPages, src: AccessSource) -> bool {
+    let .Some(old) = state.prior else { return false }
+    if old.now == src.now || src.page != .Access { return false }
+    for record in invitation_records(state, src) {
+        if (record.expires_at > old.now) != (record.expires_at > src.now) { return true }
+    }
+    false
+}
+
+pub fn AccessPages.refresh(mut state: AccessPages, src: AccessSource) {
+    let changed = if state.prior is .Some(old) { !same_context(old, src) } else { true }
+    let invalidate = changed || expiry_changed(state, src)
+    update_visit(mut state, src)
+    if src.page == .Access {
+        let selected = state.page.select(state.page.environment_id, machines(src))
+        if selected.environment_id != state.page.environment_id { reset_view(mut state, selected.environment_id) }
+        reconcile_access(mut state, src)
+    } else if src.page == .Environments {
+        if find_machine(src, state.routes) is .None { state.routes = "" }
+        if find_machine(src, state.details) is .None { state.details = "" }
+        if find_machine(src, state.menu) is .None || removing(state, src, state.menu) { state.menu = "" }
+    }
+    reconcile_forms(mut state, src)
+    state.prior = .Some(src.clone())
+    if invalidate { state.revision = state.revision.wrapping_add(1) }
+    rebuild(mut state, src)
+}

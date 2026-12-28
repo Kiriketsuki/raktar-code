@@ -1,0 +1,132 @@
+namespace raktar_ui_access
+
+test "connection details drop invitation material from incoming diagnostic facts" {
+    let src = fixture(.Environments)
+    src.entries[0].machine.connection = .Failed
+    src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+        reason: .Rejected, safe_message: .Some("Read $LAN/join#code=$EXAMPLE_CODE"),
+        server_version: .Some(EXAMPLE_CODE), app_version: .Some("0.2.0"),
+    })
+    let state = opened(src)
+    local_action(mut state, src, .Details("lab"))
+    assert !displayed(state, EXAMPLE_CODE) && displayed(state, "0.2.0")
+    let copy = start(mut state, src, .CopyDetails("lab"))
+    let .Copy { text, .. } = copy.intent else {
+        assert false
+        return
+    }
+    assert !text.contains(EXAMPLE_CODE) && !text.contains("/join#")
+}
+
+test "the saved list has no invitation link or query even if the input route does" {
+    let src = fixture(.Environments)
+    src.entries[0].routes = [raktar_view.RouteEntry {
+        address: "$LAN/join?token=private#code=$EXAMPLE_CODE", kind: .LocalNetwork,
+    }]
+    let state = opened(src)
+    local_action(mut state, src, .Routes("lab"))
+    assert displayed(state, LAN) && !displayed(state, EXAMPLE_CODE) && !displayed(state, "private")
+}
+
+test "the join warning classifies local public and tailnet addresses including mapped hosts" {
+    for host in ["localhost", "127.9.8.7", "[::1]"] {
+        assert address_kind("http://$host:44") == .Loopback
+    }
+    for host in ["one.ts.net", "[fd7a:115c:a1e0:7::2]"] {
+        assert address_kind("http://$host") == .Tailnet
+    }
+    for host in ["host", "area.lan", "home.arpa", "a.home.arpa", "host.local", "a.localhost",
+        "0.1.2.3", "10.1.2.3", "169.254.10.1", "172.31.2.1", "192.168.1.3", "198.19.2.1",
+        "[::]", "[fc00::1]", "[fe80::1]", "[::ffff:127.0.0.1]", "[::ffff:100.64.0.1]"] {
+        assert address_kind("https://$host") == .LocalNetwork
+    }
+    for host in ["100.64.0.1", "100.127.255.255"] { assert address_kind("https://$host") == .Vpn }
+    for host in ["ts.net", "example.com", "192.0.2.1", "100.128.0.1", "172.32.0.1", "[2001:db8::1]"] {
+        assert address_kind("http://$host") == .Public
+    }
+}
+
+test "public origins cannot enter the reachable list with a misleading trusted class" {
+    let src = fixture()
+    src.exposure.addresses = [
+        raktar_view.ReachableAddress { kind: .Tailnet, address: "http://198.51.100.20" },
+        raktar_view.ReachableAddress { kind: .LocalNetwork, address: "http://example.org" },
+    ]
+    let state = opened(src)
+    assert !displayed(state, "198.51.100.20") && !displayed(state, "example.org")
+    create(mut state, src)
+    assert missing(state, .CopyLink("new")) && available(state, .CopyCode("new"))
+}
+
+test "an optional invitation label rejects forged line or direction marks and counts UTF-16 units" {
+    let src = fixture()
+    let state = opened(src)
+    local_action(mut state, src, .Create)
+    for mark in [0x85u32, 0x2028, 0x2029, 0x061c, 0x202a, 0x2069] {
+        assert !valid_label("ab${std.text.from_scalar(mark)}cd")
+    }
+    for bad in ["ab${std.text.from_scalar(0x202e)}cd", std.text.repeat("𝄞", 129)] {
+        state.edit(src, .Primary, bad)
+        assert !available(state, .Submit)
+    }
+    state.edit(src, .Primary, std.text.repeat("𝄞", 128))
+    assert available(state, .Submit)
+}
+
+test "stale actions are rejected even before the host redraws disabled rows" {
+    let src = fixture()
+    src.stream.sessions = [session("other")]
+    let state = opened(src)
+    local_action(mut state, src, .Lists)
+    let stale = AccessEvent.Activate { revision: state.revision, action: .RevokeSession("other") }
+    src.stream.sessions[0].record.current = true
+    assert state.handle(src, move stale) is .None
+    assert missing(state, .RevokeSession("other"))
+}
+
+test "an old create reply cannot restore a code after leaving and reopening access" {
+    let src = fixture()
+    let state = opened(src)
+    local_action(mut state, src, .Create)
+    let call = start(mut state, src, .Submit)
+    src.page = .Environments
+    state.refresh(src)
+    src.page = .Access
+    src.stream.invitations = [invitation("x")]
+    state.refresh(src)
+    let result = state.reply(src, call.ticket, .Created { record: invitation("x"), code: EXAMPLE_CODE })
+    assert result is .None
+    local_action(mut state, src, .Lists)
+    assert missing(state, .CopyCode("x")) && !displayed(state, EXAMPLE_CODE)
+}
+
+test "a public reported route cannot claim a tailnet label in a saved row" {
+    let src = fixture(.Environments)
+    src.entries[0].routes[1].address = "https://edge.example.org:8080"
+    let state = opened(src)
+    assert displayed(state, "edge.example.org") && !displayed(state, "Tailnet")
+    local_action(mut state, src, .Routes("lab"))
+    assert displayed(state, "Public / In use / Found automatically")
+}
+
+test "diagnostic text drops quoted codes as well as raw invitation fragments" {
+    for text in ["Failed ($EXAMPLE_CODE).", "Bad value [abcd-2345-efgh]", "See code=$EXAMPLE_CODE"] {
+        assert public_fact(.Some(text.clone())) is .None
+    }
+    assert public_fact(.Some("The connection closed.")) == .Some("The connection closed.")
+}
+
+test "the route notice never repeats an invitation link from a remote name" {
+    let src = fixture(.Environments)
+    src.entries[0].machine.display_name = "$LAN/join#code=$EXAMPLE_CODE"
+    let state = opened(src)
+    local_action(mut state, src, .Routes("lab"))
+    local_action(mut state, src, .AddRoute("lab"))
+    state.edit(src, .Primary, "work.ts.net/join#code=$EXAMPLE_CODE")
+    let card = start(mut state, src, .Submit)
+    let .Some(call) = state.reply(src, card.ticket, .Card("lab")) else {
+        assert false
+        return
+    }
+    expect_notice(state.reply(src, call.ticket, .Done), "one more way")
+}

@@ -1,0 +1,64 @@
+# Environments and Access
+
+`raktar_ui_access` draws two pages inside the settings screen.
+It uses the [settings rules](../../docs/specs/15-settings-and-preferences.md) and the [access rules](../../docs/specs/18-environments-and-access.md).
+The window owns navigation, notices and the clipboard.
+The host owns storage, network requests, time and restart.
+
+## Supply a snapshot
+
+Keep one `AccessPages.new()` per window.
+Pass the current `raktar_view.SettingsPage` in `AccessSource.page`.
+When the settings screen closes, pass a page outside Environments and Access.
+This clears the current selection, form and invitation codes.
+
+- Set `local` to the environment of this desktop. Set `host` only for the desktop session on its server machine.
+- Supply saved entries in the order of addition. Supply the routes of each entry in their current order.
+- Keep reported routes when a profile update omits them. Replace them when the profile includes a list, even an empty list.
+- Supply the running exposure mode and the reachable addresses of the host. Keep the saved address class in `exposure.preferred`.
+- Supply the current access stream for `selected()`. Use an empty stream while a new subscription loads.
+- Advance `generation` when the session changes. Advance the stream revision with each authoritative snapshot.
+- Give the page public connection facts and the session records from the stream. Never pass tokens or keys.
+- Supply times in milliseconds. Use `times` for the exact clock labels of the device.
+- Set `composing` while the input method owns Enter.
+
+Call `refresh` after each change and at each clock tick.
+The Access picker starts on the local environment.
+It also offers saved environments that this device has switched on.
+The Environments page lists saved entries only.
+
+## Draw and handle input
+
+1. Draw `access_page` with a stable key, the available width, the window palette and a message wrapper.
+2. Keep the parent settings navigation outside the focus cycle while `modal()` is true.
+3. Send each event to `handle` with the latest source.
+4. After layout, call `sync_scroll` with the page root. Redraw when it returns true.
+5. Route each input from `next_input` through the scene. Repeat the layout steps until no input remains.
+6. Finish these steps before the next pointer event. Call `advance_hints` with elapsed milliseconds and redraw when it returns true.
+
+## Apply effects
+
+Deliver each `AccessEffect.intent` once.
+Send a notice directly to the window queue. Its ticket is zero.
+For each other effect, return the ticket and one typed result to `reply`.
+Deliver its next effect in the same way.
+
+- Return `Card` with the identity from the public card. Allow ten seconds for this read.
+- Only a successful card check returns a Join intent. Use the origin and code in that intent.
+- Return `Created` with the invitation record and its code. Keep the code in memory for this view only.
+- Return `Ended` with the count after the server revokes other sessions.
+- Return `Done` for other successes. For a failure, return `Failed` with an `AccessFailure`.
+- Give invitation and session calls eight seconds. Do not repeat a call after a lost reply.
+- Apply successful changes to the source. The access stream controls row removal.
+- If `restarting()` returns true, show the startup screen while the desktop restarts.
+
+Keep join and copy values out of notices, logs and saved state.
+Closing a pending add dialog keeps the call alive.
+A late failure still shows a notice. A late success leaves a newer form alone.
+
+## Checks
+
+Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
+The tests use a headless scene and a fake shell.
+Run `blood pkg fetch`, `blood check` and `blood lint --frozen` in the Blood workspace.
+Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 77 }` with fresh stores outside the checkout.

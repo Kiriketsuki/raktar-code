@@ -1,0 +1,134 @@
+namespace raktar_ui_access
+
+priv const LABEL_UNITS: u64 = 256
+priv const FIRST_SUPPLEMENTARY: u32 = 0x10000
+priv const CODE_LENGTH: u64 = 12
+priv const SESSION_TOKEN_LENGTH: u64 = 43
+priv const CODE_CHARS: str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+priv const JOIN_PATH: str = "/join#"
+
+priv fn trim_space(c: u32) -> bool {
+    c == 0xfeff || (c != 0x85 && std.text.is_whitespace(std.text.Char(c)))
+}
+
+priv fn trimmed(value: str) -> str {
+    let start = value.len()
+    let end = 0u64
+    let at = 0u64
+    while at < value.len() {
+        let ch = std.text.decode_char(value, at)
+        if !trim_space(ch.c) {
+            if start == value.len() { start = at }
+            end = at + ch.len
+        }
+        at += ch.len
+    }
+    if end == 0 { return "" }
+    value[start..end].clone()
+}
+
+priv fn valid_label(value: str) -> bool {
+    let units = 0u64
+    for c in trimmed(value).chars() {
+        if c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x061c || c == 0x200e || c == 0x200f ||
+            (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { return false }
+        units += if c < FIRST_SUPPLEMENTARY { 1u64 } else { 2u64 }
+        if units > LABEL_UNITS { return false }
+    }
+    true
+}
+
+priv fn normalized_code(value: str) -> str {
+    let code = ""
+    for c in value.chars() {
+        if trim_space(c) || c == '-' { continue }
+        std.text.push_char(mut code, c)
+    }
+    std.text.upper(code)
+}
+
+priv fn valid_code(value: str) -> bool {
+    if value.len() != CODE_LENGTH { return false }
+    for i in 0..value.len() {
+        if !std.text.is_ascii_alnum(value.byte(i)) || !CODE_CHARS.contains(value[i..i + 1]) { return false }
+    }
+    true
+}
+
+// A diagnostic can wrap a code in punctuation or include it as an attribute.
+priv fn private_value(value: str) -> bool {
+    let start = 0u64
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' {
+            if i + 1 - start >= SESSION_TOKEN_LENGTH { return true }
+            continue
+        }
+        if i - start >= CODE_LENGTH && valid_code(normalized_code(value[start..i])) { return true }
+        start = i + 1
+    }
+    value.len() - start >= CODE_LENGTH && valid_code(normalized_code(value[start..value.len()]))
+}
+
+priv fn public_fact(fact: Option<str>) -> Option<str> {
+    let value = fact?
+    let lower = std.text.lower(value)
+    for marker in ["/join#", "#code=", "invitation code", "invitation_code", "token=", "authorization:",
+        "bearer ", "bearer\t", "session_token", "session-token", "sessiontoken"] {
+        if lower.contains(marker) { return .None }
+    }
+    if private_value(value) { return .None }
+    .Some(value.clone())
+}
+
+priv fn public_entry(entry: raktar_view.EnvironmentEntry) -> raktar_view.EnvironmentEntry {
+    let clean = entry.clone()
+    if entry.failure is .Some(failure) {
+        clean.machine.display_name = public_fact(.Some(entry.machine.display_name.clone())) ?? "Environment"
+        clean.failure = .Some(raktar_view.ConnectionFailure {
+            safe_message: public_fact(failure.safe_message),
+            app_version: public_fact(failure.app_version),
+            server_version: public_fact(failure.server_version), ..failure.clone()
+        })
+    }
+    for route in mut clean.routes {
+        let .Some(origin) = raktar_view.environment_origin(join_address(route.address)) else {
+            route.address = "Invalid address"
+            route.kind = .Other
+            continue
+        }
+        if route.address.contains("#") || route.address.contains("?") { route.address = origin.clone() }
+        if route.reported {
+            let kind = address_kind(origin)
+            if route.kind != .Tailnet || kind == .Public { route.kind = kind }
+        }
+    }
+    clean
+}
+
+// A terminal DNS dot does not change route identity. Keep dots in the path and fragment intact.
+priv fn join_address(value: str) -> str {
+    let text = trimmed(value)
+    let start = if (try text.find("://")) is .Ok(colon) { colon + 3 } else { 0u64 }
+    if start >= text.len() || text.byte(start) == '[' { return text }
+    let end = for i in start..text.len() {
+        let b = text.byte(i)
+        if b == ':' || b == '/' || b == '?' || b == '#' { break i }
+    } else { text.len() }
+    let host = end
+    while host > start && text.byte(host - 1) == '.' { host -= 1 }
+    if host == end || host == start { return text }
+    "${text[0..host]}${text[end..text.len()]}"
+}
+
+priv fn pasted_link(value: str) -> Option<raktar_view.InvitationLink> {
+    let text = join_address(value)
+    if raktar_view.parse_invitation(text) is .Some(link) && valid_code(normalized_code(link.code)) {
+        return .Some(link.clone())
+    }
+    let .Ok(path) = try text.find(JOIN_PATH) else { return .None }
+    let code = normalized_code(text[path + JOIN_PATH.len()..text.len()])
+    if !valid_code(code) { return .None }
+    let origin = raktar_view.environment_origin(text)?
+    .Some(raktar_view.InvitationLink { origin, code })
+}

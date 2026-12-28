@@ -1,0 +1,194 @@
+namespace raktar_client
+
+priv const SEND_MS: u64 = 60_000
+priv const SEND_RETRIES: u64 = 2
+priv const UNTIL_DISCONNECT: u64 = 0
+priv const MAX_FILE_PATH: u64 = 4096
+priv const SEND_NAME: str = "send-message"
+priv const CREATE_NAME: str = "create-thread"
+priv const CHECK_NAME: str = "check-request"
+
+pub enum Call {
+    Command(raktar_messages.Command)
+    History { thread_id: str, cursor: str }
+    Providers
+    Repository(str)
+    Diff { folder: str, file_path: str, previous_path: Option<str> = .None, ignore_white_space: bool = false }
+    Content { folder: str, file_path: str }
+    CreateInvitation { label: Option<str> = .None, scopes: Option<Vec<raktar_wire.Scope>> = .None }
+    RevokeInvitation(str)
+    RevokeSession(str)
+    RevokeOthers
+    End
+}
+
+priv fn repeat_send(request: Request, reason: Failure, retries: u64) -> bool {
+    let repeatable = request.name == SEND_NAME || request.name == CREATE_NAME
+    request.route == .Commands && repeatable && reason == .Break && retries < SEND_RETRIES
+}
+
+priv fn command_name(body: raktar_messages.CommandBody) -> str fails { Failure } {
+    match body {
+        .CreateProject { .. } => "create-project",
+        .CreateThread { .. } => CREATE_NAME,
+        .SendMessage { .. } => SEND_NAME,
+        .StopThread { .. } => "stop-thread",
+        .EmergencyStop { .. } => "emergency-stop",
+        .RetireThread { .. } => "retire-thread",
+        .RenameThread { .. } => "rename-thread",
+        .DeleteThread { .. } => "delete-thread",
+        .SetThreadPermissionMode { .. } => "set-thread-permission-mode",
+        .EditQueuedMessage { .. } => "edit-queued-message",
+        .RemoveQueuedMessage { .. } => "remove-queued-message",
+        .RecordThreadVisit { .. } => "visit-thread",
+        .MarkThreadUnread { .. } => "mark-thread-unread",
+        .AnswerRequest { .. } => "answer-approval-request",
+        .SaveServerSettings { .. } => "server-settings-save",
+        .ResetServerSettings => "server-settings-reset",
+        .SaveKeyboardBinding { .. } => "keyboard-binding-save",
+        .ResetKeyboardBinding { .. } => "keyboard-binding-reset",
+        .SaveProviderConfig { .. } => "local-agent-settings-update",
+        .RequestProviderCheck { .. } => CHECK_NAME,
+        .ToolCreateThread { .. } | .ToolSendMessage { .. } | .ToolStopThread { .. } => fail .InvalidRequest,
+    }
+}
+
+priv fn command_scope(body: raktar_messages.CommandBody) -> raktar_wire.Scope {
+    match body {
+        .SaveServerSettings { .. } | .ResetServerSettings |
+        .SaveKeyboardBinding { .. } | .ResetKeyboardBinding { .. } => .SettingsUpdate,
+        .SaveProviderConfig { .. } => .ProvidersConfigure,
+        _ => .StateOperate,
+    }
+}
+
+priv fn command_request(command: raktar_messages.Command) -> Request fails { Failure } {
+    let .Ok(checked) = try raktar_messages.checked_command(command) else { fail .InvalidRequest }
+    let name = command_name(checked.body)?
+    let timeout = if name == SEND_NAME { SEND_MS } else { UNTIL_DISCONNECT }
+    let .Ok(payload) = try raktar_messages.encode_command(checked) else { fail .InvalidRequest }
+    let request = request_for("POST", COMMAND_PATH, timeout)?
+    request.scope = .Some(command_scope(checked.body))
+    if checked.body is .ResetServerSettings { request.extra_scopes = [.ProvidersConfigure] }
+    if checked.body is .RequestProviderCheck { .. } { request.extra_scopes = [.StateRead] }
+    request.id = .Some(checked.command_id)
+    request.name = name
+    with_body(move request, payload)?
+}
+
+priv fn require_id(value: str) -> str fails { Failure } {
+    let .Ok(id) = try raktar_wire.validate_id(value) else { fail .InvalidRequest }
+    id
+}
+
+priv fn history_request(thread_id: str, cursor: str) -> Request fails { Failure } {
+    let thread = require_id(thread_id)?
+    if cursor.trim_view().is_empty() || thread == "." || thread == ".." { fail .InvalidRequest }
+    let target = "/v1/threads/${percent_component(thread)}/history?cursor=${percent_component(cursor)}"
+    get(target, UNTIL_DISCONNECT)?
+}
+
+@derive(std.Json)
+priv struct Folder { folder: str }
+
+@derive(std.Json)
+priv struct FileInput {
+    folder: str
+    file_path: str
+    @std.Json(omit_empty: true)
+    previous_path: Option<str> = .None
+    @std.Json(omit_empty: true)
+    ignore_white_space: Option<bool> = .None
+}
+
+priv fn folder_name(folder: str) -> str fails { Failure } {
+    let drive = folder.len() >= 3 && std.text.is_ascii_alpha(folder.byte(0)) && folder.byte(1) == ':' &&
+        (folder.byte(2) == '\\' || folder.byte(2) == '/')
+    if !drive && !folder.starts_with("/") && !folder.starts_with("\\\\") { fail .InvalidRequest }
+    if folder.contains("\0") { fail .InvalidRequest }
+    folder.clone()
+}
+
+priv fn file_name(name: str) -> str fails { Failure } {
+    if name.trim_view().is_empty() || name.contains("\0") { fail .InvalidRequest }
+    name.clone()
+}
+
+priv fn file_request(path: str, folder: str, file: str, previous: Option<str>, ignore: Option<bool>)
+    -> Request fails { Failure } {
+    let payload = FileInput {
+        folder: folder_name(folder)?, file_path: file_name(file)?,
+        previous_path: match previous { .None => .None, .Some(name) => .Some(file_name(name)?) },
+        ignore_white_space: ignore,
+    }
+    post(path, std.json.encode(payload), UNTIL_DISCONNECT)?
+}
+
+@derive(std.Json)
+priv struct InvitationInput {
+    @std.Json(omit_empty: true)
+    label: Option<str> = .None
+    @std.Json(omit_empty: true)
+    scopes: Option<Vec<raktar_wire.Scope>> = .None
+}
+
+priv fn invite_request(label: Option<str>, scopes: Option<Vec<raktar_wire.Scope>>, held: [raktar_wire.Scope])
+    -> Request fails { Failure } {
+    let input = InvitationInput { scopes: scopes.clone() }
+    if label is .Some(text) && !text.trim_view().is_empty() {
+        let .Ok(valid) = try raktar_wire.validate_label_or_os(text) else { fail .InvalidRequest }
+        input.label = .Some(valid)
+    }
+    let names: Option<Vec<str>> = match scopes {
+        .Some(items) => .Some([item.name() for item in items]),
+        .None => .None,
+    }
+    let granted = try { raktar_wire.invitation_scopes(names, held)? } catch { error => fail wire_reason(error) }
+    let call = post("/v1/access/invitations", std.json.encode(input), MANAGE_MS)?
+    call.extra_scopes = granted
+    call
+}
+
+@derive(std.Json)
+priv struct RevokeInvitation { invitation_id: str }
+
+@derive(std.Json)
+priv struct RevokeSession { access_session_id: str }
+
+priv fn build_call(call: Call, held: [raktar_wire.Scope]) -> Request fails { Failure } {
+    let request = match call {
+        .Command(value) => command_request(value)?,
+        .History { thread_id, cursor } => history_request(thread_id, cursor)?,
+        .Providers => get("/v1/providers/records", UNTIL_DISCONNECT)?,
+        .Repository(folder) => {
+            let input = Folder { folder: folder_name(folder)? }
+            post("/v1/repository/state", std.json.encode(input), UNTIL_DISCONNECT)?
+        },
+        .Diff { folder, file_path, previous_path, ignore_white_space } => {
+            file_request("/v1/files/diff", folder, file_path, previous_path, .Some(ignore_white_space))?
+        },
+        .Content { folder, file_path } => {
+            if raktar_wire.utf16_units(file_path) > MAX_FILE_PATH { fail .InvalidRequest }
+            file_request("/v1/files/content", folder, file_path, .None, .None)?
+        },
+        .CreateInvitation { label, scopes } => invite_request(label, scopes, held)?,
+        .RevokeInvitation(id) => {
+            let input = RevokeInvitation { invitation_id: require_id(id)? }
+            post("/v1/access/invitations/revoke", std.json.encode(input), MANAGE_MS)?
+        },
+        .RevokeSession(id) => {
+            let input = RevokeSession { access_session_id: require_id(id)? }
+            post("/v1/access/sessions/revoke", std.json.encode(input), MANAGE_MS)?
+        },
+        .RevokeOthers => post("/v1/access/sessions/revoke-others", "{}", MANAGE_MS)?,
+        .End => post(END_PATH, "{}", MANAGE_MS)?,
+    }
+    if !permitted(request, held) { fail .MissingScope }
+    request
+}
+
+priv fn permitted(request: Request, held: [raktar_wire.Scope]) -> bool {
+    if request.scope is .Some(scope) && !raktar_wire.has_scope(held, scope) { return false }
+    for scope in request.extra_scopes { if !raktar_wire.has_scope(held, scope) { return false } }
+    true
+}

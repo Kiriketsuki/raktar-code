@@ -1,0 +1,312 @@
+namespace raktar_client
+
+priv const LOCAL_CARD_MS: u64 = 3000
+priv const LOGIN_RETRY_MS: u64 = 500
+priv const RENEW_EARLY: i64 = 60
+priv const RENEW_RETRY_MS: u64 = 5000
+priv const EXPIRED_RETRY_MS: u64 = 60_000
+
+// Deadlines use monotonic milliseconds. Proofs and token expiry use Unix seconds.
+@derive(Copy)
+pub struct Time { pub ms: u64, pub seconds: i64, pub random: u64 = 0 }
+
+@derive(Copy, Eq)
+pub enum State { NotConnected, Connecting, Reconnecting, Connected, Failed }
+
+@derive(Copy, Eq)
+priv enum Stage { Waiting, Choosing, Checking, LoginRetry, Authenticating, Dialing, Sync, Online }
+
+priv struct Local {
+    port: u16 = 0
+    startup: Option<str> = .None
+    previous: Option<str> = .None
+    revoked: bool = false
+}
+
+@derive(Copy)
+priv struct CheckedRoute { index: u64, reason: Option<Failure> }
+
+priv struct Denied { digest: str, reason: Failure }
+
+pub struct Supervisor {
+    pub state: State = .Connecting
+    pub reason: Option<Failure> = .None
+    pub session: Option<Session> = .None
+    pub streams: Streams = Streams {}
+    priv store: raktar_device.DeviceStore
+    priv entry: Option<raktar_device.EnvironmentEntry> = .None
+    priv local: Local = Local {}
+    priv identity: Option<str> = .None
+    priv stage: Stage = .Waiting
+    priv first: bool = true
+    priv start_at: u64 = 0
+    priv connected_at: u64 = 0
+    priv backoff: Backoff = Backoff {}
+    priv attempt: Attempt = Attempt { start: 0, deadline: 0, probes: [] }
+    priv checked: Vec<CheckedRoute> = []
+    priv active: Option<Binding> = .None
+    priv refused_routes: Set<str> = Set.new<str>()
+    priv withdrawn: Vec<raktar_device.StoredRoute> = []
+    priv denied: Vec<Denied> = []
+    priv base: str = ""
+    priv token: Option<Token> = .None
+    priv token_version: u64 = 0
+    priv renew_at: Option<u64> = .None
+    priv own_timeout: u64 = OWN_MS
+    priv serial: u64 = 0
+    priv jobs: Vec<Job> = []
+    priv waiting: Vec<Job> = []
+    priv resend: Vec<Job> = []
+    priv results: Vec<Completed> = []
+    priv pass_renewed: bool = false
+    priv pending_pass: Option<str> = .None
+    priv dial: Option<u64> = .None
+    priv socket: Option<u64> = .None
+    priv closing: Option<u64> = .None
+    priv beat: Heartbeat = Heartbeat { received: 0 }
+}
+
+pub fn Supervisor.local(store: raktar_device.DeviceStore) -> Supervisor { Supervisor { store: store.clone() } }
+
+pub fn Supervisor.remote(store: raktar_device.DeviceStore, entry: raktar_device.EnvironmentEntry)
+    -> Supervisor fails { Failure } {
+    if entry.routes.is_empty() || entry.environment_id.is_empty() { fail .InvalidRequest }
+    Supervisor {
+        store: store.clone(), entry: .Some(entry.clone()), identity: .Some(entry.environment_id.clone()),
+        state: if entry.enabled { .Connecting } else { .NotConnected },
+    }
+}
+
+pub fn Supervisor.environment_id(client: Supervisor) -> Option<str> { client.identity.clone() }
+
+pub fn Supervisor.active_route(client: Supervisor) -> Option<str> {
+    if client.state == .Connected && client.active is .Some(active) { return .Some(active.route.route_id.clone()) }
+    .None
+}
+
+pub fn Supervisor.declined(client: Supervisor, id: str) -> bool {
+    client.state == .Connected && client.active_route() != .Some(id.clone()) && client.refused_routes.contains(id)
+}
+
+priv fn close_socket(mut client: Supervisor) {
+    if client.socket is .Some(id) { client.closing = .Some(id) }
+    client.dial = .None
+    client.socket = .None
+    client.pending_pass = .None
+    client.session = .None
+    client.own_timeout = OWN_MS
+    client.renew_at = .None
+    disconnected(mut client.streams)
+}
+
+priv fn reset_connection(mut client: Supervisor, send_again: bool, now: u64 = 0) {
+    close_socket(mut client)
+    cancel_jobs(mut client, send_again, now)
+    client.active = .None
+    if client.entry.is_some() { client.token = .None }
+    client.stage = .Waiting
+    client.start_at = 0
+    client.checked = []
+}
+
+priv fn reconnect(mut client: Supervisor, preserve: bool = false) {
+    reset_connection(mut client, preserve)
+    reset_delay(mut client.backoff)
+    client.state = if client.first { .Connecting } else { .Reconnecting }
+    client.reason = .None
+}
+
+pub fn Supervisor.ready(mut client: Supervisor, port: u16, startup_token: str) fails { Failure } {
+    if client.entry.is_some() || port == 0 || !valid_secret(startup_token) { fail .InvalidRequest }
+    let changed = client.local.port != port
+    if changed {
+        if client.identity.is_some() { client.local.previous = client.identity.clone() }
+        client.identity = .None
+        client.token = .None
+        client.local.revoked = false
+    }
+    client.local.port = port
+    client.local.startup = .Some(startup_token.clone())
+    client.base = "http://127.0.0.1:$port"
+    if changed || client.state != .Failed { reconnect(mut client, true) }
+}
+
+pub fn Supervisor.process_ended(mut client: Supervisor) {
+    if client.entry.is_some() { return }
+    client.local.startup = .None
+    reset_connection(mut client, true)
+    if client.state != .Failed {
+        client.state = if client.local.port == 0 { .Connecting } else { .Reconnecting }
+        client.reason = .None
+    }
+}
+
+pub fn Supervisor.retry(mut client: Supervisor)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    if client.entry.is_some() {
+        retry_entry(mut client)?
+        if client.state == .NotConnected { return }
+    } else if client.state == .NotConnected {
+        fail .InvalidRequest
+    }
+    if client.local.revoked { return }
+    // A clock correction can make this key usable again. Other denials stay with the credential.
+    let i = client.denied.len()
+    while i > 0 {
+        i -= 1
+        if client.denied[i].reason == .ClockDifference { remove_at(mut client.denied, i) }
+    }
+    reconnect(mut client, client.state is .Connected | .Reconnecting)
+}
+
+pub fn Supervisor.network_changed(mut client: Supervisor) {
+    if client.state is .Failed | .Reconnecting {
+        if !client.local.revoked { reconnect(mut client, client.state == .Reconnecting) }
+    }
+}
+
+pub fn Supervisor.refresh(mut client: Supervisor, entry: raktar_device.EnvironmentEntry) fails { Failure } {
+    let .Some(old) = client.entry else { fail .InvalidRequest }
+    if entry.environment_id != old.environment_id || entry.routes.is_empty() { fail .Mismatch }
+    let changed = entry.routes != old.routes || entry.token_entries != old.token_entries || entry.enabled != old.enabled
+    client.entry = .Some(entry.clone())
+    if !changed { return }
+    let marks = Set.new<str>()
+    for route in entry.routes {
+        if client.refused_routes.contains(route.route_id) { let _ = marks.insert(route.route_id.clone()) }
+    }
+    client.refused_routes = marks
+    reconnect(mut client, entry.enabled)
+    if !entry.enabled { client.state = .NotConnected }
+}
+
+priv fn stop_attempt(mut client: Supervisor, reason: Failure, now: Time) {
+    let live = client.stage == .Online
+    let temporary = reason.temporary()
+    if live && now.ms >= client.connected_at + LIVE_RESET_MS { reset_delay(mut client.backoff) }
+    if client.entry.is_none() && reason == .Revoked { client.local.revoked = true }
+    expire_held(mut client, now.ms)
+    reset_connection(mut client, temporary, now.ms)
+    client.reason = .Some(reason)
+    if temporary {
+        client.state = .Reconnecting
+        client.start_at = now.ms + next_delay(mut client.backoff, live, now.random)
+    } else {
+        client.state = .Failed
+    }
+}
+
+priv fn failed_route(mut client: Supervisor, reason: Failure, now: Time) {
+    if client.stage == .Online || client.entry.is_none() || reason == .Version {
+        stop_attempt(mut client, reason, now)
+        return
+    }
+    if client.active is .Some(binding) && (reason is .Rejected | .Expired | .MissingScope | .Revoked) {
+        let _ = client.refused_routes.insert(binding.route.route_id.clone())
+    }
+    close_socket(mut client)
+    client.active = .None
+    client.token = .None
+    keep_probes(mut client)
+    route_failed(mut client.attempt, reason)
+    client.stage = .Choosing
+    for probe in client.attempt.probes { if !probe.used { return } }
+    let last = client.attempt.temporary ?? reason
+    stop_attempt(mut client, last, now)
+}
+
+priv fn start_attempt(mut client: Supervisor, now: Time) needs { raktar_device.SecureBackend } fails { Failure } {
+    if !(client.state is .Connecting | .Reconnecting) || client.start_at > now.ms { return }
+    if client.entry is .Some(entry) {
+        if !entry.enabled { return }
+        if (try client.store.check_secure_storage()) is .Err(_) { return stop_attempt(mut client, .Storage, now) }
+        client.attempt = begin_attempt(entry, client.first, now.ms)
+    } else {
+        if client.local.startup.is_none() { return }
+        client.attempt = local_attempt(now.ms)
+    }
+    client.first = false
+    client.stage = .Choosing
+    if probing(client.attempt) && client.entry is .Some(entry) {
+        let routes = entry.routes.clone()
+        for i in 0..routes.len() {
+            if client.withdrawn.contains(routes[i]) {
+                client.attempt.probes[i].used = true
+                continue
+            }
+            enqueue(mut client, .Probe(i), routes[i].address, get(CARD_PATH, PROBE_MS)?, now)
+        }
+    }
+}
+
+priv fn denied_token(client: Supervisor) -> Option<Failure> {
+    if client.denied.is_empty() { return .None }
+    let .Some(token) = client.token else { return .None }
+    let digest = raktar_crypto.sha256_hex(token.value)
+    for item in client.denied { if item.digest == digest { return .Some(item.reason) } }
+    .None
+}
+
+priv fn accept_card(mut client: Supervisor, index: u64, card: Profile, now: Time)
+    needs { std.sys.Fs } fails { Failure } {
+    if client.entry.is_some() { return connect_checked(mut client, index, now)? }
+    if client.local.startup.is_none() { fail .Cancelled }
+    if client.local.previous is .Some(id) && id != card.environment_id {
+        client.streams = Streams {}
+        client.results = []
+        client.resend = []
+        client.waiting = []
+        client.token = .None
+        if (try client.store.clear_environment_data(id)) is .Err(_) { fail .Storage }
+    }
+    client.local.previous = .None
+    client.identity = .Some(card.environment_id.clone())
+    if client.token is .Some(token) && token.expires > now.seconds {
+        request_pass(mut client, now)?
+    } else {
+        request_start(mut client, now)?
+    }
+}
+
+priv fn connect_checked(mut client: Supervisor, index: u64, now: Time) fails { Failure } {
+    let .Some(entry) = client.entry else { fail .InvalidRequest }
+    let selected = bind_route(entry, index)?
+    if client.withdrawn.contains(selected.route) { fail .NoCredential }
+    client.base = selected.route.address.clone()
+    client.token = .Some(Token { value: selected.token.token.clone(), expires: selected.token.expires_at ?? 0 })
+    client.active = .Some(selected)
+    if denied_token(client) is .Some(reason) { fail reason }
+    client.stage = .Authenticating
+    if should_renew(client, now) { request_renewal(mut client, now)? }
+    else { request_pass(mut client, now)? }
+}
+
+priv fn begin_route(mut client: Supervisor, index: u64, now: Time) fails { Failure } {
+    client.stage = .Checking
+    let remaining = client.attempt.deadline - now.ms
+    if client.entry is .Some(entry) {
+        client.base = entry.routes[index].address.clone()
+        for checked in client.checked {
+            if checked.index != index { continue }
+            if checked.reason is .Some(reason) { fail reason }
+            return connect_checked(mut client, index, now)?
+        }
+    }
+    let limit = if client.entry.is_some() { remaining } else { std.num.min(remaining, LOCAL_CARD_MS) }
+    let base = client.base.clone()
+    enqueue(mut client, .Card(index), base, get(CARD_PATH, limit)?, now)
+}
+
+priv fn choose_route(mut client: Supervisor, now: Time) {
+    while client.stage == .Choosing {
+        match select_route(mut client.attempt, now.ms) {
+            .Wait => return,
+            .End(reason) => stop_attempt(mut client, reason, now),
+            .Route(index) => {
+                if (try begin_route(mut client, index, now)) is .Err(reason) {
+                    failed_route(mut client, reason, now)
+                }
+            },
+        }
+    }
+}

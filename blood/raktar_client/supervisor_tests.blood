@@ -1,0 +1,222 @@
+namespace raktar_client
+
+priv const LOCAL: str = r#"{"session_token":"desktop","scopes":["state-read"],"expires_at":90000}"#
+priv const PASS: str = r#"{"pass":"connect+one","expires_at":7000}"#
+priv const OWN: str = r#"{"authenticated":true,"access_session_id":"session","scopes":["state-read","state-operate","sessions-read","sessions-manage"],"token_expires_at":3600}"#
+
+priv fn at(ms: u64, seconds: i64 = 100) -> Time { Time { ms, seconds } }
+
+priv fn http_job(mut client: Supervisor, now: Time) -> HttpJob
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let .Some(.Http(job)) = next_action(mut client, now)? else { fail .NotConnected }
+    job
+}
+
+priv fn reply(mut client: Supervisor, job: HttpJob, payload: str, now: Time)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let frame = response(job.name, payload, job.command_id) ?? fail Failure.InvalidReply
+    respond(mut client, job.id, 200, frame, now)
+}
+
+priv fn refuse(mut client: Supervisor, job: HttpJob, tag: raktar_wire.ErrorTag, reason: str, now: Time)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let error = raktar_wire.ErrorPayload {
+        tag, message: "Rejected", details: raktar_wire.ErrorDetails { reason: .Some(reason.clone()) },
+    }
+    let frame = response(job.name, error.encode(), job.command_id, true) ?? fail Failure.InvalidReply
+    respond(mut client, job.id, tag.http_status().to_u16(), frame, now)
+}
+
+priv fn local_ready() -> Supervisor fails { Failure } {
+    let client = Supervisor.local(device())
+    client.ready(8123, "launch")?
+    client
+}
+
+priv fn local_start(mut client: Supervisor, now: Time)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let card = http_job(mut client, now)?
+    assert card.request.url == "http://127.0.0.1:8123/v1/environment/card"
+    assert card.request.timeout_ms == 3000 && card.request.headers.is_empty()
+    reply(mut client, card, PROFILE, now)?
+    let session = http_job(mut client, now)?
+    assert session.name == "session-start"
+    assert session.request.body.contains(r#""startup_token":"launch""#)
+    assert header(session.request.headers, "Authorization").is_empty()
+    reply(mut client, session, LOCAL, now)?
+}
+
+priv fn dial(mut client: Supervisor, now: Time) -> u64
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let pass = http_job(mut client, now)?
+    assert pass.name == "connection-pass"
+    reply(mut client, pass, PASS, now)?
+    let .Some(.Upgrade(job)) = next_action(mut client, now)? else { fail .NotConnected }
+    assert job.upgrade.url.ends_with("/v1/socket?pass=connect%2Bone")
+    opened(mut client, job.id, now)
+    let .Some(.Send(frame)) = next_action(mut client, now)? else { fail .NotConnected }
+    let env = raktar_wire.decode_client_frame(frame) ?? fail Failure.InvalidReply
+    assert env.kind == .Subscribe && env.name == "environment"
+    job.id
+}
+
+priv fn verify_socket(mut client: Supervisor, socket: u64, data: str, now: Time)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = client.streams.status(.Environment).id ?? fail Failure.NotConnected
+    let frame = wire_frame(id, "environment", .Snapshot, data) ?? fail Failure.InvalidReply
+    received(mut client, socket, frame, now)
+}
+
+priv fn live_local() -> Supervisor
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let client = local_ready()?
+    local_start(mut client, at(0))?
+    let id = dial(mut client, at(1))?
+    verify_socket(mut client, id, snapshot_data(), at(2))?
+    let own = http_job(mut client, at(2))?
+    reply(mut client, own, OWN, at(2))?
+    client
+}
+
+test "the desktop remains silent without readiness even after retry and ignores late card replies" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = Supervisor.local(device())
+        assert client.state == .Connecting
+        assert next_action(mut client, at(100_000))?.is_none()
+        client.retry()?
+        assert next_action(mut client, at(200_000))?.is_none()
+        client.ready(8123, "launch")?
+        let card = http_job(mut client, at(200_001))?
+        client.process_ended()
+        reply(mut client, card, PROFILE, at(200_002))?
+        assert next_action(mut client, at(200_002))?.is_none()
+        assert client.state == .Reconnecting
+        client.ready(8123, "next")?
+        let again = http_job(mut client, at(200_003))?
+        assert again.name == "environment-card-request" && again.id != card.id
+    }
+}
+
+test "local session start retries unavailable and unanswered requests every half second until setup ends" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = local_ready()?
+        let card = http_job(mut client, at(0))?
+        reply(mut client, card, PROFILE, at(0))?
+        let start = http_job(mut client, at(0))?
+        respond(mut client, start.id, 503, "", at(0))
+        assert next_action(mut client, at(499))?.is_none()
+        let again = http_job(mut client, at(500))?
+        assert start.request.body == again.request.body
+        failed_job(mut client, again.id, .Break, at(500))
+        assert next_action(mut client, at(999))?.is_none()
+        let third = http_job(mut client, at(1000))?
+        assert third.request.body == again.request.body
+        assert next_action(mut client, at(15_000))?.is_none()
+        assert client.state == .Reconnecting && client.reason == .Some(.Timeout)
+        assert http_job(mut client, at(16_000))?.name == "environment-card-request"
+    }
+}
+
+test "the local card expires in three seconds before any token is released" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = local_ready()?
+        let first = http_job(mut client, at(0))?
+        reply(mut client, first, PROFILE, at(3000))?
+        assert client.state == .Reconnecting && client.reason == .Some(.Timeout)
+        assert next_action(mut client, at(3999))?.is_none()
+        assert http_job(mut client, at(4000))?.name == "environment-card-request"
+    }
+}
+
+test "a socket needs the matching profile and controls wait for own session scopes" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = local_ready()?
+        local_start(mut client, at(0))?
+        let id = dial(mut client, at(1))?
+        assert client.state == .Connecting && client.session.is_none()
+        assert (try client.submit(send_input(), at(1))) is .Err(.NotConnected)
+        verify_socket(mut client, id, snapshot_data(), at(2))?
+        assert client.state == .Connected && client.session.is_none()
+        assert (try client.submit(send_input(), at(2))) is .Err(.MissingScope)
+        let own = http_job(mut client, at(2))?
+        assert own.request.timeout_ms == 6000 && own.name == "own-session-read"
+        reply(mut client, own, OWN, at(3))?
+        assert client.session is .Some(s) && s.access_session_id == "session"
+        let _ = client.submit(send_input(), at(3))?
+        assert http_job(mut client, at(3))?.request.timeout_ms == 60_000
+    }
+}
+
+test "a mismatched profile closes without exposing or caching the profile" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = local_ready()?
+        local_start(mut client, at(0))?
+        let id = dial(mut client, at(2))?
+        verify_socket(mut client, id, snapshot_data(PROFILE.replace("east", "west")), at(10))?
+        assert client.state == .Failed && client.reason == .Some(.Mismatch)
+        assert client.streams.environment.is_none() && client.session.is_none()
+        assert next_action(mut client, at(10))? is .Some(.Close(_))
+        assert next_action(mut client, at(1_000_000))?.is_none()
+        client.retry()?
+        let card = http_job(mut client, at(1_000_001))?
+        reply(mut client, card, PROFILE.replace("east", "west"), at(1_000_002))?
+        assert client.state == .Failed && client.reason == .Some(.Mismatch)
+    }
+}
+
+test "a changed local address admits a new identity and clears only the old environment" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        device().cache().save("east", "first")?
+        device().cache().save("keep", "other")?
+        client.process_ended()
+        assert next_action(mut client, at(10))? is .Some(.Close(_))
+        client.ready(8124, "new-start")?
+        let card = http_job(mut client, at(11))?
+        reply(mut client, card, PROFILE.replace("east", "west"), at(12))?
+        assert client.environment_id() == .Some("west")
+        assert device().cache().load("east")?.is_none()
+        assert device().cache().load("keep")? == .Some("other")
+        let login = http_job(mut client, at(12))?
+        assert login.request.body.contains("new-start") && !login.request.body.contains("desktop")
+    }
+}
+
+test "local readiness loss cancels pending calls and a same address restart checks the card again" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let _ = client.submit(.Providers, at(4))?
+        client.process_ended()
+        assert next_action(mut client, at(5))? is .Some(.Close(_))
+        assert next_action(mut client, at(100_000))?.is_none()
+        client.ready(8123, "new-start")?
+        let card = http_job(mut client, at(100_001))?
+        reply(mut client, card, PROFILE.replace("east", "west"), at(100_002))?
+        assert client.reason == .Some(.Mismatch)
+        assert next_action(mut client, at(100_003))?.is_none()
+    }
+}
+
+test "silence sends a single ping then drops the socket with the short retry delay" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        assert next_action(mut client, at(10_001))?.is_none()
+        assert next_action(mut client, at(10_002))? is .Some(.Ping)
+        assert next_action(mut client, at(15_001))?.is_none()
+        assert next_action(mut client, at(15_002))? is .Some(.Close(_))
+        assert client.state == .Reconnecting && client.reason == .Some(.Break)
+        assert next_action(mut client, at(15_126))?.is_none()
+        assert http_job(mut client, at(15_127))?.name == "environment-card-request"
+    }
+}
+
+test "a local socket waiting for its profile still has a ninety second attempt limit" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = local_ready()?
+        local_start(mut client, at(0))?
+        let id = dial(mut client, at(1))?
+        for n in 1..10 { heard(mut client, id, at(n * 9000)) }
+        assert next_action(mut client, at(90_000))? is .Some(.Close(_))
+        assert client.state == .Reconnecting && client.reason == .Some(.Timeout)
+    }
+}

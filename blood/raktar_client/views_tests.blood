@@ -1,0 +1,234 @@
+namespace raktar_client
+
+priv fn sample_thread(id: str = "t") -> raktar_messages.ThreadRecord {
+    raktar_messages.ThreadRecord {
+        thread_id: id.clone(), project_id: "p", title: "Old", status: .Idle, provider_id: "acp",
+        model: "standard", permission_mode: .AskFirst, work_style: .NormalWork, created_at: 1, updated_at: 2,
+    }
+}
+
+priv fn item(id: str = "item", ordinal: u64 = 10, text: str = "a𐐷") -> raktar_messages.ActivityItemRecord {
+    raktar_messages.ActivityItemRecord {
+        thread_id: "t", item_id: id.clone(), ordinal, item_type: .Message, status: .Running,
+        body: raktar_messages.ActivityBody {
+            label: "Reply", text: .Some(text.clone()), message_id: .Some("m-$id"),
+            role: .Some(.Assistant), streaming: .Some(true), created_at: .Some(1),
+        },
+        updated_at: 3,
+    }
+}
+
+priv fn sample_page(cursor: u64 = 9) -> ThreadPage {
+    ThreadPage {
+        cursor: raktar_wire.Cursor { sequence: cursor },
+        projection: Projection { thread: sample_thread(), items: [item()] },
+        older_page_token: .Some("previous"), has_older_items: true,
+    }
+}
+
+priv fn delta(cursor: u64, offset: u64, target: str = "m-item", kind: raktar_wire.TextTargetKind = .Message)
+    -> str {
+    std.json.encode(raktar_wire.TextUpdate {
+        cursor: raktar_wire.Cursor { sequence: cursor },
+        text_chunk: raktar_wire.TextChunk {
+            target_kind: kind, target_id: target.clone(), offset, chunk: "b", recorded_at: "10", is_final: .Some(true),
+        },
+    })
+}
+
+priv fn event_text(sequence: u64, payload: raktar_messages.DomainEvent) -> str fails { raktar_messages.CodecError } {
+    let event = raktar_messages.EventEnvelope {
+        event_id: "event-$sequence", stream: "t", event_sequence: sequence, stream_position: sequence,
+        occurred_at: 10, payload: payload.clone(),
+    }
+    let data = raktar_messages.encode_event(event)?
+    "{\"cursor\":$sequence,\"event\":$data}"
+}
+
+test "a cursor only catalog change advances without changing the held rows" {
+    let state = read_catalog(r#"{"cursor":3,"projects":[],"threads":[],"retired_threads":[]}"#)?
+    assert catalog_change(mut state, r#"{"cursor":7}"#)?
+    assert state.cursor.sequence == 7
+    assert !catalog_change(mut state, r#"{"cursor":3,"change":{"type":"unknown"}}"#)?
+    assert !catalog_change(mut state, r#"{"cursor":7}"#)?
+    assert state.threads.is_empty() && state.projects.is_empty()
+}
+
+test "a full catalog change adds or moves a thread and an absent removal is harmless" {
+    let state = read_catalog(r#"{"cursor":1,"projects":[],"threads":[],"retired_threads":[]}"#)?
+    let row = std.json.encode(CatalogThread { thread: sample_thread(), latest_activity_at: 1 })
+    let add = "{\"cursor\":2,\"change\":{\"type\":\"thread-changed\",\"location\":\"active\",\"record\":$row}}"
+    assert catalog_change(mut state, add)?
+    assert state.threads.len() == 1
+    let retire = add.replace("active", "retired").replace("cursor\":2", "cursor\":3")
+    assert catalog_change(mut state, retire)?
+    assert state.threads.is_empty() && state.retired_threads.len() == 1
+    let missing = r#"{"cursor":7,"change":{"type":"thread-removed","location":"active","id":"z"}}"#
+    assert catalog_change(mut state, missing)?
+    assert state.retired_threads.len() == 1 && state.cursor.sequence == 7
+    let partial = r#"{"cursor":8,"change":{"type":"thread-changed","record":{"title":"Patch"}}}"#
+    assert (try catalog_change(mut state, partial)) is .Err(.InvalidReply)
+    assert state.cursor.sequence == 7
+}
+
+test "a thread snapshot binds its projection and every activity item to the subscription" {
+    let page = std.json.encode(sample_page())
+    assert read_thread("t", page)?.projection.items.len() == 1
+    assert (try read_thread("other", page)) is .Err(.Mismatch)
+    let wrong = sample_page()
+    wrong.projection.items[0].thread_id = "elsewhere"
+    assert (try read_thread("t", std.json.encode(wrong))) is .Err(_)
+}
+
+test "a text update checks the UTF16 offset and final flag and ignores stale duplicates" {
+    let page = sample_page()
+    assert thread_change(mut page, delta(10, 3))? == .Applied
+    assert page.projection.items[0].body.text == .Some("a𐐷b")
+    assert page.projection.items[0].body.streaming == .Some(false)
+    assert thread_change(mut page, delta(10, 3))? == .Ignored
+    assert thread_change(mut page, delta(11, 3))? == .Mismatch
+    assert thread_change(mut page, delta(11, 4, "absent"))? == .Mismatch
+    assert page.cursor.sequence == 10
+}
+
+test "activity and plan targets are checked separately" {
+    let page = sample_page()
+    page.projection.items[0].item_type = .Reasoning
+    let plan = item("plan", 11, "p")
+    plan.item_type = .Plan
+    page.projection.plans.push(plan)
+    assert thread_change(mut page, delta(10, 3, "item", .ActivityItem))? == .Applied
+    assert thread_change(mut page, delta(11, 1, "plan", .Plan))? == .Applied
+    assert thread_change(mut page, delta(12, 2, "item", .Plan))? == .Mismatch
+    assert page.projection.plans[0].body.text == .Some("pb")
+}
+
+test "a plan chunk updates the timeline and the plan list with the same time" {
+    let page = sample_page()
+    let plan = item("plan", 11, "p")
+    plan.item_type = .Plan
+    page.projection.plans.push(plan.clone())
+    page.projection.items.push(plan)
+    let change = delta(10, 1, "plan", .Plan).replace("recorded_at", "updated_at\":\"23\",\"recorded_at")
+    assert thread_change(mut page, change)? == .Applied
+    assert page.projection.plans[0] == page.projection.items[1]
+    assert page.projection.items[1].body.text == .Some("pb") && page.projection.items[1].updated_at == 23
+    assert page.projection.items[1].status == .Completed
+}
+
+test "the event stream id must match the subscribed thread" {
+    let page = sample_page()
+    let text = event_text(10, .ActivityItemUpdated(item("item", 10, "other")))?
+    let wrong = text.replace("stream\":\"t\"", "stream\":\"thread\"")
+    assert (try thread_change(mut page, wrong)) is .Err(.Mismatch)
+    assert page.cursor.sequence == 9 && page.projection.items[0].body.text == .Some("a𐐷")
+}
+
+test "known domain updates replace the activity and unknown events only move the cursor" {
+    let page = sample_page()
+    let full = event_text(10, .ActivityItemUpdated(item("item", 10, "replacement")))?
+    assert thread_change(mut page, full)? == .Applied
+    assert page.projection.items[0].body.text == .Some("replacement")
+    let later = event_text(12, .Unknown { event_type: "future_event", payload: "{}" })?
+    assert thread_change(mut page, later)? == .Applied && page.cursor.sequence == 12
+    let removed = event_text(13, .ThreadDeleted(raktar_messages.ThreadRef { thread_id: "t" }))?
+    assert thread_change(mut page, removed)? == .Deleted
+}
+
+test "a domain event for another thread or cursor leaves the view untouched" {
+    let page = sample_page()
+    let change = event_text(12, .ThreadRenamed(raktar_messages.TitleChange { thread_id: "other", title: "Wrong" }))?
+    assert (try thread_change(mut page, change)) is .Err(.Mismatch)
+    assert (try thread_change(mut page, change.replace("cursor\":12", "cursor\":11"))) is .Err(.InvalidReply)
+    assert page.cursor.sequence == 9 && page.projection.thread.title == "Old"
+}
+
+test "history prepends in order and a replaced token cannot accept an old reply" {
+    let page = sample_page()
+    let older = HistoryPage {
+        items: [item("old", 2)], next_cursor: .None, has_older_items: false,
+    }
+    assert prepend(mut page, "previous", older)?
+    assert page.projection.items[0].item_id == "old" && page.projection.items[1].item_id == "item"
+    assert !page.has_older_items && !prepend(mut page, "previous", older)?
+    assert page.cursor.sequence == 9
+}
+
+test "history uses the item id to order ties and preserves a newer plan from the stream" {
+    let page = sample_page()
+    let first = item("a", 10)
+    let plan = item("b", 10, "old")
+    plan.item_type = .Plan
+    page.projection.plans.push(plan.clone())
+    page.projection.plans[0].body.text = .Some("new")
+    page.projection.plans[0].updated_at = 20
+    assert (try validate_items([plan.clone(), first.clone()], "t")) is .Err(.InvalidReply)
+    let earlier = HistoryPage { items: [first, plan], next_cursor: .None, has_older_items: false }
+    assert prepend(mut page, "previous", earlier)?
+    assert page.projection.items.len() == 3 && page.projection.items[1] == page.projection.plans[0]
+    assert page.projection.items[1].body.text == .Some("new")
+}
+
+test "a malformed message row never replaces a thread snapshot" {
+    let page = sample_page()
+    page.projection.items[0].body.message_id = .None
+    assert (try read_thread("t", std.json.encode(page))) is .Err(.InvalidReply)
+}
+
+test "access changes require consecutive revisions and only modify the named record" {
+    let state = read_access(r#"{"revision":1,"invitations":[],"sessions":[]}"#)?
+    let add = r#"{"revision":2,"kind":"invitation","type":"added","record":{"invitation_id":"one","scopes":["state-read"],"created_at":5,"expires_at":305}}"#
+    assert access_change(mut state, add)?
+    assert !access_change(mut state, add)?
+    assert state.invitations.len() == 1
+    let remove = r#"{"revision":4,"kind":"invitation","type":"removed","id":"one"}"#
+    assert (try access_change(mut state, remove)) is .Err(.InvalidReply)
+    assert state.invitations.len() == 1 && state.revision == 2
+    assert access_change(mut state, remove.replace(":4", ":3"))?
+    assert state.invitations.is_empty()
+}
+
+test "a project change uses the full project record and its removal uses the project ID" {
+    let state = read_catalog(LIST)?
+    let data = r#"{"project_id":"p","title":"App","workspace_root":"/work","created_at":1,"updated_at":2}"#
+    let change = "{\"cursor\":4,\"change\":{\"type\":\"project-changed\",\"record\":$data}}"
+    assert catalog_change(mut state, change)?
+    assert state.projects.len() == 1 && state.projects[0].title == "App"
+    assert catalog_change(mut state, r#"{"cursor":5,"change":{"type":"project-removed","id":"p"}}"#)?
+    assert state.projects.is_empty()
+}
+
+test "an access session permits omitted device metadata and validates the session kind" {
+    let state = read_access(r#"{"revision":1,"invitations":[],"sessions":[]}"#)?
+    let row = r#"{"access_session_id":"s","kind":"remote session","scopes":["state-read"],"connected":true,"current":false,"issued_at":1,"expires_at":10}"#
+    let add = "{\"revision\":2,\"kind\":\"session\",\"type\":\"added\",\"record\":$row}"
+    assert access_change(mut state, add)?
+    assert state.sessions.len() == 1 && state.sessions[0].device_kind.is_none()
+    assert state.sessions[0].kind == .Remote
+    let bad = add.replace("remote session", "other").replace("revision\":2", "revision\":3")
+    assert (try access_change(mut state, bad)) is .Err(.InvalidReply)
+    assert state.revision == 2
+}
+
+test "an environment uses the public provider codec and refuses a sensitive value" {
+    let book = online()?
+    let config = r#"{"provider_id":"acp","driver":"acp","enabled":true,"variables":[{"name":"TEST","sensitive":true,"redacted":true}]}"#
+    let data = "{\"part\":\"local-agent-settings\",\"value\":$config}"
+    let _ = incoming(mut book, .Environment, .Update, data)?
+    let .Some(env) = book.environment else { fail Failure.NotConnected }
+    let settings = env.local_agent_settings
+    assert settings.provider_id == "acp" && settings.variables[0] is .Sensitive { redacted: true, .. }
+    let bad = data.replace("redacted\":true", "redacted\":false")
+    assert (try incoming(mut book, .Environment, .Update, bad)) is .Err(Failure.InvalidReply)
+    let leaked = data.replace("redacted\":true", "redacted\":true,\"value\":\"private\"")
+    assert (try incoming(mut book, .Environment, .Update, leaked)) is .Err(Failure.InvalidReply)
+}
+
+test "a startup report preserves the allocated identifiers" {
+    let book = online()?
+    let report = r#"{"start_folder":"/work","start_folder_name":"Work","startup_project":"p","startup_thread":"t"}"#
+    let data = "{\"part\":\"startup-report\",\"value\":$report}"
+    let _ = incoming(mut book, .Environment, .Update, data)?
+    let .Some(env) = book.environment else { fail Failure.NotConnected }
+    assert env.startup_report is .Some(r) && r.startup_thread == .Some("t") && r.startup_project == .Some("p")
+}

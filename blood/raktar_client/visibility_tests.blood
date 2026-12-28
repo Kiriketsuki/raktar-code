@@ -1,0 +1,358 @@
+namespace raktar_client
+
+priv fn mixed_answers(blank: bool = false) -> ThreadPage fails { Failure } {
+    let first = user_starts(2)
+    first.older_page_token = .None
+    first.has_older_items = false
+    let answer = if blank { empty_answer(2, "run-2") } else { answered(2, "run-2") }
+    let notice = free_notice()
+    notice.ordinal = 3
+    first.projection.items.push(answer)
+    first.projection.items.push(notice)
+    read_thread("t", std.json.encode(first))?
+}
+
+test "a previously hidden blank needs a server snapshot even when a sibling has text" {
+    let page = mixed_answers()?
+    let before = std.json.encode(page)
+    let update = event_text(101, .ActivityItemUpdated(empty_answer(4, "run-2")))?
+    assert thread_change(mut page, update)? == .Refresh
+    assert std.json.encode(page) == before
+}
+
+test "a known answer that becomes blank or gains text can hide another row" {
+    for blank in [false, true] {
+        let page = mixed_answers(blank)?
+        let before = std.json.encode(page)
+        let next = if blank { answered(2, "run-2") } else { empty_answer(2, "run-2") }
+        let update = event_text(101, .ActivityItemUpdated(next))?
+        assert thread_change(mut page, update)? == .Refresh
+        assert std.json.encode(page) == before
+    }
+}
+
+test "a blank that starts streaming can change the positions beside a notice" {
+    let page = mixed_answers(true)?
+    let row = empty_answer(2, "run-2")
+    row.status = .Running
+    row.body.streaming = .Some(true)
+    let update = event_text(101, .ActivityItemUpdated(row))?
+    assert thread_change(mut page, update)? == .Refresh
+    assert page.cursor.sequence == 100 && page.projection.items[2].status == .Completed
+}
+
+test "a text chunk that fills a blank reloads the mixed page without committing the chunk" {
+    let page = mixed_answers(true)?
+    let before = std.json.encode(page)
+    assert thread_change(mut page, delta(101, 0, "answer-2"))? == .Mismatch
+    assert thread_change(mut page, delta(101, 3, "answer-2"))? == .Refresh
+    assert std.json.encode(page) == before
+}
+
+test "the last white space in a growing answer can hide that answer" {
+    let page = mixed_answers(true)?
+    page.projection.items[2].status = .Running
+    page.projection.items[2].body.streaming = .Some(true)
+    let before = std.json.encode(page)
+    let part = raktar_messages.ActivityText { item_id: "reply-2", offset: 3, text: " ", complete: true }
+    assert thread_change(mut page, event_text(101, .ActivityTextAppended(part))?)? == .Refresh
+    assert std.json.encode(page) == before
+}
+
+test "normal full updates and text chunks keep a known answer in the same snapshot" {
+    let page = mixed_answers()?
+    let row = crossing_reply(2)
+    row.run_id = .Some("run-2")
+    row.body.text = .Some("New")
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(row))?)? == .Applied
+    assert thread_change(mut page, delta(102, 3, "answer-2"))? == .Applied
+    assert page.projection.items[2].body.text == .Some("Newb") && page.cursor.sequence == 102
+    assert positions(page) == [0u64, 1u64, 2u64, 3u64]
+}
+
+test "editing a blank without adding text keeps its visible position" {
+    let page = mixed_answers(true)?
+    let row = empty_answer(2, "run-2")
+    row.body.text = .Some("  ")
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(row))?)? == .Applied
+    assert page.cursor.sequence == 101 && page.projection.items[2].body.text == .Some("  ")
+}
+
+test "a skipped standalone item still marks a mixed timeline" {
+    let first = user_starts(2)
+    first.projection.items = [item("unrecognized", 3)]
+    let page = read_thread("t", future_activity(std.json.encode(first)))?
+    assert page.projection.items.is_empty()
+    let update = event_text(101, .ActivityItemUpdated(answered(4, "run-1")))?
+    assert thread_change(mut page, update)? == .Refresh
+    assert page.cursor.sequence == 100 && page.projection.items.is_empty()
+}
+
+test "loading two older pages remembers both sources until a new snapshot" {
+    let data = user_starts(2)
+    let starts = move data.projection.items
+    data.projection.items = [free_notice()]
+    let page = read_thread("t", std.json.encode(data))?
+    let middle = HistoryPage { items: [starts[1].clone()], next_cursor: .Some("first"), has_older_items: true }
+    assert prepend(mut page, "previous", middle)?
+    assert prepend(mut page, "first", final_history([starts[0].clone()]))?
+    assert !page.has_older_items && positions(page) == [0u64, 1u64, 2u64]
+    for row in starts {
+        let update = event_text(101, .ActivityItemUpdated(row.clone()))?
+        assert thread_change(mut page, update)? == .Refresh
+        let clean = read_thread("t", std.json.encode(page))?
+        assert thread_change(mut clean, update)? == .Applied
+        assert thread_change(mut clean, update)? == .Ignored
+    }
+}
+
+test "a delta extends a visible answer from history without changing its position" {
+    let first = user_starts(2)
+    let notice = free_notice()
+    notice.ordinal = 3
+    first.projection.items = [notice]
+    let page = read_thread("t", std.json.encode(first))?
+    assert prepend(mut page, "previous", final_history([answered(2, "run-2")]))?
+    assert thread_change(mut page, delta(101, 5, "answer-2"))? == .Applied
+    assert page.cursor.sequence == 101 && page.projection.items[0].body.text == .Some("Replyb")
+    assert positions(page) == [2u64, 3u64]
+}
+
+test "an answer from history and a new reply can update in place without standalone rows" {
+    let first = user_starts(2)
+    let starts = move first.projection.items
+    first.projection.items = [starts[1].clone()]
+    let page = read_thread("t", std.json.encode(first))?
+    let late = answered(2, "run-1")
+    let history = final_history([starts[0].clone(), late.clone()])
+    assert prepend(mut page, "previous", history)?
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(late))?)? == .Applied
+    assert thread_change(mut page, event_text(102, .ActivityItemUpdated(crossing_reply(3)))?)? == .Applied
+    assert positions(page) == [0u64, 2u64, 3u64, 1u64]
+}
+
+test "a new answer can wait for the earlier run when the page has no standalone rows" {
+    let first = user_starts(2)
+    let starts = move first.projection.items
+    first.projection.items = [starts[1].clone()]
+    let page = read_thread("t", std.json.encode(first))?
+    let late = answered(2, "run-1")
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(late.clone()))?)? == .Applied
+    assert positions(page) == [1u64]
+    assert prepend(mut page, "previous", final_history([starts[0].clone(), late]))?
+    assert positions(page) == [0u64, 2u64, 1u64] && page.cursor.sequence == 101
+}
+
+priv fn plain_run() -> ThreadPage {
+    let data = user_starts(1)
+    data.has_older_items = false
+    data.older_page_token = .None
+    data
+}
+
+priv fn growing_blank(ordinal: u64) -> raktar_messages.ActivityItemRecord {
+    let row = empty_answer(ordinal, "run-1")
+    row.body.streaming = .Some(true)
+    row.status = .Running
+    row
+}
+
+priv fn finish_empty(update: str) fails { Failure } {
+    let data = plain_run()
+    data.projection.items.push(growing_blank(3))
+    let page = read_thread("t", std.json.encode(data))?
+    assert thread_change(mut page, update)? == .Refresh
+    assert std.json.encode(page) == std.json.encode(data)
+    data.cursor.sequence = 101
+    data.projection.items[1] = empty_answer(2, "run-1")
+    data.projection.items.push(empty_answer(3, "run-1"))
+    let fresh = read_thread("t", std.json.encode(data))?
+    assert thread_change(mut fresh, update)? == .Ignored
+    assert positions(fresh) == [0u64, 2u64, 3u64]
+}
+
+test "a full update that ends a blank stream can reveal a hidden completed sibling without notices" {
+    finish_empty(event_text(101, .ActivityItemUpdated(empty_answer(3, "run-1")))?)?
+}
+
+test "a final white space chunk can reveal a hidden sibling without notices" {
+    let update = raktar_wire.TextUpdate {
+        cursor: .{ sequence: 101 },
+        text_chunk: .{ target_kind: .Message, target_id: "answer-3", offset: 3, chunk: " ",
+            recorded_at: "10", is_final: .Some(true) },
+    }
+    finish_empty(std.json.encode(update))?
+}
+
+test "a final text append can reveal a hidden sibling without notices" {
+    let part = raktar_messages.ActivityText { item_id: "reply-3", offset: 3, text: " ", complete: true }
+    finish_empty(event_text(101, .ActivityTextAppended(part))?)?
+}
+
+test "a completed answer losing its text needs a fresh view of filtered siblings" {
+    let page = plain_run()
+    page.projection.items.push(answered(2, "run-1"))
+    let before = std.json.encode(page)
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(empty_answer(2, "run-1")))?)? == .Refresh
+    assert std.json.encode(page) == before
+}
+
+test "a new answer hides completed blanks in only its own run" {
+    for answer in [answered(5, "run-1"), growing_blank(5)] {
+        let page = user_starts(2)
+        page.has_older_items = false
+        page.older_page_token = .None
+        let starts = move page.projection.items
+        page.projection.items = [starts[0].clone(), empty_answer(2, "run-1"), empty_answer(3, "run-1"),
+            starts[1].clone(), empty_answer(4, "run-2")]
+        assert thread_change(mut page, event_text(101, .ActivityItemUpdated(answer.clone()))?)? == .Applied
+        assert positions(page) == [0u64, 5u64, 1u64, 4u64] && page.projection.items[1] == answer
+        assert page.cursor.sequence == 101
+    }
+}
+
+test "a later completed blank stays hidden behind text or a growing reply" {
+    for answer in [answered(2, "run-1"), growing_blank(2)] {
+        let page = plain_run()
+        page.projection.items.push(answer.clone())
+        assert thread_change(mut page, event_text(101, .ActivityItemUpdated(empty_answer(3, "run-1")))?)? == .Applied
+        assert positions(page) == [0u64, 2u64] && page.cursor.sequence == 101
+    }
+}
+
+test "filling a visible blank hides its siblings on each update path" {
+    let part = raktar_messages.ActivityText { item_id: "reply-3", offset: 3, text: "b", complete: true }
+    let full = event_text(101, .ActivityItemUpdated(answered(3, "run-1")))?
+    for update in [full, delta(101, 3, "answer-3"), event_text(101, .ActivityTextAppended(part))?] {
+        let page = plain_run()
+        page.projection.items.push(empty_answer(2, "run-1"))
+        page.projection.items.push(empty_answer(3, "run-1"))
+        assert thread_change(mut page, update)? == .Applied
+        assert positions(page) == [0u64, 3u64] && page.cursor.sequence == 101
+        assert response_kind(page.projection.items[1]) == .Answer
+    }
+}
+
+test "a stale history page cannot restore a blank hidden by a live deferred answer" {
+    let first = user_starts(2)
+    let starts = move first.projection.items
+    first.projection.items = [starts[1].clone()]
+    let page = read_thread("t", std.json.encode(first))?
+    let update = event_text(101, .ActivityItemUpdated(answered(3, "run-1")))?
+    assert thread_change(mut page, update)? == .Applied
+    let stale = final_history([starts[0].clone(), empty_answer(2, "run-1")])
+    assert prepend(mut page, "previous", stale)?
+    assert positions(page) == [0u64, 3u64, 1u64] && page.deferred.is_empty()
+}
+
+test "a deferred stream that ends blank can restore an older sibling" {
+    let first = user_starts(2)
+    first.projection.items = [first.projection.items[1].clone()]
+    let page = read_thread("t", std.json.encode(first))?
+    let update = event_text(101, .ActivityItemUpdated(growing_blank(3)))?
+    assert thread_change(mut page, update)? == .Applied && page.deferred.len() == 1
+    let part = raktar_messages.ActivityText { item_id: "reply-3", offset: 3, text: " ", complete: true }
+    assert thread_change(mut page, event_text(102, .ActivityTextAppended(part))?)? == .Refresh
+    assert page.cursor.sequence == 101 && page.deferred[0] == growing_blank(3)
+}
+
+test "a same run text edit remains live when it still counts as an answer" {
+    let page = plain_run()
+    page.projection.items.push(growing_blank(3))
+    assert thread_change(mut page, delta(101, 3, "answer-3"))? == .Applied
+    assert page.projection.items[1].body.streaming == .Some(false) && page.cursor.sequence == 101
+    assert page.projection.items[1].body.text == .Some(" \t b")
+}
+
+test "history that already contains an answer suppresses a visible blank before the matching socket event" {
+    let first = user_starts(1)
+    let start = first.projection.items[0].clone()
+    first.projection.items = [empty_answer(3, "run-1")]
+    let page = read_thread("t", std.json.encode(first))?
+    let answer = answered(2, "run-1")
+    let older = final_history([start, answer.clone()])
+    assert prepend(mut page, "previous", older)?
+    assert positions(page) == [0u64, 2u64] && page.cursor.sequence == 100
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(answer.clone()))?)? == .Applied
+    assert positions(page) == [0u64, 2u64] && page.cursor.sequence == 101
+}
+
+test "moving an answer between runs can expose a sibling in its original run" {
+    let data = user_starts(2)
+    data.has_older_items = false
+    data.older_page_token = .None
+    let starts = move data.projection.items
+    data.projection.items = [starts[0].clone(), answered(2, "run-1"), starts[1].clone(), empty_answer(3, "run-2")]
+    let page = read_thread("t", std.json.encode(data))?
+    let move_answer = event_text(101, .ActivityItemUpdated(answered(2, "run-2")))?
+    assert thread_change(mut page, move_answer)? == .Refresh
+    assert std.json.encode(page) == std.json.encode(data)
+}
+
+priv fn stopped_stream(status: raktar_messages.ActivityItemStatus) -> ServerOrder {
+    let first = user_starts(1)
+    let start = first.projection.items[0].clone()
+    let large = plan_row("large", 4, "x".repeat(raktar_wire.FIRST_PAGE_MAX_BYTES))
+    large.item_type = .Reasoning
+    large.run_id = .Some("run-1")
+    large.status = .Completed
+    first.projection.items = [large]
+    let original = final_history([start.clone(), growing_blank(3)])
+    let stopped = empty_answer(3, "run-1")
+    stopped.status = status
+    stopped.updated_at = 10
+    let replacement = first.clone()
+    replacement.cursor.sequence = 101
+    let older = final_history([start, empty_answer(2, "run-1"), stopped.clone()])
+    ServerOrder { first, updates: [stopped], original, replacement, older }
+}
+
+test "a stopped blank stream reveals an earlier blank even when the old history reply arrives last" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let states: Vec<raktar_messages.ActivityItemStatus> = [.Interrupted, .Failed, .Cancelled, .Completed]
+        for status in states {
+            let order = stopped_stream(status)
+            drive_order(order, 1)?
+            drive_order(order, 0)?
+        }
+    }
+}
+
+test "a stopped blank stays visible beside a real answer unless the blank completed" {
+    let states: Vec<raktar_messages.ActivityItemStatus> = [.Interrupted, .Failed, .Cancelled]
+    for status in states {
+        let page = plain_run()
+        page.projection.items.push(answered(2, "run-1"))
+        let stopped = empty_answer(3, "run-1")
+        stopped.status = status
+        assert thread_change(mut page, event_text(101, .ActivityItemUpdated(stopped.clone()))?)? == .Applied
+        assert positions(page) == [0u64, 2u64, 3u64] && page.projection.items[2] == stopped
+    }
+}
+
+test "a repeated row from history can be the first socket event for that reply" {
+    let (first, middle, _) = middle_reply(true)
+    let page = read_thread("t", std.json.encode(first))?
+    assert prepend(mut page, "previous", middle)?
+    let row = middle.items[40].clone()
+    let before = std.json.encode(page)
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(row))?)? == .Refresh
+    assert std.json.encode(page) == before
+}
+
+test "growth on a history row cannot hide a move or a change in blank visibility" {
+    let (first, middle, _) = middle_reply(true)
+    let page = read_thread("t", std.json.encode(first))?
+    assert prepend(mut page, "previous", middle)?
+    let row = middle.items[40].clone()
+    assert thread_change(mut page, grow_reply(mut row, .Chunk, 101)?)? == .Applied
+    let before = std.json.encode(page)
+    let moved = row.clone()
+    moved.ordinal = 45
+    let regrouped = row.clone()
+    regrouped.run_id = .Some("run-40")
+    for changed in [moved, regrouped, empty_answer(42, "run-41")] {
+        assert thread_change(mut page, event_text(102, .ActivityItemUpdated(changed.clone()))?)? == .Refresh
+        assert std.json.encode(page) == before && page.older_page_token == .Some("first")
+    }
+}

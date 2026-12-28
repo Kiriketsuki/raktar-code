@@ -1,0 +1,189 @@
+namespace raktar_client
+
+@derive(std.Json)
+priv struct Start { startup_token: str }
+
+@derive(std.Json)
+priv struct Renewal { session_token: str }
+
+priv fn request_start(mut client: Supervisor, now: Time) fails { Failure } {
+    let .Some(token) = client.local.startup else { fail .Cancelled }
+    let payload = std.json.encode(Start { startup_token: token.clone() })
+    client.stage = .Authenticating
+    on_active(mut client, .Start, post(START_PATH, payload, LOGIN_RETRY_MS)?, now)
+}
+
+priv fn request_pass(mut client: Supervisor, now: Time) fails { Failure } {
+    client.stage = .Authenticating
+    let limit = if client.entry.is_some() { REMOTE_MS } else { SETUP_MS }
+    on_active(mut client, .Pass, post(PASS_PATH, "{}", limit)?, now)
+}
+
+priv fn request_own(mut client: Supervisor, now: Time) fails { Failure } {
+    if has_job(client, .Own) { return }
+    let call = get(OWN_PATH, client.own_timeout)?
+    let renewed = false
+    for job in client.waiting { if job.work == .Own { renewed = true } }
+    let job = Job { id: 0, work: .Own, address: client.base.clone(), request: call, renewed }
+    queue_job(mut client, move job, now)
+}
+
+priv fn should_renew(client: Supervisor, now: Time) -> bool {
+    if client.entry.is_none() || has_job(client, .Renew) || denied_token(client).is_some() { return false }
+    let .Some(token) = client.token else { return false }
+    if client.renew_at is .Some(due) { return now.ms >= due }
+    token.expires <= now.seconds + RENEW_EARLY
+}
+
+priv fn request_renewal(mut client: Supervisor, now: Time) fails { Failure } {
+    if has_job(client, .Renew) { return }
+    let .Some(token) = client.token else { fail .NoCredential }
+    let body = std.json.encode(Renewal { session_token: token.value.clone() })
+    on_active(mut client, .Renew, post(RENEW_PATH, body, REMOTE_MS)?, now)
+}
+
+priv fn set_token(mut client: Supervisor, move token: Token) fails { Failure } {
+    client.token = .Some(token)
+    client.token_version += 1
+    client.renew_at = .None
+    client.session = .None
+    suspend_grants(mut client.streams)?
+    client.own_timeout = OWN_MS
+    let jobs = move client.jobs
+    client.jobs = []
+    for job in move jobs {
+        if job.work == .Own { continue }
+        if job.work is .Call(_) && !job.sent { client.waiting.push(move job) }
+        else { client.jobs.push(move job) }
+    }
+}
+
+priv fn renew_token(mut client: Supervisor, payload: str, now: Time)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let token = decode_token(payload, true, now.seconds)?
+    let .Some(active) = client.active.clone() else { fail .NoCredential }
+    let entry = save_renewal(client.store, active, token)?
+    active.token.token = token.value.clone()
+    active.token.expires_at = .Some(token.expires)
+    client.active = .Some(active)
+    client.entry = .Some(entry)
+    set_token(mut client, move token)?
+    if client.stage == .Online {
+        request_own(mut client, now)?
+        return
+    }
+    if client.waiting.is_empty() { return request_pass(mut client, now)? }
+    let held = move client.waiting
+    client.waiting = []
+    for job in held { queue_job(mut client, job.clone(), now) }
+}
+
+priv fn replay_calls(mut client: Supervisor, jobs: [Job], now: Time) {
+    let .Some(session) = client.session else { return }
+    let scopes = session.scopes.clone()
+    for job in jobs {
+        if !(job.work is .Call(_)) { continue }
+        if timed_out(job, now.ms) {
+            finish(mut client, job, .Failed(Refusal { reason: .Timeout }))
+            continue
+        }
+        if !permitted(job.request, scopes) {
+            finish(mut client, job, .Failed(Refusal { reason: .MissingScope }))
+            continue
+        }
+        let next = job.clone()
+        next.address = client.base.clone()
+        queue_job(mut client, move next, now)
+    }
+}
+
+priv fn accept_own(mut client: Supervisor, payload: str, now: Time) fails { Failure } {
+    let session = match try own_session(payload) {
+        .Ok(value) => value,
+        .Err(reason) => {
+            client.session = .None
+            suspend_grants(mut client.streams)?
+            fail reason
+        },
+    }
+    if client.session is .Some(previous) && previous.access_session_id != session.access_session_id {
+        suspend_grants(mut client.streams)?
+    }
+    grant_streams(mut client.streams, session.scopes, now.ms)?
+    client.session = .Some(session)
+    client.own_timeout = OWN_MS
+    let waiting = move client.waiting
+    let resend = move client.resend
+    client.waiting = []
+    client.resend = []
+    replay_calls(mut client, waiting, now)
+    replay_calls(mut client, resend, now)
+}
+
+priv fn retry_authorized(mut client: Supervisor, job: Job, now: Time) -> bool {
+    if client.entry.is_none() || job.renewed || denied_token(client).is_some() { return false }
+    let again = job.clone()
+    again.renewed = true
+    if job.version != client.token_version {
+        if client.session.is_none() { client.waiting.push(move again) }
+        else { replay_calls(mut client, [again], now) }
+        return true
+    }
+    if (try request_renewal(mut client, now)) is .Err(reason) {
+        failed_route(mut client, reason, now)
+        return true
+    }
+    client.waiting.push(move again)
+    true
+}
+
+priv fn renewal_failed(mut client: Supervisor, error: Refusal, now: Time) {
+    let held = move client.waiting
+    client.waiting = []
+    for job in held { finish(mut client, job, .Failed(error.clone())) }
+    let reason = error.reason
+    if client.token is .Some(token) {
+        if reason.temporary() || reason == .Storage {
+            let expired = now.seconds >= token.expires
+            let delay = if expired { EXPIRED_RETRY_MS } else { RENEW_RETRY_MS }
+            client.renew_at = .Some(now.ms + delay)
+            if !expired && client.stage != .Online && held.is_empty() {
+                if (try request_pass(mut client, now)) is .Err(problem) { failed_route(mut client, problem, now) }
+                return
+            }
+        } else if error.status != 0 {
+            let digest = raktar_crypto.sha256_hex(token.value)
+            client.denied.push(Denied { digest, reason })
+            if reason == .Revoked {
+                client.session = .None
+                if (try suspend_grants(mut client.streams)) is .Err(problem) {
+                    return failed_route(mut client, problem, now)
+                }
+            }
+        } else {
+            client.renew_at = .Some(now.ms + RENEW_RETRY_MS)
+        }
+    }
+    if client.stage != .Online { failed_route(mut client, reason, now) }
+}
+
+priv fn own_failed(mut client: Supervisor, error: Refusal, now: Time) {
+    if error.reason == .Timeout {
+        client.own_timeout = std.num.min(client.own_timeout * 2, MAX_OWN_MS)
+        if (try request_own(mut client, now)) is .Err(reason) { failed_route(mut client, reason, now) }
+        return
+    }
+    if error.reason == .Rejected && error.status == 0 {
+        if client.entry.is_none() { return failed_route(mut client, .Revoked, now) }
+        let repeated = false
+        for job in client.waiting { if job.work == .Own { repeated = true } }
+        if !repeated && denied_token(client).is_none() {
+            let .Ok(call) = try get(OWN_PATH, OWN_MS) else {
+                return failed_route(mut client, .InvalidRequest, now)
+            }
+            let job = Job { id: 0, work: .Own, address: client.base.clone(), request: call, version: client.token_version }
+            if retry_authorized(mut client, job, now) { return }
+        }
+    }
+    failed_route(mut client, error.reason, now)
+}

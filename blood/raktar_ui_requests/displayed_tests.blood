@@ -1,0 +1,159 @@
+namespace raktar_ui_requests
+
+test "send at the idle deadline never declines a card absent from the last paint" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 540.0, 560.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    editing(mut app.src, 0)
+    app.src.timeline.now = 1_499
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), "echo hello") && app.state.rows.is_empty()
+    app.src.timeline.now = 1_500
+    sent(app.state.send(app.src))
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "echo hello") && app.state.rows[0].actions == .Enabled
+}
+
+test "a timer refresh before layout does not add unseen cards to the decline plan" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 540.0, 660.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    refresh(mut scene, mut app)
+    editing(mut app.src, 200)
+    ask(mut app.src.timeline, "two", "held")?
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "echo hello") && !shows(scene, root(), "held")
+    app.src.timeline.now = 1_700
+    app.state.refresh(app.src)
+    assert app.state.rows.len() == 2 && !shows(scene, root(), "held")
+    let ticket = answer_id(app.state.send(app.src), "one")
+    sent(app.state.reply(app.src, ticket, .None))
+    assert app.state.rows[1].actions == .Enabled
+}
+
+test "the idle deadline permits a decline after the new card reaches the scene" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 540.0, 560.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    editing(mut app.src, 0)
+    app.src.timeline.now = 1_499
+    refresh(mut scene, mut app)
+    app.src.timeline.now = 1_500
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "echo hello")
+    let ticket = answer_id(app.state.send(app.src), "one")
+    sent(app.state.reply(app.src, ticket, .None))
+}
+
+test "a refresh before the first layout cannot authorize a decline" {
+    let state = Requests.new()
+    let src = source()?
+    state.refresh(src)
+    assert state.rows.len() == 1 && state.warn()
+    sent(state.send(src))
+    assert state.rows[0].actions == .Enabled
+}
+
+test "a refresh after layout cannot substitute a changed prompt for a painted card" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 540.0, 560.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "echo hello")
+    app.src.timeline.items[0].body.text = .Some("replacement")
+    app.state.refresh(app.src)
+    assert !shows(scene, root(), "replacement")
+    failure_notice(app.state.send(app.src), "request")
+    assert app.state.rows[0].actions == .Enabled
+}
+
+test "a switch before repaint cannot reuse a request id from a previous thread" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 540.0, 560.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    refresh(mut scene, mut app)
+    set_id(mut app.src, "another", false)
+    app.state.refresh(app.src)
+    assert app.state.send(app.src) is .Some(.Send { thread: key, .. }) && key == thread("another")
+    assert app.state.rows[0].actions == .Enabled
+}
+
+test "a request first supplied with send receives no decline" {
+    let state = Requests.new()
+    let src = source()?
+    sent(state.send(src))
+    assert state.rows.len() == 1 && state.rows[0].actions == .Enabled
+}
+
+test "a new card between paints cannot replace a displayed decline target" {
+    let state = Requests.new()
+    let src = source()?
+    paint_cards(mut state, src)
+    ask(mut src.timeline, "two", "not shown")?
+    let ticket = answer_id(state.send(src), "one")
+    sent(state.reply(src, ticket, .None))
+    assert state.rows[1].actions == .Enabled
+}
+
+test "send checks a displayed prompt against a newer source before it can decline" {
+    let state = Requests.new()
+    let src = source()?
+    paint_cards(mut state, src)
+    src.timeline.items[0].body.text = .Some("replacement")
+    failure_notice(state.send(src), "request")
+    assert state.rows[0].actions == .Enabled && state.rows[0].detail.plain() == "replacement"
+}
+
+test "a stale or busy update before send prevents a decline of a previously live card" {
+    for stale in [true, false] {
+        let state = Requests.new()
+        let src = source()?
+        paint_cards(mut state, src)
+        if stale { src.timeline.requests[0].answer_state = .Unavailable }
+        else { src.answering = ["one"] }
+        let effect = state.send(src)
+        assert effect is .Some(.Intent(.Notify(_)))
+        assert state.rows[0].actions is .Stale | .Disabled
+    }
+}
+
+test "a new edit during a decline holds the next request until its own idle deadline" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 540.0, 720.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    refresh(mut scene, mut app)
+    let ticket = answer_id(app.state.send(app.src), "one")
+    editing(mut app.src, 200)
+    app.src.draft = "Keep this draft"
+    app.src.timeline.now = 201
+    ask(mut app.src.timeline, "two", "new request")?
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), "new request") && app.state.reveal_in(app.src) == .Some(1_499)
+    app.src.timeline.now = 1_699
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), "new request")
+    app.src.timeline.now = 1_700
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "new request")
+    failure_notice(app.state.reply(app.src, ticket, .None), "changed")
+    assert app.src.draft == "Keep this draft"
+}
+
+test "send releases held cards once and blur releases the next arrival" {
+    let state = Requests.new()
+    let src = source()?
+    paint_cards(mut state, src)
+    editing(mut src, 200)
+    ask(mut src.timeline, "two", "held")?
+    paint_cards(mut state, src)
+    let ticket = answer_id(state.send(src), "one")
+    assert state.rows.len() == 2
+    ask(mut src.timeline, "three", "later")?
+    src.timeline.now = 201
+    state.refresh(src)
+    assert state.rows.len() == 2 && state.rows[1].id == "two"
+    src.focused = false
+    state.refresh(src)
+    assert state.rows.len() == 3
+    failure_notice(state.reply(src, ticket, .None), "new request")
+}

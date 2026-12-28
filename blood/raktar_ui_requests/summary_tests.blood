@@ -1,0 +1,59 @@
+namespace raktar_ui_requests
+
+test "a pending request outside the activity page still owns the wait" {
+    let src = source("https://example.test", "file_read")?
+    src.timeline.items = []
+    let state = Requests.new()
+    state.refresh(src)
+    assert state.rows.is_empty() && !state.warn()
+    assert state.waiting() is .Some(w) && w.request_id == "one" && w.kind == "File read" && w.created_at == 1
+    sent(state.send(src))
+    assert state.waiting() is .Some(w) && w.request_id == "one"
+}
+
+test "a newer unpaged request wins over an older visible card until it ends" {
+    let src = source()?
+    let later = src.timeline.requests[0].clone()
+    later.request_id = "other"
+    later.kind = .FileChange
+    later.created_at = 100
+    later.answer_state = .Unavailable
+    src.timeline.requests.push(move later)
+    let state = Requests.new()
+    state.refresh(src)
+    assert state.rows.len() == 1 && state.rows[0].id == "one" && state.warn()
+    assert state.waiting() is .Some(w) && w.request_id == "other" && w.kind == "File change" && w.created_at == 100
+    src.timeline.requests[1].status = .Expired
+    state.refresh(src)
+    assert state.waiting() is .Some(w) && w.request_id == "one"
+}
+
+test "the wait ignores records for another thread and local receipts even outside the page" {
+    let src = two_cards()?
+    let state = Requests.new()
+    src.timeline.requests[1].thread_id = "other"
+    state.refresh(src)
+    assert state.waiting() is .Some(w) && w.request_id == "one"
+    let event = state.rows[0].answer(.Approve)
+    let ticket = answer_id(state.handle(src, move event), "one", .Approve)
+    src.timeline.items = []
+    assert state.reply(src, ticket, .None) is .None
+    assert state.waiting() is .None
+}
+
+test "the wait follows record time across page changes and excludes final records" {
+    let src = two_cards()?
+    src.timeline.requests[0].created_at = 99
+    let state = Requests.new()
+    state.refresh(src)
+    assert state.waiting() is .Some(w) && w.request_id == "one"
+    src.timeline.items = []
+    state.refresh(src)
+    assert state.waiting() is .Some(w) && w.request_id == "one"
+    src.timeline.requests[0].status = .Resolved
+    state.refresh(src)
+    assert state.waiting() is .Some(w) && w.request_id == "two"
+    src.timeline.requests[1].status = .Cancelled
+    state.refresh(src)
+    assert state.waiting() is .None
+}

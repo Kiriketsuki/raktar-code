@@ -1,0 +1,241 @@
+namespace raktar_client
+
+priv fn send_thread_frame(mut client: Supervisor, stream: str, kind: raktar_wire.EnvelopeKind, payload: str, now: u64)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let socket = client.socket ?? fail Failure.NotConnected
+    let frame = wire_frame(stream, "thread", kind, payload) ?? fail Failure.InvalidReply
+    received(mut client, socket, frame, at(now))
+    assert client.state == .Connected
+}
+
+priv fn thread_stream(client: Supervisor) -> str fails { Failure } {
+    client.streams.status(.Thread("t")).id ?? fail Failure.NotConnected
+}
+
+priv fn send_thread_page(mut client: Supervisor, page: ThreadPage, now: u64)
+    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let topic = Topic.Thread("t")
+    let stream = thread_stream(client)?
+    send_thread_frame(mut client, stream, .Snapshot, std.json.encode(page), now)?
+    if client.streams.status(topic).phase == .WaitingForMarker {
+        send_thread_frame(mut client, stream, .Marker, "{}", now)?
+    }
+    assert client.streams.status(topic).phase == .Live
+    assert client.streams.status(topic).cursor == .Some(page.cursor)
+}
+
+priv fn watch_page(mut client: Supervisor, page: ThreadPage)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    client.streams.watch(.Thread("t"), 4)?
+    assert next_action(mut client, at(4))? is .Some(.Send(_))
+    send_thread_page(mut client, page, 4)?
+}
+
+priv fn pending_history(mut client: Supervisor) -> (u64, HttpJob)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    watch_page(mut client, sample_page(100))?
+    let ticket = client.older("t", at(5))?
+    let call = http_job(mut client, at(5))?
+    assert call.request.timeout_ms == 0 && call.request.url.ends_with("history?cursor=previous")
+    (ticket, call)
+}
+
+priv fn new_history(mut client: Supervisor, old: u64, stale: HttpJob, now: u64, token: str = "new")
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let generation = client.streams.status(.Thread("t")).generation
+    let fresh = sample_page(103)
+    fresh.older_page_token = .Some(token.clone())
+    send_thread_page(mut client, fresh, now)?
+    assert client.streams.status(.Thread("t")).generation > generation
+    assert find_job(client, stale.id).is_none()
+    let ticket = client.older("t", at(now))?
+    assert client.take(old) is .Some(.Failed(e)) && e.reason == .Cancelled
+    let active = http_job(mut client, at(now))?
+    assert active.request.url.ends_with("history?cursor=$token")
+    let prior = HistoryPage { items: [item("stale", 1)], has_older_items: false, next_cursor: .None }
+    reply(mut client, stale, std.json.encode(prior), at(now + 1))?
+    assert client.take(old).is_none() && client.take(ticket).is_none()
+    assert client.streams.thread("t") is .Some(p) && p.older_page_token == .Some(token.clone())
+    assert (try client.older("t", at(now + 1))) is .Err(.Duplicate)
+    let history = HistoryPage { items: [item("valid", 2)], has_older_items: false, next_cursor: .None }
+    reply(mut client, active, std.json.encode(history), at(now + 2))?
+    assert client.take(ticket) is .Some(.Done(.History(_)))
+    assert client.streams.thread("t") is .Some(p) && positions(p) == [2u64, 10u64] && p.cursor.sequence == 103
+}
+
+test "a bad delta releases unanswered history before the new snapshot can load another page" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let (ticket, call) = pending_history(mut client)?
+        let stream = thread_stream(client)?
+        send_thread_frame(mut client, stream, .Update, delta(101, 0), 6)?
+        assert subscription(client.streams, .Thread("t"))?.cursor.is_none()
+        assert next_action(mut client, at(7))? is .Some(.Send(_))
+        assert next_action(mut client, at(7))? is .Some(.Send(_))
+        new_history(mut client, ticket, call, 8)?
+    }
+}
+
+test "a returning reader passes the replay boundary with a pending history request" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let (ticket, call) = pending_history(mut client)?
+        let topic = Topic.Thread("t")
+        client.streams.release(topic, 6)?
+        assert next_action(mut client, at(6))? is .Some(.Send(_))
+        client.streams.watch(topic, 7)?
+        assert subscription(client.streams, topic)?.cursor is .Some(c) && c.sequence == 100
+        assert next_action(mut client, at(7))? is .Some(.Send(_))
+        new_history(mut client, ticket, call, 8)?
+    }
+}
+
+test "a replacement on a live subscription retires the previous generation even with an identical token" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let (ticket, call) = pending_history(mut client)?
+        new_history(mut client, ticket, call, 6, "previous")?
+    }
+}
+
+test "a full subscription or socket window can resume with new history" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for reason in ["window-full", "socket-window-full"] {
+            let client = live_local()?
+            let (ticket, call) = pending_history(mut client)?
+            let stream = thread_stream(client)?
+            send_thread_frame(mut client, stream, .Error, stream_error(reason), 6)?
+            assert client.streams.thread("t") is .Some(p) && p.cursor.sequence == 100
+            assert next_action(mut client, at(256))? is .Some(.Send(_))
+            new_history(mut client, ticket, call, 257)?
+        }
+    }
+}
+
+test "thread eviction cancels a page with no deadline even if no reader returns" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let (ticket, call) = pending_history(mut client)?
+        client.streams.release(.Thread("t"), 6)?
+        advance(mut client, at(300_006))?
+        assert client.streams.thread("t").is_none() && find_job(client, call.id).is_none()
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Cancelled
+    }
+}
+
+test "a replacement cancels old history held for session renewal" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_remote()?
+        let (ticket, call) = pending_history(mut client)?
+        refuse(mut client, call, .Unauthenticated, "expired-session", at(6))?
+        let renew = http_job(mut client, at(6))?
+        assert renew.name == "session-renewal" && client.waiting.len() == 1
+        send_thread_page(mut client, sample_page(103), 7)?
+        assert client.waiting.is_empty() && client.take(ticket) is .Some(.Failed(e)) && e.reason == .Cancelled
+        reply(mut client, renew, TOKEN, at(8))?
+        let own = http_job(mut client, at(8))?
+        reply(mut client, own, OWN, at(9))?
+        assert next_action(mut client, at(9))?.is_none()
+        let _ = client.older("t", at(10))?
+    }
+}
+
+test "a normal update and a marker without a replacement keep the current history job" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let (ticket, call) = pending_history(mut client)?
+        let topic = Topic.Thread("t")
+        client.streams.release(topic, 6)?
+        client.streams.watch(topic, 7)?
+        let stream = thread_stream(client)?
+        send_thread_frame(mut client, stream, .Update, delta(101, 3), 8)?
+        send_thread_frame(mut client, stream, .Marker, "{}", 9)?
+        assert (try client.older("t", at(10))) is .Err(.Duplicate)
+        let history = HistoryPage { items: [item("older", 5)], has_older_items: false, next_cursor: .None }
+        reply(mut client, call, std.json.encode(history), at(11))?
+        assert client.take(ticket) is .Some(.Done(.History(_)))
+        assert client.streams.thread("t") is .Some(p) && p.projection.items[1].body.text == .Some("a𐐷b")
+    }
+}
+
+test "a split replacement cancels history only after the last part and ignores a late refusal" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let (ticket, call) = pending_history(mut client)?
+        let socket = client.socket ?? fail Failure.NotConnected
+        let snapshot = raktar_wire.Envelope {
+            kind: .Snapshot, name: "thread", id: .Some(thread_stream(client)?), payload: std.json.encode(sample_page(103)),
+        }
+        let frames = raktar_wire.SnapshotFrames.with_limit(snapshot, "replacement", 256)?
+        assert frames.count() > 1
+        for i in 0..frames.count() {
+            assert find_job(client, call.id).is_some() && client.take(ticket).is_none()
+            received(mut client, socket, frames.frame(i)?, at(6))
+        }
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Cancelled
+        let next = client.older("t", at(7))?
+        refuse(mut client, call, .Unauthenticated, "invalid-session", at(8))?
+        assert client.state == .Connected && client.take(next).is_none()
+        assert http_job(mut client, at(9))?.id != call.id
+    }
+}
+
+test "a new snapshot leaves another thread with the same history token alone" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let (ticket, call) = pending_history(mut client)?
+        let other = Topic.Thread("another")
+        client.streams.watch(other, 6)?
+        assert next_action(mut client, at(6))? is .Some(.Send(_))
+        let stream = client.streams.status(other).id ?? fail Failure.NotConnected
+        let page = sample_page(100)
+        page.projection.thread.thread_id = "another"
+        page.projection.items[0].thread_id = "another"
+        send_thread_frame(mut client, stream, .Snapshot, std.json.encode(page), 6)?
+        send_thread_frame(mut client, stream, .Marker, "{}", 6)?
+        let pending = client.older("another", at(7))?
+        let active = http_job(mut client, at(7))?
+        assert find_job(client, call.id).is_some()
+        new_history(mut client, ticket, call, 8)?
+        assert (try client.older("another", at(11))) is .Err(.Duplicate)
+        let row = item("earlier", 4)
+        row.thread_id = "another"
+        let prior = HistoryPage { items: [row], next_cursor: .None, has_older_items: false }
+        reply(mut client, active, std.json.encode(prior), at(12))?
+        assert client.take(pending) is .Some(.Done(.History(_)))
+        assert client.streams.thread("another") is .Some(p) && positions(p) == [4u64, 10u64]
+    }
+}
+
+test "a reconnect can load history before the disconnected request answers" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let (ticket, call) = pending_history(mut client)?
+        let socket = client.socket ?? fail Failure.NotConnected
+        dropped(mut client, socket, .Break, at(6))
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Break
+        assert next_action(mut client, at(6))? is .Some(.Close(_))
+        let _ = resume_local(mut client, at(1006))?
+        assert next_action(mut client, at(1006))? is .Some(.Send(_))
+        send_thread_page(mut client, sample_page(103), 1007)?
+        let next = client.older("t", at(1008))?
+        let active = http_job(mut client, at(1008))?
+        let history = HistoryPage { items: [item("first", 2)], next_cursor: .None, has_older_items: false }
+        reply(mut client, call, std.json.encode(history), at(1009))?
+        assert client.take(next).is_none() && client.streams.thread("t") is .Some(p) && p.has_older_items
+        reply(mut client, active, std.json.encode(history), at(1010))?
+        assert client.take(next) is .Some(.Done(.History(_)))
+    }
+}
+
+test "deleting a thread cancels history without waiting for a new snapshot" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let (ticket, call) = pending_history(mut client)?
+        let stream = thread_stream(client)?
+        let event = event_text(101, .ThreadDeleted(raktar_messages.ThreadRef { thread_id: "t" }))?
+        send_thread_frame(mut client, stream, .Update, event, 6)?
+        assert client.streams.thread("t").is_none() && find_job(client, call.id).is_none()
+        assert client.take(ticket) is .Some(.Failed(e)) && e.reason == .Cancelled
+    }
+}

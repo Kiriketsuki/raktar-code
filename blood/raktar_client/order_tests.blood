@@ -1,0 +1,529 @@
+namespace raktar_client
+
+priv struct ServerOrder {
+    first: ThreadPage
+    updates: Vec<raktar_messages.ActivityItemRecord>
+    original: HistoryPage
+    replacement: ThreadPage
+    older: HistoryPage
+}
+
+priv fn user_starts(count: u64) -> ThreadPage {
+    let data = first_page(count, count, count)
+    data.cursor.sequence = 100
+    for i in 0..count {
+        data.projection.items[i].ordinal = i
+        data.projection.runs[i].ordinal = i
+    }
+    data
+}
+
+priv fn answered(ordinal: u64, run: str) -> raktar_messages.ActivityItemRecord {
+    let row = crossing_reply(ordinal)
+    row.run_id = .Some(run.clone())
+    row.body.streaming = .Some(false)
+    row.status = .Completed
+    row
+}
+
+priv fn empty_answer(ordinal: u64, run: str) -> raktar_messages.ActivityItemRecord {
+    let row = answered(ordinal, run)
+    row.body.text = .Some(" \t ")
+    row
+}
+
+priv fn final_history(rows: Vec<raktar_messages.ActivityItemRecord>) -> HistoryPage {
+    HistoryPage { items: rows.clone(), has_older_items: false, next_cursor: .None }
+}
+
+priv fn displaced_answer() -> ServerOrder {
+    let first = user_starts(3)
+    let starts = move first.projection.items
+    let notice = free_notice()
+    notice.ordinal = 3
+    let late = answered(5, "run-1")
+    first.projection.items = [notice.clone(), starts[2].clone()]
+    let original = final_history([starts[0].clone(), late.clone(), starts[1].clone()])
+    let replacement = first.clone()
+    replacement.cursor.sequence = 101
+    replacement.older_page_token = .Some("displaced")
+    replacement.projection.items = [starts[2].clone()]
+    let older = original.clone()
+    older.items.push(notice)
+    older.items.push(large_answer(4, "run-2"))
+    ServerOrder { first, updates: [late], original, replacement, older }
+}
+
+// A completed blank occupies a run position before the server hides it from both pages.
+priv fn filtered_answer(count: u64, first_run: bool) -> ServerOrder {
+    let first = user_starts(count)
+    let paged = count == 11
+    let starts = move first.projection.items
+    first.projection.items = []
+    first.has_older_items = paged
+    if !paged { first.older_page_token = .None }
+    for i in 0..count {
+        if !paged || i > 0 { first.projection.items.push(starts[i].clone()) }
+    }
+    first.projection.items.push(answered(count, "run-$count"))
+    let notice = free_notice()
+    notice.ordinal = count + 2
+    let late = answered(count + 3, if first_run { "run-1" } else { "run-2" })
+    let older = final_history([])
+    let replacement = first.clone()
+    replacement.cursor.sequence = 102
+    replacement.projection.items = []
+    if paged { older.items.push(starts[0].clone()) }
+    if paged && first_run { older.items.push(late.clone()) }
+    for row in first.projection.items {
+        replacement.projection.items.push(row.clone())
+        if row.run_id == late.run_id && row.body.role == .Some(.User) {
+            replacement.projection.items.push(late.clone())
+        }
+    }
+    replacement.projection.items.push(notice.clone())
+    ServerOrder { first, updates: [notice, late], original: older.clone(), replacement, older }
+}
+
+priv fn read_replacement(mut client: Supervisor, order: ServerOrder)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, raktar_wire.ErrorPayload } {
+    let topic = Topic.Thread("t")
+    for i in 0..2 {
+        let now = 10 + i
+        assert client.streams.status(topic).phase == .WaitingForSnapshot
+        let request = subscription(client.streams, topic)?
+        assert request.cursor.is_none() && request.wait_for_marker && request.stream_text
+        assert next_action(mut client, at(now))? is .Some(.Send(_))
+        assert next_action(mut client, at(now))? is .Some(.Send(_))
+        send_thread_page(mut client, order.replacement, now)?
+        if !order.replacement.has_older_items { break }
+        let ticket = client.older("t", at(now))?
+        let call = http_job(mut client, at(now))?
+        reply(mut client, call, std.json.encode(order.older), at(now))?
+        let result = client.take(ticket) ?? fail Failure.InvalidReply
+        if result is .Done(.History(_)) { break }
+        assert i == 0 && result is .Failed(err) && err.reason == .Cancelled
+    }
+    let all = client.streams.thread("t") ?? fail Failure.InvalidReply
+    assert client.streams.status(topic).phase == .Live && all.cursor == order.replacement.cursor
+    assert !all.has_older_items && all.older_page_token.is_none()
+    let expected = order.older.items.clone()
+    for row in order.replacement.projection.items { expected.push(row.clone()) }
+    assert std.json.encode(all.projection.items) == std.json.encode(expected)
+    assert next_action(mut client, at(12))?.is_none()
+}
+
+priv fn drive_order(order: ServerOrder, delivery: u64, early: bool = false)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, raktar_wire.ErrorPayload, raktar_messages.CodecError } {
+    let client = live_local()?
+    watch_page(mut client, order.first)?
+    let stream = thread_stream(client)?
+    let environment = client.streams.status(.Environment).id
+    if order.first.has_older_items {
+        let ticket = client.older("t", at(5))?
+        let call = http_job(mut client, at(5))?
+        let result = order.original.clone()
+        if early { result.items = [result.items[0].clone()] }
+        for i in 0..=order.updates.len() {
+            if i == delivery { reply(mut client, call, std.json.encode(result), at(6))? }
+            if i < order.updates.len() { push_row(mut client, stream, order.updates[i], 101 + i)? }
+        }
+        let outcome = client.take(ticket) ?? fail Failure.InvalidReply
+        if delivery > 0 {
+            assert outcome is .Failed(e) && e.reason == .Cancelled
+        } else { assert outcome is .Done(.History(_)) }
+        assert client.take(ticket).is_none()
+    } else {
+        for i in 0..order.updates.len() { push_row(mut client, stream, order.updates[i], 101 + i)? }
+    }
+    assert thread_stream(client)? != stream
+    read_replacement(mut client, order)?
+    assert client.streams.status(.Environment).id == environment
+}
+
+test "HTTP can precede the socket reply that displaces a large answer across a notice" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(displaced_answer(), 0)?
+    }
+}
+
+test "the socket can announce a displaced answer before the older page arrives" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(displaced_answer(), 1)?
+    }
+}
+
+test "a filtered blank keeps the notice last without any older page" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(filtered_answer(2, true), 0)?
+    }
+}
+
+test "a reply to the first visible run follows history that arrived before the notice" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(filtered_answer(11, false), 0)?
+    }
+}
+
+test "history between a notice and an answer keeps the notice after the last visible run" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(filtered_answer(11, false), 1)?
+    }
+}
+
+test "the first visible run can gain an answer while history is pending" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(filtered_answer(11, false), 2)?
+    }
+}
+
+test "a reply to the hidden run can reach history before either socket event" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(filtered_answer(11, true), 0)?
+    }
+}
+
+test "the reply to the hidden run can reach history just after the notice" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(filtered_answer(11, true), 1)?
+    }
+}
+
+test "the reply to the hidden run can reach the socket before history" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(filtered_answer(11, true), 2)?
+    }
+}
+
+test "history without the late answer can finish before the notice arrives" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(filtered_answer(11, true), 0, true)?
+    }
+}
+
+test "history without the late answer can finish between the notice and the reply" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(filtered_answer(11, true), 1, true)?
+    }
+}
+
+priv fn notice_at(ordinal: u64) -> raktar_messages.ActivityItemRecord {
+    let notice = free_notice()
+    notice.ordinal = ordinal
+    notice.item_id = "notice-$ordinal"
+    notice
+}
+
+// The second run has an invisible blank at ordinal 3. Only the history page contains the notice.
+priv fn older_notice(current: bool = false) -> ServerOrder {
+    let first = user_starts(12)
+    let starts = move first.projection.items
+    first.projection.items = []
+    for i in 2..12 {
+        starts[i].ordinal = i + 3
+        first.projection.items.push(starts[i].clone())
+    }
+    let late = answered(15, "run-1")
+    let older = final_history([starts[0].clone(), late.clone(), starts[1].clone(), answered(2, "run-2"), notice_at(4)])
+    let original = older.clone()
+    if !current { remove_at(mut original.items, 1) }
+    let replacement = first.clone()
+    replacement.cursor.sequence = 101
+    ServerOrder { first, updates: [late], original, replacement, older }
+}
+
+test "a held page reveals a notice after a reply to an unloaded run" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(older_notice(), 1)?
+    }
+}
+
+test "a current history page can reveal a notice after the socket reply" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(older_notice(true), 1)?
+    }
+}
+
+test "a notice that arrives in history before the socket reply also keeps its server position" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for current in [false, true] { drive_order(older_notice(current), 0)? }
+    }
+}
+
+test "a run update stays relevant until the last history page reveals a notice" {
+    let order = older_notice()
+    let middle = order.first.projection.items[0].clone()
+    remove_at(mut order.first.projection.items, 0)
+    let page = read_thread("t", std.json.encode(order.first))?
+    let update = event_text(101, .ActivityItemUpdated(order.updates[0].clone()))?
+    assert thread_change(mut page, update)? == .Applied
+    let partial = HistoryPage { items: [middle], has_older_items: true, next_cursor: .Some("last") }
+    assert prepend(mut page, "previous", partial)?
+    let before = std.json.encode(page)
+    assert !prepend(mut page, "last", order.original)?
+    assert std.json.encode(page) == before && page.deferred == order.updates
+}
+
+test "an older notice cannot hide a malformed run sequence after a live update" {
+    let order = older_notice()
+    let page = read_thread("t", std.json.encode(order.first))?
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(order.updates[0].clone()))?)? == .Applied
+    order.original.items.swap(0, 1)
+    let before = std.json.encode(page)
+    assert (try prepend(mut page, "previous", order.original)) is .Err(.InvalidReply)
+    assert std.json.encode(page) == before && page.deferred == order.updates
+}
+
+priv fn inserted_notice(other: bool) -> ServerOrder {
+    let first = user_starts(2)
+    first.older_page_token = .None
+    first.has_older_items = false
+    let starts = move first.projection.items
+    first.projection.items = [starts[0].clone(), answered(5, "run-1"), starts[1].clone(), answered(2, "run-2")]
+    let replacement = first.clone()
+    replacement.projection.items.push(notice_at(4))
+    replacement.cursor.sequence = 101
+    if other {
+        first.projection.items.push(notice_at(6))
+        replacement.projection.items.push(notice_at(6))
+    }
+    ServerOrder { first, updates: [notice_at(4)], original: final_history([]), replacement, older: final_history([]) }
+}
+
+test "a live notice takes its server position after a filtered blank" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(inserted_notice(false), 0)?
+    }
+}
+
+test "a second live notice keeps its server position relative to the first notice and run rows" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(inserted_notice(true), 0)?
+    }
+}
+
+priv fn reply_over_notice() -> (ThreadPage, HistoryPage) {
+    let first = user_starts(11)
+    let starts = move first.projection.items
+    first.projection.items = []
+    for i in 1..11 {
+        starts[i].ordinal = i + 1
+        first.projection.items.push(starts[i].clone())
+    }
+    let row = crossing_reply(12)
+    row.run_id = .Some("run-11")
+    first.projection.items.push(row)
+    (first, final_history([starts[0].clone(), notice_at(1)]))
+}
+
+priv fn grow_over_notice(chunks: bool)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, raktar_messages.CodecError } {
+    let (first, older) = reply_over_notice()
+    let client = live_local()?
+    watch_page(mut client, first)?
+    let stream = thread_stream(client)?
+    let ticket = client.older("t", at(5))?
+    let call = http_job(mut client, at(5))?
+    let row = first.projection.items[10].clone()
+    let text = row.body.text.clone() ?? fail Failure.InvalidReply
+    for i in 0..4 {
+        let offset = raktar_wire.utf16_units(text)
+        text.push("𐐷")
+        row.body.text = .Some(text.clone())
+        let update = if chunks {
+            std.json.encode(raktar_wire.TextUpdate {
+                cursor: .{ sequence: 101 + i },
+                text_chunk: .{ target_kind: .Message, target_id: "answer-12", offset, chunk: "𐐷", recorded_at: "10" },
+            })
+        } else { event_text(101 + i, .ActivityItemUpdated(row.clone()))? }
+        send_thread_frame(mut client, stream, .Update, update, 6)?
+    }
+    reply(mut client, call, std.json.encode(older), at(7))?
+    assert client.take(ticket) is .Some(.Done(.History(_)))
+    assert thread_stream(client)? == stream && client.streams.status(.Thread("t")).phase == .Live
+    let page = client.streams.thread("t") ?? fail Failure.InvalidReply
+    assert page.cursor.sequence == 104 && !page.has_older_items && page.older_page_token.is_none()
+    let expected = older.items.clone()
+    for start in first.projection.items { expected.push(start.clone()) }
+    expected[12] = row
+    assert std.json.encode(page.projection.items) == std.json.encode(expected)
+    assert next_action(mut client, at(8))?.is_none()
+}
+
+test "full text updates to a visible reply let the first history request load an older notice" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        grow_over_notice(false)?
+    }
+}
+
+test "text chunks on a visible reply let the first history request load an older notice" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        grow_over_notice(true)?
+    }
+}
+
+test "ordinary text growth cannot erase a previous change in position or blank visibility" {
+    for moved in [false, true] {
+        let (first, older) = reply_over_notice()
+        let row = first.projection.items[10].clone()
+        if moved { row.ordinal = 13 } else { first.projection.items[10] = empty_answer(12, "run-11") }
+        let page = read_thread("t", std.json.encode(first))?
+        assert thread_change(mut page, event_text(101, .ActivityItemUpdated(row))?)? == .Applied
+        assert thread_change(mut page, delta(102, 5, "answer-12"))? == .Applied
+        assert !prepend(mut page, "previous", older)?
+        assert page.has_older_items && page.older_page_token == .Some("previous")
+    }
+}
+
+priv fn middle_reply(notice: bool) -> (ThreadPage, HistoryPage, HistoryPage) {
+    let first = user_starts(41)
+    let starts = move first.projection.items
+    let large = plan_row("large", 44, "x".repeat(raktar_wire.FIRST_PAGE_MAX_BYTES))
+    large.item_type = .Reasoning
+    large.run_id = .Some("run-41")
+    large.status = .Completed
+    first.projection.items = [large]
+    let middle = HistoryPage { items: [], next_cursor: .Some("first"), has_older_items: true }
+    for i in 1..41 {
+        starts[i].ordinal = i + 1
+        middle.items.push(starts[i].clone())
+    }
+    let row = crossing_reply(42)
+    row.run_id = .Some("run-41")
+    middle.items.push(row)
+    if notice { middle.items.push(notice_at(43)) }
+    (first, middle, final_history([starts[0].clone(), notice_at(1)]))
+}
+
+priv fn grow_middle_reply(mode: Growth, notice: bool, edits: Option<Vec<str>> = .None)
+    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, raktar_messages.CodecError } {
+    let (first, middle, last) = middle_reply(notice)
+    if edits.is_some() { middle.items[40].updated_at = 10 }
+    let client = live_local()?
+    watch_page(mut client, first)?
+    let stream = thread_stream(client)?
+    let start = client.older("t", at(5))?
+    let request = http_job(mut client, at(5))?
+    reply(mut client, request, std.json.encode(middle), at(5))?
+    assert client.take(start) is .Some(.Done(.History(_)))
+    let ticket = client.older("t", at(6))?
+    let call = http_job(mut client, at(6))?
+    for i in 0..4 {
+        let update = if edits is .Some(values) {
+            middle.items[40].updated_at += 1
+            middle.items[40].body.text = .Some(values[i].clone())
+            event_text(101 + i, .ActivityItemUpdated(middle.items[40].clone()))?
+        } else { grow_reply(mut middle.items[40], mode, 101 + i)? }
+        send_thread_frame(mut client, stream, .Update, update, 7)?
+        assert thread_stream(client)? == stream && client.take(ticket).is_none()
+        let held = client.streams.thread("t") ?? fail Failure.InvalidReply
+        assert held.cursor.sequence == 101 + i && held.projection.items[40] == middle.items[40]
+        assert held.older_page_token == middle.next_cursor && held.has_older_items
+    }
+    reply(mut client, call, std.json.encode(last), at(8))?
+    assert client.take(ticket) is .Some(.Done(.History(_)))
+    let page = client.streams.thread("t") ?? fail Failure.InvalidReply
+    assert thread_stream(client)? == stream && client.streams.status(.Thread("t")).phase == .Live
+    assert page.cursor.sequence == 104 && !page.has_older_items && page.older_page_token.is_none()
+    let expected = last.items.clone()
+    for row in middle.items { expected.push(row.clone()) }
+    expected.push(first.projection.items[0].clone())
+    assert std.json.encode(page.projection.items) == std.json.encode(expected)
+    assert next_action(mut client, at(9))?.is_none()
+}
+
+test "full updates to a reply on the middle page keep the final history request" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for notice in [true, false] { grow_middle_reply(.Full, notice)? }
+    }
+}
+
+test "newer edits of the same length on the middle page keep the final history request" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for notice in [false, true] {
+            grow_middle_reply(.Full, notice, .Some(["Other", "Third", "Forth", "Fifth"]))?
+        }
+    }
+}
+
+test "newer edits that shorten a reply on the middle page keep the final history request" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for notice in [false, true] {
+            grow_middle_reply(.Full, notice, .Some(["Four", "Tri", "Go", "Y"]))?
+        }
+    }
+}
+
+test "a reply beside a notice on the middle page accepts chunks during the final load" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        grow_middle_reply(.Chunk, true)?
+    }
+}
+
+test "text append events keep both the middle page and the last pending request" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for notice in [true, false] { grow_middle_reply(.Append, notice)? }
+    }
+}
+
+test "a history page ahead of the first socket reply cannot turn a late insertion into a text edit" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        for same_time in [true, false] {
+            let order = displaced_answer()
+            let latest = order.original.items[1].clone()
+            if same_time { latest.body.text = .Some("Reply extended") }
+            else {
+                latest.updated_at += 1
+                latest.body.text = .Some("New")
+            }
+            order.original.items[1] = latest.clone()
+            order.older.items[1] = latest
+            order.replacement.cursor.sequence = 102
+            drive_order(order, 0)?
+        }
+    }
+}
+
+priv fn displaced_edit(text: str) -> ServerOrder {
+    let order = displaced_answer()
+    order.updates[0].updated_at = 10
+    let latest = order.updates[0].clone()
+    latest.body.text = .Some(text.clone())
+    order.updates.push(latest.clone())
+    order.original.items[1] = latest.clone()
+    order.older.items[1] = latest
+    order.replacement.cursor.sequence = 102
+    order
+}
+
+test "history with a replacement at the same time as the insertion restores the displaced answer" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(displaced_edit("New"), 0)?
+    }
+}
+
+test "a longer replacement that ends with the inserted reply still requires a fresh snapshot" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(displaced_edit("More Reply"), 0)?
+    }
+}
+
+test "a shorter reply in history can look like growth until the second socket event" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        drive_order(displaced_edit("Rep"), 0)?
+    }
+}
+
+test "a full row can extend the text from history at the same timestamp without a refresh" {
+    let (first, middle, _) = middle_reply(true)
+    let page = read_thread("t", std.json.encode(first))?
+    assert prepend(mut page, "previous", middle)?
+    let row = middle.items[40].clone()
+    row.body.text = .Some("Reply extended")
+    assert thread_change(mut page, event_text(101, .ActivityItemUpdated(row.clone()))?)? == .Applied
+    assert page.projection.items[40] == row && page.older_page_token == middle.next_cursor
+}

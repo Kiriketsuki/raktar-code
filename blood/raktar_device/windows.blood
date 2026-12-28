@@ -5,7 +5,7 @@ namespace raktar_device
 priv struct DataBlob { size: u32, data: u64 }
 
 @target(os: "windows")
-priv extern service Dpapi {
+priv shareable extern service Dpapi {
     fn locate(@ptr data: [u8], byte: i32, count: u64) -> u64 = "memchr";
     fn copy(@ptr mut bytes: [u8], address: u64, count: u64) -> u64 = "memcpy";
     fn wipe(address: u64, count: u64) -> u64 = "raktar_device_wipe";

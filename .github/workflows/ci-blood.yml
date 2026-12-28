@@ -116,10 +116,11 @@ jobs:
           # The sessions package adds 73 tests.
           # Run the ACP tests separately and in the workspace.
           # The host package adds 55 tests on Linux. The path package adds 57.
-          # The transport package adds 42 tests.
+          # The transport package adds 48 tests.
           # The core adds 132 tests.
           # The query package adds 77 tests.
-          # The device package adds 132 tests.
+          # The device package adds 139 tests.
+          # The client package adds 321 tests.
           # The view package adds 238 tests.
           # The stream package adds 65 tests.
           # The values package adds 45 tests.
@@ -137,12 +138,14 @@ jobs:
           query_tests=77
           tool_tests=91
           file_tests=61
-          device_tests=132
+          transport_tests=48
+          device_tests=139
+          client_tests=321
           view_tests=238
           stream_tests=65
           value_tests=45
           engine_tests=89
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + session_tests + host_tests + 57 + git_tests + 42 + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests + engine_tests))
+          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + session_tests + host_tests + 57 + git_tests + transport_tests + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests + engine_tests))
           run_tests() {
             local expected=$1
             shift
@@ -163,7 +166,7 @@ jobs:
           else
             # Count 129 guards, 19 parity tests, 29 approval tests and 30 archive tests.
             verification_tests=207
-            expected_tests=$((expected_tests + verification_tests + runtime_tests + acp_tests + provider_tests + onboarding_tests))
+            expected_tests=$((expected_tests + verification_tests + runtime_tests + acp_tests + provider_tests + onboarding_tests + client_tests))
             run_tests "$verification_tests" raktar_checks --slowest 24
             run_tests "$host_tests" raktar_host
             run_tests "$git_tests" raktar_git
@@ -186,7 +189,9 @@ jobs:
             expected_tests=$((expected_tests + helper_tests))
             run_tests "$helper_tests" raktar_tool_helper
             run_tests "$file_tests" raktar_files
+            run_tests "$transport_tests" raktar_transport
             run_tests "$device_tests" raktar_device
+            run_tests "$client_tests" raktar_client
             run_tests "$view_tests" raktar_view
             run_tests "$stream_tests" raktar_streams
             run_tests "$value_tests" raktar_values
@@ -197,7 +202,7 @@ jobs:
               package=${manifest%/*}
               if [ "$package" != raktar_ui_base ] && [ "$package" != raktar_shell ] &&
                  [ "$package" != raktar_ui_welcome ] && [ "$package" != raktar_ui_sidebar ] &&
-                 [ "$package" != raktar_ui_settings ]; then
+                 [ "$package" != raktar_ui_requests ] && [ "$package" != raktar_ui_settings ]; then
                 targets+=("$package")
               fi
             done
@@ -251,6 +256,7 @@ jobs:
             raktar_shell = 125
             raktar_ui_welcome = 69
             raktar_ui_sidebar = 95
+            raktar_ui_requests = 105
             raktar_ui_settings = 84
           }'
       - name: Check the tool helper over pipes and loopback HTTP on Linux
@@ -428,14 +434,15 @@ jobs:
           Test-BloodPackage raktar_host 63
           Test-BloodPackage raktar_paths 62
           Test-BloodPackage raktar_git 62
-          Test-BloodPackage raktar_transport 42
+          Test-BloodPackage raktar_transport 48
           Test-BloodPackage raktar_tool_helper 60
           Test-BloodPackage raktar_launch 44
           Test-BloodPackage raktar_core 132
           Test-BloodPackage raktar_queries 77
           Test-BloodPackage raktar_tools 91
           Test-BloodPackage raktar_files 59
-          Test-BloodPackage raktar_device 132
+          Test-BloodPackage raktar_device 139
+          Test-BloodPackage raktar_client 321
           Test-BloodPackage raktar_view 238
           Test-BloodPackage raktar_streams 65
           Test-BloodPackage raktar_values 45
@@ -450,6 +457,7 @@ jobs:
             raktar_shell = 124
             raktar_ui_welcome = 69
             raktar_ui_sidebar = 95
+            raktar_ui_requests = 105
             raktar_ui_settings = 84
           }
       - name: Check the tool helper over pipes and loopback HTTP on Windows

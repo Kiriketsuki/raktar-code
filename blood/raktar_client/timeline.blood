@@ -1,0 +1,226 @@
+namespace raktar_client
+
+priv struct RowKey {
+    ordinal: u64
+    id: str
+    run_id: Option<str>
+}
+
+// A page can start inside a run. Only rows in the same sequence have comparable positions.
+priv struct Boundary {
+    anchor_in_run: bool = false
+    grouped: Option<RowKey> = .None
+    standalone: Option<RowKey> = .None
+    earliest: Option<RowKey> = .None
+}
+
+priv fn row_key(row: raktar_messages.ActivityItemRecord) -> RowKey {
+    RowKey { ordinal: row.ordinal, id: row.item_id.clone(), run_id: row.run_id.clone() }
+}
+
+priv fn run_order(runs: [raktar_messages.RunRecord]) -> Map<str, u64> {
+    let order = Map.new<str, u64>()
+    for run in runs { order.insert(run.run_id.clone(), run.ordinal) }
+    order
+}
+
+priv fn omits_start(run: raktar_messages.RunRecord) -> bool {
+    run.status == .Queued || (run.status == .Cancelled && run.started_at.is_none())
+}
+
+priv fn omitted_by_run(row: raktar_messages.ActivityItemRecord, run: raktar_messages.RunRecord) -> bool {
+    let .Some(id) = row.run_id else { return false }
+    if id != run.run_id { return false }
+    if run.status == .Queued { return true }
+    omits_start(run) && row.item_type == .Message && row.body.role == .Some(.User) &&
+        row.body.message_id == .Some(run.user_message_id.clone())
+}
+
+priv fn omitted_activity(row: raktar_messages.ActivityItemRecord, runs: [raktar_messages.RunRecord]) -> bool {
+    let .Some(id) = row.run_id else { return false }
+    for run in runs {
+        if run.run_id == id { return omitted_by_run(row, run) }
+    }
+    false
+}
+
+priv fn remove_omitted(mut rows: Vec<raktar_messages.ActivityItemRecord>, run: raktar_messages.RunRecord) {
+    let held = move rows
+    rows = []
+    for row in move held {
+        if !omitted_by_run(row, run) { rows.push(move row) }
+    }
+}
+
+// History has no run records. Check the group boundaries now and the actual run order on prepend.
+priv fn page_order(keys: [RowKey]) -> Map<str, u64> {
+    let order = Map.new<str, u64>()
+    for i in 0..keys.len {
+        if keys[i].run_id is .Some(id) && order.lookup(id).is_none() { order.insert(id.clone(), i) }
+    }
+    order
+}
+
+priv fn position(a: u64, left: str, b: u64, right: str) -> Ordering {
+    if a == b { std.text.cmp(left, right) } else { a.cmp(b) }
+}
+
+@derive(Copy, Eq)
+priv enum ResponseKind { Other, Blank, Stopped, Answer }
+
+// The server assigns positions before it hides completed blanks in a run with an answer.
+priv fn response_kind(row: raktar_messages.ActivityItemRecord) -> ResponseKind {
+    if row.item_type != .Message || row.body.role != .Some(.Assistant) { return .Other }
+    if row.body.streaming == .Some(true) { return .Answer }
+    if row.body.text is .Some(text) && !raktar_messages.trim_text(text).is_empty() { return .Answer }
+    // A stopped stream can reveal earlier blanks. The server hides only completed blanks.
+    match row.status {
+        .Completed => .Blank,
+        .Interrupted | .Failed | .Cancelled => .Stopped,
+        _ => .Other,
+    }
+}
+
+priv fn collect_answers(rows: [raktar_messages.ActivityItemRecord], run: Option<str>, mut answered: Set<str>) {
+    for row in rows {
+        if run.is_some() && run != row.run_id { continue }
+        if row.run_id is .Some(id) && response_kind(row) == .Answer { let _ = answered.insert(id.clone()) }
+    }
+}
+
+priv fn hide_blanks(mut rows: Vec<raktar_messages.ActivityItemRecord>, answered: Set<str>) {
+    let kept = 0u64
+    for i in 0..rows.len() {
+        if rows[i].run_id is .Some(id) && answered.contains(id) && response_kind(rows[i]) == .Blank { continue }
+        if i != kept { rows.swap(i, kept) }
+        kept += 1
+    }
+    rows.truncate(kept)
+}
+
+// A reply outside the current page can hide blanks on either side of the history token.
+priv fn filter_responses(mut page: ThreadPage, run: Option<str> = .None) {
+    let answered = Set.new<str>()
+    collect_answers(page.projection.items, run, mut answered)
+    collect_answers(page.deferred, run, mut answered)
+    if answered.is_empty() { return }
+    hide_blanks(mut page.projection.items, answered)
+    hide_blanks(mut page.deferred, answered)
+}
+
+// Grouping only permutes run slots. Every run row newer than a notice needs a slot after it.
+// The server can hide a blank after grouping. An unchanged snapshot can confirm that order.
+priv fn missing_slots(visible: [raktar_messages.ActivityItemRecord], older: [RowKey]) -> bool {
+    let first = for i in 0..visible.len {
+        if visible[i].run_id.is_none() { break i }
+    } else { return false }
+    let notice = visible[first]
+    let grouped = [key.clone() for key in older if key.run_id.is_some() &&
+        position(key.ordinal, key.id, notice.ordinal, notice.item_id) is .Greater]
+    if grouped.is_empty() { return false }
+    for row in visible {
+        if row.run_id.is_some() { grouped.push(row_key(row)) }
+    }
+    grouped.sort_by { a, b => position(a.ordinal, a.id, b.ordinal, b.id) }
+    let i = visible.len
+    let slots = 0u64
+    while i > 0 {
+        i -= 1
+        let row = visible[i]
+        if row.run_id.is_some() {
+            slots += 1
+            continue
+        }
+        let next = grouped[grouped.len() - slots - 1]
+        if position(next.ordinal, next.id, row.ordinal, row.item_id) is .Greater { return true }
+    }
+    false
+}
+
+priv fn item_order(a: raktar_messages.ActivityItemRecord, b: raktar_messages.ActivityItemRecord) -> Ordering {
+    position(a.ordinal, a.item_id, b.ordinal, b.item_id)
+}
+
+priv fn group_order(a: str, b: str, order: Map<str, u64>) -> Ordering {
+    position(order.lookup(a) ?? 0, a, order.lookup(b) ?? 0, b)
+}
+
+priv fn precedes(a: RowKey, b: RowKey, order: Map<str, u64>) -> bool {
+    if a.run_id is .Some(left) && b.run_id is .Some(right) && left != right {
+        return group_order(left, right, order) is .Less
+    }
+    position(a.ordinal, a.id, b.ordinal, b.id) is .Less
+}
+
+priv fn advance_edge(mut edge: Boundary, key: RowKey, order: Map<str, u64>) -> bool {
+    if key.run_id.is_some() {
+        if edge.grouped is .Some(next) && !precedes(key, next, order) { return false }
+        edge.grouped = .Some(key.clone())
+    } else {
+        if edge.standalone is .Some(next) && !precedes(key, next, order) { return false }
+        edge.standalone = .Some(key.clone())
+    }
+    true
+}
+
+priv fn checked_boundary(keys: [RowKey], order: Map<str, u64>, next: Boundary = Boundary {})
+    -> Boundary fails { Failure } {
+    let edge = next.clone()
+    if keys.len > 0 { edge.anchor_in_run = keys[0].run_id.is_some() }
+    let seen = Set.new<str>()
+    let i = keys.len
+    while i > 0 {
+        i -= 1
+        let key = keys[i]
+        if !seen.insert(key.id.clone()) { fail .InvalidReply }
+        if key.run_id is .Some(id) && order.lookup(id).is_none() { fail .InvalidReply }
+        if !advance_edge(mut edge, key, order) { fail .InvalidReply }
+        if edge.earliest is .Some(first) && !(position(key.ordinal, key.id, first.ordinal, first.id) is .Less) {
+            continue
+        }
+        edge.earliest = .Some(key.clone())
+    }
+    edge
+}
+
+// Only run rows change slots. Swap the rows in place to avoid copies of message text.
+priv fn group_rows(mut rows: Vec<raktar_messages.ActivityItemRecord>, order: Map<str, u64>) {
+    let slots = [i for i in 0..rows.len() if rows[i].run_id.is_some()]
+    let sources = slots.clone()
+    sources.sort_by { a, b =>
+        let left = rows[a].run_id ?? ""
+        let right = rows[b].run_id ?? ""
+        if left == right { item_order(rows[a], rows[b]) } else { group_order(left, right, order) }
+    }
+    let target = [i for i in 0..rows.len()]
+    for i in 0..slots.len() { target[sources[i]] = slots[i] }
+    for i in slots {
+        while target[i] != i {
+            let to = target[i]
+            rows.swap(i, to)
+            target.swap(i, to)
+        }
+    }
+}
+
+priv fn order_rows(mut rows: Vec<raktar_messages.ActivityItemRecord>, order: Map<str, u64>) {
+    rows.sort_by { a, b => item_order(a, b) }
+    if !order.is_empty() { group_rows(mut rows, order) }
+}
+
+priv fn update_item(mut rows: Vec<raktar_messages.ActivityItemRecord>, item: raktar_messages.ActivityItemRecord,
+    runs: [raktar_messages.RunRecord]) {
+    let earlier = false
+    for i in 0..rows.len() {
+        if rows[i].item_id == item.item_id {
+            let moved = rows[i].ordinal != item.ordinal || rows[i].run_id != item.run_id
+            rows[i] = item.clone()
+            if moved { order_rows(mut rows, run_order(runs)) }
+            return
+        }
+        if item_order(rows[i], item) is .Greater { earlier = true }
+    }
+    rows.push(item.clone())
+    if earlier { order_rows(mut rows, run_order(runs)) }
+    else if item.run_id.is_some() { group_rows(mut rows, run_order(runs)) }
+}

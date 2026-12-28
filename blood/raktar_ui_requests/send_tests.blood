@@ -1,0 +1,209 @@
+namespace raktar_ui_requests
+
+priv fn two_cards() -> RequestSource fails { std.json.Bad } {
+    let src = source()?
+    ask(mut src.timeline, "two", "another")?
+    src
+}
+
+priv fn editing(mut src: RequestSource, at: i64) {
+    src.focused = true
+    src.changed_at = .Some(at)
+    src.timeline.now = at
+}
+
+priv fn sent(effect: Option<RequestEffect>) {
+    assert effect is .Some(.Send { thread: key, text: "Change direction" }) && key == thread()
+}
+
+test "only new cards wait for a full idle interval after the last change" {
+    let state = Requests.new()
+    let src = source()?
+    editing(mut src, 100)
+    src.timeline.now = 1_599
+    state.refresh(src)
+    assert state.rows.is_empty() && !state.warn() && state.reveal_in(src) == .Some(1)
+    editing(mut src, 1_599)
+    src.timeline.now = 3_098
+    state.refresh(src)
+    assert state.rows.is_empty()
+    src.timeline.now = 3_099
+    state.refresh(src)
+    assert state.rows.len() == 1 && state.warn() && state.reveal_in(src) is .None
+    editing(mut src, 3_100)
+    ask(mut src.timeline, "two", "second")?
+    state.refresh(src)
+    assert state.rows.len() == 1 && state.rows[0].id == "one" && state.warn()
+    src.focused = false
+    state.refresh(src)
+    assert state.rows.len() == 2 && state.reveal_in(src) is .None
+}
+
+test "send reveals a held request without sending an answer to it" {
+    let state = Requests.new()
+    let src = source()?
+    editing(mut src, 100)
+    paint_cards(mut state, src)
+    assert !state.warn()
+    sent(state.send(src))
+    assert state.rows.len() == 1 && state.rows[0].actions == .Enabled && state.warn()
+    state.refresh(src)
+    assert state.rows.len() == 1
+}
+
+test "send snapshots only visible live cards before it reveals held cards" {
+    let state = Requests.new()
+    let src = two_cards()?
+    src.timeline.requests[1].answer_state = .Unavailable
+    paint_cards(mut state, src)
+    editing(mut src, 200)
+    ask(mut src.timeline, "held", "held")?
+    paint_cards(mut state, src)
+    assert state.rows.len() == 2 && state.rows[1].actions == .Stale
+    let ticket = answer_id(state.send(src), "one")
+    assert state.rows.len() == 3 && state.rows[2].actions == .Enabled
+    sent(state.reply(src, ticket, .None))
+    assert state.rows[0].state == .Cancelled && state.rows[2].state == .Waiting
+}
+
+test "each decline waits for its own reply before the next decline or the message" {
+    let state = Requests.new()
+    let src = two_cards()?
+    paint_cards(mut state, src)
+    let first = answer_id(state.send(src), "one")
+    assert state.rows[0].actions == .Disabled
+    assert state.reply(src, first + 9, .None) is .None
+    src.timeline.items[0].status = .Cancelled
+    src.timeline.requests[0].status = .Resolved
+    src.timeline.requests[0].decision = .Some(.Decline)
+    let second = answer_id(state.reply(src, first, .None), "two")
+    assert state.reply(src, first, .None) is .None
+    sent(state.reply(src, second, .None))
+    assert state.reply(src, second, .None) is .None
+    assert !state.warn()
+}
+
+test "a second send cannot start another decline sequence" {
+    let state = Requests.new()
+    let src = source()?
+    paint_cards(mut state, src)
+    let first = answer_id(state.send(src), "one")
+    failure_notice(state.send(src), "previous message")
+    assert state.rows[0].actions == .Disabled
+    sent(state.reply(src, first, .None))
+    assert state.reply(src, first, .None) is .None
+}
+
+test "a refused second decline keeps the draft and the first decline" {
+    let state = Requests.new()
+    let src = two_cards()?
+    paint_cards(mut state, src)
+    let first = answer_id(state.send(src), "one")
+    let second = answer_id(state.reply(src, first, .None), "two")
+    failure_notice(state.reply(src, second, .Some("Another person answered.")), "Another person answered.")
+    assert src.draft == "Change direction"
+    assert state.rows[0].state == .Cancelled && state.rows[1].actions == .Enabled
+    paint_cards(mut state, src)
+    let retry = answer_id(state.send(src), "two")
+    sent(state.reply(src, retry, .None))
+}
+
+test "an answer in progress blocks send before the first decline and while a decline waits" {
+    for before in [true, false] {
+        let state = Requests.new()
+        let src = two_cards()?
+        paint_cards(mut state, src)
+        if before {
+            src.answering = ["two"]
+            failure_notice(state.send(src), "answer")
+        } else {
+            let first = answer_id(state.send(src), "one")
+            src.answering = ["two"]
+            failure_notice(state.reply(src, first, .None), "answer")
+            assert state.rows[0].state == .Cancelled
+        }
+        assert src.draft == "Change direction" && state.rows[1].actions == .Disabled
+    }
+}
+
+test "a new request in view blocks the message even if it ends before the reply" {
+    let state = Requests.new()
+    let src = source()?
+    paint_cards(mut state, src)
+    let first = answer_id(state.send(src), "one")
+    ask(mut src.timeline, "late", "new command")?
+    state.refresh(src)
+    src.timeline.items[1].status = .Cancelled
+    src.timeline.requests[1].status = .Cancelled
+    failure_notice(state.reply(src, first, .None), "new request")
+    assert src.draft == "Change direction"
+}
+
+test "a late request outside the snapshot receives no answer and cannot block the message" {
+    let state = Requests.new()
+    let src = source()?
+    paint_cards(mut state, src)
+    let first = answer_id(state.send(src), "one")
+    sent(state.reply(src, first, .None))
+    ask(mut src.timeline, "late", "new")?
+    state.refresh(src)
+    assert state.rows[1].actions == .Enabled
+}
+
+test "editing the draft during declines prevents delivery even after undo" {
+    let state = Requests.new()
+    let src = two_cards()?
+    paint_cards(mut state, src)
+    let first = answer_id(state.send(src), "one")
+    src.draft = "Keep this instead"
+    state.refresh(src)
+    src.draft = "Change direction"
+    failure_notice(state.reply(src, first, .None), "changed")
+    assert state.rows[1].actions == .Enabled
+}
+
+test "navigation before a decline sends to the original thread and declines nothing" {
+    let state = Requests.new()
+    let src = source()?
+    paint_cards(mut state, src)
+    let plan = state.prepare(src)
+    src.timeline = raktar_view.TimelineInput { key: thread("elsewhere"), now: 200 }
+    src.draft = "New text"
+    sent(state.start(src, move plan))
+    assert src.draft == "New text" && state.rows.is_empty()
+}
+
+test "navigation during declines cancels delivery silently even if the person returns" {
+    let state = Requests.new()
+    let src = two_cards()?
+    paint_cards(mut state, src)
+    let first = answer_id(state.send(src), "one")
+    let other = source()?
+    other.timeline = raktar_view.TimelineInput { key: thread("another"), now: 200 }
+    state.refresh(other)
+    state.refresh(src)
+    assert state.reply(src, first, .None) is .None
+    assert src.draft == "Change direction" && state.rows[1].actions == .Enabled
+}
+
+test "a missing scope cannot send declines and a stale card does not count" {
+    let state = Requests.new()
+    let src = source()?
+    src.machine.scopes = .None
+    paint_cards(mut state, src)
+    failure_notice(state.send(src), "permission")
+    src.machine = machine()
+    src.timeline.requests[0].answer_state = .Unavailable
+    paint_cards(mut state, src)
+    sent(state.send(src))
+}
+
+test "loss of a live path during a decline stops the next answer" {
+    let state = Requests.new()
+    let src = two_cards()?
+    paint_cards(mut state, src)
+    let first = answer_id(state.send(src), "one")
+    src.timeline.requests[1].answer_state = .Unavailable
+    failure_notice(state.reply(src, first, .None), "request")
+    assert state.rows[1].actions == .Stale
+}

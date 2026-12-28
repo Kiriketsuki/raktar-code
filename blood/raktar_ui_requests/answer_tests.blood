@@ -1,0 +1,107 @@
+namespace raktar_ui_requests
+
+priv fn answer_id(effect: Option<RequestEffect>, id: str, decision: Decision = .Decline) -> u64 {
+    let .Some(.Answer { ticket, command }) = effect else {
+        assert false
+        return 0
+    }
+    assert command.environment_id == "local"
+    assert command.body is .AnswerRequest { thread_id: "t", request_id: key, decision: choice } &&
+        key == id && (choice == .Approve) == (decision == .Approve)
+    ticket
+}
+
+priv fn failure_notice(effect: Option<RequestEffect>, contains: str) {
+    assert effect is .Some(.Intent(.Notify(n))) && n.message.contains(contains)
+}
+
+test "an answer changes only its request and duplicate replies have no effect" {
+    let src = source()?
+    ask(mut src.timeline, "two", "other")?
+    let state = Requests.new()
+    state.refresh(src)
+    let event = state.rows[0].answer(.Approve)
+    let ticket = answer_id(state.handle(src, event.clone()), "one", .Approve)
+    assert state.rows[0].actions == .Disabled && state.rows[1].actions == .Enabled
+    assert state.handle(src, move event) is .None
+    assert state.reply(src, ticket, .None) is .None
+    assert state.rows[0].state == .Completed && state.rows[0].detail.plain() == "echo hello"
+    assert state.rows[1].actions == .Enabled
+    assert state.reply(src, ticket, .Some("old reply")) is .None
+    let second = answer_id(state.handle(src, state.rows[1].answer(.Decline)), "two")
+    assert state.reply(src, second, .None) is .None
+    assert state.rows[1].state == .Cancelled && !state.warn()
+}
+
+test "a pending answer has no timeout and a failure permits an explicit retry" {
+    let src = source()?
+    let state = Requests.new()
+    state.refresh(src)
+    let first = answer_id(state.handle(src, state.rows[0].answer(.Approve)), "one", .Approve)
+    src.timeline.now = 10_000_000
+    state.refresh(src)
+    assert state.rows[0].actions == .Disabled
+    let failure = state.reply(src, first, .Some("Connection unavailable"))
+    failure_notice(failure, "Connection unavailable")
+    assert failure is .Some(.Intent(.Notify(n))) && n.copy is .Reason("Connection unavailable")
+    assert state.rows[0].actions == .Enabled
+    let second = answer_id(state.handle(src, state.rows[0].answer(.Decline)), "one")
+    assert first != second
+    assert state.reply(src, first, .None) is .None && state.rows[0].actions == .Disabled
+    assert state.reply(src, second, .None) is .None && state.rows[0].state == .Cancelled
+}
+
+test "a queued press cannot answer after a scope or content change before the redraw" {
+    let src = source()?
+    let state = Requests.new()
+    state.refresh(src)
+    let first = state.rows[0].answer(.Approve)
+    src.machine.scopes = .Some([raktar_view.STATE_READ])
+    assert state.handle(src, first.clone()) is .None
+    assert state.rows[0].actions == .Disabled
+    src.machine = machine()
+    state.refresh(src)
+    assert state.handle(src, first.clone()) is .None
+    let next = state.rows[0].answer(.Approve)
+    src.timeline.items[0].body.text = .Some("replace all")
+    assert state.handle(src, move next) is .None
+    assert state.rows[0].detail.plain() == "replace all"
+}
+
+test "a waiting request with no answer path has no action even after a late click" {
+    let src = source()?
+    let state = Requests.new()
+    state.refresh(src)
+    let decline = state.rows[0].answer(.Decline)
+    src.timeline.requests[0].answer_state = .Unavailable
+    src.timeline.requests[0].unavailable_reason = .Some("Closed")
+    assert state.handle(src, move decline) is .None
+    assert state.rows[0].actions == .Stale && !state.warn()
+    assert state.handle(src, state.rows[0].answer(.Approve)) is .None
+}
+
+test "a repeated id in a new thread cannot reuse a press or receive the former reply" {
+    let src = source()?
+    let state = Requests.new()
+    state.refresh(src)
+    let press = state.rows[0].answer(.Approve)
+    let ticket = answer_id(state.handle(src, press.clone()), "one", .Approve)
+    src.timeline.key = thread("other")
+    src.timeline.items[0].thread_id = "other"
+    src.timeline.requests[0].thread_id = "other"
+    assert state.handle(src, move press) is .None
+    assert state.rows[0].actions == .Enabled
+    assert state.reply(src, ticket, .None) is .None
+    assert state.rows[0].state == .Waiting && state.rows[0].actions == .Enabled
+}
+
+test "each server refusal keeps the pending prompt and shows its reason without a retry" {
+    let src = source()?
+    let state = Requests.new()
+    state.refresh(src)
+    for reason in ["unknown-request", "request-not-pending", "answer-unavailable", "scope-denied", "invalid-request"] {
+        let ticket = answer_id(state.handle(src, state.rows[0].answer(.Decline)), "one")
+        failure_notice(state.reply(src, ticket, .Some(reason.clone())), reason)
+        assert state.rows[0].actions == .Enabled && state.rows[0].detail.plain() == "echo hello"
+    }
+}

@@ -1,0 +1,51 @@
+namespace raktar_ui_requests
+
+test "the view maps a live request and the exact answering thread to a typed command" {
+    let data = sample()?
+    let row = input(data)
+    let card = raktar_view.approval_card(row, machine())
+    assert card.actions == .Enabled && card.kind == .Command
+    assert card.detail.plain() == "echo hello"
+    let answer = raktar_view.answer_request(row, machine(), .Approve)
+    assert answer is .Some(cmd) && cmd.environment_id == "local" &&
+        cmd.body is .AnswerRequest { thread_id: "t", request_id: "one", decision: .Approve }
+}
+
+test "the view keeps the reason separate from a file read address" {
+    let row = input(sample("https://example.test/log", "file_read")?)
+    row.body.reason = .Some("Read the log")
+    let card = raktar_view.approval_card(row, machine())
+    assert card.detail.plain() == "https://example.test/log"
+    assert card.reason.plain() == "Read the log"
+}
+
+test "a missing server connection does not remove a live answer path" {
+    let server = machine()
+    server.connection = .Reconnecting
+    let row = input(sample()?)
+    assert raktar_view.approval_card(row, server).actions == .Enabled
+    assert raktar_view.answer_request(row, server, .Decline) is .Some(_)
+}
+
+test "a file change preserves paths before the command" {
+    let row = input(sample("run tool", "file_change")?)
+    row.body.changed_files = ["inside", "../outside", "~/x", "file.txt:hidden"]
+    row.body.paths_unknown = true
+    let card = raktar_view.approval_card(row, machine())
+    assert card.paths_unknown
+    assert card.detail.plain() == "inside\n../outside\n~/x\nfile.txt:hidden\nrun tool"
+}
+
+test "the view distinguishes a joiner in an emoji from a hidden joiner in prose" {
+    let joiner = std.json.decode<str>(r#""\u200d""#)?
+    let text = raktar_view.safe_text("a\n$joiner b 👩‍💻")
+    assert text.plain() == "a\nU+200D b 👩‍💻"
+}
+
+test "the view shows each control by name but keeps line feeds and tabs" {
+    let controls = std.json.decode<str>(r#""\r\b\u001b\u0000\u000b\u0085\u2028\u2029\u200b\u202e\u034f\uDB40\uDC72""#)?
+    let text = raktar_view.safe_text("a\n\t${controls}b")
+    assert text.plain() == "a\n\t\\r\\b\\eU+0000U+000BU+0085U+2028U+2029U+200BU+202EU+034FU+E0072b"
+    assert text.spans[0] is .Literal("a\n\t")
+    assert text.spans[1] is .Escape(_)
+}

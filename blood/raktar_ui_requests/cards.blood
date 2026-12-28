@@ -1,0 +1,82 @@
+namespace raktar_ui_requests
+
+priv const GAP: f32 = raktar_ui_base.SPACE_MEDIUM
+priv const PAD: f32 = raktar_ui_base.SPACE_LARGE
+priv const ACTION_WIDTH: f32 = 190.0
+priv const WARNING: str = "A message declines the visible live requests and gives the agent a new direction."
+priv const UNKNOWN_PATHS: str = "The server could not read one or more paths of this change."
+priv const STALE: str = "The agent connection is gone. Stop or restart the run before you answer."
+
+priv fn label<Msg>(mut v: ui.View<Msg>, key: str, value: str, ink: u32, size: raktar_ui_base.TypeSize = .Body) {
+    let style = v.style(ui.Style { font: raktar_ui_base.font(size), color: .Some(raktar_ui_base.color(ink)) })
+    v.text_box(key, value, .Fill, .Hug, style)
+    if size == .Heading { v.describe_heading() }
+}
+
+pub fn composer_warning<Msg>(mut v: ui.View<Msg>, key: str, state: Requests, p: raktar_ui_base.Palette) {
+    if state.warn() { label(mut v, key, WARNING, p.warning) }
+}
+
+priv fn buttons<Msg: std.Storable>(mut v: ui.View<Msg>, row: RequestRow, p: raktar_ui_base.Palette,
+    stacked: bool, send: fn(RequestEvent) -> Msg) {
+    let disabled = row.actions != .Enabled
+    let allow = raktar_ui_base.Button { kind: .Primary, disabled, fill: stacked }
+    let deny = raktar_ui_base.Button { disabled, fill: stacked }
+    raktar_ui_base.button(mut v, "approve", "Approve", p, send(row.answer(.Approve)), allow)
+    raktar_ui_base.button(mut v, "decline", "Decline", p, send(row.answer(.Decline)), deny)
+}
+
+priv fn actions<Msg: std.Storable>(mut v: ui.View<Msg>, row: RequestRow, width: f32, p: raktar_ui_base.Palette,
+    send: fn(RequestEvent) -> Msg) {
+    if row.actions == .Stale {
+        label(mut v, "stale", STALE, p.warning)
+        return
+    }
+    if !(row.actions is .Enabled | .Disabled) { return }
+    let box = ui.Box { gap: GAP }
+    if width < ACTION_WIDTH {
+        v.col("actions", box) { mut v => buttons(mut v, row, p, true, send) }
+    } else {
+        v.row("actions", box) { mut v => buttons(mut v, row, p, false, send) }
+    }
+}
+
+priv fn status<Msg>(mut v: ui.View<Msg>, state: RowState, p: raktar_ui_base.Palette) {
+    let (name, ink) = match state {
+        .Waiting => return,
+        .Completed => ("Completed", p.success),
+        .Cancelled => ("Cancelled", p.muted),
+        .Failed => ("Failed", p.danger),
+        .Interrupted => ("Interrupted", p.warning),
+    }
+    label(mut v, "state", name, ink, .Caption)
+}
+
+pub fn request_row<Msg: std.Storable>(mut v: ui.View<Msg>, row: RequestRow, width: f32,
+    p: raktar_ui_base.Palette, send: fn(RequestEvent) -> Msg) {
+    let waiting = row.state == .Waiting
+    let bg = if waiting { p.panel } else { p.canvas }
+    let style = v.style(ui.Style { bg: .Some(raktar_ui_base.color(bg)), radius: raktar_ui_base.RADIUS_PANEL })
+    let inset = if waiting { PAD } else { GAP }
+    let room = ui.nonneg_f32(width - inset - inset)
+    let box = ui.Box { style, gap: GAP, w: .Fixed(width), pad: ui.Insets.all(inset) }
+    v.col(row.key(), box) { mut v =>
+        label(mut v, "kind", row.kind, p.text, .Heading)
+        status(mut v, row.state, p)
+        text_box(mut v, "detail", row.detail, room, row.detail_scroll, p, send)
+        if row.paths_unknown { label(mut v, "paths", UNKNOWN_PATHS, p.warning) }
+        if !row.reason.spans.is_empty() {
+            label(mut v, "reason-label", "Reason", p.muted, .Caption)
+            text_box(mut v, "reason", row.reason, room, row.reason_scroll, p, send)
+        }
+        actions(mut v, row, room, p, send)
+    }
+}
+
+pub fn requests<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Requests, width: f32,
+    p: raktar_ui_base.Palette, send: fn(RequestEvent) -> Msg) {
+    let size = ui.nonneg_f32(width)
+    v.col(key, ui.Box { gap: GAP, w: .Fixed(size) }) { mut v =>
+        for row in state.rows { request_row(mut v, row, size, p, send) }
+    }
+}

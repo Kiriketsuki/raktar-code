@@ -1,0 +1,50 @@
+namespace raktar_ui_requests
+
+priv fn set_id(mut src: RequestSource, value: str, request: bool) {
+    if request {
+        src.timeline.requests[0].request_id = value.clone()
+        src.timeline.items[0].body.request_id = .Some(value.clone())
+    } else {
+        src.timeline.key.thread_id = value.clone()
+        src.timeline.requests[0].thread_id = value.clone()
+        src.timeline.items[0].thread_id = value.clone()
+    }
+}
+
+test "request ids count both UTF-16 units of each supplementary character" {
+    let src = source()?
+    let state = Requests.new()
+    let limit = std.text.repeat("🦉", 128)
+    set_id(mut src, limit, true)
+    state.refresh(src)
+    assert state.rows[0].actions == .Enabled
+    let event = state.rows[0].answer(.Approve)
+    set_id(mut src, "${limit}x", true)
+    assert state.handle(src, move event) is .None
+    assert state.rows.is_empty() && state.waiting() is .None
+    set_id(mut src, std.text.repeat("🦉", 129), true)
+    state.refresh(src)
+    assert state.rows.is_empty() && state.waiting() is .None
+}
+
+test "thread ids reject the first unit above the UTF-16 limit" {
+    let src = source()?
+    let state = Requests.new()
+    let limit = std.text.repeat("🦉", 128)
+    set_id(mut src, limit, false)
+    state.refresh(src)
+    assert state.rows[0].actions == .Enabled
+    set_id(mut src, "${limit}x", false)
+    state.refresh(src)
+    assert state.rows.is_empty() && !state.warn() && state.waiting() is .None
+}
+
+test "the wire trim applies only at the edges of an id" {
+    let mark = std.json.decode<str>(r#""\ufeff""#)?
+    let next = std.json.decode<str>(r#""\u0085""#)?
+    let limit = std.text.repeat("🦉", 128)
+    assert valid_id(" \t$mark$limit$mark\n ")
+    assert !valid_id(" \t$mark\n ")
+    assert valid_id(next) && !valid_id("$limit$next")
+    assert !valid_id("x  $limit")
+}

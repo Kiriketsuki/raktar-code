@@ -1,0 +1,39 @@
+namespace raktar_ui_requests
+
+test "the window can show the latest three answer errors together and close them independently" {
+    let state = Requests.new()
+    let src = source()?
+    let queue = raktar_view.NoticeQueue {}
+    for error in ["First", "Second", "Third", "Fourth"] {
+        state.refresh(src)
+        let event = state.rows[0].answer(.Decline)
+        let ticket = answer_id(state.handle(src, move event), "one")
+        let reply = state.reply(src, ticket, .Some(error.clone()))
+        let .Some(.Intent(.Notify(n))) = reply else {
+            assert false
+            return
+        }
+        queue = queue.post(n)
+    }
+    let visible = queue.visible()
+    assert visible.len() == 3
+    assert visible[0].message.contains("Fourth") && visible[1].message.contains("Third")
+    assert visible[2].message.contains("Second")
+    queue = queue.close(visible[1].id)
+    assert queue.visible()[0].message.contains("Fourth") && queue.visible()[1].message.contains("Second")
+}
+
+test "modified activation keys cannot answer even with keyboard focus on an action" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 660.0, 550.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    refresh(mut scene, mut app)
+    for action in [approve(app), decline(app)] {
+        deliver(mut scene, mut app, .Focus { id: action })
+        for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }, ui.Mods { shift: true }, ui.Mods { opt: true }] {
+            press(mut scene, mut app, .Enter, mods)
+            press(mut scene, mut app, .Space, mods)
+            assert app.effects.is_empty() && scene.focused() == action
+        }
+    }
+}

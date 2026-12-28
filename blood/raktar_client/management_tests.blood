@@ -1,0 +1,82 @@
+namespace raktar_client
+
+test "an off entry stays silent until retry enables it in secure storage" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let entry = saved(machine(), "office", BASE)?
+        entry.enabled = false
+        stored(entry)?
+        let client = Supervisor.remote(device(), entry)?
+        assert client.state == .NotConnected
+        client.network_changed()
+        assert next_action(mut client, at(0))?.is_none()
+        client.retry()?
+        assert device().load_environments()?.entries[0].enabled
+        assert http_job(mut client, at(1))?.name == "environment-card-request"
+        client.set_enabled(false)?
+        assert next_action(mut client, at(2))?.is_none()
+        assert !device().load_environments()?.entries[0].enabled
+    }
+}
+
+test "reordering drops last use and removing an owner prunes its reports" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let entry = saved(machine(), "web", BASE)?
+        let second = saved(entry, "local", "http://host.local")?
+        let reported = second.apply_reports("local", .Some(as_reports(reports())))?.with_last_used("web")?
+        stored(reported)?
+        let client = Supervisor.remote(device(), reported)?
+        let order = ["web", "local", reported.routes[1].route_id.clone(), reported.routes[2].route_id.clone()]
+        client.reorder(order)?
+        let sorted = device().load_environments()?.entries[0].clone()
+        assert sorted.routes[0].route_id == "web" && sorted.last_used_route.is_none()
+        client.remove_route("local", at(0))?
+        assert device().load_environments()?.entries[0].routes.len() == 1
+        client.remove_route("web", at(1))?
+        assert device().load_environments()?.entries.is_empty()
+        assert next_action(mut client, at(2))?.is_none()
+    }
+}
+
+test "a failed sign out still removes local data and does not schedule another call" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        let client = live_remote()?
+        device().cache().save("east", "cache")?
+        client.forget(at(10))?
+        assert device().load_environments()?.entries.is_empty()
+        assert device().cache().load("east")?.is_none()
+        assert client.state == .NotConnected && client.streams.environment.is_none()
+        assert next_action(mut client, at(11))? is .Some(.Close(_))
+        assert next_action(mut client, at(13))?.is_none()
+    }
+}
+
+test "a local revocation remains blocked until a fresh app session" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = live_local()?
+        let _ = client.submit(.Providers, at(4))?
+        let call = http_job(mut client, at(5))?
+        refuse(mut client, call, .Unauthenticated, "revoked-access", at(6))?
+        assert client.state == .Failed && client.reason == .Some(.Revoked)
+        assert next_action(mut client, at(7))? is .Some(.Close(_))
+        client.retry()?
+        assert next_action(mut client, at(80_000))?.is_none()
+        assert client.state == .Failed
+    }
+}
+
+test "the socket limit retries the whole setup and leaves the original token in storage" {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+        let client = remote()?
+        let card = http_job(mut client, at(0))?
+        reply(mut client, card, PROFILE, at(1))?
+        let pass = http_job(mut client, at(2))?
+        reply(mut client, pass, PASS, at(3))?
+        let .Some(.Upgrade(job)) = next_action(mut client, at(4))? else { fail Failure.NotConnected }
+        upgrade_failed(mut client, job.id, .ConnectionLimit, at(5))
+        assert client.state == .Reconnecting && client.reason == .Some(.ConnectionLimit)
+        assert http_job(mut client, at(1005))?.name == "environment-card-request"
+        assert device().load_environments()?.entries[0].token_entries[0].token == "fixture-web"
+    }
+}

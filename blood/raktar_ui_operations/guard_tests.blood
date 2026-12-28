@@ -1,0 +1,75 @@
+namespace raktar_ui_operations
+
+test "a mismatched environment cannot render or dispatch an operation" {
+    let src = queued()?
+    let state = observe(src)
+    let old = state.rows[0].event(.Remove)
+    let stop = state.stop_button()
+    src.machine.environment_id = "other"
+    assert state.handle(src, move old) is .None && state.rows.is_empty()
+    assert state.handle(src, move stop) is .None && !state.can_stop()
+    assert state.visit(src) is .None && state.header.presented is .None
+    assert state.mark_unread(src) is .None
+}
+
+test "the identifier limit counts UTF-16 units after trimming" {
+    let pair = std.json.decode<str>(r#""\ud83d\udc27""#)?
+    let full = std.text.repeat(pair, 128)
+    assert valid_id("  $full\n")
+    assert !valid_id("$full!") && !valid_id(" \t\n")
+    let src = queued()?
+    let state = observe(src)
+    let stale = state.rows[0].event(.Edit)
+    src.timeline.runs[2].run_id = " "
+    assert state.handle(src, move stale) is .None
+    assert state.rows.len() == 1 && state.edit is .None
+    src.timeline.key.thread_id = "$full!"
+    assert state.visit(src) is .None && state.rows.is_empty()
+}
+
+test "an old update button cannot submit later typing or a different item" {
+    let src = queued()?
+    let state = Operations.new()
+    let id = begin_edit(mut state, src)
+    let first = state.update_button()
+    assert state.change(src, id, "updated")
+    assert state.handle(src, move first) is .None
+    let next = state.update_button()
+    let .Some(value) = src.timeline.runs[2].queued_message.clone() else {
+        assert false
+        return
+    }
+    value.message_id = "replacement"
+    src.timeline.runs[2].queued_message = .Some(move value)
+    assert state.handle(src, move next) is .None
+    assert state.edit is .None && !state.rows[0].row.editing
+    assert state.take_recovery() is .Some(Recovery { text: .Some("updated"), .. })
+}
+
+test "the queue skips hidden and foreign runs and never shows an action for a missing message" {
+    let src = queued()?
+    src.timeline.hidden_runs = ["r3"]
+    queue(mut src, 4)?
+    src.timeline.runs[3].thread_id = "another"
+    add_run(mut src, 5, "queued")?
+    let state = observe(src)
+    assert state.rows.len() == 1 && state.rows[0].row.message_id == "u2"
+}
+
+test "a server stop notice belongs to one environment even when both use the same run id" {
+    let src = sample()?
+    let state = observe(src)
+    let target = run_key()
+    target.thread.environment_id = "other"
+    state.observe_stop(src, .Unanswered { target, since: 0 })
+    assert state.line is .None && state.handle(src, state.emergency_button()) is .None
+}
+
+test "a hidden editing target ends the edit without leaving an update button" {
+    let src = queued()?
+    let state = Operations.new()
+    let _ = begin_edit(mut state, src)
+    src.timeline.hidden_runs = ["r2"]
+    state.refresh(src)
+    assert state.edit is .None && state.main_action() == .Stop
+}

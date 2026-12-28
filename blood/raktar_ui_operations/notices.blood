@@ -1,0 +1,136 @@
+namespace raktar_ui_operations
+
+priv struct Notices {
+    priv selection: raktar_ui_base.NoticeSelection = raktar_ui_base.NoticeSelection.new(),
+    priv failure: Option<raktar_view.RunKey> = .None,
+    priv failure_id: str = "",
+    priv edit_id: str = "",
+    priv copied: Option<raktar_view.CopyMark> = .None,
+}
+
+priv fn reason_for(reply: OperationReply) -> str {
+    match reply {
+        .Failed(reason) => reason.clone(),
+        .ScopeDenied => "The session lacks permission.",
+        .Superseded => "The operation no longer applies.",
+        _ => "The server sent an unexpected reply.",
+    }
+}
+
+priv fn notify(id: u64, text: str) -> Option<raktar_view.ViewIntent> {
+    .Some(.Notify(raktar_view.Notice { id: "operations-$id", message: text.clone() }))
+}
+
+priv fn failure_notice(id: str, summary: str, reason: str) -> raktar_view.Notice {
+    let n = raktar_view.Notice { id: id.clone(), message: summary.clone() }
+    if !reason.is_empty() {
+        let safe = raktar_view.safe_text(reason).plain()
+        n.message = "$summary $safe"
+        n.copy = .Reason(reason.clone())
+    }
+    n
+}
+
+priv fn failed_notice(id: u64, summary: str, reply: OperationReply) -> Option<raktar_view.ViewIntent> {
+    .Some(.Notify(failure_notice("operations-$id", summary, reason_for(reply))))
+}
+
+priv fn failure_reason(src: OperationSource, target: raktar_view.RunKey) -> str {
+    if src.failure_reason is .Some(text) { return text.clone() }
+    let ordinal: Option<u64> = .None
+    let reason = ""
+    for item in src.timeline.items {
+        if item.thread_id != target.thread.thread_id || item.item_type != .Error { continue }
+        if item.run_id != .Some(target.run_id.clone()) { continue }
+        if ordinal is .Some(prior) && prior >= item.ordinal { continue }
+        ordinal = .Some(item.ordinal)
+        reason = item.body.text.clone() ?? item.body.label.clone()
+    }
+    reason
+}
+
+priv fn banner_id(mut state: Operations, prior: str, reason: str) -> str {
+    for row in state.banners.notices {
+        if row.id != prior { continue }
+        if row.copy is .Reason(text) && text == reason { return prior.clone() }
+        if row.copy is .None && reason.is_empty() { return prior.clone() }
+    }
+    let id = serial(mut state)
+    "thread-notice-$id"
+}
+
+priv fn run_banner(mut state: Operations, src: OperationSource) -> Option<raktar_view.Notice> {
+    if state.header.status != "failed" { return .None }
+    let target = state.header.presented.clone()?
+    if !state.dismissed.show(target, .Failed) { return .None }
+    let reason = failure_reason(src, target)
+    let prior = if state.notices.failure == .Some(target.clone()) { state.notices.failure_id.clone() } else { "" }
+    let id = banner_id(mut state, prior, reason)
+    state.notices.failure = .Some(move target)
+    state.notices.failure_id = id.clone()
+    .Some(failure_notice(id, "The run failed.", reason))
+}
+
+priv fn edit_banner(mut state: Operations) -> Option<raktar_view.Notice> {
+    let .Some(edit) = state.edit else { return .None }
+    let reason = edit.failure.clone()?
+    let prior = state.notices.edit_id.clone()
+    let id = banner_id(mut state, prior, reason)
+    state.notices.edit_id = id.clone()
+    .Some(failure_notice(id, "The app could not update the queued message.", reason))
+}
+
+priv fn refresh_banners(mut state: Operations, src: OperationSource) {
+    let queue = raktar_view.NoticeQueue {}
+    if run_banner(mut state, src) is .Some(n) { queue.notices.push(n.clone()) }
+    if edit_banner(mut state) is .Some(n) { queue.notices.push(n.clone()) }
+    for notice in mut queue.notices {
+        notice.persistent = true
+        if state.notices.copied is .Some(mark) && mark.shown(.Notice(notice.id.clone()), src.timeline.now) {
+            notice.copied_ms = raktar_view.COPIED_MS
+        }
+    }
+    state.banners = move queue
+}
+
+pub fn Operations.copied(mut state: Operations, id: str, now: i64) {
+    if !state.banners.notices.any({ n => n.id == id }) { return }
+    state.notices.copied = .Some(raktar_view.CopyMark { target: .Notice(id.clone()), copied_at: now })
+    state.banners = state.banners.copied(id)
+}
+
+priv fn notice_event(mut state: Operations, move event: raktar_ui_base.NoticeEvent) -> Option<OperationEffect> {
+    if event is .Resolve { .. } { return .None }
+    let intent = state.notices.selection.handle(state.banners, move event)?
+    if intent is .CloseNotice(id) {
+        if id == state.notices.failure_id && state.notices.failure is .Some(key) {
+            state.dismissed = state.dismissed.dismiss(key)
+        }
+        if id == state.notices.edit_id && state.edit is .Some(edit) { state.edit = .Some(edit.dismiss()) }
+        return .None
+    }
+    .Some(.Intent(move intent))
+}
+
+priv const NOTICE_ACTION_WIDTH: f32 = 240.0
+
+pub fn operation_banners<Msg>(mut v: ui.View<Msg>, key: str, state: Operations, width: f32, height: f32,
+    p: raktar_ui_base.Palette, send: fn(OperationEvent) -> Msg) {
+    if state.banners.notices.is_empty() { return }
+    let room = ui.nonneg_f32(width)
+    let limit = ui.nonneg_f32(height) / state.banners.notices.len().to_f32()
+    v.col(key, ui.Box { w: .Fixed(room) }) { mut v =>
+        for i in 0..state.banners.notices.len() {
+            let narrow = room < NOTICE_ACTION_WIDTH && state.banners.notices[i].copy != .None
+            let available = if narrow { ui.nonneg_f32(limit - raktar_ui_base.CONTROL_HEIGHT) } else { limit }
+            let id = state.banners.notices[i].id.clone()
+            let style = raktar_ui_base.NoticeStyle { id: id.clone(), tone: .Danger, dismissible: !narrow }
+            raktar_ui_base.notice_banner(mut v, state.banners.notices[i], style, state.notices.selection,
+                p, room, available, |move ev| send(.Notice(move ev)))
+            if narrow {
+                let button = raktar_ui_base.Button { fill: true, kind: .Subtle }
+                raktar_ui_base.button(mut v, "dismiss-$id", "Dismiss", p, send(.Notice(.Dismiss(id.clone()))), button)
+            }
+        }
+    }
+}

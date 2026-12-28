@@ -11,7 +11,7 @@ priv fn toggle_share(mut state: AccessPages, src: AccessSource, id: str) {
         return
     }
     let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
-    let .Some(address) = share_address(src, machine) else { return }
+    let .Some(address) = share_address(state, src, machine) else { return }
     if state.page.code(id, machine) is .None { return }
     state.page.sharing = .Some(id.clone())
     state.page.selected = .Some(address.clone())
@@ -19,7 +19,7 @@ priv fn toggle_share(mut state: AccessPages, src: AccessSource, id: str) {
 
 priv fn choose(mut state: AccessPages, src: AccessSource, address: str) {
     let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
-    let network = exposure(src, machine)
+    let network = exposure(state, src, machine)
     for item in network.addresses {
         if item.address == address {
             state.page = state.page.choose_address(item, machine, network)

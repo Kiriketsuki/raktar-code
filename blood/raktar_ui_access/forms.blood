@@ -85,14 +85,15 @@ priv fn permissions(mut panel: Panel, form: Form, machine: raktar_view.Environme
     }
 }
 
-priv fn create_form(form: Form, src: AccessSource, machine: raktar_view.Environment) -> Panel {
+priv fn create_form(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel {
+    let form = state.form
     let panel = Panel { key: "create", title: "Create invitation" }
     note(mut panel, "lifetime", "The code works once and expires in five minutes.", .Muted)
     form_field(mut panel, .Primary, "Label (optional)", form.busy)
     let valid = valid_label(form.primary.value)
     if !valid { note(mut panel, "label-error", "Use up to 256 UTF-16 units without control or direction marks.", .Error) }
     permissions(mut panel, form, machine)
-    let options = form.grant.controls(machine, share_address(src, machine))
+    let options = form.grant.controls(machine, share_address(state, src, machine))
     if options.empty { note(mut panel, "empty", "Select at least one permission.", .Warning) }
     if options.plain_warning { note(mut panel, "plain", raktar_view.PLAIN_WARNING, .Warning) }
     if machine.connection != .Connected { note(mut panel, "offline", "Connect to create an invitation.", .Warning) }
@@ -106,18 +107,22 @@ priv fn form_panels(state: AccessPages, src: AccessSource) -> Vec<Panel> {
         .Add | .AddRoute(_) => return [add_form(form)],
         .Rename(id) | .Remove(id) => {
             let .Some(machine) = find_machine(src, id) else { return [] }
-            if form.opener is .Rename(_) { return [rename_form(form, machine)] }
-            return [remove_form(form, machine)]
+            let safe = machine.clone()
+            safe.display_name = public_text(state, machine.display_name, "Environment")
+            if form.opener is .Rename(_) { return [rename_form(form, safe)] }
+            return [remove_form(form, safe)]
         },
         .RemoveRoute { id, address } => {
             let .Some(route) = route_for(state, src, id, address) else { return [] }
-            return [route_form(form, route)]
+            let safe = route.clone()
+            safe.address = public_text(state, route.address, "Address hidden")
+            return [route_form(form, safe)]
         },
         .Exposure => {
             if form.exposure is .Some(question) { return [exposure_form(form, question)] }
         },
         .Create => {
-            if find_machine(src, state.page.environment_id) is .Some(machine) { return [create_form(form, src, machine)] }
+            if find_machine(src, state.page.environment_id) is .Some(machine) { return [create_form(state, src, machine)] }
         },
         .Reveal => {
             let panel = Panel { key: "reveal", title: "Copy this value" }
@@ -146,7 +151,7 @@ priv fn open_form(mut state: AccessPages, src: AccessSource, action: Action) {
     match action {
         .Rename(key) => {
             let .Some(machine) = find_machine(src, key) else { return }
-            form.primary.set(machine.display_name)
+            form.primary.set(public_text(state, machine.display_name, "Environment"))
             form.primary.select_all()
         },
         .Create => {

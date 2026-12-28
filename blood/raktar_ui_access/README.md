@@ -29,12 +29,18 @@ It also offers saved environments that this device has switched on.
 The Environments page lists saved entries only.
 
 The page can receive a create reply before the invitation appears in the stream.
-It keeps the code through unrelated updates and gaps in the stream.
-Once a snapshot includes the invitation, a later snapshot without it confirms removal.
-This also applies when the removal arrives before the create reply.
+Unrelated updates on the same subscription keep the code until the stream confirms removal.
+Set `loaded` to false before a new subscription, even when the next snapshot has the same revision.
+The new snapshot removes older invitations that it omits. A create during loading belongs to the new subscription.
+Once the stream shows an invitation, a later snapshot without it confirms removal, even before the create reply.
 A successful invitation revoke clears its code immediately, even before the first snapshot.
-Revoking other sessions clears every code on success, even when the server ends zero sessions.
+Revoking other sessions clears the codes held at the start of the call, even when the server ends zero sessions.
+The reply preserves codes from later creations.
 The closed list shows the new share panel immediately. Its counts stay at zero until the first snapshot.
+
+The window keeps digests of submitted and created codes to filter public text.
+This filter also checks codes inside names and diagnostic words.
+The window releases the shareable code when the Access view ends. It saves no code or digest to disk.
 
 ## Draw and handle input
 
@@ -70,4 +76,4 @@ A late failure still shows a notice. A late success leaves a newer form alone.
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
 The tests use a headless scene and a fake shell.
 Run `blood pkg fetch`, `blood check` and `blood lint --frozen` in the Blood workspace.
-Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 106 }` with fresh stores outside the checkout.
+Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 133 }` with fresh stores outside the checkout.

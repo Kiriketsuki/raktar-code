@@ -73,13 +73,14 @@ priv fn can_expose(src: AccessSource, machine: raktar_view.Environment) -> bool 
     src.host && machine.local && machine.environment_id == src.local.environment_id
 }
 
-priv fn exposure(src: AccessSource, machine: raktar_view.Environment) -> raktar_view.ExposureState {
+priv fn exposure(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> raktar_view.ExposureState {
     if !can_expose(src, machine) { return raktar_view.ExposureState {} }
     let clean = src.exposure.clone()
     clean.addresses = []
     if !clean.checked() || clean.loading { return clean }
     for address in src.exposure.addresses {
         let .Some(origin) = raktar_view.environment_origin(address.address) else { continue }
+        if public_fact(.Some(origin.clone()), state.known_secrets) is .None { continue }
         let kind = address_kind(origin)
         if kind == .Public || clean.addresses.any({ item => item.address == origin }) { continue }
         if kind == .Vpn && address.kind != .Tailnet { continue }
@@ -91,8 +92,9 @@ priv fn exposure(src: AccessSource, machine: raktar_view.Environment) -> raktar_
     clean
 }
 
-priv fn share_address(src: AccessSource, machine: raktar_view.Environment) -> Option<raktar_view.ReachableAddress> {
-    exposure(src, machine).share_address(machine)
+priv fn share_address(state: AccessPages, src: AccessSource,
+    machine: raktar_view.Environment) -> Option<raktar_view.ReachableAddress> {
+    exposure(state, src, machine).share_address(machine)
 }
 
 priv fn warning_address(value: str) -> bool {

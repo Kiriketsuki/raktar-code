@@ -68,10 +68,9 @@ priv fn joined(mut state: AccessPages, src: AccessSource, call: Pending, result:
     }
     if !(result is .Done) { return join_failure(mut state, call, problem(.Rejected)) }
     if call.visit != state.visit || state.form.serial != call.form { return .None }
-    let submitted = normalized_code(state.form.code.value)
     close_form(mut state)
     if call.action is .AddRoute(id) && find_machine(src, id) is .Some(machine) {
-        let name = public_fact(.Some(machine.display_name.clone()), submitted) ?? "this environment"
+        let name = public_text(state, machine.display_name, "this environment")
         return notice(mut state, "You have one more way to connect to $name.", false)
     }
     notice(mut state, "The app saved the environment and connects to it at each start.", false)
@@ -107,10 +106,14 @@ priv fn created(mut state: AccessPages, src: AccessSource, call: Pending,
     if !machine.has_scope(raktar_view.SESSIONS_READ) || !is_open(record, src.now) ||
         call.removed_invitations.contains(record.id) { return .None }
     let confirmed = call.open_invitations.contains(record.id)
-    state.recent.push(Created { record: record.clone(), confirmed })
+    if call.saw_new_snapshot && !confirmed { return .None }
+    state.create_seq = state.create_seq.saturating_add(1)
+    state.recent.push(Created {
+        record: record.clone(), confirmed, sub_gen: call.sub_gen, create_seq: state.create_seq,
+    })
     state.featured = record.id.clone()
     if !valid_code(code) { return notice(mut state, "The invitation has no usable code. Create a new invitation.") }
-    state.page = state.page.created(machine, record.id, code, share_address(src, machine))
+    state.page = state.page.created(machine, record.id, code, share_address(state, src, machine))
     state.focus.wanted = .CopyCode(record.id.clone())
     .None
 }
@@ -130,6 +133,7 @@ priv fn failed_request(mut state: AccessPages, call: Pending, reason: AccessFail
 
 priv fn finish_request(mut state: AccessPages, src: AccessSource, call: Pending, reply: AccessReply) -> Option<AccessEffect> {
     if call.action is .Add | .AddRoute(_) { return joined(mut state, src, call, reply) }
+    if call.action == .Create && reply is .Created { code, .. } { remember_code(mut state, code) }
     if call.visit != state.visit { return .None }
     if call.action is .CopyCode(_) | .CopyLink(_) | .CopyDetails(_) {
         return copy_reply(mut state, src, call, reply)
@@ -139,8 +143,12 @@ priv fn finish_request(mut state: AccessPages, src: AccessSource, call: Pending,
         return created(mut state, src, call, record, code)
     }
     if call.action == .Others && reply is .Ended(count) {
-        // The count covers sessions only. Every open invitation ends with this call.
-        state.recent = []
+        // A later creation can reach the page before this reply. The count covers sessions only.
+        let newer: Vec<Created> = []
+        for item in state.recent {
+            if item.create_seq > call.cutoff_seq { newer.push(item.clone()) }
+        }
+        state.recent = move newer
         return notice(mut state, "Ended $count sessions. Other clients need a new invitation link to reconnect.", false)
     }
     if !(reply is .Done) || call.action is .Create | .Others { return failed_request(mut state, call, .Rejected) }

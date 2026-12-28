@@ -99,6 +99,9 @@ priv struct Pending {
     form: u64 = 0,
     join: Option<raktar_view.JoinDialog> = .None,
     address: str = "",
+    sub_gen: u64 = 0,
+    saw_new_snapshot: bool = false,
+    cutoff_seq: u64 = 0,
     open_invitations: Vec<str> = [],
     removed_invitations: Set<str> = Set.new<str>(),
 }
@@ -106,6 +109,8 @@ priv struct Pending {
 priv struct Created {
     record: raktar_view.InvitationRecord,
     confirmed: bool,
+    sub_gen: u64,
+    create_seq: u64,
 }
 
 pub struct AccessPages {
@@ -124,6 +129,9 @@ pub struct AccessPages {
     priv restart: bool = false,
     priv network_error: str = "",
     priv list_error: str = "",
+    priv sub_gen: u64 = 0,
+    priv create_seq: u64 = 0,
+    priv known_secrets: Set<str> = Set.new<str>(),
     priv recent: Vec<Created> = [],
     priv featured: str = "",
     priv scopes: Action = .Idle,
@@ -177,7 +185,7 @@ priv fn saved_rows(state: AccessPages, src: AccessSource) -> Vec<raktar_view.Env
     for entry in src.entries {
         let id = entry.machine.environment_id
         if id.is_empty() || id == src.local.environment_id || entry.machine.local { continue }
-        let row = public_entry(entry)
+        let row = public_entry(state, entry)
         row.removing = entry.removing || busy(state, .Remove(id.clone()))
         entries.push(move row)
     }

@@ -48,6 +48,7 @@ priv fn start_join(mut state: AccessPages, src: AccessSource) -> Option<AccessEf
     let checked = dialog.begin(src.secure_storage)
     let .Some(intent) = checked.intent else { return failed_form(mut state, join_error(checked.check)) }
     if !valid_code(checked.dialog.code) { return failed_form(mut state, "The invitation code is not valid.") }
+    remember_code(mut state, checked.dialog.code)
     let call = pending_call(state, opener, target ?? "")
     call.form = state.form.serial
     call.address = checked.dialog.address.clone()
@@ -95,6 +96,7 @@ priv fn submit_form(mut state: AccessPages, src: AccessSource) -> Option<AccessE
     let intent = submit_intent(state.form, src, id)?
     let pending = pending_call(state, action, id)
     pending.form = state.form.serial
+    if action == .Create { pending.sub_gen = state.sub_gen }
     state.form.busy = true
     state.form.error = ""
     if action is .Remove(_) | .RemoveRoute { .. } { close_form(mut state) }
@@ -154,13 +156,14 @@ priv fn access_request(mut state: AccessPages, src: AccessSource, action: Action
     let machine = find_machine(src, state.page.environment_id)?
     let call = pending_call(state, action, machine.environment_id)
     if action is .Default(address) {
-        let network = exposure(src, machine)
+        let network = exposure(state, src, machine)
         for item in network.addresses {
             if item.address == address { return request(mut state, call, .Persist(.DefaultLinkAddress(item.kind))) }
         }
         return .None
     }
     let intent = revoke_intent(state, src, machine, action)?
+    if action == .Others { call.cutoff_seq = state.create_seq }
     state.list_error = ""
     request(mut state, call, intent)
 }
@@ -175,7 +178,7 @@ priv fn copy_value(state: AccessPages, src: AccessSource, action: Action) -> Opt
     let machine = find_machine(src, state.page.environment_id)?
     if action is .CopyCode(id) { return state.page.code(id, machine) }
     if action is .CopyLink(id) && state.page.sharing == .Some(id.clone()) {
-        return state.page.link(machine, exposure(src, machine))
+        return state.page.link(machine, exposure(state, src, machine))
     }
     .None
 }

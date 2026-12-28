@@ -1,19 +1,20 @@
 namespace raktar_ui_access
 
-priv fn picker(src: AccessSource, selected: str) -> Option<Panel> {
+priv fn picker(state: AccessPages, src: AccessSource, selected: str) -> Option<Panel> {
     let choices = raktar_view.settings_environments(.Access, machines(src))
     if choices.len() < 2 { return .None }
     let panel = Panel { key: "picker", title: "Choose an environment" }
     for option in choices {
         let .One(id) = option.target else { continue }
-        let name = if option.offline { "${option.name} (Offline)" } else { option.name.clone() }
+        let name = public_text(state, option.name, "Environment")
+        if option.offline { name.push(" (Offline)") }
         button(mut panel, "machine-$id", choice(.Pick(id.clone()), name, .Radio, id == selected))
     }
     .Some(panel)
 }
 
 priv fn environment_header(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel {
-    let panel = Panel { key: "environment", title: machine.display_name.clone(), icon: true }
+    let panel = Panel { key: "environment", title: public_text(state, machine.display_name, "Environment"), icon: true }
     let id = machine.environment_id
     let blocked = removing(state, src, id)
     button(mut panel, "actions", control(.Menu(id.clone()), "Actions", blocked))
@@ -45,7 +46,7 @@ priv fn list_addresses(mut panel: Panel, state: AccessPages, network: raktar_vie
 
 priv fn network_panel(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel {
     let panel = Panel { key: "network", title: "Network exposure" }
-    let network = exposure(src, machine)
+    let network = exposure(state, src, machine)
     let mode = if network.checked() { "Network mode" } else { "Loopback mode" }
     let known = !network.loading && network.running is .Some(_)
     let label = if known { mode } else { "Network mode" }
@@ -71,7 +72,7 @@ priv fn network_panel(state: AccessPages, src: AccessSource, machine: raktar_vie
 priv fn access_panels(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Vec<Panel> {
     if state.restart { return [Panel { key: "restart", title: "Restarting the app" }] }
     let panels: Vec<Panel> = []
-    if picker(src, machine.environment_id) is .Some(selection) { panels.push(selection.clone()) }
+    if picker(state, src, machine.environment_id) is .Some(selection) { panels.push(selection.clone()) }
     panels.push(environment_header(state, src, machine))
     if can_expose(src, machine) { panels.push(network_panel(state, src, machine)) }
     if raktar_view.access_permissions(machine).section { access_lists(mut panels, state, src, machine) }

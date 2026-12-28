@@ -119,14 +119,14 @@ test "a confirmed code expires while its stream is unavailable" {
     assert state.page.code("new", src.local) is .None && !displayed(state, EXAMPLE_CODE)
 }
 
-test "a stream gap and an unrelated update keep only the open invitation code" {
+test "a create during loading survives an unrelated update on the same subscription" {
     let src = fixture()
     let state = opened(src)
     create(mut state, src, "first")
     publish(mut state, mut src, [invitation("first")])
-    create(mut state, src, "second")
     src.stream.loaded = false
     state.refresh(src)
+    create(mut state, src, "second")
     publish(mut state, mut src, [invitation("third")])
     local_action(mut state, src, .Lists)
     assert state.page.code("first", src.local) is .None

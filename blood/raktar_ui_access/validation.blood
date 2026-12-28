@@ -64,28 +64,56 @@ priv fn valid_code(value: str) -> bool {
     true
 }
 
-// Adjacent words can fill a code by chance. Keep compact groups and unusual casing private.
-priv fn ordinary_words(value: str) -> bool {
-    let separated = false
-    let long_word = false
+// Digests let public text stay safe after the page releases the shareable code.
+priv fn code_digest(code: str) -> str {
+    let bytes = std.bytes.of_str(code)
+    let digest = std.crypto.sha256(bytes)
+    std.enc.hex_str(digest)
+}
+
+priv fn remember_code(mut state: AccessPages, value: str) {
+    let code = normalized_code(value)
+    if valid_code(code) { let _ = state.known_secrets.insert(code_digest(code)) }
+}
+
+// Names and failure text can contain a code with no word boundary on either side.
+priv fn contains_known(known: Set<str>, text: str) -> bool {
+    if known.is_empty() || text.len() < CODE_LENGTH { return false }
+    let value = normalized_code(text)
+    let count = 0u64
+    for at in 0..value.len() {
+        if !code_symbol(value, at) {
+            count = 0
+            continue
+        }
+        count += 1
+        if count < CODE_LENGTH { continue }
+        let end = at + 1
+        if known.contains(code_digest(value[end - CODE_LENGTH..end])) { return true }
+    }
+    false
+}
+
+// Without a known match, look for code formatting. Capitalization and repeated spaces can occur in prose.
+priv fn code_format(value: str) -> bool {
+    let groups = true
     let length = 0u64
     let was_lower = false
     for c in value.chars() {
-        if c == ' ' {
-            if length == 0 { return false }
-            separated = true
+        if code_separator(c) {
+            if length != 0 && length != CODE_GROUP { groups = false }
             length = 0
             was_lower = false
             continue
         }
+        if c >= '2' && c <= '9' { return true }
         let lower = c >= 'a' && c <= 'z'
-        if lower && !was_lower && length > 1 { return false }
-        if !lower && (was_lower || c < 'A' || c > 'Z') { return false }
+        if lower && !was_lower && length > 1 { return true }
+        if !lower && was_lower { return true }
         length += 1
-        if length > CODE_GROUP && lower { long_word = true }
         was_lower = lower
     }
-    separated && long_word
+    length == CODE_LENGTH || (groups && length == CODE_GROUP)
 }
 
 priv fn code_at(value: str, start: u64) -> bool {
@@ -101,7 +129,7 @@ priv fn code_at(value: str, start: u64) -> bool {
     }
     if symbols != CODE_LENGTH || (at < value.len() && std.text.is_ascii_alnum(value.byte(at))) { return false }
     let candidate = value[start..at]
-    valid_code(normalized_code(candidate)) && !ordinary_words(candidate)
+    valid_code(normalized_code(candidate)) && code_format(candidate)
 }
 
 priv fn private_value(value: str) -> bool {
@@ -120,27 +148,29 @@ priv fn private_value(value: str) -> bool {
     false
 }
 
-priv fn public_fact(fact: Option<str>, submitted: str = "") -> Option<str> {
+priv fn public_fact(fact: Option<str>, known: Set<str> = Set.new<str>()) -> Option<str> {
     let value = fact?
     let lower = std.text.lower(value)
     for marker in ["/join#", "#code=", "invitation code", "invitation_code", "token=", "authorization:",
         "bearer ", "bearer\t", "session_token", "session-token", "sessiontoken"] {
         if lower.contains(marker) { return .None }
     }
-    // A submitted code can spell ordinary words or sit inside a longer name.
-    if !submitted.is_empty() && normalized_code(value).contains(submitted) { return .None }
-    if private_value(value) { return .None }
+    if private_value(value) || contains_known(known, value) { return .None }
     .Some(value.clone())
 }
 
-priv fn public_entry(entry: raktar_view.EnvironmentEntry) -> raktar_view.EnvironmentEntry {
+priv fn public_text(state: AccessPages, value: str, fallback: str = "") -> str {
+    public_fact(.Some(value.clone()), state.known_secrets) ?? fallback.clone()
+}
+
+priv fn public_entry(state: AccessPages, entry: raktar_view.EnvironmentEntry) -> raktar_view.EnvironmentEntry {
     let clean = entry.clone()
+    clean.machine.display_name = public_text(state, entry.machine.display_name, "Environment")
     if entry.failure is .Some(failure) {
-        clean.machine.display_name = public_fact(.Some(entry.machine.display_name.clone())) ?? "Environment"
         clean.failure = .Some(raktar_view.ConnectionFailure {
-            safe_message: public_fact(failure.safe_message),
-            app_version: public_fact(failure.app_version),
-            server_version: public_fact(failure.server_version), ..failure.clone()
+            safe_message: public_fact(failure.safe_message, state.known_secrets),
+            app_version: public_fact(failure.app_version, state.known_secrets),
+            server_version: public_fact(failure.server_version, state.known_secrets), ..failure.clone()
         })
     }
     for route in mut clean.routes {

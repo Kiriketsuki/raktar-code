@@ -77,7 +77,8 @@ priv fn is_open(record: raktar_view.InvitationRecord, now: i64) -> bool {
 }
 
 // The stream can add and remove an invitation before the create reply identifies it.
-priv fn observe_create(mut call: Pending, stream: AccessStream, now: i64) {
+priv fn observe_create(mut call: Pending, stream: AccessStream, sub_gen: u64, now: i64) {
+    if call.sub_gen != sub_gen { call.saw_new_snapshot = true }
     let open = Set.new<str>()
     let ids: Vec<str> = []
     for record in stream.invitations {
@@ -91,32 +92,37 @@ priv fn observe_create(mut call: Pending, stream: AccessStream, now: i64) {
     call.open_invitations = move ids
 }
 
-// A missing row confirms removal only after this stream has shown that invitation.
-priv fn retain_created(value: Created, stream: AccessStream, now: i64) -> Option<Created> {
+// An ordinary update can race the create reply. A new subscription starts with a full snapshot.
+priv fn retain_created(value: Created, stream: AccessStream, sub_gen: u64, now: i64) -> Option<Created> {
     if !is_open(value.record, now) { return .None }
     if !stream.loaded { return .Some(value.clone()) }
     for row in stream.invitations {
         if row.id != value.record.id { continue }
         if !is_open(row, now) { return .None }
-        return .Some(Created { record: row.clone(), confirmed: true })
+        return .Some(Created { record: row.clone(), confirmed: true, ..value.clone() })
     }
-    if value.confirmed { return .None }
+    if value.confirmed || value.sub_gen != sub_gen { return .None }
     .Some(value.clone())
 }
 
 priv fn update_invitations(mut state: AccessPages, src: AccessSource, machine: raktar_view.Environment) {
     let stream = current_stream(state, src)
+    if !stream.loaded && state.prior is .Some(old) && old.page == .Access &&
+        old.stream.loaded && old.stream.environment_id == machine.environment_id {
+        state.sub_gen = state.sub_gen.saturating_add(1)
+    }
     let visit = state.visit
+    let sub_gen = state.sub_gen
     let recent: Vec<Created> = []
     let records: Vec<raktar_view.InvitationRecord> = []
     if machine.has_scope(raktar_view.SESSIONS_READ) {
         if stream.loaded {
             for call in mut state.pending {
-                if call.visit == visit && call.action == .Create { observe_create(mut call, stream, src.now) }
+                if call.visit == visit && call.action == .Create { observe_create(mut call, stream, sub_gen, src.now) }
             }
         }
         for value in state.recent {
-            if retain_created(value, stream, src.now) is .Some(item) {
+            if retain_created(value, stream, sub_gen, src.now) is .Some(item) {
                 records.push(item.record.clone())
                 recent.push(item.clone())
             }
@@ -131,7 +137,7 @@ priv fn update_invitations(mut state: AccessPages, src: AccessSource, machine: r
 priv fn reconcile_access(mut state: AccessPages, src: AccessSource) {
     let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
     update_invitations(mut state, src, machine)
-    let network = exposure(src, machine)
+    let network = exposure(state, src, machine)
     if !network.checked() || network.loading {
         state.addresses = false
         state.page.sharing = .None

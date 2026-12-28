@@ -1,0 +1,86 @@
+namespace raktar_server
+
+priv fn failed_start(port: u16, token: str) -> str needs { ClientHost }
+    fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    subscribe(mut socket, "thread", "fail", r#"{"thread_id":"thread","wait_for_marker":true}"#)?
+    let _ = receive(mut socket, .Snapshot, "thread", "fail")?
+    let _ = receive(mut socket, .Marker, "thread", "fail")?
+    prompt(port, token)?
+    let message = ""
+    for _ in 0..48 {
+        let update = receive(mut socket, .Update, "thread", "fail")?
+        let row = std.json.decode<TurnUpdate>(update)?
+        let event = raktar_messages.decode_event(row.event)?
+        if event.payload is .ActivityItemUpdated(item) && item.item_type == .Error {
+            message = item.body.text.clone() ?? ""
+        }
+        if event.payload is .RunStatusChanged(run) && run.status == .Failed { return message }
+    }
+    fail invalid()
+}
+
+priv fn refused_grant(port: u16, log: str) needs { ClientHost, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, raktar_transport.ClientError } {
+    let contents = std.sys.Fs.read_text(log)?
+    defer std.text.zeroize(mut contents)
+    assert !contents.contains("session/prompt")
+    let attempts: u64 = 0
+    for line in contents.lines() {
+        let .Some(auth) = test_authorization(line) else { continue }
+        defer std.text.zeroize(mut auth)
+        assert mcp_post(port, auth, MCP_INIT)?.status == 401
+        attempts += 1
+    }
+    assert attempts == 1
+}
+
+priv fn check_early_exit(mut child: raktar_host.Child)
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let _ = child.drain_stderr()?
+    let exits: u64 = 0
+    for line in child.take_stderr() {
+        let text = line.bytes.to_str()?
+        assert !text.contains("Startup failed") && !text.contains("private-fixture")
+        if text.contains("local could not open the conversation. Exit code 3.") { exits += 1 }
+    }
+    assert exits == 1
+}
+
+@timeout(secs: 150)
+test "05 B119 E12 the worker revokes a refused grant and reports only safe startup details" {
+    provide { Integration } {
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        for scenario in ["refuse-mcp", "early-exit"] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let trace = std.test.TempDir.new()?
+            defer trace.close()?
+            let log = trace.join("requests")?
+            let port = test_port()?
+            let child = launch_server(dir.path(), port)?
+            defer child.dispose()?
+            let token = desktop(port)?
+            register_project(port, token, dir.path())?
+            configure_peer(port, token, peer, ["--scenario", "basic"])?
+            create_dialog(port, token)?
+            let config = raktar_messages.ProviderConfigInput {
+                provider_id: "local", executable: peer.clone(), arguments: ["--scenario", scenario.clone(), "--log", log.clone()],
+            }
+            let _ = command(port, token, "local-agent-settings-update", std.json.encode(config), "refuse")?
+            let checked = command(port, token, "check-request", r#"{"provider_id":"local"}"#, "again")?
+            assert checked.contains("warning")
+            let message = failed_start(port, token)?
+            if scenario == "refuse-mcp" {
+                refused_grant(port, log)?
+                assert message.contains("refused the tool endpoint")
+            } else {
+                check_early_exit(mut child)?
+                assert message.contains("Exit code 3") && !message.contains("Startup failed")
+            }
+            stop_child(mut child, dir.path())?
+        }
+    }
+}

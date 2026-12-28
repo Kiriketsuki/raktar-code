@@ -32,6 +32,8 @@ pub shareable service Server {
     fn phase(value: Phase);
     fn bind(launch: Launch, environment_id: str, early: EarlyResponse) fails { Failure };
     fn publish(value: Publication);
+    fn prepare(_store: StoreReady) fails { Failure } {}
+    fn recovered() -> bool fails { Failure } { true }
     fn accept(store: StoreReady) fails { Failure };
     fn request() -> Option<StoreRequest>;
     fn reply(move response: StoreReply);

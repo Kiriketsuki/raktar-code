@@ -1,0 +1,75 @@
+namespace raktar_server
+
+priv const VERSION: str = "0.2.0"
+
+pub bundle Workers = {
+    raktar_engine.LiveStorage, raktar_host.ProcessHost, std.sys.Net.Live,
+    std.sys.Poll.Live, raktar_transport.SocketNames, std.sys.SystemStdio,
+    std.sys.Random.Live, std.sys.Clock.Live, std.Log.Null,
+}
+
+pub bundle ServerHost = {
+    raktar_runtime.RuntimeHost, raktar_host.NativeIO, std.sys.SystemEnv, std.sys.Net.Live,
+    std.sys.Poll.Live, raktar_transport.SocketNames, std.Log.Null,
+}
+
+@derive(Copy)
+priv struct ActionCheck {}
+
+impl raktar_runtime.ActionCheck for ActionCheck {
+    fn validate(_check: Self, kind: str, body: str) -> Option<str> {
+        raktar_engine.action_error(kind, body)
+    }
+}
+
+pub fn options(home: str) -> raktar_runtime.Options {
+    raktar_runtime.Options { default_home: home.clone(), policy: .Slice2, server_version: VERSION }
+}
+
+priv fn user_home() -> str needs { std.sys.Env } {
+    let name = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    std.sys.Env.var_non_empty(name) ?? ""
+}
+
+priv fn manual_home() -> str needs { std.sys.Env } {
+    let folder = user_home()
+    if folder.is_empty() { return "" }
+    std.path.join_in(std.path.host_flavor(), folder, ".raktar")
+}
+
+priv fn tool_endpoint(launch: raktar_runtime.Launch) -> raktar_provider.Endpoint needs { std.sys.Env } {
+    let name = if std.os.target() is .Windows { "raktar-tool-helper.exe" } else { "raktar-tool-helper" }
+    let fallback = std.sys.Env.var_non_empty("RAKTAR_TOOL_HELPER_BIN") ?? name
+    raktar_provider.Endpoint { host: launch.bind_host.clone(), port: launch.port.to_u16(), helper: fallback }
+}
+
+priv struct HostFacts {
+    variables: std.sys.EnvMap,
+    hostname: Option<str>,
+    version: str,
+}
+
+priv fn host_facts(version: str) -> HostFacts needs { std.sys.Env } {
+    HostFacts { variables: std.sys.Env.snapshot(), hostname: (try std.sys.Env.hostname()).ok(), version: version.clone() }
+}
+
+pub fn run(config: raktar_runtime.Options) -> raktar_runtime.ShutdownReport
+    needs { ServerHost, raktar_runtime.Control, AddressLookup } fails { raktar_runtime.Failure } {
+    if config.protocol_version != raktar_wire.PROTOCOL_VERSION { fail raktar_runtime.Failure.Launch }
+    let stage = starter(host_facts(config.server_version))?
+    provide { Environment(move stage) } {
+        raktar_runtime.run(config, ActionCheck {})?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ServerHost, raktar_runtime.Control.Inherited, AddressLookup.Empty } {
+        match try run(options(manual_home())) {
+            .Ok(report) => if report.forced { raktar_runtime.EXIT_STARTUP } else { 0 },
+            .Err(problem) => {
+                std.sys.Stdio.eprintln(problem.message())
+                problem.exit_code()
+            },
+        }
+    }
+}

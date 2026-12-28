@@ -1,0 +1,79 @@
+namespace raktar_server
+
+priv const CATALOG_SCAN: i64 = 1_001
+priv const THREAD_SCAN: i64 = 129
+
+impl raktar_streams.StateSource for Service {
+    fn projections(mut source: Self, _thread: Option<str>) -> raktar_queries.Projections
+        fails { raktar_queries.QueryError } {
+        let generation = source.engine.generation()
+        defer generation.release()
+        raktar_queries.read_snapshot(generation.snapshot)?
+    }
+
+    fn current(mut source: Self, view_: raktar_queries.Projections) -> bool fails { raktar_queries.QueryError } {
+        let generation = source.engine.generation()
+        defer generation.release()
+        generation.snapshot.cursor == view_.cursor
+    }
+
+    fn latest(mut source: Self, thread: str) -> i64 fails { raktar_queries.QueryError } {
+        try { source.engine.latest_thread_sequence(thread)? } catch { _ => fail raktar_queries.QueryError.InvalidRecord }
+    }
+
+    fn replay(mut source: Self, target: raktar_queries.ReplayTarget, after: i64)
+        -> raktar_queries.Replay fails { raktar_queries.QueryError } {
+        let range = raktar_engine.event_range()
+        range.start_seq = after
+        range.limit = .Some(CATALOG_SCAN)
+        if target is .Thread(id) {
+            range.stream = .Some(id.clone())
+            range.limit = .Some(THREAD_SCAN)
+        }
+        let page = try { source.engine.events(move range)? } catch { _ => fail raktar_queries.QueryError.InvalidRecord }
+        raktar_queries.replay_page(page, target, after)?
+    }
+
+    fn events(mut source: Self, filter: raktar_queries.EventFilter)
+        -> raktar_queries.EventBatch fails { raktar_queries.QueryError } {
+        // A contiguous publication already holds this catalog range. A gap falls back to the writer.
+        if filter.thread_id.is_none() && filter.stream.is_none() && filter.command_id.is_none() &&
+            filter.event_type.is_none() && filter.limit.is_none() && source.live is .Some(batch) {
+            let size = (batch.events.len() + batch.skipped.len()).to_i64()
+            if filter.after_seq == batch.latest_sequence - size && filter.end_seq == .Some(batch.latest_sequence) {
+                return batch.clone()
+            }
+        }
+        let range = raktar_engine.event_range()
+        range.start_seq = filter.after_seq
+        range.end_seq = filter.end_seq
+        range.limit = filter.limit
+        range.stream = if filter.thread_id.is_some() { filter.thread_id.clone() } else { filter.stream.clone() }
+        range.event_type = filter.event_type.clone()
+        range.command_id = filter.command_id.clone()
+        let page = try { source.engine.events(move range)? } catch { _ => fail raktar_queries.QueryError.InvalidRecord }
+        raktar_queries.decode_events(page, .Client)?
+    }
+}
+
+priv fn history(mut service: Service, caller: raktar_sessions.Principal, route: raktar_wire.RouteMatch,
+    input: raktar_wire.Envelope) -> Reply fails { raktar_wire.ErrorPayload } {
+    let .Some(thread) = route.thread_id else { fail invalid() }
+    if route.query.cursor is .Some(cursor) {
+        let response = raktar_streams.history_page(mut service, caller.scopes, input.id, thread, cursor)
+        let data = raktar_wire.encode_envelope(response.frame, .HttpReply)?
+        return Reply { status: response.status.to_u16(), body: data }
+    }
+    let view_ = projections(service)?
+    let page = try { raktar_queries.read_thread_history(view_, thread, .None)? } catch {
+        raktar_queries.QueryError.NotFound(_) => fail problem(.NotFound, "unknown-thread"),
+        _ => fail internal(),
+    }
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field("items", page.items)
+    out.field("next_cursor", page.next_cursor)
+    out.field_bool("has_older_items", page.has_older_items)
+    out.end_object()
+    success(input.name, input.id, out.finish())
+}

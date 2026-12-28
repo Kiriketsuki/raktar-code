@@ -1,0 +1,108 @@
+namespace raktar_server
+
+priv const REQUEST_META: str = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"}}"#
+
+priv fn issue_test_key(mut service: Service) -> str needs { Workers }
+    fails { raktar_tool_keys.IssueError, raktar_wire.ErrorPayload } {
+    let now = reading(raktar_provider.Time.now())
+    let issued = service.keys.store.issue_or_reuse(service.id, "caller", LOCAL, now)?
+    let .Some(secret) = service.keys.store.injection_secret(issued.credential_id, now) else { fail invalid() }
+    "Bearer ${secret.expose()}"
+}
+
+priv fn test_request(mut service: Service, client: u64, auth: str, name: str, args: str) -> Reply needs { Workers } {
+    let params = "{\"_meta\":$REQUEST_META,\"name\":\"$name\",\"arguments\":$args}"
+    let input = raktar_tools.Request {
+        peer_is_loopback: true,
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":$params}",
+        headers: [
+            .{ name: "Authorization", value: auth.clone() },
+            .{ name: "Accept", value: "application/json, text/event-stream" },
+            .{ name: "Content-Type", value: "application/json" },
+            .{ name: "MCP-Protocol-Version", value: raktar_tools.STATELESS },
+            .{ name: "Mcp-Method", value: "tools/call" },
+            .{ name: "Mcp-Name", value: name.clone() },
+        ],
+    }
+    defer std.text.zeroize(mut input.headers[0].value)
+    open_tool(mut service, client, input)
+}
+
+priv fn seed_threads(mut service: Service, home: str) needs { Workers } fails { raktar_wire.ErrorPayload } {
+    service.records = [raktar_messages.ProviderCheckResult {
+        provider_id: LOCAL, status: .Ready, found: true, checked_at: raktar_host.unix_millis(),
+        sign_in_status: .Unknown, models: [.{ id: "small", name: "Small" }],
+    }]
+    let .Local(user) = access(mut service, .VerifiedLocal(fresh_session()?))? else { fail invalid() }
+    let .Principal(caller) = access(mut service, .Authenticate(.{ session_token: user.session_token }, "POST"))? else {
+        fail invalid()
+    }
+    let owner = caller.access_session_id
+    let project = raktar_messages.Command {
+        command_id: "project", body: .CreateProject { project_id: "p", title: "Project", workspace_root: home.clone() },
+    }
+    let _ = decide(mut service, .User(owner.clone(), move project, .Some(home.clone())))?
+    for id in ["caller", "target"] {
+        let message: Option<raktar_messages.FirstMessage> = if id == "caller" { .Some(.{ text: "Run" }) } else { .None }
+        let create = raktar_messages.Command {
+            command_id: "create-$id", body: .CreateThread {
+                thread_id: .Some(id.clone()), project_id: "p", title: id.clone(), provider_id: LOCAL,
+                model: "small", permission_mode: .AskFirst, work_style: .NormalWork, first_message: message,
+            },
+        }
+        let _ = decide(mut service, .User(owner.clone(), move create, .None))?
+    }
+}
+
+test "22 B143 a disconnect withdraws an admitted write and one retry commits the message" {
+    provide { ServerHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let service = test_service(dir.path())?
+        defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+        seed_threads(mut service, dir.path())?
+        let auth = issue_test_key(mut service)?
+        defer std.text.zeroize(mut auth)
+        let text = r#"{"thread_id":"target","text":"One message","repeat_id":"once"}"#
+        let name = "write_to_thread"
+        assert test_request(mut service, 1, auth, name, text).poll_ms > 0
+        assert continue_tool(mut service, 1, true).poll_ms > 0
+        assert continue_tool(mut service, 1, false).close
+        assert projections(service)?.runs.len() == 1
+        assert test_request(mut service, 2, auth, name, text).poll_ms > 0
+        assert continue_tool(mut service, 2, true).poll_ms > 0
+        let committed = continue_tool(mut service, 2, true)
+        assert committed.body.contains("message_id")
+        assert test_request(mut service, 3, auth, name, text).poll_ms > 0
+        assert continue_tool(mut service, 3, true).body == committed.body
+        assert projections(service)?.runs.len() == 2
+    }
+}
+
+test "22 B143 a wait keeps its run after revocation and a disconnected read releases the next history slot" {
+    provide { ServerHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let service = test_service(dir.path())?
+        defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+        seed_threads(mut service, dir.path())?
+        let auth = issue_test_key(mut service)?
+        defer std.text.zeroize(mut auth)
+        for id in 1u64..=3 {
+            assert test_request(mut service, id, auth, "show_threads", "{}").poll_ms > 0
+        }
+        assert service.gateway.queued.len() == 1
+        assert continue_tool(mut service, 1, false).close
+        assert service.gateway.queued.is_empty()
+        assert continue_tool(mut service, 2, true).body.contains("threads")
+        assert continue_tool(mut service, 3, true).body.contains("threads")
+        let args = r#"{"thread_id":"caller","wait_limit_ms":250}"#
+        assert test_request(mut service, 4, auth, "wait_on_thread", args).poll_ms > 0
+        assert continue_tool(mut service, 4, true).poll_ms > 0
+        assert service.keys.store.revoke_thread("caller").is_some()
+        assert test_request(mut service, 5, auth, "show_threads", "{}").status == 401
+        raktar_host.sleep_ns(260_000_000)
+        assert continue_tool(mut service, 4, true).body.contains("\"timed_out\":true")
+        assert service.gateway.pending.is_empty()
+    }
+}

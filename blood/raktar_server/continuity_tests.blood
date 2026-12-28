@@ -1,0 +1,94 @@
+namespace raktar_server
+
+@derive(std.Json)
+priv struct TurnUpdate {
+    cursor: u64,
+    @std.Json(raw)
+    event: str,
+}
+
+priv fn send_again(port: u16, token: str, id: str) -> str needs { ClientHost }
+    fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    subscribe(mut socket, "thread", "turn", r#"{"thread_id":"thread","wait_for_marker":true}"#)?
+    let _ = receive(mut socket, .Snapshot, "thread", "turn")?
+    let _ = receive(mut socket, .Marker, "thread", "turn")?
+    let input = "{\"thread_id\":\"thread\",\"message_id\":\"$id\",\"text\":\"$id\",\"delivery\":\"automatic\"}"
+    let _ = command(port, token, "send-message", input, "send-$id")?
+    let planned = ""
+    let conversation = ""
+    for _ in 0..48 {
+        let update = receive(mut socket, .Update, "thread", "turn")?
+        let row = std.json.decode<TurnUpdate>(update)?
+        let event = raktar_messages.decode_event(row.event)?
+        if event.payload is .AttemptCreated(attempt) { planned = attempt.provider_conversation_id.clone() }
+        if event.payload is .TurnChanged(turn) { conversation = turn.conversation_id.clone() }
+        if event.payload is .RunStatusChanged(run) && run.user_message_id == id {
+            assert run.status != .Failed && run.status != .Cancelled
+            if run.status == .Completed {
+                assert !conversation.is_empty() && planned == conversation
+                return conversation
+            }
+        }
+    }
+    fail invalid()
+}
+
+priv fn count_openings(path: str, prompts: u64, loads: u64) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_wire.ErrorPayload } {
+    let trace = std.sys.Fs.read_text(path)?
+    defer std.text.zeroize(mut trace)
+    let opened: u64 = 0
+    let loaded: u64 = 0
+    let sent: u64 = 0
+    for line in trace.lines() {
+        if line.is_empty() { continue }
+        let call = std.json.Value.parse(line)?
+        let .Some(method) = call.get_view("method") else { continue }
+        if method.as_str() == .Some("session/prompt") { sent += 1 }
+        // Ready checks open their own sessions without an endpoint.
+        let .Some(params) = call.get_view("params") else { continue }
+        let .Some(servers) = params.get_view("mcpServers") else { continue }
+        if servers.len() == 0 { continue }
+        if method.as_str() == .Some("session/new") { opened += 1 }
+        if method.as_str() == .Some("session/load") {
+            let .Some(id) = params.get_view("sessionId") else { fail invalid() }
+            assert id.as_str() == .Some("s")
+            loaded += 1
+        }
+    }
+    assert opened == 1 && loaded == loads && sent == prompts
+}
+
+@timeout(secs: 120)
+test "05 B14 B15 two turns reuse the worker and a restart loads the same conversation" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let trace = std.test.TempDir.new()?
+        defer trace.close()?
+        let log = trace.join("sessions")?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let token = desktop(port)?
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        register_project(port, token, dir.path())?
+        configure_peer(port, token, peer, ["--scenario", "basic", "--log", log.clone()])?
+        create_dialog(port, token)?
+        let initial = send_again(port, token, "first")?
+        assert send_again(port, token, "second")? == initial
+        stop_child(mut child, dir.path())?
+        count_openings(log, 2, 0)?
+        let next = test_port()?
+        let restarted = launch_server(dir.path(), next, false)?
+        defer restarted.dispose()?
+        let check = command(next, token, "check-request", r#"{"provider_id":"local"}"#, "check-again")?
+        assert check.contains("ready")
+        assert send_again(next, token, "third")? == initial
+        stop_child(mut restarted, dir.path())?
+        count_openings(log, 3, 1)?
+    }
+}

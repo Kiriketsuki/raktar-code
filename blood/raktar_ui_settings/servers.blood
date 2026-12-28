@@ -136,6 +136,7 @@ pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
     let editing = selected_server(s)
     let previous = s.servers.clone()
     replace_profiles(mut s, move next)
+    discard_unavailable(mut s)
     observe_problems(mut s)
     if !s.modal.open || !server_page(s) { return }
     let current = selected_server(s)

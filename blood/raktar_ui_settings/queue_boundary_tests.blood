@@ -1,0 +1,257 @@
+namespace raktar_ui_settings
+
+test "a confirmed private save cannot bring back a removed row through a queued variable edit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([empty_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    submit_field(mut scene, mut app, "value-1", "obsolete")
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 1
+    app.screen.observe([unlocked_first()])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    check_single_name(app, 1, "FIRST")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        !config.enabled && config.variables[0].redacted && config.variables[0].value is .None
+    assert scene.control(id_of(app, "name-1")) is .None
+}
+
+test "an argument removed on the server stays absent when the private save releases the queue" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = empty_pair()
+    local.agent.lists.arguments = ["old"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    submit_field(mut scene, mut app, "arg-0", "obsolete")
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 1
+    app.screen.observe([empty_pair()])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.arguments.is_empty() && !config.enabled
+    check_reference(app, 1, "old")
+}
+
+test "a refused empty Sensitive switch stays out of later variable saves" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([empty_pair()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "sensitive-0")
+    submit_field(mut scene, mut app, "value-1", "updated")
+    finish(mut scene, mut app, 0, .Failed("Flag refused."))
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables[0].sensitive && !config.variables[0].redacted
+    finish(mut scene, mut app, 1, .Saved)
+    assert !app.screen.variable_sensitive(0) && scene.rect_of(id_of(app, "variable-error")) is .Some(_)
+    submit_field(mut scene, mut app, "value-1", "next")
+    assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config: next } &&
+        next.variables[0].sensitive && !next.variables[0].redacted && next.variables[1].value == .Some("next")
+}
+
+test "closing with a queued field still sends the edit and reports a late failure" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([empty_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    edit(mut scene, mut app, "value-1", "after")
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.open && app.sent.len() == 2 && app.sent[1].intent == .CloseSettings
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 3
+    check_reference(app, 2, "after")
+    finish(mut scene, mut app, 2, .Failed("Cannot save this variable."))
+    assert app.screen.notices()[0].message.contains("Cannot save")
+    app.screen.open(opener(), composer())
+    providers(mut scene, mut app)
+    assert speaks(scene, app, "value-0", "Stored") && speaks(scene, app, "value-1", "old")
+}
+
+test "a refused first value and a queued argument cannot manufacture a stored reference" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([empty_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    activate(mut scene, mut app, "add-argument")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Failed("Refused private-input-example."))
+    assert app.sent.len() == 2
+    check_single_argument(app, 1, "")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } && config.variables[0].sensitive &&
+        !config.variables[0].redacted && config.variables[0].value == .Some("")
+    assert !app.screen.notices()[0].message.contains(SAMPLE)
+}
+
+test "a queued private replacement cannot resurface after its variable becomes plain" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first")
+    submit_field(mut scene, mut app, "value-0", "second")
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 1
+    app.screen.observe([plain_pair()])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } && !config.enabled
+    check_plain_pair(app, 1, "old")
+    assert !speaks(scene, app, "value-0", "second")
+}
+
+test "a queued argument removal follows its queued addition even before that row exists on the server" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([empty_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    activate(mut scene, mut app, "add-argument")
+    activate(mut scene, mut app, "remove-arg-0")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    check_single_argument(app, 1, "")
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        config.arguments.is_empty()
+    finish(mut scene, mut app, 2, .Saved)
+    activate(mut scene, mut app, "enabled")
+    assert provider_config(app, 3).body is .SaveProviderConfig { config: later } && later.arguments.is_empty()
+    check_reference(app, 3, "old")
+}
+
+test "a queued variable removal follows its queued addition across a profile echo" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-1", "TEMP")
+    focus(mut scene, mut app, "remove-var-1")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    observe_first(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2 && config.variables[1].name == "TEMP"
+    finish(mut scene, mut app, 1, .Saved)
+    check_single_name(app, 2, "FIRST")
+    finish(mut scene, mut app, 2, .Saved)
+    assert scene.control(id_of(app, "name-1")) is .None && speaks(scene, app, "value-0", "Stored")
+}
+
+test "an echo of a deferred switch does not swallow a second queued switch" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([empty_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    activate(mut scene, mut app, "enabled")
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } && !config.enabled
+    let local = variable_pair()
+    local.agent.enabled = false
+    app.screen.observe([local])
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config: next } && next.enabled
+    check_reference(app, 2, "old")
+}
+
+test "another server cannot release the local queue before the matching reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let other = empty_pair()
+    other.catalog = server("second").catalog
+    app.screen.observe([empty_pair(), other])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    activate(mut scene, mut app, "enabled")
+    choose(mut scene, mut app, "target-second")
+    submit_field(mut scene, mut app, "value-0", "other-private")
+    submit_field(mut scene, mut app, "value-1", "edited")
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 3 && provider_config(app, 2).environment_id == "second"
+    check_reference(app, 2, "edited")
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.sent.len() == 3
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 4 && provider_config(app, 3).environment_id == "local"
+    check_reference(app, 3, "old")
+}
+
+test "a queued rename from another visit cannot discard the first value that becomes private" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    submit_field(mut scene, mut app, "name-0", "SECOND")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    check_variable_pair(app, 1)
+    finish(mut scene, mut app, 1, .Saved)
+    activate(mut scene, mut app, "enabled")
+    check_variable_pair(app, 2)
+    assert scene.control(id_of(app, "name-2")) is .None
+}
+
+test "a new visit cannot turn off Sensitive for a first value without a replacement" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    activate(mut scene, mut app, "sensitive-0")
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        !config.enabled && config.variables.len() == 1 && config.variables[0].sensitive &&
+        config.variables[0].redacted && config.variables[0].value is .None
+    assert speaks(scene, app, "value-0", "Stored") && speaks(scene, app, "sensitive-0", "dimmed")
+}
+
+test "a later edit cannot send two copies of a refused private rename" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([with_first()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "replacement")
+    press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    finish(mut scene, mut app, 0, .Saved)
+    submit_field(mut scene, mut app, "name-0", "SECOND")
+    finish(mut scene, mut app, 1, .Failed("Rejected."))
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-1", "FIRST")
+    assert app.sent.len() == 2 && speaks(scene, app, "invalid-1", "name")
+    submit_field(mut scene, mut app, "name-1", "THIRD")
+    assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2 && config.variables[0].name == "FIRST" && config.variables[0].redacted &&
+        config.variables[0].value is .None && config.variables[1].name == "THIRD"
+}

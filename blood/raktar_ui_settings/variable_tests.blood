@@ -172,13 +172,15 @@ test "a second variable save cannot replay a private replacement that awaits a r
     press(mut scene, mut app, .Enter)
     edit(mut scene, mut app, "value-1", "west")
     press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
     let .SaveProviderConfig { config } = provider_config(app, 1).body else {
         assert false
         return
     }
     assert config.variables[0].redacted && config.variables[0].value is .None
     assert config.variables[1].value == .Some("west")
-    finish(mut scene, mut app, 0, .Saved)
     focus(mut scene, mut app, "value-0")
     assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", SAMPLE)
     finish(mut scene, mut app, 1, .Saved)

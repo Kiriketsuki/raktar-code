@@ -3,6 +3,11 @@ namespace raktar_ui_settings
 priv const NEW_THREAD: str = "new_thread"
 priv const MAX_CHORD: u64 = 64
 
+priv struct BindingSave {
+    edit: raktar_view.ShortcutEdit,
+    sent_rev: u64,
+}
+
 priv struct BindingDraft {
     index: u64 = 0,
     edit: Option<raktar_view.ShortcutEdit> = .None,
@@ -188,19 +193,22 @@ priv fn save_binding(mut s: Settings, mut out: Vec<Request>, reset: Option<u64>)
             } else { .SaveKeyboardBinding { rule: edit.rule.clone(), replaces: .Some(edit.original.clone()) } },
         }
         if command.intent(s.servers[at].catalog.environment) is .Some(intent) {
-            issue_request(mut s, mut out, target, .Binding(edit.clone()), move intent)
+            let save = BindingSave { edit: edit.clone(), sent_rev: s.profiles[at].bindings_rev }
+            issue_request(mut s, mut out, target, .Binding(move save), move intent)
         }
     }
     s.binding = BindingDraft {}
     s.revision += 1
 }
 
-priv fn binding_reply(mut s: Settings, target: str, edit: raktar_view.ShortcutEdit, result: Outcome) {
+priv fn binding_reply(mut s: Settings, target: str, save: BindingSave, result: Outcome) {
     if result is .Failed(reason) {
         show_error(mut s, reason)
         return
     }
     let .Some(i) = index_of(s, target) else { return }
+    if save.sent_rev < s.profiles[i].bindings_rev { return }
+    let edit = save.edit
     let list: Vec<raktar_view.ShortcutEdit> = []
     for row in s.servers[i].bindings {
         if raktar_view.same_binding(row.rule, edit.original) || raktar_view.same_binding(row.rule, edit.rule) { continue }

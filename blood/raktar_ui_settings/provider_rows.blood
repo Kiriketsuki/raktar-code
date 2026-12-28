@@ -63,7 +63,7 @@ priv fn provider_rows(s: Settings, mut rows: Vec<Row>, server: Server) {
     rows.push(field_row("Display name", .DisplayName, edit))
     rows.push(field_row("Executable", .Executable, edit))
     argument_rows(s.form, mut rows, edit)
-    variable_rows(s.form, mut rows, edit)
+    variable_rows(s, mut rows, edit)
 }
 
 priv fn argument_rows(form: ProviderForm, mut rows: Vec<Row>, edit: bool) {
@@ -88,12 +88,13 @@ priv fn variable_error(form: ProviderForm) -> Option<str> {
     form.lists.variable_failure.clone()
 }
 
-priv fn variable_rows(form: ProviderForm, mut rows: Vec<Row>, edit: bool) {
+priv fn variable_rows(s: Settings, mut rows: Vec<Row>, edit: bool) {
+    let form = s.form
     rows.push(heading("variables", "Environment variables"))
     if variable_error(form) is .Some(reason) {
         rows.push(note("variable-error", "The app could not save the variables. $reason", .Danger))
     }
-    let invalid = invalid_names(form)
+    let invalid = invalid_names(s)
     for i in 0..form.lists.variables.len() {
         let item = form.lists.variables[i]
         let n = i + 1

@@ -83,9 +83,11 @@ priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: Profi
     let rows: Vec<RowVersion> = []
     let items: Vec<raktar_view.VariableField> = []
     for entry in source {
+        let value = if entry.submitted { save.lists.variables[entry.index].clone() }
+            else { lists.variables[entry.index].clone() }
+        if named_row(items, value.name) is .Some(_) { continue }
         rows.push(entry.row)
-        if entry.submitted { items.push(save.lists.variables[entry.index].clone()) }
-        else { items.push(lists.variables[entry.index].clone()) }
+        items.push(move value)
     }
     retire_missing(mut profile.retired, profile.variables, rows)
     profile.variables = move rows

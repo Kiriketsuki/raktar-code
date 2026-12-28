@@ -16,6 +16,11 @@ priv fn editing_part(form: ProviderForm) -> Option<Part> {
 priv fn pending_write(s: Settings, part: Part, after: u64 = NO_WRITE) -> bool {
     let .Some(i) = index_of(s, s.form.target) else { return false }
     let profile = s.profiles[i]
+    for item in s.deferred {
+        if item.target == s.form.target && item.visit == s.visit && item.ticket > after && item.edit.part == part {
+            return true
+        }
+    }
     for call in s.pending {
         if call.ticket <= profile.latest_seq || call.ticket <= after { continue }
         if call.visit != s.visit || call.target != s.form.target { continue }
@@ -61,7 +66,18 @@ priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Optio
     }
 }
 
-// A new edit compares with the confirmed field when its prior submission was refused.
+// After a refusal, compare edits with the confirmed field so retyping the draft can retry.
+priv fn retry_edit(mut s: Settings) {
+    let part = editing_part(s.form)
+    let ticket = if part == .Some(.Arguments) && s.form.lists.argument_failure is .Some(_) {
+        s.form.argument_ticket
+    } else if part == .Some(.Variables) && s.form.lists.variable_failure is .Some(_) {
+        s.form.variable_ticket
+    } else { return }
+    let .Some(i) = index_of(s, s.form.target) else { return }
+    retry_baseline(mut s.form, ticket, s.servers[i].agent, s.profiles[i])
+}
+
 priv fn retry_baseline(mut form: ProviderForm, ticket: u64, agent: Agent, profile: ProfileRevision) {
     if !field_changed(form) { return }
     let .Some(field) = form.editing else { return }
@@ -110,6 +126,11 @@ priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, resul
         finish_replacements(mut s.form, call.ticket, result is .Saved, s.servers[i].agent, s.profiles[i])
     }
     if !current { return }
+    if same && latest && error is .Some(_) {
+        for row in mut s.form.variables {
+            if row.ticket == call.ticket && save.changed_flags.contains(row.id) { row.refused = true }
+        }
+    }
     if same && latest { reconcile_lists(mut s.form, save, error) }
     if result is .Saved {
         reconcile_form(mut s, s.servers[i].agent, s.profiles[i])

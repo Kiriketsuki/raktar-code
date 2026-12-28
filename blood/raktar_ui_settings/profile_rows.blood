@@ -6,21 +6,33 @@ priv fn retire_missing(mut retired: Vec<u64>, previous: Vec<RowVersion>, current
     }
 }
 
-// Only pending writes can still refer to a row that the server has removed.
-priv fn prune_retired(mut profile: ProfileRevision, pending: Vec<Pending>, target: str) {
+// Keep a removed ID until neither a pending request nor a queued edit can restore the row.
+priv fn prune_retired(mut profile: ProfileRevision, s: Settings, target: str) {
     let retained: Vec<u64> = []
-    for call in pending {
-        if call.target != target || call.ticket <= profile.latest_seq { continue }
-        let .Provider(save) = call.kind else { continue }
-        for id in profile.retired {
-            if retained.contains(id) { continue }
-            if save.arguments.ids.contains(id) || save.variables.ids.contains(id) { retained.push(id) }
-        }
+    for id in profile.retired {
+        if references_row(s, target, profile.latest_seq, id) { retained.push(id) }
     }
     profile.retired = move retained
 }
 
+priv fn references_row(s: Settings, target: str, last: u64, id: u64) -> bool {
+    for call in s.pending {
+        if call.target != target || call.ticket <= last { continue }
+        let .Provider(save) = call.kind else { continue }
+        if save.arguments.ids.contains(id) || save.variables.ids.contains(id) { return true }
+    }
+    for item in s.deferred {
+        if item.target != target { continue }
+        let edit = item.edit
+        if edit.arguments.ids.contains(id) || edit.variables.ids.contains(id) ||
+            edit.arguments.removed.contains(id) || edit.variables.removed.contains(id) { return true }
+    }
+    false
+}
+
 priv fn may_apply(row: RowVersion, sent_rev: u64, req_seq: u64) -> bool {
+    // A queued edit can predate the reply that created its row. A new server value clears accepted_seq.
+    if row.accepted_seq != NO_WRITE && row.accepted_seq < req_seq { return true }
     row.confirmed_rev <= sent_rev && row.accepted_seq <= req_seq
 }
 
@@ -61,18 +73,42 @@ priv fn variable_echo(s: Settings, target: str, profile: ProfileRevision,
         for i in 0..save.variables.ids.len() {
             let id = save.variables.ids[i]
             if previous != NO_WRITE && id != previous { continue }
-            if save.lists.variables[i] != value || profile.retired.contains(id) || save.held.contains(id) { continue }
-            if echoed_row(profile.variables, id, save.sent_rev, save.variables.ticket) is .Some(row) {
-                found = .Some(row)
-                break
+            if save.lists.variables[i].name != value.name || profile.retired.contains(id) || save.held.contains(id) {
+                continue
             }
+            let .Some(row) = echoed_row(profile.variables, id, save.sent_rev, save.variables.ticket) else { continue }
+            // A matching name identifies the row. Only an exact echo acknowledges its fields.
+            if save.lists.variables[i] == value { found = .Some(row) }
+            else { found = .Some(RowVersion { id, confirmed_rev: profile.confirmed_rev }) }
+            break
         }
     }
     found
 }
 
+// An exact removal echo identifies the surviving occurrence even when two arguments are equal.
+priv fn removal_echo(s: Settings, target: str, profile: ProfileRevision,
+    incoming: Vec<str>) -> Option<Vec<RowVersion>> {
+    let match_rows: Option<Vec<RowVersion>> = .None
+    for call in s.pending {
+        if call.target != target || call.ticket <= profile.latest_seq { continue }
+        let .Provider(save) = call.kind else { continue }
+        let sent = save.arguments
+        if save.sent_rev < profile.since || sent.removed.is_empty() || save.lists.arguments != incoming { continue }
+        let rows: Vec<RowVersion> = []
+        for id in sent.ids {
+            if profile.retired.contains(id) { break }
+            let .Some(row) = echoed_row(profile.arguments, id, save.sent_rev, sent.ticket) else { break }
+            rows.push(row)
+        }
+        if rows.len() == incoming.len() { match_rows = .Some(move rows) }
+    }
+    match_rows
+}
+
 priv fn observed_arguments(mut s: Settings, target: str, profile: ProfileRevision,
     old: Vec<str>, incoming: Vec<str>) -> Vec<RowVersion> {
+    if removal_echo(s, target, profile, incoming) is .Some(rows) { return move rows }
     let matched: Vec<Option<RowVersion>> = []
     let used: Vec<u64> = []
     // Reserve exact positions before matching repeated arguments elsewhere in the list.

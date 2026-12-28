@@ -38,7 +38,7 @@ pub enum SettingsEvent {
 priv enum PendingKind {
     Device(raktar_view.Appearance),
     Provider(ProviderSave),
-    Binding(raktar_view.ShortcutEdit),
+    Binding(BindingSave),
     Check,
     Reset(u64),
 }
@@ -66,6 +66,7 @@ pub struct Settings {
     priv visit: u64 = 1,
     priv theme: ThemeWrites = ThemeWrites {},
     priv pending: Vec<Pending> = [],
+    priv deferred: Vec<DeferredWrite> = [],
     priv search: ui.TextField = ui.TextField {},
     priv composing: ui.Id = ui.Id.none(),
     priv compact: bool = false,
@@ -167,19 +168,24 @@ priv fn Settings.take_pending(mut s: Settings, ticket: u64) -> Option<Pending> {
     .None
 }
 
-pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) {
-    let .Some(call) = s.take_pending(ticket) else { return }
+pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) -> Vec<Request> {
+    let out: Vec<Request> = []
+    let .Some(call) = s.take_pending(ticket) else { return out }
     defer refresh_rows(mut s)
-    if matching_blur(s, call) { s.pointer.revision += 1 }
+    if stationary_reply(s, call, result) { s.pointer.revision += 1 }
     s.revision += 1
     match call.kind {
         .Device(mode) => theme_reply(mut s, ticket, mode, result),
         .Reset(generation) => reset_reply(mut s, call.target, ticket, generation, result),
-        .Binding(edit) => binding_reply(mut s, call.target, edit, result),
-        .Provider(save) => provider_reply(mut s, call, save, result),
+        .Binding(save) => binding_reply(mut s, call.target, save, result),
+        .Provider(save) => {
+            provider_reply(mut s, call, save, result)
+            release_write(mut s, mut out, call.target, save.provider_id)
+        },
         .Check => {
             if result is .Failed(reason) { show_error(mut s, reason) }
             else if index_of(s, call.target) is .Some(i) { s.servers[i].agent.checked_at = .Some(s.now) }
         },
     }
+    out
 }

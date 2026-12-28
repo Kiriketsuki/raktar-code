@@ -174,10 +174,15 @@ priv fn refused_flag_overlap(refuse_first: bool) {
     app.screen.observe([plain_pair()])
     providers(mut scene, mut app)
     activate(mut scene, mut app, "sensitive-0")
-    submit_field(mut scene, mut app, "value-1", "before")
     if refuse_first { finish(mut scene, mut app, 0, .Failed("Refused.")) }
+    submit_field(mut scene, mut app, "value-1", "before")
+    if !refuse_first {
+        assert app.sent.len() == 1
+        finish(mut scene, mut app, 0, .Failed("Refused."))
+    }
+    assert app.sent.len() == 2
     finish(mut scene, mut app, 1, .Saved)
-    if !refuse_first { finish(mut scene, mut app, 0, .Failed("Refused.")) }
+    finish(mut scene, mut app, 0, .Failed("Duplicate refusal."))
     submit_field(mut scene, mut app, "value-1", "after")
     check_plain_pair(app, 2, "after")
     assert speaks(scene, app, "variable-error", "sensitive")
@@ -188,7 +193,7 @@ test "a refused Sensitive switch before a sibling success never creates a stored
     refused_flag_overlap(true)
 }
 
-test "a refused Sensitive switch after a sibling success never creates a stored value" {
+test "a refused Sensitive switch with a queued sibling never creates a stored value" {
     refused_flag_overlap(false)
 }
 

@@ -10,6 +10,7 @@ priv struct RowVersion {
 
 priv struct ProfileRevision {
     since: u64,
+    bindings_rev: u64,
     confirmed_rev: u64,
     latest_seq: u64 = NO_WRITE,
     enabled: u64 = 0,
@@ -44,7 +45,8 @@ priv fn current_part(profile: ProfileRevision, save: ProviderSave) -> bool {
 
 priv fn fresh_profile(mut s: Settings, agent: Agent) -> ProfileRevision {
     let now = s.revision
-    let profile = ProfileRevision { since: now, confirmed_rev: now, enabled: now, name: now, path: now }
+    let profile = ProfileRevision { since: now, bindings_rev: now, confirmed_rev: now,
+        enabled: now, name: now, path: now }
     for _ in agent.lists.arguments {
         profile.arguments.push(RowVersion { id: allocate_row(mut s), confirmed_rev: now })
     }
@@ -59,8 +61,13 @@ priv fn next_revision(mut s: Settings, server: Server) -> ProfileRevision {
     let .Some(i) = index_of(s, target) else { return fresh_profile(mut s, server.agent) }
     let previous = s.servers[i].agent.clone()
     let next = server.agent
-    if previous.provider_id != next.provider_id { return fresh_profile(mut s, next) }
     let profile = s.profiles[i].clone()
+    if s.servers[i].bindings != server.bindings { profile.bindings_rev = s.revision }
+    if previous.provider_id != next.provider_id {
+        let fresh = fresh_profile(mut s, next)
+        fresh.bindings_rev = profile.bindings_rev
+        return fresh
+    }
     if previous == next { return profile }
     profile.confirmed_rev = s.revision
     if previous.enabled != next.enabled { profile.enabled = s.revision }
@@ -76,7 +83,7 @@ priv fn next_revision(mut s: Settings, server: Server) -> ProfileRevision {
         retire_missing(mut profile.retired, profile.variables, rows)
         profile.variables = move rows
     }
-    prune_retired(mut profile, s.pending, target)
+    prune_retired(mut profile, s, target)
     profile
 }
 
@@ -106,7 +113,7 @@ priv fn accept_config(mut s: Settings, index: u64, ticket: u64, save: ProviderSa
         apply_variables(mut agent.lists, mut profile, ticket, save, false)
     }
     profile.confirmed_rev = s.revision
-    prune_retired(mut profile, s.pending, server_id(s.servers[index]))
+    prune_retired(mut profile, s, server_id(s.servers[index]))
     s.servers[index].agent = move agent
     s.profiles[index] = move profile
 }

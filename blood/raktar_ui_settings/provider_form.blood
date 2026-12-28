@@ -30,11 +30,32 @@ priv struct ProviderForm {
     pristine: Option<u64> = .None,
 }
 
-priv fn invalid_names(form: ProviderForm) -> Vec<u64> {
-    let invalid = form.lists.invalid_names()
+// A refused rename still sends the original reference with any later change to a sibling.
+priv fn reserved_names(s: Settings) -> Vec<str> {
+    let names: Vec<str> = []
+    let .Some(at) = index_of(s, s.form.target) else { return names }
+    for i in 0..s.form.variables.len() {
+        let row = s.form.variables[i]
+        if !row.refused || row.dirty { continue }
+        let .Some(j) = row_at(s.profiles[at].variables, row.id) else { continue }
+        let name = s.servers[at].agent.lists.variables[j].name
+        if name != provider_text(s.form.lists.variables[i].name) { names.push(name.clone()) }
+    }
+    names
+}
+
+priv fn invalid_names(s: Settings) -> Vec<u64> {
+    let form = s.form
+    let reserved = reserved_names(s)
+    let input = raktar_view.ProviderLists {}
+    for row in form.lists.variables { input.variables.push(.{ name: provider_text(row.name) }) }
+    let invalid = input.invalid_names()
     for i in 0..form.lists.variables.len() {
         if form.pristine == .Some(i) || invalid.contains(i) { continue }
-        if form.lists.variables[i].name.is_empty() { invalid.push(i) }
+        let name = input.variables[i].name
+        if name.is_empty() || reserved.contains(name) || named_row(input.variables, name) != .Some(i) {
+            invalid.push(i)
+        }
     }
     invalid
 }
@@ -58,13 +79,15 @@ priv fn stored_lists(lists: raktar_view.ProviderLists) -> raktar_view.ProviderLi
     let result = raktar_view.ProviderLists { arguments: lists.arguments.clone() }
     for item in lists.variables {
         let value = item.clone()
-        value.name = item.name.trim()
+        value.name = provider_text(item.name)
         if item.sensitive || item.redacted {
             value.sensitive = true
             value.redacted = item.redacted || !item.value.is_empty()
             value.value = ""
         }
-        result.variables.push(move value)
+        if named_row(result.variables, value.name) is .Some(previous) {
+            if value.redacted { result.variables[previous] = move value }
+        } else { result.variables.push(move value) }
     }
     result
 }
@@ -160,7 +183,9 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
     }
     if s.form.text.apply_change(input) is .Pass { return }
     let text = s.form.text.value.clone()
-    if text != s.form.field_value(field) { s.form.apply_value(field, text) }
+    if text == s.form.field_value(field) { return }
+    s.form.apply_value(field, text)
+    retry_edit(mut s)
 }
 
 priv fn field_changed(form: ProviderForm) -> bool {
@@ -193,7 +218,10 @@ priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
     match field {
         .DisplayName => write_agent(mut s, mut out, .Name),
         .Executable => write_agent(mut s, mut out, .Executable),
-        .Argument(_) => write_agent(mut s, mut out, .Arguments),
+        .Argument(i) => {
+            s.form.arguments[i].dirty = true
+            write_agent(mut s, mut out, .Arguments)
+        },
         .Name(i) => {
             use_replacement(mut s.form, i)
             s.form.variables[i].dirty = true
@@ -220,7 +248,7 @@ priv fn form_action(mut s: Settings, mut out: Vec<Request>, action: FormAction) 
             let index = s.form.lists.arguments.len()
             s.form.lists.arguments.push("")
             let id = allocate_row(mut s)
-            s.form.arguments.push(RowDraft { id })
+            s.form.arguments.push(RowDraft { id, dirty: true })
             write_agent(mut s, mut out, .Arguments)
             s.request_focus("arg-$index")
         },
@@ -273,5 +301,6 @@ priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: 
     if s.form.pristine == .Some(index) { s.form.pristine = .None }
     s.form.lists.variables[index].sensitive = !variable.sensitive
     s.form.variables[index].dirty = true
+    s.form.variables[index].sensitivity_changed = true
     write_variables(mut s, mut out)
 }

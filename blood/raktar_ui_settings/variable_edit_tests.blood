@@ -41,7 +41,9 @@ test "clicking Sensitive after typing a replacement sends the new plain value" {
     edit(mut scene, mut app, "value-0", "fresh-text")
     assert !speaks(scene, app, "value-0", "fresh-text")
     click(mut scene, mut app, "sensitive-0")
-    assert !app.screen.variable_sensitive(0) && !app.sent.is_empty()
+    assert !app.screen.variable_sensitive(0) && app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
     let last = app.sent.len() - 1
     let .SaveProviderConfig { config } = provider_config(app, last).body else {
         assert false

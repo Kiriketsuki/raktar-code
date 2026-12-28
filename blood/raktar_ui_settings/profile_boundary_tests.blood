@@ -57,6 +57,11 @@ test "a late flag success cannot override a newer accepted plain snapshot" {
     providers(mut scene, mut app)
     activate(mut scene, mut app, "sensitive-0")
     submit_field(mut scene, mut app, "value-1", "newer")
+    assert app.sent.len() == 1
+    app.screen.observe([variable_pair()])
+    app.screen.observe([plain_pair()])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
     check_plain_pair(app, 1, "newer")
     finish(mut scene, mut app, 1, .Saved)
     finish(mut scene, mut app, 0, .Saved)

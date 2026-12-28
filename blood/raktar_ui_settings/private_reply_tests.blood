@@ -76,13 +76,16 @@ priv fn private_refusal(refuse_first: bool) {
     providers(mut scene, mut app)
     edit(mut scene, mut app, "value-0", "refused-value")
     press(mut scene, mut app, .Enter)
-    edit(mut scene, mut app, "value-1", "new")
-    press(mut scene, mut app, .Enter)
+    if refuse_first { finish(mut scene, mut app, 0, .Failed("Rejected refused-value.")) }
+    submit_field(mut scene, mut app, "value-1", "new")
+    if !refuse_first {
+        assert app.sent.len() == 1
+        finish(mut scene, mut app, 0, .Failed("Rejected refused-value."))
+    }
     assert app.sent.len() == 2
     check_reference(app, 1, "new")
-    if refuse_first { finish(mut scene, mut app, 0, .Failed("Rejected refused-value.")) }
     finish(mut scene, mut app, 1, .Saved)
-    if !refuse_first { finish(mut scene, mut app, 0, .Failed("Rejected refused-value.")) }
+    finish(mut scene, mut app, 0, .Failed("Duplicate refusal."))
     edit(mut scene, mut app, "value-1", "later")
     press(mut scene, mut app, .Enter)
     check_reference(app, 2, "later")
@@ -99,7 +102,7 @@ priv fn private_refusal(refuse_first: bool) {
     assert speaks(scene, app, "value-0", "Stored")
 }
 
-test "a private refusal after a sibling success cannot replay through another edit" {
+test "a private refusal with a queued sibling cannot replay through another edit" {
     private_refusal(false)
 }
 
@@ -117,6 +120,9 @@ test "a private refusal cannot mark a newer accepted replacement as unsaved" {
     press(mut scene, mut app, .Enter)
     edit(mut scene, mut app, "value-0", "second-replacement")
     press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Failed("Refused first-replacement."))
+    assert app.sent.len() == 2
     finish(mut scene, mut app, 1, .Saved)
     finish(mut scene, mut app, 0, .Failed("Refused first-replacement."))
     assert scene.rect_of(id_of(app, "variable-error")) is .None

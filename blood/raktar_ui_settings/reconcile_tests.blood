@@ -1,0 +1,191 @@
+namespace raktar_ui_settings
+
+priv fn equal_removal(index: u64, latest_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["same", "same"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "remove-arg-$index")
+    submit_field(mut scene, mut app, "arg-0", "last")
+    check_single_argument(app, 0, "same")
+    check_single_argument(app, 1, "last")
+    local.agent.lists.arguments = ["same"]
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "arg-0", "last")
+    if latest_first { finish(mut scene, mut app, 1, .Saved) }
+    finish(mut scene, mut app, 0, .Saved)
+    if !latest_first { finish(mut scene, mut app, 1, .Saved) }
+    activate(mut scene, mut app, "enabled")
+    check_single_argument(app, 2, "last")
+    assert scene.control(id_of(app, "arg-1")) is .None && speaks(scene, app, "arg-0", "last")
+}
+
+test "removing the first equal argument keeps the edited second row after a late removal reply" {
+    equal_removal(0, true)
+}
+
+test "removing either equal argument preserves the only survivor in reply order" {
+    equal_removal(0, false)
+    equal_removal(1, false)
+}
+
+priv fn matching_name_echo(stored: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "SECOND")
+    let local = without_first()
+    if stored { local.agent.lists.variables[0] = .{ name: "SECOND", sensitive: true, redacted: true } }
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 2
+    let .SaveProviderConfig { config } = provider_config(app, 1).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 1 && config.variables[0].name == "SECOND"
+    assert config.variables[0].sensitive == stored && config.variables[0].redacted == stored
+    if stored { assert config.variables[0].value is .None }
+    else { assert config.variables[0].value == .Some("old") }
+    assert scene.control(id_of(app, "name-1")) is .None
+}
+
+test "a stored value takes precedence over a pending empty row with the same name" {
+    matching_name_echo(true)
+}
+
+test "a plain value takes precedence over a pending empty row with the same name" {
+    matching_name_echo(false)
+}
+
+test "two visits that submit the same name produce one row after both successes" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    assert app.sent.len() == 2
+    app.screen.observe([unlocked_first()])
+    finish(mut scene, mut app, 0, .Saved)
+    finish(mut scene, mut app, 1, .Saved)
+    activate(mut scene, mut app, "enabled")
+    check_single_name(app, 2, "FIRST")
+    assert scene.control(id_of(app, "name-1")) is .None
+}
+
+priv fn wrapped_variable(space: u32) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let pad = std.text.from_scalar(space)
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "${pad}SECOND$pad")
+    assert app.sent.len() == 1
+    check_single_name(app, 0, "SECOND")
+    let local = server()
+    local.agent.lists.variables = [.{ name: "SECOND", sensitive: true }]
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    check_single_name(app, 1, "SECOND")
+    assert scene.control(id_of(app, "name-1")) is .None
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables[0].value == .Some(SAMPLE)
+}
+
+test "nonbreaking spaces around a name do not create a second variable" {
+    wrapped_variable(0x00A0)
+}
+
+test "ideographic spaces around a name do not create a second variable" {
+    wrapped_variable(0x3000)
+}
+
+test "byte order marks around a name do not create a second variable" {
+    wrapped_variable(0xFEFF)
+}
+
+test "a Unicode padded duplicate in an incoming profile never reaches a full save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = with_first()
+    local.agent.lists.variables.push(.{ name: "${std.text.from_scalar(0x3000)}FIRST", sensitive: true })
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    check_single_name(app, 0, "FIRST")
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables[0].redacted && config.variables[0].value is .None
+    assert scene.control(id_of(app, "name-1")) is .None
+}
+
+priv fn retry_after_refusal(key: str, note: str) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = plain_pair()
+    local.agent.lists.arguments = ["old"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, key, "RETRY")
+    finish(mut scene, mut app, 0, .Failed("Refused."))
+    focus(mut scene, mut app, key)
+    press(mut scene, mut app, .Tab)
+    assert app.sent.len() == 1 && speaks(scene, app, note, "Refused")
+    edit(mut scene, mut app, key, "TRY")
+    edit(mut scene, mut app, key, "RETRY")
+    press(mut scene, mut app, .Tab)
+    assert app.sent.len() == 2 && provider_config(app, 0) == provider_config(app, 1)
+    finish(mut scene, mut app, 1, .Saved)
+    assert scene.rect_of(id_of(app, note)) is .None && speaks(scene, app, key, "RETRY")
+}
+
+test "an argument retries on Tab only after a change to the refused text" {
+    retry_after_refusal("arg-0", "argument-error")
+}
+
+test "a plain value retries on Tab only after a change to the refused text" {
+    retry_after_refusal("value-0", "variable-error")
+}
+
+test "a variable name retries on Tab only after a change to the refused text" {
+    retry_after_refusal("name-0", "variable-error")
+}
+
+test "a padded duplicate typed on another row stays invalid until the user picks a unique name" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([with_first()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    let pad = std.text.from_scalar(0x202F)
+    submit_field(mut scene, mut app, "name-1", "${pad}FIRST$pad")
+    assert app.sent.is_empty() && speaks(scene, app, "invalid-1", "name")
+    submit_field(mut scene, mut app, "name-1", "${pad}SECOND$pad")
+    check_variable_pair(app, 0)
+}
+
+test "the provider trim set keeps internal separators and the next line character" {
+    for ch in [0x09u32, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, 0x2000, 0x200A, 0x2028, 0x2029,
+        0x202F, 0x205F, 0x3000, 0xFEFF] {
+        let pad = std.text.from_scalar(ch)
+        assert provider_text("${pad}inside${pad}text$pad") == "inside${pad}text"
+    }
+    let next = std.text.from_scalar(0x85)
+    assert provider_text("${next}text$next") == "${next}text$next"
+}

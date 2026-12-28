@@ -5,53 +5,75 @@ priv struct ProviderSave {
     provider_id: str,
     sent_rev: u64,
     part: Part,
-    enabled: bool,
-    display_name: str,
-    executable: str,
-    lists: raktar_view.ProviderLists,
+    enabled: bool = false,
+    display_name: str = "",
+    executable: str = "",
+    lists: raktar_view.ProviderLists = raktar_view.ProviderLists {},
+    barrier: bool = false,
     arguments: SentRows = SentRows {},
     variables: SentRows = SentRows {},
     private_rows: Vec<u64> = [],
+    changed_flags: Vec<u64> = [],
     held: Vec<u64> = [],
 }
 
-priv fn provider_save(s: Settings, index: u64, part: Part) -> ProviderSave {
+priv fn provider_base(s: Settings, index: u64, part: Part) -> ProviderSave {
+    let target = server_id(s.servers[index])
     let agent = s.servers[index].agent
     let profile = s.profiles[index]
     let save = ProviderSave { provider_id: agent.provider_id.clone(), part, sent_rev: profile.confirmed_rev,
         enabled: agent.enabled, display_name: agent.display_name.clone(),
         executable: agent.executable.clone(), lists: agent.lists.clone() }
     for call in s.pending {
-        if call.ticket <= profile.latest_seq || call.target != s.form.target { continue }
+        if call.ticket <= profile.latest_seq || call.target != target { continue }
         let .Provider(earlier) = call.kind else { continue }
         if earlier.provider_id != agent.provider_id || !current_part(profile, earlier) { continue }
         include_pending(mut save, earlier, call.ticket, agent, profile)
     }
+    save
+}
+
+priv fn provider_save(s: Settings, index: u64, part: Part, defer_write: bool) -> ProviderSave {
+    let agent = s.servers[index].agent
+    let profile = s.profiles[index]
     let ticket = s.next + 1
+    let save = if defer_write {
+        ProviderSave { provider_id: agent.provider_id.clone(), part, sent_rev: profile.confirmed_rev }
+    } else { provider_base(s, index, part) }
     match part {
         .Enabled => { save.enabled = s.form.enabled },
         .Name => { save.display_name = s.form.name.clone() },
         .Executable => { save.executable = s.form.executable.clone() },
         .Arguments => {
             save.arguments = SentRows { ticket, removed: s.form.removed_arguments.clone() }
-            for row in s.form.arguments { save.arguments.ids.push(row.id) }
-            save.lists.arguments = s.form.lists.arguments.clone()
+            save.lists.arguments.clear()
+            for i in 0..s.form.arguments.len() {
+                let row = s.form.arguments[i]
+                if defer_write && !row.dirty { continue }
+                save.arguments.ids.push(row.id)
+                save.lists.arguments.push(s.form.lists.arguments[i].clone())
+            }
         },
-        .Variables => submit_variables(mut save, s.form, agent, profile, ticket),
+        .Variables => submit_variables(mut save, s.form, agent, profile, ticket, defer_write),
     }
     save
 }
 
 priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agent,
-    profile: ProfileRevision, ticket: u64) {
+    profile: ProfileRevision, ticket: u64, defer_write: bool) {
     save.variables = SentRows { ticket, removed: form.removed_variables.clone() }
     save.lists.variables.clear()
     save.held.clear()
     for i in 0..form.variables.len() {
         if form.pristine == .Some(i) { continue }
         let row = form.variables[i]
+        if defer_write && !row.dirty { continue }
+        if row.sensitivity_changed {
+            save.changed_flags.push(row.id)
+            save.barrier = true
+        }
         let item = form.lists.variables[i].clone()
-        item.name = item.name.trim()
+        item.name = provider_text(item.name)
         if row.replacement != NO_WRITE || (row.refused && !row.dirty) {
             // A pending or refused replacement cannot manufacture a stored value.
             save.held.push(row.id)
@@ -59,6 +81,7 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
             item = agent.lists.variables[at].clone()
         } else if item.sensitive && !item.redacted && !item.value.is_empty() {
             save.private_rows.push(row.id)
+            save.barrier = true
         }
         save.variables.ids.push(row.id)
         save.lists.variables.push(move item)
@@ -69,6 +92,7 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
     if save.part == .Arguments {
         form.argument_ticket = ticket
         for row in mut form.arguments {
+            if !save.arguments.ids.contains(row.id) { continue }
             row.ticket = ticket
             row.sent_rev = save.sent_rev
             row.dirty = false
@@ -78,7 +102,8 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
     form.variable_ticket = ticket
     for i in 0..form.variables.len() {
         let id = form.variables[i].id
-        if form.pristine == .Some(i) || save.held.contains(id) { continue }
+        if !save.variables.ids.contains(id) || save.held.contains(id) { continue }
+        form.variables[i].sensitivity_changed = false
         form.variables[i].ticket = ticket
         form.variables[i].sent_rev = save.sent_rev
         form.variables[i].dirty = false
@@ -111,14 +136,33 @@ priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool,
 }
 
 priv fn write_variables(mut s: Settings, mut out: Vec<Request>) {
-    if invalid_names(s.form).is_empty() { write_agent(mut s, mut out, .Variables) }
+    if invalid_names(s).is_empty() { write_agent(mut s, mut out, .Variables) }
 }
 
 priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {
     let .Some(i) = selected_server(s) else { return }
     let server = s.servers[i]
     if !can_edit(s, server) || s.form.target != server_id(server) { return }
-    let save = provider_save(s, i, part)
+    let target = server_id(server)
+    let blocked = write_blocked(s, target, server.agent.provider_id)
+    let save = provider_save(s, i, part, blocked)
+    s.next += 1
+    let item = DeferredWrite { target, visit: s.visit, ticket: s.next, edit: move save }
+    if blocked {
+        track_submission(mut s.form, item.edit, item.ticket)
+        s.deferred.push(move item)
+        return
+    }
+    send_provider(mut s, mut out, i, move item, false)
+}
+
+priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move item: DeferredWrite, queued: bool) {
+    let server = s.servers[index]
+    let save = move item.edit
+    if duplicate_variable(save.lists) {
+        show_error(mut s, "Use a different name for each environment variable.")
+        return
+    }
     let .Some(variables) = save.lists.inputs() else {
         show_error(mut s, "Check the environment variable names.")
         return
@@ -137,8 +181,10 @@ priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {
     }
     // Only the outgoing intent receives a private value. Pending state keeps a sanitized copy.
     save.lists = stored_lists(save.lists)
-    track_submission(mut s.form, save, s.next + 1)
-    issue_request(mut s, mut out, command.environment_id, .Provider(move save), move intent)
+    if !queued { track_submission(mut s.form, save, item.ticket) }
+    s.pending.push(Pending { ticket: item.ticket, target: command.environment_id.clone(), visit: item.visit,
+        kind: .Provider(move save) })
+    out.push(Request { ticket: item.ticket, intent: move intent })
 }
 
 priv fn report_refusal(mut s: Settings, save: ProviderSave, reason: str) -> str {

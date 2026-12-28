@@ -1,10 +1,10 @@
 namespace raktar_ui_settings
 
 priv fn named_row(rows: Vec<raktar_view.VariableField>, name: str) -> Option<u64> {
-    let key = name.trim()
+    let key = provider_text(name)
     if key.is_empty() { return .None }
     for i in 0..rows.len() {
-        if rows[i].name.trim() == key { return .Some(i) }
+        if provider_text(rows[i].name) == key { return .Some(i) }
     }
     .None
 }
@@ -60,7 +60,7 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
         let state = form.variables[i]
         let value = incoming[at]
         // An unlocked name is not permission to delete a secret that arrived during the edit.
-        if value.redacted && !state.reference && form.lists.variables[i].name.trim() != value.name &&
+        if value.redacted && !state.reference && provider_text(form.lists.variables[i].name) != value.name &&
             state.replacement == NO_WRITE && form.relabel != .Some(i) {
             next_row += 1
             form.variables[i] = RowDraft { id: next_row, dirty: true }

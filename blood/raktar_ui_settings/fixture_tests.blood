@@ -127,6 +127,6 @@ priv fn speaks(scene: ui.Scene<SettingsEvent>, app: Fixture, key: str, part: str
 
 priv fn finish(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, index: u64, move result: Outcome) {
     let ticket = app.sent[index].ticket
-    app.screen.complete(ticket, move result)
+    for request in app.screen.complete(ticket, move result) { app.sent.push(request.clone()) }
     redraw(mut scene, mut app)
 }

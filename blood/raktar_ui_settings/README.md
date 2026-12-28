@@ -41,6 +41,7 @@ The input handler checks both ends of a press and drops stale releases.
 A request carries a `raktar_view.ViewIntent` and a ticket.
 For each nonzero ticket, return the outcome to `complete` once.
 Use `Saved`, `Failed` with a safe reason, or `NoLongerRejected` for a competing file reset.
+Dispatch the requests that `complete` returns, even after the modal closes.
 After close, keep the screen state. A late refusal can still show a notice.
 Never log a provider request. It can contain a replacement for a sensitive value.
 
@@ -48,9 +49,15 @@ Replies can arrive out of order.
 A successful provider save confirms the full configuration.
 A successful device save also confirms the appearance mode.
 Earlier replies cannot undo a later confirmed change or overwrite a new edit.
+Each environment keeps its own shortcut revision. A newer set of rules takes precedence over a late shortcut reply.
+
+When a save changes a sensitive value or flag, the screen queues later edits for that provider in that environment.
+After each reply, the screen checks access and builds the next request from the confirmed configuration.
+Other environments can still save changes.
 
 The screen assigns each row a local ID and tracks the server revision for each save.
-It matches incoming variables by trimmed name and arguments by value and launch position.
+It trims variable names with the same Unicode rules as the server.
+It matches arguments by value and launch position. A removal keeps the identity of each remaining argument.
 An earlier save can update an unchanged row. It cannot replace a later change to that row.
 New rows stay visible while the user edits another row.
 The screen keeps refused changes and their notes until the user saves the changes or leaves Providers.
@@ -87,7 +94,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 220 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 276 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

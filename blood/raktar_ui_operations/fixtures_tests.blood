@@ -1,0 +1,93 @@
+namespace raktar_ui_operations
+
+priv const RUN: str = r#"{"run_id":"r1","thread_id":"t","ordinal":1,"user_message_id":"u1","status":"running","provider_id":"agent","model":"one","requested_at":1}"#
+priv const MESSAGE: str = r#"{"message_id":"u1","created_at":1,"text":"original"}"#
+priv const REQUEST: str = r#"{"request_id":"ask","thread_id":"t","turn_step_id":"step","kind":"command","status":"pending","answer_state":"live","created_at":1}"#
+priv const ERROR_ITEM: str = r#"{"item_id":"e","thread_id":"t","run_id":"r1","ordinal":1,"type":"error","status":"failed","body":{"label":"Failure","text":"Start failed."},"updated_at":15}"#
+priv const SENDER: str = r#"{"thread_id":"sender","project_id":"p","title":"Review","status":"idle","provider_id":"agent","model":"one","permission_mode":"unrestricted","work_style":"normal_work","created_at":1,"updated_at":1}"#
+
+priv fn thread(id: str = "t", env: str = "local") -> raktar_view.ThreadKey {
+    raktar_view.ThreadKey { environment_id: env.clone(), thread_id: id.clone() }
+}
+
+priv fn run_key(id: str = "r1") -> raktar_view.RunKey {
+    raktar_view.RunKey { thread: thread(), run_id: id.clone() }
+}
+
+priv fn source() -> OperationSource {
+    let machine = raktar_view.Environment {
+        environment_id: "local", display_name: "Local", local: true,
+        connection: .Connected, scopes: .Some([raktar_view.STATE_OPERATE]),
+    }
+    OperationSource {
+        machine, timeline: raktar_view.TimelineInput { key: thread(), now: 100 },
+        changed_at: 20, connection_id: 1, visible: true, focused: true,
+    }
+}
+
+priv fn add_run(mut src: OperationSource, n: u64, status: str, end: Option<i64> = .None) fails { std.json.Bad } {
+    let i = src.timeline.runs.len()
+    src.timeline.runs.push(std.json.decode(RUN.replace("running", status))?)
+    src.timeline.runs[i].ordinal = n
+    src.timeline.runs[i].run_id = "r$n"
+    src.timeline.runs[i].user_message_id = "u$n"
+    src.timeline.runs[i].thread_id = src.timeline.key.thread_id.clone()
+    src.timeline.runs[i].completed_at = end
+}
+
+priv fn sample(status: str = "running", end: Option<i64> = .None) -> OperationSource fails { std.json.Bad } {
+    let src = source()
+    add_run(mut src, 1, status, end)?
+    src
+}
+
+priv fn queue(mut src: OperationSource, n: u64, text: str = "original", held: bool = false) fails { std.json.Bad } {
+    let i = src.timeline.runs.len()
+    add_run(mut src, n, "queued")?
+    src.timeline.runs[i].on_hold = held
+    src.timeline.runs[i].queued_message = .Some(std.json.decode(MESSAGE)?)
+    let .Some(item) = src.timeline.runs[i].queued_message.clone() else {
+        assert false
+        return
+    }
+    item.text = text.clone()
+    item.message_id = "u$n"
+    src.timeline.runs[i].queued_message = .Some(move item)
+}
+
+priv fn queued() -> OperationSource fails { std.json.Bad } {
+    let src = sample()?
+    queue(mut src, 3, "third")?
+    queue(mut src, 2, "second", true)?
+    src
+}
+
+priv fn agent_queue() -> OperationSource fails { std.json.Bad } {
+    let src = source()
+    queue(mut src, 1, "\n  first line\nsecond line")?
+    let .Some(item) = src.timeline.runs[0].queued_message.clone() else {
+        assert false
+        return src
+    }
+    item.maker = .Agent
+    item.sending_thread_id = .Some("sender")
+    src.timeline.runs[0].queued_message = .Some(move item)
+    let row = raktar_view.CatalogThread { record: std.json.decode(SENDER)? }
+    src.timeline.catalogs = [raktar_view.Catalog { environment: src.machine.clone(), threads: [row] }]
+    src
+}
+
+priv fn ticket(effect: Option<OperationEffect>) -> u64 {
+    let .Some(.Command { ticket, .. }) = effect else {
+        assert false
+        return 0
+    }
+    assert ticket > 0
+    ticket
+}
+
+priv fn observe(src: OperationSource) -> Operations {
+    let state = Operations.new()
+    state.refresh(src)
+    move state
+}

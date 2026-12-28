@@ -212,7 +212,8 @@ jobs:
               package=${manifest%/*}
               if [ "$package" != raktar_ui_base ] && [ "$package" != raktar_shell ] &&
                  [ "$package" != raktar_ui_welcome ] && [ "$package" != raktar_ui_sidebar ] &&
-                 [ "$package" != raktar_ui_requests ] && [ "$package" != raktar_ui_timeline ]; then
+                 [ "$package" != raktar_ui_requests ] && [ "$package" != raktar_ui_operations ] &&
+                 [ "$package" != raktar_ui_timeline ]; then
                 targets+=("$package")
               fi
             done
@@ -267,6 +268,7 @@ jobs:
             raktar_ui_welcome = 69
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105
+            raktar_ui_operations = 101
             raktar_ui_timeline = 123
           }'
       - name: Check the tool helper over pipes and loopback HTTP on Linux
@@ -476,6 +478,7 @@ jobs:
             raktar_ui_welcome = 69
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105
+            raktar_ui_operations = 101
             raktar_ui_timeline = 123
           }
       - name: Check the tool helper over pipes and loopback HTTP on Windows

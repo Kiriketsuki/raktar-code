@@ -1,0 +1,209 @@
+namespace raktar_ui_operations
+
+test "a closed agent message reveals sender navigation on hover or focus and opens only its own body" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 620.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: agent_queue()? }
+    refresh(mut scene, mut app)
+    let item = row(app)
+    assert shows(scene, item, "Review") && shows(scene, item, "first line")
+    assert !shows(scene, item, "second line") && scene.rect_of(action(app, "sender")) is .None
+    let (x, y) = center(scene, item)
+    deliver(mut scene, mut app, .Move { x, y })
+    assert scene.control(action(app, "sender")) is .Some(_)
+    deliver(mut scene, mut app, .Move { x: 2.0, y: 2.0 })
+    assert scene.rect_of(action(app, "sender")) is .None
+    press(mut scene, mut app, .Tab)
+    assert scene.control(action(app, "sender")) is .Some(_)
+    let toggle = scene.focused()
+    press(mut scene, mut app, .Space)
+    assert scene.focused() == toggle
+    assert app.state.rows[0].row.agent is .Some(raktar_view.AgentMessage { expanded: true, .. })
+    assert shows(scene, item, "\n  first line\nsecond line")
+    click(mut scene, mut app, action(app, "sender"))
+    assert app.effects.len() == 1
+    assert app.effects[0] is .Intent(.Navigate { route, change: .Push }) && route == thread("sender").route()
+    click(mut scene, mut app, toggle)
+    assert !shows(scene, item, "\n  first line\nsecond line")
+    assert scene.control(action(app, "edit")) is .Some(_) && scene.control(action(app, "remove")) is .Some(_)
+}
+
+test "agent expansion belongs to the row and missing sender ids give no navigation" {
+    let src = agent_queue()?
+    src.timeline.catalogs = []
+    let state = observe(src)
+    assert state.rows[0].row.agent is .Some(raktar_view.AgentMessage { sender: "Agent", .. })
+    assert state.handle(src, state.rows[0].event(.Toggle)) is .None
+    state.refresh(src)
+    assert state.rows[0].row.agent is .Some(raktar_view.AgentMessage { expanded: true, .. })
+    state.refresh(source())
+    state.refresh(src)
+    assert state.rows[0].row.agent is .Some(raktar_view.AgentMessage { expanded: false, .. })
+    let .Some(message) = src.timeline.runs[0].queued_message.clone() else {
+        assert false
+        return
+    }
+    message.sending_thread_id = .None
+    src.timeline.runs[0].queued_message = .Some(move message)
+    state.refresh(src)
+    assert state.handle(src, state.rows[0].event(.Toggle)) is .None
+    assert state.handle(src, state.rows[0].event(.Sender)) is .None
+}
+
+test "a narrow window stacks actions and keeps long labels and emergency stop inside the timeline" {
+    for width in [180.0f32, 260.0f32, 620.0f32] {
+        let scene = ui.Scene.open<Message>(CAPACITY, width, HEIGHT)
+        defer scene.close()
+        let app = Example { src: agent_queue()?, palette: raktar_ui_base.dark() }
+        add_run(mut app.src, 2, "running")?
+        app.src.timeline.catalogs[0].threads[0].record.title = std.text.repeat("東京", 100)
+        replace_message(mut app.src, 0, std.text.repeat("a", 2_000))
+        app.src.pending_approval = .Some(true)
+        unanswered(mut app.state, mut app.src)
+        refresh(mut scene, mut app)
+        let (x, y) = center(scene, row(app))
+        deliver(mut scene, mut app, .Move { x, y })
+        for id in [action(app, "edit"), action(app, "remove"), action(app, "sender"),
+            emergency(app), row(app), root().child("header"), main_button(app)] {
+            let rect = bounds(scene, id)
+            assert rect.x >= 0.0 && rect.x + rect.w <= width
+        }
+        let edit = bounds(scene, action(app, "edit"))
+        let remove = bounds(scene, action(app, "remove"))
+        if width < 200.0 { assert remove.y >= edit.bottom() }
+        else if width > 500.0 { assert remove.y == edit.y && remove.x >= edit.x + edit.w }
+    }
+}
+
+test "a stale press cannot remove another queue row or act on a restored control" {
+    for change in ["text", "held", "run", "scope", "connection", "gone", "thread", "model"] {
+        let scene = ui.Scene.open<Message>(CAPACITY, 500.0, HEIGHT)
+        defer scene.close()
+        let app = Example { src: queued()? }
+        refresh(mut scene, mut app)
+        let id = action(app, "remove")
+        let (x, y) = center(scene, id)
+        deliver(mut scene, mut app, .Down { x, y })
+        assert scene.pressed() == id
+        match change {
+            "text" => replace_message(mut app.src, 2, "replaced"),
+            "held" => { app.src.timeline.runs[2].on_hold = false },
+            "run" => { app.src.timeline.runs[2].run_id = "replacement" },
+            "scope" => { app.src.machine.scopes = .None },
+            "connection" => { app.src.connection_id += 1 },
+            "gone" => { app.src.timeline.runs[2].status = .Starting },
+            "model" => { app.src.timeline.runs[2].model = "another" },
+            _ => {
+                app.src.timeline.key.environment_id = "remote"
+                app.src.machine.environment_id = "remote"
+            },
+        }
+        refresh(mut scene, mut app)
+        app.src = queued()?
+        refresh(mut scene, mut app)
+        deliver(mut scene, mut app, .Up { x, y })
+        assert app.effects.is_empty() && scene.pressed().is_none()
+        assert scene.focused() == editor()
+    }
+}
+
+test "a pending stop or different run invalidates a pressed stop or emergency button" {
+    for which in ["stop", "emergency", "retry"] {
+        let scene = ui.Scene.open<Message>(CAPACITY, 520.0, HEIGHT)
+        defer scene.close()
+        let app = Example { src: sample()? }
+        if which != "stop" { unanswered(mut app.state, mut app.src) }
+        refresh(mut scene, mut app)
+        let id = if which == "stop" { main_button(app) } else { emergency(app) }
+        let (x, y) = center(scene, id)
+        deliver(mut scene, mut app, .Down { x, y })
+        assert scene.pressed() == id
+        if which == "retry" {
+            app.state.observe_stop(app.src, .Pending { target: run_key(), since: app.src.timeline.now })
+        } else { app.src.timeline.runs[0].run_id = "replacement" }
+        refresh(mut scene, mut app)
+        deliver(mut scene, mut app, .Up { x, y })
+        assert app.effects.is_empty() && scene.pressed().is_none()
+    }
+}
+
+test "unrelated changes preserve queue focus and a valid press" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 600.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: queued()? }
+    refresh(mut scene, mut app)
+    let id = action(app, "remove")
+    let (x, y) = center(scene, id)
+    deliver(mut scene, mut app, .Down { x, y })
+    app.src.changed_at += 1
+    app.src.timeline.now += 50
+    queue(mut app.src, 4, "new")?
+    refresh(mut scene, mut app)
+    assert scene.focused() == id && scene.pressed() == id
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.effects.len() == 1 && scene.focused() == editor()
+}
+
+test "tab and reverse tab follow visual order and skip disabled queue controls" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 380.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: queued()? }
+    refresh(mut scene, mut app)
+    for id in [action(app, "edit"), action(app, "remove"), action(app, "edit", 1), action(app, "remove", 1), editor()] {
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() == id
+    }
+    press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    assert scene.focused() == action(app, "remove", 1)
+    press(mut scene, mut app, .Space)
+    assert app.effects.len() == 1 && scene.focused() == editor()
+    press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    assert scene.focused() == action(app, "remove")
+}
+
+test "a narrow failure keeps copy and dismissal in bounds and preserves the raw reason" {
+    let width = 180.0f32
+    let scene = ui.Scene.open<Message>(CAPACITY, width, HEIGHT)
+    defer scene.close()
+    let app = Example { src: sample("failed", .Some(45))? }
+    app.src.failure_reason = .Some("Line one\r\nLine two")
+    refresh(mut scene, mut app)
+    let id = app.state.banners.notices[0].id.clone()
+    let copy = areas().banners.child(id).child("actions").child("copy")
+    let close = areas().banners.child("dismiss-$id")
+    assert bounds(scene, copy).bottom() <= bounds(scene, close).y
+    for control in [copy, close] {
+        let rect = bounds(scene, control)
+        assert rect.x >= 0.0 && rect.x + rect.w <= width
+    }
+    click(mut scene, mut app, copy)
+    assert app.effects.len() == 1 && app.effects[0] is .Intent(.Copy { text: "Line one\r\nLine two", .. })
+    app.state.copied(id, app.src.timeline.now)
+    refresh(mut scene, mut app)
+    assert scene.a11y.speak(copy).contains("Copied")
+    app.src.timeline.now += raktar_view.COPIED_MS.to_i64()
+    refresh(mut scene, mut app)
+    assert scene.a11y.speak(copy).contains("Copy details")
+    click(mut scene, mut app, close)
+    assert app.state.banners.notices.is_empty()
+}
+
+test "a pressed update cannot overwrite a message that another client changed" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 500.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: queued()? }
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, action(app, "edit"))
+    deliver(mut scene, mut app, .Commit { text: " draft" })
+    let old = main_button(app)
+    let (x, y) = center(scene, old)
+    deliver(mut scene, mut app, .Down { x, y })
+    assert scene.pressed() == old
+    replace_message(mut app.src, 2, "another client")
+    refresh(mut scene, mut app)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.effects.is_empty() && scene.focused() == editor()
+    assert app.area.value() == "second draft" && app.state.rows[0].row.text == "another client"
+    click(mut scene, mut app, main_button(app))
+    assert app.effects.len() == 1
+}

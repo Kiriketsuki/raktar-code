@@ -88,7 +88,7 @@ priv fn project_path(mut service: Service, cmd: raktar_messages.Command)
     let plan = try { raktar_files.prepare_project(service.folder, service.home, request, active)? } catch {
         error => fail raktar_wire.ErrorPayload {
             tag: if error is .DuplicateRoot { .Conflict } else { .InvalidRequest },
-            message: error.message(), details: .{ reason: .Some(error.reason()) },
+            message: raktar_files.ProjectError.message(error), details: .{ reason: .Some(error.reason()) },
         },
     }
     .Some(plan.workspace_root)

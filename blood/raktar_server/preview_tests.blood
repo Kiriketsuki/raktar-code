@@ -79,12 +79,18 @@ test "16 E7 B49 a resolved preview path is visible only to the local desktop" {
         defer dir.close()?
         let jobs: std.sync.Channel<std.sys.Thread<()>> = std.sync.Channel.unbounded()
         defer jobs.close_drain({ move worker => worker.join() })
-        let file = dir.join("unavailable.txt")?
+        // Temporary paths can use short names or mixed separators on Windows.
+        let folder = raktar_files.check_workspace_folder(dir.path(), .LocalDesktop, [], .Some(dir.path().clone()))?
+        let file = std.path.join_in(std.path.host_flavor(), folder, "unavailable.txt")
         std.sys.write_text(file, "private detail")?
+        let alias = std.os.target() is .Windows && std.sys.Fs.exists(dir.join("UNAVAILABLE.TXT")?)?
+        let name = if alias { "UNAVAILABLE.TXT" } else { "unavailable.txt" }
         for local in [true, false] {
-            let plan = preview_plan(dir.path(), dir.path(), "unavailable.txt", local)?
+            let plan = preview_plan(dir.path(), dir.path(), name, local)?
             provide { RefusedPreview, LatePreviews(jobs.sink()) } {
-                check_preview_target(configured_read(plan), file, local)?
+                let error = configured_read(plan)
+                assert error.body.contains("file-access-failed")
+                check_preview_target(error, file, local)?
             }
         }
         if !(std.os.target() is .Windows) {

@@ -17,7 +17,7 @@ priv fn pending_write(s: Settings, part: Part, after: u64 = NO_WRITE) -> bool {
     let .Some(i) = index_of(s, s.form.target) else { return false }
     let profile = s.profiles[i]
     for call in s.pending {
-        if call.ticket <= profile.reply || call.ticket <= after { continue }
+        if call.ticket <= profile.latest_seq || call.ticket <= after { continue }
         if call.visit != s.visit || call.target != s.form.target { continue }
         if call.kind is .Provider(save) && save.part == part && current_part(profile, save) { return true }
     }
@@ -36,7 +36,7 @@ priv fn update_text(mut form: ProviderForm, agent: Agent, part: Part) {
     if active && !selection_matches(form) { end_edit(mut form) }
 }
 
-priv fn reconcile_form(mut s: Settings, agent: Agent, profile: bool = false) {
+priv fn reconcile_form(mut s: Settings, agent: Agent, profile: ProfileRevision) {
     if !pending_write(s, .Enabled) { s.form.enabled = agent.enabled }
     if !pending_write(s, .Executable) { update_text(mut s.form, agent, .Executable) }
     if !pending_write(s, .Name) { update_text(mut s.form, agent, .Name) }
@@ -48,37 +48,75 @@ priv fn reconcile_form(mut s: Settings, agent: Agent, profile: bool = false) {
     }
 }
 
-priv fn reconcile_lists(mut form: ProviderForm, ticket: u64, save: ProviderSave, error: Option<str>) {
-    let args = if save.part == .Arguments { ticket } else { save.argument_ticket }
-    let vars = if save.part == .Variables { ticket } else { save.variable_ticket }
+priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Option<str>) {
+    let args = save.arguments.ticket
+    let vars = save.variables.ticket
     if args != NO_WRITE && form.argument_ticket == args && (error is .None || save.part == .Arguments) {
         form.lists = form.lists.saved(.Arguments, error)
+        if error is .None { form.removed_arguments.clear() }
     }
     if vars != NO_WRITE && form.variable_ticket == vars && (error is .None || save.part == .Variables) {
         form.lists = form.lists.saved(.Variables, error)
+        if error is .None { form.removed_variables.clear() }
     }
 }
 
+// A new edit compares with the confirmed field when its prior submission was refused.
+priv fn retry_baseline(mut form: ProviderForm, ticket: u64, agent: Agent, profile: ProfileRevision) {
+    if !field_changed(form) { return }
+    let .Some(field) = form.editing else { return }
+    if field is .Argument(i) {
+        let row = form.arguments[i]
+        if row.ticket != ticket { return }
+        form.before = if row_at(profile.arguments, row.id) is .Some(at) { agent.lists.arguments[at].clone() }
+            else { "" }
+    }
+    for i in 0..form.variables.len() {
+        let row = form.variables[i]
+        if !editing_variable(form, i) || row.ticket != ticket { continue }
+        let .Some(at) = row_at(profile.variables, row.id) else {
+            form.before = ""
+            return
+        }
+        let value = agent.lists.variables[at]
+        form.before = if field is .Name(_) { value.name.clone() } else { value.value.clone() }
+        return
+    }
+}
+
+priv fn stale_private(profile: ProfileRevision, ticket: u64, save: ProviderSave) -> bool {
+    if save.private_rows.is_empty() { return false }
+    for id in save.private_rows {
+        if profile.retired.contains(id) { continue }
+        let .Some(i) = row_at(profile.variables, id) else { return false }
+        if may_apply(profile.variables[i], save.sent_rev, ticket) { return false }
+    }
+    true
+}
+
 priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, result: Outcome) {
+    let .Some(i) = index_of(s, call.target) else { return }
+    let profile = s.profiles[i].clone()
+    if s.servers[i].agent.provider_id != save.provider_id || save.sent_rev < profile.since { return }
+    if stale_private(profile, call.ticket, save) { return }
     let error: Option<str> = if result is .Failed(reason) {
         .Some(report_refusal(mut s, save, reason))
     } else { .None }
-    let .Some(i) = index_of(s, call.target) else { return }
-    if s.servers[i].agent.provider_id != save.provider_id { return }
     let current = s.modal.open && s.modal.page == .Providers && s.form.target == call.target
     let same = current && s.visit == call.visit
-    if same && save.private_value {
-        finish_replacements(mut s.form, call.ticket, result is .Saved)
+    let latest = call.ticket > profile.latest_seq
+    if latest && result is .Saved { accept_config(mut s, i, call.ticket, save) }
+    if same && !save.private_rows.is_empty() {
+        finish_replacements(mut s.form, call.ticket, result is .Saved, s.servers[i].agent, s.profiles[i])
     }
-    if call.ticket <= s.profiles[i].reply { return }
-    if result is .Saved { accept_config(mut s, i, call.ticket, save) }
     if !current { return }
-    if same { reconcile_lists(mut s.form, call.ticket, save, error) }
+    if same && latest { reconcile_lists(mut s.form, save, error) }
     if result is .Saved {
-        reconcile_form(mut s, s.servers[i].agent)
-    } else if !pending_write(s, save.part, call.ticket) {
+        reconcile_form(mut s, s.servers[i].agent, s.profiles[i])
+    } else if latest && !pending_write(s, save.part, call.ticket) {
         let agent = s.servers[i].agent
         if save.part == .Enabled { s.form.enabled = agent.enabled }
         if save.part is .Name | .Executable { update_text(mut s.form, agent, save.part) }
+        if same { retry_baseline(mut s.form, call.ticket, agent, profile) }
     }
 }

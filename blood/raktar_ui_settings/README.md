@@ -49,13 +49,16 @@ A successful provider save confirms the full configuration.
 A successful device save also confirms the appearance mode.
 Earlier replies cannot undo a later confirmed change or overwrite a new edit.
 
-The screen matches incoming variables by name and arguments by value and launch position.
+The screen assigns each row a local ID and tracks the server revision for each save.
+It matches incoming variables by trimmed name and arguments by value and launch position.
+An earlier save can update an unchanged row. It cannot replace a later change to that row.
 New rows stay visible while the user edits another row.
 The screen keeps refused changes and their notes until the user saves the changes or leaves Providers.
 
 If a private value fails to save, enter a replacement to retry.
 Edits to other rows never resend that value.
 Erasing an unsaved replacement keeps the stored value.
+If a value becomes private during a rename, the form keeps the stored variable and adds the new name separately.
 
 To rename a sensitive variable, enter a replacement and move directly to its name.
 To make the replacement plain, move directly to the Sensitive switch and turn it off.
@@ -84,7 +87,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 167 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 220 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

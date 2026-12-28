@@ -37,13 +37,9 @@ priv fn follow_rows(mut s: Settings, part: Part, positions: Vec<Option<u64>>) {
     }
 }
 
-priv fn refresh_lists(mut s: Settings, agent: Agent, profile: bool) {
-    if s.form.known.arguments != agent.lists.arguments {
-        let positions = sync_arguments(mut s.form, agent.lists.arguments, profile)
-        follow_rows(mut s, .Arguments, positions)
-    }
-    if s.form.known.variables != agent.lists.variables {
-        let positions = sync_variables(mut s.form, agent.lists.variables, profile)
-        follow_rows(mut s, .Variables, positions)
-    }
+priv fn refresh_lists(mut s: Settings, agent: Agent, profile: ProfileRevision) {
+    let args = sync_arguments(mut s.form, agent.lists.arguments, profile)
+    follow_rows(mut s, .Arguments, args)
+    let vars = sync_variables(mut s.form, agent.lists.variables, profile, mut s.next_row)
+    follow_rows(mut s, .Variables, vars)
 }

@@ -1,82 +1,66 @@
 namespace raktar_ui_settings
 
-priv struct ArgumentDraft {
-    stored: Option<u64> = .None,
-    submitted: Option<str> = .None,
+@derive(Copy)
+priv struct RowDraft {
+    id: u64,
+    stored: bool = false,
+    dirty: bool = false,
+    ticket: u64 = NO_WRITE,
+    sent_rev: u64 = 0,
+    reference: bool = false,
+    replacement: u64 = NO_WRITE,
+    refused: bool = false,
 }
 
-// Arguments have no server IDs. Match an unchanged occurrence before using launch position.
-priv fn argument_sources(before: Vec<str>, incoming: Vec<str>) -> Vec<Option<u64>> {
-    let sources: Vec<Option<u64>> = []
-    let used: Vec<bool> = []
-    for _ in before { used.push(false) }
-    for value in incoming {
-        let source: Option<u64> = .None
-        for j in 0..before.len() {
-            if before[j] == value && !used[j] {
-                source = .Some(j)
-                used[j] = true
-                break
-            }
-        }
-        sources.push(source)
-    }
-    for i in 0..sources.len() {
-        if sources[i] is .None && i < before.len() && !used[i] { sources[i] = .Some(i) }
-    }
-    sources
-}
-
-priv fn local_argument(form: ProviderForm, source: Option<u64>, value: str,
-    positions: Vec<Option<u64>>) -> Option<u64> {
-    for i in 0..form.arguments.len() {
-        if positions[i] is .Some(_) || form.arguments[i].stored != source { continue }
-        if source is .Some(_) || form.lists.arguments[i] == value { return .Some(i) }
-        if form.arguments[i].submitted is .Some(text) && text == value { return .Some(i) }
+priv fn draft_index(rows: Vec<RowDraft>, id: u64) -> Option<u64> {
+    for i in 0..rows.len() {
+        if rows[i].id == id { return .Some(i) }
     }
     .None
 }
 
-priv fn edited_argument(form: ProviderForm, i: u64) -> bool {
-    let .Some(at) = form.arguments[i].stored else { return true }
-    form.known.arguments[at] != form.lists.arguments[i]
+priv fn waiting(row: RowDraft, confirmed: RowVersion) -> bool {
+    row.ticket > confirmed.accepted_seq && row.sent_rev >= confirmed.confirmed_rev
 }
 
-priv fn keep_argument(form: ProviderForm, i: u64, value: str, profile: bool) -> bool {
-    if !edited_argument(form, i) { return false }
-    let .Some(old) = form.arguments[i].stored else { return true }
-    if !profile || form.known.arguments[old] == value || form.lists.argument_failure is .Some(_) { return true }
-    form.arguments[i].submitted != .Some(form.lists.arguments[i].clone())
-}
-
-priv fn sync_arguments(mut form: ProviderForm, incoming: Vec<str>, profile: bool) -> Vec<Option<u64>> {
-    let sources = argument_sources(form.known.arguments, incoming)
-    let rows: Vec<str> = []
-    let states: Vec<ArgumentDraft> = []
+priv fn position_map(count: u64) -> Vec<Option<u64>> {
     let positions: Vec<Option<u64>> = []
-    for _ in form.arguments { positions.push(.None) }
-    for i in 0..incoming.len() {
+    for _ in 0..count { positions.push(.None) }
+    positions
+}
+
+priv fn sync_arguments(mut form: ProviderForm, incoming: Vec<str>, profile: ProfileRevision) -> Vec<Option<u64>> {
+    let rows: Vec<str> = []
+    let states: Vec<RowDraft> = []
+    let positions = position_map(form.arguments.len())
+    let changed = field_changed(form)
+    for i in 0..profile.arguments.len() {
+        let confirmed = profile.arguments[i]
+        if form.removed_arguments.contains(confirmed.id) { continue }
         let value = incoming[i].clone()
-        let state = ArgumentDraft { stored: .Some(i) }
-        if local_argument(form, sources[i], value, positions) is .Some(row) {
-            positions[row] = .Some(rows.len())
-            if keep_argument(form, row, value, profile) {
-                value = form.lists.arguments[row].clone()
-                state.submitted = form.arguments[row].submitted.clone()
+        let state = RowDraft { id: confirmed.id, stored: true }
+        if draft_index(form.arguments, confirmed.id) is .Some(j) {
+            positions[j] = .Some(rows.len())
+            let draft = form.arguments[j]
+            let active = changed && form.editing == .Some(.Argument(j))
+            if active || draft.dirty || waiting(draft, confirmed) {
+                value = form.lists.arguments[j].clone()
+                state = draft
+                state.stored = true
             }
-        } else if sources[i] is .Some(_) {
-            continue
+            if active && !waiting(draft, confirmed) { form.before = incoming[i].clone() }
         }
         rows.push(move value)
-        states.push(move state)
+        states.push(state)
     }
     for i in 0..form.arguments.len() {
-        if positions[i] is .Some(_) || !edited_argument(form, i) { continue }
+        if positions[i] is .Some(_) { continue }
+        let state = form.arguments[i]
+        if state.stored || profile.retired.contains(state.id) { continue }
         positions[i] = .Some(rows.len())
         rows.push(form.lists.arguments[i].clone())
-        states.push(ArgumentDraft { submitted: form.arguments[i].submitted.clone() })
+        states.push(state)
     }
-    form.known.arguments = incoming.clone()
     form.lists.arguments = move rows
     form.arguments = move states
     positions

@@ -1,117 +1,112 @@
 namespace raktar_ui_settings
 
-// The pending request retains the full configuration with only redacted references for private values.
+// Pending.ticket is the request sequence. This payload keeps the revision seen at dispatch.
 priv struct ProviderSave {
     provider_id: str,
-    observed: u64,
-    rows_as_of: u64,
+    sent_rev: u64,
     part: Part,
     enabled: bool,
     display_name: str,
     executable: str,
     lists: raktar_view.ProviderLists,
-    private_value: bool = false,
-    argument_ticket: u64 = NO_WRITE,
-    variable_ticket: u64 = NO_WRITE,
-}
-
-priv fn include_pending(mut save: ProviderSave, call: Pending, earlier: ProviderSave) {
-    match earlier.part {
-        .Enabled => { save.enabled = earlier.enabled },
-        .Name => { save.display_name = earlier.display_name.clone() },
-        .Executable => { save.executable = earlier.executable.clone() },
-        .Arguments => {
-            save.lists.arguments = earlier.lists.arguments.clone()
-            save.argument_ticket = call.ticket
-        },
-        .Variables => {
-            save.lists.variables = earlier.lists.variables.clone()
-            // A reference to a stored value cannot confirm the replacement itself.
-            save.variable_ticket = if earlier.private_value { NO_WRITE } else { call.ticket }
-        },
-    }
+    arguments: SentRows = SentRows {},
+    variables: SentRows = SentRows {},
+    private_rows: Vec<u64> = [],
+    held: Vec<u64> = [],
 }
 
 priv fn provider_save(s: Settings, index: u64, part: Part) -> ProviderSave {
     let agent = s.servers[index].agent
     let profile = s.profiles[index]
-    let save = ProviderSave { provider_id: agent.provider_id.clone(), part, observed: s.revision,
-        rows_as_of: s.revision, enabled: agent.enabled,
-        display_name: agent.display_name.clone(), executable: agent.executable.clone(), lists: agent.lists.clone() }
+    let save = ProviderSave { provider_id: agent.provider_id.clone(), part, sent_rev: profile.confirmed_rev,
+        enabled: agent.enabled, display_name: agent.display_name.clone(),
+        executable: agent.executable.clone(), lists: agent.lists.clone() }
     for call in s.pending {
-        if call.ticket <= profile.reply || call.target != s.form.target { continue }
+        if call.ticket <= profile.latest_seq || call.target != s.form.target { continue }
         let .Provider(earlier) = call.kind else { continue }
         if earlier.provider_id != agent.provider_id || !current_part(profile, earlier) { continue }
-        include_pending(mut save, call, earlier)
+        include_pending(mut save, earlier, call.ticket, agent, profile)
     }
+    let ticket = s.next + 1
     match part {
         .Enabled => { save.enabled = s.form.enabled },
         .Name => { save.display_name = s.form.name.clone() },
         .Executable => { save.executable = s.form.executable.clone() },
-        .Arguments => { save.lists.arguments = s.form.lists.arguments.clone() },
-        .Variables => {
-            let submitted = submitted_variables(s.form)
-            save.lists.variables = stored_lists(submitted).variables.clone()
-            for item in submitted.variables {
-                if item.sensitive && !item.redacted && !item.value.is_empty() { save.private_value = true }
-            }
+        .Arguments => {
+            save.arguments = SentRows { ticket, removed: s.form.removed_arguments.clone() }
+            for row in s.form.arguments { save.arguments.ids.push(row.id) }
+            save.lists.arguments = s.form.lists.arguments.clone()
         },
+        .Variables => submit_variables(mut save, s.form, agent, profile, ticket),
     }
     save
 }
 
-priv fn submitted_variables(form: ProviderForm) -> raktar_view.ProviderLists {
-    let lists = raktar_view.ProviderLists {}
-    for i in 0..form.lists.variables.len() {
+priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agent,
+    profile: ProfileRevision, ticket: u64) {
+    save.variables = SentRows { ticket, removed: form.removed_variables.clone() }
+    save.lists.variables.clear()
+    save.held.clear()
+    for i in 0..form.variables.len() {
         if form.pristine == .Some(i) { continue }
+        let row = form.variables[i]
         let item = form.lists.variables[i].clone()
-        if form.variables[i].replacement != NO_WRITE {
-            item.value = ""
-            item.redacted = true
+        item.name = item.name.trim()
+        if row.replacement != NO_WRITE || (row.refused && !row.dirty) {
+            // A pending or refused replacement cannot manufacture a stored value.
+            save.held.push(row.id)
+            let .Some(at) = row_at(profile.variables, row.id) else { continue }
+            item = agent.lists.variables[at].clone()
+        } else if item.sensitive && !item.redacted && !item.value.is_empty() {
+            save.private_rows.push(row.id)
         }
-        lists.variables.push(move item)
+        save.variables.ids.push(row.id)
+        save.lists.variables.push(move item)
     }
-    lists
 }
 
-// Subsequent saves reference the stored value. Only the matching reply can clear the private draft.
 priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64) {
     if save.part == .Arguments {
         form.argument_ticket = ticket
-        for i in 0..form.arguments.len() {
-            if form.arguments[i].stored is .Some(_) || form.arguments[i].submitted is .None {
-                form.arguments[i].submitted = .Some(form.lists.arguments[i].clone())
-            }
+        for row in mut form.arguments {
+            row.ticket = ticket
+            row.sent_rev = save.sent_rev
+            row.dirty = false
         }
     }
     if save.part != .Variables { return }
     form.variable_ticket = ticket
-    let at = 0u64
-    for i in 0..form.lists.variables.len() {
-        if form.pristine == .Some(i) { continue }
-        let item = form.lists.variables[i]
-        form.variables[i].submitted = .Some(save.lists.variables[at].clone())
-        at += 1
-        if form.variables[i].replacement == NO_WRITE && item.sensitive && !item.redacted && !item.value.is_empty() {
-            form.variables[i].replacement = ticket
-        }
+    for i in 0..form.variables.len() {
+        let id = form.variables[i].id
+        if form.pristine == .Some(i) || save.held.contains(id) { continue }
+        form.variables[i].ticket = ticket
+        form.variables[i].sent_rev = save.sent_rev
+        form.variables[i].dirty = false
+        if save.private_rows.contains(id) { form.variables[i].replacement = ticket }
     }
 }
 
-priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool) {
+priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool,
+    agent: Agent, profile: ProfileRevision) {
     if form.before_replacement == ticket && saved { form.before_replacement = NO_WRITE }
     for i in 0..form.variables.len() {
         if form.variables[i].replacement != ticket { continue }
         form.variables[i].refused = !saved
-        // Retain the reference on refusal. Only a new edit can submit another private value.
-        if !saved { continue }
-        if form.relabel == .Some(i) {
-            form.relabel_saved = true
+        let at = row_at(profile.variables, form.variables[i].id)
+        if !saved {
+            if form.relabel == .Some(i) || form.variables[i].reference { continue }
+            form.variables[i].replacement = NO_WRITE
+            form.lists.variables[i].value = if at is .Some(j) { agent.lists.variables[j].value.clone() }
+                else { "" }
             continue
         }
+        if form.relabel == .Some(i) {
+            form.relabel_saved = at is .Some(j) && agent.lists.variables[j].redacted
+            continue
+        }
+        // Read the outcome from the confirmed row, including any later plain save.
+        form.variables[i].ticket = NO_WRITE
         form.variables[i].replacement = NO_WRITE
-        form.lists.variables[i].value = ""
-        form.lists.variables[i].redacted = true
     }
 }
 
@@ -124,8 +119,7 @@ priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {
     let server = s.servers[i]
     if !can_edit(s, server) || s.form.target != server_id(server) { return }
     let save = provider_save(s, i, part)
-    let lists = if part == .Variables { submitted_variables(s.form) } else { save.lists.clone() }
-    let .Some(variables) = lists.inputs() else {
+    let .Some(variables) = save.lists.inputs() else {
         show_error(mut s, "Check the environment variable names.")
         return
     }
@@ -141,12 +135,14 @@ priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {
         show_error(mut s, "This connection cannot change the local agent.")
         return
     }
+    // Only the outgoing intent receives a private value. Pending state keeps a sanitized copy.
+    save.lists = stored_lists(save.lists)
     track_submission(mut s.form, save, s.next + 1)
     issue_request(mut s, mut out, command.environment_id, .Provider(move save), move intent)
 }
 
 priv fn report_refusal(mut s: Settings, save: ProviderSave, reason: str) -> str {
-    if save.private_value {
+    if !save.private_rows.is_empty() {
         post_notice(mut s, PRIVATE_REFUSAL, .Danger)
         return PRIVATE_REFUSAL
     }

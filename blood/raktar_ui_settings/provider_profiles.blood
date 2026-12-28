@@ -1,66 +1,112 @@
 namespace raktar_ui_settings
 
-// Profile observations and request completions arrive on different channels.
-@derive(Copy)
+// The server entry owns the confirmed values. Its profile only records their identity and order.
+@derive(Copy, Eq)
+priv struct RowVersion {
+    id: u64,
+    confirmed_rev: u64,
+    accepted_seq: u64 = NO_WRITE,
+}
+
 priv struct ProfileRevision {
+    since: u64,
+    confirmed_rev: u64,
+    latest_seq: u64 = NO_WRITE,
     enabled: u64 = 0,
     name: u64 = 0,
     path: u64 = 0,
-    arguments: u64 = 0,
-    variables: u64 = 0,
-    reply: u64 = NO_WRITE,
+    arguments: Vec<RowVersion> = [],
+    variables: Vec<RowVersion> = [],
+    retired: Vec<u64> = [],
+}
+
+priv fn allocate_row(mut s: Settings) -> u64 {
+    s.next_row += 1
+    s.next_row
+}
+
+priv fn row_at(rows: Vec<RowVersion>, id: u64) -> Option<u64> {
+    for i in 0..rows.len() {
+        if rows[i].id == id { return .Some(i) }
+    }
+    .None
 }
 
 priv fn current_part(profile: ProfileRevision, save: ProviderSave) -> bool {
+    if save.sent_rev < profile.since { return false }
     match save.part {
-        .Enabled => profile.enabled <= save.observed,
-        .Name => profile.name <= save.observed,
-        .Executable => profile.path <= save.observed,
-        .Arguments => profile.arguments <= save.rows_as_of,
-        .Variables => profile.variables <= save.rows_as_of,
+        .Enabled => profile.enabled <= save.sent_rev,
+        .Name => profile.name <= save.sent_rev,
+        .Executable => profile.path <= save.sent_rev,
+        .Arguments | .Variables => true,
     }
 }
 
-priv fn next_revision(s: Settings, server: Server) -> ProfileRevision {
+priv fn fresh_profile(mut s: Settings, agent: Agent) -> ProfileRevision {
     let now = s.revision
-    let fresh = ProfileRevision { enabled: now, name: now, path: now, arguments: now, variables: now }
-    let .Some(i) = index_of(s, server_id(server)) else { return fresh }
-    let previous = s.servers[i].agent
+    let profile = ProfileRevision { since: now, confirmed_rev: now, enabled: now, name: now, path: now }
+    for _ in agent.lists.arguments {
+        profile.arguments.push(RowVersion { id: allocate_row(mut s), confirmed_rev: now })
+    }
+    for _ in agent.lists.variables {
+        profile.variables.push(RowVersion { id: allocate_row(mut s), confirmed_rev: now })
+    }
+    profile
+}
+
+priv fn next_revision(mut s: Settings, server: Server) -> ProfileRevision {
+    let target = server_id(server)
+    let .Some(i) = index_of(s, target) else { return fresh_profile(mut s, server.agent) }
+    let previous = s.servers[i].agent.clone()
     let next = server.agent
-    if previous.provider_id != next.provider_id { return fresh }
-    let revision = s.profiles[i]
-    if previous.enabled != next.enabled { revision.enabled = now }
-    if previous.display_name != next.display_name { revision.name = now }
-    if previous.executable != next.executable { revision.path = now }
-    if previous.lists.arguments != next.lists.arguments { revision.arguments = now }
-    if previous.lists.variables != next.lists.variables { revision.variables = now }
-    revision
+    if previous.provider_id != next.provider_id { return fresh_profile(mut s, next) }
+    let profile = s.profiles[i].clone()
+    if previous == next { return profile }
+    profile.confirmed_rev = s.revision
+    if previous.enabled != next.enabled { profile.enabled = s.revision }
+    if previous.display_name != next.display_name { profile.name = s.revision }
+    if previous.executable != next.executable { profile.path = s.revision }
+    if previous.lists.arguments != next.lists.arguments {
+        let rows = observed_arguments(mut s, target, profile, previous.lists.arguments, next.lists.arguments)
+        retire_missing(mut profile.retired, profile.arguments, rows)
+        profile.arguments = move rows
+    }
+    if previous.lists.variables != next.lists.variables {
+        let rows = observed_variables(mut s, target, profile, previous.lists.variables, next.lists.variables)
+        retire_missing(mut profile.retired, profile.variables, rows)
+        profile.variables = move rows
+    }
+    prune_retired(mut profile, s.pending, target)
+    profile
 }
 
 priv fn replace_profiles(mut s: Settings, move next: Vec<Server>) {
     let profiles: Vec<ProfileRevision> = []
+    if matching_profile(s, next) { s.pointer.revision += 1 }
     s.revision += 1
     for server in next {
-        let profile = next_revision(s, server)
-        if profile.variables == s.revision || profile.arguments == s.revision {
-            refresh_proposals(mut s, server, profile)
-        }
-        profiles.push(profile)
+        let profile = next_revision(mut s, server)
+        profiles.push(move profile)
     }
     s.profiles = move profiles
     s.servers = move next
 }
 
 priv fn accept_config(mut s: Settings, index: u64, ticket: u64, save: ProviderSave) {
-    let revision = s.profiles[index]
-    s.profiles[index].reply = ticket
-    if revision.enabled <= save.observed { s.servers[index].agent.enabled = save.enabled }
-    if revision.name <= save.observed { s.servers[index].agent.display_name = save.display_name.clone() }
-    if revision.path <= save.observed { s.servers[index].agent.executable = save.executable.clone() }
-    if revision.arguments <= save.rows_as_of {
-        s.servers[index].agent.lists.arguments = save.lists.arguments.clone()
+    let profile = s.profiles[index].clone()
+    let agent = s.servers[index].agent.clone()
+    profile.latest_seq = ticket
+    if profile.enabled <= save.sent_rev { agent.enabled = save.enabled }
+    if profile.name <= save.sent_rev { agent.display_name = save.display_name.clone() }
+    if profile.path <= save.sent_rev { agent.executable = save.executable.clone() }
+    if save.arguments.ticket != NO_WRITE {
+        apply_arguments(mut agent.lists, mut profile, ticket, save)
     }
-    if revision.variables <= save.rows_as_of {
-        s.servers[index].agent.lists.variables = save.lists.variables.clone()
+    if save.variables.ticket != NO_WRITE {
+        apply_variables(mut agent.lists, mut profile, ticket, save, false)
     }
+    profile.confirmed_rev = s.revision
+    prune_retired(mut profile, s.pending, server_id(s.servers[index]))
+    s.servers[index].agent = move agent
+    s.profiles[index] = move profile
 }

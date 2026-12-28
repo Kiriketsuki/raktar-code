@@ -14,9 +14,10 @@ priv struct ProviderForm {
     executable: str = "",
     enabled: bool = false,
     lists: raktar_view.ProviderLists = raktar_view.ProviderLists {},
-    known: raktar_view.ProviderLists = raktar_view.ProviderLists {},
-    arguments: Vec<ArgumentDraft> = [],
-    variables: Vec<VariableDraft> = [],
+    arguments: Vec<RowDraft> = [],
+    variables: Vec<RowDraft> = [],
+    removed_arguments: Vec<u64> = [],
+    removed_variables: Vec<u64> = [],
     argument_ticket: u64 = NO_WRITE,
     variable_ticket: u64 = NO_WRITE,
     relabel: Option<u64> = .None,
@@ -44,16 +45,20 @@ priv fn load_agent(mut s: Settings) {
     if !connected(server) { return }
     let agent = server.agent
     s.form = ProviderForm { target: server_id(server), enabled: agent.enabled,
-        name: agent.display_name.clone(), executable: agent.executable.clone(), lists: agent.lists.clone(),
-        known: agent.lists.clone() }
-    for i in 0..agent.lists.arguments.len() { s.form.arguments.push(ArgumentDraft { stored: .Some(i) }) }
-    for i in 0..agent.lists.variables.len() { s.form.variables.push(VariableDraft { stored: .Some(i) }) }
+        name: agent.display_name.clone(), executable: agent.executable.clone(), lists: agent.lists.clone() }
+    let profile = s.profiles[i]
+    for row in profile.arguments { s.form.arguments.push(RowDraft { id: row.id, stored: true }) }
+    for j in 0..profile.variables.len() {
+        s.form.variables.push(RowDraft { id: profile.variables[j].id, stored: true,
+            reference: agent.lists.variables[j].redacted })
+    }
 }
 
 priv fn stored_lists(lists: raktar_view.ProviderLists) -> raktar_view.ProviderLists {
     let result = raktar_view.ProviderLists { arguments: lists.arguments.clone() }
     for item in lists.variables {
         let value = item.clone()
+        value.name = item.name.trim()
         if item.sensitive || item.redacted {
             value.sensitive = true
             value.redacted = item.redacted || !item.value.is_empty()
@@ -108,7 +113,7 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
         },
         .Value(i) => {
             let item = form.lists.variables[i]
-            let stored = stored_variable(form, i) is .Some(row) && row.name == item.name && row.redacted
+            let stored = form.variables[i].reference
             if text.is_empty() && (form.before_reference || stored) {
                 form.lists.variables[i].sensitive = true
                 form.lists.variables[i].redacted = true
@@ -191,9 +196,13 @@ priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
         .Argument(_) => write_agent(mut s, mut out, .Arguments),
         .Name(i) => {
             use_replacement(mut s.form, i)
+            s.form.variables[i].dirty = true
             write_variables(mut s, mut out)
         },
-        .Value(_) => write_variables(mut s, mut out),
+        .Value(i) => {
+            s.form.variables[i].dirty = true
+            write_variables(mut s, mut out)
+        },
         .Search => {},
     }
 }
@@ -210,12 +219,14 @@ priv fn form_action(mut s: Settings, mut out: Vec<Request>, action: FormAction) 
         .AddArgument => {
             let index = s.form.lists.arguments.len()
             s.form.lists.arguments.push("")
-            s.form.arguments.push(ArgumentDraft {})
+            let id = allocate_row(mut s)
+            s.form.arguments.push(RowDraft { id })
             write_agent(mut s, mut out, .Arguments)
             s.request_focus("arg-$index")
         },
         .RemoveArgument(index) => {
-            if take_at(mut s.form.arguments, index) is .None { return }
+            let .Some(row) = take_at(mut s.form.arguments, index) else { return }
+            s.form.removed_arguments.push(row.id)
             if take_at(mut s.form.lists.arguments, index) is .None { return }
             write_agent(mut s, mut out, .Arguments)
         },
@@ -233,7 +244,8 @@ priv fn Settings.add_variable(mut s: Settings) {
     }
     s.form.pristine = .Some(index)
     s.form.lists.variables.push(raktar_view.VariableField {})
-    s.form.variables.push(VariableDraft {})
+    let id = allocate_row(mut s)
+    s.form.variables.push(RowDraft { id })
     s.request_focus("name-$index")
 }
 
@@ -243,12 +255,13 @@ priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: 
         if index == i { use_replacement(mut s.form, i) }
         else if index < i { s.form.relabel = .Some(i - 1) }
     }
-    if take_at(mut s.form.variables, index) is .None { return }
+    let .Some(row) = take_at(mut s.form.variables, index) else { return }
     if take_at(mut s.form.lists.variables, index) is .None { return }
     if s.form.pristine == .Some(index) {
         s.form.pristine = .None
         return
     }
+    s.form.removed_variables.push(row.id)
     if s.form.pristine is .Some(blank) && index < blank { s.form.pristine = .Some(blank - 1) }
     write_variables(mut s, mut out)
 }
@@ -259,5 +272,6 @@ priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: 
     let variable = s.form.lists.variables[index].clone()
     if s.form.pristine == .Some(index) { s.form.pristine = .None }
     s.form.lists.variables[index].sensitive = !variable.sensitive
+    s.form.variables[index].dirty = true
     write_variables(mut s, mut out)
 }

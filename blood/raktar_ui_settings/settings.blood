@@ -61,6 +61,7 @@ pub struct Settings {
     priv servers: Vec<Server> = [],
     priv profiles: Vec<ProfileRevision> = [],
     priv next: u64 = 0,
+    priv next_row: u64 = 0,
     priv revision: u64 = 1,
     priv visit: u64 = 1,
     priv theme: ThemeWrites = ThemeWrites {},

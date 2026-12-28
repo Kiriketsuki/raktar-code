@@ -145,7 +145,7 @@ pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
             if before == binding_targets(s) && previous[old].bindings == server.bindings { return }
         } else if s.form.target == server_id(server) && connected(server) && can_edit(s, server) &&
             previous[old].agent.provider_id == server.agent.provider_id {
-            reconcile_form(mut s, server.agent, true)
+            reconcile_form(mut s, server.agent, s.profiles[now])
             return
         }
     }

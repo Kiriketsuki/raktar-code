@@ -1,0 +1,159 @@
+namespace raktar_ui_settings
+
+priv fn check_single_argument(app: Fixture, at: u64, value: str) {
+    assert app.sent.len() > at
+    assert provider_config(app, at).body is .SaveProviderConfig { config } &&
+        config.arguments == [value.clone()]
+}
+
+priv fn overlap_argument(echo: bool, newest_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-argument")
+    submit_field(mut scene, mut app, "arg-0", "once")
+    submit_field(mut scene, mut app, "arg-0", "twice")
+    assert app.sent.len() == 3
+    check_single_argument(app, 0, "")
+    check_single_argument(app, 1, "once")
+    check_single_argument(app, 2, "twice")
+    if echo {
+        let local = server()
+        local.agent.lists.arguments = ["once"]
+        app.screen.observe([local])
+        redraw(mut scene, mut app)
+    }
+    if newest_first { finish(mut scene, mut app, 2, .Saved) }
+    finish(mut scene, mut app, 0, .Saved)
+    finish(mut scene, mut app, 1, .Saved)
+    if !newest_first { finish(mut scene, mut app, 2, .Saved) }
+    activate(mut scene, mut app, "enabled")
+    check_single_argument(app, 3, "twice")
+    assert speaks(scene, app, "arg-0", "twice") && scene.control(id_of(app, "arg-1")) is .None
+    finish(mut scene, mut app, 3, .Saved)
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    assert speaks(scene, app, "arg-0", "twice") && scene.control(id_of(app, "arg-1")) is .None
+}
+
+test "an earlier argument echo cannot duplicate the latest accepted edit" {
+    overlap_argument(true, true)
+}
+
+test "an argument echo and replies in submission order keep one argument" {
+    overlap_argument(true, false)
+}
+
+test "a final argument reply arriving first keeps one argument without a profile echo" {
+    overlap_argument(false, true)
+}
+
+test "argument replies in submission order retain one edited local row" {
+    overlap_argument(false, false)
+}
+
+test "two arguments with the same text keep separate identities across a profile echo" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["same"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-argument")
+    submit_field(mut scene, mut app, "arg-1", "same")
+    submit_field(mut scene, mut app, "arg-1", "second")
+    local.agent.lists.arguments.push("same")
+    app.screen.observe([local])
+    finish(mut scene, mut app, 2, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    finish(mut scene, mut app, 1, .Saved)
+    activate(mut scene, mut app, "enabled")
+    assert provider_config(app, 3).body is .SaveProviderConfig { config } &&
+        config.arguments == ["same", "second"]
+    assert speaks(scene, app, "arg-0", "same") && speaks(scene, app, "arg-1", "second")
+    assert scene.control(id_of(app, "arg-2")) is .None
+}
+
+priv fn check_single_name(app: Fixture, at: u64, name: str) {
+    assert app.sent.len() > at
+    assert provider_config(app, at).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 1 && config.variables[0].name == name
+}
+
+priv fn overlap_rename(echo: bool, newest_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    submit_field(mut scene, mut app, "name-0", "SECOND")
+    check_single_name(app, 0, "FIRST")
+    check_single_name(app, 1, "SECOND")
+    if echo {
+        app.screen.observe([unlocked_first()])
+        redraw(mut scene, mut app)
+    }
+    if newest_first { finish(mut scene, mut app, 1, .Saved) }
+    finish(mut scene, mut app, 0, .Saved)
+    if !newest_first { finish(mut scene, mut app, 1, .Saved) }
+    activate(mut scene, mut app, "enabled")
+    check_single_name(app, 2, "SECOND")
+    assert speaks(scene, app, "name-0", "SECOND") && scene.control(id_of(app, "name-1")) is .None
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    check_single_name(app, 3, "SECOND")
+}
+
+test "an early name echo and late first reply cannot undo a rename" {
+    overlap_rename(true, true)
+}
+
+test "an early name echo and ordered replies do not retain the prior name" {
+    overlap_rename(true, false)
+}
+
+test "sequential replies to two local names retain only the second name" {
+    overlap_rename(false, false)
+}
+
+test "an echoed trimmed name and the local name share a single field" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", " SECOND ")
+    let local = server()
+    local.agent.lists.variables = [.{ name: "SECOND", sensitive: true }]
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    submit_field(mut scene, mut app, "value-0", "replacement")
+    check_single_name(app, 1, "SECOND")
+    assert scene.control(id_of(app, "name-1")) is .None
+    finish(mut scene, mut app, 1, .Saved)
+    activate(mut scene, mut app, "enabled")
+    check_single_name(app, 2, "SECOND")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        config.variables[0].redacted && config.variables[0].value is .None
+}
+
+test "a stale argument echo cannot revive a local row removed while its add waits" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-argument")
+    submit_field(mut scene, mut app, "arg-0", "remove")
+    activate(mut scene, mut app, "remove-arg-0")
+    let local = server()
+    local.agent.lists.arguments = ["remove"]
+    app.screen.observe([local])
+    finish(mut scene, mut app, 2, .Saved)
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    activate(mut scene, mut app, "enabled")
+    assert provider_config(app, 3).body is .SaveProviderConfig { config } && config.arguments.is_empty()
+    assert scene.control(id_of(app, "arg-0")) is .None
+}

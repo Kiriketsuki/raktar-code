@@ -42,6 +42,50 @@ priv fn matching_blur(s: Settings, call: Pending) -> bool {
         call.visit == s.visit && call.target == s.form.target && call.kind is .Provider(_)
 }
 
+priv fn same_pressed_row(s: Settings, save: ProviderSave, agent: Agent) -> bool {
+    let .Some(i) = focus_index(s.focus.stops, s.pointer.control) else { return false }
+    let .Some(row) = active_row(s, s.focus.stops[i].key) else { return false }
+    match row.action {
+        .Provider(.RemoveArgument(j)) => j < save.lists.arguments.len() && j < agent.lists.arguments.len() &&
+            save.lists.arguments[j] == agent.lists.arguments[j],
+        .Provider(.Sensitive(j)) | .Provider(.RemoveVariable(j)) =>
+            j < save.lists.variables.len() && j < agent.lists.variables.len() &&
+            save.lists.variables[j] == agent.lists.variables[j],
+        .Provider(.Switch) => agent.enabled == save.enabled,
+        _ => true,
+    }
+}
+
+priv fn echoes_change(save: ProviderSave, agent: Agent) -> bool {
+    match save.part {
+        .Enabled => agent.enabled == save.enabled,
+        .Name => agent.display_name == save.display_name.trim(),
+        .Executable => agent.executable == save.executable.trim(),
+        .Arguments => agent.lists.arguments == save.lists.arguments,
+        .Variables => agent.lists.variables == save.lists.variables,
+    }
+}
+
+priv fn matching_profile(s: Settings, incoming: Vec<Server>) -> bool {
+    if !s.pointer.down || s.pointer.blur == NO_WRITE { return false }
+    let .Some(i) = selected_server(s) else { return false }
+    let previous = s.servers[i]
+    for call in s.pending {
+        if !matching_blur(s, call) { continue }
+        let .Provider(save) = call.kind else { return false }
+        for server in incoming {
+            if server_id(server) != call.target { continue }
+            if server.catalog.environment != previous.catalog.environment || server.rejected != previous.rejected {
+                return false
+            }
+            let agent = server.agent
+            return agent.provider_id == save.provider_id && echoes_change(save, agent) &&
+                same_pressed_row(s, save, agent)
+        }
+    }
+    false
+}
+
 priv fn contains_point(rect: ui.Rect, x: f32, y: f32) -> bool {
     x >= rect.x && y >= rect.y && x < rect.right() && y < rect.bottom()
 }

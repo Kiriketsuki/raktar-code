@@ -1,0 +1,124 @@
+namespace raktar_ui_settings
+
+priv struct SentRows {
+    ticket: u64 = NO_WRITE,
+    ids: Vec<u64> = [],
+    removed: Vec<u64> = [],
+}
+
+@derive(Copy)
+priv struct RowSource {
+    row: RowVersion,
+    index: u64,
+    submitted: bool = false,
+}
+
+priv fn submitted_index(ids: Vec<u64>, id: u64) -> Option<u64> {
+    for i in 0..ids.len() {
+        if ids[i] == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn submission_order(items: Vec<RowSource>, sent: SentRows) -> Vec<RowSource> {
+    if items.len() != sent.ids.len() { return items.clone() }
+    let ordered: Vec<RowSource> = []
+    for id in sent.ids {
+        for item in items {
+            if item.row.id == id { ordered.push(item) }
+        }
+    }
+    if ordered.len() == items.len() { return ordered }
+    items.clone()
+}
+
+// Only the immutable request and the current confirmed rows participate in a commit.
+priv fn resolved_rows(current: Vec<RowVersion>, retired: Vec<u64>, sent: SentRows,
+    sent_rev: u64, req_seq: u64, held: Vec<u64>) -> Vec<RowSource> {
+    let result: Vec<RowSource> = []
+    for i in 0..current.len() {
+        let row = current[i]
+        if may_apply(row, sent_rev, req_seq) && !held.contains(row.id) {
+            if sent.removed.contains(row.id) { continue }
+            if submitted_index(sent.ids, row.id) is .Some(index) {
+                let next = RowVersion { id: row.id, confirmed_rev: row.confirmed_rev, accepted_seq: req_seq }
+                result.push(RowSource { row: next, index, submitted: true })
+                continue
+            }
+        }
+        result.push(RowSource { row, index: i })
+    }
+    for i in 0..sent.ids.len() {
+        let id = sent.ids[i]
+        if retired.contains(id) || held.contains(id) || row_at(current, id) is .Some(_) { continue }
+        let row = RowVersion { id, confirmed_rev: sent_rev, accepted_seq: req_seq }
+        result.push(RowSource { row, index: i, submitted: true })
+    }
+    result
+}
+
+priv fn apply_arguments(mut lists: raktar_view.ProviderLists, mut profile: ProfileRevision,
+    ticket: u64, save: ProviderSave) {
+    let source = resolved_rows(profile.arguments, profile.retired, save.arguments, save.sent_rev, ticket, [])
+    let rows: Vec<RowVersion> = []
+    let items: Vec<str> = []
+    for entry in source {
+        rows.push(entry.row)
+        if entry.submitted { items.push(save.lists.arguments[entry.index].clone()) }
+        else { items.push(lists.arguments[entry.index].clone()) }
+    }
+    retire_missing(mut profile.retired, profile.arguments, rows)
+    profile.arguments = move rows
+    lists.arguments = move items
+}
+
+priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: ProfileRevision,
+    ticket: u64, save: ProviderSave, preview: bool) {
+    let held = save.held.clone()
+    if preview {
+        for id in save.private_rows { held.push(id) }
+    }
+    let source = resolved_rows(profile.variables, profile.retired, save.variables, save.sent_rev, ticket, held)
+    if profile.confirmed_rev == save.sent_rev { source = submission_order(source, save.variables) }
+    let rows: Vec<RowVersion> = []
+    let items: Vec<raktar_view.VariableField> = []
+    for entry in source {
+        rows.push(entry.row)
+        if entry.submitted { items.push(save.lists.variables[entry.index].clone()) }
+        else { items.push(lists.variables[entry.index].clone()) }
+    }
+    retire_missing(mut profile.retired, profile.variables, rows)
+    profile.variables = move rows
+    lists.variables = move items
+}
+
+priv fn carried_rows(rows: Vec<RowVersion>, sent: SentRows) -> SentRows {
+    let next = SentRows { ticket: sent.ticket, removed: sent.removed.clone() }
+    for row in rows { next.ids.push(row.id) }
+    next
+}
+
+priv fn include_pending(mut save: ProviderSave, earlier: ProviderSave, ticket: u64,
+    agent: Agent, current: ProfileRevision) {
+    match earlier.part {
+        .Enabled => { save.enabled = earlier.enabled },
+        .Name => { save.display_name = earlier.display_name.clone() },
+        .Executable => { save.executable = earlier.executable.clone() },
+        .Arguments => {
+            let profile = current.clone()
+            let lists = agent.lists.clone()
+            apply_arguments(mut lists, mut profile, ticket, earlier)
+            save.lists.arguments = move lists.arguments
+            save.arguments = carried_rows(profile.arguments, earlier.arguments)
+        },
+        .Variables => {
+            let profile = current.clone()
+            let lists = agent.lists.clone()
+            apply_variables(mut lists, mut profile, ticket, earlier, true)
+            save.lists.variables = move lists.variables
+            save.variables = carried_rows(profile.variables, earlier.variables)
+            save.held = earlier.held.clone()
+            for id in earlier.private_rows { save.held.push(id) }
+        },
+    }
+}

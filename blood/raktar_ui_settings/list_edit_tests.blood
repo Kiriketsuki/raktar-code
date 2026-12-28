@@ -1,0 +1,95 @@
+namespace raktar_ui_settings
+
+priv fn list_edit_during_reply(key: str, refused: bool, echo: bool = false) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["old"]
+    local.agent.lists.variables = [.{ name: "OLD", value: "old", sensitive: false }]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    let old = if key == "name-0" { "OLD" } else { "old" }
+    let sent = if key == "name-0" { "NEXT" } else { "next" }
+    submit_field(mut scene, mut app, key, sent)
+    if refused {
+        edit(mut scene, mut app, key, "intermediate")
+        finish(mut scene, mut app, 0, .Failed("Retry."))
+        edit(mut scene, mut app, key, sent)
+    } else {
+        edit(mut scene, mut app, key, old)
+        if echo {
+            if key == "arg-0" { local.agent.lists.arguments[0] = sent.clone() }
+            if key == "value-0" { local.agent.lists.variables[0].value = sent.clone() }
+            if key == "name-0" { local.agent.lists.variables[0].name = sent.clone() }
+            app.screen.observe([local])
+            redraw(mut scene, mut app)
+        }
+        finish(mut scene, mut app, 0, .Saved)
+    }
+    assert scene.focused() == id_of(app, key)
+    press(mut scene, mut app, .Tab)
+    let expected = if refused { sent.clone() } else { old.clone() }
+    assert app.sent.len() == 2
+    if key == "arg-0" { check_single_argument(app, 1, expected) }
+    if key == "name-0" { check_single_name(app, 1, expected) }
+    if key == "value-0" {
+        assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+            config.variables.len() == 1 && config.variables[0].value == .Some(expected.clone())
+    }
+    finish(mut scene, mut app, 1, .Saved)
+    assert speaks(scene, app, key, expected)
+    assert scene.rect_of(id_of(app, "argument-error")) is .None
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+}
+
+test "restoring the old argument while the submitted edit waits saves it on Tab" {
+    list_edit_during_reply("arg-0", false)
+}
+
+test "restoring a plain value while a save waits submits it on Tab" {
+    list_edit_during_reply("value-0", false)
+}
+
+test "restoring a variable name while its rename waits submits on Tab" {
+    list_edit_during_reply("name-0", false)
+}
+
+test "a profile echo cannot erase a restored argument before Tab" {
+    list_edit_during_reply("arg-0", false, true)
+}
+
+test "a profile echo cannot erase a restored plain value before Tab" {
+    list_edit_during_reply("value-0", false, true)
+}
+
+test "a profile echo cannot erase the original name typed during a rename" {
+    list_edit_during_reply("name-0", false, true)
+}
+
+test "retyping a refused argument during editing retries on Tab" {
+    list_edit_during_reply("arg-0", true)
+}
+
+test "retyping a refused plain value during editing retries on Tab" {
+    list_edit_during_reply("value-0", true)
+}
+
+test "retyping a refused variable name during editing retries on Tab" {
+    list_edit_during_reply("name-0", true)
+}
+
+test "selecting a refused argument without typing does not retry on blur" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["old"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "arg-0", "next")
+    press(mut scene, mut app, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    finish(mut scene, mut app, 0, .Failed("Retry."))
+    press(mut scene, mut app, .Tab)
+    assert app.sent.len() == 1 && speaks(scene, app, "arg-0", "next")
+}

@@ -1,0 +1,123 @@
+namespace raktar_ui_operations
+
+test "the thread header projects every presented status and idle without a run" {
+    let state = observe(source())
+    assert state.header.status == "idle" && state.header.presented is .None
+    for status in ["queued", "preparing", "starting", "running", "completed", "interrupted", "failed", "cancelled"] {
+        let src = sample(status)?
+        state.refresh(src)
+        assert state.header.status == status && state.header.presented == .Some(run_key())
+        assert state.can_stop() == (status is "queued" | "preparing" | "starting" | "running")
+    }
+}
+
+test "the highest eligible ordinal wins independently of input order" {
+    let src = queued()?
+    add_run(mut src, 5, "failed", .Some(10))?
+    add_run(mut src, 4, "completed", .Some(20))?
+    src.timeline.runs[3].thread_id = "elsewhere"
+    src.timeline.hidden_runs = ["r4"]
+    let state = observe(src)
+    assert state.header.status == "queued" && state.header.presented == .Some(run_key("r3"))
+    src.timeline.runs[1].on_hold = true
+    state.refresh(src)
+    assert state.header.status == "running"
+    src.timeline.hidden_runs = ["r1", "r4"]
+    state.refresh(src)
+    assert state.header.status == "idle" && !state.can_stop()
+    assert state.rows.len() == 2
+}
+
+test "a cancellation before start counts unless a visible earlier nonqueued run outlives it" {
+    let src = sample("completed", .Some(10))?
+    add_run(mut src, 2, "cancelled", .Some(10))?
+    let state = observe(src)
+    assert state.header.status == "completed"
+    src.timeline.runs[1].completed_at = .Some(11)
+    state.refresh(src)
+    assert state.header.status == "cancelled"
+    src.timeline.runs[0].completed_at = .None
+    state.refresh(src)
+    assert state.header.status == "completed"
+    src.timeline.runs[1].started_at = .Some(2)
+    state.refresh(src)
+    assert state.header.status == "cancelled"
+    src.timeline.runs[1].started_at = .None
+    src.timeline.hidden_runs = ["r1"]
+    state.refresh(src)
+    assert state.header.status == "cancelled"
+    src.timeline.hidden_runs = []
+    src.timeline.runs[0].status = .Queued
+    state.refresh(src)
+    assert state.header.status == "cancelled"
+}
+
+test "the approval mark survives one answer and clears independently of thread status" {
+    let src = sample()?
+    src.timeline.requests = [std.json.decode(REQUEST)?, std.json.decode(REQUEST)?, std.json.decode(REQUEST)?]
+    src.timeline.requests[1].request_id = "other"
+    src.timeline.requests[2].thread_id = "another"
+    let state = observe(src)
+    assert state.header.pending && state.header.status == "running"
+    src.timeline.requests[0].status = .Resolved
+    state.refresh(src)
+    assert state.header.pending && state.header.status == "running"
+    src.timeline.requests[1].status = .Cancelled
+    state.refresh(src)
+    assert !state.header.pending && state.header.status == "running"
+    src.pending_approval = .Some(true)
+    state.refresh(src)
+    assert state.header.pending
+    src.pending_approval = .Some(false)
+    state.refresh(src)
+    assert !state.header.pending
+}
+
+test "only a later finish can give completion or failure unread" {
+    for status in ["completed", "failed", "interrupted", "cancelled", "running"] {
+        let src = sample(status, .Some(20))?
+        let state = observe(src)
+        assert (state.header.unread == .FailureUnread) == (status == "failed")
+        assert state.header.unread != .CompletionUnread
+        src.last_visit = .Some(19)
+        state.refresh(src)
+        assert (state.header.unread == .CompletionUnread) == (status == "completed")
+        assert (state.header.unread == .FailureUnread) == (status == "failed")
+        src.last_visit = .Some(20)
+        state.refresh(src)
+        assert state.header.unread == .None
+        src.last_visit = .Some(1)
+        src.timeline.hidden_runs = ["r1"]
+        state.refresh(src)
+        assert state.header.unread == .None
+    }
+}
+
+test "a failure uses the latest error of the presented run and dismissal belongs to that run" {
+    let src = sample("failed", .Some(15))?
+    src.timeline.items = [std.json.decode(ERROR_ITEM)?, std.json.decode(ERROR_ITEM)?, std.json.decode(ERROR_ITEM)?]
+    src.timeline.items[1].ordinal = 3
+    src.timeline.items[1].body.text = .Some("Last reason.")
+    src.timeline.items[2].ordinal = 4
+    src.timeline.items[2].run_id = .Some("another")
+    let state = observe(src)
+    assert state.banners.notices.len() == 1
+    let notice = state.banners.notices[0].clone()
+    assert notice.persistent && notice.message.contains("Last reason.")
+    assert state.handle(src, .Notice(.Copy(notice.id.clone()))) is .Some(.Intent(.Copy { text: "Last reason.", .. }))
+    assert state.handle(src, .Notice(.Dismiss(notice.id.clone()))) is .None
+    assert state.banners.notices.is_empty() && src.timeline.items.len() == 3
+    let other = src.clone()
+    other.machine.environment_id = "remote"
+    other.timeline.key.environment_id = "remote"
+    state.refresh(other)
+    assert state.banners.notices.len() == 1
+    state.refresh(src)
+    assert state.banners.notices.is_empty()
+    add_run(mut src, 2, "failed", .Some(30))?
+    state.refresh(src)
+    assert state.banners.notices.len() == 1
+    add_run(mut src, 3, "preparing")?
+    state.refresh(src)
+    assert state.banners.notices.is_empty()
+}

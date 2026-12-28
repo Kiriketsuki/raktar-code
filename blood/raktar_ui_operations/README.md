@@ -1,0 +1,54 @@
+# Thread operations
+
+This package draws thread status, notices, queue rows and the composer action.
+The window supplies snapshots, identifiers, shortcut context and time in milliseconds.
+The server owns run changes, queue holds, message content and visit times.
+
+## Update a window
+
+1. Keep one `Operations` value for each window. Call `leave` when the window closes the thread.
+2. Build `OperationSource` from one thread and its environment. Supply the time of the last server change in `changed_at`.
+3. Pass the current approval summary as `pending_approval`. Without a summary, the header checks the request records.
+4. If the page lacks the error item, pass the reason of the presented failure in `failure_reason`.
+5. Call `refresh` after each change. Pass `timeline.now` in milliseconds. Refresh each second while a stop line shows.
+6. Pass person and agent stop events through `raktar_view.StopState.event` and `observe_stop`. Use the original stop time on each client.
+7. Call `visit` on open, on changes, on focus and connection changes, and on timer ticks.
+8. Give each `Command` effect to the server once. Keep the ticket and pass it to `reply` with the latest source and result.
+9. Send each `Intent` effect and any intent from `reply` to the window. The window owns timed notices.
+
+The visit uses the server change time. The clock only controls throttling and retries.
+Apply the server visit time from each new snapshot. A visit only moves that time forward.
+The server sets the first visit one millisecond before the first message.
+The client method `mark_unread` requests a time one millisecond before the presented finish.
+The desktop has no control for that command.
+
+## Place the controls
+
+Draw `status_header` in the thread header and `operation_banners` below the top bar.
+Keep the error row in the timeline. Call `copied` after a successful copy of the notice details.
+Draw `timeline_end` after the activity rows inside the timeline scroll area.
+The stop line comes before the queue. Draw `operation_button` at the right end of the composer.
+When `main_action` returns `Composer`, draw the ordinary composer action there.
+
+Register `stop_binding` with the current shortcut context.
+Route each `OperationEvent` to `handle` with the latest source.
+Pass the three control parents and the composer field id in `OperationAreas`.
+After layout, call `sync_scene`. Redraw when it returns true.
+Pass each input from `next_input` through the scene and repeat the layout steps before the next pointer event.
+
+## Edit a message
+
+Keep the original draft in `OperationSource.draft` throughout an edit.
+Show `composer` in the same field. Use `edit_id` to bind field changes to this edit.
+Call `change` with that id and the complete field text. Keep the field read only while the update waits for a reply.
+During an edit, route the send shortcut to `update_button`. Never send a new message from this shortcut during an edit.
+After an update or cancellation the field shows the original draft again.
+
+After each update, check `take_recovery` for a message that left the queue.
+Apply any recovered text to the draft of the named thread. Post the notice once.
+The server reports the new text or the cancellation through the thread snapshot.
+
+## Test the controls
+
+Run the native UI tests with the pinned Blood packages and fresh stores.
+The tests use a headless scene and a fake shell. They open no window.

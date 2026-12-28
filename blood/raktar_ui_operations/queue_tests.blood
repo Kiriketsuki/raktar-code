@@ -1,0 +1,208 @@
+namespace raktar_ui_operations
+
+priv fn begin_edit(mut state: Operations, src: OperationSource, index: u64 = 0) -> u64 {
+    state.refresh(src)
+    let action = state.rows[index].event(.Edit)
+    assert state.handle(src, move action) is .None
+    assert state.rows[index].row.editing && state.edit is .Some(_)
+    assert state.composer(src) == state.rows[index].row.text
+    state.edit_id()
+}
+
+priv fn submit(mut state: Operations, src: OperationSource, text: str) -> u64 {
+    let id = begin_edit(mut state, src)
+    assert state.change(src, id, text)
+    let effect = state.handle(src, state.update_button())
+    assert effect is .Some(.Command { command: raktar_view.ServerCommand {
+        body: .EditQueuedMessage { thread_id: "t", run_id: "r2", .. }, ..
+    }, .. })
+    ticket(effect)
+}
+
+priv fn replace_message(mut src: OperationSource, index: u64, text: str) {
+    let .Some(item) = src.timeline.runs[index].queued_message.clone() else {
+        assert false
+        return
+    }
+    item.text = text.clone()
+    src.timeline.runs[index].queued_message = .Some(move item)
+}
+
+test "editing a held row restores the draft and keeps the queue order model and hold" {
+    let src = queued()?
+    src.draft = "the original draft"
+    let state = observe(src)
+    assert state.rows.len() == 2 && state.rows[0].row.message_id == "u2"
+    let id = submit(mut state, src, "  keep me\n")
+    assert state.handle(src, state.update_button()) is .None
+    assert !state.change(src, state.edit_id(), "lost")
+    assert state.handle(src, state.rows[0].event(.Cancel)) is .None
+    assert state.composer(src) == "  keep me\n"
+    replace_message(mut src, 2, "  keep me\n")
+    assert state.reply(src, id, .Accepted) is .None
+    assert state.edit is .None && state.composer(src) == src.draft
+    assert state.rows[0].row.text == "  keep me\n" && !state.rows[0].row.editing
+    assert state.rows[1].row.text == "third" && state.rows[0].row.message_id == "u2"
+    assert src.timeline.runs[2].on_hold && !src.timeline.runs[1].on_hold
+    assert src.timeline.runs[2].model == "one" && src.timeline.runs[2].ordinal == 2
+    assert state.take_recovery() is .None
+}
+
+test "blank text cannot replace the old message and cancel restores the prior composer" {
+    let src = queued()?
+    src.draft = "unsent"
+    let state = Operations.new()
+    let id = begin_edit(mut state, src, 1)
+    for text in ["", "   ", "\n\t", std.json.decode<str>(r#""\ufeff\u00a0""#)?] {
+        assert state.change(src, id, text)
+        assert state.handle(src, state.update_button()) is .None
+        assert state.rows[1].row.text == "third" && state.edit is .Some(_)
+    }
+    assert state.handle(src, state.rows[1].event(.Cancel)) is .None
+    assert state.composer(src) == "unsent" && state.take_recovery() is .None
+    let next = begin_edit(mut state, src)
+    assert next != id && !state.change(src, id, "stale")
+    assert state.composer(src) == "second"
+}
+
+test "queue edits preserve all bytes on both sides of the later prompt limit" {
+    let src = queued()?
+    for size in [120_000u64, 120_001u64] {
+        let state = Operations.new()
+        let id = begin_edit(mut state, src)
+        let text = std.text.repeat("x", size)
+        assert state.change(src, id, text)
+        let effect = state.handle(src, state.update_button())
+        let .Some(.Command { command, .. }) = effect else {
+            assert false
+            continue
+        }
+        assert command.body == .EditQueuedMessage { thread_id: "t", run_id: "r2", text: text.clone() }
+    }
+}
+
+test "an update refusal keeps the edit and dismissal only hides this refusal" {
+    let src = queued()?
+    let state = Operations.new()
+    let first = submit(mut state, src, "new")
+    assert state.reply(src, first, .Failed("Conflict.")) is .None
+    assert state.composer(src) == "new" && state.rows[0].row.editing
+    assert state.banners.notices.len() == 1 && state.banners.notices[0].message.contains("Conflict.")
+    let old = state.banners.notices[0].id.clone()
+    assert state.handle(src, .Notice(.Dismiss(old.clone()))) is .None
+    state.refresh(src)
+    assert state.banners.notices.is_empty() && state.edit is .Some(_)
+    let next = ticket(state.handle(src, state.update_button()))
+    assert state.reply(src, first, .Accepted) is .None
+    assert state.reply(src, next, .Failed("Conflict.")) is .None
+    assert state.handle(src, .Notice(.Dismiss(old.clone()))) is .None
+    assert state.banners.notices.len() == 1 && state.banners.notices[0].id != old
+}
+
+test "a disappearing edit restores only changed nonblank text into an empty composer" {
+    for draft in ["", "before"] {
+        for text in ["second", "   ", "mine"] {
+            let src = queued()?
+            src.draft = draft.clone()
+            let state = Operations.new()
+            let id = begin_edit(mut state, src)
+            assert state.change(src, id, text)
+            src.timeline.runs[2].status = .Starting
+            state.refresh(src)
+            assert state.edit is .None && state.rows.len() == 1
+            let recovery = state.take_recovery()
+            if text == "second" { assert recovery is .None }
+            else if text == "mine" && draft.is_empty() {
+                assert recovery is .Some(Recovery { text: .Some("mine"), .. })
+            } else {
+                assert recovery is .Some(Recovery { text: .None, .. })
+            }
+            assert state.take_recovery() is .None
+        }
+    }
+}
+
+test "a row removed during submission waits for the matching reply before recovery" {
+    for reply in [OperationReply.Accepted, .Failed("Missing.")] {
+        let src = queued()?
+        let state = Operations.new()
+        let id = submit(mut state, src, "mine")
+        src.timeline.runs[2].status = .Cancelled
+        state.refresh(src)
+        assert state.edit is .Some(raktar_view.QueueEdit { sending: true, gone: true, .. })
+        assert state.take_recovery() is .None
+        assert state.reply(src, id + 1, .Failed("Foreign.")) is .None && state.edit is .Some(_)
+        assert state.reply(src, id, reply) is .None && state.edit is .None
+        assert state.banners.notices.is_empty()
+        if reply is .Accepted { assert state.take_recovery() is .None }
+        else { assert state.take_recovery() is .Some(Recovery { text: .Some("mine"), .. }) }
+    }
+}
+
+test "only a queued run accepts a fresh action and duplicate removal waits for the server" {
+    let src = queued()?
+    let state = observe(src)
+    let event = state.rows[1].event(.Remove)
+    let effect = state.handle(src, event.clone())
+    assert effect is .Some(.Command { command: raktar_view.ServerCommand {
+        body: .RemoveQueuedMessage { thread_id: "t", run_id: "r3" }, ..
+    }, .. })
+    assert state.handle(src, move event) is .None
+    assert state.handle(src, state.rows[1].event(.Remove)) is .None
+    src.timeline.runs[1].status = .Cancelled
+    src.timeline.runs[1].completed_at = .Some(25)
+    src.timeline.runs[1].queued_message = .None
+    assert state.reply(src, ticket(effect), .Accepted) is .None
+    assert state.rows.len() == 1 && state.rows[0].row.message_id == "u2"
+    assert src.timeline.runs[2].on_hold && state.header.status == "running"
+    for action in [QueueAction.Edit, .Remove] {
+        let changing = queued()?
+        let before = observe(changing)
+        let old = before.rows[0].event(action)
+        changing.timeline.runs[2].status = .Starting
+        assert before.handle(changing, move old) is .None && before.edit is .None
+    }
+}
+
+test "removing the only queued message presents its cancellation" {
+    let src = source()
+    queue(mut src, 1)?
+    let state = observe(src)
+    let id = ticket(state.handle(src, state.rows[0].event(.Remove)))
+    src.timeline.runs[0].status = .Cancelled
+    src.timeline.runs[0].completed_at = .Some(100)
+    assert state.reply(src, id, .Accepted) is .None
+    assert state.header.status == "cancelled" && state.rows.is_empty()
+}
+
+test "a limited session can enter and cancel an edit but only removal reaches the server" {
+    let src = queued()?
+    src.machine.scopes = .None
+    let state = Operations.new()
+    let id = begin_edit(mut state, src)
+    assert state.change(src, id, "changed")
+    assert state.handle(src, state.update_button()) is .None
+    assert state.handle(src, state.rows[0].event(.Cancel)) is .None
+    let remove = ticket(state.handle(src, state.rows[0].event(.Remove)))
+    assert state.reply(src, remove, .ScopeDenied) is .None && state.rows.len() == 2
+    assert state.banners.notices.is_empty()
+    src.machine.connection = .Off
+    state.refresh(src)
+    assert state.handle(src, state.rows[0].event(.Remove)) is .None
+    assert state.rows.len() == 2
+}
+
+test "changing threads drops old replies and never puts the old edit in a different composer" {
+    let src = queued()?
+    let state = Operations.new()
+    let id = submit(mut state, src, "secret draft")
+    let other = queued()?
+    other.machine.environment_id = "remote"
+    other.timeline.key.environment_id = "remote"
+    other.draft = "remote draft"
+    state.refresh(other)
+    assert state.composer(other) == "remote draft" && state.take_recovery() is .None
+    let next = submit(mut state, other, "local to remote")
+    assert next != id && state.reply(other, id, .Failed("Old.")) is .None
+    assert state.banners.notices.is_empty() && state.composer(other) == "local to remote"
+}

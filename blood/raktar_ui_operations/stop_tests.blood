@@ -1,0 +1,174 @@
+namespace raktar_ui_operations
+
+priv fn start_stop(mut state: Operations, src: OperationSource) -> u64 {
+    state.refresh(src)
+    let effect = state.handle(src, state.stop_button())
+    assert effect is .Some(.Command { command: raktar_view.ServerCommand {
+        environment_id: "local", body: .StopThread("t"),
+    }, .. })
+    ticket(effect)
+}
+
+priv fn unanswered(mut state: Operations, mut src: OperationSource) {
+    let _ = start_stop(mut state, src)
+    src.timeline.now += raktar_view.STOP_TIMEOUT_MS
+    state.refresh(src)
+    assert state.line is .Some(raktar_view.StopLine { emergency: true, .. })
+}
+
+test "the pending line counts from each activation and blocks repeats up to ten seconds" {
+    let src = sample()?
+    let state = Operations.new()
+    let first = start_stop(mut state, src)
+    assert !state.can_stop() && state.line is .Some(raktar_view.StopLine { elapsed_ms: 0, unanswered: false, .. })
+    src.timeline.now = 10_099
+    assert state.handle(src, state.stop_button()) is .None
+    assert state.handle(src, state.stop_shortcut()) is .None
+    assert state.handle(src, state.emergency_button()) is .None
+    assert state.line is .Some(raktar_view.StopLine { elapsed_ms: 9_999, emergency: false, .. })
+    src.timeline.now = 10_100
+    state.refresh(src)
+    assert state.can_stop() && state.line is .Some(raktar_view.StopLine { emergency: true, unanswered: true, .. })
+    let old = state.emergency_button()
+    let retry = ticket(state.handle(src, state.stop_shortcut()))
+    assert retry != first && state.handle(src, move old) is .None
+    assert state.reply(src, first, .Failed("Old refusal.")) is .None
+    src.timeline.now = 20_099
+    state.refresh(src)
+    assert state.line is .Some(raktar_view.StopLine { elapsed_ms: 9_999, unanswered: false, .. })
+    src.timeline.now = 20_100
+    state.refresh(src)
+    assert state.line is .Some(raktar_view.StopLine { elapsed_ms: 10_000, emergency: true, .. })
+}
+
+test "a queue ahead of the active run does not retarget emergency stop" {
+    let src = queued()?
+    let state = observe(src)
+    assert state.header.status == "queued"
+    let id = start_stop(mut state, src)
+    assert state.reply(src, id, .Accepted) is .None
+    src.timeline.runs[1].on_hold = true
+    src.timeline.now += raktar_view.STOP_TIMEOUT_MS
+    state.refresh(src)
+    assert state.header.status == "running" && state.rows.len() == 2
+    let effect = state.handle(src, state.emergency_button())
+    assert effect is .Some(.Command { command: raktar_view.ServerCommand {
+        environment_id: "local", body: .EmergencyStop { thread_id: "t", run_id: .Some("r1") },
+    }, .. })
+    assert state.handle(src, state.emergency_button()) is .None
+    src.timeline.runs[0].status = .Interrupted
+    state.refresh(src)
+    assert state.line is .None && state.header.status == "interrupted" && state.rows.len() == 2
+    assert state.reply(src, ticket(effect), .Released) is .None
+}
+
+test "stop before a provider turn and stop of only a queue follow the next snapshot" {
+    for status in ["preparing", "starting", "queued"] {
+        let src = sample(status)?
+        let state = Operations.new()
+        let _ = start_stop(mut state, src)
+        if status == "queued" { src.timeline.runs[0].on_hold = true }
+        else { src.timeline.runs[0].status = .Interrupted }
+        state.refresh(src)
+        assert state.header.status == (if status == "queued" { "idle" } else { "interrupted" })
+        assert !state.can_stop() && state.line is .None
+        assert state.handle(src, state.stop_shortcut()) is .None
+    }
+}
+
+test "the emergency outcome distinguishes shutdown refusal release and supersession" {
+    for outcome in [OperationReply.Releasing, .Released, .Superseded, .Failed("Could not stop.")] {
+        let src = sample()?
+        let state = Operations.new()
+        unanswered(mut state, mut src)
+        let id = ticket(state.handle(src, state.emergency_button()))
+        let result = state.reply(src, id, outcome)
+        if outcome is .Releasing {
+            let .Some(.Notify(n)) = result else {
+                assert false
+                continue
+            }
+            assert n.message.contains("still shutting down")
+        } else if outcome is .Failed(_) {
+            assert result is .Some(.Notify(raktar_view.Notice { copy: .Reason("Could not stop."), .. }))
+        } else { assert result is .None }
+        assert state.reply(src, id, .Releasing) is .None
+        if outcome is .Failed(_) | .Superseded {
+            assert state.header.status == "running" && state.line is .Some(_)
+        }
+    }
+}
+
+test "success never hides a later run and a failed ordinary stop allows retry" {
+    let src = sample()?
+    let state = Operations.new()
+    let id = start_stop(mut state, src)
+    assert state.reply(src, id, .Failed("Offline.")) is .Some(.Notify(_))
+    assert state.line is .None && state.can_stop()
+    unanswered(mut state, mut src)
+    let stale = state.emergency_button()
+    let old = ticket(state.handle(src, state.emergency_button()))
+    src.timeline.runs[0].status = .Interrupted
+    add_run(mut src, 2, "running")?
+    state.refresh(src)
+    assert state.handle(src, move stale) is .None && state.line is .None
+    let _ = start_stop(mut state, src)
+    assert state.reply(src, old, .Releasing) is .None
+    assert state.line is .Some(raktar_view.StopLine { elapsed_ms: 0, .. })
+}
+
+test "two clients observe an agent stop and ignore another run or an old replay after retry" {
+    let src = sample()?
+    let event = raktar_view.StopState.Pending { target: run_key(), since: 20 }
+    for _ in 0..2 {
+        src.timeline.now = 100
+        let state = observe(src)
+        state.observe_stop(src, .Pending { target: run_key("other"), since: 10 })
+        assert state.line is .None
+        state.observe_stop(src, event)
+        assert state.line is .Some(raktar_view.StopLine { elapsed_ms: 80, unanswered: false, .. })
+        src.timeline.now = 10_020
+        state.refresh(src)
+        assert state.line is .Some(raktar_view.StopLine { emergency: true, .. })
+        let _ = start_stop(mut state, src)
+        state.observe_stop(src, .Unanswered { target: run_key(), since: 20 })
+        assert state.line is .Some(raktar_view.StopLine { elapsed_ms: 0, unanswered: false, .. })
+    }
+}
+
+test "escape observes current context while the button remains available" {
+    let src = sample()?
+    for name in ["terminal", "work", "settings", "popup", "repeat", "composition", "editor"] {
+        let context = raktar_view.ShortcutContext { platform: .Windows }
+        context.terminal = name == "terminal"
+        context.work_panel = name == "work"
+        context.settings = name == "settings"
+        context.popup = name == "popup"
+        context.repeat = name == "repeat"
+        context.composing = name == "composition"
+        context.editable = name == "editor"
+        src.shortcuts = context
+        let state = observe(src)
+        assert state.handle(src, state.stop_shortcut()) is .None
+        assert state.can_stop()
+    }
+    src.shortcuts.empty_composer = true
+    let state = observe(src)
+    assert state.handle(src, state.stop_shortcut()) is .Some(.Command { .. })
+}
+
+test "scope changes and disconnection remove dangerous actions but keep the stop line" {
+    let src = sample()?
+    let state = Operations.new()
+    unanswered(mut state, mut src)
+    for denied in [true, false] {
+        let old = state.emergency_button()
+        if denied { src.machine.scopes = .Some([raktar_view.STATE_READ]) }
+        else { src.machine.connection = .Reconnecting }
+        assert state.handle(src, move old) is .None
+        assert state.handle(src, state.stop_shortcut()) is .None && !state.can_stop()
+        assert state.line is .Some(raktar_view.StopLine { emergency: false, unanswered: true, .. })
+        src.machine = source().machine
+        state.refresh(src)
+    }
+}

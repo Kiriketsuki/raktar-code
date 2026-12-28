@@ -1,0 +1,171 @@
+namespace raktar_ui_operations
+
+pub struct Recovery {
+    pub thread: raktar_view.ThreadKey,
+    pub text: Option<str>,
+    pub notice: raktar_view.Notice,
+}
+
+priv struct Removal {
+    priv ticket: u64,
+    priv target: raktar_view.RunKey,
+    priv message_id: str,
+    priv accepted: bool = false,
+}
+
+priv struct QueueState {
+    priv message_id: str = "",
+    priv session: u64 = 0,
+    priv text_revision: u64 = 0,
+    priv submission: Option<u64> = .None,
+    priv removals: Vec<Removal> = [],
+    priv recovery: Option<Recovery> = .None,
+}
+
+@derive(Eq)
+pub struct MessageRow {
+    pub row: raktar_view.QueueRow,
+    priv ordinal: u64,
+    priv model: str,
+    priv held: bool,
+    priv epoch: u64,
+    priv removing: bool,
+    priv can_edit: bool,
+    priv can_remove: bool,
+    priv can_cancel: bool,
+    priv revision: u64 = 0,
+}
+
+pub fn MessageRow.key(item: MessageRow) -> str {
+    let id = item.revision
+    "queued-$id"
+}
+
+pub fn MessageRow.event(item: MessageRow, action: QueueAction) -> OperationEvent {
+    .Queue { revision: item.revision, action }
+}
+
+priv fn same_message(row: raktar_view.QueueRow, target: raktar_view.RunKey, message_id: str) -> bool {
+    row.target == target && row.message_id == message_id
+}
+
+priv fn reconcile_edit(mut state: Operations, data: raktar_view.TimelineInput, runs: Map<str, u64>) {
+    let .Some(edit) = state.edit else { return }
+    if !edit.gone && runs.lookup(edit.target.run_id) is .Some(i) &&
+        data.runs[i].queued_message is .Some(message) && message.message_id == state.queue.message_id {
+        return
+    }
+    let result = edit.removed()
+    finish_edit(mut state, move result)
+}
+
+priv fn pending_removal(state: Operations, row: raktar_view.QueueRow) -> Option<Removal> {
+    for item in state.queue.removals {
+        if same_message(row, item.target, item.message_id) { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn queue_item(state: Operations, src: OperationSource, index: u64,
+    move row: raktar_view.QueueRow) -> Option<MessageRow> {
+    let run = src.timeline.runs[index]
+    let removal = pending_removal(state, row)
+    if removal is .Some(Removal { accepted: true, .. }) { return .None }
+    let removing = removal is .Some(_)
+    let sending = state.edit is .Some(raktar_view.QueueEdit { sending: true, .. })
+    let editing = row.editing
+    .Some(MessageRow {
+        row: move row, ordinal: run.ordinal, model: run.model.clone(), held: run.on_hold, epoch: state.epoch,
+        removing, can_edit: !removing && state.edit is .None,
+        can_remove: !removing && !editing && src.machine.connection == .Connected,
+        can_cancel: editing && !sending,
+    })
+}
+
+priv fn retain_item(mut state: Operations, move item: MessageRow, index: Option<u64>) -> MessageRow {
+    if index is .Some(i) {
+        let old = state.rows[i]
+        if same_message(item.row, old.row.target, old.row.message_id) {
+            if item.row.agent is .Some(agent) && old.row.agent is .Some(prior) && prior.expanded {
+                item.row.agent = .Some(agent.toggle())
+            }
+            item.revision = old.revision
+            if item == old { return move item }
+        }
+    }
+    // A pointer release looks up the binding in the new frame.
+    item.revision = serial(mut state)
+    move item
+}
+
+priv fn refresh_queue(mut state: Operations, src: OperationSource) {
+    let data = src.timeline
+    let runs = Map.new<str, u64>()
+    let previous = Map.new<str, u64>()
+    for i in 0..data.runs.len() {
+        let run = data.runs[i]
+        if run.thread_id != data.key.thread_id || run.status != .Queued || !valid_id(run.run_id) { continue }
+        if data.hidden_runs.contains(run.run_id) { continue }
+        if run.queued_message is .Some(message) && valid_id(message.message_id) {
+            runs.insert(run.run_id.clone(), i)
+        }
+    }
+    for i in 0..state.rows.len() { previous.insert(state.rows[i].row.target.run_id.clone(), i) }
+    reconcile_edit(mut state, data, runs)
+    let rows = raktar_view.queue_rows(data.key, data.runs, data.catalogs, state.edit)
+    let items: Vec<MessageRow> = []
+    for row in move rows {
+        let .Some(index) = runs.lookup(row.target.run_id) else { continue }
+        let prior = previous.lookup(row.target.run_id)
+        row.editing = state.edit is .Some(active) && same_message(row, active.target, state.queue.message_id)
+        let .Some(item) = queue_item(state, src, index, move row) else { continue }
+        items.push(retain_item(mut state, move item, prior))
+    }
+    state.rows = move items
+    let kept: Vec<Removal> = []
+    for removal in state.queue.removals {
+        if runs.lookup(removal.target.run_id) is .Some(i) &&
+            data.runs[i].queued_message is .Some(msg) && msg.message_id == removal.message_id {
+            kept.push(removal.clone())
+        }
+    }
+    state.queue.removals = move kept
+}
+
+priv fn remove_row(mut state: Operations, src: OperationSource, row: raktar_view.QueueRow)
+    -> Option<OperationEffect> {
+    let command = raktar_view.remove_queued(row.target, src.machine)?
+    let ticket = serial(mut state)
+    state.queue.removals.push(Removal { ticket, target: row.target.clone(), message_id: row.message_id.clone() })
+    .Some(.Command { ticket, command: move command })
+}
+
+priv fn queue_action(mut state: Operations, src: OperationSource, revision: u64, action: QueueAction)
+    -> Option<OperationEffect> {
+    for i in 0..state.rows.len() {
+        if state.rows[i].revision != revision { continue }
+        let item = state.rows[i].clone()
+        let row = item.row
+        match action {
+            .Edit if item.can_edit => open_edit(mut state, row, src.draft),
+            .Remove if item.can_remove => return remove_row(mut state, src, row),
+            .Cancel if item.can_cancel => {
+                let edit = state.edit.clone()?
+                finish_edit(mut state, edit.cancel())
+                state.focus.request = true
+            },
+            .Toggle => {
+                let agent = row.agent.clone()?
+                state.rows[i].row.agent = .Some(agent.toggle())
+            },
+            .Sender => {
+                let target = row.sender_control(true)?
+                if !valid_id(target.thread_id) { return .None }
+                return .Some(.Intent(.Navigate { route: target.route(), change: .Push }))
+            },
+            _ => (),
+        }
+        return .None
+    }
+    .None
+}

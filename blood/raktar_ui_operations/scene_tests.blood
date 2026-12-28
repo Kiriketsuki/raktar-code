@@ -1,0 +1,237 @@
+namespace raktar_ui_operations
+
+priv const CAPACITY: u64 = 512
+priv const PASSES: u64 = 10
+priv const HEIGHT: f32 = 900.0
+priv enum Message { Action(OperationEvent), Field(ui.InputEvent) }
+
+priv struct Example {
+    pub src: OperationSource,
+    pub state: Operations = Operations.new(),
+    pub area: raktar_ui_base.TextArea = raktar_ui_base.TextArea.new(""),
+    pub effects: Vec<OperationEffect> = [],
+    pub palette: raktar_ui_base.Palette = raktar_ui_base.light(),
+}
+
+priv fn root() -> ui.Id { ui.key("window") }
+priv fn tail() -> ui.Id { root().child("tail") }
+priv fn main_button(app: Example) -> ui.Id { root().child("main").child(app.state.main_key()) }
+priv fn emergency(app: Example) -> ui.Id { tail().child("stop").child(app.state.emergency_key()) }
+priv fn editor() -> ui.Id { raktar_ui_base.area_field(root().child("composer")) }
+priv fn row(app: Example, index: u64 = 0) -> ui.Id { tail().child(app.state.rows[index].key()) }
+priv fn action(app: Example, key: str, index: u64 = 0) -> ui.Id { row(app, index).child("actions").child(key) }
+priv fn wrap(event: OperationEvent) -> Message { .Action(event.clone()) }
+
+priv fn areas() -> OperationAreas {
+    OperationAreas { banners: root().child("banners"), tail: tail(), main: root().child("main"), composer: editor() }
+}
+
+priv fn field_spec(width: f32) -> raktar_ui_base.AreaSpec {
+    raktar_ui_base.AreaSpec { width, mode: .Composer }
+}
+
+priv fn draw(app: Example, mut v: ui.View<Message>) {
+    let width = v.width()
+    let p = app.palette
+    v.col("window", ui.Box.fill()) { mut v =>
+        status_header(mut v, "header", app.state, width, p)
+        operation_banners(mut v, "banners", app.state, width, 200.0, p, wrap)
+        v.rect("timeline", ui.Box { h: .Fixed(36.0) })
+        timeline_end(mut v, "tail", app.state, width, p, wrap)
+        raktar_ui_base.multi_line(mut v, "composer", "Message", app.area, p, field_spec(width),
+            raktar_ui_base.FieldState {}, |move ev| .Field(move ev))
+        operation_button(mut v, "main", app.state, p, wrap)
+        stop_binding(mut v, app.state, wrap)
+    }
+}
+
+priv fn sync_field(mut app: Example) {
+    let text = app.state.composer(app.src)
+    if app.area.value() == text { return }
+    let focused = app.area.focused
+    app.area = raktar_ui_base.TextArea.new(text)
+    app.area.focused = focused
+}
+
+priv fn act(mut app: Example, move event: OperationEvent) {
+    let effect = app.state.handle(app.src, move event)
+    if move effect is .Some(item) { app.effects.push(move item) }
+    sync_field(mut app)
+}
+
+priv fn update(mut app: Example, move msg: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
+    match move msg {
+        .Action(event) => act(mut app, move event),
+        .Field(ev) => {
+            let result = app.area.input(ev, field_spec(ev.rect.w))
+            if result is .Changed && app.state.edit is .Some(_) {
+                let id = app.state.edit_id()
+                assert app.state.change(app.src, id, app.area.value())
+            }
+            if result is .Submit && app.state.edit is .Some(_) {
+                let action = app.state.update_button()
+                act(mut app, move action)
+            }
+        },
+    }
+    move cmds
+}
+
+priv fn settle(mut scene: ui.Scene<Message>, mut app: Example) {
+    let shell = ui.FakeShell {}
+    for _ in 0..PASSES {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
+        if app.state.sync_scene(mut scene, areas()) { continue }
+        let .Some(input) = app.state.next_input(scene, areas()) else { return }
+        scene.input_with(mut app, input, draw, update)
+    }
+    assert false
+}
+
+priv fn refresh(mut scene: ui.Scene<Message>, mut app: Example) {
+    scene.prefer(.Instant)
+    app.state.refresh(app.src)
+    sync_field(mut app)
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+priv fn deliver(mut scene: ui.Scene<Message>, mut app: Example, move event: ui.Input) {
+    scene.input_with(mut app, event, draw, update)
+    settle(mut scene, mut app)
+}
+
+priv fn press(mut scene: ui.Scene<Message>, mut app: Example, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    deliver(mut scene, mut app, .Key { key, mods })
+}
+
+priv fn bounds(scene: ui.Scene<Message>, id: ui.Id) -> ui.Rect {
+    let rect = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    assert rect.w > 0.0 && rect.h > 0.0
+    rect
+}
+
+priv fn center(scene: ui.Scene<Message>, id: ui.Id) -> (f32, f32) {
+    let rect = bounds(scene, id)
+    (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+}
+
+priv fn click(mut scene: ui.Scene<Message>, mut app: Example, id: ui.Id) {
+    let (x, y) = center(scene, id)
+    deliver(mut scene, mut app, .Down { x, y })
+    deliver(mut scene, mut app, .Up { x, y })
+}
+
+priv fn shows(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> bool {
+    let decl = scene.slab.v.decl
+    let .Some(node) = decl.find(parent) else { return false }
+    for i in node.to_u64()..decl.end[node.to_u64()].to_u64() {
+        if decl.text_len[i].to_u64() != text.len() { continue }
+        let start = decl.text_at[i].to_u64()
+        let same = true
+        for j in 0..text.len() {
+            if text.byte(j) != decl.bytes[start + j] { same = false }
+        }
+        if same { return true }
+    }
+    false
+}
+
+test "the failed run banner sits below the header and above the timeline until dismissed" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 520.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: sample("failed", .Some(30))? }
+    app.src.timeline.items = [std.json.decode(ERROR_ITEM)?]
+    app.src.pending_approval = .Some(true)
+    refresh(mut scene, mut app)
+    let header = root().child("header")
+    assert shows(scene, header, "Failed") && shows(scene, header, "Approval pending")
+    assert shows(scene, header, "Unread")
+    let banner = areas().banners.child(app.state.banners.notices[0].id)
+    let rect = bounds(scene, banner)
+    assert rect.y >= bounds(scene, header).bottom() && rect.bottom() <= bounds(scene, root().child("timeline")).y
+    click(mut scene, mut app, banner.child("actions").child("dismiss"))
+    assert scene.rect_of(banner) is .None && scene.focused() == editor()
+    assert shows(scene, header, "Failed") && shows(scene, header, "Unread")
+}
+
+test "the stop line follows the timeline before the queue and emergency stop appears exactly on time" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: queued()? }
+    refresh(mut scene, mut app)
+    assert scene.a11y.speak(main_button(app)).contains("Stop")
+    click(mut scene, mut app, main_button(app))
+    assert app.effects.len() == 1
+    let line = tail().child("stop")
+    assert shows(scene, line, "Stopping · 0s")
+    assert bounds(scene, line).y >= bounds(scene, root().child("timeline")).bottom()
+    assert bounds(scene, line).bottom() <= bounds(scene, row(app)).y && shows(scene, tail(), "Queued (2)")
+    assert scene.control(main_button(app)) is .None && scene.focused() == editor()
+    app.src.timeline.now += raktar_view.STOP_TIMEOUT_MS
+    refresh(mut scene, mut app)
+    assert shows(scene, line, "The agent did not answer Stop. 10s")
+    assert scene.a11y.speak(emergency(app)).contains("Emergency stop")
+    click(mut scene, mut app, emergency(app))
+    assert app.effects.len() == 2 && scene.control(emergency(app)) is .None
+}
+
+test "escape activates stop once and later restarts the timer without a second emergency action" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 420.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: sample()? }
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Escape)
+    press(mut scene, mut app, .Escape)
+    assert app.effects.len() == 1 && shows(scene, tail(), "Stopping · 0s")
+    app.src.timeline.now += raktar_view.STOP_TIMEOUT_MS
+    refresh(mut scene, mut app)
+    let old = emergency(app)
+    assert scene.control(old) is .Some(_)
+    press(mut scene, mut app, .Escape)
+    assert app.effects.len() == 2 && scene.rect_of(old) is .None
+    assert shows(scene, tail(), "Stopping · 0s")
+}
+
+test "the composer receives the edit text and the send shortcut submits exactly one update" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 500.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: queued()? }
+    app.src.draft = "prior"
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == action(app, "edit")
+    press(mut scene, mut app, .Enter)
+    assert scene.focused() == editor() && app.area.value() == "second"
+    assert shows(scene, row(app), "Editing") && scene.control(action(app, "cancel")) is .Some(_)
+    assert scene.rect_of(action(app, "remove")) is .None && scene.a11y.speak(main_button(app)).contains("Update")
+    deliver(mut scene, mut app, .Commit { text: " change" })
+    press(mut scene, mut app, .Enter)
+    assert app.effects.len() == 1
+    assert app.effects[0] is .Command { command: raktar_view.ServerCommand {
+        body: .EditQueuedMessage { text: "second change", .. }, ..
+    }, .. }
+    let id = ticket(.Some(app.effects[0].clone()))
+    assert app.state.reply(app.src, id, .Accepted) is .None
+    refresh(mut scene, mut app)
+    assert app.area.value() == "prior" && scene.focused() == editor()
+}
+
+test "the limited session shows disabled send and update while edit cancel and remove stay reachable" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 360.0, HEIGHT)
+    defer scene.close()
+    let app = Example { src: queued()? }
+    app.src.machine.scopes = .None
+    app.state.observe_stop(app.src, .Unanswered { target: run_key(), since: 0 })
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "Send") && scene.control(main_button(app)) is .None
+    assert scene.rect_of(emergency(app)) is .None
+    press(mut scene, mut app, .Escape)
+    click(mut scene, mut app, action(app, "edit"))
+    assert scene.a11y.speak(main_button(app)).contains("dimmed")
+    press(mut scene, mut app, .Enter)
+    click(mut scene, mut app, action(app, "cancel"))
+    assert app.effects.is_empty() && scene.focused() == editor()
+    click(mut scene, mut app, action(app, "remove"))
+    assert app.effects.len() == 1
+}

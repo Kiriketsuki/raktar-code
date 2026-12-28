@@ -1,0 +1,138 @@
+namespace raktar_ui_settings
+
+priv fn held_blur(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str,
+    move outcome: Outcome = .Saved) {
+    let id = id_of(app, key)
+    let (x, y) = center(scene, id)
+    deliver(mut scene, mut app, .Down { x, y })
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, move outcome)
+    let (next_x, next_y) = center(scene, id)
+    assert x == next_x && y == next_y
+    deliver(mut scene, mut app, .Up { x, y })
+}
+
+priv fn path_blur(key: str) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.variables = [.{ name: "PLAIN", sensitive: false, value: "plain-value" }]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "executable", "new-path")
+    held_blur(mut scene, mut app, key)
+    assert app.sent.len() == 2
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.executable == "new-path"
+    if key == "close" {
+        assert !app.screen.modal.open && app.sent[1].intent == .CloseSettings
+        return
+    }
+    if key == "check" {
+        assert app.sent[1].intent is .Dispatch(command) && command.body is .RequestProviderCheck { .. }
+        return
+    }
+    let .SaveProviderConfig { config } = provider_config(app, 1).body else {
+        assert false
+        return
+    }
+    assert config.executable == "new-path"
+    if key == "enabled" { assert !config.enabled }
+    if key == "add-argument" { assert config.arguments == [""] }
+    if key == "sensitive-0" { assert config.variables[0].sensitive }
+}
+
+test "Enable survives a stationary press over the path save" {
+    path_blur("enabled")
+}
+
+test "Add argument survives a stationary press over the path save" {
+    path_blur("add-argument")
+}
+
+test "Check survives a stationary press over the path save" {
+    path_blur("check")
+}
+
+test "Close survives a stationary press over the path save" {
+    path_blur("close")
+}
+
+test "Sensitive survives a stationary press over the path save" {
+    path_blur("sensitive-0")
+}
+
+test "a plain value save on blur preserves a stationary Sensitive press" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.variables = [.{ name: "PLAIN", sensitive: false, value: "old" }]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "new")
+    held_blur(mut scene, mut app, "sensitive-0")
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables[0].sensitive && config.variables[0].value == .Some("new")
+}
+
+test "a stationary navigation press survives a refused blur save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "executable", "refused")
+    held_blur(mut scene, mut app, "look", .Failed("Refused."))
+    assert app.screen.modal.page == .Look && app.sent.len() == 1
+    assert app.screen.notices()[0].message.contains("Refused")
+}
+
+test "a different reply cannot validate a press after a profile change" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["old"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "executable", "new-path")
+    let (x, y) = center(scene, id_of(app, "remove-arg-0"))
+    deliver(mut scene, mut app, .Down { x, y })
+    assert app.sent.len() == 1
+    local.agent.lists.arguments = ["new"]
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 1 && speaks(scene, app, "arg-0", "new")
+}
+
+test "a compact resize saves the path when search takes focus" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    edit(mut scene, mut app, "search", "Executable")
+    activate(mut scene, mut app, "result-0")
+    assert scene.focused() == id_of(app, "executable")
+    edit(mut scene, mut app, "executable", "resized-path")
+    deliver(mut scene, mut app, .Resize { width: PHONE, height: TALL })
+    assert app.screen.modal.search_overlay && scene.focused() == id_of(app, "search")
+    assert app.sent.len() == 1
+    edit(mut scene, mut app, "search", "Clock")
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.executable == "resized-path"
+    activate(mut scene, mut app, "result-0")
+    assert app.screen.modal.page == .Basic && app.sent.len() == 1
+}
+
+test "a resize that leaves focus in the field does not submit a partial edit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "executable", "in-progress")
+    deliver(mut scene, mut app, .Resize { width: PHONE, height: TALL })
+    assert app.sent.is_empty() && scene.focused() == id_of(app, "executable")
+    press(mut scene, mut app, .Enter)
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.executable == "in-progress"
+}

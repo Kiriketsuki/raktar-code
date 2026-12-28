@@ -3,13 +3,6 @@ namespace raktar_ui_settings
 @derive(Copy, Eq)
 priv enum Part { Enabled, Name, Executable, Arguments, Variables }
 
-priv fn stored_config(mut agent: Agent, save: ProviderSave) {
-    agent.enabled = save.enabled
-    agent.display_name = save.display_name.clone()
-    agent.executable = save.executable.clone()
-    agent.lists = save.lists.clone()
-}
-
 priv fn editing_part(form: ProviderForm) -> Option<Part> {
     match form.editing {
         .Some(.DisplayName) => .Some(.Name),
@@ -21,79 +14,38 @@ priv fn editing_part(form: ProviderForm) -> Option<Part> {
 }
 
 priv fn pending_write(s: Settings, part: Part, after: u64 = NO_WRITE) -> bool {
+    let .Some(i) = index_of(s, s.form.target) else { return false }
+    let profile = s.profiles[i]
     for call in s.pending {
-        if call.retired || call.ticket <= after || call.visit != s.visit || call.target != s.form.target { continue }
-        if call.kind is .Provider(save) && save.part == part { return true }
+        if call.ticket <= profile.reply || call.ticket <= after { continue }
+        if call.visit != s.visit || call.target != s.form.target { continue }
+        if call.kind is .Provider(save) && save.part == part && current_part(profile, save) { return true }
     }
     false
 }
 
-priv fn retire_writes(mut s: Settings, target: str, provider: str, ticket: u64) {
-    for i in 0..s.pending.len() {
-        let call = s.pending[i]
-        if call.target != target || call.ticket >= ticket { continue }
-        if call.kind is .Provider(save) && save.provider_id == provider { s.pending[i].retired = true }
-    }
-}
-
-priv fn sync_variables(mut form: ProviderForm, agent: Agent) {
-    if form.lists.variable_failure is .Some(_) || form.relabel is .Some(_) { return }
-    if !invalid_names(form).is_empty() { return }
-    for ticket in form.replacements {
-        if ticket != NO_WRITE { return }
-    }
-    let rows: Vec<raktar_view.VariableField> = []
-    // Keep the blank row under the focused control when the profile adds stored names.
-    for i in 0..agent.lists.variables.len() {
-        if form.pristine == .Some(i) { rows.push(raktar_view.VariableField {}) }
-        rows.push(agent.lists.variables[i].clone())
-    }
-    if form.pristine is .Some(blank) && blank >= agent.lists.variables.len() {
-        form.pristine = .Some(rows.len())
-        rows.push(raktar_view.VariableField {})
-    }
-    form.lists.variables = move rows
-    form.replacements.clear()
-    for _ in form.lists.variables { form.replacements.push(NO_WRITE) }
-}
-
-priv fn update_part(mut form: ProviderForm, agent: Agent, part: Part) {
+priv fn update_text(mut form: ProviderForm, agent: Agent, part: Part) {
     let active = editing_part(form) == .Some(part)
-    if active && field_changed(form) { return }
-    match part {
-        .Enabled => { form.enabled = agent.enabled },
-        .Name => { form.name = agent.display_name.clone() },
-        .Executable => { form.executable = agent.executable.clone() },
-        .Arguments => {
-            if form.lists.argument_failure is .None { form.lists.arguments = agent.lists.arguments.clone() }
-        },
-        .Variables => sync_variables(mut form, agent),
+    if active && field_changed(form) {
+        // A retry compares against the confirmed text, even if the previous request failed mid-edit.
+        form.before = if part == .Executable { agent.executable.clone() } else { agent.display_name.clone() }
+        return
     }
+    if part == .Executable { form.executable = agent.executable.clone() }
+    if part == .Name { form.name = agent.display_name.clone() }
     if active && !selection_matches(form) { end_edit(mut form) }
 }
 
-priv fn follow_blank(mut s: Settings, before: Option<u64>) {
-    let .Some(old) = before else { return }
-    let .Some(now) = s.form.pristine else { return }
-    if old == now { return }
-    let key = s.focus.requested.clone()
-    if key.is_empty() {
-        let .Some(i) = focus_index(s.focus.stops, s.focus.current) else { return }
-        key = s.focus.stops[i].key.clone()
+priv fn reconcile_form(mut s: Settings, agent: Agent, profile: bool = false) {
+    if !pending_write(s, .Enabled) { s.form.enabled = agent.enabled }
+    if !pending_write(s, .Executable) { update_text(mut s.form, agent, .Executable) }
+    if !pending_write(s, .Name) { update_text(mut s.form, agent, .Name) }
+    let editing = editing_part(s.form)
+    let changed = field_changed(s.form)
+    refresh_lists(mut s, agent, profile)
+    if editing is .Some(.Arguments) | .Some(.Variables) && !changed && !selection_matches(s.form) {
+        end_edit(mut s.form)
     }
-    for prefix in ["name", "value", "sensitive", "remove-var"] {
-        if key == "$prefix-$old" { s.request_focus("$prefix-$now") }
-    }
-}
-
-priv fn reconcile_form(mut s: Settings, agent: Agent) {
-    let blank = s.form.pristine
-    let parts: Vec<Part> = [.Enabled, .Name, .Executable, .Arguments, .Variables]
-    for part in parts {
-        if pending_write(s, part) { continue }
-        update_part(mut s.form, agent, part)
-    }
-    follow_blank(mut s, blank)
 }
 
 priv fn reconcile_lists(mut form: ProviderForm, ticket: u64, save: ProviderSave, error: Option<str>) {
@@ -117,20 +69,16 @@ priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, resul
     let same = current && s.visit == call.visit
     if same && save.private_value {
         finish_replacements(mut s.form, call.ticket, result is .Saved)
-        if call.retired && s.form.variable_ticket == call.ticket {
-            s.form.lists = s.form.lists.saved(.Variables, error)
-        }
     }
-    if call.retired { return }
-    if result is .Saved {
-        retire_writes(mut s, call.target, save.provider_id, call.ticket)
-        stored_config(mut s.servers[i].agent, save)
-    }
+    if call.ticket <= s.profiles[i].reply { return }
+    if result is .Saved { accept_config(mut s, i, call.ticket, save) }
     if !current { return }
     if same { reconcile_lists(mut s.form, call.ticket, save, error) }
     if result is .Saved {
         reconcile_form(mut s, s.servers[i].agent)
     } else if !pending_write(s, save.part, call.ticket) {
-        update_part(mut s.form, s.servers[i].agent, save.part)
+        let agent = s.servers[i].agent
+        if save.part == .Enabled { s.form.enabled = agent.enabled }
+        if save.part is .Name | .Executable { update_text(mut s.form, agent, save.part) }
     }
 }

@@ -48,7 +48,15 @@ Replies can arrive out of order.
 A successful provider save confirms the full configuration.
 A successful device save also confirms the appearance mode.
 Earlier replies cannot undo a later confirmed change or overwrite a new edit.
-An updated profile refreshes clean fields and keeps refused lists until the user leaves Providers or saves the list.
+
+The screen matches incoming variables by name and arguments by value and launch position.
+New rows stay visible while the user edits another row.
+The screen keeps refused changes and their notes until the user saves the changes or leaves Providers.
+
+If a private value fails to save, enter a replacement to retry.
+Edits to other rows never resend that value.
+Erasing an unsaved replacement keeps the stored value.
+
 To rename a sensitive variable, enter a replacement and move directly to its name.
 To make the replacement plain, move directly to the Sensitive switch and turn it off.
 The screen never reveals the old stored value.
@@ -76,7 +84,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 136 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 167 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

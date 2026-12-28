@@ -48,7 +48,6 @@ priv struct Pending {
     target: str,
     visit: u64,
     kind: PendingKind,
-    retired: bool = false,
 }
 
 pub struct Settings {
@@ -60,6 +59,7 @@ pub struct Settings {
     pub now: i64,
     priv remote: bool,
     priv servers: Vec<Server> = [],
+    priv profiles: Vec<ProfileRevision> = [],
     priv next: u64 = 0,
     priv revision: u64 = 1,
     priv visit: u64 = 1,
@@ -169,7 +169,7 @@ priv fn Settings.take_pending(mut s: Settings, ticket: u64) -> Option<Pending> {
 pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) {
     let .Some(call) = s.take_pending(ticket) else { return }
     defer refresh_rows(mut s)
-    if result is .Saved && switch_blur(s, call) { s.pointer.revision += 1 }
+    if matching_blur(s, call) { s.pointer.revision += 1 }
     s.revision += 1
     match call.kind {
         .Device(mode) => theme_reply(mut s, ticket, mode, result),

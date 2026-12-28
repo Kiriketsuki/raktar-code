@@ -1,0 +1,83 @@
+namespace raktar_ui_settings
+
+priv struct ArgumentDraft {
+    stored: Option<u64> = .None,
+    submitted: Option<str> = .None,
+}
+
+// Arguments have no server IDs. Match an unchanged occurrence before using launch position.
+priv fn argument_sources(before: Vec<str>, incoming: Vec<str>) -> Vec<Option<u64>> {
+    let sources: Vec<Option<u64>> = []
+    let used: Vec<bool> = []
+    for _ in before { used.push(false) }
+    for value in incoming {
+        let source: Option<u64> = .None
+        for j in 0..before.len() {
+            if before[j] == value && !used[j] {
+                source = .Some(j)
+                used[j] = true
+                break
+            }
+        }
+        sources.push(source)
+    }
+    for i in 0..sources.len() {
+        if sources[i] is .None && i < before.len() && !used[i] { sources[i] = .Some(i) }
+    }
+    sources
+}
+
+priv fn local_argument(form: ProviderForm, source: Option<u64>, value: str,
+    positions: Vec<Option<u64>>) -> Option<u64> {
+    for i in 0..form.arguments.len() {
+        if positions[i] is .Some(_) || form.arguments[i].stored != source { continue }
+        if source is .Some(_) || form.lists.arguments[i] == value { return .Some(i) }
+        if form.arguments[i].submitted is .Some(text) && text == value { return .Some(i) }
+    }
+    .None
+}
+
+priv fn edited_argument(form: ProviderForm, i: u64) -> bool {
+    let .Some(at) = form.arguments[i].stored else { return true }
+    form.known.arguments[at] != form.lists.arguments[i]
+}
+
+priv fn keep_argument(form: ProviderForm, i: u64, value: str, profile: bool) -> bool {
+    if !edited_argument(form, i) { return false }
+    let .Some(old) = form.arguments[i].stored else { return true }
+    if !profile || form.known.arguments[old] == value || form.lists.argument_failure is .Some(_) { return true }
+    form.arguments[i].submitted != .Some(form.lists.arguments[i].clone())
+}
+
+priv fn sync_arguments(mut form: ProviderForm, incoming: Vec<str>, profile: bool) -> Vec<Option<u64>> {
+    let sources = argument_sources(form.known.arguments, incoming)
+    let rows: Vec<str> = []
+    let states: Vec<ArgumentDraft> = []
+    let positions: Vec<Option<u64>> = []
+    for _ in form.arguments { positions.push(.None) }
+    for i in 0..incoming.len() {
+        let value = incoming[i].clone()
+        let state = ArgumentDraft { stored: .Some(i) }
+        if local_argument(form, sources[i], value, positions) is .Some(row) {
+            positions[row] = .Some(rows.len())
+            if keep_argument(form, row, value, profile) {
+                value = form.lists.arguments[row].clone()
+                state.submitted = form.arguments[row].submitted.clone()
+            }
+        } else if sources[i] is .Some(_) {
+            continue
+        }
+        rows.push(move value)
+        states.push(move state)
+    }
+    for i in 0..form.arguments.len() {
+        if positions[i] is .Some(_) || !edited_argument(form, i) { continue }
+        positions[i] = .Some(rows.len())
+        rows.push(form.lists.arguments[i].clone())
+        states.push(ArgumentDraft { submitted: form.arguments[i].submitted.clone() })
+    }
+    form.known.arguments = incoming.clone()
+    form.lists.arguments = move rows
+    form.arguments = move states
+    positions
+}

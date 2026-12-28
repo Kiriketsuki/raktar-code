@@ -1,0 +1,196 @@
+namespace raktar_ui_settings
+
+priv fn with_first() -> Server {
+    let local = server()
+    local.agent.lists.variables = [.{ name: "FIRST", sensitive: true, redacted: true, value: SAMPLE }]
+    local
+}
+
+priv fn observe_first(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    app.screen.observe([with_first()])
+    redraw(mut scene, mut app)
+}
+
+test "a later profile keeps its argument and stored variable after an old path reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_path(mut scene, mut app, "saved-path")
+    let accepted = server()
+    accepted.agent.executable = "saved-path"
+    app.screen.observe([accepted])
+    let fresh = with_first()
+    fresh.agent.executable = "saved-path"
+    fresh.agent.lists.arguments = ["confirmed"]
+    app.screen.observe([fresh])
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "arg-0", "confirmed") && speaks(scene, app, "value-0", "Stored")
+    finish(mut scene, mut app, 0, .Saved)
+    activate(mut scene, mut app, "enabled")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.arguments == ["confirmed"] && config.variables.len() == 1 &&
+        config.variables[0].name == "FIRST" && config.variables[0].redacted && config.variables[0].value is .None
+    assert speaks(scene, app, "arg-0", "confirmed") && speaks(scene, app, "value-0", "Stored")
+}
+
+test "a newer profile for another target cannot suppress the local confirmation" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    app.screen.observe([server(), server("remote")])
+    providers(mut scene, mut app)
+    submit_path(mut scene, mut app, "saved-path")
+    let other = server("remote")
+    other.agent.lists.arguments = ["foreign"]
+    app.screen.observe([server(), other])
+    finish(mut scene, mut app, 0, .Saved)
+    activate(mut scene, mut app, "enabled")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.executable == "saved-path" && config.arguments.is_empty()
+}
+
+test "an older variable request cannot remove a later profile entry from a switch save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    edit(mut scene, mut app, "name-0", "SECOND")
+    press(mut scene, mut app, .Enter)
+    let local = with_first()
+    local.agent.lists.variables.push(.{ name: "SECOND" })
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    check_variable_pair(app, 1)
+    finish(mut scene, mut app, 0, .Saved)
+    finish(mut scene, mut app, 1, .Saved)
+    activate(mut scene, mut app, "add-argument")
+    check_variable_pair(app, 2)
+}
+
+test "a variable being named leaves room for a new stored sibling" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    edit(mut scene, mut app, "name-0", "SECOND")
+    observe_first(mut scene, mut app)
+    assert scene.focused() == id_of(app, "name-0") && speaks(scene, app, "name-0", "SECOND")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    check_variable_pair(app, 0)
+    assert speaks(scene, app, "value-1", "Stored")
+}
+
+test "correcting an invalid local row keeps a redacted variable from a new profile" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    edit(mut scene, mut app, "name-0", "9BAD")
+    press(mut scene, mut app, .Enter)
+    observe_first(mut scene, mut app)
+    assert app.sent.is_empty() && speaks(scene, app, "invalid-0", "name")
+    edit(mut scene, mut app, "name-0", "SECOND")
+    press(mut scene, mut app, .Enter)
+    check_variable_pair(app, 0)
+}
+
+test "a refused row keeps its error and accepts a stored sibling before retry" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    edit(mut scene, mut app, "name-0", "DRAFT")
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 0, .Failed("Refused row."))
+    observe_first(mut scene, mut app)
+    assert speaks(scene, app, "variable-error", "Refused row")
+    edit(mut scene, mut app, "name-0", "SECOND")
+    press(mut scene, mut app, .Enter)
+    check_variable_pair(app, 1)
+    finish(mut scene, mut app, 1, .Saved)
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+}
+
+test "confirming a stored value from a prior visit preserves a new named draft" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    edit(mut scene, mut app, "name-0", "FIRST")
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 0, .Saved)
+    edit(mut scene, mut app, "value-0", SAMPLE)
+    press(mut scene, mut app, .Enter)
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    activate(mut scene, mut app, "add-variable")
+    edit(mut scene, mut app, "name-1", "SECOND")
+    finish(mut scene, mut app, 1, .Saved)
+    assert scene.focused() == id_of(app, "name-1")
+    press(mut scene, mut app, .Enter)
+    check_variable_pair(app, 2)
+    assert speaks(scene, app, "name-0", "dimmed") && !speaks(scene, app, "value-0", SAMPLE)
+}
+
+test "a dirty argument keeps a new sibling in launch order" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["old"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "arg-0", "edited")
+    local.agent.lists.arguments = ["old", "sibling"]
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert scene.focused() == id_of(app, "arg-0")
+    press(mut scene, mut app, .Enter)
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.arguments == ["edited", "sibling"]
+}
+
+test "a refused argument does not hide an incoming sibling" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["old"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "arg-0", "draft")
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 0, .Failed("Rejected."))
+    local.agent.lists.arguments.push("sibling")
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "argument-error", "Rejected") && speaks(scene, app, "arg-0", "draft")
+    edit(mut scene, mut app, "arg-0", "retry")
+    press(mut scene, mut app, .Enter)
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.arguments == ["retry", "sibling"]
+}
+
+test "retyping a refused executable sends a new path request on Tab" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_path(mut scene, mut app, "retry-path")
+    edit(mut scene, mut app, "executable", "intermediate")
+    finish(mut scene, mut app, 0, .Failed("Refused."))
+    edit(mut scene, mut app, "executable", "retry-path")
+    press(mut scene, mut app, .Tab)
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } && config.executable == "retry-path"
+    activate(mut scene, mut app, "enabled")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } && config.executable == "retry-path"
+}

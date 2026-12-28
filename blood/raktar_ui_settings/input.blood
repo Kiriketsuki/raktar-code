@@ -7,7 +7,39 @@ priv struct Pointer {
     revision: u64 = 0,
     suppress: bool = false,
     moved: bool = false,
-    sensitive: Option<HeldSwitch> = .None,
+    control: ui.Id = ui.Id.none(),
+    bounds: ui.Rect = ui.Rect.zero(),
+    blur: u64 = NO_WRITE,
+}
+
+priv fn pressed_control<Msg>(mut s: Settings, scene: ui.Scene<Msg>, x: f32, y: f32) {
+    if s.form.editing is .None { return }
+    for stop in s.focus.stops {
+        let .Some(rect) = scene.rect_of(stop.id) else { continue }
+        if !contains_point(rect, x, y) || !in_view(scene, stop) { continue }
+        let .Some(row) = active_row(s, stop.key) else { continue }
+        if row.kind is .Field(_) { continue }
+        s.pointer.control = stop.id
+        s.pointer.bounds = rect
+        return
+    }
+}
+
+priv fn press_moved<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let held = s.pointer
+    if held.control.is_none() { return false }
+    let .Some(index) = focus_index(s.focus.stops, held.control) else { return true }
+    let key = s.focus.stops[index].key
+    if control_id(s, root, key) != held.control || active_row(s, key) is .None { return true }
+    let .Some(now) = scene.rect_of(held.control) else { return true }
+    let old = held.bounds
+    now.x != old.x || now.y != old.y || now.w != old.w || now.h != old.h
+}
+
+priv fn matching_blur(s: Settings, call: Pending) -> bool {
+    let held = s.pointer
+    held.down && !held.moved && held.revision == s.revision && held.blur == call.ticket &&
+        call.visit == s.visit && call.target == s.form.target && call.kind is .Provider(_)
 }
 
 priv fn contains_point(rect: ui.Rect, x: f32, y: f32) -> bool {
@@ -127,11 +159,12 @@ pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.I
         let outside = s.outside(scene, root, x, y)
         s.pointer = Pointer { down: true, outside, revision: s.revision }
         if outside { return .Some(.Ignore) }
-        s.pointer.sensitive = held_switch(s, scene, root, x, y)
+        pressed_control(mut s, scene, x, y)
     }
     if input is .Up { x, y } && s.pointer.down {
         let held = s.pointer
-        s.pointer = Pointer { suppress: held.moved || held.revision != s.revision }
+        let stale = held.moved || held.revision != s.revision || press_moved(s, scene, root)
+        s.pointer = Pointer { suppress: stale }
         if held.outside {
             if !s.pointer.suppress && s.outside(scene, root, x, y) && !s.confirming() {
                 if s.choosing || s.modal.search_overlay { return .Some(.Escape) }

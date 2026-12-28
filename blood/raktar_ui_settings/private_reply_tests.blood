@@ -1,0 +1,126 @@
+namespace raktar_ui_settings
+
+test "erasing a private draft keeps a stored reference that arrived during typing" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let initial = variable_pair()
+    initial.agent.lists.variables[0].redacted = false
+    initial.agent.lists.variables[0].value = ""
+    app.screen.observe([initial])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "temporary")
+    app.screen.observe([variable_pair()])
+    redraw(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.is_empty()
+    edit(mut scene, mut app, "value-1", "later")
+    press(mut scene, mut app, .Enter)
+    check_reference(app, 0, "later")
+    assert speaks(scene, app, "value-0", "Stored") && speaks(scene, app, "name-0", "dimmed")
+}
+
+priv fn variable_pair() -> Server {
+    let local = with_first()
+    local.agent.lists.variables.push(.{ name: "SECOND", sensitive: false, value: "old" })
+    local
+}
+
+priv fn check_reference(app: Fixture, at: u64, plain: str) {
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 2
+    assert config.variables[0].name == "FIRST" && config.variables[0].sensitive
+    assert config.variables[0].redacted && config.variables[0].value is .None
+    assert config.variables[1].name == "SECOND" && config.variables[1].value == .Some(plain.clone())
+}
+
+test "erasing an unsent private replacement restores the stored reference and locks the row" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "temporary")
+    assert !speaks(scene, app, "name-0", "dimmed")
+    edit(mut scene, mut app, "value-0", "")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.is_empty()
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", "temporary")
+    assert speaks(scene, app, "name-0", "dimmed") && speaks(scene, app, "sensitive-0", "dimmed")
+}
+
+test "editing another variable cannot delete a stored value after erasing its draft" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "temporary")
+    edit(mut scene, mut app, "value-0", "")
+    press(mut scene, mut app, .Tab)
+    assert app.sent.is_empty()
+    edit(mut scene, mut app, "value-1", "another")
+    press(mut scene, mut app, .Enter)
+    check_reference(app, 0, "another")
+}
+
+priv fn private_refusal(refuse_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "refused-value")
+    press(mut scene, mut app, .Enter)
+    edit(mut scene, mut app, "value-1", "new")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2
+    check_reference(app, 1, "new")
+    if refuse_first { finish(mut scene, mut app, 0, .Failed("Rejected refused-value.")) }
+    finish(mut scene, mut app, 1, .Saved)
+    if !refuse_first { finish(mut scene, mut app, 0, .Failed("Rejected refused-value.")) }
+    edit(mut scene, mut app, "value-1", "later")
+    press(mut scene, mut app, .Enter)
+    check_reference(app, 2, "later")
+    assert speaks(scene, app, "variable-error", "sensitive") && !speaks(scene, app, "variable-error", "refused-value")
+    assert !app.screen.notices()[0].message.contains("refused-value")
+    finish(mut scene, mut app, 2, .Saved)
+    assert speaks(scene, app, "variable-error", "sensitive")
+    edit(mut scene, mut app, "value-0", "explicit-retry")
+    press(mut scene, mut app, .Enter)
+    assert provider_config(app, 3).body is .SaveProviderConfig { config } &&
+        config.variables[0].value == .Some("explicit-retry")
+    finish(mut scene, mut app, 3, .Saved)
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+    assert speaks(scene, app, "value-0", "Stored")
+}
+
+test "a private refusal after a sibling success cannot replay through another edit" {
+    private_refusal(false)
+}
+
+test "a private refusal before a sibling success keeps its note without replay" {
+    private_refusal(true)
+}
+
+test "a private refusal cannot mark a newer accepted replacement as unsaved" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "first-replacement")
+    press(mut scene, mut app, .Enter)
+    edit(mut scene, mut app, "value-0", "second-replacement")
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Failed("Refused first-replacement."))
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+    edit(mut scene, mut app, "value-1", "later")
+    press(mut scene, mut app, .Enter)
+    check_reference(app, 2, "later")
+}

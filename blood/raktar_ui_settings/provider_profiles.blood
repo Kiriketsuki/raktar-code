@@ -1,0 +1,66 @@
+namespace raktar_ui_settings
+
+// Profile observations and request completions arrive on different channels.
+@derive(Copy)
+priv struct ProfileRevision {
+    enabled: u64 = 0,
+    name: u64 = 0,
+    path: u64 = 0,
+    arguments: u64 = 0,
+    variables: u64 = 0,
+    reply: u64 = NO_WRITE,
+}
+
+priv fn current_part(profile: ProfileRevision, save: ProviderSave) -> bool {
+    match save.part {
+        .Enabled => profile.enabled <= save.observed,
+        .Name => profile.name <= save.observed,
+        .Executable => profile.path <= save.observed,
+        .Arguments => profile.arguments <= save.rows_as_of,
+        .Variables => profile.variables <= save.rows_as_of,
+    }
+}
+
+priv fn next_revision(s: Settings, server: Server) -> ProfileRevision {
+    let now = s.revision
+    let fresh = ProfileRevision { enabled: now, name: now, path: now, arguments: now, variables: now }
+    let .Some(i) = index_of(s, server_id(server)) else { return fresh }
+    let previous = s.servers[i].agent
+    let next = server.agent
+    if previous.provider_id != next.provider_id { return fresh }
+    let revision = s.profiles[i]
+    if previous.enabled != next.enabled { revision.enabled = now }
+    if previous.display_name != next.display_name { revision.name = now }
+    if previous.executable != next.executable { revision.path = now }
+    if previous.lists.arguments != next.lists.arguments { revision.arguments = now }
+    if previous.lists.variables != next.lists.variables { revision.variables = now }
+    revision
+}
+
+priv fn replace_profiles(mut s: Settings, move next: Vec<Server>) {
+    let profiles: Vec<ProfileRevision> = []
+    s.revision += 1
+    for server in next {
+        let profile = next_revision(s, server)
+        if profile.variables == s.revision || profile.arguments == s.revision {
+            refresh_proposals(mut s, server, profile)
+        }
+        profiles.push(profile)
+    }
+    s.profiles = move profiles
+    s.servers = move next
+}
+
+priv fn accept_config(mut s: Settings, index: u64, ticket: u64, save: ProviderSave) {
+    let revision = s.profiles[index]
+    s.profiles[index].reply = ticket
+    if revision.enabled <= save.observed { s.servers[index].agent.enabled = save.enabled }
+    if revision.name <= save.observed { s.servers[index].agent.display_name = save.display_name.clone() }
+    if revision.path <= save.observed { s.servers[index].agent.executable = save.executable.clone() }
+    if revision.arguments <= save.rows_as_of {
+        s.servers[index].agent.lists.arguments = save.lists.arguments.clone()
+    }
+    if revision.variables <= save.rows_as_of {
+        s.servers[index].agent.lists.variables = save.lists.variables.clone()
+    }
+}

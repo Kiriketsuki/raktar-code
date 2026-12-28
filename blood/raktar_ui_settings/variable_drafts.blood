@@ -1,0 +1,86 @@
+namespace raktar_ui_settings
+
+priv struct VariableDraft {
+    stored: Option<u64> = .None,
+    submitted: Option<raktar_view.VariableField> = .None,
+    replacement: u64 = NO_WRITE,
+    refused: bool = false,
+}
+
+priv fn stored_variable(form: ProviderForm, index: u64) -> Option<raktar_view.VariableField> {
+    let source = form.variables[index].stored?
+    .Some(form.known.variables[source].clone())
+}
+
+priv fn named_row(rows: Vec<raktar_view.VariableField>, name: str) -> Option<u64> {
+    if name.is_empty() { return .None }
+    for i in 0..rows.len() {
+        if rows[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn variable_source(form: ProviderForm, i: u64, incoming: Vec<raktar_view.VariableField>) -> Option<u64> {
+    if stored_variable(form, i) is .Some(old) && named_row(incoming, old.name) is .Some(at) {
+        return .Some(at)
+    }
+    if form.variables[i].submitted is .Some(value) && named_row(incoming, value.name) is .Some(at) {
+        return .Some(at)
+    }
+    named_row(incoming, form.lists.variables[i].name)
+}
+
+priv fn variable_value(form: ProviderForm, i: u64, next: raktar_view.VariableField,
+    profile: bool) -> raktar_view.VariableField {
+    let current = form.lists.variables[i]
+    if form.variables[i].replacement != NO_WRITE || form.relabel == .Some(i) { return current.clone() }
+    if stored_variable(form, i) is .Some(old) {
+        if old == current { return next.clone() }
+        if profile && old != next && form.lists.variable_failure is .None &&
+            form.variables[i].submitted == .Some(current.clone()) { return next.clone() }
+    }
+    // A local name alone never authorizes removal of a newly stored private value.
+    if next.redacted && next.name == current.name && current.value.is_empty() { return next.clone() }
+    current.clone()
+}
+
+priv fn sync_variables(mut form: ProviderForm, incoming: Vec<raktar_view.VariableField>,
+    profile: bool) -> Vec<Option<u64>> {
+    let rows: Vec<raktar_view.VariableField> = []
+    let states: Vec<VariableDraft> = []
+    let used: Vec<u64> = []
+    let positions: Vec<Option<u64>> = []
+    for i in 0..form.lists.variables.len() {
+        let item = form.lists.variables[i].clone()
+        let state = form.variables[i].clone()
+        let source = variable_source(form, i, incoming)
+        if source is .Some(at) && !used.contains(at) {
+            item = variable_value(form, i, incoming[at], profile)
+            used.push(at)
+            state.stored = .Some(at)
+            if item == incoming[at] { state.submitted = .None }
+        } else {
+            if stored_variable(form, i) == .Some(item.clone()) && state.replacement == NO_WRITE {
+                positions.push(.None)
+                continue
+            }
+            state.stored = .None
+        }
+        positions.push(.Some(rows.len()))
+        rows.push(move item)
+        states.push(move state)
+    }
+    for i in 0..incoming.len() {
+        if used.contains(i) { continue }
+        // A row missing only from the form is a local removal.
+        if named_row(form.known.variables, incoming[i].name) is .Some(_) { continue }
+        rows.push(incoming[i].clone())
+        states.push(VariableDraft { stored: .Some(i) })
+    }
+    form.lists.variables = move rows
+    form.variables = move states
+    form.known.variables = incoming.clone()
+    if form.pristine is .Some(i) { form.pristine = positions[i] }
+    if form.relabel is .Some(i) { form.relabel = positions[i] }
+    positions
+}

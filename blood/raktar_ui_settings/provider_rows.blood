@@ -79,9 +79,18 @@ priv fn argument_rows(form: ProviderForm, mut rows: Vec<Row>, edit: bool) {
     rows.push(button("add-argument", "Add argument", .Provider(.AddArgument), edit))
 }
 
+priv const PRIVATE_REFUSAL: str = "The server refused the sensitive variable change."
+
+priv fn variable_error(form: ProviderForm) -> Option<str> {
+    for row in form.variables {
+        if row.refused { return .Some(PRIVATE_REFUSAL) }
+    }
+    form.lists.variable_failure.clone()
+}
+
 priv fn variable_rows(form: ProviderForm, mut rows: Vec<Row>, edit: bool) {
     rows.push(heading("variables", "Environment variables"))
-    if form.lists.variable_failure is .Some(reason) {
+    if variable_error(form) is .Some(reason) {
         rows.push(note("variable-error", "The app could not save the variables. $reason", .Danger))
     }
     let invalid = invalid_names(form)

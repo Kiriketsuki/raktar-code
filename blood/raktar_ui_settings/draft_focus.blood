@@ -1,0 +1,49 @@
+namespace raktar_ui_settings
+
+priv fn row_key(s: Settings) -> str {
+    if !s.focus.requested.is_empty() { return s.focus.requested.clone() }
+    let .Some(i) = focus_index(s.focus.stops, s.focus.current) else { return "" }
+    s.focus.stops[i].key.clone()
+}
+
+priv fn follow_rows(mut s: Settings, part: Part, positions: Vec<Option<u64>>) {
+    let key = row_key(s)
+    let prefixes: Vec<str> = if part == .Variables { ["name", "value", "sensitive", "remove-var"] }
+        else { ["arg", "remove-arg"] }
+    for old in 0..positions.len() {
+        let .Some(now) = positions[old] else { continue }
+        if now == old { continue }
+        for prefix in prefixes {
+            if key == "$prefix-$old" { s.request_focus("$prefix-$now") }
+        }
+    }
+    if editing_part(s.form) != .Some(part) { return }
+    let .Some(field) = s.form.editing else { return }
+    let index = match field {
+        .Argument(i) => i,
+        .Name(i) => i,
+        .Value(i) => i,
+        _ => { return },
+    }
+    let .Some(at) = positions[index] else {
+        end_edit(mut s.form)
+        return
+    }
+    s.form.editing = match field {
+        .Argument(_) => .Some(.Argument(at)),
+        .Name(_) => .Some(.Name(at)),
+        .Value(_) => .Some(.Value(at)),
+        _ => .None,
+    }
+}
+
+priv fn refresh_lists(mut s: Settings, agent: Agent, profile: bool) {
+    if s.form.known.arguments != agent.lists.arguments {
+        let positions = sync_arguments(mut s.form, agent.lists.arguments, profile)
+        follow_rows(mut s, .Arguments, positions)
+    }
+    if s.form.known.variables != agent.lists.variables {
+        let positions = sync_variables(mut s.form, agent.lists.variables, profile)
+        follow_rows(mut s, .Variables, positions)
+    }
+}

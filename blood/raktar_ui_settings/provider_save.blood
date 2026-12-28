@@ -3,6 +3,8 @@ namespace raktar_ui_settings
 // The pending request retains the full configuration with only redacted references for private values.
 priv struct ProviderSave {
     provider_id: str,
+    observed: u64,
+    rows_as_of: u64,
     part: Part,
     enabled: bool,
     display_name: str,
@@ -30,14 +32,17 @@ priv fn include_pending(mut save: ProviderSave, call: Pending, earlier: Provider
     }
 }
 
-priv fn provider_save(s: Settings, agent: Agent, part: Part) -> ProviderSave {
-    let save = ProviderSave { provider_id: agent.provider_id.clone(), part, enabled: agent.enabled,
+priv fn provider_save(s: Settings, index: u64, part: Part) -> ProviderSave {
+    let agent = s.servers[index].agent
+    let profile = s.profiles[index]
+    let save = ProviderSave { provider_id: agent.provider_id.clone(), part, observed: s.revision,
+        rows_as_of: s.revision, enabled: agent.enabled,
         display_name: agent.display_name.clone(), executable: agent.executable.clone(), lists: agent.lists.clone() }
     for call in s.pending {
-        if call.retired || call.target != s.form.target { continue }
-        if call.kind is .Provider(earlier) && earlier.provider_id == agent.provider_id {
-            include_pending(mut save, call, earlier)
-        }
+        if call.ticket <= profile.reply || call.target != s.form.target { continue }
+        let .Provider(earlier) = call.kind else { continue }
+        if earlier.provider_id != agent.provider_id || !current_part(profile, earlier) { continue }
+        include_pending(mut save, call, earlier)
     }
     match part {
         .Enabled => { save.enabled = s.form.enabled },
@@ -60,7 +65,7 @@ priv fn submitted_variables(form: ProviderForm) -> raktar_view.ProviderLists {
     for i in 0..form.lists.variables.len() {
         if form.pristine == .Some(i) { continue }
         let item = form.lists.variables[i].clone()
-        if form.replacements[i] != NO_WRITE {
+        if form.variables[i].replacement != NO_WRITE {
             item.value = ""
             item.redacted = true
         }
@@ -70,27 +75,43 @@ priv fn submitted_variables(form: ProviderForm) -> raktar_view.ProviderLists {
 }
 
 // Subsequent saves reference the stored value. Only the matching reply can clear the private draft.
-priv fn track_replacements(mut form: ProviderForm, ticket: u64) {
+priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64) {
+    if save.part == .Arguments {
+        form.argument_ticket = ticket
+        for i in 0..form.arguments.len() {
+            if form.arguments[i].stored is .Some(_) || form.arguments[i].submitted is .None {
+                form.arguments[i].submitted = .Some(form.lists.arguments[i].clone())
+            }
+        }
+    }
+    if save.part != .Variables { return }
+    form.variable_ticket = ticket
+    let at = 0u64
     for i in 0..form.lists.variables.len() {
+        if form.pristine == .Some(i) { continue }
         let item = form.lists.variables[i]
-        if form.replacements[i] == NO_WRITE && item.sensitive && !item.redacted && !item.value.is_empty() {
-            form.replacements[i] = ticket
+        form.variables[i].submitted = .Some(save.lists.variables[at].clone())
+        at += 1
+        if form.variables[i].replacement == NO_WRITE && item.sensitive && !item.redacted && !item.value.is_empty() {
+            form.variables[i].replacement = ticket
         }
     }
 }
 
 priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool) {
-    for i in 0..form.replacements.len() {
-        if form.replacements[i] != ticket { continue }
-        if saved && form.relabel == .Some(i) {
+    if form.before_replacement == ticket && saved { form.before_replacement = NO_WRITE }
+    for i in 0..form.variables.len() {
+        if form.variables[i].replacement != ticket { continue }
+        form.variables[i].refused = !saved
+        // Retain the reference on refusal. Only a new edit can submit another private value.
+        if !saved { continue }
+        if form.relabel == .Some(i) {
             form.relabel_saved = true
             continue
         }
-        form.replacements[i] = NO_WRITE
-        if saved {
-            form.lists.variables[i].value = ""
-            form.lists.variables[i].redacted = true
-        }
+        form.variables[i].replacement = NO_WRITE
+        form.lists.variables[i].value = ""
+        form.lists.variables[i].redacted = true
     }
 }
 
@@ -102,7 +123,7 @@ priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {
     let .Some(i) = selected_server(s) else { return }
     let server = s.servers[i]
     if !can_edit(s, server) || s.form.target != server_id(server) { return }
-    let save = provider_save(s, server.agent, part)
+    let save = provider_save(s, i, part)
     let lists = if part == .Variables { submitted_variables(s.form) } else { save.lists.clone() }
     let .Some(variables) = lists.inputs() else {
         show_error(mut s, "Check the environment variable names.")
@@ -120,18 +141,14 @@ priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {
         show_error(mut s, "This connection cannot change the local agent.")
         return
     }
-    let replacing = save.private_value
+    track_submission(mut s.form, save, s.next + 1)
     issue_request(mut s, mut out, command.environment_id, .Provider(move save), move intent)
-    if part == .Arguments { s.form.argument_ticket = s.next }
-    if part == .Variables { s.form.variable_ticket = s.next }
-    if replacing { track_replacements(mut s.form, s.next) }
 }
 
 priv fn report_refusal(mut s: Settings, save: ProviderSave, reason: str) -> str {
     if save.private_value {
-        let message = "The server refused the sensitive variable change."
-        post_notice(mut s, message, .Danger)
-        return message
+        post_notice(mut s, PRIVATE_REFUSAL, .Danger)
+        return PRIVATE_REFUSAL
     }
     let text = if reason.is_empty() { "The server did not save the local agent settings." } else { reason.clone() }
     show_error(mut s, text)

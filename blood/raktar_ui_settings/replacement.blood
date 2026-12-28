@@ -1,40 +1,9 @@
 namespace raktar_ui_settings
 
-@derive(Copy)
-priv struct HeldSwitch {
-    index: u64,
-    bounds: ui.Rect,
-}
-
-priv fn held_switch<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id, x: f32, y: f32) -> Option<HeldSwitch> {
-    let i = replacement(s.form)?
-    if s.form.relabel != .Some(i) { return .None }
-    let bounds = scene.rect_of(control_id(s, root, "sensitive-$i"))?
-    if !contains_point(bounds, x, y) { return .None }
-    .Some(HeldSwitch { index: i, bounds })
-}
-
-priv fn switch_moved<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
-    let .Some(held) = s.pointer.sensitive else { return false }
-    let i = held.index
-    if s.form.relabel != .Some(i) || !can_relabel(s.form, i) { return true }
-    let .Some(now) = scene.rect_of(control_id(s, root, "sensitive-$i")) else { return true }
-    let old = held.bounds
-    now.x != old.x || now.y != old.y || now.w != old.w || now.h != old.h
-}
-
-priv fn switch_blur(s: Settings, call: Pending) -> bool {
-    let .Some(held) = s.pointer.sensitive else { return false }
-    if !s.pointer.down || s.pointer.moved || s.pointer.revision != s.revision { return false }
-    if call.retired || call.visit != s.visit || call.target != s.form.target { return false }
-    let i = held.index
-    s.form.relabel == .Some(i) && i < s.form.replacements.len() && s.form.replacements[i] == call.ticket
-}
-
 // A blur still writes the replacement. Only the adjacent name or flag can use that draft again.
 priv fn replacement(form: ProviderForm) -> Option<u64> {
     let .Some(.Value(i)) = form.editing else { return .None }
-    if i >= form.lists.variables.len() || form.replacements[i] != NO_WRITE { return .None }
+    if i >= form.lists.variables.len() || form.variables[i].replacement != NO_WRITE { return .None }
     let item = form.lists.variables[i]
     if !item.sensitive || item.redacted || item.value.is_empty() || item.value == form.before { return .None }
     .Some(i)
@@ -61,12 +30,12 @@ priv fn relabel_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id, i
 
 priv fn can_relabel(form: ProviderForm, i: u64) -> bool {
     i < form.lists.variables.len() && form.lists.variables[i].can_relabel() &&
-        (form.replacements[i] == NO_WRITE || form.relabel == .Some(i))
+        (form.variables[i].replacement == NO_WRITE || form.relabel == .Some(i))
 }
 
 priv fn use_replacement(mut form: ProviderForm, i: u64) {
     if form.relabel != .Some(i) { return }
-    form.replacements[i] = NO_WRITE
+    form.variables[i].replacement = NO_WRITE
     form.relabel = .None
     form.relabel_saved = false
 }
@@ -78,7 +47,7 @@ priv fn finish_relabel<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) 
     if !focused.is_none() && (focused == control_id(s, root, "name-$i") ||
         focused == control_id(s, root, "sensitive-$i")) { return false }
     if s.form.relabel_saved && i < s.form.lists.variables.len() {
-        s.form.replacements[i] = NO_WRITE
+        s.form.variables[i].replacement = NO_WRITE
         s.form.lists.variables[i].value = ""
         s.form.lists.variables[i].redacted = true
     }

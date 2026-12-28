@@ -34,8 +34,19 @@ priv fn Settings.resize(mut s: Settings, compact: bool) -> bool {
     true
 }
 
+priv fn fit_page<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let compact = scene.vp().w < raktar_view.SETTINGS_COMPACT_WIDTH.to_f32()
+    // Send the blur while the wide form and its field callback still exist.
+    if compact && !s.compact && !s.modal.query.is_empty() && s.form.editing is .Some(field) &&
+        scene.focused() == control_id(s, root, field_key(field)) && !scene.focused().is_none() {
+        s.request_focus("search")
+        return false
+    }
+    s.resize(compact)
+}
+
 pub fn Settings.sync_scroll<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
-    let changed = s.resize(scene.vp().w < raktar_view.SETTINGS_COMPACT_WIDTH.to_f32())
+    let changed = fit_page(mut s, scene, root)
     if s.recording() && s.focus.requested.is_empty() && !scene.focused().is_none() &&
         scene.focused() == control_id(s, root, "search") {
         s.binding = BindingDraft {}
@@ -54,7 +65,7 @@ pub fn Settings.sync_scroll<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root
     }
     let banner = s.alerts.selection.sync_scroll(mut scene, notice_area(root), s.alerts.queue)
     if s.modal.open {
-        if s.pointer.down && switch_moved(s, scene, root) { s.pointer.moved = true }
+        if s.pointer.down && press_moved(s, scene, root) { s.pointer.moved = true }
         let nav = raktar_ui_base.measure_scroll(scene, list_area(nav_area(root)))
         let page = raktar_ui_base.measure_scroll(scene, list_area(page_area(root)))
         if s.pointer.down && (nav.offset != s.scroll.nav.offset || page.offset != s.scroll.page.offset) {

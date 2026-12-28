@@ -135,8 +135,7 @@ pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
     let before = binding_targets(s)
     let editing = selected_server(s)
     let previous = s.servers.clone()
-    s.servers = move next
-    s.revision += 1
+    replace_profiles(mut s, move next)
     observe_problems(mut s)
     if !s.modal.open || !server_page(s) { return }
     let current = selected_server(s)
@@ -146,7 +145,7 @@ pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
             if before == binding_targets(s) && previous[old].bindings == server.bindings { return }
         } else if s.form.target == server_id(server) && connected(server) && can_edit(s, server) &&
             previous[old].agent.provider_id == server.agent.provider_id {
-            reconcile_form(mut s, server.agent)
+            reconcile_form(mut s, server.agent, true)
             return
         }
     }

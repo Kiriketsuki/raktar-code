@@ -14,13 +14,17 @@ priv struct ProviderForm {
     executable: str = "",
     enabled: bool = false,
     lists: raktar_view.ProviderLists = raktar_view.ProviderLists {},
+    known: raktar_view.ProviderLists = raktar_view.ProviderLists {},
+    arguments: Vec<ArgumentDraft> = [],
+    variables: Vec<VariableDraft> = [],
     argument_ticket: u64 = NO_WRITE,
     variable_ticket: u64 = NO_WRITE,
-    replacements: Vec<u64> = [],
     relabel: Option<u64> = .None,
     relabel_saved: bool = false,
     editing: Option<Field> = .None,
     before: str = "",
+    before_reference: bool = false,
+    before_replacement: u64 = NO_WRITE,
     text: ui.TextField = ui.TextField {},
     pristine: Option<u64> = .None,
 }
@@ -39,11 +43,11 @@ priv fn load_agent(mut s: Settings) {
     let server = s.servers[i]
     if !connected(server) { return }
     let agent = server.agent
-    let replacements: Vec<u64> = []
-    for _ in agent.lists.variables { replacements.push(NO_WRITE) }
     s.form = ProviderForm { target: server_id(server), enabled: agent.enabled,
         name: agent.display_name.clone(), executable: agent.executable.clone(), lists: agent.lists.clone(),
-        replacements: move replacements }
+        known: agent.lists.clone() }
+    for i in 0..agent.lists.arguments.len() { s.form.arguments.push(ArgumentDraft { stored: .Some(i) }) }
+    for i in 0..agent.lists.variables.len() { s.form.variables.push(VariableDraft { stored: .Some(i) }) }
 }
 
 priv fn stored_lists(lists: raktar_view.ProviderLists) -> raktar_view.ProviderLists {
@@ -70,7 +74,7 @@ priv fn ProviderForm.field_value(form: ProviderForm, field: Field) -> str {
         .Executable => form.executable.clone(),
         .Argument(i) => form.lists.arguments[i].clone(),
         .Name(i) => form.lists.variables[i].name.clone(),
-        .Value(i) if form.replacements[i] != NO_WRITE => "",
+        .Value(i) if form.variables[i].replacement != NO_WRITE => "",
         .Value(i) => form.lists.variables[i].value.clone(),
         .Search => "",
     }
@@ -104,8 +108,15 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
         },
         .Value(i) => {
             let item = form.lists.variables[i]
-            if item.redacted && text.is_empty() { return }
-            form.replacements[i] = NO_WRITE
+            let stored = stored_variable(form, i) is .Some(row) && row.name == item.name && row.redacted
+            if text.is_empty() && (form.before_reference || stored) {
+                form.lists.variables[i].sensitive = true
+                form.lists.variables[i].redacted = true
+                form.lists.variables[i].value = ""
+                form.variables[i].replacement = form.before_replacement
+                return
+            }
+            form.variables[i].replacement = NO_WRITE
             form.lists.variables[i] = item.replace_value(text)
             if form.pristine == .Some(i) { form.pristine = .None }
         },
@@ -117,6 +128,7 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
     let .Some(row) = active_row(s, key) else { return }
     let .Field(field) = row.kind else { return }
     if field == .Search {
+        save_field(mut s, mut out)
         let _ = s.search.apply_change(change)
         if s.modal.query != s.search.value {
             s.modal.query = s.search.value.clone()
@@ -127,6 +139,10 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
     if s.form.editing != .Some(field) {
         save_field(mut s, mut out)
         s.form.before = s.form.field_value(field)
+        if field is .Value(i) {
+            s.form.before_replacement = s.form.variables[i].replacement
+            s.form.before_reference = s.form.lists.variables[i].redacted || s.form.before_replacement != NO_WRITE
+        }
         s.form.text = ui.TextField { value: s.form.before.clone() }
         s.form.editing = .Some(field)
     }
@@ -151,6 +167,8 @@ priv fn end_edit(mut form: ProviderForm) {
     form.editing = .None
     form.text = ui.TextField {}
     form.before = ""
+    form.before_reference = false
+    form.before_replacement = NO_WRITE
 }
 
 priv fn selection_matches(form: ProviderForm) -> bool {
@@ -192,10 +210,12 @@ priv fn form_action(mut s: Settings, mut out: Vec<Request>, action: FormAction) 
         .AddArgument => {
             let index = s.form.lists.arguments.len()
             s.form.lists.arguments.push("")
+            s.form.arguments.push(ArgumentDraft {})
             write_agent(mut s, mut out, .Arguments)
             s.request_focus("arg-$index")
         },
         .RemoveArgument(index) => {
+            if take_at(mut s.form.arguments, index) is .None { return }
             if take_at(mut s.form.lists.arguments, index) is .None { return }
             write_agent(mut s, mut out, .Arguments)
         },
@@ -213,17 +233,17 @@ priv fn Settings.add_variable(mut s: Settings) {
     }
     s.form.pristine = .Some(index)
     s.form.lists.variables.push(raktar_view.VariableField {})
-    s.form.replacements.push(NO_WRITE)
+    s.form.variables.push(VariableDraft {})
     s.request_focus("name-$index")
 }
 
 priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: u64) {
-    if index >= s.form.lists.variables.len() || index >= s.form.replacements.len() { return }
+    if index >= s.form.lists.variables.len() || index >= s.form.variables.len() { return }
     if s.form.relabel is .Some(i) {
         if index == i { use_replacement(mut s.form, i) }
         else if index < i { s.form.relabel = .Some(i - 1) }
     }
-    if take_at(mut s.form.replacements, index) is .None { return }
+    if take_at(mut s.form.variables, index) is .None { return }
     if take_at(mut s.form.lists.variables, index) is .None { return }
     if s.form.pristine == .Some(index) {
         s.form.pristine = .None

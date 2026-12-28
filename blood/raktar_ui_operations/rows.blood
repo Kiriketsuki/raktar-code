@@ -1,0 +1,95 @@
+namespace raktar_ui_operations
+
+priv const ACTION_ROW: f32 = 190.0
+priv const SENDER_ROW: f32 = 300.0
+priv const SUMMARY_HEIGHT: f32 = 22.0
+priv const DISCLOSURE_ROOM: f32 = 92.0
+priv const SENDER_SHARE: f32 = 0.42
+priv const PREVIEW_LIMIT: u64 = 1_024
+priv const ELLIPSIS: str = "…"
+
+priv fn fit<Msg: std.Storable>(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    if width <= 0.0 || text.is_empty() { return "" }
+    if text.len() <= PREVIEW_LIMIT && v.measure_text(text, font) <= width { return text.clone() }
+    let room = width - v.measure_text(ELLIPSIS, font)
+    if room < 0.0 { return "" }
+    // Stop at a grapheme boundary so the one-line summary keeps combined characters intact.
+    let end = 0u64
+    while end < text.len() && end < PREVIEW_LIMIT {
+        let next = std.text.next_grapheme(text, end)
+        if next > PREVIEW_LIMIT || v.measure_text(text[0..next], font) > room { break }
+        end = next
+    }
+    let head = text[0..end]
+    "$head$ELLIPSIS"
+}
+
+priv fn one_line<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, text: str, width: f32, ink: u32) {
+    let font = raktar_ui_base.font(.Body)
+    let line = fit(mut v, text, font, width)
+    let style = v.style(ui.Style { font, color: .Some(raktar_ui_base.color(ink)) })
+    v.text_box(key, line, .Fixed(width), .Fixed(SUMMARY_HEIGHT), style)
+}
+
+priv fn agent_line<Msg: std.Storable>(mut v: ui.View<Msg>, item: MessageRow, agent: raktar_view.AgentMessage,
+    width: f32, p: raktar_ui_base.Palette, send: fn(OperationEvent) -> Msg) {
+    let room = ui.nonneg_f32(width - DISCLOSURE_ROOM)
+    let name = std.f32.min(room * SENDER_SHARE, v.measure_text(agent.sender, raktar_ui_base.font(.Body)))
+    let box = ui.Box { gap: SMALL, w: .Fixed(width), align: .Center }
+    v.row("summary", box) { mut v =>
+        one_line(mut v, "mark", if agent.expanded { "⌄" } else { "›" }, GAP, p.info)
+        v.decorative()
+        one_line(mut v, "sender", agent.sender, name, p.info)
+        one_line(mut v, "preview", agent.summary, room - name, p.muted)
+        let title = if agent.expanded { "Hide" } else { "Show" }
+        raktar_ui_base.button(mut v, "toggle", title, p, send(item.event(.Toggle)))
+    }
+    if agent.expanded { label(mut v, "body", item.row.text, p.text) }
+}
+
+priv fn row_focus(id: ui.Id, focus: ui.Id) -> bool {
+    let actions = id.child("actions")
+    focus == id.child("summary").child("toggle") || focus == actions.child("edit") ||
+        focus == actions.child("remove") || focus == actions.child("cancel") || focus == actions.child("sender")
+}
+
+priv fn controls<Msg>(mut v: ui.View<Msg>, item: MessageRow, stacked: bool, sender: bool, p: raktar_ui_base.Palette,
+    send: fn(OperationEvent) -> Msg) {
+    if item.row.editing {
+        let cancel = raktar_ui_base.Button { fill: stacked, disabled: !item.can_cancel }
+        raktar_ui_base.button(mut v, "cancel", "Cancel", p, send(item.event(.Cancel)), cancel)
+    } else {
+        let edit = raktar_ui_base.Button { fill: stacked, disabled: !item.can_edit }
+        let remove = raktar_ui_base.Button { fill: stacked, disabled: !item.can_remove, kind: .Danger }
+        raktar_ui_base.button(mut v, "edit", "Edit", p, send(item.event(.Edit)), edit)
+        raktar_ui_base.button(mut v, "remove", "Remove", p, send(item.event(.Remove)), remove)
+    }
+    if sender {
+        let open = raktar_ui_base.Button { fill: stacked, kind: .Subtle }
+        raktar_ui_base.button(mut v, "sender", "Open sender", p, send(item.event(.Sender)), open)
+    } else if stacked && item.row.sender_control(true) is .Some(_) {
+        // Hiding the sender must leave the next row under the same pointer coordinates.
+        v.rect("sender-space", ui.Box { w: .Fill, h: .Fixed(raktar_ui_base.CONTROL_HEIGHT) })
+    }
+}
+
+priv fn message_row<Msg: std.Storable>(mut v: ui.View<Msg>, item: MessageRow, focus: Focus,
+    width: f32, p: raktar_ui_base.Palette, send: fn(OperationEvent) -> Msg) {
+    let panel = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.panel)), radius: raktar_ui_base.RADIUS_PANEL })
+    let box = ui.Box { w: .Fixed(width), gap: SMALL, style: panel, pad: ui.Insets.all(GAP) }
+    let room = ui.nonneg_f32(width - GAP - GAP)
+    v.col(item.key(), box) { mut v =>
+        let id = v.scope_id()
+        let active = row_focus(id, focus.control) || id == focus.hovered
+        let sender = item.row.sender_control(active) is .Some(_)
+        if item.row.agent is .Some(agent) { agent_line(mut v, item, agent, room, p, send) }
+        else { label(mut v, "body", item.row.text, p.text) }
+        if item.row.editing { label(mut v, "editing", "Editing", p.info, .Caption) }
+        let buttons = ui.Box { gap: SMALL, w: .Fixed(room) }
+        if room < ACTION_ROW || (item.row.agent is .Some(_) && room < SENDER_ROW) {
+            v.col("actions", buttons) { mut v => controls(mut v, item, true, sender, p, send) }
+        } else {
+            v.row("actions", buttons) { mut v => controls(mut v, item, false, sender, p, send) }
+        }
+    }
+}

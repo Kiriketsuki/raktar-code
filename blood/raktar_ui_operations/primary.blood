@@ -1,0 +1,65 @@
+namespace raktar_ui_operations
+
+@derive(Copy, Eq)
+pub enum MainAction { Composer, Stop, Stopping, DisabledSend, Update, DisabledUpdate }
+
+@derive(Copy)
+priv struct Primary {
+    priv mode: MainAction = .Composer,
+    priv revision: u64 = 0,
+    priv target: u64 = 0,
+    priv message: u64 = 0,
+}
+
+pub fn Operations.main_action(state: Operations) -> MainAction { state.primary.mode }
+
+pub fn Operations.main_key(state: Operations) -> str {
+    let id = state.primary.revision
+    "action-$id"
+}
+
+pub fn Operations.update_button(state: Operations) -> OperationEvent { .Update(state.primary.revision) }
+
+priv fn primary_mode(state: Operations, src: OperationSource) -> MainAction {
+    if state.edit is .Some(edit) {
+        if edit.gone || edit.sending || !src.machine.can_operate() ||
+            raktar_view.validate_message(edit.text) is .Blank { return .DisabledUpdate }
+        return .Update
+    }
+    if state.header.target is .None || state.stops.retired { return .Composer }
+    if !src.machine.can_operate() { return .DisabledSend }
+    if !(raktar_view.validate_message(src.draft) is .Blank) { return .Composer }
+    if state.can_stop() { .Stop } else { .Stopping }
+}
+
+priv fn refresh_primary(mut state: Operations, src: OperationSource) {
+    let mode = primary_mode(state, src)
+    let target = if state.edit is .Some(_) { state.queue.text_revision } else { state.stops.revision }
+    // The same field can stay open when another client changes the queued text.
+    let message = for item in state.rows {
+        if item.row.editing { break item.revision }
+    } else { 0u64 }
+    if state.primary.mode == mode && state.primary.target == target && state.primary.message == message { return }
+    let revision = serial(mut state)
+    state.primary = Primary { mode, revision, target, message }
+}
+
+pub fn stop_binding<Msg>(mut v: ui.View<Msg>, state: Operations, send: fn(OperationEvent) -> Msg) {
+    if state.stops.shortcut { v.key(.Escape, ui.Mods {}, send(state.stop_shortcut())) }
+}
+
+pub fn operation_button<Msg>(mut v: ui.View<Msg>, key: str, state: Operations,
+    p: raktar_ui_base.Palette, send: fn(OperationEvent) -> Msg) {
+    let (text, kind, disabled, action): (str, raktar_ui_base.ButtonKind, bool, OperationEvent) = match state.main_action() {
+        .Composer => return,
+        .DisabledSend => ("Send", raktar_ui_base.ButtonKind.Primary, true, state.stop_button()),
+        .Stop => ("Stop", .Danger, false, state.stop_button()),
+        .Stopping => ("Stopping", .Danger, true, state.stop_button()),
+        .Update => ("Update", .Primary, false, state.update_button()),
+        .DisabledUpdate => ("Update", .Primary, true, state.update_button()),
+    }
+    let button = raktar_ui_base.Button { kind, disabled }
+    v.row(key, ui.Box { w: .Hug }) { mut v =>
+        raktar_ui_base.button(mut v, state.main_key(), text, p, send(action), button)
+    }
+}

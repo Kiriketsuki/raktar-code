@@ -1,0 +1,53 @@
+namespace raktar_ui_operations
+
+// A queued message can take the header while the previous run ends.
+priv fn latest_finish(data: raktar_view.TimelineInput) -> Option<i64> {
+    let latest: Option<i64> = .None
+    for run in data.runs {
+        if run.thread_id != data.key.thread_id || data.hidden_runs.contains(run.run_id) { continue }
+        if !(run.status is .Completed | .Failed | .Interrupted | .Cancelled) { continue }
+        let .Some(at) = run.completed_at else { continue }
+        if latest is .Some(prior) && prior >= at { continue }
+        latest = .Some(at)
+    }
+    latest
+}
+
+pub fn Operations.visit(mut state: Operations, src: OperationSource) -> Option<OperationEffect> {
+    state.refresh(src)
+    if !current_source(state, src) { return .None }
+    let .Some(visits) = state.visits else { return .None }
+    if visits.reported is .Some(at) && src.changed_at < at { return .None }
+    let input = raktar_view.VisitInput {
+        key: src.timeline.key.clone(), visible: src.visible, focused: src.focused,
+        connected: src.machine.can_operate(), connection_id: src.connection_id,
+        changed_at: src.changed_at, last_visit: src.last_visit,
+        run_finished: latest_finish(src.timeline), now: src.timeline.now,
+    }
+    let update = visits.schedule(input)
+    state.visits = .Some(move update.state)
+    let command = update.command?
+    let ticket = serial(mut state)
+    state.visit_ticket = .Some(ticket)
+    .Some(.Command { ticket, command: move command })
+}
+
+priv fn visit_reply(mut state: Operations, reply: OperationReply) {
+    state.visit_ticket = .None
+    if accepted(reply) { return }
+    let .Some(visits) = state.visits else { return }
+    let .Some(at) = visits.reported else { return }
+    state.visits = .Some(visits.refused(at, visits.connection_id))
+}
+
+// The command is available to clients. Slice 1 has no button or shortcut for it.
+pub fn Operations.mark_unread(mut state: Operations, src: OperationSource) -> Option<raktar_view.ServerCommand> {
+    state.refresh(src)
+    if !current_source(state, src) { return .None }
+    if !src.machine.can_operate() || state.header.finished is .None { return .None }
+    if !(state.header.status is "completed" | "failed") { return .None }
+    .Some(raktar_view.ServerCommand {
+        environment_id: src.machine.environment_id.clone(),
+        body: .MarkThreadUnread(src.timeline.key.thread_id.clone()),
+    })
+}

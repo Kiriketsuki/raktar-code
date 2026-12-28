@@ -38,36 +38,61 @@ priv fn valid_label(value: str) -> bool {
     true
 }
 
+priv fn code_separator(c: u32) -> bool {
+    trim_space(c) || c == '-'
+}
+
 priv fn normalized_code(value: str) -> str {
     let code = ""
     for c in value.chars() {
-        if trim_space(c) || c == '-' { continue }
+        if code_separator(c) { continue }
         std.text.push_char(mut code, c)
     }
     std.text.upper(code)
 }
 
+priv fn code_symbol(value: str, at: u64) -> bool {
+    std.text.is_ascii_alnum(value.byte(at)) && CODE_CHARS.contains(value[at..at + 1])
+}
+
 priv fn valid_code(value: str) -> bool {
     if value.len() != CODE_LENGTH { return false }
     for i in 0..value.len() {
-        if !std.text.is_ascii_alnum(value.byte(i)) || !CODE_CHARS.contains(value[i..i + 1]) { return false }
+        if !code_symbol(value, i) { return false }
     }
     true
 }
 
-// A diagnostic can wrap a code in punctuation or include it as an attribute.
-priv fn private_value(value: str) -> bool {
-    let start = 0u64
-    for i in 0..value.len() {
-        let b = value.byte(i)
-        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' {
-            if i + 1 - start >= SESSION_TOKEN_LENGTH { return true }
-            continue
+// A code can span several words. Use the separators of the join form for public text too.
+priv fn code_at(upper: str, start: u64) -> bool {
+    let at = start
+    let symbols = 0u64
+    while at < upper.len() && symbols < CODE_LENGTH {
+        let ch = std.text.decode_char(upper, at)
+        if !code_separator(ch.c) {
+            if !code_symbol(upper, at) { return false }
+            symbols += 1
         }
-        if i - start >= CODE_LENGTH && valid_code(normalized_code(value[start..i])) { return true }
-        start = i + 1
+        at += ch.len
     }
-    value.len() - start >= CODE_LENGTH && valid_code(normalized_code(value[start..value.len()]))
+    symbols == CODE_LENGTH && (at == upper.len() || !std.text.is_ascii_alnum(upper.byte(at)))
+}
+
+priv fn private_value(value: str) -> bool {
+    let upper = std.text.upper(value)
+    let length = 0u64
+    let boundary = true
+    for i in 0..upper.len() {
+        let b = upper.byte(i)
+        let alnum = std.text.is_ascii_alnum(b)
+        if boundary && alnum && code_at(upper, i) { return true }
+        boundary = !alnum
+        if alnum || b == '-' || b == '_' {
+            length += 1
+            if length >= SESSION_TOKEN_LENGTH { return true }
+        } else { length = 0 }
+    }
+    false
 }
 
 priv fn public_fact(fact: Option<str>) -> Option<str> {

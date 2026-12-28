@@ -103,12 +103,10 @@ priv fn created(mut state: AccessPages, src: AccessSource, call: Pending,
     if state.form.serial != call.form { return .None }
     close_form(mut state)
     let machine = find_machine(src, call.target)?
-    if !machine.has_scope(raktar_view.SESSIONS_READ) || record.id.is_empty() ||
-        record.spent || record.revoked || record.expires_at <= src.now { return .None }
-    let stream = current_stream(state, src)
-    if !stream.invitations.any({ row => row.id == record.id }) {
-        state.recent.push(Created { record: record.clone(), revision: stream.revision })
-    }
+    if !machine.has_scope(raktar_view.SESSIONS_READ) || !is_open(record, src.now) ||
+        call.removed_invitations.contains(record.id) { return .None }
+    let confirmed = call.open_invitations.contains(record.id)
+    state.recent.push(Created { record: record.clone(), confirmed })
     state.featured = record.id.clone()
     if !valid_code(code) { return notice(mut state, "The invitation has no usable code. Create a new invitation.") }
     state.page = state.page.created(machine, record.id, code, share_address(src, machine))

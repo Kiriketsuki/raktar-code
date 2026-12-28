@@ -99,11 +99,13 @@ priv struct Pending {
     form: u64 = 0,
     join: Option<raktar_view.JoinDialog> = .None,
     address: str = "",
+    open_invitations: Vec<str> = [],
+    removed_invitations: Set<str> = Set.new<str>(),
 }
 
 priv struct Created {
     record: raktar_view.InvitationRecord,
-    revision: u64,
+    confirmed: bool,
 }
 
 pub struct AccessPages {
@@ -191,7 +193,9 @@ priv fn current_stream(state: AccessPages, src: AccessSource) -> AccessStream {
 priv fn invitation_records(state: AccessPages, src: AccessSource) -> Vec<raktar_view.InvitationRecord> {
     let stream = current_stream(state, src)
     let rows = stream.invitations.clone()
-    for value in state.recent { rows.push(value.record.clone()) }
+    for value in state.recent {
+        if !value.confirmed || !stream.loaded { rows.push(value.record.clone()) }
+    }
     rows
 }
 

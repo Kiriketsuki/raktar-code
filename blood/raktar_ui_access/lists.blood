@@ -115,8 +115,9 @@ priv fn invitation_panel(state: AccessPages, src: AccessSource, machine: raktar_
 
 priv fn list_header(state: AccessPages, machine: raktar_view.Environment, counts: raktar_view.AccessSnapshot) -> Panel {
     let panel = Panel { key: "sessions", title: "Access sessions" }
-    let summary = "${counts.session_count} sessions"
-    if counts.invitation_count > 0 { summary.push(" / ${counts.invitation_count} invitations") }
+    let summary = if counts.session_count == 1 { "1 session" } else { "${counts.session_count} sessions" }
+    if counts.invitation_count == 1 { summary.push(" / 1 invitation") }
+    if counts.invitation_count > 1 { summary.push(" / ${counts.invitation_count} invitations") }
     let label = if state.page.expanded { "Hide $summary" } else { "Show $summary" }
     button(mut panel, "expand", control(.Lists, label))
     if machine.has_scope(raktar_view.SESSIONS_MANAGE) {
@@ -153,13 +154,15 @@ priv fn access_lists(mut panels: Vec<Panel>, state: AccessPages, src: AccessSour
     for item in stream.sessions { records.push(item.record.clone()) }
     let invitations = raktar_view.invitation_rows(invitation_records(state, src), machine, src.now)
     let sessions = raktar_view.session_rows(records, machine, src.now)
+    let loaded = stream.loaded && machine.has_scope(raktar_view.SESSIONS_READ)
     let counts = raktar_view.AccessSnapshot {
-        loaded: stream.loaded && machine.has_scope(raktar_view.SESSIONS_READ),
-        invitation_count: invitations.len(), session_count: sessions.len(), revoking: busy(state, .Others),
+        loaded, invitation_count: if loaded { invitations.len() } else { 0 },
+        session_count: sessions.len(), revoking: busy(state, .Others),
     }
     let header = list_header(state, machine, counts)
     list_message(mut header, state, stream, machine, counts)
     panels.push(move header)
+    if state.page.expanded && !loaded { return }
     for row in invitations {
         if state.page.expanded || row.id == state.featured { panels.push(invitation_panel(state, src, machine, row)) }
     }

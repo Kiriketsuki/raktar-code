@@ -16,8 +16,9 @@ This clears the current selection, form and invitation codes.
 - Supply saved entries in the order of addition. Supply the routes of each entry in their current order.
 - Keep reported routes when a profile update omits them. Replace them when the profile includes a list, even an empty list.
 - Supply the running exposure mode and the reachable addresses of the host. Keep the saved address class in `exposure.preferred`.
-- Supply the current access stream for `selected()`. Use an empty stream while a new subscription loads.
-- Advance `generation` when the session changes. Advance the stream revision with each authoritative snapshot.
+- Supply the current access stream for `selected()`. Set `loaded` to false while a new subscription loads.
+- Pass a full snapshot after each stream update. Include the revision and every open invitation.
+- Advance `generation` when the session changes.
 - Give the page public connection facts and the session records from the stream. Never pass tokens or keys.
 - Supply times in milliseconds. Use `times` for the exact clock labels of the device.
 - Set `composing` while the input method owns Enter.
@@ -26,6 +27,12 @@ Call `refresh` after each change and at each clock tick.
 The Access picker starts on the local environment.
 It also offers saved environments that this device has switched on.
 The Environments page lists saved entries only.
+
+The page can receive a create reply before the invitation appears in the stream.
+It keeps the code through unrelated updates and gaps in the stream.
+Once a snapshot includes the invitation, a later snapshot without it confirms removal.
+This also applies when the removal arrives before the create reply.
+The closed list shows the new share panel immediately. Its counts stay at zero until the first snapshot.
 
 ## Draw and handle input
 
@@ -61,4 +68,4 @@ A late failure still shows a notice. A late success leaves a newer form alone.
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
 The tests use a headless scene and a fake shell.
 Run `blood pkg fetch`, `blood check` and `blood lint --frozen` in the Blood workspace.
-Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 77 }` with fresh stores outside the checkout.
+Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 92 }` with fresh stores outside the checkout.

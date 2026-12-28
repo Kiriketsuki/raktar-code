@@ -1,0 +1,179 @@
+namespace raktar_ui_timeline
+
+test "committed order and message roles stay independent of arrival order" {
+    let src = running()?
+    add_item(mut src, 3, "assistant", "Third")?
+    add_item(mut src, 2, "user", "Second\nline")?
+    end_run(mut src)
+    let state = project(src)
+    assert state.rows.len() == 3
+    assert state.rows[1].record.item_id == "i2" && state.rows[1].heading == "You"
+    assert state.rows[1].document.plain() == "Second\nline"
+    assert state.rows[2].heading == "Raktar Code" && !state.rows[2].time.is_empty()
+    assert state.rows[2].label.is_empty() && state.rows[1].label.is_empty()
+}
+
+test "an optimistic message keeps its identity through commit and leaves on failure or queue" {
+    let src = sample()
+    src.timeline.optimistic = .Some(std.json.decode(r#"{"message_id":"m1","text":"Sending","created_at":3}"#)?)
+    let state = project(src)
+    assert state.rows.len() == 1 && state.rows[0].record.kind is .Message(m) && m.optimistic
+    let key = state.rows[0].id.clone()
+    let committed = running()?
+    committed.timeline.optimistic = src.timeline.optimistic.clone()
+    state.refresh(committed)
+    assert state.rows[0].id == key && state.rows[0].record.item_id == "i1"
+    assert state.rows.len() == 3
+    committed.timeline.runs[0].status = .Queued
+    committed.timeline.runs[0].started_at = .None
+    committed.timeline.runs[0].queued_message = src.timeline.optimistic.clone()
+    state.refresh(committed)
+    assert state.rows.is_empty()
+    src.timeline.optimistic = .None
+    state.refresh(src)
+    assert state.rows.is_empty()
+}
+
+test "only the final reply can copy and a blank reply cannot hide an answer" {
+    let src = running()?
+    add_item(mut src, 2, "assistant", "First")?
+    add_item(mut src, 3, "assistant", "**Last**")?
+    add_item(mut src, 4, "assistant", "  \n")?
+    let state = project(src)
+    assert state.rows[2].copy is .None && state.rows[3].copy is .None
+    assert state.rows[2].time.is_empty() && state.rows[3].time == "00:00 UTC"
+    end_run(mut src)
+    state.refresh(src)
+    assert state.rows.len() == 3 && state.rows[2].copy == .Some("**Last**")
+    state.toggle(src, .Run("r"))
+    assert state.rows[2].copy is .None && state.rows[2].time.is_empty()
+    assert state.rows[3].copy == .Some("**Last**")
+}
+
+test "empty replies show a note unless another reply streams" {
+    let src = running()?
+    add_item(mut src, 2, "assistant", "\t")?
+    let state = project(src)
+    assert state.rows[2].label.contains("empty") && state.rows[2].copy is .None
+    add_item(mut src, 3, "assistant", "")?
+    src.timeline.items[2].body.streaming = .Some(true)
+    state.refresh(src)
+    assert state.rows.len() == 3 && state.rows[2].record.item_id == "i3"
+    assert state.rows[2].label.is_empty() && state.rows[2].time.is_empty()
+}
+
+test "status marks keep both message bodies through failure cancellation and interruption" {
+    let src = running()?
+    add_item(mut src, 2, "assistant", "Part")?
+    for status in ["Failed", "Cancelled", "Interrupted"] {
+        src.timeline.items[0].status = match status {
+            "Failed" => .Failed, "Cancelled" => .Cancelled, _ => .Interrupted,
+        }
+        src.timeline.items[1].status = src.timeline.items[0].status
+        let state = project(src)
+        assert state.rows[0].mark == status && state.rows[2].mark == status
+        assert state.rows[2].document.plain() == "Part" && state.rows[2].time.is_empty()
+    }
+}
+
+test "a plan keeps its position and lists every step when open" {
+    let src = running()?
+    add_item(mut src, 2, "plan", "")?
+    let state = project(src)
+    assert state.rows[2].label == "0 of 0" && state.rows[2].record.toggle is .None
+    src.timeline.items[1].body.steps = std.json.decode(r#"[{"text":"Design","status":"completed"},{"text":"Wait","status":"pending"},{"text":"Build","status":"running"}]"#)?
+    state.refresh(src)
+    assert state.rows[2].label == "1 of 3 · Build"
+    state.toggle(src, .Item("i2"))
+    assert state.rows[2].details == ["Completed · Design", "Pending · Wait", "Running · Build"]
+    src.timeline.items[1].body.steps[1].status = .Completed
+    src.timeline.items[1].body.steps[2].status = .Completed
+    state.refresh(src)
+    assert state.rows[2].label == "3 of 3"
+    src.timeline.items[1].body.steps.clear()
+    state.refresh(src)
+    assert state.rows[2].label == "0 of 0" && state.rows[2].details.is_empty()
+}
+
+test "file actions expose invisible characters but pass the original path to the diff" {
+    let src = running()?
+    add_item(mut src, 2, "change", "write")?
+    let path = "a${std.text.from_scalar(0x202e)}b"
+    src.timeline.items[1].body.changed_files = ["a.rs", path.clone()]
+    let state = project(src)
+    assert state.rows[2].files.is_empty()
+    state.toggle(src, .Item("i2"))
+    assert state.rows[2].files.len() == 2 && state.rows[2].files[1].name.plain() == "aU+202Eb"
+    assert state.rows[2].files[1].intent == .OpenDiff { key: src.timeline.key.clone(), path }
+}
+
+test "tool details display control pictures and keep the input and output" {
+    let src = running()?
+    add_item(mut src, 2, "command", "run${std.text.from_scalar(27)}\nend")?
+    src.timeline.items[1].body.input = std.json.decode(r#"{"arg":"one"}"#)?
+    src.timeline.items[1].body.output = std.json.decode(r#"{"value":"two"}"#)?
+    let state = project(src)
+    assert state.rows[2].details.is_empty()
+    state.toggle(src, .Item("i2"))
+    let detail = std.text.join(state.rows[2].details, "\n")
+    assert detail.contains("run${std.text.from_scalar(0x241b)}\nend")
+    assert detail.contains("one") && detail.contains("two")
+}
+
+test "error flags and error objects override a completed tool status" {
+    let src = running()?
+    add_item(mut src, 2, "command", "compile")?
+    for output in [r#"{"isError":true}"#, r#"{"is_error":true}"#, r#"{"error":{}}"#] {
+        src.timeline.items[1].body.output = std.json.decode(output)?
+        let state = project(src)
+        assert state.rows[2].mark == "Failed" && state.rows[3].label == "Working"
+    }
+}
+
+test "agent rows use the first nonblank line and forget their open state on navigation" {
+    let src = running()?
+    add_target(mut src)?
+    src.timeline.items[0].body.maker = .Agent
+    src.timeline.items[0].body.sending_thread_id = .Some("other")
+    src.timeline.items[0].body.text = .Some("\n   \nFirst line\nSecond line")
+    src.timeline.items[0].status = .Failed
+    let state = project(src)
+    assert state.rows[0].label == "Research · First line" && state.rows[0].mark == "Failed"
+    assert state.rows[0].jump is .None && state.rows[0].document.blocks.is_empty()
+    state.toggle_sender(src, state.rows[0].id.clone())
+    assert state.rows[0].document.plain().contains("Second line")
+    assert state.rows[0].jump is .Some(.Navigate { route: .Thread { thread_id: "other", .. }, .. })
+    state.refresh(sample("away"))
+    state.refresh(src)
+    assert state.rows[0].jump is .None
+}
+
+test "deleted senders keep a jump while missing sender identifiers have none" {
+    let src = running()?
+    src.timeline.items[0].body.maker = .Agent
+    src.timeline.items[0].body.sending_thread_id = .Some("deleted")
+    let state = project(src)
+    assert state.rows[0].label.starts_with("Agent")
+    state.toggle_sender(src, state.rows[0].id.clone())
+    assert state.rows[0].jump is .Some(.Navigate { route: .Thread { thread_id: "deleted", .. }, .. })
+    src.timeline.items[0].body.sending_thread_id = .None
+    state.refresh(src)
+    assert state.rows[0].jump is .None
+}
+
+test "a thread read links its title only after completion" {
+    let src = running()?
+    add_target(mut src)?
+    add_item(mut src, 2, "command", "show_thread")?
+    src.reads = [ThreadRead { item_id: "i2", key: raktar_view.ThreadKey { environment_id: "local", thread_id: "other" } }]
+    src.timeline.items[1].status = .Running
+    let state = project(src)
+    assert state.rows[2].label.contains("Research") && state.rows[2].jump is .None
+    src.timeline.items[1].status = .Completed
+    state.refresh(src)
+    assert state.rows[2].jump is .Some(.Navigate { route: .Thread { thread_id: "other", .. }, .. })
+    assert state.rows[2].label.contains("Completed")
+    src.timeline.catalogs.clear()
+    state.refresh(src)
+    assert state.rows[2].label.contains("Action") && state.rows[2].jump is .None
+}

@@ -1,0 +1,124 @@
+namespace raktar_ui_timeline
+
+priv struct Containers {
+    quotes: u64 = 0,
+    end: u64 = 0,
+    lists: Vec<u64> = [],
+    prefix: str = "",
+}
+
+priv fn list_item(mut state: Containers, kind: md.ListKind, position: md.ItemPosition, task: md.TaskState) {
+    if position is .First { .. } || state.lists.is_empty() {
+        state.lists.push(if kind is .Ordered { start } { start } else { 0 })
+    }
+    let index = state.lists.len() - 1
+    let n = state.lists[index]
+    state.lists[index] = n.saturating_add(1)
+    state.prefix = match task {
+        .Checked => "[x] ",
+        .Unchecked => "[ ] ",
+        .None => if kind is .Bullet { "• " } else { "$n. " },
+    }
+}
+
+priv fn container(mut state: Containers, event: md.Block) -> bool {
+    match event {
+        .Quote { count } => state.quotes += count,
+        .EndQuote { count } => state.quotes = state.quotes.saturating_sub(count),
+        .Item { kind, position, task } => list_item(mut state, kind, position, task),
+        .EndItem => state.prefix = "",
+        .EndList { count, .. } => {
+            state.lists = state.lists.slice(0, state.lists.len().saturating_sub(count))
+            state.prefix = ""
+        },
+        _ => return false,
+    }
+    true
+}
+
+priv fn table(mut doc: Document, src: TimelineSource, mut parser: md.Inlines,
+    text: [u8], layout: md.TableLayout, batch: md.Batch, mut block: Block) {
+    block.kind = .Table
+    block.columns = layout.end - layout.start
+    for index in layout.start..layout.end {
+        let value = batch.columns[index].cell.slice(text)
+        let spans = parse_inline(mut doc, src, mut parser, value, false, true)
+        block.cells.push(Cell { spans })
+    }
+    let at = layout.body
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        let line = text[at..end]
+        let cells: Vec<md.Span> = []
+        md.split_table_row(line, mut cells)
+        for i in 0..std.num.min(block.columns, cells.len()) {
+            let spans = parse_inline(mut doc, src, mut parser, cells[i].slice(line), false, true)
+            block.cells.push(Cell { spans })
+        }
+        if cells.len() < block.columns {
+            for _ in cells.len()..block.columns { block.cells.push(Cell {}) }
+        }
+        at = end + 1
+    }
+}
+
+// The parser omits blank lines between blocks. User messages preserve each original line break.
+priv fn blank_lines(mut doc: Document, text: str, start: u64, end: u64, between: bool) {
+    if start >= end || end > text.len() { return }
+    let skip = between
+    for i in start..end {
+        let c = text.byte(i)
+        if c == '\r' && i + 1 < end && text.byte(i + 1) == '\n' { continue }
+        if c != '\n' && c != '\r' { continue }
+        if skip { skip = false }
+        else { doc.blocks.push(Block {}) }
+    }
+}
+
+priv fn markdown_batch(mut doc: Document, src: TimelineSource, source: str, user: bool,
+    mut state: Containers, batch: md.Batch, mut parser: md.Inlines) {
+    for i in 0..batch.events.len() {
+        let event = batch.events[i]
+        if container(mut state, event) { continue }
+        if user {
+            let between = !doc.blocks.is_empty()
+            blank_lines(mut doc, source, state.end, batch.sources[i].start, between)
+            state.end = batch.sources[i].end
+        }
+        let block = Block {
+            quote: state.quotes > 0, prefix: state.prefix.clone(), indent: state.lists.len().saturating_sub(1),
+        }
+        state.prefix = ""
+        match event {
+            .Para { text, .. } => block.spans = parse_inline(mut doc, src, mut parser, text.slice(batch.text), user),
+            .Heading { level, text } => {
+                block.kind = .Heading(level)
+                block.spans = parse_inline(mut doc, src, mut parser, text.slice(batch.text), user)
+            },
+            .Rule => block.kind = .Rule,
+            .Raw { text } => block.spans.push(Span { text: std.text.from_utf8_lossy(text.slice(batch.text)) }),
+            .Code { info, text } => {
+                let description = raktar_view.fence_info(std.text.from_utf8_lossy(info.slice(batch.text)))
+                block.kind = .Code
+                block.language = description.language.clone()
+                block.title = description.title.clone() ?? description.language.clone()
+                block.code = raktar_view.code_to_copy(std.text.from_utf8_lossy(text.slice(batch.text)))
+                block.spans = highlight(block.language, block.code)
+            },
+            .Table { text, layout } => table(mut doc, src, mut parser, text.slice(batch.text), layout, batch, mut block),
+            _ => continue,
+        }
+        doc.blocks.push(move block)
+    }
+}
+
+pub fn markdown(text: str, src: TimelineSource, user: bool) -> Document {
+    let doc = Document {}
+    let state = Containers {}
+    md.parse_events(text, .Gfm) { batch, mut parser =>
+        markdown_batch(mut doc, src, text, user, mut state, batch, mut parser)
+    }
+    if user { blank_lines(mut doc, text, state.end, text.len(), false) }
+    label_paths(mut doc, src.machine.windows)
+    doc
+}

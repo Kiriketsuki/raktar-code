@@ -1,0 +1,167 @@
+namespace raktar_ui_timeline
+
+@derive(Copy)
+pub enum Action {
+    Toggle,
+    Sender,
+    More,
+    Copy,
+    Select,
+    Jump,
+    Diff(u64),
+    Link(u64),
+    Wrap(u64),
+    Code(u64),
+    Pan { block: u64, offset: f32 },
+}
+
+pub enum TimelineEvent {
+    Idle,
+    Rename(u64),
+    Edit { epoch: u64, event: raktar_ui_base.RenameEvent },
+    FinishBlur { epoch: u64, button: bool },
+    Activate { revision: u64, action: Action },
+    Select { revision: u64, spec: raktar_ui_base.AreaSpec, input: ui.InputEvent },
+    Older { epoch: u64, trigger: raktar_view.PageTrigger },
+    End(u64),
+    Scroll { epoch: u64, request: raktar_ui_base.ScrollRequest },
+}
+
+pub enum Step { Input(ui.Input), Event(TimelineEvent) }
+
+priv struct Selection {
+    id: str,
+    revision: u64,
+    area: raktar_ui_base.TextArea,
+    focus: bool = true,
+}
+
+priv fn message_target(key: raktar_view.ThreadKey, row: Row) -> raktar_view.CopyTarget {
+    let id = if row.record.item_id.is_empty() { row.id.clone() } else { row.record.item_id.clone() }
+    .Message { key: key.clone(), item_id: id }
+}
+
+priv fn block_target(thread: raktar_view.ThreadKey, id: str, index: u64) -> raktar_view.CopyTarget {
+    .Other("code-${raktar_view.thread_address(thread)}-${id.len()}-$id-$index")
+}
+
+pub fn Timeline.copied(mut state: Timeline, target: raktar_view.CopyTarget, now: i64,
+    reason: Option<str>) -> Option<raktar_view.ViewIntent> {
+    if reason is .Some(text) { return .Some(notice("timeline-copy-error", "Could not copy the text. $text")) }
+    state.copy_mark = .Some(raktar_view.CopyMark { target: target.clone(), copied_at: now })
+    .None
+}
+
+pub fn Timeline.copy_selection(state: Timeline, id: str, start: u64, end: u64) -> Option<raktar_view.ViewIntent> {
+    for row in state.rows {
+        if row.id != id { continue }
+        let text = row.document.plain()
+        if start >= end || end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return .None
+        }
+        return .Some(.Copy { target: .Other("selection"), text: text[start..end].clone() })
+    }
+    .None
+}
+
+priv fn select_text(mut state: Timeline, row: Row) {
+    if state.selection is .Some(old) && old.id == row.id {
+        state.selection = .None
+        return
+    }
+    let area = raktar_ui_base.TextArea.new(row.document.plain())
+    area.read_only = true
+    state.selection = .Some(Selection { id: row.id.clone(), revision: row.revision, area })
+}
+
+priv fn selection_input(mut state: Timeline, revision: u64, spec: raktar_ui_base.AreaSpec,
+    input: ui.InputEvent) -> Option<raktar_view.ViewIntent> {
+    let selection = state.selection.clone()?
+    if selection.revision != revision { return .None }
+    if input.kind is .Key { key: .Escape, .. } {
+        state.selection = .None
+        return .None
+    }
+    let outcome = selection.area.input(input, spec)
+    state.selection = .Some(move selection)
+    if outcome is .Copy(text) && !text.is_empty() {
+        return .Some(.Copy { target: .Other("selection"), text: text.clone() })
+    }
+    .None
+}
+
+priv fn set_pan(mut state: Timeline, key: BlockKey, offset: f32) {
+    for pan in mut state.pans {
+        if pan.key == key {
+            pan.offset = ui.nonneg_f32(offset)
+            return
+        }
+    }
+    state.pans.push(Pan { key: key.clone(), offset: ui.nonneg_f32(offset) })
+}
+
+priv fn toggle_wrap(mut state: Timeline, key: BlockKey) {
+    let next: Vec<BlockKey> = []
+    for old in state.unwrapped { if key != old { next.push(old.clone()) } }
+    if next.len() == state.unwrapped.len() { next.push(key.clone()) }
+    state.unwrapped = move next
+    set_pan(mut state, key, 0.0)
+}
+
+priv fn activate(mut state: Timeline, src: TimelineSource, row: Row, action: Action) -> Option<raktar_view.ViewIntent> {
+    let key = src.timeline.key
+    match action {
+        .Toggle => state.toggle(src, row.record.toggle.clone()?),
+        .Sender => state.toggle_sender(src, row.id),
+        .More => switch_id(mut state.expanded, row.id),
+        .Select => select_text(mut state, row),
+        .Jump => return row.jump.clone(),
+        .Diff(i) => {
+            if i < row.files.len() { return .Some(row.files[i].intent.clone()) }
+        },
+        .Link(i) => {
+            if i < row.document.links.len() { return row.document.links[i].intent.clone() }
+        },
+        .Copy => return .Some(.Copy { target: message_target(key, row), text: row.copy.clone()? }),
+        .Wrap(i) | .Code(i) => {
+            if i >= row.document.blocks.len() || !(row.document.blocks[i].kind is .Code) { return .None }
+            if action is .Code(_) {
+                return .Some(.Copy { target: block_target(key, row.id, i), text: row.document.blocks[i].code.clone() })
+            }
+            toggle_wrap(mut state, BlockKey { row: row.id.clone(), block: i })
+        },
+        .Pan { block, offset } => {
+            if block < row.document.blocks.len() { set_pan(mut state, BlockKey { row: row.id.clone(), block }, offset) }
+        },
+    }
+    .None
+}
+
+pub fn Timeline.handle(mut state: Timeline, src: TimelineSource, move event: TimelineEvent) -> Option<raktar_view.ViewIntent> {
+    if !current(state, src) { return .None }
+    match move event {
+        .Rename(id) if id == state.epoch => state.begin_rename(src),
+        .Edit { epoch, event: edit } if epoch == state.epoch => {
+            if edit is .Blur { state.blur = state.editor.active }
+            else { return state.edit(src, move edit) }
+        },
+        .FinishBlur { epoch, button } if epoch == state.epoch && state.blur => {
+            return state.edit(src, if button { .Cancel } else { .Blur })
+        },
+        .Activate { revision, action } => {
+            state.refresh(src)
+            for i in 0..state.rows.len() {
+                if state.rows[i].revision == revision {
+                    let target = state.rows[i].clone()
+                    return activate(mut state, src, target, action)
+                }
+            }
+        },
+        .Select { revision, spec, input } => return selection_input(mut state, revision, spec, input),
+        .Older { epoch, trigger } if epoch == state.epoch => return state.load(src, trigger),
+        .End(id) if id == state.epoch => state.to_end(),
+        .Scroll { epoch, request } if epoch == state.epoch => scroll_step(mut state, request.step),
+        _ => (),
+    }
+    .None
+}

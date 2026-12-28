@@ -1,0 +1,96 @@
+namespace raktar_ui_timeline
+
+test "a completed thread read opens from the named title and keeps a separate detail control" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 420.0, 500.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    add_target(mut app.src)?
+    add_item(mut app.src, 2, "command", "show_thread")?
+    app.src.reads = [ThreadRead {
+        item_id: "i2", key: raktar_view.ThreadKey { environment_id: "local", thread_id: "other" },
+    }]
+    refresh(mut scene, mut app)
+    let read = row(app, 2)
+    assert scene.a11y.speak(read.child("jump")).contains("Research")
+    click(mut scene, mut app, read.child("jump"))
+    assert app.sent.len() == 1 && app.sent[0] is .Navigate { route: .Thread { thread_id: "other", .. }, .. }
+    click(mut scene, mut app, read.child("control").child("toggle"))
+    assert app.state.rows[2].open
+}
+
+priv fn answer(text: str) -> Window fails { std.json.Bad } {
+    let app = Window { src: running()?, palette: raktar_ui_base.dark() }
+    add_item(mut app.src, 2, "assistant", text)?
+    end_run(mut app.src)
+    app
+}
+
+priv fn block_id(app: Window) -> ui.Id {
+    row(app, 1).child("body").child("text").child("block-0")
+}
+
+test "a focused Markdown link names and opens its real destination" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 560.0, 420.0)
+    defer scene.close()
+    let app = answer("[safe.example](https://actual.example)")?
+    refresh(mut scene, mut app)
+    let link = block_id(app).child("line-0").child("link-0")
+    send(mut scene, mut app, .Focus { id: link })
+    assert shows(scene, root(), "https://actual.example")
+    assert scene.a11y.speak(link).contains("https://actual.example")
+    key(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && app.sent[0] == .OpenWeb("https://actual.example")
+}
+
+test "a file link opens the selected line and an inert link sends nothing" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 530.0, 450.0)
+    defer scene.close()
+    let app = answer("[source](src/app.rs#L4) [mail](mailto:test@example.org)")?
+    refresh(mut scene, mut app)
+    let line = block_id(app).child("line-0")
+    click(mut scene, mut app, line.child("link-0"))
+    assert app.sent.len() == 1 && app.sent[0] is .OpenPreview { target: raktar_view.PathReference { line: .Some(4), .. }, .. }
+    click(mut scene, mut app, line.child("link-2"))
+    assert app.sent.len() == 1
+}
+
+test "the code toolbar wraps long lines and copies only the block content" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 350.0, 600.0)
+    defer scene.close()
+    let code = "let counter = compute_value(first_parameter, second_parameter, third_parameter)"
+    let app = answer("```rust title=sample.rs\n$code\n```")?
+    refresh(mut scene, mut app)
+    let block = block_id(app)
+    assert shows(scene, block, "sample.rs") && scene.rect_of(block.child("line-1")).is_some()
+    click(mut scene, mut app, block.child("tools").child("wrap"))
+    assert scene.rect_of(block.child("line-1")) is .None && shows(scene, block, "Scroll right")
+    click(mut scene, mut app, block.child("tools").child("copy"))
+    assert app.sent.len() == 1 && app.sent[0] is .Copy { text, .. } && text == code
+    click(mut scene, mut app, block.child("tools").child("wrap"))
+    assert scene.rect_of(block.child("line-1")).is_some()
+}
+
+test "a wide table scrolls inside its own box" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 330.0, 520.0)
+    defer scene.close()
+    let app = answer("| Left | Right |\n| --- | --- |\n| This is a wide table with a long first cell | tail |")?
+    refresh(mut scene, mut app)
+    let table = block_id(app)
+    let offset = app.state.metrics.offset
+    click(mut scene, mut app, table.child("pan").child("right"))
+    assert app.state.metrics.offset == offset && shows(scene, table, "tail")
+}
+
+test "the open sender control navigates to the sending thread" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 390.0, 480.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    add_target(mut app.src)?
+    app.src.timeline.items[0].body.maker = .Agent
+    app.src.timeline.items[0].body.sending_thread_id = .Some("other")
+    refresh(mut scene, mut app)
+    let first = row(app, 0)
+    click(mut scene, mut app, first.child("sender"))
+    click(mut scene, mut app, first.child("jump"))
+    assert app.sent.len() == 1 && app.sent[0] is .Navigate { route: .Thread { thread_id: "other", .. }, .. }
+}

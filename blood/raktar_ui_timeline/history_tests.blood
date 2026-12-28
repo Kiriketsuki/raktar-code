@@ -1,0 +1,158 @@
+namespace raktar_ui_timeline
+
+test "one top request blocks both triggers and only a manual retry follows a failure" {
+    let src = sample()
+    src.older = .Some("one")
+    src.generation = 4
+    let state = project(src)
+    let request = state.load(src, .NearTop)
+    assert request == .Some(.LoadHistory { key: src.timeline.key.clone(), token: "one", generation: 4 })
+    assert state.load(src, .Button) is .None && state.load(src, .NearTop) is .None
+    state.refresh(src)
+    assert state.history is .Loading { .. }
+    state.failed(src, "one", 4, "Offline")
+    assert state.history is .Failed { reason: "Offline", .. }
+    assert state.load(src, .NearTop) is .None && state.load(src, .Button) == request
+}
+
+test "a history page keeps newer duplicates and removes the control after the last page" {
+    let src = sample()
+    src.older = .Some("one")
+    add_item(mut src, 2, "user", "live")?
+    let state = project(src)
+    let _ = state.load(src, .Button)
+    let page = sample()
+    add_item(mut page, 2, "user", "stale")?
+    add_item(mut page, 1, "user", "older")?
+    assert state.prepend(mut src, page.timeline, "one", 0, .Some("next"))
+    assert state.rows.len() == 2 && state.rows[0].record.item_id == "i1"
+    assert state.rows[1].document.plain() == "live" && src.older == .Some("next")
+    let _ = state.load(src, .NearTop)
+    assert state.prepend(mut src, sample().timeline, "next", 0, .None)
+    assert state.history is .Hidden && state.rows.len() == 2 && src.older is .None
+}
+
+test "a stale reply cannot replace a newer snapshot or a different thread" {
+    let src = sample()
+    src.older = .Some("cursor")
+    let state = project(src)
+    let _ = state.load(src, .Button)
+    let page = sample()
+    add_item(mut page, 1, "user", "ignored")?
+    src.generation += 1
+    assert !state.prepend(mut src, page.timeline, "cursor", 0, .None)
+    state.refresh(src)
+    let _ = state.load(src, .Button)
+    assert !state.prepend(mut src, sample("t", "remote").timeline, "cursor", 1, .None)
+    assert !state.prepend(mut src, sample("other").timeline, "cursor", 1, .None)
+    assert !state.prepend(mut src, page.timeline, "wrong", 1, .None)
+    state.failed(src, "cursor", 0, "late")
+    assert state.history is .Loading { .. } && state.rows.is_empty()
+}
+
+test "streamed text replaces one keyed row and UTF16 gaps request a snapshot" {
+    let src = running()?
+    add_item(mut src, 2, "assistant", "Hi")?
+    src.timeline.items[1].body.streaming = .Some(true)
+    let state = project(src)
+    let id = state.rows[2].id.clone()
+    let chunk = raktar_view.TextChunk { thread_id: "t", item_id: "i2", offset: 2, text: " **world**" }
+    assert state.stream(mut src, chunk) is .None
+    assert state.rows.len() == 3 && state.rows[2].id == id && state.rows[2].time.is_empty()
+    assert state.rows[2].document.plain() == "Hi world"
+    assert state.stream(mut src, chunk) == .Some(.RefreshThread(src.timeline.key.clone()))
+    assert state.syncing && state.rows[2].document.plain() == "Hi world"
+    src.generation += 1
+    src.timeline.items[1].body.streaming = .Some(false)
+    end_run(mut src)
+    state.refresh(src)
+    assert !state.syncing && state.rows[1].id == id && !state.rows[1].time.is_empty()
+}
+
+test "reasoning grows inside an open tool without resetting its fold" {
+    let src = running()?
+    add_item(mut src, 2, "reasoning", "Look")?
+    src.timeline.items[1].status = .Running
+    let state = project(src)
+    state.toggle(src, .Item("i2"))
+    let chunk = raktar_view.TextChunk { thread_id: "t", item_id: "i2", offset: 4, text: " here. More." }
+    assert state.stream(mut src, chunk) is .None
+    assert state.rows[2].open && state.rows[2].label == "Look here."
+    assert state.rows[2].document.plain() == "Look here. More."
+    let missing = chunk.clone()
+    missing.item_id = "missing"
+    assert state.stream(mut src, missing) is .Some(.RefreshThread(_))
+}
+
+test "follow releases in the end band and restarts only after leaving and returning" {
+    let state = project(sample())
+    assert state.memory.follow is .Following
+    state.release(true)
+    state.reached(true)
+    assert state.memory.follow is .Released(true) && !state.memory.follow.show_end_control()
+    state.reached(false)
+    assert state.memory.follow.show_end_control()
+    state.reached(true)
+    assert state.memory.follow is .Following
+    state.release(false)
+    state.to_end()
+    assert state.memory.follow is .Following
+}
+
+test "the last hundred visits retain open tools and positions by environment and thread" {
+    let src = running()?
+    add_item(mut src, 2, "command", "task")?
+    let state = project(src)
+    state.toggle(src, .Item("i2"))
+    state.release(false)
+    state.memory.offset = 80
+    state.refresh(sample("t", "remote"))
+    assert state.memory.follow is .Following && state.memory.open_folds.is_empty()
+    state.refresh(src)
+    assert state.memory.follow is .Released(false) && state.memory.offset == 80
+    assert state.rows[2].open
+    for n in 0..101 { state.refresh(sample("$n")) }
+    assert state.cache.entries.len() == 100
+    state.refresh(src)
+    assert state.memory.follow is .Following && !state.rows[2].open
+}
+
+test "a new presented run closes only the primary fold even across a visit" {
+    let src = running()?
+    add_item(mut src, 2, "command", "first")?
+    end_run(mut src)
+    let state = project(src)
+    state.toggle(src, .Run("r"))
+    state.toggle(src, .Item("i2"))
+    state.refresh(sample("other"))
+    src.timeline.runs.push(std.json.decode(RUN)?)
+    src.timeline.runs[1].ordinal = 2
+    src.timeline.runs[1].run_id = "new"
+    state.refresh(src)
+    assert !state.rows[1].open && state.memory.open_folds.contains(.Item("i2"))
+}
+
+test "composer keys respect caret scrolling modifiers composition and held page keys" {
+    let src = sample()
+    src.older = .Some("page")
+    let state = project(src)
+    let keys = raktar_view.TimelineKeys { composer_focused: true, empty: false }
+    assert state.composer_key(src, .Home, keys) is .None && state.memory.follow is .Following
+    keys.can_scroll_up = true
+    assert state.composer_key(src, .PageUp, keys) is .None && state.memory.follow is .Following
+    keys.can_scroll_up = false
+    keys.modified = true
+    let _ = state.composer_key(src, .PageUp, keys)
+    keys.modified = false
+    keys.composing = true
+    let _ = state.composer_key(src, .PageUp, keys)
+    assert state.memory.follow is .Following
+    keys.composing = false
+    keys.held_ms = 800
+    let _ = state.composer_key(src, .PageUp, keys)
+    assert state.memory.follow is .Released(_)
+    keys.empty = true
+    assert state.composer_key(src, .Home, keys) is .Some(.LoadHistory { token: "page", .. })
+    let _ = state.composer_key(src, .End, keys)
+    assert state.memory.follow is .Following
+}

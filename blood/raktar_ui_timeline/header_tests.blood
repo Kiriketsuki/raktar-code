@@ -1,0 +1,55 @@
+namespace raktar_ui_timeline
+
+test "a server title replaces the header and invalidates an old editor" {
+    let src = sample()
+    let state = project(src)
+    assert state.title == "Review"
+    state.begin_rename(src)
+    assert state.editor.active && state.editor.field.selected() == "Review"
+    src.title = "Changed elsewhere"
+    state.refresh(src)
+    assert !state.editor.active && state.title == src.title
+    assert state.edit(src, .Accept) is .None
+}
+
+test "rename sends one trimmed command and keeps the live title until the server updates it" {
+    let src = sample()
+    let state = project(src)
+    state.begin_rename(src)
+    state.editor.field.set("  New name \n")
+    assert state.edit(src, .Accept) is .Some(.Dispatch(raktar_view.ServerCommand {
+        environment_id: "local", body: .RenameThread { thread_id: "t", title: "New name" }, .. }))
+    assert state.edit(src, .Blur) is .None && state.title == "Review"
+    let ticket = state.rename_ticket
+    assert state.rename_reply(ticket, .Some("Offline")) is .Some(.Notify(n)) && n.message.contains("Offline")
+    assert state.rename_reply(ticket, .Some("Late")) is .None && state.title == "Review"
+}
+
+test "blank rename warns while unchanged text and cancellation send nothing" {
+    let src = sample()
+    let state = project(src)
+    state.begin_rename(src)
+    state.editor.field.set(" \t\n ")
+    assert state.edit(src, .Accept) is .Some(.Notify(n)) && n.message.contains("blank")
+    state.begin_rename(src)
+    state.editor.field.set(" Review ")
+    assert state.edit(src, .Accept) is .None
+    state.begin_rename(src)
+    state.editor.field.set("Discard me")
+    assert state.edit(src, .Cancel) is .None && !state.editor.active && state.title == src.title
+}
+
+test "a change of scope or machine cannot dispatch a rename from an old field" {
+    let src = sample()
+    let state = project(src)
+    state.begin_rename(src)
+    state.editor.field.set("Invalid")
+    src.machine.scopes = .Some([])
+    assert state.edit(src, .Accept) is .None
+    state.begin_rename(src)
+    assert !state.editor.active
+    src.machine.scopes = .Some([raktar_view.STATE_OPERATE])
+    src.machine.environment_id = "elsewhere"
+    state.begin_rename(src)
+    assert !state.editor.active
+}

@@ -2,6 +2,13 @@ namespace raktar_checks
 
 // Each fixture starts the compiler with an empty store. A busy host can take over 15 seconds.
 const CHECK_LIMIT_NS: u64 = 45_000_000_000
+const STORE_PREFIX: str = "workspace-guard"
+const CASE_DIR_ROOT: str = "cases"
+
+priv struct CompilerStore {
+    base: str,
+    next: u64 = 0,
+}
 
 priv struct Sample {
     name: str,
@@ -79,15 +86,22 @@ priv fn run_compiler(base: str, root: str, args: Vec<str>) -> std.sys.Output
     std.sys.Process.run_status(cmd)?
 }
 
-priv fn collect_evidence(base: str, samples: Vec<Sample>) -> Evidence
+priv fn collect_evidence(base: str, root: str, samples: Vec<Sample>) -> Evidence
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    let root = "$base/workspace"
     stage(root, samples)?
     let output = run_compiler(base, root, ["check"])?
     let resolved: Option<std.Result<(), Violation>> = if output.status is .Code { code: 0 } {
         .Some(try inspect_resolved(base, root))
     } else { .None }
     Evidence { output, inspection: try inspect(root), resolved }
+}
+
+priv fn with_compiler_store<T>(run: (mut CompilerStore) -> T fails E) -> T
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, E } {
+    let temp = std.r#test.TempDir.with_prefix(STORE_PREFIX)?
+    let store = CompilerStore { base: temp.path() }
+    defer std.r#test.TempDir.close(move temp)?
+    run(mut store)?
 }
 
 priv fn check_diagnostic(output: std.sys.Output, expected: Expectation) needs { std.r#test.Asserts } {
@@ -105,13 +119,14 @@ priv fn check_diagnostic(output: std.sys.Output, expected: Expectation) needs { 
     }
 }
 
-priv fn verify_case(samples: Vec<Sample>, expected: Expectation) -> Evidence
+priv fn verify_case_in(mut store: CompilerStore, samples: Vec<Sample>, expected: Expectation) -> Evidence
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
-    let temp = std.r#test.TempDir.with_prefix("workspace-guard")?
-    // Close the store before propagating a staging error or asserting a diagnostic.
-    let outcome = try collect_evidence(temp.path(), samples)
-    std.r#test.TempDir.close(move temp)?
-    let evidence = match outcome {
+    let index = store.next
+    store.next += 1
+    let root = "${store.base}/$CASE_DIR_ROOT/case-$index"
+    std.sys.Fs.make_dir_all(root)?
+    defer std.sys.Fs.remove_tree(root)?
+    let evidence = match try collect_evidence(store.base, root, samples) {
         .Ok(result) => result,
         .Err(error) => {
             std.r#test.fail_msg("The compiler fixture failed. ${std.text.show(error)}")
@@ -126,4 +141,9 @@ priv fn verify_case(samples: Vec<Sample>, expected: Expectation) -> Evidence
         std.r#test.fail_msg("The compiler report failed. ${std.text.show(error)}")
     }
     evidence
+}
+
+priv fn verify_case(samples: Vec<Sample>, expected: Expectation) -> Evidence
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    with_compiler_store { mut store => verify_case_in(mut store, samples, expected)? }?
 }

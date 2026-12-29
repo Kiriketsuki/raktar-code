@@ -80,18 +80,25 @@ priv fn rebase_arguments(mut save: ProviderSave, edit: ProviderSave, current: Ag
 priv fn rebase_variables(mut save: ProviderSave, edit: ProviderSave, current: Agent, versions: ProfileRevision) {
     let profile = versions.clone()
     let lists = current.lists.clone()
-    if save.variables.ticket != NO_WRITE {
-        apply_variables(mut lists, mut profile, save.variables.ticket, save, true)
+    let prior = save.variables.ticket
+    if prior != NO_WRITE {
+        apply_variables(mut lists, mut profile, prior, save, true)
     }
     apply_variables(mut lists, mut profile, edit.variables.ticket, edit, false)
     save.variables = carried_rows(profile.variables, edit.variables)
     save.lists.variables = move lists.variables
-    save.held.clear()
+    let held: Vec<u64> = []
     save.changed_flags = edit.changed_flags.clone()
     for row in profile.variables {
-        if !edit.variables.ids.contains(row.id) || edit.held.contains(row.id) { save.held.push(row.id) }
-        else if edit.private_rows.contains(row.id) { save.private_rows.push(row.id) }
+        if edit.held.contains(row.id) { held.push(row.id) }
+        else if edit.variables.ids.contains(row.id) {
+            if edit.private_rows.contains(row.id) { save.private_rows.push(row.id) }
+        } else if prior != NO_WRITE && row.accepted_seq == prior && !save.held.contains(row.id) {
+            // This save can confirm an earlier value without accepting a later refused flag.
+            save.variables.carried.push(row)
+        } else { held.push(row.id) }
     }
+    save.held = move held
 }
 
 priv fn rebase_write(s: Settings, i: u64, edit: ProviderSave) -> ProviderSave {

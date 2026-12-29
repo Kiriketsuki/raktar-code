@@ -77,7 +77,10 @@ priv fn variable_echo(s: Settings, target: str, profile: ProfileRevision,
             if save.lists.variables[i].name != value.name || profile.retired.contains(id) || save.held.contains(id) {
                 continue
             }
-            let .Some(row) = echoed_row(profile.variables, id, save.sent_rev, save.variables.ticket) else { continue }
+            let version = sent_version(save.variables, id, save.sent_rev, save.variables.ticket)
+            let .Some(row) = echoed_row(profile.variables, id, version.confirmed_rev, version.accepted_seq) else {
+                continue
+            }
             // A later edit can share the name without matching the fields the server just confirmed.
             if save.lists.variables[i] == value { exact = .Some(row) }
             else { named = .Some(RowVersion { id, confirmed_rev: profile.confirmed_rev }) }

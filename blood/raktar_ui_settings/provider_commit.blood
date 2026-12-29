@@ -4,6 +4,12 @@ priv struct SentRows {
     ticket: u64 = NO_WRITE,
     ids: Vec<u64> = [],
     removed: Vec<u64> = [],
+    carried: Vec<RowVersion> = [],
+}
+
+priv fn sent_version(sent: SentRows, id: u64, revision: u64, ticket: u64) -> RowVersion {
+    if row_at(sent.carried, id) is .Some(i) { return sent.carried[i] }
+    RowVersion { id, confirmed_rev: revision, accepted_seq: ticket }
 }
 
 @derive(Copy)
@@ -38,10 +44,11 @@ priv fn resolved_rows(current: Vec<RowVersion>, retired: Vec<u64>, sent: SentRow
     let result: Vec<RowSource> = []
     for i in 0..current.len() {
         let row = current[i]
-        if may_apply(row, sent_rev, req_seq) && !held.contains(row.id) {
+        let version = sent_version(sent, row.id, sent_rev, req_seq)
+        if may_apply(row, version.confirmed_rev, version.accepted_seq) && !held.contains(row.id) {
             if sent.removed.contains(row.id) { continue }
             if submitted_index(sent.ids, row.id) is .Some(index) {
-                let next = RowVersion { id: row.id, confirmed_rev: row.confirmed_rev, accepted_seq: req_seq }
+                let next = RowVersion { id: row.id, confirmed_rev: row.confirmed_rev, accepted_seq: version.accepted_seq }
                 result.push(RowSource { row: next, index, submitted: true })
                 continue
             }
@@ -51,7 +58,7 @@ priv fn resolved_rows(current: Vec<RowVersion>, retired: Vec<u64>, sent: SentRow
     for i in 0..sent.ids.len() {
         let id = sent.ids[i]
         if retired.contains(id) || held.contains(id) || row_at(current, id) is .Some(_) { continue }
-        let row = RowVersion { id, confirmed_rev: sent_rev, accepted_seq: req_seq }
+        let row = sent_version(sent, id, sent_rev, req_seq)
         result.push(RowSource { row, index: i, submitted: true })
     }
     result
@@ -95,7 +102,7 @@ priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: Profi
 }
 
 priv fn carried_rows(rows: Vec<RowVersion>, sent: SentRows) -> SentRows {
-    let next = SentRows { ticket: sent.ticket, removed: sent.removed.clone() }
+    let next = SentRows { ticket: sent.ticket, removed: sent.removed.clone(), carried: sent.carried.clone() }
     for row in rows { next.ids.push(row.id) }
     next
 }

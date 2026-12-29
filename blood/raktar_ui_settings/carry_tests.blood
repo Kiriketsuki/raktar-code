@@ -1,0 +1,278 @@
+namespace raktar_ui_settings
+
+priv fn carry_pair(orchid: str = "dawn", lily: str = "cloud") -> Server {
+    let local = server()
+    local.agent.lists.variables = [
+        .{ name: "ORCHID", sensitive: false, value: orchid.clone() },
+        .{ name: "LILY", sensitive: false, value: lily.clone() },
+    ]
+    local
+}
+
+priv fn check_carried_pair(app: Fixture, index: u64, orchid: str, lily: str) {
+    assert app.sent.len() > index
+    let .SaveProviderConfig { config } = provider_config(app, index).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 2
+    let first = config.variables[0]
+    let second = config.variables[1]
+    assert first.name == "ORCHID" && !first.sensitive && !first.redacted && first.value == .Some(orchid.clone())
+    assert second.name == "LILY" && !second.sensitive && !second.redacted && second.value == .Some(lily.clone())
+}
+
+priv fn start_carry(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, close: bool = false) {
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "rose-73")
+    activate(mut scene, mut app, "sensitive-0")
+    submit_field(mut scene, mut app, "value-1", "snow")
+    assert app.sent.len() == 2
+    check_carried_pair(app, 0, "rose-73", "cloud")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables[0].sensitive && config.variables[0].value == .Some("rose-73")
+    if close {
+        press(mut scene, mut app, .Escape)
+        assert !app.screen.modal.open && app.sent.len() == 3 && app.sent[2].intent == .CloseSettings
+    }
+}
+
+priv fn refuse_flag(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    let at = app.sent.len()
+    finish(mut scene, mut app, 1, .Failed("Refused rose-73."))
+    assert app.sent.len() == at + 1
+    check_carried_pair(app, at, "rose-73", "snow")
+    assert app.screen.notices().len() == 1
+    assert app.screen.notices()[0].message.contains("sensitive")
+    assert !app.screen.notices()[0].message.contains("rose-73")
+}
+
+priv fn check_refused_draft(scene: ui.Scene<SettingsEvent>, app: Fixture) {
+    assert app.screen.variable_sensitive(0) && !speaks(scene, app, "value-0", "rose-73")
+    assert speaks(scene, app, "variable-error", "sensitive") && speaks(scene, app, "value-1", "snow")
+}
+
+priv fn reopen_pair(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, orchid: str, lily: str) {
+    assert !app.screen.modal.open
+    app.screen.open(opener(), composer(), .Some("local"))
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "name-0", "ORCHID") && speaks(scene, app, "name-1", "LILY")
+    assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", orchid)
+    assert !app.screen.variable_sensitive(1) && speaks(scene, app, "value-1", lily)
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+}
+
+@derive(Copy, Eq)
+priv enum PlainReply { BeforeFlag, BeforeSibling, AfterSibling }
+
+priv fn accepted_carry(order: PlainReply, close: bool = false, reject_plain: bool = false) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_carry(mut scene, mut app, close)
+    let index = app.sent.len()
+    if order == .BeforeFlag { finish(mut scene, mut app, 0, .Saved) }
+    refuse_flag(mut scene, mut app)
+    let result: Outcome = if reject_plain { .Failed("Earlier edit failed.") } else { .Saved }
+    if order == .BeforeSibling { finish(mut scene, mut app, 0, result.clone()) }
+    finish(mut scene, mut app, index, .Saved)
+    if order == .AfterSibling { finish(mut scene, mut app, 0, move result) }
+    if close { reopen_pair(mut scene, mut app, "rose-73", "snow") }
+    else { check_refused_draft(scene, app) }
+    activate(mut scene, mut app, "add-argument")
+    assert app.sent.len() == index + 2
+    check_carried_pair(app, index + 1, "rose-73", "snow")
+}
+
+test "a sibling success keeps the carried plain edit in the next save without a profile update" {
+    accepted_carry(.AfterSibling)
+}
+
+test "reopening without a profile update shows both values after the sibling succeeds first" {
+    accepted_carry(.AfterSibling, true)
+}
+
+test "a plain success before the flag refusal preserves both values and the refused draft" {
+    accepted_carry(.BeforeFlag)
+    accepted_carry(.BeforeFlag, true)
+}
+
+test "a plain success between the refusal and sibling reply preserves both values" {
+    accepted_carry(.BeforeSibling)
+    accepted_carry(.BeforeSibling, true)
+}
+
+test "an earlier plain refusal before the sibling success cannot erase the carried edit" {
+    accepted_carry(.BeforeSibling, false, true)
+    accepted_carry(.BeforeSibling, true, true)
+}
+
+test "an earlier plain refusal after the sibling success cannot undo the full save" {
+    accepted_carry(.AfterSibling, false, true)
+    accepted_carry(.AfterSibling, true, true)
+}
+
+priv fn failed_carry(accepted: bool, plain_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_carry(mut scene, mut app, true)
+    refuse_flag(mut scene, mut app)
+    let result: Outcome = if accepted { .Saved } else { .Failed("Plain edit failed.") }
+    if plain_first { finish(mut scene, mut app, 0, result.clone()) }
+    finish(mut scene, mut app, 3, .Failed("Sibling edit failed."))
+    if !plain_first { finish(mut scene, mut app, 0, move result) }
+    let orchid = if accepted { "rose-73" } else { "dawn" }
+    reopen_pair(mut scene, mut app, orchid, "cloud")
+    activate(mut scene, mut app, "add-argument")
+    check_carried_pair(app, 4, orchid, "cloud")
+}
+
+test "a refused sibling alone cannot confirm the plain value that it carried" {
+    failed_carry(false, false)
+    failed_carry(false, true)
+}
+
+test "a refused sibling cannot undo a successful plain edit" {
+    failed_carry(true, false)
+    failed_carry(true, true)
+}
+
+test "the sibling echo cannot confirm a refused Sensitive flag" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_carry(mut scene, mut app)
+    refuse_flag(mut scene, mut app)
+    app.screen.observe([carry_pair("rose-73", "snow")])
+    redraw(mut scene, mut app)
+    check_refused_draft(scene, app)
+    finish(mut scene, mut app, 2, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    check_refused_draft(scene, app)
+    activate(mut scene, mut app, "add-argument")
+    check_carried_pair(app, 3, "rose-73", "snow")
+}
+
+test "a newer server value supersedes a carried plain edit before the sibling reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_carry(mut scene, mut app, true)
+    refuse_flag(mut scene, mut app)
+    app.screen.observe([carry_pair("outside")])
+    finish(mut scene, mut app, 3, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    reopen_pair(mut scene, mut app, "outside", "snow")
+    activate(mut scene, mut app, "add-argument")
+    check_carried_pair(app, 4, "outside", "snow")
+}
+
+priv fn check_stored_orchid(app: Fixture, index: u64) {
+    assert provider_config(app, index).body is .SaveProviderConfig { config } && config.variables.len() == 2 &&
+        config.variables[0].name == "ORCHID" && config.variables[0].sensitive &&
+        config.variables[0].redacted && config.variables[0].value is .None &&
+        config.variables[1].name == "LILY" && config.variables[1].value == .Some("snow")
+}
+
+test "a successful Sensitive change keeps the stored reference after the sibling and plain replies" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_carry(mut scene, mut app)
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 3
+    check_stored_orchid(app, 2)
+    finish(mut scene, mut app, 2, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", "rose-73")
+    assert app.screen.notices().is_empty()
+    activate(mut scene, mut app, "add-argument")
+    check_stored_orchid(app, 3)
+}
+
+test "a second queued save uses both accepted values before the first plain reply arrives" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_carry(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 2
+    refuse_flag(mut scene, mut app)
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.sent.len() == 4
+    check_carried_pair(app, 3, "rose-73", "snow")
+    assert provider_config(app, 3).body is .SaveProviderConfig { config } && !config.enabled
+    finish(mut scene, mut app, 3, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    check_refused_draft(scene, app)
+    activate(mut scene, mut app, "add-argument")
+    check_carried_pair(app, 4, "rose-73", "snow")
+}
+
+test "the latest of two pending plain edits survives a sibling success and reverse replies" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "early")
+    submit_field(mut scene, mut app, "value-0", "rose-73")
+    activate(mut scene, mut app, "sensitive-0")
+    submit_field(mut scene, mut app, "value-1", "snow")
+    assert app.sent.len() == 3
+    finish(mut scene, mut app, 2, .Failed("Refused."))
+    check_carried_pair(app, 3, "rose-73", "snow")
+    finish(mut scene, mut app, 3, .Saved)
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    check_refused_draft(scene, app)
+    activate(mut scene, mut app, "add-argument")
+    check_carried_pair(app, 4, "rose-73", "snow")
+}
+
+priv fn check_appended_orchid(app: Fixture, index: u64, lily: str = "snow") {
+    assert provider_config(app, index).body is .SaveProviderConfig { config } && config.variables.len() == 2 &&
+        config.variables[0].name == "LILY" && config.variables[0].value == .Some(lily.clone()) &&
+        config.variables[1].name == "ORCHID" && config.variables[1].value == .Some("rose-73") &&
+        !config.variables[1].sensitive && !config.variables[1].redacted
+}
+
+test "a queued sibling confirms a new plain row after the server refuses its initial empty value" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.variables = [.{ name: "LILY", sensitive: false, value: "cloud" }]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    focus(mut scene, mut app, "add-variable")
+    press(mut scene, mut app, .Enter)
+    focus(mut scene, mut app, "sensitive-1")
+    press(mut scene, mut app, .Space)
+    assert !app.screen.variable_sensitive(1) && app.sent.is_empty()
+    submit_field(mut scene, mut app, "name-1", "ORCHID")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Failed("Empty value refused."))
+    submit_field(mut scene, mut app, "value-1", "rose-73")
+    assert app.sent.len() == 2
+    check_appended_orchid(app, 1, "cloud")
+    focus(mut scene, mut app, "sensitive-1")
+    press(mut scene, mut app, .Space)
+    submit_field(mut scene, mut app, "value-0", "snow")
+    assert app.sent.len() == 3
+    press(mut scene, mut app, .Escape)
+    finish(mut scene, mut app, 2, .Failed("Refused."))
+    assert app.sent.len() == 5 && !app.screen.modal.open
+    check_appended_orchid(app, 4)
+    finish(mut scene, mut app, 4, .Saved)
+    finish(mut scene, mut app, 1, .Saved)
+    app.screen.open(opener(), composer(), .Some("local"))
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "value-0", "snow") && speaks(scene, app, "value-1", "rose-73")
+    assert !app.screen.variable_sensitive(1)
+    focus(mut scene, mut app, "add-argument")
+    press(mut scene, mut app, .Enter)
+    check_appended_orchid(app, 5)
+}

@@ -53,6 +53,7 @@ pub struct Link {
 pub struct Document {
     pub blocks: Vec<Block> = [],
     pub links: Vec<Link> = [],
+    pub has_thread_link: bool = false,
 }
 
 priv fn span_text(spans: Vec<Span>, links: Vec<Link>) -> str {
@@ -101,14 +102,17 @@ priv fn thread_link(src: TimelineSource, key: raktar_view.ThreadKey, words: str)
     link
 }
 
-priv fn destination(src: TimelineSource, address: str, words: str) -> Option<Link> {
+priv fn destination(mut doc: Document, src: TimelineSource, address: str, words: str) -> Option<Link> {
     let label = if words.is_empty() { address.clone() } else { words.clone() }
     match raktar_view.classify_link(address, src.machine.windows) {
         .Text => .None,
         .Inert => .Some(Link { words: label, hint: address.clone() }),
         .Web(url) => .Some(Link { words: label, hint: url.clone(), intent: .Some(.OpenWeb(url.clone())) }),
         .File(path) => .Some(path_link(src, path, words)),
-        .Thread(key) => .Some(thread_link(src, key, label)),
+        .Thread(key) => {
+            doc.has_thread_link = true
+            .Some(thread_link(src, key, label))
+        },
     }
 }
 

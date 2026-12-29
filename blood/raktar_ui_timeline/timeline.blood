@@ -18,6 +18,19 @@ pub struct TimelineSource {
 }
 
 @derive(Eq)
+priv struct DocumentSource {
+    text: str,
+    user: bool,
+}
+
+@derive(Eq)
+priv struct CatalogTitle {
+    environment_id: str,
+    thread_id: str,
+    title: str,
+}
+
+@derive(Eq)
 pub struct Row {
     pub id: str,
     pub record: raktar_view.TimelineRow,
@@ -33,6 +46,7 @@ pub struct Row {
     pub jump: Option<raktar_view.ViewIntent> = .None,
     pub files: Vec<raktar_view.ChangedFile> = [],
     pub details: Vec<str> = [],
+    priv document_source: Option<DocumentSource> = .None,
     priv revision: u64 = 0,
 }
 
@@ -97,6 +111,8 @@ pub struct Timeline {
     priv epoch: u64 = 0,
     priv view: Viewport = Viewport {},
     priv selection: Option<Selection> = .None,
+    priv catalog_titles: Option<Vec<CatalogTitle>> = .None,
+    priv markdown_parses: u64 = 0,
 }
 
 pub fn Timeline.new() -> Timeline { Timeline {} }
@@ -133,6 +149,7 @@ pub fn Timeline.leave(mut state: Timeline) {
     let next = Timeline {
         cache: move state.cache, visits: move state.visits, serial: state.serial,
         rename_ticket: state.rename_ticket, epoch: state.epoch.wrapping_add(1),
+        markdown_parses: state.markdown_parses,
     }
     next.view.cancel = state.view.cancel || !state.view.pressed.is_none()
     next.view.recover = if state.view.focused.is_none() { state.view.recover } else { state.view.focused }

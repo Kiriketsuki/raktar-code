@@ -1,0 +1,134 @@
+namespace raktar_ui_timeline
+
+test "has_thread_link tracks only real thread links across inline and table forms" {
+    let src = sample()
+    add_target(mut src)?
+    assert !markdown("Plain text", src, false).has_thread_link
+    assert !markdown("[site](https://real.example) https://bare.example [mail](mailto:a@b.com)", src, false).has_thread_link
+    assert !markdown("`src/main.rs:12` /tmp/report.md [guide](docs/guide.md)", src, false).has_thread_link
+    assert !markdown("```text\n[t](raktar://thread/local/other)\n```", src, false).has_thread_link
+    assert !markdown("[bad](raktar://thread/local/other?x=1)", src, false).has_thread_link
+    assert !markdown("![[t](raktar://thread/local/other)](https://img.example)", src, false).has_thread_link
+    assert markdown("[t](raktar://thread/local/other)", src, false).has_thread_link
+    assert markdown("[t](raktar://thread/local/missing)", src, false).has_thread_link
+    assert markdown("[t](raktar://thread/remote/other)", src, false).has_thread_link
+    assert markdown("| A |\n|---|\n| [t](raktar://thread/local/other) |", src, false).has_thread_link
+}
+
+test "unchanged web and file link messages perform zero redundant parses" {
+    let src = running()?
+    add_item(mut src, 2, "assistant", "See [docs](https://real.example) and https://bare.example")?
+    add_item(mut src, 3, "assistant", "Edit `src/one/name.rs:2`, `src/two/name.rs:3`, /tmp/report.md, and [guide](docs/guide.md)")?
+    add_item(mut src, 4, "assistant", "Chunk")?
+    src.timeline.items[3].status = .Running
+    src.timeline.items[3].body.streaming = .Some(true)
+    let state = project(src)
+    assert state.markdown_parses == 4
+    let web_rev = state.rows[2].revision
+    let file_rev = state.rows[3].revision
+    assert !state.rows[2].document.has_thread_link && !state.rows[3].document.has_thread_link
+    assert state.rows[3].document.links[0].words == "one/name.rs:2"
+    assert state.rows[3].document.links[1].words == "two/name.rs:3"
+    src.timeline.now += 5_000
+    state.refresh(src)
+    assert state.markdown_parses == 4
+    let delta = raktar_view.TextChunk { thread_id: "t", item_id: "i4", offset: 5, text: " more" }
+    assert state.stream(mut src, delta) is .None
+    assert state.markdown_parses == 5
+    add_target(mut src)?
+    state.refresh(src)
+    assert state.markdown_parses == 5
+    assert state.rows[2].revision == web_rev && state.rows[3].revision == file_rev
+    assert state.rows[2].document.links[0].intent == .Some(.OpenWeb("https://real.example"))
+    src.machine.windows = true
+    state.refresh(src)
+    assert state.markdown_parses == 9
+}
+
+test "thread link messages cache until catalog thread titles or availability change" {
+    let src = running()?
+    add_target(mut src)?
+    add_item(mut src, 2, "assistant", "[site](https://real.example)")?
+    add_item(mut src, 3, "assistant", "`src/main.rs:12`")?
+    add_item(mut src, 4, "assistant", "[fallback](raktar://thread/local/other)")?
+    let state = project(src)
+    assert state.markdown_parses == 4
+    assert state.rows[4].document.has_thread_link && state.rows[4].document.links[0].words == "Research"
+    src.timeline.now += 1_000
+    state.refresh(src)
+    assert state.markdown_parses == 4
+    src.timeline.catalogs[0].threads[0].run_started = .Some(2_000)
+    state.refresh(src)
+    assert state.markdown_parses == 4
+    src.timeline.catalogs[0].threads[0].record.title = "Design"
+    state.refresh(src)
+    assert state.markdown_parses == 5 && state.rows[4].document.links[0].words == "Design"
+    assert state.rows[4].document.links[0].intent is .Some(.Navigate { route: .Thread { thread_id: "other", .. }, .. })
+    src.timeline.catalogs.clear()
+    state.refresh(src)
+    assert state.markdown_parses == 6 && state.rows[4].document.links[0].words == "fallback"
+    assert state.rows[4].document.links[0].intent is .None && state.rows[4].document.links[0].hint.contains("no longer")
+    src.timeline.now += 1_000
+    state.refresh(src)
+    assert state.markdown_parses == 6
+    add_target(mut src)?
+    src.timeline.catalogs[0].threads[0].record.title = "Restored"
+    state.refresh(src)
+    assert state.markdown_parses == 7 && state.rows[4].document.links[0].words == "Restored"
+    assert state.rows[4].document.links[0].intent is .Some(.Navigate { route: .Thread { thread_id: "other", .. }, .. })
+}
+
+test "open reasoning rows cache markdown and update on streaming and thread link changes" {
+    let src = running()?
+    add_target(mut src)?
+    let text = "First sentence. Check [docs](https://real.example) and `src/main.rs:8`"
+    add_item(mut src, 2, "reasoning", text)?
+    src.timeline.items[1].status = .Running
+    add_item(mut src, 3, "assistant", "Middle")?
+    add_item(mut src, 4, "reasoning", "See [fallback](raktar://thread/local/other)")?
+    add_item(mut src, 5, "assistant", "Reply")?
+    src.timeline.items[4].status = .Running
+    src.timeline.items[4].body.streaming = .Some(true)
+    let state = project(src)
+    assert state.markdown_parses == 3
+    state.toggle(src, .Item("i2"))
+    assert state.markdown_parses == 4 && !state.rows[2].document.has_thread_link
+    assert state.rows[2].document.links.len() == 2
+    state.toggle(src, .Item("i4"))
+    assert state.markdown_parses == 5 && state.rows[4].document.has_thread_link
+    assert state.rows[4].document.links[0].words == "Research"
+    src.timeline.now += 1_000
+    state.refresh(src)
+    assert state.markdown_parses == 5
+    let reply_chunk = raktar_view.TextChunk { thread_id: "t", item_id: "i5", offset: 5, text: " more" }
+    assert state.stream(mut src, reply_chunk) is .None
+    assert state.markdown_parses == 6
+    let thought_chunk = raktar_view.TextChunk { thread_id: "t", item_id: "i2", offset: text.len(), text: " Added **detail**." }
+    assert state.stream(mut src, thought_chunk) is .None
+    assert state.markdown_parses == 7 && state.rows[2].document.plain().contains("Added detail.")
+    src.timeline.catalogs[0].threads[0].record.title = "Architecture"
+    state.refresh(src)
+    assert state.markdown_parses == 8 && state.rows[4].document.links[0].words == "Architecture"
+    state.toggle(src, .Item("i2"))
+    assert state.markdown_parses == 8 && state.rows[2].document.blocks.is_empty()
+    state.toggle(src, .Item("i2"))
+    assert state.markdown_parses == 9 && state.rows[2].document.plain().contains("Added detail.")
+}
+
+test "agent message rows parse on open and reuse cached markdown while open" {
+    let src = running()?
+    add_target(mut src)?
+    src.timeline.items[0].body.maker = .Agent
+    src.timeline.items[0].body.sending_thread_id = .Some("other")
+    src.timeline.items[0].body.text = .Some("Read [site](https://real.example)")
+    let state = project(src)
+    assert state.markdown_parses == 0 && state.rows[0].document.blocks.is_empty()
+    state.toggle_sender(src, state.rows[0].id.clone())
+    assert state.markdown_parses == 1
+    assert state.rows[0].document.links[0].intent == .Some(.OpenWeb("https://real.example"))
+    src.timeline.now += 1_000
+    state.refresh(src)
+    assert state.markdown_parses == 1
+    state.toggle_sender(src, state.rows[0].id.clone())
+    assert state.markdown_parses == 1 && state.rows[0].document.blocks.is_empty()
+}

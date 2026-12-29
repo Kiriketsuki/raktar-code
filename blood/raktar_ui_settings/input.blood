@@ -35,10 +35,8 @@ priv fn press_moved<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool
     now.x != old.x || now.y != old.y || now.w != old.w || now.h != old.h
 }
 
-priv fn matching_blur(s: Settings, call: Pending) -> bool {
-    let held = s.pointer
-    held.down && !held.moved && held.revision == s.revision && held.blur == call.ticket &&
-        call.visit == s.visit && call.target == s.form.target && call.kind is .Provider(_)
+priv fn same_visit(s: Settings, call: Pending) -> bool {
+    call.visit == s.visit && call.target == s.form.target
 }
 
 priv fn same_pressed_row(s: Settings, save: ProviderSave, agent: Agent) -> bool {
@@ -71,9 +69,10 @@ priv fn tracking_control(s: Settings) -> bool {
 }
 
 priv fn stationary_reply(s: Settings, call: Pending, result: Outcome) -> bool {
-    if !tracking_control(s) || call.target != s.form.target || call.visit != s.visit { return false }
-    if matching_blur(s, call) || call.kind is .Check { return true }
+    if !tracking_control(s) || !same_visit(s, call) { return false }
+    if call.kind is .Check { return true }
     let .Provider(save) = call.kind else { return false }
+    if call.ticket == s.pointer.blur { return true }
     let .Some(i) = selected_server(s) else { return false }
     let agent = s.servers[i].agent
     result is .Saved && save.provider_id == agent.provider_id && same_pressed_row(s, save, agent)
@@ -95,9 +94,13 @@ priv fn matching_profile(s: Settings, incoming: Vec<Server>) -> bool {
             server.agent.provider_id != previous.agent.provider_id { return false }
         if same_config(previous.agent, server.agent) { return true }
         for call in s.pending {
-            if !matching_blur(s, call) { continue }
-            let .Provider(save) = call.kind else { return false }
-            return echoes_change(save, server.agent) && same_pressed_row(s, save, server.agent)
+            if !same_visit(s, call) { continue }
+            let .Provider(save) = call.kind else { continue }
+            if save.provider_id != server.agent.provider_id { continue }
+            // Enter can submit a path before the press. The pressed row must still match on both sides.
+            if call.ticket != s.pointer.blur &&
+                (save.part != .Executable || !same_pressed_row(s, save, previous.agent)) { continue }
+            if echoes_change(save, server.agent) && same_pressed_row(s, save, server.agent) { return true }
         }
     }
     false

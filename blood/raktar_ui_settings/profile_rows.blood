@@ -65,7 +65,8 @@ priv fn argument_echo(s: Settings, target: str, profile: ProfileRevision, text: 
 
 priv fn variable_echo(s: Settings, target: str, profile: ProfileRevision,
     value: raktar_view.VariableField, previous: u64) -> Option<RowVersion> {
-    let found: Option<RowVersion> = .None
+    let exact: Option<RowVersion> = .None
+    let named: Option<RowVersion> = .None
     for call in s.pending {
         if call.target != target || call.ticket <= profile.latest_seq { continue }
         let .Provider(save) = call.kind else { continue }
@@ -77,13 +78,13 @@ priv fn variable_echo(s: Settings, target: str, profile: ProfileRevision,
                 continue
             }
             let .Some(row) = echoed_row(profile.variables, id, save.sent_rev, save.variables.ticket) else { continue }
-            // A matching name identifies the row. Only an exact echo acknowledges its fields.
-            if save.lists.variables[i] == value { found = .Some(row) }
-            else { found = .Some(RowVersion { id, confirmed_rev: profile.confirmed_rev }) }
+            // A later edit can share the name without matching the fields the server just confirmed.
+            if save.lists.variables[i] == value { exact = .Some(row) }
+            else { named = .Some(RowVersion { id, confirmed_rev: profile.confirmed_rev }) }
             break
         }
     }
-    found
+    if exact is .Some(_) { exact } else { named }
 }
 
 // An exact removal echo identifies the surviving occurrence even when two arguments are equal.

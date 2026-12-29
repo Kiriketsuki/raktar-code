@@ -1,0 +1,223 @@
+namespace raktar_ui_settings
+
+priv fn empty_echo(saved: bool, private_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    click(mut scene, mut app, "enabled")
+    assert app.sent.len() == 2
+    assert provider_config(app, 0).body is .SaveProviderConfig { config: empty } &&
+        empty.variables[0].value == .Some("") && !empty.variables[0].redacted
+    assert provider_config(app, 1).body is .SaveProviderConfig { config: edit } &&
+        edit.variables[0].value == .Some(SAMPLE) && edit.variables[0].sensitive
+    app.screen.observe([unlocked_first()])
+    redraw(mut scene, mut app)
+    if !private_first { finish(mut scene, mut app, 0, .Saved) }
+    assert app.sent.len() == 2
+    if saved { finish(mut scene, mut app, 1, .Saved) }
+    else { finish(mut scene, mut app, 1, .Failed(SAMPLE)) }
+    if private_first { finish(mut scene, mut app, 0, .Saved) }
+    assert app.sent.len() == 3
+    check_single_name(app, 2, "FIRST")
+    let .SaveProviderConfig { config } = provider_config(app, 2).body else {
+        assert false
+        return
+    }
+    let first = config.variables[0]
+    assert !config.enabled && first.sensitive && first.redacted == saved
+    if saved {
+        assert first.value is .None && speaks(scene, app, "value-0", "Stored")
+    } else {
+        assert first.value == .Some("") && speaks(scene, app, "variable-error", "sensitive")
+        assert app.screen.notices().len() == 1 && !app.screen.notices()[0].message.contains(SAMPLE)
+    }
+    assert !speaks(scene, app, "value-0", SAMPLE)
+    finish(mut scene, mut app, 2, .Saved)
+    if !saved { assert speaks(scene, app, "variable-error", "sensitive") }
+    activate(mut scene, mut app, "add-argument")
+    assert provider_config(app, 3).body is .SaveProviderConfig { config: later } && later.variables == config.variables
+}
+
+test "an empty name echo cannot clear the first private value in a queued Enable request" {
+    empty_echo(true, false)
+}
+
+test "an empty name echo cannot undo a private success that precedes the name reply" {
+    empty_echo(true, true)
+}
+
+test "an empty name echo cannot suppress the first private refusal" {
+    empty_echo(false, false)
+    empty_echo(false, true)
+}
+
+priv fn observe_plain(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, text: str) {
+    let local = plain_pair()
+    local.agent.lists.variables[0].value = text.clone()
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+}
+
+priv fn check_flag_result(app: Fixture, index: u64, saved: bool, sibling: bool) {
+    let .SaveProviderConfig { config } = provider_config(app, index).body else {
+        assert false
+        return
+    }
+    assert config.enabled == sibling && config.variables.len() == 2
+    let first = config.variables[0]
+    let second = config.variables[1]
+    assert first.name == "FIRST" && first.sensitive == saved && first.redacted == saved
+    if saved { assert first.value is .None }
+    else { assert first.value == .Some("first-edit") }
+    assert second.name == "SECOND" && !second.sensitive
+    if sibling { assert second.value == .Some("second-edit") }
+    else { assert second.value == .Some("old") }
+}
+
+@derive(Copy, Eq)
+priv enum EchoOrder { InOrder, PrivateFirst, PlainLast }
+
+priv fn plain_echo(saved: bool, sibling: bool, close: bool = false, order: EchoOrder = .InOrder) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([plain_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-edit")
+    activate(mut scene, mut app, "sensitive-0")
+    if sibling { submit_field(mut scene, mut app, "value-1", "second-edit") }
+    else { activate(mut scene, mut app, "enabled") }
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables[0].sensitive && config.variables[0].value == .Some("first-edit")
+    observe_plain(mut scene, mut app, "first-edit")
+    if close {
+        press(mut scene, mut app, .Escape)
+        assert !app.screen.modal.open && app.sent[2].intent == .CloseSettings
+    }
+    let index = app.sent.len()
+    if order == .InOrder { finish(mut scene, mut app, 0, .Saved) }
+    assert app.sent.len() == index
+    if saved { finish(mut scene, mut app, 1, .Saved) }
+    else { finish(mut scene, mut app, 1, .Failed("Rejected first-edit.")) }
+    if order == .PrivateFirst { finish(mut scene, mut app, 0, .Saved) }
+    assert app.sent.len() == index + 1
+    check_flag_result(app, index, saved, sibling)
+    if saved { assert app.screen.notices().is_empty() }
+    else {
+        assert app.screen.notices().len() == 1
+        assert app.screen.notices()[0].message.contains("sensitive")
+        assert !app.screen.notices()[0].message.contains("first-edit")
+    }
+    if !close { assert app.screen.variable_sensitive(0) }
+    finish(mut scene, mut app, index, .Saved)
+    if order == .PlainLast { finish(mut scene, mut app, 0, .Saved) }
+    if close {
+        assert !app.screen.modal.open
+        return
+    }
+    assert app.screen.variable_sensitive(0) && !speaks(scene, app, "value-0", "first-edit")
+    if saved { assert speaks(scene, app, "value-0", "Stored") }
+    else { assert speaks(scene, app, "variable-error", "sensitive") }
+    activate(mut scene, mut app, "add-argument")
+    check_flag_result(app, index + 1, saved, sibling)
+}
+
+test "the plain edit echo leaves a queued sibling with the stored reference after Sensitive succeeds" {
+    plain_echo(true, true)
+}
+
+test "the plain edit echo leaves Enable with the stored reference after Sensitive succeeds" {
+    plain_echo(true, false)
+}
+
+test "the plain edit echo keeps a Sensitive refusal visible across a sibling save" {
+    plain_echo(false, true)
+    plain_echo(false, true, false, .PrivateFirst)
+    plain_echo(false, true, false, .PlainLast)
+}
+
+test "the plain edit echo keeps a Sensitive refusal visible across Enable" {
+    plain_echo(false, false)
+    plain_echo(false, false, false, .PrivateFirst)
+    plain_echo(false, false, false, .PlainLast)
+}
+
+test "a Sensitive success after close protects the queued sibling despite the plain echo" {
+    plain_echo(true, true, true)
+}
+
+test "a Sensitive success after close protects Enable despite a late plain reply" {
+    plain_echo(true, false, true, .PrivateFirst)
+}
+
+test "a Sensitive refusal after close posts a safe notice and releases the queued sibling" {
+    plain_echo(false, true, true)
+    plain_echo(false, true, true, .PrivateFirst)
+}
+
+test "a Sensitive refusal after close posts a safe notice and releases Enable" {
+    plain_echo(false, false, true)
+    plain_echo(false, false, true, .PrivateFirst)
+}
+
+test "a late plain reply cannot undo Sensitive after the earlier plain echo" {
+    plain_echo(true, true, false, .PrivateFirst)
+    plain_echo(true, true, false, .PlainLast)
+    plain_echo(true, false, false, .PlainLast)
+}
+
+priv fn two_plain_edits(later_first: bool, external: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([plain_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-edit")
+    submit_field(mut scene, mut app, "value-0", "second-edit")
+    observe_plain(mut scene, mut app, "first-edit")
+    if external { observe_plain(mut scene, mut app, "server-edit") }
+    if later_first { finish(mut scene, mut app, 1, .Saved) }
+    finish(mut scene, mut app, 0, .Saved)
+    if !later_first { finish(mut scene, mut app, 1, .Saved) }
+    activate(mut scene, mut app, "enabled")
+    let expected = if external { "server-edit" } else { "second-edit" }
+    assert speaks(scene, app, "value-0", expected)
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2 && config.variables[0].value == .Some(expected.clone())
+}
+
+test "an echo of the first plain edit keeps the second edit in submission order" {
+    two_plain_edits(false, false)
+}
+
+test "the second plain edit can finish first after an echo of the first edit" {
+    two_plain_edits(true, false)
+}
+
+test "a genuinely newer external value supersedes both plain edits after the exact echo" {
+    two_plain_edits(false, true)
+    two_plain_edits(true, true)
+}
+
+test "an external value after a plain echo supersedes the pending Sensitive change" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([plain_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-edit")
+    activate(mut scene, mut app, "sensitive-0")
+    activate(mut scene, mut app, "enabled")
+    observe_plain(mut scene, mut app, "first-edit")
+    observe_plain(mut scene, mut app, "server-edit")
+    finish(mut scene, mut app, 0, .Saved)
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        !config.enabled && !config.variables[0].sensitive && config.variables[0].value == .Some("server-edit")
+    assert speaks(scene, app, "value-0", "server-edit")
+}

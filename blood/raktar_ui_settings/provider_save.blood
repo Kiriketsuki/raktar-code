@@ -59,11 +59,20 @@ priv fn provider_save(s: Settings, index: u64, part: Part, defer_write: bool) ->
     save
 }
 
+priv fn pending_plain(save: ProviderSave, id: u64, mut sent: SentRows) -> Option<raktar_view.VariableField> {
+    let .Some(i) = row_at(save.variables.carried, id) else { return .None }
+    let .Some(at) = submitted_index(save.variables.ids, id) else { return .None }
+    let item = save.lists.variables[at]
+    if item.sensitive || item.redacted { return .None }
+    sent.carried.push(save.variables.carried[i])
+    .Some(item.clone())
+}
+
 priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agent,
     profile: ProfileRevision, ticket: u64, defer_write: bool) {
-    save.variables = SentRows { ticket, removed: form.removed_variables.clone() }
-    save.lists.variables.clear()
-    save.held.clear()
+    let sent = SentRows { ticket, removed: form.removed_variables.clone() }
+    let items: Vec<raktar_view.VariableField> = []
+    let held: Vec<u64> = []
     for i in 0..form.variables.len() {
         if form.pristine == .Some(i) { continue }
         let row = form.variables[i]
@@ -75,17 +84,24 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         let item = form.lists.variables[i].clone()
         item.name = provider_text(item.name)
         if row.replacement != NO_WRITE || (row.refused && !row.dirty) {
-            // A pending or refused replacement cannot manufacture a stored value.
-            save.held.push(row.id)
-            let .Some(at) = row_at(profile.variables, row.id) else { continue }
-            item = agent.lists.variables[at].clone()
+            // A sibling can confirm a pending plain edit without confirming the refused flag.
+            if pending_plain(save, row.id, mut sent) is .Some(plain) {
+                item = move plain
+            } else {
+                held.push(row.id)
+                let .Some(at) = row_at(profile.variables, row.id) else { continue }
+                item = agent.lists.variables[at].clone()
+            }
         } else if item.sensitive && !item.redacted && !item.value.is_empty() {
             save.private_rows.push(row.id)
             save.barrier = true
         }
-        save.variables.ids.push(row.id)
-        save.lists.variables.push(move item)
+        sent.ids.push(row.id)
+        items.push(move item)
     }
+    save.variables = move sent
+    save.lists.variables = move items
+    save.held = move held
 }
 
 priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64) {
@@ -103,6 +119,7 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
     for i in 0..form.variables.len() {
         let id = form.variables[i].id
         if !save.variables.ids.contains(id) || save.held.contains(id) { continue }
+        if row_at(save.variables.carried, id) is .Some(_) { continue }
         form.variables[i].sensitivity_changed = false
         form.variables[i].ticket = ticket
         form.variables[i].sent_rev = save.sent_rev

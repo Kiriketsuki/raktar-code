@@ -22,16 +22,21 @@ priv fn check_carried_pair(app: Fixture, index: u64, orchid: str, lily: str) {
     assert second.name == "LILY" && !second.sensitive && !second.redacted && second.value == .Some(lily.clone())
 }
 
-priv fn start_carry(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, close: bool = false) {
+priv fn start_flag(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
     app.screen.observe([carry_pair()])
     providers(mut scene, mut app)
     submit_field(mut scene, mut app, "value-0", "rose-73")
     activate(mut scene, mut app, "sensitive-0")
-    submit_field(mut scene, mut app, "value-1", "snow")
     assert app.sent.len() == 2
     check_carried_pair(app, 0, "rose-73", "cloud")
     assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
         config.variables[0].sensitive && config.variables[0].value == .Some("rose-73")
+}
+
+priv fn start_carry(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, close: bool = false) {
+    start_flag(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-1", "snow")
+    assert app.sent.len() == 2
     if close {
         press(mut scene, mut app, .Escape)
         assert !app.screen.modal.open && app.sent.len() == 3 && app.sent[2].intent == .CloseSettings
@@ -239,10 +244,7 @@ priv fn check_appended_orchid(app: Fixture, index: u64, lily: str = "snow") {
         !config.variables[1].sensitive && !config.variables[1].redacted
 }
 
-test "a queued sibling confirms a new plain row after the server refuses its initial empty value" {
-    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
-    defer scene.close()
-    let app = fixture()
+priv fn start_new_orchid(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, move empty: Outcome) {
     let local = server()
     local.agent.lists.variables = [.{ name: "LILY", sensitive: false, value: "cloud" }]
     app.screen.observe([local])
@@ -254,12 +256,20 @@ test "a queued sibling confirms a new plain row after the server refuses its ini
     assert !app.screen.variable_sensitive(1) && app.sent.is_empty()
     submit_field(mut scene, mut app, "name-1", "ORCHID")
     assert app.sent.len() == 1
-    finish(mut scene, mut app, 0, .Failed("Empty value refused."))
+    finish(mut scene, mut app, 0, move empty)
     submit_field(mut scene, mut app, "value-1", "rose-73")
     assert app.sent.len() == 2
     check_appended_orchid(app, 1, "cloud")
     focus(mut scene, mut app, "sensitive-1")
     press(mut scene, mut app, .Space)
+    assert app.sent.len() == 3
+}
+
+test "a queued sibling confirms a new plain row after the server refuses its initial empty value" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_new_orchid(mut scene, mut app, .Failed("Empty value refused."))
     submit_field(mut scene, mut app, "value-0", "snow")
     assert app.sent.len() == 3
     press(mut scene, mut app, .Escape)

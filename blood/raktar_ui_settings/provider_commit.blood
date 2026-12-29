@@ -102,8 +102,20 @@ priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: Profi
 }
 
 priv fn carried_rows(rows: Vec<RowVersion>, sent: SentRows) -> SentRows {
-    let next = SentRows { ticket: sent.ticket, removed: sent.removed.clone(), carried: sent.carried.clone() }
+    let next = SentRows { ticket: sent.ticket, removed: sent.removed.clone() }
     for row in rows { next.ids.push(row.id) }
+    next
+}
+
+priv fn pending_variables(rows: Vec<RowVersion>, earlier: ProviderSave) -> SentRows {
+    let sent = earlier.variables
+    let next = carried_rows(rows, sent)
+    for row in rows {
+        if earlier.held.contains(row.id) || earlier.private_rows.contains(row.id) { continue }
+        // A newer server row can replace a pending value in the preview.
+        let version = sent_version(sent, row.id, earlier.sent_rev, sent.ticket)
+        if row.accepted_seq == version.accepted_seq { next.carried.push(row) }
+    }
     next
 }
 
@@ -125,7 +137,7 @@ priv fn include_pending(mut save: ProviderSave, earlier: ProviderSave, ticket: u
             let lists = agent.lists.clone()
             apply_variables(mut lists, mut profile, ticket, earlier, true)
             save.lists.variables = move lists.variables
-            save.variables = carried_rows(profile.variables, earlier.variables)
+            save.variables = pending_variables(profile.variables, earlier)
             save.held = earlier.held.clone()
             for id in earlier.private_rows { save.held.push(id) }
         },

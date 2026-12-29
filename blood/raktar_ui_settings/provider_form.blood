@@ -294,8 +294,22 @@ priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: 
     write_variables(mut s, mut out)
 }
 
+priv fn restore_plain_value(mut s: Settings, i: u64) {
+    let row = s.form.variables[i]
+    if !row.refused || row.dirty || row.reference || !s.variable_sensitive(i) || s.form.relabel == .Some(i) { return }
+    let .Some(index) = index_of(s, s.form.target) else { return }
+    // The original edit or a sibling can confirm a new value while the refused flag stays on.
+    let base = provider_base(s, index, .Variables)
+    let position = if base.variables.ticket == NO_WRITE { row_at(s.profiles[index].variables, row.id) }
+        else { submitted_index(base.variables.ids, row.id) }
+    let .Some(at) = position else { return }
+    let item = base.lists.variables[at]
+    if !item.sensitive && !item.redacted { s.form.lists.variables[i].value = item.value.clone() }
+}
+
 priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: u64) {
     if !can_relabel(s.form, index) { return }
+    restore_plain_value(mut s, index)
     use_replacement(mut s.form, index)
     let variable = s.form.lists.variables[index].clone()
     if s.form.pristine == .Some(index) { s.form.pristine = .None }

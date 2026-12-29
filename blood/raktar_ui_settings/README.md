@@ -47,7 +47,8 @@ Never log a provider request. It can contain a replacement for a sensitive value
 
 Replies can arrive out of order.
 A successful provider save confirms the full configuration.
-If a queued save includes an earlier variable edit, its success confirms that value even before the original reply.
+Direct and queued saves can include a pending plain variable edit.
+If either save succeeds first, it confirms that value before the original reply.
 The form keeps a refused Sensitive flag change separate from the confirmed value.
 A successful device save also confirms the appearance mode.
 Earlier replies cannot undo a later confirmed change or overwrite a new edit.
@@ -96,7 +97,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 316 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 340 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

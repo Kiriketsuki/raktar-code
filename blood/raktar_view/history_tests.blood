@@ -75,3 +75,53 @@ test "stream_chunks_need_the_existing_target_and_its_utf16_offset" {
     update.item_id = "other"
     assert apply_chunk(item, update) is .Refresh
 }
+
+test "stream_cache_tracks_offsets_invalidates_on_reorders_and_falls_back_on_mismatch" {
+    let cache = StreamCache.new()
+    let items: Vec<raktar_messages.ActivityItemRecord> = [
+        test_item(1, .Message, .Completed, "intro"),
+        test_item(2, .Reasoning, .Running, std.text.from_scalar(0x1f343)),
+        test_item(3, .Message, .Running, "hi"),
+    ]
+    let c1 = TextChunk { thread_id: "a", item_id: "i2", offset: 2, text: " ok" }
+    assert cache.apply_chunk(mut items, c1) == .Applied(1)
+    assert cache.active_offset() is .Some(o) && o.index == 1 && o.utf16_length == 5
+    // Reorder by prepending an older history item without manual invalidation.
+    items = merge_history([test_item(0, .Command, .Completed, "earlier")], items)
+    let c2 = TextChunk { thread_id: "a", item_id: "i2", offset: 5, text: std.text.from_scalar(0x1f343) }
+    assert cache.apply_chunk(mut items, c2) == .Applied(2)
+    assert cache.active_offset() is .Some(o) && o.index == 2 && o.utf16_length == 7
+    // Offset mismatch clears cache and leaves text untouched.
+    let bad = TextChunk { thread_id: "a", item_id: "i2", offset: 6, text: "no" }
+    assert cache.apply_chunk(mut items, bad) == .Refresh
+    assert cache.active_offset().is_none()
+    assert items[2].body.text == .Some("${std.text.from_scalar(0x1f343)} ok${std.text.from_scalar(0x1f343)}")
+    // Non-delta replacement invalidation and target switch.
+    cache.invalidate()
+    items[3].body.text = .Some("replaced")
+    let c3 = TextChunk { thread_id: "a", item_id: "i3", offset: 8, text: "!" }
+    assert cache.apply_chunk(mut items, c3) == .Applied(3)
+    assert items[3].body.text == .Some("replaced!")
+    // Non-streamable command item refreshes cleanly.
+    let cmd = TextChunk { thread_id: "a", item_id: "i0", offset: 7, text: "x" }
+    assert cache.apply_chunk(mut items, cmd) == .Refresh
+}
+
+test "stream_cache_matches_apply_chunk_across_two_thousand_streamed_chunks" {
+    let cache = StreamCache.new()
+    let items: Vec<raktar_messages.ActivityItemRecord> = []
+    for k in 1..20 { items.push(test_item(k, .Message, .Completed, "prior row $k")) }
+    items.push(test_item(20, .Message, .Running, ""))
+    let offset = 0u64
+    let expected = ""
+    for i in 0..2000u64 {
+        let part = if i % 10 == 0 { "chunk-$i-a𐐷-streaming text " } else { "chunk-$i-plain-streaming " }
+        let chunk = TextChunk { thread_id: "a", item_id: "i20", offset, text: part.clone() }
+        assert cache.apply_chunk(mut items, chunk) == .Applied(19)
+        expected.push(part)
+        offset += raktar_messages.utf16_length(part)
+    }
+    assert items[19].body.text == .Some(expected.clone())
+    assert raktar_messages.utf16_length(expected) == offset
+    assert cache.active_offset() is .Some(o) && o.index == 19 && o.utf16_length == offset
+}

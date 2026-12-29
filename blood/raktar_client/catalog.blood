@@ -24,13 +24,11 @@ priv enum RowChange {
 }
 
 @derive(std.Json)
-priv struct CatalogUpdate {
+priv struct RawCatalogUpdate {
     cursor: raktar_wire.Cursor
-    change: Option<RowChange> = .None
+    @std.Json(raw: true)
+    change: str = ""
 }
-
-@derive(Copy, std.Json)
-priv struct Sequence { cursor: raktar_wire.Cursor }
 
 priv fn remove_at<T>(mut rows: Vec<T>, index: u64) {
     for i in index + 1..rows.len() { rows.swap(i - 1, i) }
@@ -103,9 +101,11 @@ priv fn apply_row(mut state: Catalog, change: RowChange) fails { Failure } {
 }
 
 priv fn catalog_change(mut state: Catalog, text: str) -> bool fails { Failure } {
-    if record<Sequence>(text)?.cursor.sequence <= state.cursor.sequence { return false }
-    let next = record<CatalogUpdate>(text)?
-    if next.change is .Some(change) { apply_row(mut state, change)? }
+    let next = record<RawCatalogUpdate>(text)?
+    if next.cursor.sequence <= state.cursor.sequence { return false }
+    if !next.change.is_empty() && next.change != "null" {
+        apply_row(mut state, record<RowChange>(next.change)?)?
+    }
     state.cursor = next.cursor
     true
 }

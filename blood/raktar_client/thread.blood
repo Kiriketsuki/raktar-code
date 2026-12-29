@@ -10,27 +10,77 @@ pub struct Projection {
     pub attempts: Vec<raktar_messages.AttemptRecord> = []
 }
 
+@derive(Copy, Eq)
+priv enum StreamBucket { Items, Plans, Deferred }
+
+priv struct StreamCache {
+    kind: raktar_wire.TextTargetKind
+    target_id: str
+    item_id: str
+    bucket: StreamBucket
+    index: u64
+    plan_index: Option<u64> = .None
+    utf16_len: u64
+    byte_len: u64
+    updated_at: i64
+    has_non_blank: bool
+}
+
 pub struct ThreadPage {
     priv boundary: Option<Boundary> = .None
     priv deferred: Vec<raktar_messages.ActivityItemRecord> = []
     priv older_loaded: Set<str> = Set.new<str>()
     priv live_run_change: bool = false
+    priv active_stream: Option<StreamCache> = .None
     pub cursor: raktar_wire.Cursor
     pub projection: Projection
     pub older_page_token: Option<str> = .None
     pub has_older_items: bool = false
 }
 
+priv const WIRE_BOM: u32 = 0xfeff
+priv const WIRE_NEXT_LINE: u32 = 0x0085
+
+priv fn invalidate_stream(mut page: ThreadPage) {
+    page.active_stream = .None
+}
+
+priv fn is_wire_blank(text: str) -> bool {
+    for c in text.chars() {
+        if !(c == WIRE_BOM || (c != WIRE_NEXT_LINE && std.text.is_whitespace(c))) { return false }
+    }
+    true
+}
+
+priv fn text_byte_len(text: Option<str>) -> u64 {
+    match text {
+        .Some(value) => value.len(),
+        .None => 0,
+    }
+}
+
 @derive(Copy, Eq)
 priv enum Applied { Applied, Ignored, Deleted, Mismatch, Refresh }
 
 @derive(std.Json)
-priv struct ThreadUpdate {
-    cursor: raktar_wire.Cursor
+priv struct RawTextChunk {
+    target_kind: str
+    target_id: str
+    offset: u64
+    chunk: str
+    recorded_at: str
+    @std.Json(rename: "final", raw: true)
+    is_final: str = ""
     @std.Json(raw: true)
-    event: str = ""
+    updated_at: str = ""
     @std.Json(raw: true)
-    text_chunk: str = ""
+    pair_updated_at: str = ""
+}
+
+priv enum ParsedUpdate {
+    Stale
+    Event { cursor: raktar_wire.Cursor, raw: str }
+    Chunk { cursor: raktar_wire.Cursor, raw: RawTextChunk }
 }
 
 priv fn read_thread(id: str, text: str) -> ThreadPage fails { Failure } {
@@ -47,21 +97,116 @@ priv fn matches_target(row: raktar_messages.ActivityItemRecord, kind: raktar_wir
     }
 }
 
-priv fn text_target(page: ThreadPage, kind: raktar_wire.TextTargetKind, id: str)
-    -> Option<raktar_messages.ActivityItemRecord> {
-    if kind is .Plan | .ActivityItem {
-        for plan in page.projection.plans {
-            if plan.item_id == id { return .Some(plan.clone()) }
+priv fn matches_cached_row(row: raktar_messages.ActivityItemRecord, cache: StreamCache,
+    target: raktar_wire.TextTargetKind, id: str) -> bool {
+    row.item_id == cache.item_id &&
+        row.updated_at == cache.updated_at &&
+        text_byte_len(row.body.text) == cache.byte_len &&
+        matches_target(row, target, id)
+}
+
+priv fn cache_valid(page: ThreadPage, cache: StreamCache, target: raktar_wire.TextTargetKind, id: str) -> bool {
+    if cache.kind != target || cache.target_id != id { return false }
+    if cache.plan_index is .Some(pi) {
+        if pi >= page.projection.plans.len() || page.projection.plans[pi].item_id != cache.item_id { return false }
+        if text_byte_len(page.projection.plans[pi].body.text) != cache.byte_len { return false }
+    }
+    match cache.bucket {
+        .Items => cache.index < page.projection.items.len() &&
+            matches_cached_row(page.projection.items[cache.index], cache, target, id),
+        .Plans => cache.index < page.projection.plans.len() &&
+            page.projection.plans[cache.index].item_id == cache.item_id &&
+            page.projection.plans[cache.index].updated_at == cache.updated_at &&
+            text_byte_len(page.projection.plans[cache.index].body.text) == cache.byte_len,
+        .Deferred => cache.index < page.deferred.len() &&
+            matches_cached_row(page.deferred[cache.index], cache, target, id),
+    }
+}
+
+priv fn cache_from_row(row: raktar_messages.ActivityItemRecord, target: raktar_wire.TextTargetKind, id: str,
+    bucket: StreamBucket, index: u64, plan_index: Option<u64>) -> StreamCache {
+    let utf16_len = match row.body.text { .Some(s) => raktar_wire.utf16_units(s), .None => 0 }
+    let has_non_blank = match row.body.text { .Some(s) => !is_wire_blank(s), .None => false }
+    StreamCache {
+        kind: target, target_id: id.clone(), item_id: row.item_id.clone(), bucket, index, plan_index,
+        utf16_len, byte_len: text_byte_len(row.body.text), updated_at: row.updated_at, has_non_blank,
+    }
+}
+
+priv fn find_stream(page: ThreadPage, target: raktar_wire.TextTargetKind, id: str) -> Option<StreamCache> {
+    if target is .Plan | .ActivityItem {
+        for pi in 0..page.projection.plans.len() {
+            if page.projection.plans[pi].item_id != id { continue }
+            for ii in 0..page.projection.items.len() {
+                if page.projection.items[ii].item_id == id {
+                    return .Some(cache_from_row(page.projection.items[ii], target, id, .Items, ii, .Some(pi)))
+                }
+            }
+            return .Some(cache_from_row(page.projection.plans[pi], target, id, .Plans, pi, .Some(pi)))
         }
-        if kind == .Plan { return .None }
+        if target == .Plan { return .None }
     }
-    for row in page.projection.items {
-        if matches_target(row, kind, id) { return .Some(row.clone()) }
+    for ii in 0..page.projection.items.len() {
+        if matches_target(page.projection.items[ii], target, id) {
+            return .Some(cache_from_row(page.projection.items[ii], target, id, .Items, ii, .None))
+        }
     }
-    for row in page.deferred {
-        if matches_target(row, kind, id) { return .Some(row.clone()) }
+    for di in 0..page.deferred.len() {
+        if matches_target(page.deferred[di], target, id) {
+            return .Some(cache_from_row(page.deferred[di], target, id, .Deferred, di, .None))
+        }
     }
     .None
+}
+
+priv fn response_kind_for(row: raktar_messages.ActivityItemRecord, streaming: Option<bool>,
+    status: raktar_messages.ActivityItemStatus, has_non_blank: bool) -> ResponseKind {
+    if row.item_type != .Message || row.body.role != .Some(.Assistant) { return .Other }
+    if streaming == .Some(true) || has_non_blank { return .Answer }
+    match status {
+        .Completed => .Blank,
+        .Interrupted | .Failed | .Cancelled => .Stopped,
+        _ => .Other,
+    }
+}
+
+priv fn delta_needs_refresh(page: ThreadPage, row: raktar_messages.ActivityItemRecord, visible: bool,
+    prior: ResponseKind, next: ResponseKind, text: str, next_updated: i64) -> bool {
+    if visible {
+        if row.run_id.is_some() && prior != next && has_standalone(page) { return true }
+        if page.older_loaded.contains(row.item_id) {
+            let mixed = if row.run_id.is_none() { has_grouped(page) } else { has_standalone(page) }
+            let extends = row.body.text.is_some() && next_updated >= row.updated_at &&
+                (next_updated > row.updated_at || !text.is_empty())
+            if mixed && !extends { return true }
+        }
+    } else if row.run_id.is_none() {
+        if has_grouped(page) { return true }
+    } else if has_standalone(page) && (page.older_loaded.contains(row.item_id) || row.item_type != .Plan) {
+        return true
+    }
+    if row.run_id.is_some() {
+        if prior == .Answer && next != .Answer { return true }
+        if page.has_older_items && !visible && prior == .Other && (next is .Blank | .Stopped) { return true }
+    }
+    false
+}
+
+priv fn append_row_text(mut row: raktar_messages.ActivityItemRecord, text: str,
+    finished: Option<bool>, updated: Option<i64>) {
+    let existing = move row.body.text
+    row.body.text = .None
+    let body = match move existing {
+        .Some(value) => value,
+        .None => "",
+    }
+    body.push(text)
+    row.body.text = .Some(move body)
+    if updated is .Some(time) { row.updated_at = time }
+    if finished is .Some(done) {
+        row.body.streaming = .Some(!done)
+        if done && row.status == .Running { row.status = .Completed }
+    }
 }
 
 priv fn apply_chunk(mut page: ThreadPage, chunk: raktar_wire.TextChunk) -> Applied {
@@ -70,19 +215,78 @@ priv fn apply_chunk(mut page: ThreadPage, chunk: raktar_wire.TextChunk) -> Appli
     apply_text(mut page, chunk.target_kind, chunk.target_id, chunk.offset, chunk.chunk, chunk.is_final, updated)
 }
 
+priv fn write_cached_text(mut page: ThreadPage, bucket: StreamBucket, index: u64, plan_index: Option<u64>,
+    text: str, finished: Option<bool>, updated: Option<i64>) {
+    match bucket {
+        .Items => {
+            append_row_text(mut page.projection.items[index], text, finished, updated)
+            if plan_index is .Some(pi) {
+                append_row_text(mut page.projection.plans[pi], text, finished, updated)
+            }
+        },
+        .Plans => append_row_text(mut page.projection.plans[index], text, finished, updated),
+        .Deferred => append_row_text(mut page.deferred[index], text, finished, updated),
+    }
+}
+
+priv fn apply_cached_delta(mut page: ThreadPage, move cache: StreamCache, text: str,
+    finished: Option<bool>, updated: Option<i64>) -> Applied {
+    let row = match cache.bucket {
+        .Items => page.projection.items[cache.index],
+        .Plans => page.projection.plans[cache.index],
+        .Deferred => page.deferred[cache.index],
+    }
+    let visible = cache.bucket == .Items
+    if (!visible && !page.has_older_items) || (visible && row.item_type == .Plan && cache.plan_index.is_none()) {
+        let cloned = row.clone()
+        append_row_text(mut cloned, text, finished, updated)
+        return update_activity(mut page, cloned)
+    }
+    if omitted_activity(row, page.projection.runs) { return .Applied }
+    let next_updated = updated ?? row.updated_at
+    let next_streaming: Option<bool> = match finished { .Some(done) => .Some(!done), .None => row.body.streaming }
+    let next_status: raktar_messages.ActivityItemStatus =
+        if finished == .Some(true) && row.status == .Running { .Completed } else { row.status }
+    let next_non_blank = cache.has_non_blank || !is_wire_blank(text)
+    let prior = response_kind_for(row, row.body.streaming, row.status, cache.has_non_blank)
+    let next = response_kind_for(row, next_streaming, next_status, next_non_blank)
+    if delta_needs_refresh(page, row, visible, prior, next, text, next_updated) { return .Refresh }
+    let has_run = row.run_id.is_some()
+    let had_older_time = next_updated > row.updated_at
+    if page.has_older_items && has_run && prior != next { page.live_run_change = true }
+    if visible && had_older_time { let _ = page.older_loaded.remove(cache.item_id) }
+    let delta_units = raktar_wire.utf16_units(text)
+    write_cached_text(mut page, cache.bucket, cache.index, cache.plan_index, text, finished, updated)
+    if has_run && prior != next && next != .Other {
+        let run_id = match cache.bucket {
+            .Items => page.projection.items[cache.index].run_id.clone(),
+            .Plans => page.projection.plans[cache.index].run_id.clone(),
+            .Deferred => page.deferred[cache.index].run_id.clone(),
+        }
+        filter_responses(mut page, run_id)
+    } else {
+        cache.utf16_len += delta_units
+        cache.byte_len += text.len()
+        cache.updated_at = next_updated
+        cache.has_non_blank = next_non_blank
+        page.active_stream = .Some(move cache)
+    }
+    .Applied
+}
+
 priv fn apply_text(mut page: ThreadPage, target: raktar_wire.TextTargetKind, id: str, offset: u64,
     text: str, finished: Option<bool>, updated: Option<i64>) -> Applied {
-    let .Some(row) = text_target(page, target, id) else { return .Mismatch }
-    let body = row.body.text.clone() ?? ""
-    if raktar_wire.utf16_units(body) != offset { return .Mismatch }
-    body.push(text)
-    row.body.text = .Some(body)
-    if updated is .Some(time) { row.updated_at = time }
-    if finished is .Some(done) {
-        row.body.streaming = .Some(!done)
-        if done && row.status == .Running { row.status = .Completed }
+    let held = move page.active_stream
+    page.active_stream = .None
+    let cache = match move held {
+        .Some(entry) if cache_valid(page, entry, target, id) => entry,
+        _ => match find_stream(page, target, id) {
+            .Some(entry) => entry,
+            .None => return .Mismatch,
+        },
     }
-    update_activity(mut page, row)
+    if cache.utf16_len != offset { return .Mismatch }
+    apply_cached_delta(mut page, move cache, text, finished, updated)
 }
 
 priv fn run_anchors_history(page: ThreadPage, id: str) -> bool {
@@ -92,6 +296,7 @@ priv fn run_anchors_history(page: ThreadPage, id: str) -> bool {
 }
 
 priv fn update_run(mut page: ThreadPage, row: raktar_messages.RunRecord) -> Applied fails { Failure } {
+    invalidate_stream(mut page)
     if row.thread_id != page.projection.thread.thread_id { fail .Mismatch }
     for i in 0..page.projection.runs.len() {
         let old = page.projection.runs[i]
@@ -254,9 +459,9 @@ priv struct ActivityEvent {
     payload: ActivityHeader
 }
 
-priv fn skip_activity(update: ThreadUpdate, thread: str) -> Applied fails { Failure } {
-    let event = record<ActivityEvent>(update.event)?
-    if event.event_type != "activity_item_updated" || event.event_sequence != update.cursor.sequence { fail .InvalidReply }
+priv fn skip_activity(raw_event: str, sequence: u64, thread: str) -> Applied fails { Failure } {
+    let event = record<ActivityEvent>(raw_event)?
+    if event.event_type != "activity_item_updated" || event.event_sequence != sequence { fail .InvalidReply }
     if event.stream != thread { fail .Mismatch }
     if event.schema_version != raktar_messages.CURRENT_SCHEMA &&
         event.schema_version != raktar_messages.SLICE_ONE_SCHEMA { fail .InvalidReply }
@@ -268,24 +473,108 @@ priv fn skip_activity(update: ThreadUpdate, thread: str) -> Applied fails { Fail
     .Ignored
 }
 
-priv fn thread_change(mut page: ThreadPage, text: str) -> Applied fails { Failure } {
-    let update = record<ThreadUpdate>(text)?
-    if update.cursor.sequence <= page.cursor.sequence { return .Ignored }
-    if update.event.is_empty() == update.text_chunk.is_empty() { fail .InvalidReply }
-    remember_boundary(mut page)?
-    let changed = if !update.event.is_empty() {
-        match try raktar_messages.decode_event(update.event) {
-            .Ok(event) => {
-                if event.event_sequence != update.cursor.sequence { fail .InvalidReply }
-                apply_event(mut page, event)?
-            },
-            .Err(.InvalidShape) => skip_activity(update, page.projection.thread.thread_id)?,
-            .Err(_) => fail .InvalidReply,
-        }
-    } else {
-        let .Ok(value) = try raktar_wire.TextUpdate.decode(text) else { fail .InvalidReply }
-        apply_chunk(mut page, value.text_chunk)
+priv fn parse_target_kind(kind: str) -> raktar_wire.TextTargetKind fails { Failure } {
+    match kind {
+        "message" => .Message,
+        "activity_item" => .ActivityItem,
+        "plan" => .Plan,
+        _ => fail .InvalidReply,
     }
-    if !(changed is .Mismatch | .Refresh) { page.cursor = update.cursor }
+}
+
+priv fn parse_optional_bool(raw: str) -> Option<bool> fails { Failure } {
+    if raw.is_empty() { return .None }
+    if raw == "true" { return .Some(true) }
+    if raw == "false" { return .Some(false) }
+    fail .InvalidReply
+}
+
+priv fn parse_optional_time(raw: str) -> Option<str> fails { Failure } {
+    if raw.is_empty() { return .None }
+    if !raw.starts_with("\"") { fail .InvalidReply }
+    let value = record<str>(raw)?
+    if is_wire_blank(value) { fail .InvalidReply }
+    .Some(value)
+}
+
+priv fn validate_text_chunk(move raw: RawTextChunk) -> raktar_wire.TextChunk fails { Failure } {
+    let target_kind = parse_target_kind(raw.target_kind)?
+    let .Ok(target_id) = try raktar_wire.validate_id(raw.target_id) else { fail .InvalidReply }
+    if is_wire_blank(raw.recorded_at) { fail .InvalidReply }
+    let is_final = parse_optional_bool(raw.is_final)?
+    let updated_at = parse_optional_time(raw.updated_at)?
+    let pair_updated_at = parse_optional_time(raw.pair_updated_at)?
+    raktar_wire.TextChunk {
+        target_kind, target_id, offset: raw.offset, chunk: raw.chunk,
+        recorded_at: raw.recorded_at, is_final, updated_at, pair_updated_at,
+    }
+}
+
+priv fn decode_thread_update(text: str, last_sequence: u64) -> ParsedUpdate fails { Failure } {
+    let reader = std.json.Pull.with_surrogates(text, .Reject)
+    if (try reader.enter_object()).is_err() { fail .InvalidReply }
+    let key = std.bytes.Bytes.new()
+    let cursor: Option<raktar_wire.Cursor> = .None
+    let has_event = false
+    let has_chunk = false
+    let event_raw = ""
+    let chunk_raw: Option<RawTextChunk> = .None
+    loop {
+        let .Ok(next_key) = try reader.next_field_key_bytes(mut key) else { fail .InvalidReply }
+        let .Some(name) = next_key else { break }
+        if std.bytes.eq(name, "cursor") {
+            let .Ok(num) = try reader.decode<std.json.Number>() else { fail .InvalidReply }
+            let .Ok(parsed) = try raktar_wire.Cursor.decode(num.text) else { fail .InvalidReply }
+            cursor = .Some(parsed)
+        } else if std.bytes.eq(name, "event") {
+            has_event = true
+            if cursor is .Some(c) && c.sequence <= last_sequence {
+                if (try reader.skip_value()).is_err() { fail .InvalidReply }
+            } else {
+                let .Ok(raw) = try reader.read_raw() else { fail .InvalidReply }
+                event_raw = std.text.from_utf8_lossy(raw)
+            }
+        } else if std.bytes.eq(name, "text_chunk") {
+            has_chunk = true
+            if cursor is .Some(c) && c.sequence <= last_sequence {
+                if (try reader.skip_value()).is_err() { fail .InvalidReply }
+            } else {
+                let .Ok(decoded) = try reader.decode<RawTextChunk>() else { fail .InvalidReply }
+                chunk_raw = .Some(decoded)
+            }
+        } else if (try reader.skip_value()).is_err() { fail .InvalidReply }
+    }
+    if !reader.at_end() { fail .InvalidReply }
+    let .Some(next_cursor) = cursor else { fail .InvalidReply }
+    if next_cursor.sequence <= last_sequence { return .Stale }
+    if has_event == has_chunk { fail .InvalidReply }
+    if has_event { return .Event { cursor: next_cursor, raw: event_raw } }
+    let .Some(raw) = move chunk_raw else { fail .InvalidReply }
+    .Chunk { cursor: next_cursor, raw }
+}
+
+priv fn thread_change(mut page: ThreadPage, text: str) -> Applied fails { Failure } {
+    let parsed = decode_thread_update(text, page.cursor.sequence)?
+    let (next_cursor, changed) = match move parsed {
+        .Stale => return .Ignored,
+        .Event { cursor, raw } => {
+            remember_boundary(mut page)?
+            let result = match try raktar_messages.decode_event(raw) {
+                .Ok(event) => {
+                    if event.event_sequence != cursor.sequence { fail .InvalidReply }
+                    apply_event(mut page, event)?
+                },
+                .Err(.InvalidShape) => skip_activity(raw, cursor.sequence, page.projection.thread.thread_id)?,
+                .Err(_) => fail .InvalidReply,
+            }
+            (cursor, result)
+        },
+        .Chunk { cursor, raw } => {
+            remember_boundary(mut page)?
+            let chunk = validate_text_chunk(move raw)?
+            (cursor, apply_chunk(mut page, chunk))
+        },
+    }
+    if !(changed is .Mismatch | .Refresh) { page.cursor = next_cursor }
     changed
 }

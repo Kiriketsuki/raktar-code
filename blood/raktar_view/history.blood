@@ -64,6 +64,101 @@ pub struct TextChunk {
 @derive(Eq)
 pub enum ChunkResult { Applied(raktar_messages.ActivityItemRecord), Refresh }
 
+@derive(Eq)
+pub struct StreamOffset {
+    pub thread_id: str,
+    pub item_id: str,
+    pub index: u64,
+    pub utf16_length: u64,
+    pub byte_length: u64,
+    pub updated_at: i64,
+}
+
+@derive(Eq)
+pub struct StreamCache {
+    priv active: Option<StreamOffset> = .None,
+}
+
+@derive(Copy, Eq)
+pub enum StreamApply { Applied(u64), Refresh }
+
+pub fn StreamCache.new() -> StreamCache { StreamCache {} }
+
+pub fn StreamCache.invalidate(mut cache: StreamCache) -> () {
+    cache.active = .None
+}
+
+pub fn StreamCache.active_offset(cache: StreamCache) -> Option<StreamOffset> {
+    cache.active.clone()
+}
+
+priv fn streamable_item(item: raktar_messages.ActivityItemRecord, thread_id: str, item_id: str) -> bool {
+    item.item_id == item_id && item.thread_id == thread_id &&
+        (item.item_type == .Message || item.item_type == .Reasoning) && item.body.text.is_some()
+}
+
+priv fn item_text_bytes(item: raktar_messages.ActivityItemRecord) -> u64 {
+    match item.body.text {
+        .Some(text) => text.len(),
+        .None => 0,
+    }
+}
+
+priv fn append_item_text(mut item: raktar_messages.ActivityItemRecord, delta: str) -> u64 {
+    let existing = move item.body.text
+    item.body.text = .None
+    let text = match move existing {
+        .Some(value) => value,
+        .None => "",
+    }
+    text.push(delta)
+    let total = text.len()
+    item.body.text = .Some(move text)
+    total
+}
+
+priv fn cached_stream_valid(entry: StreamOffset, items: [raktar_messages.ActivityItemRecord],
+    chunk: TextChunk) -> bool {
+    if entry.thread_id != chunk.thread_id || entry.item_id != chunk.item_id || entry.index >= items.len {
+        return false
+    }
+    let item = items[entry.index]
+    streamable_item(item, chunk.thread_id, chunk.item_id) &&
+        item.updated_at == entry.updated_at &&
+        item_text_bytes(item) == entry.byte_length
+}
+
+pub fn StreamCache.apply_chunk(mut cache: StreamCache, mut items: Vec<raktar_messages.ActivityItemRecord>,
+    chunk: TextChunk) -> StreamApply {
+    let held = move cache.active
+    cache.active = .None
+    if move held is .Some(entry) && cached_stream_valid(entry, items, chunk) {
+        if entry.utf16_length != chunk.offset { return .Refresh }
+        let delta_units = raktar_messages.utf16_length(chunk.text)
+        let next_bytes = append_item_text(mut items[entry.index], chunk.text)
+        let index = entry.index
+        entry.utf16_length += delta_units
+        entry.byte_length = next_bytes
+        cache.active = .Some(move entry)
+        return .Applied(index)
+    }
+    let index = for i in 0..items.len() {
+        if items[i].item_id == chunk.item_id && items[i].thread_id == chunk.thread_id { break i }
+    } else { return .Refresh }
+    if !streamable_item(items[index], chunk.thread_id, chunk.item_id) { return .Refresh }
+    let .Some(existing) = items[index].body.text else { return .Refresh }
+    let current_units = raktar_messages.utf16_length(existing)
+    if current_units != chunk.offset { return .Refresh }
+    let delta_units = raktar_messages.utf16_length(chunk.text)
+    let updated_at = items[index].updated_at
+    let next_bytes = append_item_text(mut items[index], chunk.text)
+    cache.active = .Some(StreamOffset {
+        thread_id: chunk.thread_id.clone(), item_id: chunk.item_id.clone(), index,
+        utf16_length: current_units + delta_units, byte_length: next_bytes, updated_at,
+    })
+    .Applied(index)
+}
+
 pub fn apply_chunk(item: raktar_messages.ActivityItemRecord, chunk: TextChunk) -> ChunkResult {
     if item.item_id != chunk.item_id || item.thread_id != chunk.thread_id { return .Refresh }
     if item.item_type != .Message && item.item_type != .Reasoning { return .Refresh }

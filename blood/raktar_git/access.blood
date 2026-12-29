@@ -165,17 +165,54 @@ priv fn checked_folder_in(access: Access) -> str
     real.path
 }
 
+priv fn is_slash(c: u8) -> bool { c == '/' || c == '\\' }
+
+priv fn has_win_drive(path: str) -> bool {
+    path.len >= 2 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == ':'
+}
+
+priv fn is_win_namespace(path: str) -> bool {
+    let win = path.replace("/", "\\")
+    win.starts_with(r"\??\") || win.starts_with(r"\\?\") || win.starts_with(r"\\.\")
+}
+
+priv fn is_win_device(part: str) -> bool {
+    let name = std.text.ascii_upper_str(part.split(".")[0].trim())
+    if name == "NUL" || name == "CON" || name == "AUX" || name == "PRN" { return true }
+    if name == "CONIN$" || name == "CONOUT$" { return true }
+    if !name.starts_with("COM") && !name.starts_with("LPT") { return false }
+    let digit = name[3..name.len]
+    (name.len == 4 && name.byte(3) >= '1' && name.byte(3) <= '9')
+        || digit == "¹" || digit == "²" || digit == "³"
+}
+
+priv fn check_raw_name(host: std.os.Os, folder: str, name: str) fails { ReadError } {
+    if name.is_empty() || name.contains("\0") { fail .PathOutsideFolder }
+    if raktar_paths.is_network_path(name) {
+        if !(host is .Windows) || !raktar_paths.contains_path_in(host, folder, name) {
+            fail .PathOutsideFolder
+        }
+    }
+    if !(host is .Windows) { return }
+    if is_win_namespace(name) { fail .PathOutsideFolder }
+    if has_win_drive(name) && (name.len == 2 || !is_slash(name.byte(2))) { fail .PathOutsideFolder }
+    if raktar_paths.is_network_path(name) && !std.path.is_fully_qualified_win(name) {
+        fail .PathOutsideFolder
+    }
+    let start: u64 = if has_win_drive(name) { 2 } else { 0 }
+    for part in name[start..name.len].clone().replace("/", "\\").split("\\") {
+        if part.is_empty() || part == "." || part == ".." { continue }
+        if part.contains(":") || part.ends_with(".") || part.ends_with(" ") || is_win_device(part) {
+            fail .PathOutsideFolder
+        }
+    }
+}
+
 priv fn resolve_repository_in(base: str, root: str) -> str
     needs { std.sys.Fs, raktar_paths.NativePaths } fails { ReadError }
 {
     let host = std.os.target()
-    let resolved = if raktar_paths.is_network_path(root) {
-        if !raktar_paths.contains_path_in(host, root, base) { fail .PathOutsideFolder }
-        try raktar_paths.resolve_path(root, root)
-    } else {
-        try raktar_paths.resolve_path(base, root)
-    }
-    let .Ok(repo) = resolved else { fail .PathOutsideFolder }
+    let .Ok(repo) = try raktar_paths.resolve_path(base, root) else { fail .PathOutsideFolder }
     if !(repo.entry is .Some(st) && st.kind is .Dir) || !raktar_paths.contains_path_in(host, repo.path, base) {
         fail .PathOutsideRepository
     }
@@ -186,10 +223,18 @@ priv fn resolve_confined_in(access: Access, root: str, name: str, full: str) -> 
     needs { std.sys.Fs, raktar_paths.NativePaths } fails { ReadError }
 {
     let host = std.os.target()
-    let base = checked_folder_in(access)?
-    if raktar_paths.is_network_path(name) && !raktar_paths.contains_path_in(host, access.workspace.folder, name) {
-        fail .PathOutsideFolder
+    // Keep UNC repository link checks scoped to the workspace folder via raktar_paths.
+    if raktar_paths.is_network_path(root) {
+        return try {
+            raktar_paths.resolve_confined(access.workspace.folder, root, name, access.workspace.roots)?
+        } catch {
+            raktar_paths.PathError.FolderNotAllowed => fail ReadError.FolderNotAllowed,
+            raktar_paths.PathError.PathOutsideRepository => fail ReadError.PathOutsideRepository,
+            _ => fail ReadError.PathOutsideFolder,
+        }
     }
+    let base = checked_folder_in(access)?
+    check_raw_name(host, access.workspace.folder, name)?
     if raktar_paths.is_network_path(full) && !raktar_paths.contains_path_in(host, access.workspace.folder, full) {
         fail .PathOutsideFolder
     }

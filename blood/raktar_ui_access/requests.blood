@@ -53,6 +53,9 @@ priv fn start_join(mut state: AccessPages, src: AccessSource) -> Option<AccessEf
     }
     let checked = dialog.begin(src.secure_storage)
     let .Some(intent) = checked.intent else { return failed_form(mut state, join_error(checked.check)) }
+    if contains_known(state.known_secrets, checked.dialog.address) {
+        return failed_form(mut state, join_error(.InvalidAddress))
+    }
     if !valid_code(checked.dialog.code) { return failed_form(mut state, "The invitation code is not valid.") }
     let call = pending_call(state, opener, target ?? "")
     call.form = state.form.serial

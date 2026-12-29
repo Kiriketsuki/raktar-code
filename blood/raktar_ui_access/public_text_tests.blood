@@ -405,7 +405,7 @@ test "a known code still overrides an ordinary name or a numbered hostname" {
 
 test "the public filter keeps host labels that look like groups of code symbols" {
     for origin in ["https://server-east-23.lan", "https://west-data-desk.lan", "https://servereast23.lan",
-        "http://rack-2345-west.lan:4300", "https://headquarters.net"] {
+        "http://rack-2345-west.lan:4300", "https://headquarters.net", "https://north-read-2345-keys-south.lan"] {
         assert public_fact(.Some(origin.clone())) == .Some(origin.clone())
     }
 }
@@ -464,4 +464,134 @@ test "the rename scene keeps focus and replaces a private prefill before Enter" 
     assert app.effects[0].intent is .Dispatch(raktar_view.ServerCommand {
         environment_id: "here", body: .SaveServerSettings { display_name: .Some("Office") },
     })
+}
+
+test "an alphanumeric environment name stays in the row and the copied details" {
+    for name in ["ServerEast23", "ServerRack23", "SERVEREAST23", "servereast23", "West2345Data"] {
+        let src = fixture(.Environments)
+        src.entries[0].machine.display_name = name.clone()
+        let state = opened(src)
+        assert saved_rows(state, src)[0].title == name && displayed(state, name)
+        show_details(mut state, mut src, "TLS handshake failed.")
+        let text = copied_details(mut state, src)
+        assert displayed(state, name) && text.contains(name) && text.contains("TLS handshake failed.")
+    }
+}
+
+test "an unrelated invitation leaves numbered names in notices and Rename" {
+    for name in ["ServerEast23", "Server East 23", "Headquarters"] {
+        assert route_notice(name, EXAMPLE_CODE).contains(name)
+        let src = fixture(.Environments)
+        src.entries[0].machine.display_name = name.clone()
+        let state = opened(src)
+        add_route(mut state, src)
+        local_action(mut state, src, .Menu("lab"))
+        local_action(mut state, src, .Rename("lab"))
+        assert state.form.primary.value == name && !available(state, .Submit)
+    }
+}
+
+test "four digits between ordinary words stay in failure details and the copy" {
+    for message in ["Read 2345 keys.", "Status: sent 5678 data packets.", "Read  2345  keys.",
+        "READ 2345 KEYS.", "Status: SENT 5678 DATA packets.", "Server sent 42 bytes."] {
+        let src = fixture(.Environments)
+        let state = opened(src)
+        show_details(mut state, mut src, message)
+        assert displayed(state, message)
+        assert copied_details(mut state, src).contains(message)
+    }
+}
+
+test "ordinary identifiers and numbers stay in public text without a matching digest" {
+    let state = AccessPages.new()
+    remember_code(mut state, NEXT_CODE)
+    for text in ["ServerEast23", "Value (ServerEast23).", "Read 2345 keys", "read 2345 keys",
+        "WEST 2345 DATA", "Value read 2345 keys here", "Status: sent 5678 data packets.",
+        "ServerEast23 reported 2345 keys.", "https://server-east-23.lan", "https://read-2345-keys.lan",
+        "Headquarters", "Server East 23", "Server sent 42 bytes.", "TLS  handshake  failed."] {
+        assert public_text(state, text) == text
+    }
+}
+
+test "a matching digest protects ordinary identifiers and sentences in every case" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src, "server-east-23")
+    add_route(mut state, src, "read-2345-keys", "second.ts.net")
+    add_route(mut state, src, "sent-5678-data", "third.ts.net")
+    src.entries[0].machine.display_name = "ServerEast23"
+    show_details(mut state, mut src, "Read 2345 keys.")
+    let copy = copied_details(mut state, src)
+    assert !displayed(state, "ServerEast23") && !copy.contains("ServerEast23")
+    assert !displayed(state, "2345") && !copy.contains("2345")
+    assert public_text(state, "Status: sent 5678 data packets.").is_empty()
+    assert public_text(state, "https://server-east-23.lan").is_empty()
+}
+
+test "clear invitation tokens stay private without a digest" {
+    for text in ["Secret (abcd 2345 efgh).", "Token [ABCD-2345-EFGH]", "Value ABCD-2345-EFGH here",
+        "Invalid code=ABCD2345EFGH", "https://work.ts.net/join#code=ABCD2345EFGH"] {
+        assert public_fact(.Some(text.clone())) is .None
+    }
+}
+
+test "an address containing a known name cannot escape the join checks" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src, "server-east-23")
+    add(mut state, src, "https://servereast23.lan", NEXT_CODE)
+    blocked_read(mut state, src)
+    state.edit(src, .Primary, "https://servereast24.lan")
+    let read = start(mut state, src, .Submit)
+    assert read.intent == .ReadEnvironmentCard("https://servereast24.lan")
+}
+
+test "a link in a diagnostic protects the same code in adjacent facts" {
+    for message in ["Read $LAN/join#code=$EXAMPLE_CODE", "Try $LAN/join#abcd-2345-efgh",
+        "Try ($LAN/join#code=$EXAMPLE_CODE). Check the address.", "Read #1 then $LAN/join#abcd-2345-efgh."] {
+        let src = fixture(.Environments)
+        src.entries[0].machine.connection = .Failed
+        src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+            reason: .Rejected, safe_message: .Some(message.clone()),
+            server_version: .Some("vAbcd-2345-EfghBuild"), app_version: .Some("0.2.0"),
+        })
+        let state = opened(src)
+        local_action(mut state, src, .Details("lab"))
+        let copy = copied_details(mut state, src)
+        assert !displayed(state, "2345") && !copy.contains("2345")
+        assert displayed(state, "0.2.0") && copy.contains("0.2.0")
+        assert state.known_secrets.is_empty()
+    }
+}
+
+test "a marked version protects a matching code in the diagnostic message" {
+    let src = fixture(.Environments)
+    src.entries[0].machine.connection = .Failed
+    src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+        reason: .Rejected, safe_message: .Some("Read 2345 keys."),
+        server_version: .Some("$LAN/join#code=READ2345KEYS"), app_version: .Some("0.2.0"),
+    })
+    let state = opened(src)
+    local_action(mut state, src, .Details("lab"))
+    let copy = copied_details(mut state, src)
+    assert !displayed(state, "2345") && !copy.contains("2345")
+    assert state.known_secrets.is_empty()
+}
+
+test "a longer field name ending in code cannot hide a normal identifier" {
+    for message in ["sitecode=ServerEast23", "Barcode=ServerEast23", "Host code=404",
+        "Status: sent 5678 data packets.", "Server (SERVEREAST23) replied."] {
+        assert public_fact(.Some(message.clone())) == .Some(message.clone())
+    }
+}
+
+test "a link does not register a prefix of a longer value as a code" {
+    for host in ["ServerEast234", "ServerEast23-4", "ServerEast23_West"] {
+        let failure = raktar_view.ConnectionFailure {
+            reason: .Rejected, safe_message: .Some("Try $LAN/join#code=$host."),
+            server_version: .Some("ServerEast23"),
+        }
+        let safe = public_failure(failure, Set.new<str>())
+        assert safe.safe_message is .None && safe.server_version == .Some("ServerEast23")
+    }
 }

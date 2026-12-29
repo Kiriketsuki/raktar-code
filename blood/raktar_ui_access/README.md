@@ -45,7 +45,11 @@ This filter also checks codes inside names and diagnostic words.
 The check covers submissions that fail on this device.
 When a late reply identifies a code, the page checks the automatic name in the Rename dialog again.
 The page keeps edits and blocks a name or invitation label that contains a known code.
-An ordinary word can have the same letters as a code. The page uses the digest to check such words.
+The page checks the origin for known codes before it requests the public card.
+It checks again before it joins because a code can arrive during the card request.
+An ordinary name or sentence can look like a code. The page uses the digest to check text without code markers.
+A link in a diagnostic can identify a code in another field of the same diagnostic.
+That link does not change later joins.
 The window releases the shareable code when the Access view ends. It saves no code or digest to disk.
 
 ## Draw and handle input
@@ -82,4 +86,4 @@ A late failure still shows a notice. A late success leaves a newer form alone.
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
 The tests use a headless scene and a fake shell.
 Run `blood pkg fetch`, `blood check` and `blood lint --frozen` in the Blood workspace.
-Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 165 }` with fresh stores outside the checkout.
+Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 187 }` with fresh stores outside the checkout.

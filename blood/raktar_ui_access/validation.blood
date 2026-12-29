@@ -4,10 +4,12 @@ priv const LABEL_UNITS: u64 = 256
 priv const FIRST_SUPPLEMENTARY: u32 = 0x10000
 priv const CODE_LENGTH: u64 = 12
 priv const CODE_GROUP: u64 = 4
+priv const CODE_DASHES: u64 = 2
 priv const SESSION_TOKEN_LENGTH: u64 = 43
 priv const CODE_CHARS: str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 priv const JOIN_PATH: str = "/join#"
 priv const CODE_FRAGMENT: str = "#code="
+priv const CODE_FIELD: str = "code="
 
 priv fn trim_space(c: u32) -> bool {
     c == 0xfeff || (c != 0x85 && std.text.is_whitespace(std.text.Char(c)))
@@ -127,11 +129,20 @@ priv fn group_breaks(value: str) -> bool {
     first && second
 }
 
-// A word can use exactly the same letters as a code. Only a digest can identify that case.
+// An identifier with a numeric suffix can fit the code alphabet even inside brackets.
+priv fn compact_code(value: str) -> bool {
+    if !valid_code(value) { return false }
+    let digit = false
+    for c in value.chars() {
+        if code_digit(c) { digit = true } else if digit { return true }
+    }
+    false
+}
+
 priv fn code_format(value: str) -> bool {
+    if value.len() == CODE_LENGTH { return compact_code(value) }
     let code = normalized_code(value)
     if !valid_code(code) { return false }
-    if value.len() == CODE_LENGTH { return digit_count(code) > 0 }
     if !group_breaks(value) { return false }
     // A separate number before or after two words does not identify a code.
     let last = CODE_LENGTH - CODE_GROUP
@@ -145,30 +156,61 @@ priv fn host_label(value: str, start: u64, end: u64) -> bool {
     end + 1 < value.len() && value.byte(end) == '.' && std.text.is_ascii_alnum(value.byte(end + 1))
 }
 
-priv fn code_at(value: str, start: u64) -> bool {
+priv fn enclosed(value: str, start: u64, end: u64) -> bool {
+    if start == 0 || end == value.len() { return false }
+    let open = value.byte(start - 1)
+    let close = value.byte(end)
+    (open == '(' && close == ')') || (open == '[' && close == ']') ||
+        (open == '<' && close == '>') || (open == '"' && close == '"') || (open == '`' && close == '`')
+}
+
+priv fn dashed_code(value: str) -> bool {
+    value.len() == CODE_LENGTH + CODE_DASHES && value.byte(CODE_GROUP) == '-' &&
+        value.byte(value.len() - CODE_GROUP - 1) == '-'
+}
+
+priv fn code_field(value: str, start: u64) -> bool {
+    if start < CODE_FIELD.len() || value.byte(start - 1) != '=' { return false }
+    let key = start - CODE_FIELD.len()
+    if key > 0 && (std.text.is_ascii_alnum(value.byte(key - 1)) || value.byte(key - 1) == '_') { return false }
+    std.text.lower(value[0..start]).ends_with(CODE_FIELD)
+}
+
+priv fn code_end(value: str, start: u64) -> Option<u64> {
     let at = start
     let symbols = 0u64
     while at < value.len() && symbols < CODE_LENGTH {
         let ch = std.text.decode_char(value, at)
         if !code_separator(ch.c) {
-            if !std.text.is_ascii_alnum(value.byte(at)) { return false }
+            if !std.text.is_ascii_alnum(value.byte(at)) { return .None }
             symbols += 1
         }
         at += ch.len
     }
-    if symbols != CODE_LENGTH || (at < value.len() && std.text.is_ascii_alnum(value.byte(at))) { return false }
-    !host_label(value, start, at) && code_format(value[start..at])
+    if symbols != CODE_LENGTH { return .None }
+    if at < value.len() && token_symbol(value.byte(at)) { return .None }
+    .Some(at)
+}
+
+priv fn code_at(value: str, start: u64) -> bool {
+    let .Some(at) = code_end(value, start) else { return false }
+    let token = value[start..at]
+    if code_field(value, start) { return valid_code(normalized_code(token)) }
+    // Prose can have the same word lengths as a grouped code. Only a digest identifies it there.
+    if !enclosed(value, start, at) && !dashed_code(token) { return false }
+    !host_label(value, start, at) && code_format(token)
+}
+
+priv fn token_symbol(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '-' || b == '_'
 }
 
 priv fn private_value(value: str) -> bool {
     let length = 0u64
-    let boundary = true
     for i in 0..value.len() {
         let b = value.byte(i)
-        let alnum = std.text.is_ascii_alnum(b)
-        if boundary && alnum && code_at(value, i) { return true }
-        boundary = !alnum
-        if alnum || b == '-' || b == '_' {
+        if length == 0 && std.text.is_ascii_alnum(b) && code_at(value, i) { return true }
+        if token_symbol(b) {
             length += 1
             if length >= SESSION_TOKEN_LENGTH { return true }
         } else { length = 0 }
@@ -191,15 +233,35 @@ priv fn public_text(state: AccessPages, value: str, fallback: str = "") -> str {
     public_fact(.Some(value.clone()), state.known_secrets) ?? fallback.clone()
 }
 
+priv fn diagnostic_codes(mut known: Set<str>, fact: Option<str>) {
+    let .Some(text) = fact else { return }
+    for hash in 0..text.len() {
+        if text.byte(hash) != '#' { continue }
+        let .Some(start) = fragment_start(text, hash) else { continue }
+        let .Some(end) = code_end(text, start) else { continue }
+        let code = normalized_code(text[start..end])
+        if valid_code(code) { let _ = known.insert(code_digest(code)) }
+    }
+}
+
+priv fn public_failure(failure: raktar_view.ConnectionFailure, known: Set<str>) -> raktar_view.ConnectionFailure {
+    // A link in one fact can identify a code in another. Incoming facts must not change later joins.
+    let local = known.clone()
+    diagnostic_codes(mut local, failure.safe_message)
+    diagnostic_codes(mut local, failure.app_version)
+    diagnostic_codes(mut local, failure.server_version)
+    raktar_view.ConnectionFailure {
+        safe_message: public_fact(failure.safe_message, local),
+        app_version: public_fact(failure.app_version, local),
+        server_version: public_fact(failure.server_version, local), ..failure.clone()
+    }
+}
+
 priv fn public_entry(state: AccessPages, entry: raktar_view.EnvironmentEntry) -> raktar_view.EnvironmentEntry {
     let clean = entry.clone()
     clean.machine.display_name = public_text(state, entry.machine.display_name, "Environment")
     if entry.failure is .Some(failure) {
-        clean.failure = .Some(raktar_view.ConnectionFailure {
-            safe_message: public_fact(failure.safe_message, state.known_secrets),
-            app_version: public_fact(failure.app_version, state.known_secrets),
-            server_version: public_fact(failure.server_version, state.known_secrets), ..failure.clone()
-        })
+        clean.failure = .Some(public_failure(failure, state.known_secrets))
     }
     for route in mut clean.routes {
         let .Some(origin) = raktar_view.environment_origin(join_address(route.address)) else {
@@ -231,13 +293,15 @@ priv fn join_address(value: str) -> str {
     "${text[0..host]}${text[end..text.len()]}"
 }
 
+priv fn fragment_start(text: str, hash: u64) -> Option<u64> {
+    if text[hash..text.len()].starts_with(CODE_FRAGMENT) { return .Some(hash + CODE_FRAGMENT.len()) }
+    if text[0..hash + 1].ends_with(JOIN_PATH) { return .Some(hash + 1) }
+    .None
+}
+
 priv fn invitation_fragment(text: str) -> Option<str> {
     let .Ok(hash) = try text.find("#") else { return .None }
-    let start = if text[hash..text.len()].starts_with(CODE_FRAGMENT) {
-        hash + CODE_FRAGMENT.len()
-    } else if text[0..hash + 1].ends_with(JOIN_PATH) {
-        hash + 1
-    } else { return .None }
+    let start = fragment_start(text, hash)?
     let code = normalized_code(text[start..text.len()])
     if valid_code(code) { .Some(code) } else { .None }
 }

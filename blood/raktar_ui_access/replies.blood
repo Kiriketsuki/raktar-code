@@ -32,6 +32,10 @@ priv fn identity_problem(identity: raktar_view.JoinIdentity) -> str {
 priv fn card_reply(mut state: AccessPages, src: AccessSource, call: Pending, identity: str) -> Option<AccessEffect> {
     let .Some(dialog) = call.join else { return .None }
     if !src.secure_storage { return join_failure(mut state, call, join_error(.NoStorage)) }
+    // A delayed creation can identify a code in the origin while the card read is pending.
+    if contains_known(state.known_secrets, dialog.address) {
+        return join_failure(mut state, call, join_error(.InvalidAddress))
+    }
     if identity.is_empty() || src.local.environment_id.is_empty() {
         return join_failure(mut state, call, problem(.NoAnswer))
     }

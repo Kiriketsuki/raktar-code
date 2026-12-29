@@ -170,12 +170,15 @@ test "failure details and their copy omit a lower case code with spaces in punct
 }
 
 test "the code filter accepts the same separators and case as the join form" {
+    let state = AccessPages.new()
+    remember_code(mut state, EXAMPLE_CODE)
     let space = std.text.from_scalar(0x00a0)
     for code in ["aBcD 2345 eFgH", "a B-Cd 2 34 5-E F gh", "Abcd\t23-45${space}eFgh", "abcd 2345 efgh"] {
         assert normalized_code(code) == EXAMPLE_CODE
         assert public_fact(.Some("Bad ($code).")) is .None
-        assert public_fact(.Some("Value $code here")) is .None
+        assert public_text(state, "Value $code here").is_empty()
     }
+    assert public_text(state, "Value read 2345 keys here") == "Value read 2345 keys here"
     assert public_fact(.Some("Retry in 2345 seconds.")) == .Some("Retry in 2345 seconds.")
 }
 

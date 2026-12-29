@@ -134,15 +134,25 @@ test "using the fake agent in a test creates no production edge" {
 
 test "the compiler reports functions and constants that only tests use" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        for expr in ["capture.sample()", "capture.LIMIT"] {
-            let trial = Sample { name: "capture", body: SAMPLE_VALUE, definitions: "pub const LIMIT: u64 = 1" }
-            let messages = Sample {
-                name: "raktar_messages", tests: true, body: "test \"read\" { assert $expr == 1 }",
+        with_compiler_store { mut store =>
+            for expr in ["capture.sample()", "capture.LIMIT"] {
+                let trial = Sample { name: "capture", body: SAMPLE_VALUE, definitions: "pub const LIMIT: u64 = 1" }
+                let messages = Sample {
+                    name: "raktar_messages", tests: true, body: "test \"read\" { assert $expr == 1 }",
+                }
+                let result = verify_case_in(mut store, [messages, trial], .Accepted)?
+                assert result.resolved is .Some(.Err(.Trial { target: "capture", .. }))
+                assert result.inspection is .Err(.Trial { target: "capture", .. })
             }
-            let result = verify_case([messages, trial], .Accepted)?
-            assert result.resolved is .Some(.Err(.Trial { target: "capture", .. }))
-            assert result.inspection is .Err(.Trial { target: "capture", .. })
-        }
+            // Confirm a shared store stays isolated across rejected and shrunk workspaces.
+            let rejected = Sample { name: "raktar_core", body: CLOCK_CALL }
+            let reason = "service_wiring: this call needs `std.sys.Clock`"
+            assert verify_case_in(mut store, [rejected], .Rejected(reason))?.inspection is .Err(.ForbiddenModule { .. })
+            let clean = Sample { name: "raktar_messages", body: SAMPLE_VALUE }
+            let accepted = verify_case_in(mut store, [clean], .Accepted)?
+            assert accepted.inspection is .Ok(())
+            assert accepted.resolved is .Some(.Ok(()))
+        }?
     }
 }
 

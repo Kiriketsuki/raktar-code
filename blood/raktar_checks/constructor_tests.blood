@@ -121,12 +121,14 @@ test "tuple comparisons use local fields on both sides of a comma" {
 
 test "the compiler and guard accept tuple comparisons with local module names" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        for name in ["std", "capture"] {
-            let trial = Sample { name: "capture", body: VALUE_TYPE }
-            let messages = Sample { name: "raktar_messages", body: comparisons(name) }
-            let result = verify_case([messages, trial], .Accepted)?
-            assert result.resolved is .Some(.Ok(()))
-            assert result.inspection is .Ok(())
-        }
+        with_compiler_store { mut store =>
+            for name in ["std", "capture"] {
+                let trial = Sample { name: "capture", body: VALUE_TYPE }
+                let messages = Sample { name: "raktar_messages", body: comparisons(name) }
+                let result = verify_case_in(mut store, [messages, trial], .Accepted)?
+                assert result.resolved is .Some(.Ok(()))
+                assert result.inspection is .Ok(())
+            }
+        }?
     }
 }

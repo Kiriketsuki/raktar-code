@@ -60,6 +60,21 @@ pub fn SocketStreams.active(socket: SocketStreams, id: str) -> bool {
     find_stream(socket, id).is_some()
 }
 
+pub fn SocketStreams.stream_cursor(socket: SocketStreams, id: str) -> Option<u64> {
+    let .Some(i) = find_stream(socket, id) else { return .None }
+    .Some(socket.streams[i].cursor)
+}
+
+pub fn SocketStreams.has_pending(socket: SocketStreams) -> bool {
+    if !socket.errors.is_empty() || socket.bytes > 0 { return true }
+    for sub in socket.streams {
+        if !sub.first.frames.is_empty() || sub.first.marker.is_some() || !sub.live.is_empty() {
+            return true
+        }
+    }
+    false
+}
+
 pub fn SocketStreams.waiting_bytes(socket: SocketStreams) -> u64 { socket.bytes }
 
 pub fn SocketStreams.window(socket: SocketStreams, id: str) -> Option<Window> {

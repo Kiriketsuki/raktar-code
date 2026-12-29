@@ -1,12 +1,12 @@
 namespace raktar_streams
 
-priv struct CatalogIndex {
-    projects: Map<str, u64>,
-    threads: Map<str, u64>,
-    activity: Map<str, i64>,
+pub struct CatalogIndex {
+    priv projects: Map<str, u64>,
+    priv threads: Map<str, u64>,
+    priv activity: Map<str, i64>,
 }
 
-priv fn catalog_index(view: raktar_queries.Projections) -> CatalogIndex {
+pub fn CatalogIndex.build(view: raktar_queries.Projections) -> CatalogIndex {
     let index = CatalogIndex {
         projects: Map.new<str, u64>(), threads: Map.new<str, u64>(), activity: Map.new<str, i64>(),
     }
@@ -72,4 +72,18 @@ priv fn catalog_step(view: raktar_queries.Projections, mut index: CatalogIndex, 
     let change = current_change(view, mut index, batch.events[next])
     next += 1
     move change
+}
+
+pub fn catalog_changes(view: raktar_queries.Projections, mut index: CatalogIndex, batch: raktar_queries.EventBatch,
+    after: u64, head: u64) -> Option<Vec<(u64, CatalogChange)>> {
+    if !catalog_range(batch, after, head) { return .None }
+    let updates: Vec<(u64, CatalogChange)> = Vec.with_capacity(head - after)
+    let next = 0u64
+    let cursor = after
+    while cursor < head {
+        cursor += 1
+        let change = catalog_step(view, mut index, batch, mut next, cursor)
+        updates.push((cursor, move change))
+    }
+    .Some(move updates)
 }

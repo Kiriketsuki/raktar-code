@@ -123,7 +123,7 @@ priv fn check_settings(mut service: Service, config: raktar_messages.ProviderCon
 }
 
 priv fn configure(mut service: Service) needs { Workers } fails { raktar_wire.ErrorPayload } {
-    let config = local_config(projections(service)?)
+    let config = local_config(projections(mut service)?)
     let input = check_settings(mut service, config)?
     let publication = try { service.monitor.configure(input)? } catch { _ => fail internal() }
     service.configure_agents = true

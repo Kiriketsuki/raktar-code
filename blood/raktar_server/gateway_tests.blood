@@ -68,14 +68,14 @@ test "22 B143 a disconnect withdraws an admitted write and one retry commits the
         assert test_request(mut service, 1, auth, name, text).poll_ms > 0
         assert continue_tool(mut service, 1, true).poll_ms > 0
         assert continue_tool(mut service, 1, false).close
-        assert projections(service)?.runs.len() == 1
+        assert projections(mut service)?.runs.len() == 1
         assert test_request(mut service, 2, auth, name, text).poll_ms > 0
         assert continue_tool(mut service, 2, true).poll_ms > 0
         let committed = continue_tool(mut service, 2, true)
         assert committed.body.contains("message_id")
         assert test_request(mut service, 3, auth, name, text).poll_ms > 0
         assert continue_tool(mut service, 3, true).body == committed.body
-        assert projections(service)?.runs.len() == 2
+        assert projections(mut service)?.runs.len() == 2
     }
 }
 

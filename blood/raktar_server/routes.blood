@@ -22,12 +22,15 @@ priv fn provider_records(service: Service) -> str {
 }
 
 priv fn dispatch(mut service: Service, client: u64, request: Request, route: raktar_wire.RouteMatch,
-    input: raktar_wire.Envelope) -> Reply needs { Workers } fails { raktar_wire.ErrorPayload } {
-    if route.route == .EnvironmentCard { return success(input.name, input.id, environment_card(service)?) }
+    input: raktar_wire.Envelope, move signal: Option<SocketSignal>) -> Reply needs { Workers }
+    fails { raktar_wire.ErrorPayload } {
+    let pending = move signal
+    defer { if move pending is .Some(flag) { release_signal(move flag) } }
+    if route.route == .EnvironmentCard { return success(input.name, input.id, environment_card(mut service)?) }
     let operation = access_request(service.launch, request, route, input.payload)?
     let auth = access(mut service, move operation)?
     if auth is .Socket(grant) {
-        service.clients.push(Client { id: client, grant: grant.clone() })
+        service.clients.push_linear(Client { id: client, grant: grant.clone(), signal: pending.take() })
         return Reply { upgrade: true }
     }
     if auth is .Principal(caller) {
@@ -43,14 +46,17 @@ priv fn dispatch(mut service: Service, client: u64, request: Request, route: rak
     success(input.name, input.id, response_payload(auth)?)
 }
 
-priv fn handle_http(mut service: Service, client: u64, request: Request) -> Reply needs { Workers } {
+priv fn handle_http(mut service: Service, client: u64, request: Request, move signal: Option<SocketSignal> = .None)
+    -> Reply needs { Workers } {
+    let pending = move signal
+    defer { if move pending is .Some(flag) { release_signal(move flag) } }
     let route = try { raktar_wire.match_route(request.method, request.target)? } catch {
         error => return failure("unknown", .None, error),
     }
     let input = try { input_frame(request, route)? } catch {
         error => return failure(route.operation, .None, error),
     }
-    try { dispatch(mut service, client, request, route, input)? } catch {
+    try { dispatch(mut service, client, request, route, input, pending.take())? } catch {
         error => failure(input.name, input.id, error),
     }
 }

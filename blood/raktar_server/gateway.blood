@@ -83,9 +83,9 @@ priv fn finish_tool(mut service: Service, move call: raktar_tools.Call,
     tool_response(move result.response)
 }
 
-priv fn plan_tool(service: Service, call: raktar_tools.Call, stage: Stage, start: u64)
+priv fn plan_tool(mut service: Service, call: raktar_tools.Call, stage: Stage, start: u64)
     -> raktar_tools.Plan needs { std.sys.Clock, std.Log } fails { raktar_tools.Failure } {
-    let data = tool_snapshot(service, call.intent)?
+    let data = tool_snapshot(mut service, call.intent)?
     if stage is .Wait(wait, _) {
         let elapsed = (raktar_host.now_ns() - start).to_f64() / 1_000_000.0
         return wait.poll(data, elapsed, true)?
@@ -102,7 +102,7 @@ priv fn plan_tool(service: Service, call: raktar_tools.Call, stage: Stage, start
 priv fn drive_tool(mut service: Service, client: u64, move pending: PendingTool) -> Reply needs { Workers } {
     let PendingTool { call, stage } = move pending
     let start = if stage is .Wait(_, since) { since } else { raktar_host.now_ns() }
-    let plan = match try plan_tool(service, call, stage, start) {
+    let plan = match try plan_tool(mut service, call, stage, start) {
         .Ok(value) => value,
         .Err(error) => return finish_tool(mut service, move call, .Err(move error)),
     }

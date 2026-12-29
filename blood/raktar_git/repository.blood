@@ -5,23 +5,26 @@ pub fn Git.repository_state(git: Git, workspace: Workspace) -> RepositoryState
     needs { GitHost } fails { ReadError }
 {
     let .Some(folder) = directory(workspace, false)? else { return RepositoryState {} }
-    let .Some(program) = locate(git)? else { fail .GitError }
-    let .Some(root) = repository_root(program, folder)? else { return RepositoryState {} }
-    check_index(program, root)?
-    let branch = current_branch(program, root)?
-    let base = comparison_base(program, root)?
-    let mode = untracked_mode(program, root)?
-    let list = query(program, root, ["status", "--porcelain=v1", "-z", "--renames", mode], .Status)?
+    let .Some(runner) = prepare(git)? else { fail .GitError }
+    let .Some(root) = repository_root_and_index(runner, folder)? else { return RepositoryState {} }
+    let mode = untracked_mode(runner, root)?
+    let status_args = ["status", "--porcelain=v2", "--branch", "-z", "--renames", mode]
+    let list = run_query(runner, root, status_args, .Status)?
     require_success(list)?
-    let changes = status_files(list.output)?
+    let report = status_report(list.output)?
     let state = RepositoryState {
         is_repository: true,
         repository_root: .Some(root.clone()),
-        branch_name: branch,
+        branch_name: report.branch_name.clone(),
     }
+    if !report.has_tracked {
+        finalize_state(mut state, move report.list)?
+        return state
+    }
+    let base = if report.head_oid is .Some(oid) { oid } else { empty_tree(runner, root)? }
     let args = ["diff-index", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", base, "--"]
-    let counts = query(program, root, args, .StateCounts)?
+    let counts = run_query(runner, root, args, .StateCounts)?
     require_success(counts)?
-    apply_counts(mut state, move changes, counts.output)?
+    apply_counts(mut state, move report.list, counts.output)?
     state
 }

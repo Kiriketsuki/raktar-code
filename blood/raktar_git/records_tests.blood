@@ -1,11 +1,31 @@
 namespace raktar_git
 
-test "NUL records preserve tabs and newlines and skip only rename origins" {
-    let list = status_files("RM new\0old\0?? tab\tand\nline\0 M last\0")?
-    assert list.origins.lookup_str("old") == .Some(0)
-    let files = move list.files
-    assert files.len() == 3
-    assert files[0].path == "new" && files[1].path == "tab\tand\nline" && files[2].path == "last"
+priv const TEST_OID: str = "1234567890abcdef1234567890abcdef12345678"
+priv const TEST_OID_256: str = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+priv const ZERO_OID: str = "0000000000000000000000000000000000000000"
+
+priv fn v2_headers(oid: str, head: str) -> str {
+    "# branch.oid $oid\0# branch.head $head\0"
+}
+
+test "porcelain v2 preserves special filenames and tracks only rename origins" {
+    let raw = v2_headers(TEST_OID, "topic/branch")
+    raw.push("# branch.upstream origin/topic/branch\0# branch.ab +3 -2\0")
+    raw.push("2 RM N... 100644 100644 100644 $TEST_OID $TEST_OID R95 new\0old\0")
+    raw.push("2 C. N... 100644 100644 100644 $TEST_OID $TEST_OID C100 copied file\0source file\0")
+    raw.push("? tab\tand\nline\0")
+    raw.push("1 .M N... 100644 100644 100644 $TEST_OID $TEST_OID  leading space\0")
+    raw.push("u UU N... 100644 100644 100644 100644 $TEST_OID $TEST_OID $TEST_OID conflict\tname\0")
+    let report = status_report(raw)?
+    assert report.head_oid == .Some(TEST_OID) && report.branch_name == .Some("topic/branch")
+    assert report.has_tracked
+    assert report.list.origins.lookup_str("old") == .Some(0)
+    assert report.list.origins.lookup_str("source file").is_none()
+    let files = move report.list.files
+    assert files.len() == 5
+    assert files[0].path == "new" && files[1].path == "copied file"
+    assert files[2].path == "tab\tand\nline" && files[3].path == " leading space"
+    assert files[4].path == "conflict\tname"
     let text = "1\t2\t\0old\0new\0-\t-\ttab\tand\nline\0"
     let at = 0u64
     let first = next_stat(text, mut at)?
@@ -15,9 +35,40 @@ test "NUL records preserve tabs and newlines and skip only rename origins" {
     assert at == text.len
 }
 
+test "porcelain v2 distinguishes unborn detached sha256 and untracked only states" {
+    let unborn = status_report("${v2_headers("(initial)", "main")}? folder/\0")?
+    assert unborn.head_oid.is_none() && unborn.branch_name == .Some("main") && !unborn.has_tracked
+    assert unborn.list.files.len() == 1 && unborn.list.files[0].path == "folder/"
+    let detached = status_report(v2_headers(TEST_OID_256, "(detached)"))?
+    assert detached.head_oid == .Some(TEST_OID_256) && detached.branch_name.is_none()
+    assert !detached.has_tracked && detached.list.files.is_empty()
+    let dedup = status_report("${v2_headers(TEST_OID, "main")}1 D. N... 100644 000000 000000 $TEST_OID $ZERO_OID doc\0? doc\0")?
+    assert dedup.has_tracked && dedup.list.files.len() == 1 && dedup.list.files[0].path == "doc"
+}
+
 test "an incomplete path or invalid count cannot produce a partial file list" {
-    for bad in [" M name", " M \0", "xx\0", "xx bad\0", "   clean\0", "R  new\0", " M one\0?? two"] {
-        assert (try status_files(bad)) is .Err(.GitError)
+    let head = v2_headers(TEST_OID, "main")
+    let bad_reports = [
+        "",
+        "# branch.oid $TEST_OID\0",
+        "# branch.head main\0",
+        "# branch.oid invalid\0# branch.head main\0",
+        "# branch.oid $TEST_OID\0# branch.head \0",
+        "${head}? \0",
+        "${head}? missing-nul",
+        "${head}! ignored\0",
+        "${head}1 .. N... 100644 100644 100644 $TEST_OID $TEST_OID file\0",
+        "${head}1 .X N... 100644 100644 100644 $TEST_OID $TEST_OID file\0",
+        "${head}1 .M BAD 100644 100644 100644 $TEST_OID $TEST_OID file\0",
+        "${head}1 .M N... 100644 100644 100644 $TEST_OID $TEST_OID \0",
+        "${head}2 R. N... 100644 100644 100644 $TEST_OID $TEST_OID R100 new\0",
+        "${head}2 M. N... 100644 100644 100644 $TEST_OID $TEST_OID R100 new\0old\0",
+        "${head}2 R. N... 100644 100644 100644 $TEST_OID $TEST_OID R101 new\0old\0",
+        "${head}u XX N... 100644 100644 100644 100644 $TEST_OID $TEST_OID $TEST_OID file\0",
+        "${head}? one\0# branch.ab +1 -0\0",
+    ]
+    for bad in bad_reports {
+        assert (try status_report(bad)) is .Err(.GitError)
     }
     for bad in ["", "1\t2", "1\t2\tname", "-\t2\tpath\0", "a\tb\tfile\0", "1\t2\t\0old\0"] {
         let at = 0u64

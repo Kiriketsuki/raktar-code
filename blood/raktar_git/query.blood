@@ -16,6 +16,12 @@ pub fn Git.system() -> Git { Git { executable: "git" } }
 /// Supply a trusted executable at the host boundary.
 pub fn Git.at(executable: str) -> Git { Git { executable: executable.clone() } }
 
+priv struct Runner {
+    executable: str,
+    timeout_ns: u64,
+    remove_environment: Vec<str>,
+}
+
 @derive(Copy, Eq)
 priv enum Query { Short, Status, StateCounts, DiffCounts, Untracked, Patch }
 
@@ -34,39 +40,43 @@ priv struct Reply {
     truncated: bool,
 }
 
-priv fn locate(git: Git) -> Option<Git> needs { std.sys.Fs, std.sys.Env } fails { ReadError } {
-    if git.executable.contains("\0") || git.executable.trim().is_empty() { fail .GitError }
-    let .Some(program) = std.sys.which(git.executable, .BinaryOnly) else { return .None }
-    .Some(Git { executable: program, timeout_ns: git.timeout_ns })
-}
-
-priv fn Git.command(git: Git, folder: str, args: [str]) -> raktar_host.SpawnSpec
-    needs { std.sys.Env } fails { ReadError }
-{
-    let spec = raktar_host.SpawnSpec {
-        program: git.executable.clone(),
-        working_folder: folder.clone(),
-        timeout_ns: .Some(git.timeout_ns),
-        environment: [
-            raktar_host.Variable { name: "GIT_OPTIONAL_LOCKS", value: "0" },
-            raktar_host.Variable { name: "LC_ALL", value: "C" },
-        ],
-        remove_environment: [
-            "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
-            "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_NAMESPACE", "GIT_SUPER_PREFIX", "GIT_PREFIX",
-            "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_EXTERNAL_DIFF",
-            "GIT_DIFF_OPTS", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
-            "GIT_ICASE_PATHSPECS", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
-        ],
-    }
+priv fn removed_environment() -> Vec<str> needs { std.sys.Env } fails { ReadError } {
+    let names: Vec<str> = [
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_NAMESPACE", "GIT_SUPER_PREFIX", "GIT_PREFIX",
+        "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_EXTERNAL_DIFF",
+        "GIT_DIFF_OPTS", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+    ]
     // A parent Git process can pass command settings through numbered environment entries.
     for entry in std.sys.Env.snapshot().entries_bytes() {
         let .Ok(name) = try entry.key.to_str() else { fail .GitError }
         let key = std.text.ascii_upper_str(name)
         if key.starts_with("GIT_CONFIG_KEY_") || key.starts_with("GIT_CONFIG_VALUE_") {
-            spec.remove_environment.push(name.clone())
+            names.push(name.clone())
         }
+    }
+    names
+}
+
+priv fn prepare(git: Git) -> Option<Runner> needs { std.sys.Fs, std.sys.Env } fails { ReadError } {
+    if git.executable.contains("\0") || git.executable.trim().is_empty() { fail .GitError }
+    let .Some(program) = std.sys.which(git.executable, .BinaryOnly) else { return .None }
+    let remove_environment = removed_environment()?
+    .Some(Runner { executable: program, timeout_ns: git.timeout_ns, remove_environment })
+}
+
+priv fn Runner.command(runner: Runner, folder: str, args: [str]) -> raktar_host.SpawnSpec {
+    let spec = raktar_host.SpawnSpec {
+        program: runner.executable.clone(),
+        working_folder: folder.clone(),
+        timeout_ns: .Some(runner.timeout_ns),
+        environment: [
+            raktar_host.Variable { name: "GIT_OPTIONAL_LOCKS", value: "0" },
+            raktar_host.Variable { name: "LC_ALL", value: "C" },
+        ],
+        remove_environment: runner.remove_environment.clone(),
     }
     // The stage and diff queries use literal pathspecs with a separate exclusion for descendants.
     let stage = args.len > 1 && args[0] == "ls-files" && args[1] == "--stage"
@@ -170,8 +180,19 @@ priv fn run(move spec: raktar_host.SpawnSpec, kind: Query) -> Reply
     }
 }
 
+priv fn run_query(runner: Runner, folder: str, args: [str], kind: Query) -> Reply
+    needs { GitHost } fails { ReadError }
+{
+    try { run(runner.command(folder, args), kind)? } catch { _ => fail ReadError.GitError }
+}
+
 priv fn query(git: Git, folder: str, args: [str], kind: Query) -> Reply
     needs { GitHost } fails { ReadError }
 {
-    try { run(git.command(folder, args)?, kind)? } catch { _ => fail ReadError.GitError }
+    let runner = Runner {
+        executable: git.executable.clone(),
+        timeout_ns: git.timeout_ns,
+        remove_environment: removed_environment()?,
+    }
+    run_query(runner, folder, args, kind)?
 }

@@ -1,0 +1,204 @@
+namespace raktar_git
+
+priv layer RecordSpawns(move calls: std.sync.Shared<std.sync.Mutex<Vec<str>>>): GitProcess
+    needs { GitProcess }
+{
+    fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child
+        fails { raktar_host.HostError, std.sys.IoError }
+    {
+        let label = stage_of(spec.arguments)
+        calls.with_mutex({ mut list => list.push(label.clone()) })
+        GitProcess.launch(move spec)?
+    }
+}
+
+priv layer CountRootStats(move hits: std.sync.Shared<std.sync.Mutex<u64>>, needle: str): std.sys.Fs
+    needs { std.sys.Fs }
+{
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        if path.contains(needle) { hits.with_mutex({ mut count => count += 1 }) }
+        std.sys.Fs.stat(path)?
+    }
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        if (try path.to_str()) is .Ok(text) && text.contains(needle) {
+            hits.with_mutex({ mut count => count += 1 })
+        }
+        std.sys.Fs.stat_os(path)?
+    }
+    ..
+}
+
+priv layer SwapFileMidFlight(path: str, replacement: str): GitProcess
+    needs { GitProcess, std.sys.Fs }
+{
+    fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child
+        fails { std.sys.IoError, raktar_host.HostError }
+    {
+        if command_is(spec.arguments, "--numstat") {
+            std.sys.write_text(path, replacement)?
+        }
+        GitProcess.launch(move spec)?
+    }
+}
+
+priv layer RedirectDirLink(link: str, replacement: str): GitProcess
+    needs { GitProcess, std.sys.Fs }
+{
+    fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child
+        fails { std.sys.IoError, raktar_host.HostError }
+    {
+        if command_is(spec.arguments, "--numstat") {
+            std.sys.Fs.remove_tree(link)?
+            std.sys.Fs.rename(replacement, link)?
+        }
+        GitProcess.launch(move spec)?
+    }
+}
+
+priv fn counted_state(git: Git, workspace: Workspace) -> (RepositoryState, Vec<str>)
+    needs { GitHost } fails { ReadError }
+{
+    let calls = std.sync.Shared.new_mutex(Vec.new<str>())
+    defer calls.release_mutex()
+    let state = provide { RecordSpawns(calls.share()) } { git.repository_state(workspace)? }
+    let stages = calls.with_mutex({ mut list => list.clone() })
+    (state, stages)
+}
+
+@timeout(secs: 60)
+test "repository state combines queries to reduce subprocess spawns" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let repo = dir.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        init_repo(repo)?
+        let git = Git.system()
+        let workspace = remote(repo)
+        std.sys.write_text(dir.join("repo/untracked.txt")?, "new\n")?
+        let (unborn_untracked, u1) = counted_state(git, workspace)?
+        assert u1 == ["discover", "config", "status"] && unborn_untracked.changed_files.len() == 1
+        std.sys.write_text(dir.join("repo/staged.txt")?, "a\nb\n")?
+        let _ = fixture(repo, ["add", "staged.txt"])?
+        let (unborn_staged, u2) = counted_state(git, workspace)?
+        assert u2 == ["discover", "config", "status", "empty-tree", "state-counts"]
+        assert unborn_staged.added_lines == 2 && unborn_staged.changed_files.len() == 2
+        commit_all(repo)?
+        let (clean, c1) = counted_state(git, workspace)?
+        assert c1 == ["discover", "config", "status"] && !clean.has_working_tree_changes
+        std.sys.write_text(dir.join("repo/staged.txt")?, "a\nb\nc\n")?
+        let _ = fixture(repo, ["mv", "untracked.txt", "renamed file.txt"])?
+        std.sys.write_text(dir.join("repo/extra.txt")?, "u\n")?
+        let (dirty, d1) = counted_state(git, workspace)?
+        assert d1 == ["discover", "config", "status", "state-counts"]
+        assert dirty.changed_files.len() == 3 && dirty.added_lines == 1 && dirty.removed_lines == 0
+    }
+}
+
+@timeout(secs: 60)
+test "porcelain v2 handles upstream headers and special names" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let origin = dir.join("origin")?
+        let clone = dir.join("clone")?
+        std.sys.Fs.create_dir(origin)?
+        init_repo(origin)?
+        std.sys.write_text(dir.join("origin/space [1].txt")?, "one\n")?
+        commit_all(origin)?
+        let _ = fixture(dir.path(), ["clone", "-q", origin.clone(), clone.clone()])?
+        std.sys.write_text(dir.join("clone/ahead.txt")?, "ahead\n")?
+        commit_all(clone)?
+        std.sys.write_text(dir.join("clone/space [1].txt")?, "two\n")?
+        let tracked = Git.system().repository_state(remote(clone))?
+        assert tracked.branch_name == .Some("topic/branch") && tracked.changed_files.len() == 1
+        assert tracked.changed_files[0] == ChangedFile { path: "space [1].txt", added_lines: 1, removed_lines: 1 }
+    }
+}
+
+@timeout(secs: 60)
+test "porcelain v2 reports unmerged merge conflicts" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let repo = dir.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        init_repo(repo)?
+        std.sys.write_text(dir.join("repo/conflict.txt")?, "base\n")?
+        commit_all(repo)?
+        let _ = fixture(repo, ["checkout", "-q", "-b", "side"])?
+        std.sys.write_text(dir.join("repo/conflict.txt")?, "side\n")?
+        commit_all(repo)?
+        let _ = fixture(repo, ["checkout", "-q", "topic/branch"])?
+        std.sys.write_text(dir.join("repo/conflict.txt")?, "main\n")?
+        commit_all(repo)?
+        let runner = prepare(Git.system())? ?? { fail ReadError.GitError }
+        let _ = run_query(runner, repo, ["merge", "--no-commit", "side"], .Short)?
+        let conflicted = Git.system().repository_state(remote(repo))?
+        assert conflicted.branch_name == .Some("topic/branch") && conflicted.has_working_tree_changes
+        assert conflicted.changed_files.len() == 1 && conflicted.changed_files[0].path == "conflict.txt"
+    }
+}
+
+@timeout(secs: 60)
+test "a remote diff rejects a mid-flight edit and a redirected root link" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let repo = dir.join("repo")?
+        let sub = dir.join("repo/project")?
+        let outside = dir.join("outside")?
+        let alias = dir.join("alias")?
+        let escaped = dir.join("escaped")?
+        std.sys.Fs.create_dir(repo)?
+        std.sys.Fs.create_dir(sub)?
+        std.sys.Fs.create_dir(outside)?
+        init_repo(repo)?
+        let doc = dir.join("repo/project/doc")?
+        std.sys.write_text(doc, "before\n")?
+        commit_all(repo)?
+        std.sys.write_text(doc, "after\n")?
+        std.test.make_dir_link(alias, sub)?
+        std.test.make_dir_link(escaped, outside)?
+        let git = Git.system()
+        provide { SwapFileMidFlight(doc.clone(), "tampered longer content\n") } {
+            assert (try git.file_diff(remote(sub), diff("project/doc"))) is .Err(.GitError)
+        }
+        std.sys.write_text(doc, "after\n")?
+        provide { RedirectDirLink(alias.clone(), escaped) } {
+            let result = try git.file_diff(remote(alias), diff("project/doc"))
+            assert result is .Err(.FolderNotAllowed) | .Err(.PathOutsideFolder)
+        }
+    }
+}
+
+@timeout(secs: 60)
+test "file diff resolves extra workspace roots once across initial checks and rechecks" {
+    provide { GitHost } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let repo = dir.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        init_repo(repo)?
+        std.sys.write_text(dir.join("repo/from.txt")?, "one\ntwo\nthree\nfour\nfive\n")?
+        commit_all(repo)?
+        let _ = fixture(repo, ["mv", "from.txt", "to.txt"])?
+        std.sys.write_text(dir.join("repo/to.txt")?, "one\ntwo\nthree\nfour\nchanged\n")?
+        let roots: Vec<str> = []
+        for i in 0..8 {
+            let extra = dir.join("extra_root_$i")?
+            std.sys.Fs.create_dir(extra)?
+            roots.push(extra)
+        }
+        roots.push(repo.clone())
+        let workspace = Workspace { folder: repo.clone(), session: .Remote, roots }
+        let request = DiffRequest { file_path: "to.txt", previous_path: .Some("from.txt") }
+        let hits = std.sync.Shared.new_mutex(0u64)
+        defer hits.release_mutex()
+        let result = provide { CountRootStats(hits.share(), "extra_root_") } {
+            Git.system().file_diff(workspace, request)?
+        }
+        assert result.file_change is .Some(change) && change.change_kind is .Renamed
+        assert hits.with_mutex({ mut count => count }) == 8
+    }
+}

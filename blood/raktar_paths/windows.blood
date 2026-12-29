@@ -7,7 +7,10 @@ const SHARE_WRITE: u32 = 2
 const SHARE_DELETE: u32 = 4
 const BACKUP_SEMANTICS: u32 = 0x02000000
 const OPEN_REPARSE_POINT: u32 = 0x00200000
+const STACK_WIDE_CAP: u64 = 512
 const MAX_WIDE_PATH: u64 = 32768
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122
+const MAX_GROW_ATTEMPTS: u64 = 16
 const ATTRIBUTE_TAG_INFO: u32 = 9
 const ATTRIBUTE_TAG_BYTES: u32 = 8
 const TAG_OFFSET: u64 = 4
@@ -32,9 +35,21 @@ priv shareable extern service WindowsKernel {
     fn device(@ptr name: [u16], @ptr mut target: [u16], size: u32) -> u32 = "QueryDosDeviceW";
 }
 
-priv fn win_error() -> PathError needs { WindowsPaths } {
-    let code = WindowsHandles.last_error()
+priv struct WideScratch {
+    stack: [u16; 512],
+    heap: Vec<u16>,
+}
+
+priv fn wide_scratch() -> WideScratch {
+    WideScratch { stack: [0; 512], heap: Vec.new() }
+}
+
+priv fn win_error_code(code: u32) -> PathError {
     io_error(std.sys.io_of(std.sys.win32_error_to_errno(code), ""))
+}
+
+priv fn win_error() -> PathError needs { WindowsPaths } {
+    win_error_code(WindowsHandles.last_error())
 }
 
 priv fn windows_open(path: str, access: u32, share: u32) -> u64 needs { WindowsPaths } fails { PathError } {
@@ -60,21 +75,53 @@ priv fn decode_wide(units: [u16]) -> str fails { PathError } {
     }
 }
 
-priv fn final_name(handle: u64) -> str needs { WindowsPaths } fails { PathError } {
-    let buf = Vec.filled<u16>(MAX_WIDE_PATH, 0)
-    let used = WindowsKernel.final_path(handle, mut buf.items.slice_mut(0, MAX_WIDE_PATH), MAX_WIDE_PATH.to_u32(), 0)
-    if used == 0 { fail win_error() }
-    if used.to_u64() >= MAX_WIDE_PATH { fail .InvalidPath }
-    link_target_in(.Windows, decode_wide(buf.view_of()[0..used.to_u64()])?)?
+priv fn next_wide_cap(current: u64, reported: u64) -> u64 {
+    let need = if reported > current { reported } else { current + 1 }
+    let doubled = current * 2
+    let target = if need > doubled { need } else { doubled }
+    std.num.min(MAX_WIDE_PATH, target)
+}
+
+priv fn grow_wide_buffer(mut buf: Vec<u16>, target: u64) {
+    if target <= buf.len() { return }
+    buf = Vec.filled<u16>(target, 0)
+}
+
+priv fn decode_final_name(units: [u16]) -> str fails { PathError } {
+    link_target_in(.Windows, decode_wide(units)?)?
+}
+
+priv fn final_name(handle: u64, mut scratch: WideScratch) -> str needs { WindowsPaths } fails { PathError } {
+    if scratch.heap.is_empty() {
+        let used = WindowsHandles.final_path(handle, mut scratch.stack)
+        if used == 0 { fail win_error() }
+        if used.to_u64() < STACK_WIDE_CAP {
+            return decode_final_name(scratch.stack[0..used.to_u64()])?
+        }
+        if used.to_u64() > MAX_WIDE_PATH { fail .InvalidPath }
+        grow_wide_buffer(mut scratch.heap, next_wide_cap(STACK_WIDE_CAP, used.to_u64()))
+    }
+    for _ in 0..MAX_GROW_ATTEMPTS {
+        let cap = scratch.heap.len()
+        let used = WindowsHandles.final_path(handle, mut scratch.heap.items.slice_mut(0, cap))
+        if used == 0 { fail win_error() }
+        if used.to_u64() < cap {
+            return decode_final_name(scratch.heap.view_of()[0..used.to_u64()])?
+        }
+        if used.to_u64() > MAX_WIDE_PATH || cap >= MAX_WIDE_PATH { fail .InvalidPath }
+        grow_wide_buffer(mut scratch.heap, next_wide_cap(cap, used.to_u64()))
+    }
+    fail .InvalidPath
 }
 
 // A parent must not become a junction during the next lookup.
-priv fn pin_windows_name(path: str, kind: std.sys.FileKind, mut pins: Vec<u64>) -> str needs { WindowsPaths } fails { PathError } {
+priv fn pin_windows_name(path: str, kind: std.sys.FileKind, mut pins: Vec<u64>, mut scratch: WideScratch) -> str
+    needs { WindowsPaths } fails { PathError } {
     let sharing = if kind is .Dir { SHARE_READ } else { SHARE_READ | SHARE_WRITE }
     let handle = windows_open(path, READ_ATTRIBUTES, sharing)?
     pins.push(handle)
     check_handle_kind(handle, kind is .Dir)?
-    let canonical = final_name(handle)?
+    let canonical = final_name(handle, mut scratch)?
     std.path.file_name_in(.Windows, canonical) ?? { fail PathError.InvalidPath }
 }
 
@@ -136,14 +183,38 @@ priv fn substitute_name(data: [u8]) -> str fails { PathError } {
     decode_wide(units)?
 }
 
-priv fn drive_device(drive: str) -> str needs { WindowsPaths } fails { PathError } {
+priv fn decode_device_target(units: [u16]) -> str fails { PathError } {
+    for i in 0..units.len {
+        if units[i] == 0 { return decode_wide(units[0..i])? }
+    }
+    fail .InvalidPath
+}
+
+priv fn drive_device(drive: str, mut scratch: WideScratch) -> str needs { WindowsPaths } fails { PathError } {
     let name = std.sys.to_win32_wide_path(drive)
-    let buf = Vec.filled<u16>(MAX_WIDE_PATH, 0)
-    let used = WindowsKernel.device(name, mut buf.items.slice_mut(0, MAX_WIDE_PATH), MAX_WIDE_PATH.to_u32())
-    if used == 0 { fail win_error() }
-    if used.to_u64() > MAX_WIDE_PATH { fail .InvalidPath }
-    for i in 0..used.to_u64() {
-        if buf[i] == 0 { return decode_wide(buf.view_of()[0..i])? }
+    if scratch.heap.is_empty() {
+        let used = WindowsHandles.device(name, mut scratch.stack)
+        if used != 0 {
+            if used.to_u64() > STACK_WIDE_CAP { fail .InvalidPath }
+            return decode_device_target(scratch.stack[0..used.to_u64()])?
+        }
+        let code = WindowsHandles.last_error()
+        if code != ERROR_INSUFFICIENT_BUFFER { fail win_error_code(code) }
+        grow_wide_buffer(mut scratch.heap, std.num.min(MAX_WIDE_PATH, STACK_WIDE_CAP * 2))
+    }
+    for _ in 0..MAX_GROW_ATTEMPTS {
+        let cap = scratch.heap.len()
+        let used = WindowsHandles.device(name, mut scratch.heap.items.slice_mut(0, cap))
+        if used == 0 {
+            let code = WindowsHandles.last_error()
+            if code != ERROR_INSUFFICIENT_BUFFER || cap >= MAX_WIDE_PATH {
+                fail win_error_code(code)
+            }
+            grow_wide_buffer(mut scratch.heap, std.num.min(MAX_WIDE_PATH, cap * 2))
+            continue
+        }
+        if used.to_u64() > cap { fail .InvalidPath }
+        return decode_device_target(scratch.heap.view_of()[0..used.to_u64()])?
     }
     fail .InvalidPath
 }
@@ -160,8 +231,9 @@ priv fn local_volume(device: str) -> bool {
     false
 }
 
-priv fn check_link_drive(folder: str, target: str) needs { WindowsPaths } fails { PathError } {
+priv fn check_link_drive(folder: str, target: str, mut scratch: WideScratch)
+    needs { WindowsPaths } fails { PathError } {
     if contains_path_in(.Windows, folder, target) { return }
-    let .Ok(device) = try drive_device(target[0..2].clone()) else { fail network_escape(target) }
+    let .Ok(device) = try drive_device(target[0..2].clone(), mut scratch) else { fail network_escape(target) }
     if !local_volume(device) { fail network_escape(target) }
 }

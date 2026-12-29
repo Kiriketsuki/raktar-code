@@ -58,11 +58,12 @@ priv fn hint_text(side: Sidebar, root: ui.Id, id: ui.Id) -> str {
     if id == create_target(root) {
         return key_label("New thread", active_bindings(side).create, side.shortcuts.platform)
     }
-    for draft in side.drafts {
-        if id == discard_target(rows_id(root).child(draft_key(draft.draft_id))) { return "Discard draft" }
+    let window = visible_window(side.drafts.len(), side.threads.len(), side.metrics)
+    for i in window.draft_start..window.draft_end {
+        if id == discard_target(rows_id(root).child(draft_key(side.drafts[i].draft_id))) { return "Discard draft" }
     }
-    for row in side.threads {
-        if id == discard_target(rows_id(root).child(thread_key(row.key))) { return "Discard unsent text" }
+    for i in window.thread_start..window.thread_end {
+        if id == discard_target(rows_id(root).child(thread_key(side.threads[i].key))) { return "Discard unsent text" }
     }
     ""
 }

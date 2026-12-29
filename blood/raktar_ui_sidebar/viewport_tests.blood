@@ -1,0 +1,276 @@
+namespace raktar_ui_sidebar
+
+priv fn large_catalog(count: u64) -> raktar_view.Catalog fails { std.json.Bad } {
+    let data = raktar_view.Catalog {
+        environment: machine("local"), first_catalog: true, live: true,
+        projects: [std.json.decode(PROJECT)?],
+    }
+    let template = raktar_view.CatalogThread { record: std.json.decode(THREAD)? }
+    for i in 0..count {
+        let row = template.clone()
+        row.record.thread_id = "$i"
+        row.record.created_at = (count - i).to_i64()
+        data.threads.push(move row)
+    }
+    data
+}
+
+priv fn many_drafts(count: u64) -> Vec<raktar_view.Draft> {
+    let rows: Vec<raktar_view.Draft> = []
+    for i in 0..count {
+        rows.push(draft("d$i", "Draft $i", (count - i).to_i64()))
+    }
+    rows
+}
+
+priv fn metrics_at(height: f32, offset: f32) -> raktar_ui_base.ScrollMetrics {
+    raktar_ui_base.ScrollMetrics {
+        viewport: ui.Rect.new(0.0, BAR_HEIGHT, 256.0, height),
+        offset,
+    }
+}
+
+priv fn rendered_draft_count(scene: ui.Scene<Message>, app: Example) -> u64 {
+    let count = 0u64
+    for entry in app.side.drafts {
+        if scene.rect_of(draft_item(entry.draft_id)) is .Some(_) { count += 1 }
+    }
+    count
+}
+
+priv fn rendered_thread_count(scene: ui.Scene<Message>, app: Example) -> u64 {
+    let count = 0u64
+    for row in app.side.threads {
+        if scene.rect_of(item(row.key)) is .Some(_) { count += 1 }
+    }
+    count
+}
+
+priv fn assert_window_extent(drafts: u64, threads: u64, window: SidebarWindow) {
+    let divider = if window.show_divider { DIVIDER_HEIGHT } else { 0.0 }
+    let shown = (window.draft_end - window.draft_start).to_f32() * DRAFT_HEIGHT +
+        divider + (window.thread_end - window.thread_start).to_f32() * THREAD_HEIGHT
+    assert window.draft_start <= window.draft_end && window.draft_end <= drafts
+    assert window.thread_start <= window.thread_end && window.thread_end <= threads
+    assert window.above + shown + window.below == window.total_height
+}
+
+test "viewport window preserves exact extent across offsets heights and section boundaries" {
+    assert visible_window(0, 0, metrics_at(684.0, 0.0)) == SidebarWindow {}
+    let zero = visible_window(10, 20, metrics_at(0.0, 120.0))
+    assert zero.draft_start == 0 && zero.draft_end == 0 && !zero.show_divider
+    assert zero.thread_start == 0 && zero.thread_end == 0
+    assert zero.above == 0.0 && zero.below == 10.0 * DRAFT_HEIGHT + DIVIDER_HEIGHT + 20.0 * THREAD_HEIGHT
+    assert_window_extent(10, 20, zero)
+    let tiny = visible_window(5, 50, metrics_at(1.0, 0.0))
+    assert tiny.draft_start == 0 && tiny.draft_end == 3 && !tiny.show_divider
+    assert_window_extent(5, 50, tiny)
+    let drafts = 30u64
+    let threads = 200u64
+    let total = drafts.to_f32() * DRAFT_HEIGHT + DIVIDER_HEIGHT + threads.to_f32() * THREAD_HEIGHT
+    let offsets: Vec<f32> = [-50.0, 0.0, 55.0, 56.0, 57.0, 1_500.0, 1_680.0, 1_681.0, 8_000.0, total, total + 500.0]
+    for offset in offsets {
+        let w = visible_window(drafts, threads, metrics_at(684.0, offset))
+        assert w.total_height == total
+        assert_window_extent(drafts, threads, w)
+        assert (w.draft_end - w.draft_start) + (w.thread_end - w.thread_start) <= 20
+    }
+    let bottom = visible_window(drafts, threads, metrics_at(684.0, total))
+    assert !bottom.show_divider && bottom.thread_end == threads && bottom.below == 0.0
+}
+
+test "viewport window handles overscan at top middle and bottom for threads and drafts" {
+    let top = visible_window(0, 200, metrics_at(684.0, 0.0))
+    assert top.thread_start == 0 && top.thread_end == 11 && top.above == 0.0
+    assert_window_extent(0, 200, top)
+    let middle = visible_window(0, 200, metrics_at(684.0, 8_000.0))
+    assert middle.thread_start == 98 && middle.thread_end == 111
+    assert middle.above == 98.0 * THREAD_HEIGHT && middle.below == 89.0 * THREAD_HEIGHT
+    assert_window_extent(0, 200, middle)
+    let end = visible_window(0, 200, metrics_at(684.0, 20_000.0))
+    assert end.thread_start == 189 && end.thread_end == 200 && end.below == 0.0
+    assert_window_extent(0, 200, end)
+    let drafts_only = visible_window(100, 0, metrics_at(264.0, 2_800.0))
+    assert drafts_only.draft_start == 47 && drafts_only.draft_end == 58 && !drafts_only.show_divider
+    assert_window_extent(100, 0, drafts_only)
+}
+
+test "large thread and draft lists keep rendered rows and scene nodes bounded" {
+    let wide_nodes: Vec<u64> = []
+    for count in [50u64, 200u64, 500u64] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+        defer scene.close()
+        let app = Example {}
+        app.source.catalogs = [large_catalog(count)?]
+        refresh(mut scene, mut app)
+        assert metrics(scene).content == count.to_f32() * THREAD_HEIGHT
+        assert rendered_thread_count(scene, app) == 11
+        wide_nodes.push(scene.slab.v.decl.id.len())
+        send(mut scene, mut app, .Wheel { x: 40.0, y: 100.0, dy: 2_000.0 })
+        assert rendered_thread_count(scene, app) <= 13
+        send(mut scene, mut app, .Focus { id: thumb() })
+        press(mut scene, mut app, .End)
+        assert metrics(scene).offset == metrics(scene).maximum()
+        assert rendered_thread_count(scene, app) <= 12
+        assert scene.control(thread_button(key_at("${count - 1}"))) is .Some(_)
+    }
+    assert wide_nodes[0] == wide_nodes[1] && wide_nodes[1] == wide_nodes[2]
+    assert wide_nodes[2] < 260
+    let narrow = ui.Scene.open<Message>(SCENE_CAPACITY, 400.0, 360.0)
+    defer narrow.close()
+    let drawer = Example {}
+    drawer.source.catalogs = [large_catalog(200)?]
+    drawer.source.drafts = many_drafts(100)
+    refresh(mut narrow, mut drawer)
+    toggle_sidebar(mut narrow, mut drawer)
+    let expected = 100.0 * DRAFT_HEIGHT + DIVIDER_HEIGHT + 200.0 * THREAD_HEIGHT
+    assert metrics(narrow).content == expected
+    assert rendered_draft_count(narrow, drawer) <= 8 && rendered_thread_count(narrow, drawer) == 0
+    assert narrow.slab.v.decl.id.len() < 160
+}
+
+test "hit testing selection hover and context menu stay exact across scrolled mixed lists" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [large_catalog(200)?]
+    app.source.drafts = many_drafts(30)
+    let deep = key_at("100")
+    app.source.history = app.source.history.push(deep.route())
+    app.source.texts = [raktar_view.ThreadText { key: key_at("101"), text: "Pending" }]
+    refresh(mut scene, mut app)
+    let drafts_h = 30.0 * DRAFT_HEIGHT
+    let threads_start = drafts_h + DIVIDER_HEIGHT
+    let vp = metrics(scene).viewport
+    send(mut scene, mut app, .Wheel { x: 40.0, y: vp.y + 40.0, dy: drafts_h - 100.0 })
+    let last_draft = bounds(scene, draft_item("d29"))
+    let divider = bounds(scene, content().child("divider"))
+    let first_thread = bounds(scene, item(key_at("0")))
+    assert last_draft.bottom() == divider.y && divider.bottom() == first_thread.y
+    click(mut scene, mut app, draft_item("d29").child("open"))
+    assert app.intents[0] == .Navigate { route: .Draft("d29"), change: .Push }
+    let target_offset = threads_start + 98.0 * THREAD_HEIGHT
+    send(mut scene, mut app, .Wheel { x: 40.0, y: vp.y + 40.0, dy: target_offset - metrics(scene).offset })
+    assert scene.a11y.speak(thread_button(deep)).contains("selected")
+    let deep_rect = bounds(scene, item(deep))
+    assert deep_rect.y == vp.y + (threads_start + 100.0 * THREAD_HEIGHT) - metrics(scene).offset
+    click(mut scene, mut app, thread_button(deep))
+    assert app.intents[1] == .Navigate { route: deep.route(), change: .Push }
+    let hover_row = bounds(scene, item(key_at("101")))
+    send(mut scene, mut app, .Move { x: hover_row.x + 12.0, y: hover_row.y + 12.0 })
+    assert scene.control(discard_button(item(key_at("101")))) is .Some(_)
+    secondary_menu(mut scene, mut app, deep)
+    press(mut scene, mut app, .Escape)
+    assert scene.focused() == thread_button(deep)
+}
+
+test "keyboard navigation and off screen rename work on large virtualized lists" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [large_catalog(200)?]
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Focus { id: thread_button(key_at("0")) })
+    press(mut scene, mut app, .PageDown)
+    assert metrics(scene).offset == metrics(scene).viewport.h
+    assert scene.control(scene.focused()) is .Some(_)
+    press(mut scene, mut app, .End)
+    assert metrics(scene).offset == metrics(scene).maximum()
+    assert scene.control(scene.focused()) is .Some(_)
+    let last_button = thread_button(key_at("199"))
+    assert scene.control(last_button) is .Some(_)
+    send(mut scene, mut app, .Focus { id: last_button })
+    press(mut scene, mut app, .Enter)
+    assert app.intents[0] == .Navigate { route: key_at("199").route(), change: .Push }
+    press(mut scene, mut app, .Home)
+    assert metrics(scene).offset == 0.0
+    assert scene.focused() == thread_button(key_at("8"))
+    assert scene.control(thread_button(key_at("0"))) is .Some(_)
+    send(mut scene, mut app, .Focus { id: thread_button(key_at("0")) })
+    press(mut scene, mut app, .Enter)
+    assert app.intents[1] == .Navigate { route: key_at("0").route(), change: .Push }
+    let offscreen = key_at("150")
+    ui.dispatch_with(mut scene, mut app, .Side(.Rename(offscreen.clone())), draw, update)
+    settle(mut scene, mut app)
+    let field = item(offscreen).child("rename").child("field")
+    assert scene.focused() == field
+    let vp = metrics(scene).viewport
+    let r = bounds(scene, field)
+    assert r.y >= vp.y && r.bottom() <= vp.bottom()
+    press(mut scene, mut app, .Escape)
+    assert scene.focused() == thread_button(offscreen)
+}
+
+test "tiny zero viewports and dynamic list shrink preserve scroll clamping and empty state" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [large_catalog(200)?]
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Resize { width: 1100.0, height: 120.0 })
+    assert metrics(scene).viewport.h == 24.0
+    assert metrics(scene).content == 200.0 * THREAD_HEIGHT
+    assert rendered_thread_count(scene, app) <= 4
+    send(mut scene, mut app, .Resize { width: 1100.0, height: 96.0 })
+    assert metrics(scene).viewport.h == 0.0
+    assert metrics(scene).content == 200.0 * THREAD_HEIGHT
+    assert rendered_thread_count(scene, app) == 0
+    send(mut scene, mut app, .Resize { width: 1100.0, height: 780.0 })
+    assert rendered_thread_count(scene, app) == 11
+    send(mut scene, mut app, .Focus { id: thumb() })
+    press(mut scene, mut app, .End)
+    assert metrics(scene).offset == metrics(scene).maximum()
+    app.source.catalogs = [large_catalog(12)?]
+    refresh(mut scene, mut app)
+    assert metrics(scene).content == 12.0 * THREAD_HEIGHT
+    assert metrics(scene).offset == metrics(scene).maximum()
+    assert scene.control(thread_button(key_at("11"))) is .Some(_)
+    app.source.catalogs = [large_catalog(0)?]
+    refresh(mut scene, mut app)
+    assert metrics(scene).offset == 0.0
+    assert scene.a11y.speak(content().child("empty")).contains("No threads yet")
+}
+
+priv fn measure_decl_nodes(width: f32, height: f32, draft_count: u64, thread_count: u64,
+    narrow: bool, scroll_dy: f32) -> (u64, u64) fails { std.json.Bad } {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, width, height)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [large_catalog(thread_count)?]
+    app.source.drafts = many_drafts(draft_count)
+    refresh(mut scene, mut app)
+    if narrow { toggle_sidebar(mut scene, mut app) }
+    if scroll_dy != 0.0 {
+        let vp = metrics(scene).viewport
+        send(mut scene, mut app, .Wheel { x: 40.0, y: vp.y + 40.0, dy: scroll_dy })
+    }
+    let rows = rendered_draft_count(scene, app) + rendered_thread_count(scene, app)
+    (rows, scene.slab.v.decl.id.len())
+}
+
+test "virtualization bounds per frame node count compared to full list rendering" {
+    let (_, one_thread) = measure_decl_nodes(1100.0, 780.0, 0, 1, false, 0.0)?
+    let (_, two_threads) = measure_decl_nodes(1100.0, 780.0, 0, 2, false, 0.0)?
+    let (_, one_draft) = measure_decl_nodes(1100.0, 780.0, 1, 0, false, 0.0)?
+    let (_, two_drafts) = measure_decl_nodes(1100.0, 780.0, 2, 0, false, 0.0)?
+    let nodes_per_thread = two_threads - one_thread
+    let nodes_per_draft = two_drafts - one_draft
+    assert nodes_per_thread == 12 && nodes_per_draft == 7
+    let (ten_rows, ten_nodes) = measure_decl_nodes(1100.0, 780.0, 0, 10, false, 0.0)?
+    assert ten_rows == 10
+    let chrome_with_thumb = ten_nodes - 10 * nodes_per_thread
+    let (rows_50, nodes_50) = measure_decl_nodes(1100.0, 780.0, 0, 50, false, 0.0)?
+    let (rows_200, nodes_200) = measure_decl_nodes(1100.0, 780.0, 0, 200, false, 0.0)?
+    let (rows_500, nodes_500) = measure_decl_nodes(1100.0, 780.0, 0, 500, false, 0.0)?
+    let (rows_500_mid, nodes_500_mid) = measure_decl_nodes(1100.0, 780.0, 0, 500, false, 16_000.0)?
+    let (rows_mixed, nodes_mixed) = measure_decl_nodes(1100.0, 780.0, 100, 400, false, 5_500.0)?
+    let (rows_narrow, nodes_narrow) = measure_decl_nodes(400.0, 360.0, 0, 200, true, 4_000.0)?
+    assert rows_50 == 11 && rows_200 == 11 && rows_500 == 11
+    assert rows_500_mid == 13 && rows_mixed == 15 && rows_narrow == 8
+    assert nodes_50 == chrome_with_thumb + 11 * nodes_per_thread + 1
+    assert nodes_200 == nodes_50 && nodes_500 == nodes_50
+    assert nodes_500_mid == chrome_with_thumb + 13 * nodes_per_thread + 2
+    assert nodes_500 < chrome_with_thumb + 500 * nodes_per_thread
+    assert nodes_mixed < chrome_with_thumb + 100 * nodes_per_draft + 1 + 400 * nodes_per_thread
+    assert nodes_narrow < 140
+}

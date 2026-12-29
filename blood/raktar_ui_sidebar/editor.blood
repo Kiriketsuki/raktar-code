@@ -3,13 +3,18 @@ namespace raktar_ui_sidebar
 pub enum SidebarStep { Input(ui.Input), Event(SidebarEvent) }
 
 // Retain the pending target until the whole field fits. A clipped field can have no native control yet.
-priv fn reveal_editor<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id, id: ui.Id) -> Option<ui.Input> {
-    let field = scene.rect_of(id)?
+priv fn reveal_editor<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id,
+    key: raktar_view.ThreadKey, id: ui.Id) -> Option<ui.Input> {
     let viewport = side.metrics.viewport
+    let (top, bottom) = if scene.rect_of(id) is .Some(field) {
+        (field.y, field.bottom())
+    } else if thread_span(side, key) is .Some((row_top, row_bottom)) {
+        (viewport.y + row_top - side.metrics.offset, viewport.y + row_bottom - side.metrics.offset)
+    } else { return .None }
     let maximum = side.metrics.maximum()
-    if maximum <= 0.0 || viewport.h < field.h { return .None }
-    let delta = if field.y < viewport.y { field.y - viewport.y }
-        else if field.bottom() > viewport.bottom() { field.bottom() - viewport.bottom() }
+    if maximum <= 0.0 || viewport.h < bottom - top { return .None }
+    let delta = if top < viewport.y { top - viewport.y }
+        else if bottom > viewport.bottom() { bottom - viewport.bottom() }
         else { return .None }
     let offset = std.f32.clamp(side.metrics.offset + delta, 0.0, maximum)
     if offset == side.metrics.offset { return .None }
@@ -20,7 +25,9 @@ priv fn reveal_editor<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id, id:
 pub fn Sidebar.next_step<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> Option<SidebarStep> {
     if side.rename is .Some(field) {
         let id = rows_id(root).child(thread_key(field.key)).child("rename").child("field")
-        if side.pending == id && reveal_editor(side, scene, root, id) is .Some(input) { return .Some(.Input(input)) }
+        if side.pending == id && reveal_editor(side, scene, root, field.key, id) is .Some(input) {
+            return .Some(.Input(input))
+        }
         // Resizing or scrolling can remove a field before the scene sends its blur.
         if scene.control(id) is .None {
             return .Some(.Event(.Edit { key: field.key.clone(), event: .Blur }))

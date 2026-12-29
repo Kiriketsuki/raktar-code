@@ -93,5 +93,5 @@ Undo checks for newer text and removed threads before it restores content.
 
 Use Blood 0.0.23 and the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
 Use fresh stores outside the checkout and set `BLOOD_NO_VERDICT_CACHE` to `1`.
-From `blood/`, run `blood pkg fetch` and then `./test-ui.ps1 -Expected @{ raktar_ui_sidebar = 95 }`.
+From `blood/`, run `blood pkg fetch` and then `./test-ui.ps1 -Expected @{ raktar_ui_sidebar = 102 }`.
 The script checks the pinned sources and removes its temporary workspace.

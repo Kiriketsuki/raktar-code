@@ -1,0 +1,50 @@
+namespace raktar_engine
+
+priv fn sample_row(seq: i64, event_type: str, payload: str) -> raktar_store.Event {
+    raktar_store.Event {
+        seq, event_id: "ev-$seq", command_id: .Some("cmd-$seq"), stream: "t",
+        stream_position: seq, event_type: event_type.clone(), schema_version: 2,
+        occurred_at: 100 + seq, run_id: .Some("r"), turn_step_id: .None,
+        payload: payload.clone(),
+    }
+}
+
+test "engine_decode_event_and_payload_text_match_messages_codec" {
+    let row = sample_row(4, "thread_retired", r#"{"thread_id":"t"}"#)
+    let decoded = decode_event(row)?
+    assert decoded.event_sequence == 4 && decoded.stream_position == 4
+    assert decoded.payload == .ThreadRetired(raktar_messages.ThreadRef { thread_id: "t" })
+    assert payload_text(decoded)? == r#"{"thread_id":"t"}"#
+
+    let bad_seq = sample_row(0, "thread_retired", r#"{"thread_id":"t"}"#)
+    assert (try decode_event(bad_seq)) is .Err(.InvalidRecord)
+    let bad_json = sample_row(1, "thread_retired", r#"{"thread_id":"t","x":"\uD800"}"#)
+    assert (try decode_event(bad_json)) is .Err(.Codec(.MalformedJson))
+    let non_obj = sample_row(1, "thread_retired", "[]")
+    assert (try decode_event(non_obj)) is .Err(.Codec(.InvalidShape))
+    let bad_ver = sample_row(1, "thread_retired", r#"{"thread_id":"t"}"#)
+    bad_ver.schema_version = 9
+    assert (try decode_event(bad_ver)) is .Err(.Codec(.UnsupportedVersion(9)))
+}
+
+test "installed_events_reuses_emitted_payloads_and_matches_decode_events" {
+    let emitted: Vec<raktar_messages.DomainEvent> = [
+        .ThreadRetired(raktar_messages.ThreadRef { thread_id: "t" }),
+        .ThreadReactivated(raktar_messages.ThreadRef { thread_id: "t" }),
+    ]
+    let rows: Vec<raktar_store.Event> = [
+        sample_row(1, "thread_retired", r#"{"thread_id":"t"}"#),
+        sample_row(2, "thread_reactivated", r#"{"thread_id":"t"}"#),
+    ]
+    assert installed_events(rows, emitted)? == decode_events(rows)?
+
+    // Settings trim on JSON round-trip, so installed_events falls back to decode_event.
+    let setting_rows: Vec<raktar_store.Event> = [
+        sample_row(3, "settings.server", r#"{"display_name":"Lab"}"#),
+    ]
+    let setting_emitted: Vec<raktar_messages.DomainEvent> = [
+        .ServerSettingsSaved(raktar_messages.ServerSettings { display_name: " Lab " }),
+    ]
+    assert installed_events(setting_rows, setting_emitted)? == decode_events(setting_rows)?
+    assert installed_events(rows, [])? == decode_events(rows)?
+}

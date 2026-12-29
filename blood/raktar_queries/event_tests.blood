@@ -155,7 +155,7 @@ test "event replay accepts the exact caps and returns a fresh snapshot above the
 priv fn exact_window(target: ReplayTarget, bytes: u64) -> () fails { QueryError } {
     let page = event_page(1)
     let row = event(1)
-    let fixed = envelope_text(row)?.len() - 1
+    let fixed = envelope_bytes(row)? - 1
     row.payload = std.json.encode(raktar_messages.ThreadRef { thread_id: copies("x", bytes - fixed) })
     page.events[0] = row.clone()
     assert replay_page(page, target, 0)? is .Updates(_)

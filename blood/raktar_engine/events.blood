@@ -1,33 +1,16 @@
 namespace raktar_engine
 
 // The store assigns the positions. Only the message codec interprets the body.
-@derive(std.Json)
-priv struct Columns {
-    event_sequence: i64,
-    event_id: str,
-    command_id: Option<str>,
-    stream: str,
-    stream_position: i64,
-    event_type: str,
-    schema_version: i64,
-    occurred_at: i64,
-    run_id: Option<str>,
-    turn_step_id: Option<str>,
-    @std.Json(raw)
-    payload: str,
-}
-
 priv fn decode_event(row: raktar_store.Event) -> raktar_messages.EventEnvelope fails { EngineError } {
     if row.seq <= 0 || row.stream_position <= 0 || row.schema_version <= 0 { fail .InvalidRecord }
-    let doc = try std.json.Doc.parse_with(row.payload, max_depth: std.json.MAX_DEPTH - 1, surrogates: .Reject)
-    if !(doc is .Ok(parsed) && parsed.root().is_object()) { fail .InvalidRecord }
-    let text = std.json.encode(Columns {
-        event_sequence: row.seq, event_id: row.event_id.clone(), command_id: row.command_id.clone(),
-        stream: row.stream.clone(), stream_position: row.stream_position, event_type: row.event_type.clone(),
-        schema_version: row.schema_version, occurred_at: row.occurred_at,
-        run_id: row.run_id.clone(), turn_step_id: row.turn_step_id.clone(), payload: row.payload.clone(),
-    })
-    try { raktar_messages.decode_event(text)? } catch { error => fail EngineError.Codec(error) }
+    let parts = raktar_messages.EventParts {
+        event_sequence: row.seq.to_u64(), event_id: row.event_id.clone(), command_id: row.command_id.clone(),
+        stream: row.stream.clone(), stream_position: row.stream_position.to_u64(),
+        event_type: row.event_type.clone(), schema_version: row.schema_version.to_u64(),
+        occurred_at: row.occurred_at, run_id: row.run_id.clone(), turn_step_id: row.turn_step_id.clone(),
+        payload: row.payload.clone(),
+    }
+    try { raktar_messages.decode_event_parts(move parts)? } catch { error => fail EngineError.Codec(error) }
 }
 
 priv fn decode_events(rows: Vec<raktar_store.Event>) -> Vec<raktar_messages.EventEnvelope> fails { EngineError } {
@@ -36,16 +19,8 @@ priv fn decode_events(rows: Vec<raktar_store.Event>) -> Vec<raktar_messages.Even
     events
 }
 
-@derive(std.Json)
-priv struct Payload {
-    @std.Json(raw)
-    payload: str,
-}
-
 priv fn payload_text(event: raktar_messages.EventEnvelope) -> str fails { EngineError } {
-    let text = try { raktar_messages.encode_event(event)? } catch { e => fail EngineError.Codec(e) }
-    let .Ok(frame) = try std.json.decode<Payload>(text) else { fail EngineError.InvalidRecord }
-    frame.payload
+    try { raktar_messages.encode_event_payload(event)? } catch { e => fail EngineError.Codec(e) }
 }
 
 priv struct Location {

@@ -9,9 +9,9 @@ priv fn old_steers(count: u64, bytes: u64) -> raktar_store.EventPage fails { Que
         row.schema_version = 1
         row.payload = r#"{"message_id":"m","text":"X","created_at":0}"#
         let size = bytes * (i + 1) / count - stored_bytes
-        let filler = copies("x", size + 1 - envelope_text(row)?.len())
+        let filler = copies("x", size + 1 - envelope_bytes(row)?)
         row.payload = row.payload.replace("X", filler)
-        stored_bytes += envelope_text(row)?.len()
+        stored_bytes += envelope_bytes(row)?
         page.events[i] = move row
     }
     assert stored_bytes == bytes
@@ -48,4 +48,35 @@ test "thread replay from zero requires the first stream position even after othe
     page.events[1].stream_position = 2
     assert replay_page(page, .Thread("t"), 0)? is .Updates(batch) && batch.events.len() == 2
     assert replay_page(event_page(0), .Thread("t"), 0)? is .Updates(batch) && batch.events.is_empty()
+}
+
+test "replay_exact_budget_accounts_for_skipped_unknown_events_and_rejects_bad_json" {
+    let page = event_page(2)
+    page.events[0].event_type = "future_extension"
+    page.events[0].payload = r#"{"extra":"payload"}"#
+    let first_bytes = envelope_bytes(page.events[0])?
+    let second = event(2)
+    second.event_type = "message_steered"
+    second.schema_version = 1
+    second.payload = r#"{"message_id":"m","text":"X","created_at":0}"#
+    let decoded = decode_event_row(second)?
+    let expanded_extra = raktar_messages.encode_event_payload(decoded)?.len() - second.payload.len()
+    let base_second = envelope_bytes(second)? - 1 + expanded_extra
+    let filler_len = 1_048_576u64 - first_bytes - base_second
+    second.payload = second.payload.replace("X", copies("x", filler_len))
+    page.events[1] = second.clone()
+    assert replay_page(page, .Thread("t"), 0)? is .Updates(batch) &&
+        batch.events.len() == 1 && batch.skipped.len() == 1
+    second.payload = second.payload.replace("x", "xx")
+    page.events[1] = move second
+    assert replay_page(page, .Thread("t"), 0)? is .FreshSnapshot
+
+    let bad = event_page(1)
+    bad.events[0].payload = r#"{"thread_id":"t","bad":"\uD800"}"#
+    assert (try replay_page(bad, .Thread("t"), 0)) is .Err(.Codec(.MalformedJson))
+    bad.events[0].payload = "42"
+    assert (try replay_page(bad, .Thread("t"), 0)) is .Err(.Codec(.InvalidShape))
+    bad.events[0].payload = r#"{"thread_id":"t"}"#
+    bad.events[0].schema_version = 9
+    assert (try replay_page(bad, .Thread("t"), 0)) is .Err(.Codec(.UnsupportedVersion(9)))
 }

@@ -1,0 +1,155 @@
+namespace raktar_ui_files
+
+test "a custom binding replaces the default in the tooltip and at the keyboard" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1200.0, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    app.src.shortcuts.platform = .Mac
+    app.src.bindings = FileBindings { toggle: "Primary+J", close: "Primary+K" }
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    assert shows(scene, root(), "Show work panel (Command+J)")
+    toggle_key(mut scene, mut app)
+    assert scene.rect_of(panel()) is .None
+    press(mut scene, mut app, .Char { ch: 'j' }, ui.Mods { cmd: true })
+    assert scene.rect_of(panel()) is .Some(_)
+    preview(mut scene, mut app, "main.rs")
+    close_key(mut scene, mut app)
+    assert scene.rect_of(tab(0)) is .Some(_)
+    press(mut scene, mut app, .Char { ch: 'k' }, ui.Mods { cmd: true })
+    assert scene.rect_of(panel()) is .None
+}
+
+test "a hidden tab survives close and restores the active path and line when shown" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1400.0, 700.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "src/a.rs", .Some(2))
+    loaded(mut scene, mut app, "first\nsecond")
+    changes(mut scene, mut app)
+    preview(mut scene, mut app, "lib/b.rs")
+    assert shows(scene, tabs(), "a.rs") && shows(scene, tabs(), "b.rs") && shows(scene, tabs(), "File diff")
+    click(mut scene, mut app, tab(0))
+    assert scene.focused() == tab(0)
+    click(mut scene, mut app, toggle())
+    let count = app.intents.len()
+    close_key(mut scene, mut app)
+    assert app.intents.len() == count && scene.rect_of(panel()) is .None
+    toggle_key(mut scene, mut app)
+    assert scene.a11y.speak(tab(0)).contains("selected")
+    assert shows(scene, body(), "second")
+    assert last_read(app) is .Preview { path: "src/a.rs", .. }
+    assert app.intents.len() == count + 1
+}
+
+test "closing a tab selects its right neighbor then the last tab then the composer" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1440.0, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    for path in ["a.txt", "b.txt", "c.txt"] { preview(mut scene, mut app, path) }
+    click(mut scene, mut app, tab(1))
+    click(mut scene, mut app, close_tab(1))
+    assert last_read(app) is .Preview { path: "c.txt", .. }
+    assert scene.focused() == tab(1)
+    assert !shows(scene, tabs(), "b.txt")
+    close_key(mut scene, mut app)
+    assert last_read(app) is .Preview { path: "a.txt", .. }
+    assert scene.focused() == tab(0)
+    close_key(mut scene, mut app)
+    assert scene.focused() == composer() && scene.rect_of(panel()) is .None
+    toggle_key(mut scene, mut app)
+    assert shows(scene, panel(), "No open files")
+}
+
+test "closing an earlier inactive tab preserves the active view and read" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1250.0, 600.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "first")
+    preview(mut scene, mut app, "second")
+    click(mut scene, mut app, close_tab(0))
+    assert app.intents.len() == 2 && scene.a11y.speak(tab(0)).contains("selected")
+    loaded(mut scene, mut app, "kept")
+    assert shows(scene, body(), "kept")
+}
+
+test "the close chord respects terminal focus and both chords respect repeat and modal state" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1250.0, 600.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "a.rs")
+    preview(mut scene, mut app, "b.rs")
+    app.src.shortcuts.terminal = true
+    refresh(mut scene, mut app)
+    close_key(mut scene, mut app)
+    assert shows(scene, tabs(), "b.rs")
+    app.src.shortcuts.terminal = false
+    refresh(mut scene, mut app)
+    close_key(mut scene, mut app)
+    for context in [
+        raktar_view.ShortcutContext { platform: .Windows, repeat: true },
+        raktar_view.ShortcutContext { platform: .Linux, popup: true },
+        raktar_view.ShortcutContext { platform: .Mac, composing: true },
+        raktar_view.ShortcutContext { platform: .Windows, settings: true },
+    ] {
+        app.src.shortcuts = context.clone()
+        refresh(mut scene, mut app)
+        close_key(mut scene, mut app)
+        toggle_key(mut scene, mut app)
+        assert shows(scene, tabs(), "a.rs") && !shows(scene, tabs(), "b.rs")
+    }
+}
+
+test "thread keys include the environment and a route switch cannot leak a tab" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1340.0, 560.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "a/file.rs")
+    let earlier = last_read(app)
+    app.src = source("second")
+    refresh(mut scene, mut app)
+    assert scene.rect_of(panel()) is .None
+    changes(mut scene, mut app)
+    toggle_key(mut scene, mut app)
+    app.src = source("first", "remote")
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "a/file.rs")
+    let remote = last_read(app)
+    assert remote != earlier
+    let wrong = raktar_view.ViewIntent.OpenPreview {
+        key: source().key, target: raktar_view.PathReference { path: "wrong.rs" },
+    }
+    assert app.files.open(wrong) is .None
+    assert app.files.receive(earlier, .Text { contents: "private" })
+    refresh(mut scene, mut app)
+    assert !shows(scene, panel(), "private")
+    app.src = source()
+    refresh(mut scene, mut app)
+    assert shows(scene, panel(), "private") && !shows(scene, panel(), "File diff")
+    app.src = source("second")
+    refresh(mut scene, mut app)
+    assert scene.rect_of(panel()) is .None
+    toggle_key(mut scene, mut app)
+    assert shows(scene, tabs(), "File diff") && !shows(scene, tabs(), "file.rs")
+}
+
+test "a folder change abandons old contents and cannot reuse its read generation" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1300.0, 650.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "a.txt")
+    let earlier = last_read(app)
+    app.src.folder = "/another"
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "a.txt")
+    assert !app.files.receive(earlier, .Text { contents: "ignored" })
+    assert last_read(app) is .Preview { folder: "/another", .. }
+    loaded(mut scene, mut app, "new")
+    assert shows(scene, body(), "new")
+}

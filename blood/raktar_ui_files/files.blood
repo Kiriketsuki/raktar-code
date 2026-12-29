@@ -1,0 +1,214 @@
+namespace raktar_ui_files
+
+@derive(Eq)
+pub struct FileBindings {
+    pub toggle: str = "Primary+Alt+B",
+    pub close: str = "Primary+W",
+}
+
+@derive(Eq)
+pub struct FileSource {
+    pub key: raktar_view.ThreadKey,
+    pub folder: str,
+    pub machine: raktar_view.Environment,
+    pub project_open: bool = true,
+    pub shortcuts: raktar_view.ShortcutContext = raktar_view.ShortcutContext { platform: .Windows },
+    pub bindings: FileBindings = FileBindings {},
+}
+
+@derive(Copy)
+pub struct PanelFrame {
+    pub sidebar: f32 = 0.0,
+    pub top_bar: f32 = 48.0,
+}
+
+@derive(Copy, Eq)
+pub enum ChangeKind { Added, Deleted, Changed, Renamed }
+
+pub struct FileChange {
+    pub path: str,
+    pub previous_path: Option<str> = .None,
+    pub kind: ChangeKind,
+    pub added: u64,
+    pub removed: u64,
+}
+
+pub struct FileDiff {
+    pub file_change: Option<FileChange> = .None,
+    pub patch: str = "",
+    pub is_truncated: bool = false,
+}
+
+pub enum FileReply {
+    Text { contents: str, truncated: bool = false },
+    Diff(FileDiff),
+    Failed { reason: str, resolved: Option<str> = .None },
+}
+
+priv enum Action {
+    Toggle, Dismiss, CloseActive, Activate(u64), Close(u64),
+    Option(raktar_view.PanelOption), Copy, Select(ui.InputEvent), Pan(bool),
+    Scroll(raktar_ui_base.ScrollRequest),
+}
+
+pub struct FileEvent {
+    priv revision: u64,
+    priv action: Action,
+}
+
+priv struct Place {
+    offset: f32 = 0.0,
+    point: Option<SourcePoint> = .None,
+    horizontal: u64 = 0,
+    target: Option<u64> = .None,
+    center: bool = false,
+    attempted: Option<str> = .None,
+}
+
+priv struct ThreadFiles {
+    state: raktar_view.WorkPanelState,
+    local: bool,
+    windows: bool,
+    places: Vec<Place> = [],
+    record_path: str = "",
+    patch: Patch = Patch {},
+}
+
+pub struct WorkPanel {
+    priv source: Option<FileSource> = .None,
+    priv threads: Vec<ThreadFiles> = [],
+    priv index: u64 = 0,
+    priv revision: u64 = 0,
+    priv focus: PanelInput = PanelInput {},
+    priv hints: raktar_ui_base.HintState = raktar_ui_base.HintState {},
+    priv anchor: ui.Rect = ui.Rect.zero(),
+    priv sheet: Sheet = Sheet {},
+    priv metrics: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    priv scroll: Option<raktar_ui_base.ScrollRequest> = .None,
+    priv restore: bool = false,
+}
+
+pub fn WorkPanel.new() -> WorkPanel { WorkPanel {} }
+
+priv fn usable(src: FileSource) -> bool {
+    src.project_open && !src.key.thread_id.is_empty() && !src.folder.is_empty() &&
+        !src.key.environment_id.is_empty() && src.key.environment_id == src.machine.environment_id
+}
+
+priv fn ready(files: WorkPanel) -> bool {
+    files.source is .Some(src) && usable(src) && files.index < files.threads.len()
+}
+
+priv fn visible(files: WorkPanel) -> bool {
+    ready(files) && files.threads[files.index].state.open
+}
+
+priv fn make_event(files: WorkPanel, move action: Action) -> FileEvent {
+    FileEvent { revision: files.revision, action: move action }
+}
+
+pub fn WorkPanel.target_line(files: WorkPanel) -> Option<u64> {
+    if !visible(files) { return .None }
+    let state = files.threads[files.index].state
+    let index = state.active_tab?
+    if state.tabs[index] is .Preview(tab) { return tab.line }
+    .None
+}
+
+priv fn invalidate(mut files: WorkPanel) {
+    files.revision = files.revision.wrapping_add(1)
+    files.scroll = .None
+    files.focus.cancel = !files.focus.pressed.is_none()
+    files.hints = raktar_ui_base.HintState {}
+}
+
+priv fn replace_body(mut files: WorkPanel) {
+    invalidate(mut files)
+    files.sheet = Sheet {}
+    files.restore = true
+}
+
+priv fn install(mut files: WorkPanel, move update: raktar_view.PanelUpdate) -> Option<raktar_view.ViewIntent> {
+    let index = files.index
+    let page = update.state.active_tab
+    if update.state.tabs.len() > files.threads[index].places.len() {
+        files.threads[index].places.push(Place {})
+    }
+    // A partial response with no patch also has the NoChange state.
+    if page is .Some(i) && update.state.tabs[i] is .Diff(tab) && tab.state is .Loading | .Failed(_) | .ScopeDenied {
+        files.threads[index].record_path = ""
+        files.threads[index].patch = Patch {}
+    }
+    files.threads[index].state = move update.state
+    if update.focus != .Keep { files.focus.next = update.focus }
+    replace_body(mut files)
+    if move update.read is .Some(read) { return .Some(.ReadPanel(move read)) }
+    .None
+}
+
+priv fn locate(mut files: WorkPanel, src: FileSource) -> u64 {
+    for i in 0..files.threads.len() {
+        let state = files.threads[i].state
+        if state.key != src.key { continue }
+        if state.folder != src.folder || files.threads[i].local != src.machine.local ||
+            files.threads[i].windows != src.machine.windows {
+            let fresh = raktar_view.WorkPanelState {
+                key: src.key.clone(), folder: src.folder.clone(), generation: state.generation,
+            }
+            files.threads[i] = ThreadFiles { state: move fresh, local: src.machine.local, windows: src.machine.windows }
+        }
+        return i
+    }
+    let state = raktar_view.WorkPanelState { key: src.key.clone(), folder: src.folder.clone() }
+    files.threads.push(ThreadFiles { state: move state, local: src.machine.local, windows: src.machine.windows })
+    files.threads.len() - 1
+}
+
+priv fn revoke(mut files: WorkPanel, machine: raktar_view.Environment) {
+    for book in mut files.threads {
+        if book.state.key.environment_id != machine.environment_id { continue }
+        book.state = book.state.permissions(machine).state
+        book.patch = Patch {}
+        book.record_path = ""
+        for place in mut book.places { place = Place { target: place.target, center: true } }
+    }
+}
+
+pub fn WorkPanel.refresh(mut files: WorkPanel, src: FileSource) -> Option<raktar_view.ViewIntent> {
+    let changed = !(files.source is .Some(previous) && previous == src)
+    if !changed { return .None }
+    let route = !(files.source is .Some(previous) && previous.key == src.key &&
+        previous.folder == src.folder && usable(previous) == usable(src) &&
+        previous.machine.local == src.machine.local && previous.machine.windows == src.machine.windows)
+    files.source = .Some(src.clone())
+    invalidate(mut files)
+    if !src.machine.has_scope(raktar_view.FILES_READ) {
+        revoke(mut files, src.machine)
+        replace_body(mut files)
+    }
+    if route {
+        files.focus.next = .Keep
+        replace_body(mut files)
+    }
+    if !usable(src) { return .None }
+    let index = locate(mut files, src)
+    files.index = index
+    if route && files.threads[index].state.open {
+        let update = files.threads[index].state.reveal(src.machine)
+        return install(mut files, move update)
+    }
+    if !src.machine.has_scope(raktar_view.FILES_READ) { return .None }
+    let state = files.threads[index].state
+    if state.open && state.active_tab is .Some(i) && denied(state.tabs[i]) {
+        let update = state.permissions(src.machine)
+        return install(mut files, move update)
+    }
+    .None
+}
+
+priv fn denied(tab: raktar_view.PanelTab) -> bool {
+    match tab {
+        .Preview(file) => file.state is .ScopeDenied,
+        .Diff(file) => file.state is .ScopeDenied,
+    }
+}

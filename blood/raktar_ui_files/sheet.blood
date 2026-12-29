@@ -1,0 +1,154 @@
+namespace raktar_ui_files
+
+priv const ROW_HEIGHT: f32 = 20.0
+priv const GAP: f32 = raktar_ui_base.SPACE_SMALL
+priv const INSET: f32 = raktar_ui_base.SPACE_MEDIUM
+priv const TRACK: f32 = raktar_ui_base.SCROLLBAR_WIDTH + GAP
+priv const MIN_GUTTER: u64 = 3
+priv const MAX_GUTTER: u64 = 7
+priv const FALLBACK_ADVANCE: f32 = 8.0
+
+priv struct Row {
+    left: Option<CodeLine> = .None,
+    right: Option<CodeLine> = .None,
+}
+
+priv struct Sheet {
+    width: f32 = 0.0,
+    advance: f32 = FALLBACK_ADVANCE,
+    gutter: f32 = 0.0,
+    columns: u64 = 1,
+    widest: u64 = 0,
+    text: str = "",
+    rows: Vec<Row> = [],
+    marked: Option<u64> = .None,
+    target_row: Option<u64> = .None,
+    split: bool = false,
+    wrap: bool = true,
+    dragging: bool = false,
+    area: raktar_ui_base.TextArea = raktar_ui_base.TextArea.new(""),
+}
+
+priv fn number_width(value: u64, advance: f32) -> f32 {
+    let digits = std.num.clamp("$value".len(), MIN_GUTTER, MAX_GUTTER)
+    digits.to_f32() * advance + GAP
+}
+
+priv fn fit_columns(width: f32, advance: f32) -> u64 {
+    std.f32.max(1.0, std.f32.floor(ui.nonneg_f32(width) / advance)).to_u64()
+}
+
+priv fn source_sheet(mut sheet: Sheet, tab: raktar_view.PreviewTab, text: str) {
+    sheet.area = raktar_ui_base.TextArea.new(text)
+    sheet.area.read_only = true
+    sheet.text = sheet.area.value()
+    sheet.wrap = tab.wrap
+    sheet.marked = tab.line
+    let count = diff.line_count(sheet.text)
+    sheet.gutter = number_width(count, sheet.advance)
+    sheet.columns = fit_columns(sheet.width - TRACK - sheet.gutter - 2.0 * INSET, sheet.advance)
+    let columns = if sheet.wrap { sheet.columns } else { 0u64 }
+    let at = 0u64
+    let number = 1u64
+    let first = true
+    while at < sheet.text.len() {
+        let row = ui.tokens.next_wrapped_line(sheet.text, columns, mut at)
+        if first && tab.line == .Some(number) { sheet.target_row = .Some(sheet.rows.len()) }
+        let line = CodeLine {
+            start: row.start, end: row.end, kind: .Source, old: if first { number } else { 0 }, new_line: number,
+        }
+        sheet.rows.push(Row { left: .Some(line) })
+        sheet.widest = std.num.max(sheet.widest, row.cols)
+        first = at > 0 && at <= sheet.text.len() && sheet.text.byte(at - 1) == '\n'
+        if first { number += 1 }
+    }
+}
+
+priv fn fragment(text: str, line: Option<CodeLine>, columns: u64, mut at: u64, mut widest: u64)
+    -> Option<CodeLine> {
+    let value = line?
+    let bytes = text[value.start..value.end]
+    if at > bytes.len() { return .None }
+    let first = at == 0
+    let piece = ui.tokens.next_wrapped_line(bytes, columns, mut at)
+    widest = std.num.max(widest, piece.cols)
+    .Some(CodeLine {
+        start: value.start + piece.start, end: value.start + piece.end, kind: value.kind,
+        old: if first { value.old } else { 0 }, new_line: if first { value.new_line } else { 0 },
+    })
+}
+
+priv fn append_pair(mut sheet: Sheet, left: Option<CodeLine>, right: Option<CodeLine>) {
+    let wide = left is .Some(line) && line.kind is .Header | .Note | .Raw
+    let columns = if !sheet.wrap { 0u64 }
+        else if wide { fit_columns(sheet.width - TRACK - 2.0 * INSET, sheet.advance) }
+        else { sheet.columns }
+    let a = 0u64
+    let b = 0u64
+    loop {
+        let before = fragment(sheet.text, left, columns, mut a, mut sheet.widest)
+        let after = fragment(sheet.text, right, columns, mut b, mut sheet.widest)
+        if before is .None && after is .None { break }
+        sheet.rows.push(Row { left: before, right: after })
+    }
+}
+
+// Pair adjacent removals and additions only. A context row or hunk header starts a new group.
+priv fn pair_changes(mut sheet: Sheet, lines: Vec<CodeLine>, start: u64) -> u64 {
+    let middle = start
+    while middle < lines.len() && lines[middle].kind == .Removed { middle += 1 }
+    let end = middle
+    while end < lines.len() && lines[end].kind == .Added { end += 1 }
+    for i in 0..std.num.max(middle - start, end - middle) {
+        let left: Option<CodeLine> = if start + i < middle { .Some(lines[start + i]) } else { .None }
+        let right: Option<CodeLine> = if middle + i < end { .Some(lines[middle + i]) } else { .None }
+        append_pair(mut sheet, left, right)
+    }
+    end
+}
+
+priv fn diff_sheet(mut sheet: Sheet, tab: raktar_view.DiffTab, data: raktar_view.DiffContent, patch: Patch) {
+    sheet.text = data.patch.clone()
+    sheet.split = tab.split && patch.kind == .Unified
+    sheet.wrap = tab.wrap
+    let largest = 0u64
+    for line in patch.lines { largest = std.num.max(largest, std.num.max(line.old, line.new_line)) }
+    sheet.gutter = number_width(largest, sheet.advance)
+    let room = if sheet.split { (sheet.width - TRACK) * 0.5 - sheet.gutter }
+        else { sheet.width - TRACK - 2.0 * sheet.gutter }
+    sheet.columns = fit_columns(room - 2.0 * INSET - sheet.advance, sheet.advance)
+    let i = 0u64
+    while i < patch.lines.len() {
+        let line = patch.lines[i]
+        if sheet.split && line.kind is .Added | .Removed {
+            i = pair_changes(mut sheet, patch.lines, i)
+            continue
+        }
+        let both = sheet.split && line.kind == .Context
+        append_pair(mut sheet, .Some(line), if both { .Some(line) } else { .None })
+        i += 1
+    }
+}
+
+priv fn build_sheet(book: ThreadFiles, width: f32, advance: f32) -> Sheet {
+    let sheet = Sheet { width, advance }
+    let .Some(i) = book.state.active_tab else { return sheet }
+    match book.state.tabs[i] {
+        .Preview(tab) => {
+            if tab.state is .Loaded { text, .. } { source_sheet(mut sheet, tab, text) }
+        },
+        .Diff(tab) => {
+            if tab.body_open && tab.state is .Rendered(data) | .Raw(data) {
+                diff_sheet(mut sheet, tab, data, book.patch)
+            }
+        },
+    }
+    move sheet
+}
+
+priv fn visible_range(sheet: Sheet, metrics: raktar_ui_base.ScrollMetrics) -> (u64, u64) {
+    let count = sheet.rows.len()
+    let start = std.num.min(count, (ui.nonneg_f32(metrics.offset - GAP) / ROW_HEIGHT).to_u64())
+    let size = (metrics.viewport.h / ROW_HEIGHT).to_u64() + 2
+    (start, std.num.min(count, start + size))
+}

@@ -1,0 +1,68 @@
+namespace raktar_ui_files
+
+test "closed and reopened paths refuse delayed or altered read tickets" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1200.0, 620.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "file.txt")
+    let old = last_read(app)
+    close_key(mut scene, mut app)
+    preview(mut scene, mut app, "file.txt")
+    assert !app.files.receive(old, .Text { contents: "past" })
+    let .Preview { key, generation, folder, .. } = last_read(app) else {
+        assert false
+        return
+    }
+    let altered = raktar_view.PanelRead.Preview { key, generation, folder, path: "other" }
+    assert !app.files.receive(altered, .Text { contents: "past" })
+    loaded(mut scene, mut app, "fresh")
+    assert shows(scene, body(), "fresh")
+}
+
+test "a file read limit respects UTF-8 boundaries and never offers a partial copy" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1180.0, 560.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "big.txt")
+    let bytes = "abcdefgh"
+    for _ in 0..17 { bytes = "$bytes$bytes" }
+    let prefix = bytes[0..bytes.len() - 1]
+    loaded(mut scene, mut app, "$prefix界")
+    assert shows(scene, panel(), "Only the first 1 MiB is available.")
+    assert scene.rect_of(control("copy")) is .None
+    assert scene.rect_of(body().child("track").child("thumb")) is .Some(_)
+}
+
+test "scope loss clears the selection and cannot revive the old request after regrant" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1300.0, 620.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "note.txt")
+    loaded(mut scene, mut app, "private")
+    preview(mut scene, mut app, "note.txt")
+    let old = last_read(app)
+    app.src.machine.scopes = .None
+    refresh(mut scene, mut app)
+    assert !shows(scene, panel(), "private")
+    app.src = source()
+    refresh(mut scene, mut app)
+    assert !app.files.receive(old, .Text { contents: "denied" })
+    assert shows(scene, panel(), "Loading file")
+    loaded(mut scene, mut app, "allowed")
+    assert shows(scene, body(), "allowed")
+}
+
+test "a missing environment disables the header and stops a cross route request" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1110.0, 530.0)
+    defer scene.close()
+    let app = Sample {}
+    app.src.key.environment_id = "wrong"
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "wrong")
+    changes(mut scene, mut app)
+    assert app.intents.is_empty() && scene.rect_of(panel()) is .None
+    assert scene.a11y.speak(toggle()).contains("dimmed")
+}

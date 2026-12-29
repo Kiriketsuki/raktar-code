@@ -1,0 +1,179 @@
+namespace raktar_ui_files
+
+priv fn numbered(count: u64) -> str {
+    let lines = ""
+    for i in 1..count + 1 { lines.push("line $i\n") }
+    lines
+}
+
+priv fn source_row(scene: ui.Scene<Message>, index: u64, expected: str) -> bool {
+    let row = content().child("preview").child("rows").child("row-$index")
+    let decl = scene.slab.v.decl
+    let .Some(code) = decl.find(row.child("left").child("code")) else { return false }
+    let count = 0u64
+    for i in code.to_u64()..decl.end[code.to_u64()].to_u64() {
+        let start = decl.text_at[i].to_u64()
+        for j in 0..decl.text_len[i].to_u64() {
+            if count >= expected.len() || decl.bytes[start + j] != expected.byte(count) { return false }
+            count += 1
+        }
+    }
+    count == expected.len()
+}
+
+test "timeline line references open a numbered preview and clamp its target to the last real line" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1350.0, 700.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    let .Some(target) = raktar_view.path_reference("src/main.rs#L80C5-L90C3", .Markdown, false) else {
+        assert false
+        return
+    }
+    let intent = raktar_view.ViewIntent.OpenPreview { key: app.src.key.clone(), target }
+    open_view(mut scene, mut app, intent)
+    assert last_read(app) is .Preview { folder: "/work", path: "src/main.rs", .. }
+    assert shows(scene, panel(), "Loading file") && scene.focused() == tab(0)
+    loaded(mut scene, mut app, "start\r\nmiddle\r\nlast\r\n")
+    assert shows(scene, body(), "1") && shows(scene, body(), "3") && !shows(scene, body(), "4")
+    assert shows(scene, body(), "middle") && shows(scene, body(), "last")
+    assert app.files.target_line() == .Some(3)
+    assert scene.a11y.speak(control("wrap")).contains("selected")
+    click(mut scene, mut app, control("wrap"))
+    assert !scene.a11y.speak(control("wrap")).contains("selected")
+    assert app.intents.len() == 1
+}
+
+test "the active target moves to the center and a later reference changes it without another tab" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1360.0, 540.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "a.txt")
+    let value = numbered(200)
+    loaded(mut scene, mut app, value)
+    assert scene.scroll_of(body().child("viewport")) == 0.0
+    assert source_row(scene, 0, "line 1") && !source_row(scene, 119, "line 120")
+    preview(mut scene, mut app, "a.txt", .Some(120))
+    assert scene.rect_of(tab(1)) is .None && app.intents.len() == 2
+    loaded(mut scene, mut app, value)
+    let viewport = bounds(scene, body())
+    let row = bounds(scene, content().child("preview").child("rows").child("row-119"))
+    let center = viewport.y + viewport.h * 0.5
+    assert row.y <= center && row.bottom() >= center
+    assert app.files.target_line() == .Some(120)
+    assert source_row(scene, 119, "line 120") && !source_row(scene, 0, "line 1")
+}
+
+test "a reload holds the text and scroll position but a failed reload clears both selection and contents" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1200.0, 560.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "a.txt", .Some(80))
+    let text = numbered(200)
+    loaded(mut scene, mut app, text)
+    let view = body().child("viewport")
+    let old = scene.scroll_of(view)
+    let rect = bounds(scene, view)
+    deliver(mut scene, mut app, .Wheel { x: rect.x + 20.0, y: rect.y + 40.0, dy: 240.0 })
+    let offset = scene.scroll_of(view)
+    assert offset > old
+    preview(mut scene, mut app, "a.txt", .Some(80))
+    let first = last_read(app)
+    assert scene.scroll_of(view) == offset && scene.rect_of(field()) is .Some(_)
+    loaded(mut scene, mut app, "$text more")
+    assert scene.scroll_of(view) == offset
+    preview(mut scene, mut app, "b.txt")
+    loaded(mut scene, mut app, "separate")
+    click(mut scene, mut app, tab(0))
+    assert scene.scroll_of(view) == offset
+    assert !app.files.receive(first, .Text { contents: "stale" })
+    reply(mut scene, mut app, .Failed { reason: "file-access-failed", resolved: .Some("/work/a.txt") })
+    assert shows(scene, panel(), "file-access-failed") && shows(scene, panel(), "/work/a.txt")
+    assert shows(scene, panel(), "/work")
+    assert scene.rect_of(field()) is .None && scene.rect_of(control("copy")) is .None
+}
+
+test "copy contents preserves returned bytes and the field only copies the selected text" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1280.0, 540.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "data.txt")
+    loaded(mut scene, mut app, "hello\r\nworld")
+    click(mut scene, mut app, control("copy"))
+    assert app.intents[1] is .Copy { target: .Contents { path: "data.txt", .. }, text: "hello\r\nworld" }
+    deliver(mut scene, mut app, .Focus { id: field() })
+    let primary = ui.Mods { cmd: true }
+    press(mut scene, mut app, .Char { ch: 'a' }, primary)
+    deliver(mut scene, mut app, .Commit { text: "bad" })
+    press(mut scene, mut app, .Char { ch: 'x' }, primary)
+    press(mut scene, mut app, .Char { ch: 'v' }, primary)
+    press(mut scene, mut app, .Char { ch: 'c' }, primary)
+    assert app.intents.len() == 3 && app.intents[2] is .Copy { text: "hello\nworld", .. }
+    assert shows(scene, body(), "world") && !shows(scene, body(), "bad")
+}
+
+test "truncated and empty file views never offer copy contents" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1260.0, 600.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "part.txt")
+    loaded(mut scene, mut app, "start", true)
+    assert shows(scene, body(), "start") && shows(scene, panel(), "Only the first 1 MiB is available.")
+    assert scene.rect_of(control("copy")) is .None
+    preview(mut scene, mut app, "part.txt")
+    loaded(mut scene, mut app, "")
+    assert shows(scene, panel(), "This file is empty.")
+    assert scene.rect_of(control("copy")) is .None && scene.rect_of(field()) is .None
+}
+
+test "wrapping breaks a long line and the unwrapped view can pan without a new read" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 350.0, 620.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "wrap.txt")
+    loaded(mut scene, mut app, "abcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxy")
+    let height = bounds(scene, field()).h
+    click(mut scene, mut app, control("wrap"))
+    assert bounds(scene, field()).h < height
+    assert scene.rect_of(control("right")) is .Some(_)
+    click(mut scene, mut app, control("right"))
+    assert app.intents.len() == 1
+    assert !scene.a11y.speak(control("left")).contains("dimmed")
+}
+
+test "a shorter reload brings unwrapped text back into view after a horizontal scroll" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 350.0, 620.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "narrow.txt")
+    loaded(mut scene, mut app, "abcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxyabcdefghijklmnopqrstuvwxy")
+    click(mut scene, mut app, control("wrap"))
+    click(mut scene, mut app, control("right"))
+    preview(mut scene, mut app, "narrow.txt")
+    loaded(mut scene, mut app, "short")
+    assert scene.rect_of(control("right")) is .None
+    assert source_row(scene, 0, "short")
+}
+
+test "a stale or mismatched reply never replaces newer contents" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1300.0, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "a.txt")
+    let first = last_read(app)
+    preview(mut scene, mut app, "a.txt")
+    let second = last_read(app)
+    assert !app.files.receive(first, .Text { contents: "old" })
+    assert !app.files.receive(second, .Diff(FileDiff {}))
+    loaded(mut scene, mut app, "current")
+    assert !app.files.receive(second, .Text { contents: "duplicate" })
+    refresh(mut scene, mut app)
+    assert shows(scene, body(), "current")
+}

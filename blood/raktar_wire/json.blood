@@ -1,6 +1,8 @@
 namespace raktar_wire
 
 priv const STRICT_JSON: std.json.ParseOptions = std.json.ParseOptions { surrogates: .Reject }
+priv const MAX_PAYLOAD_DEPTH: u64 = std.json.MAX_DEPTH - 1
+priv const INVALID_JSON_POS: u64 = 18_446_744_073_709_551_615
 
 priv fn strict_document(bytes: [u8]) -> std.json.Doc fails { ErrorPayload } {
     try { std.json.Doc.parse_bytes_with(bytes, STRICT_JSON)? } catch {
@@ -24,10 +26,135 @@ priv fn decode_record<T: std.Json>(bytes: [u8]) -> T fails { ErrorPayload } {
     value
 }
 
-priv fn check_encoded_json(bytes: [u8]) fails { ErrorPayload } {
-    let reader = std.json.Pull.with_surrogates(bytes, STRICT_JSON.surrogates)
-    try { reader.skip_value()? } catch {
-        std.json.Bad { .. } => fail invalid_request()
+priv fn skip_json_ws(bytes: [u8], at: u64) -> u64 {
+    if at < bytes.len() && bytes[at] <= ' ' {
+        return std.json.skip_ws(bytes, at)
     }
-    if !reader.at_end() { fail invalid_request() }
+    at
+}
+
+priv fn scan_strict_string(bytes: [u8], at: u64) -> u64 {
+    let .Some(span) = std.json.scan_string_span(bytes, at, STRICT_JSON.surrogates) else {
+        return INVALID_JSON_POS
+    }
+    span.end
+}
+
+priv fn match_literal(bytes: [u8], at: u64, expected: [u8]) -> u64 {
+    let end = at + expected.len()
+    if end > bytes.len() { return INVALID_JSON_POS }
+    for i in 0u64..expected.len() {
+        if bytes[at + i] != expected[i] { return INVALID_JSON_POS }
+    }
+    end
+}
+
+priv fn is_ascii_digit(byte: u8) -> bool {
+    byte >= '0' && byte <= '9'
+}
+
+priv fn scan_digits(bytes: [u8], start: u64) -> u64 {
+    let at = start
+    while at < bytes.len() && is_ascii_digit(bytes[at]) { at += 1 }
+    if at == start { return INVALID_JSON_POS }
+    at
+}
+
+priv fn scan_json_number(bytes: [u8], start: u64) -> u64 {
+    let at = start
+    if at < bytes.len() && bytes[at] == '-' { at += 1 }
+    if at >= bytes.len() { return INVALID_JSON_POS }
+    if bytes[at] == '0' {
+        at += 1
+        if at < bytes.len() && is_ascii_digit(bytes[at]) { return INVALID_JSON_POS }
+    } else if bytes[at] >= '1' && bytes[at] <= '9' {
+        at = scan_digits(bytes, at)
+    } else {
+        return INVALID_JSON_POS
+    }
+    if at < bytes.len() && bytes[at] == '.' {
+        at = scan_digits(bytes, at + 1)
+        if at == INVALID_JSON_POS { return INVALID_JSON_POS }
+    }
+    if at < bytes.len() && (bytes[at] == 'e' || bytes[at] == 'E') {
+        at += 1
+        if at < bytes.len() && (bytes[at] == '+' || bytes[at] == '-') { at += 1 }
+        at = scan_digits(bytes, at)
+    }
+    at
+}
+
+priv fn skip_json_value(bytes: [u8], start: u64, depth: u64) -> u64 {
+    let at = skip_json_ws(bytes, start)
+    if at >= bytes.len() { return INVALID_JSON_POS }
+    match bytes[at] {
+        '"' => scan_strict_string(bytes, at)
+        '{' => skip_json_object(bytes, at, depth)
+        '[' => skip_json_array(bytes, at, depth)
+        't' => match_literal(bytes, at, "true")
+        'f' => match_literal(bytes, at, "false")
+        'n' => match_literal(bytes, at, "null")
+        '-' | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => scan_json_number(bytes, at)
+        _ => INVALID_JSON_POS
+    }
+}
+
+priv fn skip_json_object(bytes: [u8], start: u64, depth: u64) -> u64 {
+    let next_depth = depth + 1
+    if next_depth > MAX_PAYLOAD_DEPTH { return INVALID_JSON_POS }
+    let at = skip_json_ws(bytes, start + 1)
+    if at >= bytes.len() { return INVALID_JSON_POS }
+    if bytes[at] == '}' { return at + 1 }
+    loop {
+        if bytes[at] != '"' { return INVALID_JSON_POS }
+        at = scan_strict_string(bytes, at)
+        if at == INVALID_JSON_POS { return INVALID_JSON_POS }
+        at = skip_json_ws(bytes, at)
+        if at >= bytes.len() || bytes[at] != ':' { return INVALID_JSON_POS }
+        at = skip_json_value(bytes, at + 1, next_depth)
+        if at == INVALID_JSON_POS { return INVALID_JSON_POS }
+        at = skip_json_ws(bytes, at)
+        if at >= bytes.len() { return INVALID_JSON_POS }
+        if bytes[at] == ',' {
+            at = skip_json_ws(bytes, at + 1)
+            if at >= bytes.len() { return INVALID_JSON_POS }
+        } else if bytes[at] == '}' {
+            return at + 1
+        } else {
+            return INVALID_JSON_POS
+        }
+    }
+}
+
+priv fn skip_json_array(bytes: [u8], start: u64, depth: u64) -> u64 {
+    let next_depth = depth + 1
+    if next_depth > MAX_PAYLOAD_DEPTH { return INVALID_JSON_POS }
+    let at = skip_json_ws(bytes, start + 1)
+    if at >= bytes.len() { return INVALID_JSON_POS }
+    if bytes[at] == ']' { return at + 1 }
+    loop {
+        at = skip_json_value(bytes, at, next_depth)
+        if at == INVALID_JSON_POS { return INVALID_JSON_POS }
+        at = skip_json_ws(bytes, at)
+        if at >= bytes.len() { return INVALID_JSON_POS }
+        if bytes[at] == ',' {
+            at = skip_json_ws(bytes, at + 1)
+            if at >= bytes.len() { return INVALID_JSON_POS }
+        } else if bytes[at] == ']' {
+            return at + 1
+        } else {
+            return INVALID_JSON_POS
+        }
+    }
+}
+
+// Validate strict JSON syntax, surrogates, and nesting depth one level below the envelope root.
+priv fn check_payload_object(payload: str) fails { ErrorPayload } {
+    let bytes: [u8] = payload
+    let at = skip_json_ws(bytes, 0)
+    if at >= bytes.len() || bytes[at] != '{' { fail invalid_request() }
+    let end = skip_json_object(bytes, at, 0)
+    if end == INVALID_JSON_POS || skip_json_ws(bytes, end) != bytes.len() {
+        fail invalid_request()
+    }
 }

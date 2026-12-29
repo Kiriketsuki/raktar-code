@@ -54,8 +54,8 @@ pub fn HistoryCursor.decode(text: str, thread_id: str) -> HistoryCursor fails { 
     if text.len() > std.enc.base64_encoded_len(max_bytes, .UrlNoPad) {
         fail invalid_reason(INVALID_CURSOR)
     }
-    let bytes = try { std.enc.base64_decode_vec_with(text, .UrlNoPad, .Strict)? } catch {
-        std.Malformed { .. } => fail invalid_reason(INVALID_CURSOR)
+    let bytes = try { decode_canonical_base64_url(text)? } catch {
+        ErrorPayload { .. } => fail invalid_reason(INVALID_CURSOR)
     }
     let token = try { decode_record<HistoryToken>(bytes)? } catch {
         ErrorPayload { .. } => fail invalid_reason(INVALID_CURSOR)
@@ -63,7 +63,12 @@ pub fn HistoryCursor.decode(text: str, thread_id: str) -> HistoryCursor fails { 
     if token.version != PROTOCOL_VERSION || token.thread_id != cursor_thread(thread_id)? {
         fail invalid_reason(INVALID_CURSOR)
     }
-    let cursor = HistoryCursor { thread_id: token.thread_id, before: token.before }
-    if cursor.encode()? != text { fail invalid_reason(INVALID_CURSOR) }
-    cursor
+    let canonical = std.json.encode(HistoryToken {
+        version: PROTOCOL_VERSION
+        thread_id: token.thread_id.clone()
+        before: token.before
+    })
+    let expected: [u8] = canonical
+    if bytes.view_of() != expected { fail invalid_reason(INVALID_CURSOR) }
+    HistoryCursor { thread_id: token.thread_id, before: token.before }
 }

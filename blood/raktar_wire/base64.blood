@@ -1,0 +1,39 @@
+namespace raktar_wire
+
+priv const BASE64_QUANTUM_BYTES: u64 = 4
+priv const BASE64_TWO_CHAR_MASK: u8 = 0x0f
+priv const BASE64_THREE_CHAR_MASK: u8 = 0x03
+priv const BASE64_LOWER_OFFSET: u8 = 26
+priv const BASE64_DIGIT_OFFSET: u8 = 52
+priv const BASE64_DASH_VALUE: u8 = 62
+priv const BASE64_UNDERSCORE_VALUE: u8 = 63
+
+priv fn base64_url_value(byte: u8) -> Option<u8> {
+    if byte >= 'A' && byte <= 'Z' { return .Some(byte - 'A') }
+    if byte >= 'a' && byte <= 'z' { return .Some(byte - 'a' + BASE64_LOWER_OFFSET) }
+    if byte >= '0' && byte <= '9' { return .Some(byte - '0' + BASE64_DIGIT_OFFSET) }
+    if byte == '-' { return .Some(BASE64_DASH_VALUE) }
+    if byte == '_' { return .Some(BASE64_UNDERSCORE_VALUE) }
+    .None
+}
+
+// Strict URL decoding already checks the alphabet. Check exact length and zero trailing bits in O(1).
+priv fn has_canonical_base64_url_tail(data: str, decoded_len: u64) -> bool {
+    if std.enc.base64_encoded_len(decoded_len, .UrlNoPad) != data.len() {
+        return false
+    }
+    let remainder = data.len() % BASE64_QUANTUM_BYTES
+    if remainder == 0 { return true }
+    if remainder == 1 { return false }
+    let .Some(value) = base64_url_value(data.byte(data.len() - 1)) else { return false }
+    let mask = if remainder == 2 { BASE64_TWO_CHAR_MASK } else { BASE64_THREE_CHAR_MASK }
+    (value & mask) == 0
+}
+
+priv fn decode_canonical_base64_url(data: str) -> Vec<u8> fails { ErrorPayload } {
+    let bytes = try { std.enc.base64_decode_vec_with(data, .UrlNoPad, .Strict)? } catch {
+        std.Malformed { .. } => fail invalid_request()
+    }
+    if !has_canonical_base64_url_tail(data, bytes.len()) { fail invalid_request() }
+    bytes
+}

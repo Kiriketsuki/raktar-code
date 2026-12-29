@@ -43,21 +43,47 @@ priv fn row_id(record: raktar_view.TimelineRow) -> str {
     }
 }
 
-// A clock tick or another streamed item must not parse the entire conversation again.
-priv fn message_document(state: Timeline, src: TimelineSource, prior: Option<u64>,
-    message: raktar_view.MessageRow, user: bool) -> Document {
-    if prior is .Some(i) && state.windows == src.machine.windows {
-        let previous = state.rows[i]
-        if previous.document.links.is_empty() && !previous.document.blocks.is_empty() &&
-            previous.record.kind is .Message(old) && old.text == message.text && old.role == message.role {
-            return previous.document.clone()
+@derive(Copy)
+priv struct ProjectContext {
+    catalogs_changed: bool,
+    parses: u64 = 0,
+}
+
+priv fn catalog_titles(catalogs: Vec<raktar_view.Catalog>) -> Vec<CatalogTitle> {
+    let entries: Vec<CatalogTitle> = []
+    for catalog in catalogs {
+        let env = catalog.environment.environment_id
+        for row in catalog.threads {
+            if !row.available() { continue }
+            entries.push(CatalogTitle {
+                environment_id: env.clone(),
+                thread_id: row.record.thread_id.clone(),
+                title: row.record.title.clone(),
+            })
         }
     }
-    markdown(message.text, src, user)
+    entries
+}
+
+// A clock tick or another streamed item must not parse unchanged Markdown again.
+priv fn cached_document(mut row: Row, state: Timeline, src: TimelineSource, prior: Option<u64>,
+    text: str, user: bool, mut ctx: ProjectContext) {
+    if prior is .Some(i) && state.windows == src.machine.windows {
+        let previous = state.rows[i]
+        if previous.document_source is .Some(cached) && cached.text == text && cached.user == user &&
+            !(previous.document.has_thread_link && ctx.catalogs_changed) {
+            row.document = previous.document.clone()
+            row.document_source = previous.document_source.clone()
+            return
+        }
+    }
+    ctx.parses += 1
+    row.document = markdown(text, src, user)
+    row.document_source = .Some(DocumentSource { text: text.clone(), user })
 }
 
 priv fn message_row(mut row: Row, message: raktar_view.MessageRow, state: Timeline, src: TimelineSource,
-    index: Option<u64>, prior: Option<u64>, final: bool) {
+    index: Option<u64>, prior: Option<u64>, final: bool, mut ctx: ProjectContext) {
     let user = message.role is .User
     row.heading = if user { "You" } else { "Raktar Code" }
     row.mark = match row.record.status {
@@ -75,7 +101,7 @@ priv fn message_row(mut row: Row, message: raktar_view.MessageRow, state: Timeli
     if message.empty_response {
         row.label = "The agent returned an empty response."
     } else {
-        row.document = message_document(state, src, prior, message, user)
+        cached_document(mut row, state, src, prior, message.text, user, mut ctx)
         if (message.can_copy || user) && !message.text.is_empty() { row.copy = .Some(message.text.clone()) }
     }
     if !user && final && !message.streaming && row.record.status is .Completed {
@@ -119,13 +145,14 @@ priv fn status_row(mut row: Row) {
 }
 
 priv fn project_one(state: Timeline, src: TimelineSource, record: raktar_view.TimelineRow,
-    items: Map<str, u64>, all: raktar_view.Timeline, position: u64, prior: Option<u64>, final: bool) -> Row {
+    items: Map<str, u64>, all: raktar_view.Timeline, position: u64, prior: Option<u64>,
+    final: bool, mut ctx: ProjectContext) -> Row {
     let row = Row { id: row_id(record), record: record.clone() }
     if record.toggle is .Some(key) { row.open = state.memory.open_folds.contains(key) }
     let index = items.lookup(record.item_id)
     match record.kind {
-        .Message(message) => message_row(mut row, message, state, src, index, prior, final),
-        .Tool(tool) => tool_row(mut row, tool, src, index),
+        .Message(message) => message_row(mut row, message, state, src, index, prior, final, mut ctx),
+        .Tool(tool) => tool_row(mut row, tool, state, src, index, prior, mut ctx),
         .Group(group) => group_row(mut row, group, src, items, all, position),
         .Plan(plan) => plan_row(mut row, plan, src, index),
         _ => status_row(mut row),
@@ -134,14 +161,17 @@ priv fn project_one(state: Timeline, src: TimelineSource, record: raktar_view.Ti
     row
 }
 
-priv fn project_rows(mut state: Timeline, src: TimelineSource) {
-    let all = raktar_view.timeline(src.timeline)
+priv fn index_items(src: TimelineSource) -> Map<str, u64> {
     let items = Map.new<str, u64>()
     for i in 0..src.timeline.items.len() {
         let item = src.timeline.items[i]
         if item.thread_id == src.timeline.key.thread_id { items.insert(item.item_id.clone(), i) }
     }
-    // The last reply can finish before the run grants its copy control.
+    items
+}
+
+// The last reply can finish before the run grants its copy control.
+priv fn final_replies(all: raktar_view.Timeline) -> Map<str, u64> {
     let replies = Map.new<str, u64>()
     for i in 0..all.rows.len() {
         let record = all.rows[i]
@@ -149,16 +179,30 @@ priv fn project_rows(mut state: Timeline, src: TimelineSource) {
             replies.insert(record.run_id.clone(), i)
         }
     }
+    replies
+}
+
+priv fn project_rows(mut state: Timeline, src: TimelineSource) {
+    let all = raktar_view.timeline(src.timeline)
+    let items = index_items(src)
+    let replies = final_replies(all)
     let prior = Map.new<str, u64>()
     for i in 0..state.rows.len() { prior.insert(state.rows[i].id.clone(), i) }
+    let had_thread_link = state.rows.any({ row => row.document.has_thread_link })
+    let current_titles: Option<Vec<CatalogTitle>> = if had_thread_link {
+        .Some(catalog_titles(src.timeline.catalogs))
+    } else { .None }
+    let ctx = ProjectContext { catalogs_changed: had_thread_link && state.catalog_titles != current_titles }
     let rows: Vec<Row> = []
     let senders: Vec<str> = []
+    let has_thread_link = false
     for i in 0..all.rows.len() {
         let record = all.rows[i]
         if !record.shows(state.memory.open_folds) { continue }
         let previous = prior.lookup(row_id(record))
         let final = record.run_id.is_empty() || replies.lookup(record.run_id) == .Some(i)
-        let row = project_one(state, src, record, items, all, i, previous, final)
+        let row = project_one(state, src, record, items, all, i, previous, final, mut ctx)
+        if row.document.has_thread_link { has_thread_link = true }
         if record.kind is .Message(message) && message.agent.is_some() && row.open {
             senders.push(row.id.clone())
         }
@@ -172,6 +216,10 @@ priv fn project_rows(mut state: Timeline, src: TimelineSource) {
         state.selection = .None
     }
     state.windows = src.machine.windows
+    state.catalog_titles = if has_thread_link {
+        if current_titles is .Some(_) { move current_titles } else { .Some(catalog_titles(src.timeline.catalogs)) }
+    } else { .None }
+    state.markdown_parses = state.markdown_parses.wrapping_add(ctx.parses)
     state.senders = move senders
     state.rows = move rows
 }

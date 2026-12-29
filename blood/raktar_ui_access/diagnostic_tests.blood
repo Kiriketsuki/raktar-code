@@ -223,3 +223,145 @@ test "a known code overrides a wrapped count in details and the copy" {
     local_action(mut state, src, .Details("lab"))
     assert !displayed(state, "5678") && !copied_details(mut state, src).contains("5678")
 }
+
+priv fn inspect_marked_code(message: str, code: str = EXAMPLE_CODE) {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let app = Demo { source: failed_entry(message, code, "v$code") }
+    let copy = copy_from_scene(mut scene, mut app)
+    let row = content(root(), app.state).child("saved-lab")
+    let heading = scene.a11y.speak(row.child("heading").child("title"))
+    let facts = scene.a11y.speak(row.child("facts"))
+    assert heading.contains("Environment") && !heading.contains(code)
+    assert facts.contains("0.2.0") && !normalized_code(facts).contains(code)
+    assert !displayed(app.state, code) && !displayed(app.state, message)
+    assert copy.starts_with("Environment\n") && copy.contains("0.2.0")
+    assert !normalized_code(copy).contains(code) && !copy.contains(message)
+    assert app.source.entries[0].machine.display_name == code
+}
+
+test "a code in smart quotes protects the title and the version" {
+    inspect_marked_code("Code “aBcD 2345 EfGh”.")
+}
+
+test "a dash before the closing quote does not expose a marked code" {
+    inspect_marked_code("Code \"ABCD-2345-EFGH-\".")
+}
+
+test "an invitation code after a colon protects the whole entry" {
+    inspect_marked_code("Invitation code: “abcd2345efgh”.")
+}
+
+test "code labels use the same alphabet with spaces colons and equals signs" {
+    for label in ["Code ", "CODE:", "Code : ", "code=", "Invitation code: ", "invitation_code ",
+        "“Invitation code”: ", "‘Code’ = ", "«Invite»: ", "\"code\": "] {
+        inspect_marked_code("$label“aBcd 2345 eFGH”.")
+        inspect_marked_code("$label‘--a Bcd 23-45 Efgh--’.")
+    }
+}
+
+test "a code without quotes protects a compact name and a longer version" {
+    for message in ["Code abcd2345efgh.", "CODE:abcd 2345 efgh!", "Invite --aBcd-2345-Efgh--, rejected.",
+        "Invitation code ABCD 2345 EFGH", "Code: - abcd-23 45-efgh -"] {
+        inspect_marked_code(message)
+    }
+}
+
+test "a marked code can contain only letters or only digits" {
+    inspect_marked_code("Invitation code: «abcd efgh jklm».", "ABCDEFGHJKLM")
+    inspect_marked_code("Code [2345 6789 2345].", "234567892345")
+}
+
+test "the page accepts padding and nested wrappers after a code label" {
+    let gap = std.text.from_scalar(0x00a0)
+    inspect_marked_code("Code${gap}:${gap}{ “ --abCD${gap}2345 eFGH- ” }.")
+    inspect_marked_code("Code\t< ['- abcd-23-45-efgh--'] >.")
+    inspect_marked_code("Code(“ABCD2345EFGH”).")
+    inspect_marked_code("Code: ”-aBcd 2345 Efgh-”.")
+    inspect_marked_code("Code: ’-aBcd 2345 Efgh-’.")
+    inspect_marked_code("Invitation code-- “--aBcd 2345 Efgh--”.")
+}
+
+test "private field markers provide evidence before they hide a message" {
+    for label in ["Secret:", "token ", "session_token:", "Session-Token=", "Bearer ", "Authorization: ",
+        "Proxy-Authorization: "] {
+        inspect_marked_code("$label“aBcD 2345 EfGh”.")
+    }
+    for message in ["$LAN/join#", "#code=", "Invitation code: missing", "invitation_code", "Bearer private",
+        "session_token", "Session-Token", "SessionToken", "token=short", "Secret = hidden",
+        "Authorization: hidden", "Proxy-Authorization: hidden"] {
+        assert public_fact(.Some(message.clone())) is .None
+        inspect_message(message, true)
+    }
+}
+
+test "links and field labels share the same rules for quoted codes" {
+    for link in ["$LAN/join#", "$LAN/join#code=", "$LAN/?code=", "#code=", "?invite=", "$LAN/JOIN#"] {
+        inspect_marked_code("Check $link«-aBcd 2345 Efgh--».")
+    }
+}
+
+test "a private marker does not stop discovery of a later code" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let message = "Invitation code: “abcd2345efgh”. Next code ‘JKLM 6789 PQRS-’."
+    let app = Demo { source: failed_entry(message, EXAMPLE_CODE, "v$NEXT_CODE") }
+    let copy = copy_from_scene(mut scene, mut app)
+    for part in ["2345", "6789"] { assert !displayed(app.state, part) && !copy.contains(part) }
+    assert copy.starts_with("Environment\n") && copy.contains("0.2.0")
+}
+
+test "a marked version protects a matching address and message in the scene" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 1_480.0)
+    defer scene.close()
+    let app = Demo { source: failed_entry("Read 2345 keys.", "Laboratory", "Code: “READ 2345 KEYS”") }
+    let address = "https://read2345keys.lan"
+    app.source.entries[0].routes[0].address = address.clone()
+    let copy = copy_from_scene(mut scene, mut app)
+    click(mut scene, mut app, .Routes("lab"))
+    assert displayed(app.state, "Address hidden") && displayed(app.state, TAIL)
+    assert !displayed(app.state, "2345") && !copy.contains("2345")
+    assert copy.starts_with("Laboratory\n") && app.source.entries[0].routes[0].address == address
+}
+
+test "a wrapped value keeps its code shape across straight and smart quotes" {
+    for message in ["Value ‘abcd 2345 efgh’.", "Bad «ABCD 2345 EFGH».", "Value (ABCD-2345-EFGH--).",
+        "Check “A2BC 3DEF 4GHJ”.", "Value: “abcd 2345 efgh”.", "Bad = 'ABCD 2345 EFGH'."] {
+        inspect_message(message, true)
+    }
+}
+
+priv fn spoken_message(message: str) -> str {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let app = Demo { source: failed_entry(message) }
+    let copy = copy_from_scene(mut scene, mut app)
+    assert displayed(app.state, message) && copy.contains(message)
+    let facts = content(root(), app.state).child("saved-lab").child("facts")
+    scene.a11y.speak(facts)
+}
+
+test "smart quotes around ordinary counts and names keep the diagnostic intact" {
+    assert spoken_message("Status “Read 2345 keys”.").contains("Read 2345 keys")
+    assert spoken_message("Status: ‘sent 5678 data’ packets.").contains("sent 5678 data")
+    assert spoken_message("Read «2345 keys».").contains("2345 keys")
+    assert spoken_message("Value “ServerEast23”.").contains("ServerEast23")
+    assert spoken_message("Value «West Data Desk».").contains("West Data Desk")
+    assert spoken_message("Value: “ServerEast23”.").contains("ServerEast23")
+    assert spoken_message("Status: «sent 5678 data».").contains("sent 5678 data")
+    for message in ["Value (Headquarters).", "Code: 404.", "Value read 2345 keys here", "Retry in 2345 seconds."] {
+        inspect_message(message, false)
+    }
+}
+
+test "longer names and fields cannot supply a shorter code" {
+    for message in ["Code: ‘ServerEast23-4’.", "Code “ServerEast23_West”.", "sitecode: ServerEast23",
+        "Barcode ServerEast23", "Code: ServerEast234"] {
+        let src = failed_entry(message, "ServerEast23", "vServerEast23")
+        let state = opened(src)
+        local_action(mut state, src, .Details("lab"))
+        let copy = copied_details(mut state, src)
+        assert displayed(state, "ServerEast23") && displayed(state, message)
+        assert copy.starts_with("ServerEast23\n") && copy.contains("vServerEast23") && copy.contains(message)
+    }
+}

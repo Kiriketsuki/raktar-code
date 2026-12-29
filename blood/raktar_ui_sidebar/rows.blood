@@ -173,19 +173,27 @@ priv fn thread_list<Msg: std.Storable>(mut v: ui.View<Msg>, side: Sidebar, panel
     send: fn(SidebarEvent) -> Msg) {
     let width = panel_width - raktar_ui_base.SCROLLBAR_WIDTH - raktar_ui_base.SPACE_SMALL - 2.0 * ROW_INSET
     let area = v.scope_id().child("list")
+    let window = visible_window(side.drafts.len(), side.threads.len(), side.metrics)
     raktar_ui_base.scrollable(mut v, "list", "Scroll threads", side.metrics, p, |req| send(.Scroll(req)), |mut v| {
-        for i in 0..side.drafts.len() { draft_item_view(mut v, side, side.drafts[i], area, width, p, send) }
-        if !side.drafts.is_empty() && !side.threads.is_empty() {
-            let border = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.border)) })
-            v.rect("divider", ui.Box { style: border, h: .Fixed(1.0) })
-        }
-        for i in 0..side.threads.len() { thread_item(mut v, side, side.threads[i], area, width, p, send) }
         if side.threads.is_empty() && side.drafts.is_empty() {
             let style = v.style(ui.Style {
                 color: .Some(raktar_ui_base.color(p.muted)), font: raktar_ui_base.font(.Body),
                 pad: ui.Insets.all(raktar_ui_base.SPACE_MEDIUM),
             })
             v.text_box("empty", side.empty, .Fill, .Hug, style)
+            return
         }
+        if window.above > 0.0 { v.spacer("above", .Fill, .Fixed(window.above)) }
+        for i in window.draft_start..window.draft_end {
+            draft_item_view(mut v, side, side.drafts[i], area, width, p, send)
+        }
+        if window.show_divider {
+            let border = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.border)) })
+            v.rect("divider", ui.Box { style: border, h: .Fixed(DIVIDER_HEIGHT) })
+        }
+        for i in window.thread_start..window.thread_end {
+            thread_item(mut v, side, side.threads[i], area, width, p, send)
+        }
+        if window.below > 0.0 { v.spacer("below", .Fill, .Fixed(window.below)) }
     })
 }

@@ -11,17 +11,40 @@ priv fn in_row(row: ui.Id, id: ui.Id) -> bool {
     id == row.child("open") || id == discard_target(row) || id == row.child("rename").child("field")
 }
 
-priv fn remember_row<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) {
+priv fn in_subtree<Msg>(scene: ui.Scene<Msg>, parent: ui.Id, id: ui.Id) -> bool {
+    if id.is_none() { return false }
+    let decl = scene.slab.v.decl
+    let .Some(first) = decl.find(parent) else { return false }
+    let .Some(target) = decl.find(id) else { return false }
+    target >= first && target < decl.end[first.to_u64()]
+}
+
+priv fn remember_row<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id, drawn: raktar_ui_base.ScrollMetrics) {
     let focused = scene.focused()
     if focused.is_none() || side.menu is .Some(_) || side.deleting is .Some(_) { return }
-    let names = row_names(side)
-    for i in 0..names.len() {
-        let row = rows_id(root).child(names[i])
-        if !in_row(row, focused) { continue }
-        let rect = scene.rect_of(row).unwrap_or(ui.Rect.zero())
-        side.anchor = RowFocus { key: names[i].clone(), index: i, rect }
+    let parent = rows_id(root)
+    if !in_subtree(scene, parent, focused) {
+        if scene.slab.v.decl.find(focused) is .Some(_) { side.anchor = RowFocus {} }
         return
     }
+    let window = visible_window(side.drafts.len(), side.threads.len(), drawn)
+    for i in window.draft_start..window.draft_end {
+        let key = draft_key(side.drafts[i].draft_id)
+        let row = parent.child(key)
+        if !in_row(row, focused) { continue }
+        let rect = scene.rect_of(row).unwrap_or(ui.Rect.zero())
+        side.anchor = RowFocus { key: move key, index: i, rect }
+        return
+    }
+    for i in window.thread_start..window.thread_end {
+        let key = thread_key(side.threads[i].key)
+        let row = parent.child(key)
+        if !in_row(row, focused) { continue }
+        let rect = scene.rect_of(row).unwrap_or(ui.Rect.zero())
+        side.anchor = RowFocus { key: move key, index: side.drafts.len() + i, rect }
+        return
+    }
+    if !side.anchor.key.is_empty() && in_row(parent.child(side.anchor.key), focused) { return }
     side.anchor = RowFocus {}
 }
 
@@ -57,14 +80,11 @@ priv fn replacement<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> ui
 
 // Remember the whole notice subtree before it disappears, including selectable text and scroll controls.
 priv fn focus_in_notice<Msg>(scene: ui.Scene<Msg>, notice: ui.Id) -> bool {
-    if scene.focused().is_none() { return false }
-    let decl = scene.slab.v.decl
-    let .Some(first) = decl.find(notice) else { return false }
-    let .Some(target) = decl.find(scene.focused()) else { return false }
-    target >= first && target < decl.end[first.to_u64()]
+    in_subtree(scene, notice, scene.focused())
 }
 
-priv fn changed_focus<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+priv fn changed_focus<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id,
+    drawn: raktar_ui_base.ScrollMetrics) -> bool {
     let previous = side.focused
     let was_notice = side.notice_focused
     side.focused = scene.focused()
@@ -76,7 +96,7 @@ priv fn changed_focus<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id)
         side.notice_focused = !side.banner.notices.is_empty() && focus_in_notice(scene, notice)
     }
     if side.menu is .None && side.deleting is .None && side.pending.is_none() {
-        remember_row(mut side, scene, root)
+        remember_row(mut side, scene, root, drawn)
         if side.focused.is_none() && !previous.is_none() {
             let footer = panel_id(root).child("footer")
             let to_settings = was_notice || previous == footer.child("undo") || previous == create_target(root)
@@ -106,7 +126,7 @@ pub fn Sidebar.sync_scroll<Msg>(mut side: Sidebar, mut scene: ui.Scene<Msg>, roo
     }
     let was = side.metrics
     side.metrics = raktar_ui_base.measure_scroll(scene, list_id(root))
-    let focus_change = changed_focus(mut side, scene, root)
+    let focus_change = changed_focus(mut side, scene, root, was)
     let hint_change = side.advance_hints(scene, 0)
     let notice_change = side.notice.sync_scroll(mut scene, panel_id(root), side.banner)
     let dialog = root.child("confirm")
@@ -164,7 +184,9 @@ priv fn next_input<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) ->
 // The pinned desktop key enum has no Menu key. The shell forwards that press to this entry point.
 pub fn Sidebar.menu_key<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> Option<SidebarEvent> {
     if side.shortcuts.platform is .Mac || side.deleting is .Some(_) || side.menu is .Some(_) { return .None }
-    for row in side.threads {
+    let window = visible_window(side.drafts.len(), side.threads.len(), side.metrics)
+    for i in window.thread_start..window.thread_end {
+        let row = side.threads[i]
         let id = open_id(root, row.key)
         if scene.focused() == id && scene.control(id) is .Some(_) { return .Some(.Menu { key: row.key.clone() }) }
     }
@@ -174,7 +196,9 @@ pub fn Sidebar.menu_key<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -
 pub fn Sidebar.context_event<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id,
     x: f32, y: f32) -> Option<SidebarEvent> {
     if side.deleting is .Some(_) || side.menu is .Some(_) || !side.metrics.viewport.contains(x, y) { return .None }
-    for row in side.threads {
+    let window = visible_window(side.drafts.len(), side.threads.len(), side.metrics)
+    for i in window.thread_start..window.thread_end {
+        let row = side.threads[i]
         let id = open_id(root, row.key)
         if scene.rect_of(id) is .Some(rect) && rect.contains(x, y) && scene.control(id) is .Some(_) {
             return .Some(.Menu { key: row.key.clone(), point: .Some((x, y)) })

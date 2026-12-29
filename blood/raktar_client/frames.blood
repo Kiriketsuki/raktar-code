@@ -9,7 +9,62 @@ priv enum Signal {
 }
 
 @derive(std.Json)
-priv struct FrameHeader { id: Option<str>, kind: str }
+priv struct InboundFrame {
+    version: Option<std.json.Number> = .None
+    kind: str
+    id: Option<str>
+    name: Option<str> = .None
+    @std.Json(raw: true)
+    payload: str = ""
+}
+
+priv fn check_frame_version(version: Option<std.json.Number>) fails { Failure } {
+    let .Some(number) = version else { fail .InvalidReply }
+    if number.text.contains(".") || number.text.contains("e") || number.text.contains("E") {
+        fail .InvalidReply
+    }
+    if number.text != "${raktar_wire.PROTOCOL_VERSION}" { fail .Version }
+}
+
+priv fn check_frame_name(name: str) fails { Failure } {
+    let bytes: [u8] = name
+    let in_word = false
+    for byte in bytes {
+        if std.text.is_ascii_lower(byte) || std.text.is_ascii_digit(byte) {
+            in_word = true
+        } else if byte == '-' && in_word {
+            in_word = false
+        } else {
+            fail .InvalidReply
+        }
+    }
+    if !in_word { fail .InvalidReply }
+}
+
+priv fn parse_frame_kind(kind: str) -> raktar_wire.EnvelopeKind fails { Failure } {
+    match kind {
+        "command" => .Command,
+        "reply" => .Reply,
+        "error" => .Error,
+        "subscribe" => .Subscribe,
+        "unsubscribe" => .Unsubscribe,
+        "snapshot" => .Snapshot,
+        "update" => .Update,
+        "marker" => .Marker,
+        _ => fail .InvalidReply,
+    }
+}
+
+priv fn decode_inbound_envelope(version: Option<std.json.Number>, kind: str, id: str, move name: Option<str>,
+    move payload: str) -> raktar_wire.Envelope fails { Failure } {
+    check_frame_version(version)?
+    let .Some(stream_name) = move name else { fail .InvalidReply }
+    check_frame_name(stream_name)?
+    if !payload.starts_with("{") { fail .InvalidReply }
+    let parsed_kind = parse_frame_kind(kind)?
+    let .Ok(checked) = try raktar_wire.validate_id(id) else { fail .InvalidReply }
+    raktar_wire.Envelope { kind: parsed_kind, id: .Some(checked), name: stream_name, payload }
+}
 
 priv fn wire_error(error: raktar_wire.ErrorPayload) -> Failure {
     match error.tag {
@@ -231,17 +286,24 @@ priv fn receive_item(mut book: Streams, i: u64, frame: raktar_wire.Envelope, now
 
 priv fn receive_frame(mut book: Streams, text: str, now: u64) -> Signal fails { Failure } {
     if text.len() > raktar_wire.MAX_SOCKET_FRAME_BYTES { fail .TooLarge }
-    let header = record<FrameHeader>(text)?
-    let .Some(id) = header.id else { fail .InvalidReply }
+    let InboundFrame { version, kind, id: raw_id, name, payload } = record<InboundFrame>(text)?
+    let .Some(id) = raw_id else { fail .InvalidReply }
     let i = for index in 0..book.feeds.len() {
         if book.feeds[index].state.id is .Some(active) && active == id { break index }
     } else { return .Ignored }
-    let frame = if header.kind == "snapshot" || header.kind == "snapshot-part" {
+    let frame = if kind == "snapshot-part" {
         let .Some(whole) = accept_part(mut book.feeds[i], id, text)? else { return .Ignored }
         whole
+    } else if kind == "snapshot" {
+        check_frame_version(version)?
+        if book.feeds[i].parts.is_some() {
+            book.feeds[i].parts = .None
+            fail .InvalidReply
+        }
+        decode_inbound_envelope(version, kind, id, move name, move payload)?
     } else {
-        if book.feeds[i].parts.is_some() && header.kind != "error" { fail .InvalidReply }
-        try { raktar_wire.decode_envelope(text, .SocketFrame)? } catch { error => fail wire_error(error) }
+        if book.feeds[i].parts.is_some() && kind != "error" { fail .InvalidReply }
+        decode_inbound_envelope(version, kind, id, move name, move payload)?
     }
     receive_item(mut book, i, frame, now)?
 }

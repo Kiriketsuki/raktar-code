@@ -1,0 +1,120 @@
+namespace raktar_ui_files
+
+priv fn verify_partial(scene: ui.Scene<Message>) {
+    assert shows(scene, panel(), "The patch is incomplete. Totals include all changes.")
+    assert !shows(scene, panel(), "This file has no changes since the last commit.")
+}
+
+test "local diff options preserve the warning for an empty partial reply" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1260.0, 600.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    changes(mut scene, mut app)
+    reply(mut scene, mut app, .Diff(FileDiff { is_truncated: true }))
+    verify_partial(scene)
+    for id in [control("wrap"), control("split")] {
+        click(mut scene, mut app, id)
+        verify_partial(scene)
+    }
+    click(mut scene, mut app, panel().child("file"))
+    click(mut scene, mut app, panel().child("file"))
+    verify_partial(scene)
+    assert app.intents.len() == 1
+    click(mut scene, mut app, control("ignore"))
+    assert app.intents.len() == 2 && shows(scene, panel(), "Loading diff")
+    reply(mut scene, mut app, .Diff(FileDiff {}))
+    assert shows(scene, panel(), "This file has no changes since the last commit.")
+    assert !shows(scene, panel(), "The patch is incomplete. Totals include all changes.")
+}
+
+test "closing an inactive tab keeps the active partial diff warning" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1260.0, 600.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "note.txt")
+    changes(mut scene, mut app)
+    reply(mut scene, mut app, .Diff(FileDiff { is_truncated: true }))
+    click(mut scene, mut app, close_tab(0))
+    verify_partial(scene)
+    assert app.intents.len() == 2
+}
+
+test "a second read of an empty preview shows that a reply is pending" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1280.0, 610.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "empty")
+    loaded(mut scene, mut app, "")
+    assert shows(scene, panel(), "This file is empty.")
+    preview(mut scene, mut app, "empty")
+    assert app.intents.len() == 2 && shows(scene, panel(), "Refreshing file")
+    assert scene.rect_of(control("copy")) is .None
+    loaded(mut scene, mut app, "now present")
+    assert !shows(scene, panel(), "Refreshing file")
+    assert source_row(scene, 0, "now present")
+}
+
+test "a carriage return starts a displayed line without changing the bytes copied" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1240.0, 560.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    for text in ["one\rtwo\rthree", "one\r\ntwo\rthree\r", "one\rtwo\nthree\r\n"] {
+        preview(mut scene, mut app, "notes", .Some(3))
+        loaded(mut scene, mut app, text)
+        assert source_row(scene, 2, "three") && app.files.target_line() == .Some(3)
+        let row = content().child("preview").child("rows").child("row-2")
+        assert live_style(scene, row.child("left")).bg == .Some(raktar_ui_base.color(app.palette.selected))
+        click(mut scene, mut app, control("copy"))
+        assert app.intents[app.intents.len() - 1] is .Copy { text: copied, .. } && copied == text
+    }
+    preview(mut scene, mut app, "notes", .Some(99))
+    loaded(mut scene, mut app, "a\rb\r")
+    assert app.files.target_line() == .Some(2)
+}
+
+test "a preview keeps its selection and focus when the dock becomes an overlay" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1280.0, 600.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "notes.txt")
+    loaded(mut scene, mut app, "one two\nthree")
+    deliver(mut scene, mut app, .Focus { id: field() })
+    let primary = ui.Mods { cmd: true }
+    press(mut scene, mut app, .Char { ch: 'a' }, primary)
+    press(mut scene, mut app, .Char { ch: 'c' }, primary)
+    assert app.intents[1] is .Copy { text: "one two\nthree", .. }
+    deliver(mut scene, mut app, .Resize { width: 880.0, height: 600.0 })
+    assert scene.focused() == field()
+    press(mut scene, mut app, .Char { ch: 'c' }, primary)
+    assert app.intents.len() == 3 && app.intents[2] is .Copy { text: "one two\nthree", .. }
+}
+
+test "a partial selection survives reflow but stays in its own preview" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1280.0, 600.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    let text = "one two three and enough text to wrap in a narrow window"
+    preview(mut scene, mut app, "source")
+    loaded(mut scene, mut app, text)
+    let row = content().child("preview").child("rows").child("row-0")
+    let r = bounds(scene, row.child("left").child("code"))
+    let step = bounds(scene, root().child("advance")).w
+    let y = r.y + r.h * 0.5
+    deliver(mut scene, mut app, .Down { x: r.x + step * 7.0, y })
+    deliver(mut scene, mut app, .Move { x: r.x + step * 4.0, y })
+    deliver(mut scene, mut app, .Up { x: r.x + step * 4.0, y })
+    deliver(mut scene, mut app, .Resize { width: 360.0, height: 600.0 })
+    press(mut scene, mut app, .Char { ch: 'c' }, ui.Mods { cmd: true })
+    assert app.intents.len() == 2 && app.intents[1] is .Copy { text: "two", .. }
+    preview(mut scene, mut app, "another")
+    loaded(mut scene, mut app, text)
+    deliver(mut scene, mut app, .Focus { id: field() })
+    press(mut scene, mut app, .Char { ch: 'c' }, ui.Mods { cmd: true })
+    assert app.intents.len() == 3
+}

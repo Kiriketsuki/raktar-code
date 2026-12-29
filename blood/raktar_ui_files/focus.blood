@@ -1,0 +1,155 @@
+namespace raktar_ui_files
+
+@derive(Copy)
+priv struct PanelInput {
+    next: raktar_view.PanelFocus = .Keep,
+    inside: bool = false,
+    pressed: ui.Id = ui.Id.none(),
+    rect: ui.Rect = ui.Rect.zero(),
+    cancel: bool = false,
+}
+
+priv fn dock_id(root: ui.Id) -> ui.Id { root.child("dock").child("panel") }
+priv fn body_id(root: ui.Id) -> ui.Id { dock_id(root).child("body") }
+priv fn toggle_id(root: ui.Id) -> ui.Id {
+    root.child("frame").child("conversation").child("header").child("toggle")
+}
+
+priv fn belongs<Msg>(scene: ui.Scene<Msg>, root: ui.Id, target: ui.Id) -> bool {
+    if target.is_none() { return false }
+    let decl = scene.slab.v.decl
+    let .Some(start) = decl.find(root) else { return false }
+    let .Some(node) = decl.find(target) else { return false }
+    node >= start && node < decl.end[start.to_u64()]
+}
+
+priv fn remember<Msg>(mut input: PanelInput, scene: ui.Scene<Msg>, root: ui.Id, same_track: bool) {
+    let current = scene.focused()
+    if input.inside && input.next == .Keep && (current.is_none() || scene.control(current) is .None) {
+        input.next = .Panel
+    }
+    input.inside = belongs(scene, dock_id(root), current)
+    let pressed = scene.pressed()
+    let rect = scene.rect_of(pressed).unwrap_or(ui.Rect.zero())
+    if pressed == input.pressed && !pressed.is_none() {
+        let thumb = pressed == body_id(root).child("track").child("thumb")
+        let moved = if thumb { !same_track } else { rect != input.rect }
+        if moved || scene.control(pressed) is .None { input.cancel = true }
+    }
+    let own = pressed == toggle_id(root) || belongs(scene, dock_id(root), pressed)
+    input.pressed = if own { pressed } else { ui.Id.none() }
+    input.rect = rect
+}
+
+priv fn hint_owner(hint: raktar_ui_base.HintState) -> ui.Id {
+    match hint.trigger {
+        .Away => ui.Id.none(),
+        .Keyboard(id) | .Hover(id) => if hint.visible(id) { id } else { ui.Id.none() },
+        .Both { focus, hover } => if hint.visible(focus) { focus } else { hover },
+    }
+}
+
+pub fn WorkPanel.advance_hints<Msg>(mut files: WorkPanel, scene: ui.Scene<Msg>, elapsed_ms: u64) -> bool {
+    let previous = hint_owner(files.hints)
+    let old = files.anchor
+    files.hints = files.hints.advance(raktar_ui_base.hint_trigger(scene), elapsed_ms)
+    let next = hint_owner(files.hints)
+    files.anchor = scene.rect_of(next).unwrap_or(ui.Rect.zero())
+    previous != next || old != files.anchor
+}
+
+priv fn store_offset(mut files: WorkPanel) {
+    if !visible(files) || files.restore || files.sheet.rows.is_empty() { return }
+    let slot = files.index
+    let .Some(i) = files.threads[slot].state.active_tab else { return }
+    save_position(mut files.threads[slot].places[i], files.sheet, files.metrics)
+}
+
+priv fn resize_sheet(mut files: WorkPanel, width: f32, advance: f32) {
+    let slot = files.index
+    let next = build_sheet(files.threads[slot], width, advance)
+    if next.area.read_only && files.sheet.area.read_only && files.sheet.text == next.text {
+        let selection = files.sheet.area.target().selection
+        next.area.select(selection.anchor, selection.caret)
+        next.area.focused = files.sheet.area.focused
+    }
+    if files.threads[slot].state.active_tab is .Some(i) {
+        let limit = next.widest.saturating_sub(next.columns)
+        let at = files.threads[slot].places[i].horizontal
+        files.threads[slot].places[i].horizontal = std.num.min(at, limit)
+    }
+    files.sheet = move next
+    files.restore = true
+}
+
+pub fn WorkPanel.sync_layout<Msg>(mut files: WorkPanel, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let next = raktar_ui_base.measure_scroll(scene, body_id(root))
+    let same_track = next.viewport == files.metrics.viewport && next.content == files.metrics.content
+    remember(mut files.focus, scene, root, same_track)
+    let changed = files.advance_hints(scene, 0)
+    if next != files.metrics {
+        if files.sheet.area.read_only && next.viewport.h != files.metrics.viewport.h { files.restore = true }
+        files.metrics = next
+        changed = true
+    }
+    if visible(files) && next.viewport.w > 0.0 {
+        let measure = scene.rect_of(root.child("advance")).unwrap_or(ui.Rect.zero())
+        let advance = if measure.w > 0.0 { measure.w } else { FALLBACK_ADVANCE }
+        if files.sheet.width != next.viewport.w || files.sheet.advance != advance {
+            resize_sheet(mut files, next.viewport.w, advance)
+            changed = true
+        }
+        store_offset(mut files)
+    }
+    if changed { scene.invalidate() }
+    changed
+}
+
+priv fn restore_position<Msg>(mut files: WorkPanel, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    files.restore = false
+    if files.sheet.rows.is_empty() { return .None }
+    let slot = files.index
+    let i = files.threads[slot].state.active_tab?
+    let loaded = files.threads[slot].state.tabs[i] is .Preview(raktar_view.PreviewTab { pending: .None, .. })
+    let offset = restore_offset(mut files.threads[slot].places[i], files.sheet, files.metrics, loaded)
+    let maximum = files.metrics.maximum()
+    if maximum == 0.0 { return .None }
+    let request = raktar_ui_base.ScrollRequest { area: body_id(root), step: .Fraction(offset / maximum) }
+    let input = request.input(scene)
+    // A rounded scroll fraction must not look like a manual scroll on the next layout pass.
+    if input is .Some(.Wheel { dy, .. }) {
+        files.threads[slot].places[i].offset = files.metrics.offset + dy
+    }
+    move input
+}
+
+priv fn focus_target(files: WorkPanel, root: ui.Id, composer_id: ui.Id) -> ui.Id {
+    if files.focus.next == .Composer || !visible(files) { return composer_id }
+    let .Some(index) = files.threads[files.index].state.active_tab else {
+        return dock_id(root).child("hide")
+    }
+    dock_id(root).child("tabs").child("tab-$index").child("title")
+}
+
+pub fn WorkPanel.next_input<Msg>(mut files: WorkPanel, scene: ui.Scene<Msg>, root: ui.Id,
+    composer_id: ui.Id) -> Option<ui.Input> {
+    if files.focus.cancel {
+        // The thumb can send its starting fraction when the scene handles Cancel.
+        files.scroll = .None
+        if !scene.pressed().is_none() { return .Some(.Cancel) }
+        files.focus.cancel = false
+    }
+    if files.source is .Some(src) && blocked(src.shortcuts) { return .None }
+    if files.focus.next != .Keep {
+        let target = focus_target(files, root, composer_id)
+        files.focus.next = .Keep
+        if scene.focused() != target && scene.control(target) is .Some(_) { return .Some(.Focus { id: target }) }
+    }
+    if !visible(files) { return .None }
+    if files.restore { return restore_position(mut files, scene, root) }
+    if files.scroll is .Some(request) {
+        files.scroll = .None
+        if request.area == body_id(root) { return request.input(scene) }
+    }
+    .None
+}

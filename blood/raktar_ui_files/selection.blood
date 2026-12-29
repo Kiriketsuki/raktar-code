@@ -1,0 +1,86 @@
+namespace raktar_ui_files
+
+priv const NO_WRAP_LIMIT: u64 = 1_000_000
+
+priv fn selection_input(event: ui.InputEvent, dragging: bool) -> bool {
+    match event.kind {
+        .Key { key, .. } => {
+            if !event.mods.shift && key is .Up | .Down | .Home | .End | .PageUp | .PageDown { return false }
+            key is .Up | .Down || !(ui.edit_key(key, event.mods) is .Pass)
+        },
+        .Down { button: .Left, .. } | .Focus | .Blur | .Text | .Composing => true,
+        .Move | .Up | .Cancel => dragging,
+        _ => false,
+    }
+}
+
+priv fn select_text(mut files: WorkPanel, event: ui.InputEvent) -> Option<raktar_view.ViewIntent> {
+    let book = files.threads[files.index]
+    let i = book.state.active_tab?
+    let .Preview(tab) = book.state.tabs[i] else { return .None }
+    if !(tab.state is .Loaded { .. }) || files.sheet.rows.is_empty() { return .None }
+    let sheet = files.sheet
+    let columns = if tab.wrap { sheet.columns } else { NO_WRAP_LIMIT }
+    let spec = raktar_ui_base.AreaSpec {
+        width: columns.to_f32() * sheet.advance + 2.0 * INSET,
+        mode: .Selectable, advance: sheet.advance, line_height: ROW_HEIGHT,
+    }
+    let x = event.x - sheet.gutter + book.places[i].horizontal.to_f32() * sheet.advance
+    let input = ui.InputEvent { x, ..event.clone() }
+    let result = files.sheet.area.input(input, spec)
+    if event.kind is .Down { .. } { files.sheet.dragging = true }
+    if event.kind is .Up { .. } | .Cancel | .Blur { files.sheet.dragging = false }
+    if move result is .Copy(text) && !text.is_empty() {
+        let target = raktar_view.CopyTarget.Contents { key: book.state.key.clone(), path: tab.path.clone() }
+        return .Some(.Copy { target, text: move text })
+    }
+    .None
+}
+
+priv fn relative_offset(index: u64, start: u64, end: u64) -> u64 {
+    std.num.clamp(index, start, end) - start
+}
+
+priv fn field_range(sheet: Sheet, first: u64, end: u64) -> (u64, u64) {
+    if first >= end { return (0, 0) }
+    let .Some(a) = sheet.rows[first].left else { return (0, 0) }
+    let .Some(b) = sheet.rows[end - 1].left else { return (0, 0) }
+    (a.start, b.end)
+}
+
+// The platform field exposes the visible text. The selection spans the full read-only document.
+priv fn text_surface<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, area: ui.Id,
+    send: fn(FileEvent) -> Msg) {
+    let sheet = files.sheet
+    let style = v.style(ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(),
+        font: ui.Font.sized(0.0, ui.FACE_MONO), focus_for: v.scope_id().child("text"),
+    })
+    let selection = sheet.area.target().selection
+    let (first, stop) = visible_range(sheet, files.metrics)
+    let (start, end) = field_range(sheet, first, stop)
+    let visible_selection = ui.FieldSelection {
+        anchor: relative_offset(selection.anchor, start, end), caret: relative_offset(selection.caret, start, end),
+    }
+    v.platform_field_with_hint("text", "File contents", "", sheet.text[start..end], visible_selection,
+        files.revision, true, ui.FieldSpec { style, h: .Fill })
+    v.describe(ui.READ_ONLY, "")
+    v.on_input(|move event| {
+        if selection_input(event, sheet.dragging) { .Send(send(make_event(files, .Select(move event)))) } else { .Pass }
+    })
+    raktar_ui_base.scroll_keys(mut v, area, |request| send(make_event(files, .Scroll(request))))
+}
+
+priv fn selected_width(sheet: Sheet, line: CodeLine, at: u64) -> f32 {
+    let end = std.num.clamp(at, line.start, line.end)
+    ui.tokens.str_width_range_with(sheet.text, line.start, end, .Unicode, 0).to_f32() * sheet.advance
+}
+
+priv fn highlight_selection<Msg>(mut v: ui.View<Msg>, sheet: Sheet, line: CodeLine, p: raktar_ui_base.Palette) {
+    let s = sheet.area.target().selection
+    let left = selected_width(sheet, line, std.num.min(s.anchor, s.caret))
+    let right = selected_width(sheet, line, std.num.max(s.anchor, s.caret))
+    if right <= left { return }
+    let rect = ui.Rect.new(left, 0.0, right - left, ROW_HEIGHT)
+    let _ = v.paint_rect(ui.PaintRect { at: rect, fill: raktar_ui_base.color(p.primary) })
+}

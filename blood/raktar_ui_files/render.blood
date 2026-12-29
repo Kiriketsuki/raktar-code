@@ -1,0 +1,115 @@
+namespace raktar_ui_files
+
+priv fn ink(kind: LineKind, p: raktar_ui_base.Palette) -> u32 {
+    match kind {
+        .Removed => p.danger,
+        .Added => p.success,
+        .Header => p.info,
+        .Note => p.warning,
+        _ => p.text,
+    }
+}
+
+priv fn background(sheet: Sheet, line: CodeLine, p: raktar_ui_base.Palette) -> u32 {
+    match line.kind {
+        .Source if sheet.marked == .Some(line.new_line) => p.selected,
+        .Removed => p.destructive,
+        .Added => p.primary,
+        .Header => p.selected,
+        _ => p.raised,
+    }
+}
+
+priv fn number<Msg>(mut v: ui.View<Msg>, key: str, value: u64, width: f32, color: u32) {
+    let font = ui.Font.aligned(raktar_ui_base.font(.Code).effective_pt(), ui.FACE_MONO, .Right)
+    let style = v.style(ui.Style { font, color: .Some(raktar_ui_base.color(color)), clip_children: true })
+    let text = if value > 0 { "$value" } else { "" }
+    v.text_box(key, text, .Fixed(width), .Fill, style)
+}
+
+priv fn margin<Msg>(mut v: ui.View<Msg>, sheet: Sheet, line: CodeLine, right: bool, p: raktar_ui_base.Palette) {
+    if line.kind is .Header | .Note | .Raw { return }
+    if line.kind == .Source {
+        let tone = if sheet.marked == .Some(line.new_line) { p.focus } else { p.muted }
+        number(mut v, "number", line.old, sheet.gutter, tone)
+        return
+    }
+    if !right { number(mut v, "old", line.old, sheet.gutter, p.muted) }
+    if !sheet.split || right { number(mut v, "new", line.new_line, sheet.gutter, p.muted) }
+    let sign = match line.kind { .Added => "+", .Removed => "-", _ => "" }
+    label(mut v, "marker", sign, ink(line.kind, p), .Code, .Fixed(sheet.advance))
+}
+
+priv fn displayed(sheet: Sheet, line: CodeLine, offset: u64) -> CodeLine {
+    if sheet.wrap { return line }
+    let at = line.start
+    let col = 0u64
+    while at < line.end && col < offset {
+        let end = std.text.next_grapheme(sheet.text, at)
+        col += ui.tokens.cluster_width_with(sheet.text, at, end, .Unicode)
+        at = end
+    }
+    let start = at
+    while at < line.end && col < offset + sheet.columns {
+        let end = std.text.next_grapheme(sheet.text, at)
+        col += ui.tokens.cluster_width_with(sheet.text, at, end, .Unicode)
+        at = end
+    }
+    CodeLine { start, end: at, ..line }
+}
+
+priv fn paint_cell<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, sheet: Sheet,
+    cell: Option<CodeLine>, offset: u64, right: bool, p: raktar_ui_base.Palette) {
+    let .Some(line) = cell else {
+        v.spacer(key, .Fill, .Fill)
+        return
+    }
+    let style = v.style(ui.Style { clip_children: true, bg: .Some(raktar_ui_base.color(background(sheet, line, p))) })
+    v.row(key, ui.Box { style, h: .Fill, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
+        margin(mut v, sheet, line, right, p)
+        let part = displayed(sheet, line, offset)
+        v.row("code", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if line.kind == .Source { highlight_selection(mut v, sheet, part, p) }
+            let text = sheet.text[part.start..part.end]
+            if line.kind == .Source { source_text(mut v, text, p) }
+            else { label(mut v, "value", text, ink(line.kind, p), .Code) }
+        }
+    }
+}
+
+priv fn paint_rows<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, p: raktar_ui_base.Palette) {
+    let sheet = files.sheet
+    let book = files.threads[files.index]
+    let offset = book.places[book.state.active_tab ?? 0].horizontal
+    let (first, end) = visible_range(sheet, files.metrics)
+    if first > 0 { v.spacer("above", .Fill, .Fixed(first.to_f32() * ROW_HEIGHT)) }
+    for i in first..end {
+        let row = sheet.rows[i]
+        let wide = row.left is .Some(cell) && cell.kind is .Header | .Note | .Raw
+        v.row("row-$i", ui.Box { h: .Fixed(ROW_HEIGHT) }) { mut v =>
+            paint_cell(mut v, "left", sheet, row.left, offset, false, p)
+            if sheet.split && !wide { paint_cell(mut v, "right", sheet, row.right, offset, true, p) }
+        }
+    }
+    if end < sheet.rows.len() {
+        v.spacer("below", .Fill, .Fixed((sheet.rows.len() - end).to_f32() * ROW_HEIGHT))
+    }
+}
+
+priv fn scroll_body<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, source_text: bool,
+    p: raktar_ui_base.Palette, send: fn(FileEvent) -> Msg) {
+    let area = v.scope_id().child("body")
+    raktar_ui_base.scrollable(mut v, "body", "Scroll file", files.metrics, p,
+        |request| send(make_event(files, .Scroll(request))), |mut v| {
+            if source_text {
+                let height = files.sheet.rows.len().to_f32() * ROW_HEIGHT + 2.0 * GAP
+                v.stack("preview", ui.Box { h: .Fixed(height) }) { mut v =>
+                    text_surface(mut v, files, area, send)
+                    v.col("rows", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, GAP) }) { mut v =>
+                        v.decorative()
+                        paint_rows(mut v, files, p)
+                    }
+                }
+            } else { paint_rows(mut v, files, p) }
+        })
+}

@@ -1,0 +1,109 @@
+namespace raktar_ui_files
+
+priv const DENIED: str = "This connection cannot read files here."
+priv const CUT_DIFF: str = "The patch is incomplete. Totals include all changes."
+priv const EMPTY_DIFF: str = "This file has no changes since the last commit."
+
+priv fn label<Msg>(mut v: ui.View<Msg>, key: str, words: str, ink: u32,
+    size: raktar_ui_base.TypeSize = .Body, width: ui.Sizing = .Fill) {
+    let style = v.style(ui.Style { font: raktar_ui_base.font(size), color: .Some(raktar_ui_base.color(ink)) })
+    v.text_box(key, words, width, .Hug, style)
+    if size == .Heading { v.describe_heading() }
+}
+
+priv fn file_error<Msg>(mut v: ui.View<Msg>, book: ThreadFiles, file: raktar_view.PreviewTab,
+    reason: str, p: raktar_ui_base.Palette) {
+    label(mut v, "reason", safe_label(reason), p.danger)
+    if workspace_path(file.path, book.windows) {
+        label(mut v, "folder", safe_label(book.state.folder), p.muted, .Caption)
+    }
+    if withheld(reason, book.local) { return }
+    let .Some(i) = book.state.active_tab else { return }
+    let attempted = book.places[i].attempted.clone() ?? file.path.clone()
+    label(mut v, "attempted", safe_label(attempted), p.text)
+}
+
+priv fn preview_view<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel,
+    tab: raktar_view.PreviewTab, p: raktar_ui_base.Palette, send: fn(FileEvent) -> Msg) {
+    if tab.pending is .Some(_) && tab.state is .Loaded { .. } | .Empty {
+        label(mut v, "refresh", "Refreshing file", p.muted, .Caption)
+    }
+    match tab.state {
+        .Loading => label(mut v, "loading", "Loading file", p.muted),
+        .ScopeDenied => label(mut v, "denied", DENIED, p.warning),
+        .Failed(reason) => file_error(mut v, files.threads[files.index], tab, reason, p),
+        .Empty => label(mut v, "empty", "This file is empty.", p.muted),
+        .Loaded { truncated, .. } => {
+            tool_row(mut v, files, tab.wrap, if truncated { "" } else { "Copy contents" }, p, send)
+            if truncated { label(mut v, "limit", "Only the first 1 MiB is available.", p.warning, .Caption) }
+            scroll_body(mut v, files, true, p, send)
+        },
+    }
+}
+
+priv fn totals<Msg>(mut v: ui.View<Msg>, data: raktar_view.DiffContent, p: raktar_ui_base.Palette) {
+    let .Some(kind) = data.change else { return }
+    let added = data.added
+    let removed = data.removed
+    v.row("counts", ui.Box { align: .Center, gap: INSET }) { mut v =>
+        label(mut v, "kind", kind, p.text, .Caption)
+        label(mut v, "added", "+$added", p.success, .Code, .Hug)
+        label(mut v, "removed", "-$removed", p.danger, .Code, .Hug)
+    }
+    if data.previous_path is .Some(previous) {
+        v.row("rename", ui.Box { gap: GAP }) { mut v =>
+            label(mut v, "from", "From", p.muted, .Caption, .Hug)
+            label(mut v, "previous", safe_label(previous), p.text, .Caption)
+        }
+    }
+}
+
+priv fn diff_view<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, tab: raktar_view.DiffTab,
+    p: raktar_ui_base.Palette, send: fn(FileEvent) -> Msg) {
+    let book = files.threads[files.index]
+    label(mut v, "since", "Changes since the last commit", p.text, .Heading)
+    if tab.state is .ScopeDenied {
+        label(mut v, "denied", DENIED, p.warning)
+        return
+    }
+    if tab.state is .Failed(reason) {
+        label(mut v, "reason", safe_label(reason), p.danger)
+        return
+    }
+    if tab.state is .Loading {
+        diff_tools(mut v, files, tab, p, send)
+        label(mut v, "loading", "Loading diff", p.muted)
+        return
+    }
+    let path = safe_label(shown_path(book, tab))
+    action_button(mut v, "file", path, tab.body_open, p, send(make_event(files, .Option(.Body))))
+    if tab.state is .Rendered(data) | .Raw(data) { totals(mut v, data, p) }
+    diff_tools(mut v, files, tab, p, send)
+    if !tab.body_open { return }
+    if book.patch.cut { label(mut v, "limit", CUT_DIFF, p.warning, .Caption) }
+    if tab.state is .NoChange && !book.patch.cut {
+        label(mut v, "empty", EMPTY_DIFF, p.muted)
+        if tab.ignore_whitespace { label(mut v, "spaces", "This view ignores white space.", p.muted) }
+    }
+    if tab.state is .Raw(_) { label(mut v, "format", "Unsupported patch format.", p.warning) }
+    if !book.patch.lines.is_empty() { scroll_body(mut v, files, false, p, send) }
+}
+
+priv fn panel_view<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, width: f32,
+    p: raktar_ui_base.Palette, send: fn(FileEvent) -> Msg) {
+    let style = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.panel)), clip_children: true })
+    let box = ui.Box { style, h: .Fill, gap: GAP, pad: ui.Insets.all(INSET) }
+    let state = files.threads[files.index].state
+    v.col("panel", box) { mut v =>
+        if state.active_tab is .Some(i) {
+            tab_strip(mut v, files, width, p, send)
+            match state.tabs[i] {
+                .Preview(tab) => preview_view(mut v, files, tab, p, send),
+                .Diff(tab) => diff_view(mut v, files, tab, p, send),
+            }
+        } else {
+            label(mut v, "empty", "No open files", p.muted, .Heading)
+            raktar_ui_base.button(mut v, "hide", "Hide work panel", p, send(make_event(files, .Dismiss)))
+        }
+    }
+}

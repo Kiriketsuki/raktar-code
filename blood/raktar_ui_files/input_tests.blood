@@ -1,0 +1,100 @@
+namespace raktar_ui_files
+
+test "the keyboard scrolls a long preview and preserves the focused field" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1180.0, 540.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "many.txt")
+    loaded(mut scene, mut app, numbered(180))
+    let viewport = body().child("viewport")
+    deliver(mut scene, mut app, .Focus { id: field() })
+    press(mut scene, mut app, .PageDown)
+    assert scene.scroll_of(viewport) > 0.0 && scene.focused() == field()
+    press(mut scene, mut app, .End)
+    assert source_row(scene, 179, "line 180") && !source_row(scene, 0, "line 1")
+    press(mut scene, mut app, .Home)
+    assert scene.scroll_of(viewport) == 0.0 && source_row(scene, 0, "line 1")
+}
+
+test "a pointer drag across source text copies only the selected characters" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1420.0, 680.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "note")
+    loaded(mut scene, mut app, "one two three\nfour")
+    let code = content().child("preview").child("rows").child("row-0").child("left").child("code")
+    let r = bounds(scene, code)
+    let step = bounds(scene, root().child("advance")).w
+    let y = r.y + r.h * 0.5
+    let x = r.x + step * 4.0
+    deliver(mut scene, mut app, .Down { x, y })
+    deliver(mut scene, mut app, .Move { x: x + 3.0 * step, y })
+    deliver(mut scene, mut app, .Up { x: x + 3.0 * step, y })
+    press(mut scene, mut app, .Char { ch: 'c' }, ui.Mods { cmd: true })
+    assert app.intents.len() == 2 && app.intents[1] is .Copy { text: "two", .. }
+}
+
+test "only the visible shortcut label appears after the hint delay" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1380.0, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    let rect = bounds(scene, toggle())
+    deliver(mut scene, mut app, .Move { x: rect.x + 10.0, y: rect.y + 10.0 })
+    assert !app.files.advance_hints(scene, raktar_ui_base.HINT_DELAY_MS - 1)
+    assert app.files.advance_hints(scene, 1)
+    scene.invalidate()
+    settle(mut scene, mut app)
+    assert shows(scene, root().child("hint"), "Show work panel (Control+Alt+B)")
+    deliver(mut scene, mut app, .Move { x: 5.0, y: 400.0 })
+    assert scene.rect_of(root().child("hint")) is .None
+}
+
+test "the same short name in two folders still represents two distinct preview tabs" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1280.0, 570.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "src/main.rs")
+    let first = last_read(app)
+    preview(mut scene, mut app, "test/main.rs")
+    loaded(mut scene, mut app, "second")
+    assert app.files.receive(first, .Text { contents: "first" })
+    refresh(mut scene, mut app)
+    assert shows(scene, body(), "second") && !shows(scene, body(), "first")
+    click(mut scene, mut app, tab(0))
+    assert shows(scene, body(), "first") && last_read(app) is .Preview { path: "src/main.rs", .. }
+}
+
+test "an unavailable project keeps its tabs hidden and ignores the close shortcut" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1200.0, 600.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "note")
+    app.src.project_open = false
+    refresh(mut scene, mut app)
+    assert scene.rect_of(panel()) is .None
+    close_key(mut scene, mut app)
+    app.src.project_open = true
+    refresh(mut scene, mut app)
+    assert shows(scene, tabs(), "note")
+}
+
+test "a press that crosses a window resize cannot close a tab" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1460.0, 570.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "active")
+    let r = bounds(scene, close_tab(0))
+    deliver(mut scene, mut app, .Down { x: r.x + 8.0, y: r.y + 8.0 })
+    assert scene.pressed() == close_tab(0)
+    deliver(mut scene, mut app, .Resize { width: 840.0, height: 570.0 })
+    let next = bounds(scene, close_tab(0))
+    assert scene.pressed().is_none()
+    deliver(mut scene, mut app, .Up { x: next.x + 8.0, y: next.y + 8.0 })
+    assert shows(scene, tabs(), "active")
+}

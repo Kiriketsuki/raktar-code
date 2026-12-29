@@ -1,0 +1,200 @@
+namespace raktar_ui_files
+
+priv const CAPACITY: u64 = 1_024
+priv const MAX_PASSES: u64 = 16
+
+priv fn source(thread: str = "first", machine: str = "local") -> FileSource {
+    FileSource {
+        key: raktar_view.ThreadKey { environment_id: machine.clone(), thread_id: thread.clone() },
+        folder: "/work",
+        machine: raktar_view.Environment {
+            environment_id: machine.clone(), display_name: "Office", local: machine == "local",
+            scopes: .Some([raktar_view.FILES_READ]), connection: .Connected,
+        },
+    }
+}
+
+priv enum Message { Panel(FileEvent), Compose }
+
+priv struct Sample {
+    src: FileSource = source("first", "local"),
+    files: WorkPanel = WorkPanel.new(),
+    frame: PanelFrame = PanelFrame {},
+    palette: raktar_ui_base.Palette = raktar_ui_base.light(),
+    intents: Vec<raktar_view.ViewIntent> = [],
+    presses: u64 = 0,
+}
+
+priv fn root() -> ui.Id { ui.key("window") }
+priv fn thread() -> ui.Id { root().child("frame").child("conversation") }
+priv fn composer() -> ui.Id { thread().child("composer") }
+priv fn toggle() -> ui.Id { thread().child("header").child("toggle") }
+priv fn panel() -> ui.Id { root().child("dock").child("panel") }
+priv fn tabs() -> ui.Id { panel().child("tabs") }
+priv fn tab(index: u64) -> ui.Id { tabs().child("tab-$index").child("title") }
+priv fn close_tab(index: u64) -> ui.Id { tabs().child("tab-$index").child("close").child("action") }
+priv fn body() -> ui.Id { panel().child("body") }
+priv fn content() -> ui.Id { body().child("viewport").child("content") }
+priv fn field() -> ui.Id { content().child("preview").child("text") }
+priv fn control(key: str) -> ui.Id {
+    let row = if key == "split" || key == "ignore" { "options" } else { "tools" }
+    panel().child(row).child(key)
+}
+priv fn wrap(event: FileEvent) -> Message { .Panel(event.clone()) }
+
+priv fn draw(app: Sample, mut v: ui.View<Message>) {
+    work_panel(mut v, "window", app.files, app.frame, app.palette, wrap, |mut v| {
+        let style = v.style(ui.Style {})
+        v.text("title", "Conversation", style)
+    }, |mut v| {
+        raktar_ui_base.button(mut v, "composer", "Composer", app.palette, .Compose)
+    })
+}
+
+priv fn record(mut app: Sample, move output: Option<raktar_view.ViewIntent>) {
+    if move output is .Some(intent) { app.intents.push(move intent) }
+}
+
+priv fn update(mut app: Sample, move msg: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
+    match move msg {
+        .Panel(event) => {
+            let output = app.files.handle(move event)
+            record(mut app, move output)
+        },
+        .Compose => { app.presses += 1 },
+    }
+    move cmds
+}
+
+priv fn settle(mut scene: ui.Scene<Message>, mut app: Sample) {
+    let shell = ui.FakeShell {}
+    for _ in 0..MAX_PASSES {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
+        if app.files.sync_layout(mut scene, root()) { continue }
+        let .Some(input) = app.files.next_input(scene, root(), composer()) else { return }
+        scene.input_with(mut app, input, draw, update)
+    }
+    assert false
+}
+
+priv fn refresh(mut scene: ui.Scene<Message>, mut app: Sample) {
+    scene.prefer(.Instant)
+    let output = app.files.refresh(app.src)
+    record(mut app, move output)
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+priv fn deliver(mut scene: ui.Scene<Message>, mut app: Sample, move input: ui.Input) {
+    scene.input_with(mut app, input, draw, update)
+    settle(mut scene, mut app)
+}
+
+priv fn press(mut scene: ui.Scene<Message>, mut app: Sample, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    deliver(mut scene, mut app, .Key { key, mods })
+}
+
+priv fn bounds(scene: ui.Scene<Message>, id: ui.Id) -> ui.Rect {
+    let rect = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    assert rect.w > 0.0 && rect.h > 0.0
+    rect
+}
+
+priv fn click(mut scene: ui.Scene<Message>, mut app: Sample, id: ui.Id) {
+    let rect = bounds(scene, id)
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.5
+    deliver(mut scene, mut app, .Down { x, y })
+    deliver(mut scene, mut app, .Up { x, y })
+}
+
+priv fn shows(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> bool {
+    let decl = scene.slab.v.decl
+    let .Some(node) = decl.find(parent) else { return false }
+    for i in node.to_u64()..decl.end[node.to_u64()].to_u64() {
+        if decl.text_len[i].to_u64() != text.len() { continue }
+        let start = decl.text_at[i].to_u64()
+        let same = true
+        for j in 0..text.len() {
+            if text.byte(j) != decl.bytes[start + j] { same = false }
+        }
+        if same { return true }
+    }
+    false
+}
+
+priv fn open_view(mut scene: ui.Scene<Message>, mut app: Sample, intent: raktar_view.ViewIntent) {
+    let output = app.files.open(intent)
+    record(mut app, move output)
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+priv fn preview(mut scene: ui.Scene<Message>, mut app: Sample, path: str, line: Option<u64> = .None) {
+    let target = raktar_view.PathReference { path: path.clone(), line }
+    open_view(mut scene, mut app, .OpenPreview { key: app.src.key.clone(), target })
+}
+
+priv fn changes(mut scene: ui.Scene<Message>, mut app: Sample, path: str = "src/new.txt") {
+    open_view(mut scene, mut app, .OpenDiff { key: app.src.key.clone(), path: path.clone() })
+}
+
+priv fn last_read(app: Sample) -> raktar_view.PanelRead {
+    for i in 0..app.intents.len() {
+        if app.intents[app.intents.len() - 1 - i] is .ReadPanel(request) { return request.clone() }
+    }
+    assert false
+    .Preview { key: app.src.key.clone(), folder: "", path: "", generation: 0 }
+}
+
+priv fn reply(mut scene: ui.Scene<Message>, mut app: Sample, result: FileReply) {
+    let request = last_read(app)
+    assert app.files.receive(request, result)
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+priv fn loaded(mut scene: ui.Scene<Message>, mut app: Sample, text: str, truncated: bool = false) {
+    reply(mut scene, mut app, .Text { contents: text.clone(), truncated })
+}
+
+priv fn toggle_key(mut scene: ui.Scene<Message>, mut app: Sample) {
+    press(mut scene, mut app, .Char { ch: 'b' }, ui.Mods { cmd: true, opt: true })
+}
+
+priv fn close_key(mut scene: ui.Scene<Message>, mut app: Sample) {
+    press(mut scene, mut app, .Char { ch: 'w' }, ui.Mods { cmd: true })
+}
+
+test "the header toggles an empty panel and describes its state and default binding" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1300.0, 800.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == toggle()
+    assert shows(scene, root().child("hint"), "Show work panel (Control+Alt+B)")
+    assert scene.rect_of(panel()) is .None
+    press(mut scene, mut app, .Space)
+    assert shows(scene, panel(), "No open files")
+    assert scene.a11y.speak(toggle()).contains("selected")
+    close_key(mut scene, mut app)
+    assert scene.rect_of(panel()) is .Some(_)
+    toggle_key(mut scene, mut app)
+    assert scene.rect_of(panel()) is .None && app.intents.is_empty()
+}
+
+test "the header stays disabled with no project" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1100.0, 600.0)
+    defer scene.close()
+    let app = Sample {}
+    app.src.project_open = false
+    refresh(mut scene, mut app)
+    assert scene.a11y.speak(toggle()).contains("dimmed")
+    click(mut scene, mut app, toggle())
+    toggle_key(mut scene, mut app)
+    preview(mut scene, mut app, "one.txt")
+    assert scene.rect_of(panel()) is .None && app.intents.is_empty()
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == composer()
+}

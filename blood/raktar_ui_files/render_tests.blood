@@ -1,0 +1,92 @@
+namespace raktar_ui_files
+
+priv fn live_style(scene: ui.Scene<Message>, id: ui.Id) -> ui.Style {
+    let .Some(node) = scene.slab.shown.find(id) else {
+        assert false
+        return ui.Style {}
+    }
+    scene.slab.shown.style[node]
+}
+
+test "the preview marks the target line and highlights source without changing the text" {
+    for palette in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        let scene = ui.Scene.open<Message>(CAPACITY, 1180.0, 580.0)
+        defer scene.close()
+        let app = Sample { palette }
+        refresh(mut scene, mut app)
+        preview(mut scene, mut app, "code.blood", .Some(2))
+        loaded(mut scene, mut app, "prefix\nlet value = 4\n// note")
+        let rows = content().child("preview").child("rows")
+        let marked = rows.child("row-1").child("left")
+        let normal = rows.child("row-0").child("left")
+        assert live_style(scene, marked).bg == .Some(raktar_ui_base.color(palette.selected))
+        assert live_style(scene, normal).bg != live_style(scene, marked).bg
+        assert source_row(scene, 1, "let value = 4")
+        let keyword_id = marked.child("code").child("run-0")
+        assert shows(scene, keyword_id, "let")
+        assert live_style(scene, keyword_id).color == .Some(raktar_ui_base.color(palette.info))
+        assert scene.a11y.speak(field()).contains("read-only")
+    }
+}
+
+test "unified changes give distinct colors and markers to additions and removals" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1560.0, 760.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    changes(mut scene, mut app)
+    reply(mut scene, mut app, .Diff(example_diff()))
+    let removed = content().child("row-2").child("left")
+    let added = content().child("row-3").child("left")
+    assert shows(scene, removed, "-") && shows(scene, added, "+")
+    assert live_style(scene, removed).bg == .Some(raktar_ui_base.color(app.palette.destructive))
+    assert live_style(scene, added).bg == .Some(raktar_ui_base.color(app.palette.primary))
+}
+
+test "added and deleted files can start at zero on the empty side" {
+    let add = parse_patch("@@ -0,0 +1,2 @@\n+one\n+two\n", false)
+    assert add.kind == .Unified && add.lines.len() == 3
+    assert add.lines[1].old == 0 && add.lines[1].new_line == 1 && add.lines[2].new_line == 2
+    let remove = parse_patch("@@ -1,2 +0,0 @@\n-one\n-two\n", false)
+    assert remove.kind == .Unified && remove.lines.len() == 3
+    assert remove.lines[1].old == 1 && remove.lines[1].new_line == 0 && remove.lines[2].old == 2
+}
+
+test "a second file header forces raw display and a pure rename does not need a hunk" {
+    let multi = "--- a/a\n+++ b/a\n@@ -1 +1 @@\n x\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n y\n"
+    assert parse_patch(multi, false).kind == .Raw
+    let rename = "diff --git a/old b/new\nsimilarity index 100%\nrename from old\nrename to new\n"
+    assert parse_patch(rename, false).kind == .Metadata
+}
+
+test "a diff response must match the requested whitespace mode" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1240.0, 540.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    changes(mut scene, mut app)
+    let .Diff { key, generation, folder, path, .. } = last_read(app) else {
+        assert false
+        return
+    }
+    let changed = raktar_view.PanelRead.Diff { key, generation, folder, path, ignore_whitespace: false }
+    assert !app.files.receive(changed, .Diff(example_diff()))
+    reply(mut scene, mut app, .Diff(FileDiff {}))
+    assert shows(scene, panel(), "This file has no changes since the last commit.")
+}
+
+test "a new line target overrides an earlier request and a reference without a line removes its mark" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1330.0, 580.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "a", .Some(8))
+    let old = last_read(app)
+    preview(mut scene, mut app, "a", .Some(52))
+    assert !app.files.receive(old, .Text { contents: "old" })
+    loaded(mut scene, mut app, numbered(120))
+    assert app.files.target_line() == .Some(52) && scene.scroll_of(body().child("viewport")) > 0.0
+    preview(mut scene, mut app, "a")
+    loaded(mut scene, mut app, numbered(120))
+    assert app.files.target_line() is .None && scene.scroll_of(body().child("viewport")) == 0.0
+}

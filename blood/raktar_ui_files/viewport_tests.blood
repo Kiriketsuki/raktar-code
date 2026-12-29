@@ -1,0 +1,144 @@
+namespace raktar_ui_files
+
+priv fn check_visible_row(scene: ui.Scene<Message>, row: ui.Id, label: str) {
+    let view = bounds(scene, body().child("viewport"))
+    let rect = bounds(scene, row)
+    assert shows(scene, row, label)
+    assert rect.h == ROW_HEIGHT && rect.y >= view.y
+    assert rect.bottom() <= view.bottom()
+}
+
+priv fn check_marked_row(scene: ui.Scene<Message>, app: Sample, number: u64) {
+    assert app.files.target_line() == .Some(number)
+    let .Some(index) = app.files.sheet.target_row else {
+        assert false
+        return
+    }
+    let row = content().child("preview").child("rows").child("row-$index")
+    check_visible_row(scene, row, "$number")
+    assert live_style(scene, row.child("left")).bg == .Some(raktar_ui_base.color(app.palette.selected))
+}
+
+priv fn padded_source(original: str) -> str {
+    let bytes = "abcdefgh"
+    while bytes.len() < BYTE_LIMIT { bytes = "$bytes$bytes" }
+    let suffix = bytes[0..BYTE_LIMIT - original.len()]
+    "$original$suffix"
+}
+
+test "a truncation notice leaves the entire last marked row visible after a reload" {
+    let original = numbered(180)
+    let contents = padded_source(original)
+    assert contents.len() == BYTE_LIMIT
+    for truncated in [false, true] {
+        let scene = ui.Scene.open<Message>(CAPACITY, 360.0, 580.0)
+        defer scene.close()
+        let app = Sample {}
+        refresh(mut scene, mut app)
+        preview(mut scene, mut app, "end.txt", .Some(180))
+        loaded(mut scene, mut app, original)
+        check_marked_row(scene, app, 180)
+        let before = bounds(scene, body().child("viewport"))
+        preview(mut scene, mut app, "end.txt", .Some(180))
+        loaded(mut scene, mut app, contents, truncated)
+        let after = bounds(scene, body().child("viewport"))
+        assert (after.h < before.h) == truncated
+        check_marked_row(scene, app, 180)
+    }
+}
+
+test "a smaller window during a reload keeps the marked row visible after earlier lines wrap" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1280.0, 1100.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "wide.txt", .Some(90))
+    loaded(mut scene, mut app, numbered(180))
+    assert middle_line(scene, app) == 90
+    preview(mut scene, mut app, "wide.txt", .Some(90))
+    deliver(mut scene, mut app, .Resize { width: 360.0, height: 580.0 })
+    loaded(mut scene, mut app, long_rows(89))
+    check_marked_row(scene, app, 90)
+}
+
+test "a height change alone keeps the marked row visible through another read" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 360.0, 1100.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "narrow.txt", .Some(90))
+    loaded(mut scene, mut app, numbered(180))
+    deliver(mut scene, mut app, .Resize { width: 360.0, height: 580.0 })
+    check_marked_row(scene, app, 90)
+    preview(mut scene, mut app, "narrow.txt", .Some(90))
+    check_marked_row(scene, app, 90)
+    loaded(mut scene, mut app, long_rows(89))
+    check_marked_row(scene, app, 90)
+}
+
+test "successive height changes keep the source row when a scroll fraction rounds" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 360.0, 1100.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "scroll.txt", .Some(103))
+    loaded(mut scene, mut app, numbered(180))
+    assert middle_line(scene, app) == 103
+    for height in [580.0f32, 500.0, 480.0, 1100.0] {
+        deliver(mut scene, mut app, .Resize { width: 360.0, height })
+        check_marked_row(scene, app, 103)
+    }
+    assert middle_line(scene, app) == 103
+}
+
+test "a smaller viewport follows a manual scroll until a different line is requested" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 360.0, 1100.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "scroll.txt", .Some(40))
+    loaded(mut scene, mut app, numbered(180))
+    let view = bounds(scene, body().child("viewport"))
+    deliver(mut scene, mut app, .Wheel { x: view.x + INSET, y: view.y + INSET, dy: ROW_HEIGHT * 40.0 })
+    let number = middle_line(scene, app)
+    assert number > 40
+    let index = number - 1
+    let row = content().child("preview").child("rows").child("row-$index")
+    deliver(mut scene, mut app, .Resize { width: 360.0, height: 580.0 })
+    check_visible_row(scene, row, "$number")
+    preview(mut scene, mut app, "scroll.txt", .Some(40))
+    loaded(mut scene, mut app, numbered(180), true)
+    check_visible_row(scene, row, "$number")
+    assert app.files.target_line() == .Some(40)
+    preview(mut scene, mut app, "scroll.txt", .Some(130))
+    loaded(mut scene, mut app, numbered(180))
+    check_marked_row(scene, app, 130)
+    assert middle_line(scene, app) == 130
+}
+
+test "a smaller diff keeps its own scroll position and the preview keeps its mark" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1280.0, 1100.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "source.txt", .Some(90))
+    loaded(mut scene, mut app, numbered(180))
+    changes(mut scene, mut app)
+    let patch = "@@ -0,0 +1,180 @@\n"
+    for i in 1..181 { patch.push("+line $i\n") }
+    reply(mut scene, mut app, .Diff(example_diff(patch)))
+    let viewport = body().child("viewport")
+    let view = bounds(scene, viewport)
+    deliver(mut scene, mut app, .Wheel { x: view.x + INSET, y: view.y + INSET, dy: ROW_HEIGHT * 10.0 })
+    let offset = scene.scroll_of(viewport)
+    assert offset > 0.0
+    click(mut scene, mut app, control("ignore"))
+    deliver(mut scene, mut app, .Resize { width: 360.0, height: 580.0 })
+    reply(mut scene, mut app, .Diff(example_diff(patch, true)))
+    assert scene.scroll_of(viewport) == offset
+    check_visible_row(scene, content().child("row-11"), "line 11")
+    click(mut scene, mut app, tab(0))
+    check_marked_row(scene, app, 90)
+    loaded(mut scene, mut app, long_rows(89))
+    check_marked_row(scene, app, 90)
+}

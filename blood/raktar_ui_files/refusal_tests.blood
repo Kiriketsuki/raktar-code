@@ -1,0 +1,103 @@
+namespace raktar_ui_files
+
+test "a remote refusal shows the reason without the attempted path target or old text" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1240.0, 540.0)
+    defer scene.close()
+    let app = Sample { src: source("first", "remote") }
+    refresh(mut scene, mut app)
+    for reason in ["path-outside-folder", "path-resolves-outside-folder", "folder-not-allowed"] {
+        preview(mut scene, mut app, "~/private/secret.txt")
+        loaded(mut scene, mut app, "held")
+        preview(mut scene, mut app, "~/private/secret.txt")
+        assert shows(scene, body(), "held")
+        reply(mut scene, mut app, .Failed { reason: reason.clone(), resolved: .Some("/hidden/target") })
+        assert shows(scene, panel(), reason)
+        for leak in ["~/private/secret.txt", "/hidden/target", "held", "Copy contents"] {
+            assert !shows(scene, root(), leak)
+        }
+        assert scene.rect_of(field()) is .None
+    }
+}
+
+test "protected server and network refusals never show an attempted path" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1330.0, 620.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    for path in ["/state/secrets/value", "//host/share/file", "../outside", "\\\\host\\share\\file"] {
+        preview(mut scene, mut app, path)
+        reply(mut scene, mut app, .Failed { reason: "path-outside-folder", resolved: .Some("/denied") })
+        assert shows(scene, panel(), "path-outside-folder")
+        assert !shows(scene, panel(), path) && !shows(scene, panel(), "/denied")
+        assert scene.rect_of(control("copy")) is .None
+    }
+}
+
+test "a local link failure and ordinary errors show reason folder and resolved path" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1300.0, 620.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    for reason in ["path-resolves-outside-folder", "not-a-file", "unreadable-as-text", "file-access-failed"] {
+        preview(mut scene, mut app, "docs/a.txt")
+        reply(mut scene, mut app, .Failed { reason: reason.clone(), resolved: .Some("/target/a.txt") })
+        assert shows(scene, panel(), reason) && shows(scene, panel(), "/target/a.txt")
+        assert shows(scene, panel(), "/work")
+    }
+    preview(mut scene, mut app, "/abs/no.txt")
+    reply(mut scene, mut app, .Failed { reason: "not-a-file" })
+    assert shows(scene, panel(), "/abs/no.txt") && !shows(scene, panel(), "/work")
+}
+
+test "diff errors discard the prior patch its counts and copy action" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1280.0, 540.0)
+    defer scene.close()
+    let app = Sample { src: source("first", "remote") }
+    refresh(mut scene, mut app)
+    for reason in ["folder-not-allowed", "path-outside-repository", "path-outside-folder", "git-error"] {
+        changes(mut scene, mut app)
+        reply(mut scene, mut app, .Diff(example_diff()))
+        changes(mut scene, mut app)
+        reply(mut scene, mut app, .Failed { reason: reason.clone(), resolved: .Some("/target") })
+        assert shows(scene, panel(), reason) && !shows(scene, panel(), "old")
+        assert !shows(scene, panel(), "/target") && !shows(scene, panel(), "+3")
+        assert scene.rect_of(control("copy")) is .None
+    }
+}
+
+test "a connection without files read opens either tab but issues no reads" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1300.0, 600.0)
+    defer scene.close()
+    let app = Sample { src: source("first", "remote") }
+    app.src.machine.scopes = .Some([raktar_view.STATE_READ, raktar_view.STATE_OPERATE])
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "a.txt")
+    assert shows(scene, panel(), "This connection cannot read files here.")
+    changes(mut scene, mut app)
+    assert shows(scene, panel(), "This connection cannot read files here.")
+    assert scene.rect_of(control("ignore")) is .None && scene.rect_of(control("copy")) is .None
+    assert app.intents.is_empty()
+    app.src.machine.scopes = .Some([raktar_view.FILES_READ])
+    refresh(mut scene, mut app)
+    assert app.intents.len() == 1 && last_read(app) is .Diff { .. }
+}
+
+test "losing access clears every tab and invalidates in flight replies for the same environment" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1330.0, 600.0)
+    defer scene.close()
+    let app = Sample { src: source("first", "remote") }
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "file.txt")
+    loaded(mut scene, mut app, "protected")
+    changes(mut scene, mut app)
+    let pending = last_read(app)
+    app.src = source("second", "remote")
+    app.src.machine.scopes = .None
+    refresh(mut scene, mut app)
+    assert !app.files.receive(pending, .Diff(example_diff()))
+    app.src = source("first", "remote")
+    refresh(mut scene, mut app)
+    click(mut scene, mut app, tab(0))
+    assert !shows(scene, body(), "protected") && scene.rect_of(field()) is .None
+    assert last_read(app) is .Preview { path: "file.txt", .. }
+}

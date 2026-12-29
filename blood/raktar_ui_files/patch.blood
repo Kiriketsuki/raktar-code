@@ -1,0 +1,149 @@
+namespace raktar_ui_files
+
+@derive(Copy, Eq)
+priv enum PatchKind { Unified, Metadata, Binary, Raw }
+
+@derive(Copy, Eq)
+priv enum LineKind { Source, Header, Context, Added, Removed, Note, Raw }
+
+@derive(Copy)
+priv struct CodeLine {
+    start: u64,
+    end: u64,
+    kind: LineKind,
+    old: u64 = 0,
+    new_line: u64 = 0,
+}
+
+priv struct Patch {
+    kind: PatchKind = .Unified,
+    lines: Vec<CodeLine> = [],
+    cut: bool = false,
+}
+
+@derive(Copy)
+priv struct Parser {
+    old: u64 = 0,
+    remaining: u64 = 0,
+    hunks: bool = false,
+    binary: bool = false,
+    invalid: bool = false,
+    metadata: bool = false,
+    git: bool = false,
+    before: bool = false,
+    after: bool = false,
+}
+
+priv fn body_line(span: diff.Span, kind: LineKind, old: u64 = 0, new_line: u64 = 0) -> CodeLine {
+    CodeLine { start: span.start, end: span.end, kind, old, new_line }
+}
+
+priv fn raw_line(text: str, span: diff.Span, kind: LineKind) -> CodeLine {
+    let end = span.end
+    if end > span.start && text.byte(end - 1) == '\n' {
+        end -= 1
+        if end > span.start && text.byte(end - 1) == '\r' { end -= 1 }
+    }
+    CodeLine { start: span.start, end, kind }
+}
+
+priv fn unfinished(parser: Parser) -> bool { parser.old > 0 || parser.remaining > 0 }
+
+priv fn metadata(mut parser: Parser, text: str) {
+    if text.starts_with("Binary files ") || text.starts_with("Binary file ") || text == "GIT binary patch" {
+        parser.binary = true
+        return
+    }
+    if text.starts_with("diff --git ") {
+        if parser.git || parser.before || parser.after || parser.hunks { parser.invalid = true }
+        parser.git = true
+        return
+    }
+    if text.starts_with("index ") || text.is_empty() { return }
+    for prefix in ["new file mode ", "deleted file mode ", "old mode ", "new mode ", "similarity index ",
+        "dissimilarity index ", "rename from ", "rename to ", "copy from ", "copy to "] {
+        if text.starts_with(prefix) {
+            parser.metadata = true
+            return
+        }
+    }
+    parser.invalid = true
+}
+
+priv fn header_row(mut parser: Parser, text: str, row: diff.PatchRow) -> Option<CodeLine> {
+    if unfinished(parser) { parser.invalid = true }
+    match row {
+        .OldFile { .. } => {
+            if parser.hunks || parser.before { parser.invalid = true }
+            parser.before = true
+        },
+        .NewFile { .. } => {
+            if parser.hunks || parser.after { parser.invalid = true }
+            parser.after = true
+        },
+        .HunkHeader { header, raw, .. } => {
+            parser.hunks = true
+            parser.old = header.a_count
+            parser.remaining = header.b_count
+            if (header.a_start == 0 && parser.old > 0) || (header.b_start == 0 && parser.remaining > 0) {
+                parser.invalid = true
+            }
+            return .Some(raw_line(text, raw, .Header))
+        },
+        .Meta { text: span, .. } => metadata(mut parser, text[span.start..span.end]),
+        _ => parser.invalid = true,
+    }
+    .None
+}
+
+priv fn interpret(mut parser: Parser, patch: str, row: diff.PatchRow) -> Option<CodeLine> {
+    match row {
+        .Context { old_line, new_line, text, .. } => {
+            parser.old -= 1
+            parser.remaining -= 1
+            .Some(body_line(text, .Context, old_line, new_line))
+        },
+        .Add { new_line, text, .. } => {
+            parser.remaining -= 1
+            .Some(body_line(text, .Added, 0, new_line))
+        },
+        .Delete { old_line, text, .. } => {
+            parser.old -= 1
+            .Some(body_line(text, .Removed, old_line))
+        },
+        .NoNewline { raw, .. } => .Some(raw_line(patch, raw, .Note)),
+        _ => header_row(mut parser, patch, row),
+    }
+}
+
+priv fn patch_kind(parser: Parser, cut: bool) -> PatchKind {
+    if parser.invalid || (unfinished(parser) && !cut) { return .Raw }
+    if parser.binary && !parser.hunks { return .Binary }
+    if parser.hunks && !parser.binary { return .Unified }
+    if parser.metadata { return .Metadata }
+    .Raw
+}
+
+// Keep byte offsets. The cursor borrows its input and must not outlive this function.
+priv fn parse_patch(text: str, cut: bool) -> Patch {
+    let patch = Patch { cut }
+    if text.is_empty() { return patch }
+    let parser = Parser {}
+    let cursor = diff.patch_rows(text)
+    while cursor.next() is .Some(row) {
+        // The byte limit can split the next header after a complete hunk.
+        if cut && parser.hunks && !unfinished(parser) && row is .Meta { text: span, .. } &&
+            span.end == text.len() && text[span.start..span.end].starts_with("@") {
+            patch.lines.push(body_line(span, .Note))
+            continue
+        }
+        if interpret(mut parser, text, row) is .Some(line) { patch.lines.push(line) }
+    }
+    patch.kind = patch_kind(parser, cut)
+    if patch.kind != .Unified {
+        patch.lines = []
+        let raw = diff.patch_rows(text)
+        while raw.next() is .Some(row) { patch.lines.push(raw_line(text, row.raw(), .Raw)) }
+    }
+    move patch
+}

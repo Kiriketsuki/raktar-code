@@ -1,5 +1,6 @@
 namespace raktar_ui_composer
 
+@derive(Copy)
 priv struct PermissionRequest {
     priv ticket: u64,
     priv mode: Mode,

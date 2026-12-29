@@ -3,8 +3,28 @@ namespace raktar_server
 priv const TAKE_BATCH_FRAMES: u64 = 64
 priv const TAKE_BATCH_BYTES: u64 = 1_048_576
 
+@derive(Copy)
+priv struct CacheCursor {
+    generation: i64 = -1,
+    latest_sequence: i64 = 0,
+    projection_position: i64 = 0,
+    replay_boundary: i64 = 0,
+}
+
+priv fn cursor_key(generation: i64, latest: i64, position: i64, boundary: i64) -> CacheCursor {
+    CacheCursor {
+        generation, latest_sequence: latest, projection_position: position, replay_boundary: boundary,
+    }
+}
+
+priv fn same_cursor(a: Option<CacheCursor>, b: CacheCursor) -> bool {
+    let .Some(saved) = a else { return false }
+    saved.generation == b.generation && saved.latest_sequence == b.latest_sequence &&
+        saved.projection_position == b.projection_position && saved.replay_boundary == b.replay_boundary
+}
+
 priv struct ProjectionCache {
-    cursor: Option<raktar_store.Cursor> = .None,
+    cursor: Option<CacheCursor> = .None,
     projections: Option<raktar_queries.Projections> = .None,
     catalog: Option<raktar_streams.CatalogIndex> = .None,
     decode_count: u64 = 0,

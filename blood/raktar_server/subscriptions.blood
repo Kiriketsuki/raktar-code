@@ -135,16 +135,17 @@ priv fn prepare_live_catalog(mut service: Service, change: raktar_engine.Publica
     let .Some(batch) = service.live else { return .None }
     if change.events.is_empty() { return .None }
     let first = change.events[0].seq
-    if first < 1 { return .None }
+    if first < 1 || batch.latest_sequence < first || batch.replay_boundary < 0 { return .None }
     let after = (first - 1).to_u64()
     let head = batch.latest_sequence.to_u64()
     let boundary = batch.replay_boundary.to_u64()
     if (try ensure_catalog_index(mut service)).is_err() { return .None }
     let generation = service.engine.generation()
     defer generation.release()
-    let cursor = generation.snapshot.cursor
-    if service.cache.cursor != .Some(cursor) || cursor.latest_sequence != batch.latest_sequence ||
-        cursor.replay_boundary != batch.replay_boundary { return .None }
+    let raw = generation.snapshot.cursor
+    let key = cursor_key(raw.generation, raw.latest_sequence, raw.projection_position, raw.replay_boundary)
+    if !same_cursor(service.cache.cursor, key) || raw.latest_sequence != batch.latest_sequence ||
+        raw.replay_boundary != batch.replay_boundary { return .None }
     let .Some(view_) = service.cache.projections else { return .None }
     let .Some(index) = service.cache.catalog.take() else { return .None }
     let built = raktar_streams.catalog_changes(view_, mut index, batch, after, head)

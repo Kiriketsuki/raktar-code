@@ -4,6 +4,8 @@ priv const READ_MS: u64 = 2_000
 priv const WRITE_MS: u64 = 2_000
 priv const FRAME_MS: u64 = 20
 priv const CLOSE_MS: u64 = 200
+priv const INBOUND_CHECK_NS: u64 = 20_000_000
+priv const INBOUND_CHECK_BYTES: u64 = 262_144
 
 priv struct Request {
     method: str,
@@ -190,29 +192,39 @@ priv fn read_socket(link: Link, mut socket: raktar_transport.WebSocket, wait_ms:
     if reply.close { fail .Closed }
 }
 
-priv fn send_frames(mut socket: raktar_transport.WebSocket, frames: [str]) -> bool
+priv fn send_frames(mut socket: raktar_transport.WebSocket, frames: [str]) -> Option<u64>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let total = 0u64
     for frame in frames {
         let sent: Option<()> = try socket.send_text(frame, deadline(WRITE_MS))
-        if sent.is_none() { return false }
+        if sent.is_none() { return .None }
+        total += frame.len()
     }
-    true
+    .Some(total)
 }
 
 priv fn serve_socket(link: Link, move socket: raktar_transport.WebSocket, signal: Option<SocketSignal>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     defer socket.abort()
+    let next_read = std.sys.Clock.now() + INBOUND_CHECK_NS
+    let sent_since_read = 0u64
     while !closed_switch(link.flag) {
         let more = false
         let ready = if signal is .Some(flag) { signal_pending(flag) } else { true }
         if ready {
             let reply = ask_link(link, .Take)
             if reply.close { break }
-            if !send_frames(mut socket, reply.frames) { return }
+            let .Some(bytes) = send_frames(mut socket, reply.frames) else { return }
+            sent_since_read += bytes
             more = reply.more
         }
-        if more || (signal is .Some(flag) && signal_pending(flag)) { continue }
-        if (try read_socket(link, mut socket, FRAME_MS)).is_err() { break }
+        let busy = more || (signal is .Some(flag) && signal_pending(flag))
+        let due = sent_since_read >= INBOUND_CHECK_BYTES || std.sys.Clock.now() >= next_read
+        if busy && !due { continue }
+        let wait_ms = if busy { 1u64 } else { FRAME_MS }
+        if (try read_socket(link, mut socket, wait_ms)).is_err() { break }
+        sent_since_read = 0
+        next_read = std.sys.Clock.now() + INBOUND_CHECK_NS
     }
     if !socket.is_closed() {
         let sent: Option<()> = try socket.send_close(deadline(CLOSE_MS))

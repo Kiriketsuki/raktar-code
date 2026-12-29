@@ -44,21 +44,25 @@ test "the compiler reports the missing service for each direct effect" {
             ("std.sys.Net", "pub fn ips() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError } { std.sys.Net.local_addrs()? }"),
             ("std.sys.Stdio", r#"pub fn write() { std.sys.Stdio.eprintln("message") }"#),
         ]
-        for (service, body) in cases {
-            let reason = "service_wiring: this call needs `$service`"
-            let core = Sample { name: "raktar_core", body: body.clone() }
-            assert verify_case([core], .Rejected(reason))?.inspection is .Err(.ForbiddenModule { .. })
-        }
+        with_compiler_store { mut store =>
+            for (service, body) in cases {
+                let reason = "service_wiring: this call needs `$service`"
+                let core = Sample { name: "raktar_core", body: body.clone() }
+                assert verify_case_in(mut store, [core], .Rejected(reason))?.inspection is .Err(.ForbiddenModule { .. })
+            }
+        }?
     }
 }
 
 test "even audited modules can request a service" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        for (service, body) in [("std.sys.Random", SECURE_MAP), ("std.os.Libc", READ_AT)] {
-            let core = Sample { name: "raktar_core", body: body.clone() }
-            let reason = "service_wiring: this call needs `$service`"
-            assert verify_case([core], .Rejected(reason))?.inspection is .Err(.Effect { .. })
-        }
+        with_compiler_store { mut store =>
+            for (service, body) in [("std.sys.Random", SECURE_MAP), ("std.os.Libc", READ_AT)] {
+                let core = Sample { name: "raktar_core", body: body.clone() }
+                let reason = "service_wiring: this call needs `$service`"
+                assert verify_case_in(mut store, [core], .Rejected(reason))?.inspection is .Err(.Effect { .. })
+            }
+        }?
     }
 }
 
@@ -116,12 +120,19 @@ test "the guard rejects a clock supplied to the core by its caller" {
 @timeout(secs: 60)
 test "clock calls that compile with empty capabilities still fail the guard" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        for call in ["std.perf.now_ns()", "(std).perf.now_ns()", "r#std.r#perf.r#now_ns()"] {
-            let sample = Sample { name: "raktar_core", body: "pub fn tick() -> u64 { $call }" }
-            let result = verify_case([sample], .Accepted)?
-            assert result.inspection is .Err(.ForbiddenModule { module: "std.perf", .. })
-            assert result.resolved is .Some(.Err(.Caller { target: "std.perf.now_ns", .. }))
-        }
+        with_compiler_store { mut store =>
+            for call in ["std.perf.now_ns()", "(std).perf.now_ns()", "r#std.r#perf.r#now_ns()"] {
+                let sample = Sample { name: "raktar_core", body: "pub fn tick() -> u64 { $call }" }
+                let result = verify_case_in(mut store, [sample], .Accepted)?
+                assert result.inspection is .Err(.ForbiddenModule { module: "std.perf", .. })
+                assert result.resolved is .Some(.Err(.Caller { target: "std.perf.now_ns", .. }))
+            }
+            // Confirm replacing the same symbol in a shared store clears stale caller records.
+            let clean = Sample { name: "raktar_core", body: "pub fn tick() -> u64 { 1 }" }
+            let accepted = verify_case_in(mut store, [clean], .Accepted)?
+            assert accepted.inspection is .Ok(())
+            assert accepted.resolved is .Some(.Ok(()))
+        }?
     }
 }
 

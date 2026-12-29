@@ -1,0 +1,220 @@
+namespace raktar_ui_operations
+
+priv const GRAPH_ADVANCE: f32 = 7.0
+priv const MIXED_ELLIPSIS: f32 = 8.0
+priv const MIXED_WIDE_CLUSTER: f32 = 9.5
+priv const MIXED_NARROW_ASCII: f32 = 3.0
+priv const MIXED_WIDE_ASCII: f32 = 11.0
+priv const BYTE_LOWER_I: u8 = 105
+priv const BYTE_LOWER_W: u8 = 119
+priv const MAX_LOG_CALLS: u64 = 16
+priv const NARROW_FIT: f32 = 11.0
+priv const MEDIUM_FIT: f32 = 101.0
+priv const WIDE_FIT: f32 = 513.0
+priv const NEAR_FULL_FIT: f32 = 1_023.5
+priv const HUGE_FIT: f32 = 2_000.0
+priv const OVER_LIMIT_LEN: u64 = 2_000
+
+@derive(Copy)
+priv struct CountingMeasurer {
+    pub calls: u64 = 0,
+    pub advance: f32 = GRAPH_ADVANCE,
+}
+
+@derive(Copy)
+priv struct MixedMeasurer {
+    pub calls: u64 = 0,
+}
+
+priv fn count_graphemes(text: str) -> u64 {
+    let cursor = 0u64
+    let count = 0u64
+    while cursor < text.len() {
+        cursor = std.text.next_grapheme(text, cursor)
+        count += 1
+    }
+    count
+}
+
+impl TextMeasurer for CountingMeasurer {
+    fn measure_prefix(mut m: Self, text: str, end: u64, _font: ui.Font) -> f32 {
+        m.calls += 1
+        count_graphemes(text[0..end]).to_f32() * m.advance
+    }
+}
+
+impl TextMeasurer for MixedMeasurer {
+    fn measure_prefix(mut m: Self, text: str, end: u64, _font: ui.Font) -> f32 {
+        m.calls += 1
+        let cursor = 0u64
+        let total = 0.0f32
+        while cursor < end {
+            let next = std.text.next_grapheme(text, cursor)
+            let span = next - cursor
+            let first = text.byte(cursor)
+            if text[cursor..next] == ELLIPSIS { total += MIXED_ELLIPSIS }
+            else if span > 1 { total += MIXED_WIDE_CLUSTER }
+            else if first == BYTE_LOWER_I { total += MIXED_NARROW_ASCII }
+            else if first == BYTE_LOWER_W { total += MIXED_WIDE_ASCII }
+            else { total += GRAPH_ADVANCE }
+            cursor = next
+        }
+        total
+    }
+}
+
+priv fn linear_fit<M: TextMeasurer>(mut m: M, text: str, font: ui.Font, width: f32) -> str {
+    if width <= 0.0 || text.is_empty() { return "" }
+    if text.len() <= PREVIEW_LIMIT && m.measure_prefix(text, text.len(), font) <= width { return text.clone() }
+    let room = width - m.measure_prefix(ELLIPSIS, ELLIPSIS.len(), font)
+    if room < 0.0 { return "" }
+    let end = 0u64
+    while end < text.len() && end < PREVIEW_LIMIT {
+        let next = std.text.next_grapheme(text, end)
+        if next > PREVIEW_LIMIT || m.measure_prefix(text, next, font) > room { break }
+        end = next
+    }
+    let head = text[0..end]
+    "$head$ELLIPSIS"
+}
+
+priv fn with_ellipsis(head: str) -> str { "$head$ELLIPSIS" }
+
+priv fn compare_uniform(text: str, width: f32) -> (str, u64, u64) {
+    let font = raktar_ui_base.font(.Body)
+    let binary = CountingMeasurer {}
+    let linear = CountingMeasurer {}
+    let actual = fit(mut binary, text, font, width)
+    let expected = linear_fit(mut linear, text, font, width)
+    assert actual == expected
+    (actual, binary.calls, linear.calls)
+}
+
+priv fn check_scene_cut(scene: ui.Scene<Message>, id: ui.Id, full: str, cluster: str) {
+    let decl = scene.slab.v.decl
+    let .Some(slot) = decl.find(id) else {
+        assert false
+        return
+    }
+    let index = slot.to_u64()
+    let len = decl.text_len[index].to_u64()
+    let start = decl.text_at[index].to_u64()
+    assert len > ELLIPSIS.len() && len < full.len()
+    let cut = len - ELLIPSIS.len()
+    assert cut % cluster.len() == 0
+    for i in 0..cut { assert decl.bytes[start + i] == full.byte(i) }
+    for i in 0..ELLIPSIS.len() { assert decl.bytes[start + cut + i] == ELLIPSIS.byte(i) }
+}
+
+test "fit matches linear truncation across empty, exact, zero, tiny, and boundary widths" {
+    for width in [-10.0f32, 0.0, 5.0, 100.0] {
+        let (out, binary_calls, linear_calls) = compare_uniform("", width)
+        assert out == "" && binary_calls == 0 && linear_calls == 0
+    }
+    for width in [-5.0f32, 0.0] {
+        let (out, binary_calls, linear_calls) = compare_uniform("hello", width)
+        assert out == "" && binary_calls == 0 && linear_calls == 0
+    }
+    for width in [0.1f32, GRAPH_ADVANCE - 0.5] {
+        let (out, _, _) = compare_uniform("hello", width)
+        assert out == ""
+    }
+    let (only_ellipsis, _, _) = compare_uniform("hello", GRAPH_ADVANCE)
+    assert only_ellipsis == ELLIPSIS
+    let (exact, exact_calls, _) = compare_uniform("hello", 5.0 * GRAPH_ADVANCE)
+    assert exact == "hello" && exact_calls == 1
+    let (just_short, _, _) = compare_uniform("hello", 5.0 * GRAPH_ADVANCE - 0.1)
+    assert just_short == with_ellipsis("hel")
+    for width in [0.0f32, 6.9, 7.0, 7.1, 14.0] {
+        let _ = compare_uniform("a", width)
+    }
+    let font = raktar_ui_base.font(.Body)
+    let acute = std.json.decode<str>(r#""e\u0301""#)?
+    let mixed = "iw${acute}wi${acute}iw"
+    for step in 0..80u64 {
+        let width = step.to_f32()
+        let binary = MixedMeasurer {}
+        let linear = MixedMeasurer {}
+        assert fit(mut binary, mixed, font, width) == linear_fit(mut linear, mixed, font, width)
+    }
+}
+
+test "fit preserves multibyte UTF-8 and multi-codepoint emoji grapheme boundaries" {
+    let acute = std.json.decode<str>(r#""e\u0301""#)?
+    let tokyo = std.json.decode<str>(r#""\u6771\u4eac""#)?
+    let flag = std.json.decode<str>(r#""\ud83c\uddef\ud83c\uddf5""#)?
+    let family = std.json.decode<str>(r#""\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66""#)?
+    assert acute.len() == 3 && tokyo.len() == 6 && flag.len() == 8 && family.len() == 25
+    let combining = std.text.repeat(acute, 341)
+    let (comb_out, comb_bin, comb_lin) = compare_uniform(combining, 121.0 * GRAPH_ADVANCE)
+    assert comb_out == with_ellipsis(std.text.repeat(acute, 120))
+    assert comb_bin <= MAX_LOG_CALLS && comb_lin == 123
+    let flags = std.text.repeat(flag, 50)
+    let (flag_out, _, _) = compare_uniform(flags, 16.0 * GRAPH_ADVANCE)
+    assert flag_out == with_ellipsis(std.text.repeat(flag, 15))
+    let families = std.text.repeat(family, 40)
+    let (fam_out, fam_bin, fam_lin) = compare_uniform(families, 21.0 * GRAPH_ADVANCE)
+    assert fam_out == with_ellipsis(std.text.repeat(family, 20))
+    assert fam_bin <= MAX_LOG_CALLS && fam_lin == 23
+    let cjk = std.text.repeat(tokyo, 80)
+    let _ = compare_uniform(cjk, 25.0 * GRAPH_ADVANCE)
+    let pad_acute = std.text.repeat("a", PREVIEW_LIMIT - 1)
+    let straddle_acute = "$pad_acute$acute"
+    let (straddle_a, _, _) = compare_uniform(straddle_acute, HUGE_FIT * GRAPH_ADVANCE)
+    assert straddle_a == with_ellipsis(pad_acute)
+    let pad_family = std.text.repeat("a", PREVIEW_LIMIT - 2)
+    let straddle_family = "$pad_family$family"
+    let (straddle_f, _, _) = compare_uniform(straddle_family, HUGE_FIT * GRAPH_ADVANCE)
+    assert straddle_f == with_ellipsis(pad_family)
+}
+
+test "fit enforces the preview byte limit with ellipsis on oversized text" {
+    let at_limit = std.text.repeat("a", PREVIEW_LIMIT)
+    let (exact_out, exact_calls, _) = compare_uniform(at_limit, PREVIEW_LIMIT.to_f32() * GRAPH_ADVANCE)
+    assert exact_out == at_limit && exact_calls == 1
+    let over_by_one = std.text.repeat("a", PREVIEW_LIMIT + 1)
+    let (capped_out, capped_calls, capped_linear) = compare_uniform(over_by_one, HUGE_FIT * GRAPH_ADVANCE)
+    assert capped_out == with_ellipsis(at_limit)
+    assert capped_calls <= MAX_LOG_CALLS && capped_linear == 1_025
+    let oversized = std.text.repeat("a", OVER_LIMIT_LEN)
+    for width in [0.0f32, 3.0, GRAPH_ADVANCE, NARROW_FIT * GRAPH_ADVANCE, WIDE_FIT * GRAPH_ADVANCE, HUGE_FIT * GRAPH_ADVANCE] {
+        let (_, bin_calls, _) = compare_uniform(oversized, width)
+        assert bin_calls <= MAX_LOG_CALLS
+    }
+}
+
+test "fit scales text measurements logarithmically compared to the linear scan" {
+    let ascii = std.text.repeat("a", PREVIEW_LIMIT)
+    let oversized = std.text.repeat("a", OVER_LIMIT_LEN)
+    let (narrow_out, narrow_bin, narrow_lin) = compare_uniform(ascii, NARROW_FIT * GRAPH_ADVANCE)
+    assert narrow_out == with_ellipsis(std.text.repeat("a", 10))
+    assert narrow_bin == 12 && narrow_lin == 13
+    let (med_out, med_bin, med_lin) = compare_uniform(ascii, MEDIUM_FIT * GRAPH_ADVANCE)
+    assert med_out == with_ellipsis(std.text.repeat("a", 100))
+    assert med_bin == 12 && med_lin == 103
+    let (wide_out, wide_bin, wide_lin) = compare_uniform(ascii, WIDE_FIT * GRAPH_ADVANCE)
+    assert wide_out == with_ellipsis(std.text.repeat("a", 512))
+    assert wide_bin == 12 && wide_lin == 515
+    let (near_out, near_bin, near_lin) = compare_uniform(ascii, NEAR_FULL_FIT * GRAPH_ADVANCE)
+    assert near_out == with_ellipsis(std.text.repeat("a", 1_022))
+    assert near_bin == 12 && near_lin == 1_025
+    let (over_out, over_bin, over_lin) = compare_uniform(oversized, HUGE_FIT * GRAPH_ADVANCE)
+    assert over_out == with_ellipsis(ascii)
+    assert over_bin == 12 && over_lin == 1_025
+    assert med_bin <= MAX_LOG_CALLS && wide_bin <= MAX_LOG_CALLS && near_bin <= MAX_LOG_CALLS && over_bin <= MAX_LOG_CALLS
+}
+
+test "agent preview truncation ends on grapheme boundaries in the rendered scene" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 500.0, HEIGHT)
+    defer scene.close()
+    let acute = std.json.decode<str>(r#""e\u0301""#)?
+    let full = std.text.repeat(acute, 250)
+    let app = Example { src: agent_queue()? }
+    app.src.timeline.catalogs[0].threads[0].record.title = full.clone()
+    replace_message(mut app.src, 0, full)
+    refresh(mut scene, mut app)
+    let summary = row(app).child("summary")
+    check_scene_cut(scene, summary.child("sender"), full, acute)
+    check_scene_cut(scene, summary.child("preview"), full, acute)
+    assert bounds(scene, summary.child("preview")).right() <= bounds(scene, summary.child("toggle")).x
+}

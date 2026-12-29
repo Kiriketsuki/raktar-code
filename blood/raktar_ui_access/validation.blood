@@ -170,15 +170,31 @@ priv fn closing_mark(c: u32) -> u32 {
     }
 }
 
-priv fn skip_padding(value: str, start: u64, wrappers: bool = false) -> u64 {
+priv fn skip_padding(value: str, start: u64) -> u64 {
     let at = start
     while at < value.len() {
         let ch = std.text.decode_char(value, at)
-        let c = ch.c
-        if !code_separator(c) && !(wrappers && (c == ':' || c == '=' || closing_mark(c) != NO_MARK)) { break }
+        if !code_separator(ch.c) { break }
         at += ch.len
     }
     at
+}
+
+// The innermost wrapper bounds the value. A quote before an assignment belongs to the label.
+priv fn marked_start(value: str, offset: u64) -> (u64, u32) {
+    let at = skip_padding(value, offset)
+    let close = NO_MARK
+    while at < value.len() {
+        let ch = std.text.decode_char(value, at)
+        if ch.c == ':' || ch.c == '=' { close = NO_MARK }
+        else {
+            let mark = closing_mark(ch.c)
+            if mark == NO_MARK { break }
+            close = mark
+        }
+        at = skip_padding(value, at + ch.len)
+    }
+    (at, close)
 }
 
 priv fn token_symbol(b: u8) -> bool {
@@ -204,17 +220,58 @@ priv fn code_end(value: str, start: u64) -> Option<u64> {
     .Some(end)
 }
 
+// A label also occurs in prose. Do not join a status number to the words after it.
+priv fn bare_groups(token: str) -> bool {
+    if token.len() == CODE_LENGTH || token.contains("-") || group_breaks(token) { return true }
+    let letter = false
+    let digit = false
+    for c in token.chars() {
+        if trim_space(c) {
+            letter = false
+            digit = false
+        } else if code_digit(c) { digit = true }
+        else { letter = true }
+        if digit && letter { return true }
+    }
+    false
+}
+
+// A sentence can end inside the quotes. A truncated diagnostic may omit the closing mark.
+priv fn ends_wrapped_value(value: str, start: u64, expected: u32) -> bool {
+    let at = start
+    while at < value.len() {
+        let ch = std.text.decode_char(value, at)
+        let c = ch.c
+        if c == expected { return true }
+        if !trim_space(c) && c != '.' && c != '!' && c != '?' && c != ',' { return false }
+        at += ch.len
+    }
+    true
+}
+
+// A further group can extend an unquoted value. Ordinary words can follow a complete code.
+priv fn continues_value(value: str, start: u64) -> bool {
+    let at = start
+    while at < value.len() && token_symbol(value.byte(at)) {
+        let b = value.byte(at)
+        if b == '_' || (b >= '0' && b <= '9') { return true }
+        at += 1
+    }
+    false
+}
+
 priv fn code_at(value: str, offset: u64, close: u32 = NO_MARK, literal: bool = false) -> Option<str> {
-    let start = skip_padding(value, offset, close == NO_MARK)
+    let (start, expected) = if close == NO_MARK { marked_start(value, offset) }
+        else { (skip_padding(value, offset), close) }
     let end = code_end(value, start)?
     let token = value[start..end]
     let code = normalized_code(token)
     if !valid_code(code) { return .None }
-    if close != NO_MARK {
-        let at = skip_padding(value, end)
-        if at == value.len() || std.text.decode_char(value, at).c != close { return .None }
-        if !code_format(token, code, literal) { return .None }
-    }
+    let at = skip_padding(value, end)
+    if expected != NO_MARK {
+        if !ends_wrapped_value(value, at, expected) { return .None }
+        if close != NO_MARK && !dashed_code(token) && !code_format(token, code, literal) { return .None }
+    } else if !bare_groups(token) || continues_value(value, at) { return .None }
     .Some(code)
 }
 
@@ -247,6 +304,7 @@ priv fn scan_field(mut found: Set<str>, text: str) -> bool {
     let value = std.text.lower(text)
     let hidden = false
     let literal = false
+    let wrapped = false
     let at = 0u64
     while at < value.len() {
         let ch = std.text.decode_char(value, at)
@@ -259,12 +317,15 @@ priv fn scan_field(mut found: Set<str>, text: str) -> bool {
             if marker == .Private || marker == .Code {
                 if marker == .Private { hidden = true }
                 candidate = code_at(value, end)
-            } else if dashed_code(value[at..end]) && !host_label(value, at, end) {
+            } else if !wrapped && dashed_code(value[at..end]) && !host_label(value, at, end) {
                 candidate = code_at(value, at)
             }
+            wrapped = false
             literal = marker == .Literal
         } else if !trim_space(ch.c) {
             let close = closing_mark(ch.c)
+            // Do not retry the first word of a longer quoted value as a bare code.
+            wrapped = close != NO_MARK
             if ch.c == '#' && (value[0..end].ends_with(JOIN_PATH) || value[at..value.len()].starts_with(CODE_FRAGMENT)) {
                 candidate = code_at(value, end)
                 hidden = true

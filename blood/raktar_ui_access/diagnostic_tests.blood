@@ -1,11 +1,12 @@
 namespace raktar_ui_access
 
-priv fn failed_entry(message: str, name: str = "Laboratory", version: str = "2.1.0") -> AccessSource {
+priv fn failed_entry(message: str, name: str = "Laboratory", version: str = "2.1.0",
+    status: Option<u64> = .None) -> AccessSource {
     let src = fixture(.Environments)
     src.entries[0].machine.connection = .Failed
     src.entries[0].machine.display_name = name.clone()
     src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
-        reason: .Rejected, safe_message: .Some(message.clone()),
+        reason: .Rejected, http_status: status, safe_message: .Some(message.clone()),
         app_version: .Some("0.2.0"), server_version: .Some(version.clone()),
     })
     src
@@ -363,5 +364,114 @@ test "longer names and fields cannot supply a shorter code" {
         let copy = copied_details(mut state, src)
         assert displayed(state, "ServerEast23") && displayed(state, message)
         assert copy.starts_with("ServerEast23\n") && copy.contains("vServerEast23") && copy.contains(message)
+    }
+}
+
+priv fn inspect_public_diagnostic(message: str, words: str, name: str = "ServerEast23") {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let version = "v$name"
+    let app = Demo { source: failed_entry(message, name, version, .Some(422)) }
+    let copy = copy_from_scene(mut scene, mut app)
+    let row = content(root(), app.state).child("saved-lab")
+    let facts = scene.a11y.speak(row.child("facts"))
+    assert scene.a11y.speak(row.child("heading").child("title")).contains(name)
+    assert displayed(app.state, message) && displayed(app.state, version)
+    assert facts.contains(words) && facts.contains(version) && facts.contains("HTTP 422")
+    assert copy.starts_with("$name\n") && copy.contains(message) && copy.contains(version)
+    assert copy.contains("HTTP 422") && copy.contains("0.2.0")
+}
+
+test "a 422 status does not join the words that follow it" {
+    let message = "Status code 422 was sent by the server."
+    inspect_public_diagnostic(message, message)
+}
+
+test "other status digits give the same details as 401" {
+    for status in ["401", "422", "423", "424", "429", "522", "523", "529"] {
+        inspect_message("Status code $status was sent by the server.", false)
+    }
+}
+
+test "punctuation and case do not turn a status into an invitation" {
+    for message in ["HTTP status code: 422 was sent by the server.", "STATUS CODE 429 WAS SENT BY THE SERVER.",
+        "Error code = 523 was sent by the server.", "Status code  422  was  sent  by the server."] {
+        inspect_message(message, false)
+    }
+}
+
+test "ordinary sentences after the word code remain intact" {
+    for message in ["The code has been reset.", "The code may have reset.", "The code has been saved.",
+        "The code was sent by the server.", "This code has been used."] {
+        inspect_public_diagnostic(message, message)
+    }
+}
+
+test "a status sentence cannot create a digest for a matching name" {
+    let message = "Status code 422 was sent by the server."
+    inspect_public_diagnostic(message, message, "422WasSentBy")
+}
+
+test "a longer value in smart quotes keeps the matching name and version" {
+    inspect_public_diagnostic("Code: “ServerEast23 4”.", "ServerEast23 4")
+}
+
+test "the final group in a quoted value counts toward its length" {
+    for message in ["Code: \"SERV EREA ST23 4567\".", "Code = 'SERV EREA ST23 4567'.",
+        "Code «SERV EREA ST23 4567».", "Code: [SERV EREA ST23 4567].", "Code (SERV EREA ST23 4567)."] {
+        inspect_public_diagnostic(message, "SERV EREA ST23 4567")
+    }
+}
+
+test "a longer quoted value can continue with letters or a number after whitespace" {
+    let gap = std.text.from_scalar(0x00a0)
+    for message in ["Code: “ServerEast23 West”.", "Code: ‘ServerEast23  4’.", "Code = <ServerEast23 -4>.",
+        "Code: 'ServerEast23- 4'.", "Code = [ 'ServerEast23${gap}4' ]", "Code: “ServerEast23-4”."] {
+        inspect_public_diagnostic(message, "ServerEast23")
+    }
+}
+
+test "a dashed prefix inside a longer value cannot supply a separate digest" {
+    for message in ["Code: “SERV-EREA-ST23 4567”.", "Code = [SERV-EREA-ST23 4].",
+        "Code: \"SERV-EREA-ST23 West\"."] {
+        inspect_public_diagnostic(message, "SERV-EREA-ST23")
+    }
+}
+
+test "an unquoted continuation still belongs to a longer code field" {
+    for message in ["Code: ServerEast23 4.", "Code = SERV EREA ST23 4567.", "Code SERV-EREA-ST23 4567.",
+        "Code: ServerEast23 A4.", "Code: ServerEast23 _more.", "Code: SERV EREA ST23 A4BC."] {
+        inspect_public_diagnostic(message, "Code")
+    }
+}
+
+test "a hidden field with a longer value cannot hide a prefix in a different field" {
+    for label in ["Invitation code: ", "token=", "$LAN/join#code="] {
+        let src = failed_entry("$label“ServerEast23 4”.", "ServerEast23", "vServerEast23")
+        let state = opened(src)
+        local_action(mut state, src, .Details("lab"))
+        let copy = copied_details(mut state, src)
+        assert copy.starts_with("ServerEast23\n") && copy.contains("vServerEast23")
+        assert !copy.contains("ServerEast23 4") && displayed(state, "vServerEast23")
+    }
+}
+
+test "complete marked codes still protect the whole entry beside ordinary words" {
+    for message in ["Code abcd 2345 efgh.", "Code: “--a Bcd 23 45 eFGH--”.", "Code=abcd2345efgh, retry now.",
+        "Use code ABCD-2345-EFGH here.", "Code: ( 'Ab Cd-2345-Efgh' ).", "Code: ABCD2345EFGH was rejected.",
+        "Use code abcd 2345 efgh here.", "Code: “ABCD2345EFGH.”", "Code: 'ABCD-2345-EFGH!'.",
+        "Code: “ABCD2345EFGH", "Code: “ABCD2345EFGH” 4 attempts remain."] {
+        inspect_marked_code(message)
+    }
+    inspect_marked_code("Code: “ServerEast23”.", "ServerEast23")
+    inspect_marked_code("Code 422A BCDE FGHJ.", "422ABCDEFGHJ")
+}
+
+test "known codes override both prose and longer value checks" {
+    let state = AccessPages.new()
+    remember_code(mut state, "ServerEast23")
+    remember_code(mut state, "422wassentby")
+    for message in ["Code: “ServerEast23 4”.", "Status code 422 was sent by the server."] {
+        assert public_text(state, message).is_empty()
     }
 }

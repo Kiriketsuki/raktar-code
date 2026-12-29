@@ -67,8 +67,14 @@ priv fn worker_stop_setup(mut worker: Worker) {
     worker.last_setup = .None
     if !(worker.phase is .SetModel | .SetMode) { return }
     let queued = std.mem.take(mut worker.outbound)
+    let head = worker.outbound_head
+    worker.outbound_head = 0
+    let index: u64 = 0
     let unsent = false
     for frame in move queued {
+        let current = index
+        index += 1
+        if current < head { continue }
         if frame.call && frame.sent == 0 {
             unsent = true
             continue
@@ -88,7 +94,7 @@ pub fn Worker.stop(mut worker: Worker, now: Time) fails { ProviderError } {
         worker_stop_setup(mut worker)
         if !worker.opened {
             worker.connected = false
-            worker.outbound = []
+            worker_clear_outbound(mut worker)
         }
         return worker_finish(mut worker, .Interrupted, now)?
     }

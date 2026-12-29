@@ -5,6 +5,7 @@ priv const STOP_MS: u64 = 10_000
 priv const CLOSE_MS: u64 = 10_000
 priv const CANCEL_GRACE_MS: u64 = 3_000
 priv const MAX_STARTS: u64 = 5
+priv const OUTBOUND_COMPACT_MIN: u64 = 64
 
 @derive(Copy, Eq, Show)
 pub enum Phase {
@@ -40,6 +41,7 @@ pub struct Worker {
     priv ids: raktar_provider_acp.RequestIds,
     priv waiting: Option<jsonrpc.Id> = .None,
     priv outbound: Vec<Outbound> = [],
+    priv outbound_head: u64 = 0,
     priv deadline: Option<u64> = .None,
     priv stop_at: Option<u64> = .None,
     priv connected: bool = false,
@@ -188,10 +190,46 @@ priv fn worker_restart(mut worker: Worker) {
     worker.last_setup = .None
     worker.initialized = .None
     worker.caps = raktar_provider_acp.AgentCapabilities {}
-    worker.outbound = []
+    worker_clear_outbound(mut worker)
     worker.waiting = .None
     worker.deadline = .None
     worker.ids = raktar_provider_acp.RequestIds.new()
+}
+
+priv fn worker_has_outbound(worker: Worker) -> bool {
+    worker.outbound_head < worker.outbound.len()
+}
+
+priv fn worker_outbound_writing(worker: Worker) -> bool {
+    for i in worker.outbound_head..worker.outbound.len() {
+        let frame = worker.outbound[i]
+        if frame.answer || frame.sent != 0 { return true }
+    }
+    false
+}
+
+priv fn worker_clear_outbound(mut worker: Worker) {
+    worker.outbound.clear()
+    worker.outbound_head = 0
+}
+
+priv fn worker_compact_outbound(mut worker: Worker) {
+    if worker.outbound_head >= worker.outbound.len() {
+        worker_clear_outbound(mut worker)
+        return
+    }
+    if worker.outbound_head < OUTBOUND_COMPACT_MIN || worker.outbound_head * 2 < worker.outbound.len() {
+        return
+    }
+    let queued = std.mem.take(mut worker.outbound)
+    let head = worker.outbound_head
+    worker.outbound_head = 0
+    let index: u64 = 0
+    for frame in move queued {
+        let current = index
+        index += 1
+        if current >= head { worker.outbound.push(move frame) }
+    }
 }
 
 priv fn worker_sent(mut worker: Worker, now: Time) {

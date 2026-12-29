@@ -3,13 +3,13 @@ namespace raktar_provider
 priv fn worker_begin_close(mut worker: Worker, live: bool, now: Time) fails { ProviderError } {
     worker_cancel_requests(mut worker, .Closed, false, now)?
     if worker.busy() { worker_finish(mut worker, .Interrupted, now)? }
-    let writing = worker.outbound.any({ frame => frame.answer || frame.sent != 0 })
+    let writing = worker_outbound_writing(worker)
     worker.phase = .Closing
     if !live || !worker.connected || !worker.opened || writing || !worker.caps.session.close {
         worker_disconnect(mut worker)
         return
     }
-    worker.outbound = []
+    worker_clear_outbound(mut worker)
     let id = worker_next_id(mut worker)?
     let line = raktar_provider_acp.close_session(id, worker.session.id) catch { _ => fail ProviderError.Encoding }
     worker_issue(mut worker, .Closing, move id, move line)
@@ -44,7 +44,7 @@ priv fn Agent.finish_close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
     agent_begin_close(mut agent)?
     while agent.worker.connected {
         agent_flush(mut agent)
-        agent_read(mut agent, IO_QUANTUM_NS, mut ports)?
+        let _ = agent_read(mut agent, IO_QUANTUM_NS, mut ports)?
         worker_tick(mut agent.worker, Time.now(), mut ports)?
     }
     worker_closed(mut agent.worker, Time.now(), mut ports)

@@ -141,6 +141,43 @@ test "a stop cancels the turn and refuses a concurrent start" {
     }
 }
 
+priv fn verify_burst_and_flush(folder: str)
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, ProviderError, NotFound, Malformed }
+{
+    let log = std.path.join(folder, "burst-trace")
+    let script = """
+    {"turns":[{"messages":[{"text":"ready"}]},{"messages":[{"text":"{n},","times":200}]}]}
+    """
+    let provider = scripted_peer(script, folder, log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("burst", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(provider, "thread", turn_input(folder, 1), mut ports)?
+    finish_turn(mut agent, mut ports)?
+    let before = agent.received
+    let ticks: u64 = 0
+    agent.start(provider, "thread", turn_input(folder, 2), mut ports)?
+    while agent.worker.busy() {
+        ticks += 1
+        agent.poll(READ_NS, mut ports)?
+    }
+    assert agent.worker.outcome() == .Some(.Completed)
+    assert agent.received - before == 201 && ticks <= 20
+    let expected = std.text.Builder.new()
+    for n in 1..201 { expected.push_str("$n,") }
+    let full = std.text.Builder.finish(move expected)
+    assert agent.worker.items.any({ item => item.body.text == .Some(full.clone()) })
+    for i in 1..4 {
+        let note = "{\"jsonrpc\":\"2.0\",\"method\":\"custom/ping\",\"params\":{\"n\":$i}}\n"
+        agent.worker.outbound.push(Outbound { line: move note })
+    }
+    agent_flush(mut agent)
+    assert agent.worker.outbound.is_empty() && agent.worker.outbound_head == 0
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    assert count_lines(wire, "custom/ping") == 3
+}
+
 test "complete stream activity comes from the peer and never stores held text" {
     provide { ProviderHost } {
         let folder = peer_dir()?
@@ -152,6 +189,7 @@ test "complete stream activity comes from the peer and never stores held text" {
         assert agent.worker.items.any({ item => item.item_type == .Reasoning && item.body.streaming == .Some(false) })
         assert agent.worker.items.any({ item => item.item_type == .Message &&
             (item.body.text ?? "").contains("test.txt") && item.body.streaming == .Some(false) })
+        verify_burst_and_flush(folder.path())?
     }
 }
 

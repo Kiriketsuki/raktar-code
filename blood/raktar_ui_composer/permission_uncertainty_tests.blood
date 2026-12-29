@@ -1,0 +1,345 @@
+namespace raktar_ui_composer
+
+@derive(Copy, Eq)
+priv enum BeforeCommit { Environment, All, EarlierRow, WithReply, Lost }
+
+priv fn select_remote_mode(mut scene: ui.Scene<ComposerEvent>, mut app: Example, mode: Mode) {
+    scene.invalidate()
+    settle(mut scene, mut app)
+    if mode == .AskFirst { click_ask(mut scene, mut app) } else { click_open_mode(mut scene, mut app) }
+    assert app.state.face.mode == mode
+}
+
+// A second client already set the desired mode. Its subscription row can arrive after this request starts.
+priv fn before_commit(mut app: Example, timing: BeforeCommit, desired: Mode) {
+    match timing {
+        .Environment => app.state.refresh(app.src, .Environment("east")),
+        .All => app.state.refresh(app.src, .All),
+        .EarlierRow | .WithReply => {
+            app.src.catalogs[1].threads[0].record.permission_mode =
+                if desired == .AskFirst { .AskFirst } else { .Unrestricted }
+            if timing == .EarlierRow { app.state.refresh(app.src, .Thread(thread("east"))) }
+        },
+        .Lost => {},
+    }
+}
+
+priv fn finish_change(mut app: Example, ticket: u64, lost: bool) {
+    if lost {
+        app.src.catalogs[1].environment.connection = .Reconnecting
+        app.src.catalogs[1].live = false
+        app.state.refresh(app.src, .None)
+    }
+    let result: Reply = if lost { .Lost } else { .Accepted }
+    let stopped = app.state.reply(app.src, ticket, result)
+    assert !stopped.any({ effect => effect is .Command { .. } })
+    if lost {
+        app.src.catalogs[1].environment.connection = .Connected
+        app.src.catalogs[1].live = true
+        app.state.refresh(app.src, .None)
+    }
+    assert app.state.reply(app.src, ticket, .Accepted).is_empty()
+}
+
+priv fn confirm_remote_mode(mut scene: ui.Scene<ComposerEvent>, mut app: Example,
+    mut server: PermissionServer, desired: Mode, working: bool) {
+    assert app.state.face.mode == desired && app.state.text() == "third"
+    if working { app.src.runs = [run("east")] }
+    app.state.refresh(app.src, .None)
+    let retry = submit_remote(mut scene, mut app, "retry", working)
+    let ticket = apply_change(mut server, retry)
+    assert server.mode == desired && app.state.text() == "third"
+    let sent = app.state.reply(app.src, ticket, .Accepted)
+    receive_remote(mut server, mut app, sent, desired, "third", working)
+}
+
+priv fn change_in_flight(timing: BeforeCommit, working: bool, reverse: bool = false,
+    visit: bool = false) fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let desired: Mode = if reverse { .Unrestricted } else { .AskFirst }
+    let requested: Mode = if reverse { .AskFirst } else { .Unrestricted }
+    let server = PermissionServer { mode: desired }
+    app.src.catalogs[1].threads[0].record.permission_mode =
+        if timing is .EarlierRow | .WithReply { .AcceptEdits } else if reverse { .Unrestricted } else { .AskFirst }
+    paint(mut scene, mut app)
+    select_remote_mode(mut scene, mut app, requested)
+    let request = submit_remote(mut scene, mut app, "original")
+    select_remote_mode(mut scene, mut app, desired)
+    if visit { visit_local(mut app) }
+    before_commit(mut app, timing, desired)
+    let ticket = apply_change(mut server, request)
+    assert server.mode == requested
+    finish_change(mut app, ticket, timing == .Lost)
+    if visit { return_remote(mut app) }
+    confirm_remote_mode(mut scene, mut app, mut server, desired, working)
+    assert server.delivered == [desired]
+}
+
+test "Enter confirms Ask first after a live snapshot before the raise" {
+    change_in_flight(.Environment, false)?
+}
+
+test "Steer confirms Ask first after a live snapshot before the raise" {
+    change_in_flight(.Environment, true)?
+}
+
+test "a complete snapshot before commit cannot erase the pending raise" {
+    change_in_flight(.All, false)?
+}
+
+test "the early remote snapshot cannot authorize Enter after a local visit" {
+    change_in_flight(.Environment, false, false, true)?
+}
+
+test "a snapshot before a decrease cannot authorize a later Unrestricted send" {
+    change_in_flight(.Environment, false, true)?
+}
+
+test "Enter confirms the choice after another client supplies an earlier row" {
+    change_in_flight(.EarlierRow, false)?
+}
+
+test "Steer confirms the choice after another client supplies an earlier row" {
+    change_in_flight(.EarlierRow, true)?
+}
+
+test "another client cannot confirm the new Unrestricted choice with an earlier row" {
+    change_in_flight(.EarlierRow, false, true)?
+}
+
+test "Enter confirms the mode after a lost raise and before catalog replay" {
+    change_in_flight(.Lost, false)?
+}
+
+test "Steer confirms the mode after a lost raise and before catalog replay" {
+    change_in_flight(.Lost, true)?
+}
+
+@derive(Copy, Eq)
+priv enum Replay { Fresh, Neither, First, Both }
+
+priv fn earlier_changes(mut app: Example, replay: Replay) {
+    if replay is .First | .Both { delayed_ask(mut app) }
+    if replay == .Both { delayed_open(mut app) }
+}
+
+priv fn reject_after_snapshot(replay: Replay, working: bool, rows_first: bool = false) fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example(if replay == .Fresh { "third" } else { "first" }, true, "east")?
+    let server = if replay == .Fresh {
+        paint(mut scene, mut app)
+        click_ask(mut scene, mut app)
+        PermissionServer { mode: .Unrestricted }
+    } else { remote_pair(mut scene, mut app) }
+    if rows_first { earlier_changes(mut app, replay) }
+    if working { app.src.runs = [run("east")] }
+    app.state.refresh(app.src, .None)
+    let request = submit_remote(mut scene, mut app, "third", working)
+    let ticket = expect_ask(request)
+    if !rows_first { earlier_changes(mut app, replay) }
+    assert server.mode == .Unrestricted
+    app.src.catalogs[1].threads[0].record.permission_mode = .Unrestricted
+    if working { app.state.refresh(app.src, .All) } else { app.state.refresh(app.src, .Environment("east")) }
+    let failed = app.state.reply(app.src, ticket, .Failed("Denied"))
+    assert !failed.any({ effect => effect is .Command { .. } })
+    assert app.state.text() == "third" && app.state.face.mode == .AskFirst
+    visit_local(mut app)
+    return_remote(mut app)
+    confirm_remote_mode(mut scene, mut app, mut server, .AskFirst, working)
+}
+
+test "a rejection after an environment snapshot keeps Ask first for Enter" {
+    reject_after_snapshot(.Fresh, false)?
+}
+
+test "a rejection after a full snapshot keeps Ask first for Steer" {
+    reject_after_snapshot(.Fresh, true)?
+}
+
+test "Enter retries the rejected choice after a snapshot before both earlier rows" {
+    reject_after_snapshot(.Neither, false)?
+}
+
+test "Steer retries the rejected choice after a snapshot before both earlier rows" {
+    reject_after_snapshot(.Neither, true)?
+}
+
+test "Enter retries the rejected choice after a snapshot between the earlier rows" {
+    for before in [true, false] { reject_after_snapshot(.First, false, before)? }
+}
+
+test "Steer retries the rejected choice after a snapshot between the earlier rows" {
+    for before in [true, false] { reject_after_snapshot(.First, true, before)? }
+}
+
+test "Enter retries the rejected choice after both earlier rows and a snapshot" {
+    for before in [true, false] { reject_after_snapshot(.Both, false, before)? }
+}
+
+test "Steer retries the rejected choice after both earlier rows and a snapshot" {
+    for before in [true, false] { reject_after_snapshot(.Both, true, before)? }
+}
+
+test "a changed record supplied with the reply cannot authorize a send in either direction" {
+    for reverse in [false, true] { change_in_flight(.WithReply, false, reverse)? }
+}
+
+test "a lost decrease cannot confirm Unrestricted after a visit" {
+    change_in_flight(.Lost, true, true, true)?
+}
+
+priv fn lose_raise(mut scene: ui.Scene<ComposerEvent>, mut app: Example, mut server: PermissionServer) {
+    app.src.catalogs[1].threads[0].record.permission_mode = .AskFirst
+    paint(mut scene, mut app)
+    click_open_mode(mut scene, mut app)
+    let request = submit_remote(mut scene, mut app, "raise")
+    select_remote_mode(mut scene, mut app, .AskFirst)
+    let ticket = apply_change(mut server, request)
+    finish_change(mut app, ticket, true)
+    assert app.state.face.mode == .AskFirst && server.mode == .Unrestricted
+}
+
+test "a failed confirmation after a lost reply must still precede the next send" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let server = PermissionServer { mode: .AskFirst }
+    lose_raise(mut scene, mut app, mut server)
+    let first = submit_remote(mut scene, mut app, "first")
+    let ticket = expect_ask(first)
+    let failed = app.state.reply(app.src, ticket, .Failed("Denied"))
+    assert !failed.any({ effect => effect is .Command { .. } })
+    title_update(mut app)
+    confirm_remote_mode(mut scene, mut app, mut server, .AskFirst, false)
+}
+
+test "another environment can send while the remote permission is uncertain" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let server = PermissionServer { mode: .AskFirst }
+    lose_raise(mut scene, mut app, mut server)
+    visit_local(mut app)
+    let local = next_message(mut app.state, app.src, "local")
+    assert local[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "local" &&
+        cmd.body is .SendMessage { thread_id: "t", text: "local", .. }
+    let _ = app.state.reply(app.src, dispatched(local), .Accepted)
+    let _ = app.state.open(app.src, thread("east").route())
+    app.state.refresh(app.src, .Environment("local"))
+    confirm_remote_mode(mut scene, mut app, mut server, .AskFirst, false)
+}
+
+test "a rejected raise before the first send keeps the newer choice without a duplicate command" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let server = PermissionServer { mode: .AskFirst }
+    app.src.catalogs[1].threads[0].record.permission_mode = .AskFirst
+    paint(mut scene, mut app)
+    click_open_mode(mut scene, mut app)
+    let request = submit_remote(mut scene, mut app, "raise")
+    select_remote_mode(mut scene, mut app, .AskFirst)
+    app.state.refresh(app.src, .Environment("east"))
+    let stopped = app.state.reply(app.src, dispatched(request), .Failed("Denied"))
+    assert !stopped.any({ effect => effect is .Command { .. } })
+    assert app.state.face.mode == .AskFirst && app.state.text() == "third"
+    let sent = submit_remote(mut scene, mut app, "next")
+    receive_remote(mut server, mut app, sent, .AskFirst, "third")
+}
+
+test "an early permission row already confirms an accepted command" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let server = PermissionServer { mode: .Unrestricted }
+    paint(mut scene, mut app)
+    click_ask(mut scene, mut app)
+    let request = submit_remote(mut scene, mut app, "lower")
+    let ticket = apply_change(mut server, request)
+    delayed_ask(mut app)
+    let sent = app.state.reply(app.src, ticket, .Accepted)
+    receive_remote(mut server, mut app, sent, .AskFirst, "third")
+    server.mode = .Unrestricted
+    delayed_open(mut app)
+    assert app.state.face.mode == server.mode
+}
+
+test "a confirmation of the current mode cannot hide a new raise after an uncommitted command" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let server = PermissionServer { mode: .AskFirst }
+    app.src.catalogs[1].threads[0].record.permission_mode = .AskFirst
+    paint(mut scene, mut app)
+    click_open_mode(mut scene, mut app)
+    let lost = submit_remote(mut scene, mut app, "raise")
+    select_remote_mode(mut scene, mut app, .AskFirst)
+    // This command never reached the server. Setting the same mode may produce no new row.
+    finish_change(mut app, dispatched(lost), true)
+    confirm_remote_mode(mut scene, mut app, mut server, .AskFirst, false)
+    server.mode = .Unrestricted
+    delayed_open(mut app)
+    let _ = app.state.replace_text(app.src, "third")
+    select_remote_mode(mut scene, mut app, .AskFirst)
+    let next = submit_remote(mut scene, mut app, "following")
+    confirm_ask(mut server, mut app, next, false)
+    assert server.delivered == [Mode.AskFirst, .AskFirst]
+}
+
+test "an earlier matching row and a snapshot can both precede the pending change" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let server = PermissionServer { mode: .AskFirst }
+    app.src.catalogs[1].threads[0].record.permission_mode = .AskFirst
+    paint(mut scene, mut app)
+    click_open_mode(mut scene, mut app)
+    let request = submit_remote(mut scene, mut app, "raise")
+    select_remote_mode(mut scene, mut app, .AskFirst)
+    server.mode = .Unrestricted
+    delayed_open(mut app)
+    server.mode = .AskFirst
+    app.src.catalogs[1].threads[0].record.permission_mode = .AskFirst
+    app.state.refresh(app.src, .Environment("east"))
+    let ticket = apply_change(mut server, request)
+    finish_change(mut app, ticket, false)
+    assert server.mode == .Unrestricted
+    confirm_remote_mode(mut scene, mut app, mut server, .AskFirst, false)
+}
+
+test "the lost raise can reach the catalog while the second request waits" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let server = PermissionServer { mode: .AskFirst }
+    lose_raise(mut scene, mut app, mut server)
+    let request = submit_remote(mut scene, mut app, "retry")
+    delayed_open(mut app)
+    confirm_ask(mut server, mut app, request, false)
+    delayed_ask(mut app)
+    let _ = app.state.replace_text(app.src, "fourth")
+    let next = submit_remote(mut scene, mut app, "fourth")
+    receive_remote(mut server, mut app, next, .AskFirst, "fourth")
+}
+
+test "a lost raise and a second rejection cannot discard a newer third mode" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let server = PermissionServer { mode: .AskFirst }
+    lose_raise(mut scene, mut app, mut server)
+    let request = submit_remote(mut scene, mut app, "change")
+    let ticket = expect_ask(request)
+    scene.invalidate()
+    settle(mut scene, mut app)
+    click(mut scene, mut app, button("mode"))
+    click(mut scene, mut app, option_at(1))
+    assert app.state.face.mode == .AcceptEdits
+    app.state.refresh(app.src, .Environment("east"))
+    let failed = app.state.reply(app.src, ticket, .Failed("Denied"))
+    assert !failed.any({ effect => effect is .Command { .. } })
+    confirm_remote_mode(mut scene, mut app, mut server, .AcceptEdits, true)
+}

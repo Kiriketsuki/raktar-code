@@ -1,9 +1,13 @@
 namespace raktar_ui_composer
 
+@derive(Copy, Eq)
+priv enum PermissionObservation { Waiting, Conflict, Confirmed, Reversed }
+
 @derive(Copy)
 priv struct PermissionRequest {
     priv ticket: u64,
     priv mode: Mode,
+    priv observation: PermissionObservation = .Waiting,
 }
 
 // The subscription can trail several accepted commands for the same thread.
@@ -11,8 +15,10 @@ priv struct PermissionOrder {
     priv key: raktar_view.ThreadKey,
     priv catalog: Option<Mode>,
     priv accepted: Vec<Mode> = [],
+    priv ambiguous_echo: bool = false,
     priv request: Option<PermissionRequest> = .None,
     priv choice: Option<Mode> = .None,
+    priv uncertain: Option<Mode> = .None,
 }
 
 priv fn permission_index(mut orders: Vec<PermissionOrder>, key: raktar_view.ThreadKey, catalog: Option<Mode>) -> u64 {
@@ -42,9 +48,13 @@ priv fn selected_mode(orders: Vec<PermissionOrder>, key: raktar_view.ThreadKey, 
     for order in orders {
         if order.key != key { continue }
         if order.choice is .Some(mode) { return mode }
-        if order.request is .Some(request) { return request.mode }
+        if order.request is .Some(request) && request.observation != .Reversed { return request.mode }
     }
     current
+}
+
+priv fn needs_confirmation(orders: Vec<PermissionOrder>, key: raktar_view.ThreadKey) -> bool {
+    orders.any({ order => order.key == key && (order.ambiguous_echo || order.uncertain is .Some(_)) })
 }
 
 priv fn mode_changed(item: Delivery, src: ComposerSource, orders: Vec<PermissionOrder>) -> bool {
@@ -52,10 +62,13 @@ priv fn mode_changed(item: Delivery, src: ComposerSource, orders: Vec<Permission
     let key = item.pending.key
     let .Some(row) = thread_for(src, key) else { return false }
     let current = server_mode(orders, key, thread_mode(row))
-    let superseded = item.phase == .Permission && !orders.any({ order =>
-        order.key == key && order.request is .Some(request) && request.ticket == item.ticket
-    })
-    if current != item.mode && (current != original || superseded) { return true }
+    if item.phase == .Permission {
+        return !orders.any({ order =>
+            order.key == key && order.request is .Some(request) && request.ticket == item.ticket &&
+                request.observation != .Reversed && (order.choice ?? request.mode) == item.mode
+        })
+    }
+    if current != item.mode && current != original { return true }
     selected_mode(orders, key, current) != item.mode
 }
 
@@ -66,6 +79,24 @@ priv fn request_permission(mut state: Composer, item: Delivery, row: raktar_view
     state.permissions[index].choice = .None
 }
 
+priv fn consume_echo(mut order: PermissionOrder) {
+    order.accepted = order.accepted.slice(1, order.accepted.len())
+    order.ambiguous_echo = false
+}
+
+priv fn accept_permission(mut order: PermissionOrder, request: PermissionRequest) {
+    // Neither the reply nor the catalog supplies a commit cursor to the composer.
+    if request.observation == .Conflict {
+        order.uncertain = .Some(request.mode)
+        return
+    }
+    order.uncertain = .None
+    if order.ambiguous_echo { consume_echo(mut order) }
+    if request.observation != .Waiting { return }
+    let count = order.accepted.len()
+    if count == 0 || order.accepted[count - 1] != request.mode { order.accepted.push(request.mode) }
+}
+
 priv fn permission_reply(mut state: Composer, item: Delivery, reply: Reply) {
     for order in mut state.permissions {
         if order.key != item.pending.key { continue }
@@ -73,11 +104,29 @@ priv fn permission_reply(mut state: Composer, item: Delivery, reply: Reply) {
         if request.ticket != item.ticket { return }
         order.request = .None
         if reply is .Accepted {
-            order.accepted.push(item.mode)
-        } else if order.choice is .None {
-            order.choice = .Some(item.mode)
+            accept_permission(mut order, request)
+        } else {
+            if reply is .Lost { order.uncertain = .Some(request.mode) }
+            if order.choice is .None { order.choice = .Some(request.mode) }
         }
         return
+    }
+}
+
+priv fn observe_request(mut order: PermissionOrder, mode: Option<Mode>) {
+    if order.uncertain is .Some(previous) && mode == .Some(previous) {
+        order.uncertain = .None
+        if order.request is .Some(next) && next.mode != previous { return }
+    }
+    if order.request is .Some(request) {
+        let seen = request.observation
+        // A row that matches a later click can predate the pending command.
+        let observation: PermissionObservation = if mode == .Some(request.mode) { .Confirmed }
+            else if (seen is .Confirmed | .Reversed) && order.choice is .None { .Reversed }
+            else { .Conflict }
+        order.request = .Some(PermissionRequest { observation, ..request })
+    } else if order.uncertain is .None && order.choice == mode {
+        order.choice = .None
     }
 }
 
@@ -89,21 +138,22 @@ priv fn observe_order(mut order: PermissionOrder, src: ComposerSource, observati
     if !src.catalogs.any({ catalog => catalog.environment.environment_id == id && live_catalog(catalog) }) { return }
     let mode: Option<Mode> = if thread_for(src, order.key) is .Some(row) { .Some(thread_mode(row)) } else { .None }
     if !replaces && (mode is .None || mode == order.catalog) { return }
+    let previous = order.catalog
     order.catalog = mode
     if replaces {
         order.accepted = []
+        order.ambiguous_echo = false
     } else if !order.accepted.is_empty() {
         // An earlier command can echo the same mode as a newer request or click.
         if mode == .Some(order.accepted[0]) {
-            order.accepted = order.accepted.slice(1, order.accepted.len())
+            consume_echo(mut order)
+        } else if previous == .Some(order.accepted[0]) {
+            // Setting the current mode can produce no row. This update could be a reversal or a delayed change.
+            order.ambiguous_echo = true
         }
         return
     }
-    if order.request is .Some(_) {
-        order.request = .None
-    } else if order.choice == mode {
-        order.choice = .None
-    }
+    observe_request(mut order, mode)
 }
 
 priv fn observe_permissions(mut state: Composer, src: ComposerSource, observation: CatalogObservation) {
@@ -112,7 +162,7 @@ priv fn observe_permissions(mut state: Composer, src: ComposerSource, observatio
     for order in mut state.permissions {
         if is_deleted(state.deleted, order.key) { continue }
         observe_order(mut order, src, observation)
-        if order.request is .Some(_) || order.choice is .Some(_) || !order.accepted.is_empty() {
+        if order.request is .Some(_) || order.choice is .Some(_) || order.uncertain is .Some(_) || !order.accepted.is_empty() {
             keep.push(order.clone())
         }
     }

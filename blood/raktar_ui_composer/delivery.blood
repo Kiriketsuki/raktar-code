@@ -184,8 +184,8 @@ priv fn transmit(mut state: Composer, src: ComposerSource, move item: Delivery,
     effects
 }
 
-priv fn pending_plan(state: Composer, src: ComposerSource, item: Delivery,
-    row: raktar_view.CatalogThread) -> Option<raktar_view.MessagePlan> {
+priv fn pending_command(state: Composer, src: ComposerSource, item: Delivery,
+    row: raktar_view.CatalogThread) -> Option<raktar_view.ServerCommand> {
     let key = item.pending.key
     let machine = machine_for(src, key.environment_id)
     let pick = raktar_view.ModelChoice { provider_id: row.record.provider_id.clone(), model_id: row.record.model.clone() }
@@ -205,7 +205,15 @@ priv fn pending_plan(state: Composer, src: ComposerSource, item: Delivery,
             .Unrestricted => .Unrestricted,
         },
     }
-    raktar_view.prepare_message(message, input)
+    let .Some(plan) = raktar_view.prepare_message(message, input) else { return .None }
+    // SendMessage has no permission field. A matching catalog value alone cannot resolve a lost reply.
+    if plan.first.body is .SendMessage { .. } && needs_confirmation(state.permissions, key) {
+        return .Some(raktar_view.ServerCommand {
+            environment_id: key.environment_id.clone(),
+            body: .SetThreadPermissionMode { thread_id: key.thread_id.clone(), permission_mode: message.selected_mode },
+        })
+    }
+    .Some(plan.first.clone())
 }
 
 priv fn message_ready(mut state: Composer, src: ComposerSource, move item: Delivery) -> Vec<ComposerEffect> {
@@ -215,12 +223,12 @@ priv fn message_ready(mut state: Composer, src: ComposerSource, move item: Deliv
     let .Some(row) = thread_for(src, item.pending.key) else {
         return abort_send(mut state, item, "The thread is unavailable. The message was not sent.")
     }
-    let .Some(plan) = pending_plan(state, src, item, row) else {
+    let .Some(command) = pending_command(state, src, item, row) else {
         return abort_send(mut state, item, "The thread or agent is unavailable. The message was not sent.")
     }
     let machine = machine_for(src, item.pending.key.environment_id)
-    let .Some(request) = plan.first.intent(machine) else { return abort_send(mut state, item, NO_ACCESS) }
-    if plan.after_permission(true) is .Some(_) {
+    let .Some(request) = command.intent(machine) else { return abort_send(mut state, item, NO_ACCESS) }
+    if command.body is .SetThreadPermissionMode { .. } {
         if item.phase == .Permission { return abort_send(mut state, item, CHANGED) }
         let ticket = serial(mut state)
         request_permission(mut state, item, row, ticket)
@@ -229,7 +237,7 @@ priv fn message_ready(mut state: Composer, src: ComposerSource, move item: Deliv
         let command_id = item.permission_id.clone()
         return track(mut state, move item, .Command { ticket, command_id, intent: request.clone() })
     }
-    item.command = .Some(plan.first.clone())
+    item.command = .Some(command.clone())
     transmit(mut state, src, move item, request.clone())
 }
 

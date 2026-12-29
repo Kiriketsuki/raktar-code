@@ -86,6 +86,9 @@ Two live snapshots can show a change and its reversal before the server accepts 
 After a reversal, the composer stops the send and keeps the text.
 Before the next send, it asks the server to confirm the displayed mode, even without another click.
 The same check applies after a lost reply or conflicting thread updates.
+A lone delayed update can belong to the earlier command.
+If an update already matched the pending confirmation, a later update can reverse it.
+The composer checks the displayed mode again before sending and keeps the text until confirmation.
 A rejection keeps the text and the choice for a retry.
 A later click takes priority over a reply to an earlier request.
 
@@ -121,5 +124,5 @@ Keep the original text until the server accepts it or the person can recover it.
 ## Native checks
 
 Use Blood 0.0.23 with the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
-From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 293 }`.
+From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 307 }`.
 The tests use a headless scene and a fake shell.

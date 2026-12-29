@@ -1,0 +1,286 @@
+namespace raktar_ui_composer
+
+@derive(Copy, Eq)
+priv enum ConfirmationOrder { Repeated, Selected, Lost, ThreadUpdate, WithReply, Committed, Delayed }
+
+@derive(Copy)
+priv struct ConfirmationCase {
+    priv order: ConfirmationOrder,
+    priv desired: Mode,
+    priv steer: bool,
+    priv first_full: bool,
+    priv last_full: bool,
+    priv visit: bool = false,
+}
+
+priv fn matching_snapshot(full: bool) -> CatalogObservation {
+    if full { .All } else { .Environment("east") }
+}
+
+priv fn report_mode(mut app: Example, mode: Mode, observation: CatalogObservation) {
+    app.src.catalogs[1].threads[0].record.permission_mode = if mode == .AskFirst { .AskFirst } else { .Unrestricted }
+    app.state.refresh(app.src, observation)
+}
+
+priv fn apply_permission(mut server: PermissionServer, request: Vec<ComposerEffect>, expected: Mode) {
+    let ticket = apply_change(mut server, request)
+    assert ticket == dispatched(request) && server.mode == expected
+}
+
+priv fn first_change(mut scene: ui.Scene<ComposerEvent>, mut app: Example, mut server: PermissionServer,
+    desired: Mode, order: ConfirmationOrder) -> Vec<ComposerEffect> {
+    let initial = server.mode
+    report_mode(mut app, initial, .None)
+    paint(mut scene, mut app)
+    select_remote_mode(mut scene, mut app, desired)
+    let first = submit_remote(mut scene, mut app, "first")
+    let lost = order is .Lost | .Delayed
+    if lost {
+        select_remote_mode(mut scene, mut app, initial)
+    } else {
+        server.mode = desired
+        report_mode(mut app, server.mode, .All)
+        server.mode = initial
+        report_mode(mut app, server.mode, .Environment("east"))
+    }
+    if order != .Delayed { apply_permission(mut server, first, desired) }
+    finish_change(mut app, dispatched(first), lost)
+    assert app.state.face.mode == initial && app.state.text() == "third"
+    assert saved_text(app.state.book, thread("east")) == "third"
+    move first
+}
+
+priv fn reverse_confirmation(mut scene: ui.Scene<ComposerEvent>, mut app: Example, mut server: PermissionServer,
+    trial: ConfirmationCase, initial: Mode, first: Vec<ComposerEffect>) {
+    let second = submit_remote(mut scene, mut app, "second")
+    assert second.len() == 1 && second[0] is .Command { command_id: "permission-second", .. }
+    if trial.visit { visit_local(mut app) }
+    if trial.order == .Committed {
+        apply_permission(mut server, second, initial)
+    } else { server.mode = initial }
+    report_mode(mut app, initial, matching_snapshot(trial.first_full))
+    if trial.order == .Selected { select_remote_mode(mut scene, mut app, trial.desired) }
+    // The first command can reach the server after the connection has recovered.
+    if trial.order == .Delayed {
+        apply_permission(mut server, first, trial.desired)
+    } else { server.mode = trial.desired }
+    let final_update: CatalogObservation = match trial.order {
+        .ThreadUpdate | .Delayed => .Thread(thread("east")),
+        .WithReply => .None,
+        _ => matching_snapshot(trial.last_full),
+    }
+    report_mode(mut app, trial.desired, final_update)
+    if trial.order != .Committed { apply_permission(mut server, second, initial) }
+    finish_change(mut app, dispatched(second), false)
+    if trial.visit { return_remote(mut app) }
+    assert app.state.face.mode == trial.desired && app.state.text() == "third"
+    assert saved_text(app.state.book, thread("east")) == "third"
+    assert (server.mode == trial.desired) == (trial.order == .Committed)
+}
+
+priv fn retry_confirmation(trial: ConfirmationCase) -> bool fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let initial: Mode = if trial.desired == .AskFirst { .Unrestricted } else { .AskFirst }
+    let server = PermissionServer { mode: initial }
+    let first = first_change(mut scene, mut app, mut server, trial.desired, trial.order)
+    reverse_confirmation(mut scene, mut app, mut server, trial, initial, first)
+    if trial.steer { app.src.runs = [run("east")] }
+    app.state.refresh(app.src, .None)
+    let retry = submit_remote(mut scene, mut app, "retry", trial.steer)
+    if retry[0] is .Command { intent: .Dispatch(call), .. } && call.body is .SendMessage { .. } { return false }
+    assert retry[0] is .Command { command_id: "permission-retry", .. }
+    assert saved_text(app.state.book, thread("east")) == "third" && app.state.text() == "third"
+    apply_permission(mut server, retry, trial.desired)
+    let sent = app.state.reply(app.src, dispatched(retry), .Accepted)
+    assert sent[0] is .Command { command_id: "create-retry", intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SendMessage { message_id: "retry", .. }
+    receive_remote(mut server, mut app, sent, trial.desired, "third", trial.steer)
+    assert server.delivered == [trial.desired] && saved_text(app.state.book, thread("east")).is_empty()
+    if trial.visit { assert saved_text(app.state.book, thread()) == "local" }
+    true
+}
+
+priv const BOTH_MODES_AND_ACTIONS: u64 = 4
+priv const WITH_AND_WITHOUT_VISIT: u64 = BOTH_MODES_AND_ACTIONS * 2
+priv const ALL_SNAPSHOT_ORDERS: u64 = BOTH_MODES_AND_ACTIONS * 4
+
+priv fn checked_confirmations(order: ConfirmationOrder, first_full: bool, last_full: bool,
+    visit: bool = false) -> u64 fails { std.json.Bad } {
+    let passed = 0u64
+    for desired in [Mode.AskFirst, Mode.Unrestricted] {
+        for steer in [false, true] {
+            let trial = ConfirmationCase { order, desired, steer, first_full, last_full, visit }
+            let confirmed = retry_confirmation(trial)?
+            if confirmed { passed += 1 }
+        }
+    }
+    passed
+}
+
+priv fn second_pair_count(first_full: bool, last_full: bool) -> u64 fails { std.json.Bad } {
+    let here = checked_confirmations(.Repeated, first_full, last_full)?
+    let away = checked_confirmations(.Repeated, first_full, last_full, true)?
+    here + away
+}
+
+priv fn snapshot_order_count(order: ConfirmationOrder) -> u64 fails { std.json.Bad } {
+    let passed = 0u64
+    for first in [true, false] {
+        for last in [true, false] {
+            passed += checked_confirmations(order, first, last)?
+        }
+    }
+    passed
+}
+
+test "two full snapshots can reverse a pending confirmation across thread visits" {
+    let passed = second_pair_count(true, true)?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "a full snapshot then an environment snapshot can reverse a pending confirmation" {
+    let passed = second_pair_count(true, false)?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "an environment snapshot then a full snapshot can reverse a pending confirmation" {
+    let passed = second_pair_count(false, true)?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "two environment snapshots can reverse a pending confirmation across thread visits" {
+    let passed = second_pair_count(false, false)?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "a matching click during confirmation survives a second reversal" {
+    let passed = snapshot_order_count(.Selected)?
+    assert passed == ALL_SNAPSHOT_ORDERS
+}
+
+test "a lost first reply cannot hide a reversal of the next confirmation" {
+    let passed = snapshot_order_count(.Lost)?
+    assert passed == ALL_SNAPSHOT_ORDERS
+}
+
+test "an early confirmation commit and a later reversal still need proof of order" {
+    let passed = snapshot_order_count(.Committed)?
+    assert passed == ALL_SNAPSHOT_ORDERS
+}
+
+test "a final thread update can reverse a confirmation after either snapshot" {
+    let full = checked_confirmations(.ThreadUpdate, true, false)?
+    let east = checked_confirmations(.ThreadUpdate, false, false)?
+    assert full + east == BOTH_MODES_AND_ACTIONS * 2
+}
+
+test "the record supplied with a confirmation reply can also reverse it" {
+    let passed = checked_confirmations(.WithReply, true, false)?
+    assert passed == BOTH_MODES_AND_ACTIONS
+}
+
+test "a delayed first commit can reverse the confirmation after reconnect" {
+    let passed = checked_confirmations(.Delayed, false, false)?
+    assert passed == BOTH_MODES_AND_ACTIONS
+}
+
+priv fn isolated_echo(order: ConfirmationOrder, desired: Mode, steer: bool) fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let initial: Mode = if desired == .AskFirst { .Unrestricted } else { .AskFirst }
+    let app = example("third", true, "east")?
+    let server = PermissionServer { mode: initial }
+    let _ = first_change(mut scene, mut app, mut server, desired, order)
+    if steer { app.src.runs = [run("east")] }
+    app.state.refresh(app.src, .None)
+    let next = submit_remote(mut scene, mut app, "second", steer)
+    report_mode(mut app, server.mode, .Thread(thread("east")))
+    assert app.state.face.mode == initial && app.state.text() == "third"
+    apply_permission(mut server, next, initial)
+    let sent = app.state.reply(app.src, dispatched(next), .Accepted)
+    receive_remote(mut server, mut app, sent, initial, "third", steer)
+    assert server.delivered == [initial] && saved_text(app.state.book, thread("east")).is_empty()
+}
+
+test "one delayed row alone does not cancel the pending confirmation" {
+    for mode in [Mode.AskFirst, Mode.Unrestricted] {
+        for steer in [true, false] {
+            isolated_echo(.Repeated, mode, steer)?
+            isolated_echo(.Lost, mode, steer)?
+        }
+    }
+}
+
+priv fn first_local_change(mut state: Composer, mut src: ComposerSource) {
+    let first = waiting_for_mode(mut state, src)
+    confirm_and_reverse(mut state, mut src)
+    let held = state.reply(src, first, .Accepted)
+    assert !held.any({ effect => effect is .Command { .. } })
+}
+
+priv fn reverse_local_confirmation(mut state: Composer, mut src: ComposerSource) {
+    let second = next_message(mut state, src, "second")
+    assert second[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "local" &&
+        cmd.body is .SetThreadPermissionMode { permission_mode: .Unrestricted, .. }
+    state.refresh(src, .All)
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    state.refresh(src, .Environment("local"))
+    let stopped = state.reply(src, dispatched(second), .Accepted)
+    assert !stopped.any({ effect => effect is .Command { .. } })
+    assert state.face.mode == .AskFirst && state.text() == "local retry"
+}
+
+test "a second local reversal keeps the text until Ask first is confirmed" {
+    let src = source()?
+    let state = started(src, "local retry")
+    first_local_change(mut state, mut src)
+    reverse_local_confirmation(mut state, mut src)
+    let retry = next_message(mut state, src, "again")
+    let _ = expect_ask(retry)
+    finish_retry(mut state, src, retry, "local retry")
+}
+
+test "a matching thread row and a delayed update cannot confirm a third mode" {
+    let src = source()?
+    let state = started(src, "local retry")
+    first_local_change(mut state, mut src)
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AcceptEdits))
+    let second = next_message(mut state, src, "second")
+    assert second[0] is .Command { intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SetThreadPermissionMode { permission_mode: .AcceptEdits, .. }
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    state.refresh(src, .Thread(thread()))
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    state.refresh(src, .Thread(thread()))
+    let stopped = state.reply(src, dispatched(second), .Accepted)
+    assert !stopped.any({ effect => effect is .Command { .. } })
+    assert state.face.mode == .AskFirst && state.text() == "local retry"
+    let retry = next_message(mut state, src, "again")
+    let _ = expect_ask(retry)
+    finish_retry(mut state, src, retry, "local retry")
+}
+
+test "a rejection after three reversals cannot release the saved text" {
+    let src = source()?
+    let state = started(src, "local retry")
+    first_local_change(mut state, mut src)
+    reverse_local_confirmation(mut state, mut src)
+    let third = expect_ask(next_message(mut state, src, "third"))
+    confirm_and_reverse(mut state, mut src)
+    let stopped = state.reply(src, third, .Accepted)
+    assert !stopped.any({ effect => effect is .Command { .. } })
+    let fourth = next_message(mut state, src, "fourth")
+    assert fourth[0] is .Command { intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SetThreadPermissionMode { permission_mode: .Unrestricted, .. }
+    let failed = state.reply(src, dispatched(fourth), .Failed("Denied"))
+    assert has_notice(failed, "Denied") && !failed.any({ effect => effect is .Command { .. } })
+    assert saved_text(state.book, thread()) == "local retry" && state.face.mode == .Unrestricted
+    let again = next_message(mut state, src, "again")
+    assert again[0] is .Command { intent: .Dispatch(call), .. } &&
+        call.body is .SetThreadPermissionMode { permission_mode: .Unrestricted, .. }
+    finish_retry(mut state, src, again, "local retry")
+}

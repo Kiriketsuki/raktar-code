@@ -116,7 +116,8 @@ priv fn permission_reply(mut state: Composer, item: Delivery, reply: Reply) {
 priv fn observe_request(mut order: PermissionOrder, mode: Option<Mode>, snapshot: bool) {
     if order.uncertain is .Some(previous) && mode == .Some(previous) {
         order.uncertain = .None
-        if order.request is .Some(next) && next.mode != previous { return }
+        // A lone update can belong to the earlier command. A later one can also reverse the pending confirmation.
+        if order.request is .Some(next) && next.observation == .Waiting && next.mode != previous { return }
     }
     if order.request is .Some(request) {
         let seen = request.observation

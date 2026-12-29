@@ -32,6 +32,16 @@ priv fn is_trim_space(c: std.text.Char) -> bool {
     c == BYTE_ORDER_MARK || (c != NEXT_LINE && std.text.is_whitespace(c))
 }
 
+priv fn has_text(text: str) -> bool {
+    let offset: u64 = 0
+    while offset < text.len() {
+        let part = std.text.decode_char(text, offset)
+        if !is_trim_space(part.c) { return true }
+        offset += part.len
+    }
+    false
+}
+
 pub fn trim_text(text: str) -> str {
     let start: u64 = text.len()
     let end: u64 = 0

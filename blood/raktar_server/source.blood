@@ -3,12 +3,56 @@ namespace raktar_server
 priv const CATALOG_SCAN: i64 = 1_001
 priv const THREAD_SCAN: i64 = 129
 
+priv fn invalidate_cache(mut service: Service) {
+    let generation = service.engine.generation()
+    defer generation.release()
+    if service.cache.cursor != .Some(generation.snapshot.cursor) {
+        service.cache.cursor = .None
+        service.cache.projections = .None
+        service.cache.catalog = .None
+    }
+}
+
+priv fn ensure_projections(mut service: Service) -> raktar_store.Cursor fails { raktar_queries.QueryError } {
+    let generation = service.engine.generation()
+    defer generation.release()
+    let cursor = generation.snapshot.cursor
+    if service.cache.cursor == .Some(cursor) && service.cache.projections.is_some() { return cursor }
+    let decoded = raktar_queries.read_snapshot(generation.snapshot)?
+    service.cache.cursor = .Some(cursor)
+    service.cache.projections = .Some(move decoded)
+    service.cache.catalog = .None
+    service.cache.decode_count += 1
+    cursor
+}
+
+priv fn ensure_catalog_index(mut service: Service) -> raktar_store.Cursor fails { raktar_queries.QueryError } {
+    let cursor = ensure_projections(mut service)?
+    if service.cache.catalog.is_some() { return cursor }
+    let .Some(view_) = service.cache.projections else { fail .InvalidRecord }
+    let index = raktar_streams.CatalogIndex.build(view_)
+    service.cache.catalog = .Some(move index)
+    service.cache.catalog_builds += 1
+    cursor
+}
+
 impl raktar_streams.StateSource for Service {
     fn projections(mut source: Self, _thread: Option<str>) -> raktar_queries.Projections
         fails { raktar_queries.QueryError } {
-        let generation = source.engine.generation()
-        defer generation.release()
-        raktar_queries.read_snapshot(generation.snapshot)?
+        let _ = ensure_projections(mut source)?
+        let .Some(view_) = source.cache.projections else { fail .InvalidRecord }
+        view_.clone()
+    }
+
+    fn catalog_index(mut source: Self, view_: raktar_queries.Projections) -> raktar_streams.CatalogIndex {
+        if source.cache.cursor == .Some(view_.cursor) {
+            if source.cache.catalog is .Some(index) { return index.clone() }
+            let built = raktar_streams.CatalogIndex.build(view_)
+            source.cache.catalog = .Some(built.clone())
+            source.cache.catalog_builds += 1
+            return move built
+        }
+        raktar_streams.CatalogIndex.build(view_)
     }
 
     fn current(mut source: Self, view_: raktar_queries.Projections) -> bool fails { raktar_queries.QueryError } {
@@ -64,7 +108,7 @@ priv fn history(mut service: Service, caller: raktar_sessions.Principal, route: 
         let data = raktar_wire.encode_envelope(response.frame, .HttpReply)?
         return Reply { status: response.status.to_u16(), body: data }
     }
-    let view_ = projections(service)?
+    let view_ = projections(mut service)?
     let page = try { raktar_queries.read_thread_history(view_, thread, .None)? } catch {
         raktar_queries.QueryError.NotFound(_) => fail problem(.NotFound, "unknown-thread"),
         _ => fail internal(),

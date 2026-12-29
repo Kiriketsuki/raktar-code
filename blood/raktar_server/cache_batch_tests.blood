@@ -1,0 +1,220 @@
+namespace raktar_server
+
+priv linear struct BenchDriver {
+    service: Service,
+    requests: std.sync.Channel<Call>,
+    flag: Switch,
+    variables: std.sys.EnvMap,
+}
+
+priv fn run_bench_configured(move service: Service, move requests: std.sync.Channel<Call>, move flag: Switch)
+    -> (bool, u64) needs { Workers, std.sys.Env, AddressLookup } {
+    defer release_switch(move flag)
+    defer requests.close_drain(abandon)
+    let ok = provide { raktar_onboarding.WorkerChecks } {
+        serve_requests(mut service, requests, flag)
+    }
+    let polls = service.take_polls
+    let stopped = stop_service(move service, raktar_host.Shutdown.start())
+    (ok && stopped, polls)
+}
+
+priv fn run_bench_driver(move driver: BenchDriver) -> (bool, u64) needs { Workers, AddressLookup } {
+    let BenchDriver { service, requests, flag, variables } = move driver
+    provide { std.sys.Env.Fixed(variables) } { run_bench_configured(move service, move requests, move flag) }
+}
+
+priv fn seed_bench_store(mut service: Service, home: str, threads: u64, renames: u64)
+    -> (str, str) needs { Workers } fails { raktar_wire.ErrorPayload } {
+    service.records = [raktar_messages.ProviderCheckResult {
+        provider_id: LOCAL, status: .Ready, found: true, checked_at: raktar_host.unix_millis(),
+        sign_in_status: .Unknown, models: [.{ id: "small", name: "Small" }],
+    }]
+    let .Local(user) = access(mut service, .VerifiedLocal(fresh_session()?))? else { fail invalid() }
+    let .Principal(caller) = access(mut service, .Authenticate(.{ session_token: user.session_token.clone() }, "POST"))? else {
+        fail invalid()
+    }
+    let .Pass(ticket) = access(mut service, .Pass(.{ session_token: user.session_token.clone() }, fresh_token()?))? else {
+        fail invalid()
+    }
+    let owner = caller.access_session_id
+    let project = raktar_messages.Command {
+        command_id: "bench-project", body: .CreateProject { project_id: "p", title: "Bench", workspace_root: home.clone() },
+    }
+    let _ = decide(mut service, .User(owner.clone(), move project, .Some(home.clone())))?
+    for i in 0..threads {
+        let id = "t$i"
+        let create = raktar_messages.Command {
+            command_id: "bench-thread-$i", body: .CreateThread {
+                thread_id: .Some(id.clone()), project_id: "p", title: "Thread $i", provider_id: LOCAL,
+                model: "small", permission_mode: .AskFirst, work_style: .NormalWork, first_message: .None,
+            },
+        }
+        let _ = decide(mut service, .User(owner.clone(), move create, .None))?
+    }
+    for n in 0..renames {
+        let rename = raktar_messages.Command {
+            command_id: "bench-rename-$n", body: .RenameThread { thread_id: "t0", title: "Name $n" },
+        }
+        let _ = decide(mut service, .User(owner.clone(), move rename, .None))?
+    }
+    (owner, ticket.pass)
+}
+
+priv fn wait_recovered(flag: Switch) needs { std.sys.Clock } {
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !limit.is_expired() {
+        if get_switch(flag).recovered { return }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    assert false
+}
+
+priv fn drain_client_frames(mut service: Service, id: u64) -> Vec<str> {
+    let frames: Vec<str> = []
+    loop {
+        let reply = next_reply(mut service, id)
+        if reply.frames.is_empty() { break }
+        for frame in move reply.frames { frames.push(move frame) }
+        if !reply.more { break }
+    }
+    move frames
+}
+
+priv fn drive_bench_socket(port: u16, pass: str, renames: u64, do_replay: bool) -> u64
+    needs { ClientHost } fails { http.WsConnError, raktar_wire.ErrorPayload, std.json.Bad, std.NotFound } {
+    let socket = open_socket(port, pass)?
+    defer socket.abort()
+    if !do_replay {
+        raktar_host.sleep_ns(500_000_000)
+        return 0
+    }
+    let start = raktar_host.now_ns()
+    subscribe(mut socket, "catalog", "r", r#"{"cursor":0,"wait_for_marker":true}"#)?
+    let total = renames + 2
+    for expected in 1..=total {
+        let frame = next_frame(mut socket)?
+        assert frame.kind == .Update && frame.id == .Some("r")
+        assert std.json.Value.parse(frame.payload)?.get("cursor")?.as_u64() == .Some(expected)
+    }
+    let marker = next_frame(mut socket)?
+    assert marker.kind == .Marker && marker.id == .Some("r") && marker.payload == "{\"cursor\":$total}"
+    (raktar_host.now_ns() - start) / 1_000_000
+}
+
+priv fn seed_or_stop(move service: Service, home: str, renames: u64)
+    -> (Service, str) needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload } {
+    let pass = try {
+        let (_, ticket) = seed_bench_store(mut service, home, 1, renames)?
+        ticket
+    } catch { error => {
+        let _ = stop_service(move service, raktar_host.Shutdown.start())
+        fail error
+    } }
+    (move service, pass)
+}
+
+priv fn bench_socket_loop(renames: u64, do_replay: bool) -> (u64, u64) needs { ServerHost, AddressLookup, ClientHost }
+    fails { std.sys.IoError, raktar_runtime.Failure, raktar_engine.EngineError, raktar_wire.ErrorPayload, raktar_transport.ListenError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let .Unavailable(early) = raktar_runtime.gate(.Starting) else { fail raktar_runtime.Failure.Listener }
+    let (service, pass) = seed_or_stop(test_service(dir.path())?, dir.path(), renames)?
+    let listener = try { raktar_transport.listen(.Two, "127.0.0.1", 0)? } catch { error => {
+        let _ = stop_service(move service, raktar_host.Shutdown.start())
+        fail error
+    } }
+    let port = listener.local.port()
+    let flag = new_switch()
+    flag.value.with_mutex { s => s.accepting = true }
+    let requests = std.sync.Channel.new<Call>(CAPACITY)
+    let link = Link {
+        flag: share_switch(flag), requests: requests.sink(), early,
+        variables: std.sys.Env.snapshot(),
+    }
+    let net = try { start_network(Network { listener, link })? } catch { error => {
+        let _ = stop_service(move service, raktar_host.Shutdown.start())
+        requests.close_drain(abandon)
+        release_switch(move flag)
+        fail error
+    } }
+    let backend = match std.sys.Thread.spawn(
+        BenchDriver { service, requests, flag: share_switch(flag), variables: std.sys.Env.snapshot() },
+        std.sys.Thread.Options {}, run_bench_driver,
+    ) {
+        .Ok(thread) => move thread,
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let BenchDriver { service: s, requests: reqs, flag: f, .. } = move arg
+            release_switch(move f)
+            reqs.close_drain(abandon)
+            let _ = stop_service(move s, raktar_host.Shutdown.start())
+            stop_switch(flag, raktar_host.Shutdown.start())
+            let _ = net.join()
+            release_switch(move flag)
+            fail raktar_runtime.Failure.Launch
+        },
+    }
+    wait_recovered(flag)
+    let result: Option<u64> = try drive_bench_socket(port, pass, renames, do_replay)
+    stop_switch(flag, raktar_host.Shutdown.start())
+    let (ok, polls) = backend.join()
+    let net_ok = net.join()
+    release_switch(move flag)
+    let drain_ms = result ?? fail invalid()
+    assert ok && net_ok
+    (polls, drain_ms)
+}
+
+@timeout(secs: 120)
+test "cache reuses projections and catalog index per generation across subscribers" {
+    provide { ServerHost, AddressLookup.Empty } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let service = test_service(dir.path())?
+        defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+        let (owner, _) = seed_bench_store(mut service, dir.path(), 30, 0)?
+        service.cache.decode_count = 0
+        service.cache.catalog_builds = 0
+        let first_view = projections(mut service)?
+        let second_view = projections(mut service)?
+        assert first_view.cursor == second_view.cursor && service.cache.decode_count == 1
+        let grant = raktar_sessions.SocketGrant { access_session_id: owner.clone(), scopes: [.StateRead] }
+        for c in 1..=20u64 {
+            service.clients.push_linear(Client { id: c, grant: grant.clone() })
+            let sub = raktar_wire.Envelope { kind: .Subscribe, name: "catalog", id: .Some("c"), payload: "{}" }
+            let text = raktar_wire.encode_envelope(sub, .SocketFrame)?
+            assert handle_frame(mut service, c, text).body.is_empty()
+            assert drain_client_frames(mut service, c).len() == 1
+        }
+        assert service.cache.decode_count == 1
+        service.cache.decode_count = 0
+        service.cache.catalog_builds = 0
+        let start = raktar_host.now_ns()
+        for n in 0..10u64 {
+            let rename = raktar_messages.Command {
+                command_id: "live-rename-$n", body: .RenameThread { thread_id: "t$n", title: "Live $n" },
+            }
+            let _ = decide(mut service, .User(owner.clone(), move rename, .None))?
+        }
+        assert raktar_host.now_ns() >= start
+        assert service.cache.decode_count == 10 && service.cache.catalog_builds == 10
+        let delivered = 0u64
+        for c in 1..=20u64 {
+            let frames = drain_client_frames(mut service, c)
+            assert frames.len() == 10
+            for n in 0..10u64 { assert frames[n].contains("Live $n") }
+            delivered += frames.len()
+        }
+        assert delivered == 200
+    }
+}
+
+@timeout(secs: 120)
+test "idle socket avoids Take polling and 500 frame replay drains in batches" {
+    provide { ServerHost, std.sys.TlsRoots.Empty, http.LiteralLookup, AddressLookup.Empty } {
+        let (idle_polls, _) = bench_socket_loop(0, false)?
+        assert idle_polls == 0
+        let (replay_polls, drain_ms) = bench_socket_loop(498, true)?
+        assert replay_polls > 0 && replay_polls <= 20 && drain_ms < 2_000
+    }
+}

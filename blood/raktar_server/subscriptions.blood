@@ -38,7 +38,7 @@ priv fn subscription(mut service: Service, mut client: Client, frame: raktar_wir
             client.streams.subscribe_access(frame, client.grant.scopes, snapshot, access_records(view_)?)?
             registration.access = .Some(move subscription)
         },
-        .Environment => watch_environment(service, mut client, frame, id, snapshot)?,
+        .Environment => watch_environment(mut service, mut client, frame, id, snapshot)?,
     }
     if client.streams.active(id) { client.subscriptions.push(move registration) }
 }
@@ -51,7 +51,8 @@ priv fn handle_frame(mut service: Service, client_id: u64, text: str) -> Reply n
         if service.clients[index].id != client_id || service.clients[index].closed { continue }
         let .Ok(client) = try service.clients.swap_remove(index) else { break }
         let result = try subscription(mut service, mut client, frame)
-        service.clients.push(move client)
+        sync_client_signal(client)
+        service.clients.push_linear(move client)
         if result is .Err(error) {
             frame.kind = .Error
             frame.payload = error.encode()
@@ -113,7 +114,47 @@ priv fn live_batch(service: Service, change: raktar_engine.Publication) -> Optio
     decoded.ok()
 }
 
-priv fn live_state(mut service: Service, mut client: Client, item: Registration) fails { raktar_wire.ErrorPayload } {
+priv struct LiveCatalog {
+    after: u64,
+    head: u64,
+    boundary: u64,
+    changes: Vec<(u64, raktar_streams.CatalogChange)>,
+}
+
+priv fn has_catalog_subscriber(service: Service) -> bool {
+    for i in 0..service.clients.len() {
+        if service.clients[i].closed { continue }
+        for item in service.clients[i].subscriptions {
+            if item.stream == .Catalog { return true }
+        }
+    }
+    false
+}
+
+priv fn prepare_live_catalog(mut service: Service, change: raktar_engine.Publication) -> Option<LiveCatalog> {
+    let .Some(batch) = service.live else { return .None }
+    if change.events.is_empty() { return .None }
+    let first = change.events[0].seq
+    if first < 1 { return .None }
+    let after = (first - 1).to_u64()
+    let head = batch.latest_sequence.to_u64()
+    let boundary = batch.replay_boundary.to_u64()
+    if (try ensure_catalog_index(mut service)).is_err() { return .None }
+    let generation = service.engine.generation()
+    defer generation.release()
+    let cursor = generation.snapshot.cursor
+    if service.cache.cursor != .Some(cursor) || cursor.latest_sequence != batch.latest_sequence ||
+        cursor.replay_boundary != batch.replay_boundary { return .None }
+    let .Some(view_) = service.cache.projections else { return .None }
+    let .Some(index) = service.cache.catalog.take() else { return .None }
+    let built = raktar_streams.catalog_changes(view_, mut index, batch, after, head)
+    service.cache.catalog = .Some(move index)
+    let .Some(changes) = move built else { return .None }
+    .Some(LiveCatalog { after, head, boundary, changes })
+}
+
+priv fn live_state(mut service: Service, mut client: Client, item: Registration,
+    live_catalog: Option<LiveCatalog>) fails { raktar_wire.ErrorPayload } {
     if item.stream == .Thread && service.live is .Some(batch) && batch.skipped.is_empty() {
         for event in batch.events {
             if event.is_setting() || item.thread != .Some(event.stream.clone()) { continue }
@@ -121,11 +162,23 @@ priv fn live_state(mut service: Service, mut client: Client, item: Registration)
         }
         return
     }
+    if item.stream == .Catalog && live_catalog is .Some(catalog) {
+        if client.streams.stream_cursor(item.id) is .Some(cursor) {
+            if cursor == catalog.head { return }
+            if cursor == catalog.after && cursor >= catalog.boundary {
+                for (seq, update) in catalog.changes {
+                    if !client.streams.active(item.id) { break }
+                    client.streams.catalog_update(item.id, seq, update)?
+                }
+                return
+            }
+        }
+    }
     client.streams.recover(item.id, mut service)?
 }
 
-priv fn send_changes(mut service: Service, mut client: Client, change: raktar_engine.Publication)
-    fails { raktar_wire.ErrorPayload } {
+priv fn send_changes(mut service: Service, mut client: Client, change: raktar_engine.Publication,
+    live_catalog: Option<LiveCatalog>) fails { raktar_wire.ErrorPayload } {
     let registrations = std.mem.replace(mut client.subscriptions, [])
     for item in move registrations {
         if !client.streams.active(item.id) { continue }
@@ -133,7 +186,7 @@ priv fn send_changes(mut service: Service, mut client: Client, change: raktar_en
             broadcast_access(mut client, mut item, change.updates)?
         }
         if item.stream.supports_marker() && !change.events.is_empty() {
-            live_state(mut service, mut client, item)?
+            live_state(mut service, mut client, item, live_catalog)?
         }
         if client.streams.active(item.id) { client.subscriptions.push(move item) }
     }
@@ -143,10 +196,16 @@ priv fn broadcast(mut service: Service, change: raktar_engine.Publication) {
     if service.clients.is_empty() { return }
     service.live = live_batch(service, change)
     defer { service.live = .None }
-    let clients = std.mem.replace(mut service.clients, [])
+    let live_catalog: Option<LiveCatalog> = if !change.events.is_empty() && has_catalog_subscriber(service) {
+        prepare_live_catalog(mut service, change)
+    } else { .None }
+    let clients = std.mem.take(mut service.clients)
     for client in move clients {
         if change.close_sessions.contains(client.grant.access_session_id) { client.closed = true }
-        if !client.closed && (try send_changes(mut service, mut client, change)).is_err() { client.closed = true }
-        service.clients.push(move client)
+        if !client.closed && (try send_changes(mut service, mut client, change, live_catalog)).is_err() {
+            client.closed = true
+        }
+        sync_client_signal(client)
+        service.clients.push_linear(move client)
     }
 }

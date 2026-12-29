@@ -103,7 +103,15 @@ priv fn single_credentials(headers: [(str, str)]) -> bool {
     seen.contains("host")
 }
 
-priv fn route_request(link: Link, request: raktar_transport.Request, tls: bool, peer: str, local: str) -> Reply {
+priv fn is_socket_target(method: str, target: str) -> bool {
+    let split = target.find("?") ?? target.len()
+    method == "GET" && target[..split] == "/v1/socket"
+}
+
+priv fn route_request(link: Link, request: raktar_transport.Request, tls: bool, peer: str, local: str,
+    move signal: Option<SocketSignal>) -> Reply {
+    let pending = move signal
+    defer { if move pending is .Some(flag) { release_signal(move flag) } }
     let method = http.method_name(request.method())
     let target = request.target()
     if !get_switch(link.flag).accepting {
@@ -121,11 +129,15 @@ priv fn route_request(link: Link, request: raktar_transport.Request, tls: bool, 
     }
     if !single_credentials(fields) { return failure("unknown", .None, invalid()) }
     let .Ok(data) = try std.bytes.to_str(request.body()) else { return failure("unknown", .None, invalid()) }
-    ask_link(link, .Http(Request {
+    ask_link_signal(link, .Http(Request {
         method, target, tls, peer: peer.clone(), local: local.clone(), data,
         host: request.header("Host") ?? "", authorization: request.header("Authorization") ?? "",
         proof: request.header("DPoP"),
-    }))
+    }), pending.take())
+}
+
+priv fn share_opt_signal(signal: Option<SocketSignal>) -> Option<SocketSignal> {
+    if signal is .Some(flag) { .Some(share_signal(flag)) } else { .None }
 }
 
 priv fn serve_peer(move peer: Peer) needs { Workers } {
@@ -136,7 +148,12 @@ priv fn serve_peer(move peer: Peer) needs { Workers } {
     let local = connection.local.ip().text()
     let .Ok(server) = try connection.plain() else { return }
     let .Ok(request) = try read_one(mut server) else { return server.close() }
-    let reply = route_request(link, request, server.is_tls(), remote, local)
+    let signal: Option<SocketSignal> = if is_socket_target(http.method_name(request.method()), request.target()) {
+        .Some(new_signal())
+    } else { .None }
+    defer { if move signal is .Some(flag) { release_signal(move flag) } }
+    let shared = share_opt_signal(signal)
+    let reply = route_request(link, request, server.is_tls(), remote, local, move shared)
     while reply.poll_ms > 0 && !closed_switch(link.flag) {
         let connected = !(server.disconnected(deadline(reply.poll_ms)) ?? true)
         reply = ask_link(link, .Continue(connected))
@@ -148,7 +165,7 @@ priv fn serve_peer(move peer: Peer) needs { Workers } {
     }
     if reply.upgrade {
         let upgrade: Option<raktar_transport.WebSocket> = try server.upgrade(request, deadline(WRITE_MS))
-        if move upgrade is .Some(socket) { serve_socket(link, move socket) }
+        if move upgrade is .Some(socket) { serve_socket(link, move socket, signal) }
         if !closed_switch(link.flag) && ask_link(link, .Close).close { return }
         return
     }
@@ -173,18 +190,29 @@ priv fn read_socket(link: Link, mut socket: raktar_transport.WebSocket, wait_ms:
     if reply.close { fail .Closed }
 }
 
-priv fn serve_socket(link: Link, move socket: raktar_transport.WebSocket)
+priv fn send_frames(mut socket: raktar_transport.WebSocket, frames: [str]) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    for frame in frames {
+        let sent: Option<()> = try socket.send_text(frame, deadline(WRITE_MS))
+        if sent.is_none() { return false }
+    }
+    true
+}
+
+priv fn serve_socket(link: Link, move socket: raktar_transport.WebSocket, signal: Option<SocketSignal>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     defer socket.abort()
     while !closed_switch(link.flag) {
-        let reply = ask_link(link, .Take)
-        if reply.close { break }
-        let idle = reply.body.is_empty()
-        if !idle {
-            let sent: Option<()> = try socket.send_text(reply.body, deadline(WRITE_MS))
-            if sent.is_none() { return }
+        let more = false
+        let ready = if signal is .Some(flag) { signal_pending(flag) } else { true }
+        if ready {
+            let reply = ask_link(link, .Take)
+            if reply.close { break }
+            if !send_frames(mut socket, reply.frames) { return }
+            more = reply.more
         }
-        if (try read_socket(link, mut socket, if idle { FRAME_MS } else { 1 })).is_err() { break }
+        if more || (signal is .Some(flag) && signal_pending(flag)) { continue }
+        if (try read_socket(link, mut socket, FRAME_MS)).is_err() { break }
     }
     if !socket.is_closed() {
         let sent: Option<()> = try socket.send_close(deadline(CLOSE_MS))

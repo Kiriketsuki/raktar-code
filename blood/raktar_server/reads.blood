@@ -41,7 +41,7 @@ priv fn plan_read(mut service: Service, caller: raktar_sessions.Principal, route
     let local = local_session(mut service, caller)?
     let plan = ReadPlan {
         name: frame.name.clone(), id: frame.id.clone(), route, input, local,
-        projects: roots(projections(service)?), working: service.folder.clone(), home: service.home.clone(),
+        projects: roots(projections(mut service)?), working: service.folder.clone(), home: service.home.clone(),
         files: service.launch.files.clone(),
     }
     Reply { read: .Some(move plan) }

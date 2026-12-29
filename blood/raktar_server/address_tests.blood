@@ -18,6 +18,7 @@ test "18 B28 the environment reads addresses at subscribe and once more after th
         let service = test_service(dir.path())?
         defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
         let client = Client { id: 1, grant: .{ access_session_id: "owner", scopes: [.StateRead] } }
+        defer release_client(move client)
         let frame = raktar_wire.Envelope { kind: .Subscribe, name: "environment", id: .Some("e"), payload: "{}" }
         subscription(mut service, mut client, frame)?
         let local = client.streams.take()? ?? ""

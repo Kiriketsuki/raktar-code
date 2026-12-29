@@ -128,6 +128,10 @@ impl StateSource for Feed {
         s.rows.clone()
     }
 
+    fn catalog_index(mut _s: Self, view: raktar_queries.Projections) -> CatalogIndex {
+        CatalogIndex.build(view)
+    }
+
     fn current(mut s: Self, view: raktar_queries.Projections) -> bool fails { raktar_queries.QueryError } {
         s.rows.cursor == view.cursor
     }

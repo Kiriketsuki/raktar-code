@@ -150,3 +150,63 @@ test "two thousand streamed socket chunks produce exact text and UTF16 offsets" 
     assert last.body.streaming == .Some(false) && last.status == .Completed
     assert final_page.cursor.sequence == 2009
 }
+
+test "thread update decoding rejects duplicate keys and ignores stale chunk before cursor" {
+    let page = sample_page()
+    let valid_chunk = r#"{"target_kind":"message","target_id":"m-item","offset":3,"chunk":"!","recorded_at":"2026-01-01T00:00:00Z"}"#
+    let valid_event = r#"{"event_sequence":10,"event_id":"e10","stream":"t","stream_position":10,"event_type":"future","schema_version":2,"occurred_at":10,"payload":{}}"#
+    for bad in [
+        "{\"cursor\":9,\"event\":{\"broken\":true},\"cursor\":10}",
+        "{\"cursor\":10,\"cursor\":10,\"text_chunk\":$valid_chunk}",
+        "{\"cursor\":8,\"cursor\":8,\"text_chunk\":$valid_chunk}",
+        "{\"cursor\":10,\"event\":$valid_event,\"event\":$valid_event}",
+        "{\"cursor\":10,\"text_chunk\":$valid_chunk,\"text_chunk\":$valid_chunk}",
+    ] {
+        assert (try thread_change(mut page, bad)) is .Err(.InvalidReply)
+    }
+    assert page.cursor.sequence == 9 && page.projection.items[0].body.text == .Some("a𐐷")
+    // Stale update with non-chunk text_chunk before cursor is ignored instead of failing.
+    assert thread_change(mut page, r#"{"text_chunk":{"future":1},"cursor":9}"#)? == .Ignored
+    assert thread_change(mut page, r#"{"text_chunk":null,"cursor":8}"#)? == .Ignored
+    // Live update with valid text_chunk before cursor still applies cleanly.
+    assert thread_change(mut page, "{\"text_chunk\":$valid_chunk,\"cursor\":10}")? == .Applied
+    assert page.cursor.sequence == 10 && page.projection.items[0].body.text == .Some("a𐐷!")
+}
+
+test "off-page plan and deferred run deltas mark live_run_change when older history exists" {
+    let run = raktar_messages.RunRecord {
+        run_id: "r1", thread_id: "t", ordinal: 1, user_message_id: "u1", status: .Running,
+        provider_id: "local", model: "default", requested_at: 1,
+    }
+    // Visible run delta with unchanged response kind keeps live_run_change false.
+    let visible_page = sample_page()
+    visible_page.projection.runs = [run.clone()]
+    visible_page.projection.items[0].run_id = .Some("r1")
+    assert thread_change(mut visible_page, chunk_update(10, 3, "x", "m-item"))? == .Applied
+    assert !visible_page.live_run_change
+    // Off-page plan belonging to a run sets live_run_change so notice history prepends refresh.
+    let plan_page = sample_page()
+    plan_page.projection.runs = [run.clone()]
+    plan_page.projection.items[0].run_id = .Some("r1")
+    let hidden_plan = plan_row("plan-old", 2, "p")
+    hidden_plan.run_id = .Some("r1")
+    plan_page.projection.plans = [hidden_plan]
+    assert thread_change(mut plan_page, chunk_update(10, 1, "q", "plan-old", .Plan))? == .Applied
+    assert plan_page.live_run_change
+    let notice = item("notice", 1, "restart")
+    notice.item_type = .Notice
+    notice.body.role = .None
+    notice.body.message_id = .None
+    let older = HistoryPage { items: [notice.clone()], next_cursor: .None, has_older_items: false }
+    assert !prepend(mut plan_page, "previous", older)?
+    // Deferred run row delta also sets live_run_change and blocks notice prepend.
+    let deferred_page = sample_page()
+    deferred_page.projection.runs = [run]
+    deferred_page.projection.items[0].run_id = .Some("r1")
+    let hidden_row = item("hidden-msg", 2, "hi")
+    hidden_row.run_id = .Some("r1")
+    deferred_page.deferred = [hidden_row]
+    assert thread_change(mut deferred_page, chunk_update(10, 2, "!", "m-hidden-msg"))? == .Applied
+    assert deferred_page.live_run_change
+    assert !prepend(mut deferred_page, "previous", HistoryPage { items: [notice], next_cursor: .None, has_older_items: false })?
+}

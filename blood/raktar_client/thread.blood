@@ -253,7 +253,7 @@ priv fn apply_cached_delta(mut page: ThreadPage, move cache: StreamCache, text: 
     if delta_needs_refresh(page, row, visible, prior, next, text, next_updated) { return .Refresh }
     let has_run = row.run_id.is_some()
     let had_older_time = next_updated > row.updated_at
-    if page.has_older_items && has_run && prior != next { page.live_run_change = true }
+    if page.has_older_items && has_run && (!visible || prior != next) { page.live_run_change = true }
     if visible && had_older_time { let _ = page.older_loaded.remove(cache.item_id) }
     let delta_units = raktar_wire.utf16_units(text)
     write_cached_text(mut page, cache.bucket, cache.index, cache.plan_index, text, finished, updated)
@@ -510,6 +510,32 @@ priv fn validate_text_chunk(move raw: RawTextChunk) -> raktar_wire.TextChunk fai
     }
 }
 
+priv fn decode_cursor_field(mut reader: std.json.Pull) -> raktar_wire.Cursor fails { Failure } {
+    let .Ok(num) = try reader.decode<std.json.Number>() else { fail .InvalidReply }
+    let .Ok(parsed) = try raktar_wire.Cursor.decode(num.text) else { fail .InvalidReply }
+    parsed
+}
+
+priv fn read_raw_field(mut reader: std.json.Pull) -> str fails { Failure } {
+    let .Ok(raw) = try reader.read_raw() else { fail .InvalidReply }
+    std.text.from_utf8_lossy(raw)
+}
+
+priv fn skip_field(mut reader: std.json.Pull) fails { Failure } {
+    if (try reader.skip_value()).is_err() { fail .InvalidReply }
+}
+
+priv fn decode_chunk_field(mut reader: std.json.Pull, cursor: Option<raktar_wire.Cursor>, last_sequence: u64,
+    mut chunk_raw: Option<RawTextChunk>, mut chunk_text: str) fails { Failure } {
+    let .Some(c) = cursor else {
+        chunk_text = read_raw_field(mut reader)?
+        return
+    }
+    if c.sequence <= last_sequence { return skip_field(mut reader)? }
+    let .Ok(decoded) = try reader.decode<RawTextChunk>() else { fail .InvalidReply }
+    chunk_raw = .Some(decoded)
+}
+
 priv fn decode_thread_update(text: str, last_sequence: u64) -> ParsedUpdate fails { Failure } {
     let reader = std.json.Pull.with_surrogates(text, .Reject)
     if (try reader.enter_object()).is_err() { fail .InvalidReply }
@@ -519,37 +545,30 @@ priv fn decode_thread_update(text: str, last_sequence: u64) -> ParsedUpdate fail
     let has_chunk = false
     let event_raw = ""
     let chunk_raw: Option<RawTextChunk> = .None
+    let chunk_text = ""
     loop {
         let .Ok(next_key) = try reader.next_field_key_bytes(mut key) else { fail .InvalidReply }
         let .Some(name) = next_key else { break }
         if std.bytes.eq(name, "cursor") {
-            let .Ok(num) = try reader.decode<std.json.Number>() else { fail .InvalidReply }
-            let .Ok(parsed) = try raktar_wire.Cursor.decode(num.text) else { fail .InvalidReply }
-            cursor = .Some(parsed)
+            if cursor.is_some() { fail .InvalidReply }
+            cursor = .Some(decode_cursor_field(mut reader)?)
         } else if std.bytes.eq(name, "event") {
+            if has_event { fail .InvalidReply }
             has_event = true
-            if cursor is .Some(c) && c.sequence <= last_sequence {
-                if (try reader.skip_value()).is_err() { fail .InvalidReply }
-            } else {
-                let .Ok(raw) = try reader.read_raw() else { fail .InvalidReply }
-                event_raw = std.text.from_utf8_lossy(raw)
-            }
+            if cursor is .Some(c) && c.sequence <= last_sequence { skip_field(mut reader)? }
+            else { event_raw = read_raw_field(mut reader)? }
         } else if std.bytes.eq(name, "text_chunk") {
+            if has_chunk { fail .InvalidReply }
             has_chunk = true
-            if cursor is .Some(c) && c.sequence <= last_sequence {
-                if (try reader.skip_value()).is_err() { fail .InvalidReply }
-            } else {
-                let .Ok(decoded) = try reader.decode<RawTextChunk>() else { fail .InvalidReply }
-                chunk_raw = .Some(decoded)
-            }
-        } else if (try reader.skip_value()).is_err() { fail .InvalidReply }
+            decode_chunk_field(mut reader, cursor, last_sequence, mut chunk_raw, mut chunk_text)?
+        } else { skip_field(mut reader)? }
     }
     if !reader.at_end() { fail .InvalidReply }
     let .Some(next_cursor) = cursor else { fail .InvalidReply }
     if next_cursor.sequence <= last_sequence { return .Stale }
     if has_event == has_chunk { fail .InvalidReply }
     if has_event { return .Event { cursor: next_cursor, raw: event_raw } }
-    let .Some(raw) = move chunk_raw else { fail .InvalidReply }
+    let raw = match move chunk_raw { .Some(decoded) => decoded, .None => record<RawTextChunk>(chunk_text)? }
     .Chunk { cursor: next_cursor, raw }
 }
 

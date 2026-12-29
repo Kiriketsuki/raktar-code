@@ -27,7 +27,9 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     value: raktar_view.VariableField, changed: bool) {
     let row = form.variables[i]
     let active = changed && editing_variable(form, i)
-    let pending = waiting(row, confirmed)
+    // A matching name alone cannot transfer a draft value or a pending write to another row.
+    let new_target = row.id != confirmed.id && form.editing == .Some(.Name(i))
+    let pending = !new_target && waiting(row, confirmed)
     let stale = row.ticket != NO_WRITE && row.sent_rev < confirmed.confirmed_rev
     let adjacent = form.relabel == .Some(i)
     if active && !pending {
@@ -36,7 +38,7 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     }
     let retain = active || row.dirty || pending || (adjacent && !stale)
     let newly_stored = value.redacted && !row.reference && form.lists.variables[i].value.is_empty()
-    if !retain || newly_stored {
+    if new_target || !retain || newly_stored {
         form.lists.variables[i] = value.clone()
         form.variables[i] = RowDraft { id: confirmed.id }
         if adjacent {

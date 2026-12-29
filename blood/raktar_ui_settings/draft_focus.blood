@@ -29,6 +29,12 @@ priv fn follow_rows(mut s: Settings, part: Part, positions: Vec<Option<u64>>) {
         end_edit(mut s.form)
         return
     }
+    // A stored name can lock during typing. Enter must not press a nearby button.
+    if field is .Name(_) && s.form.lists.variables[at].redacted {
+        if key == "name-$index" { s.request_focus("value-$at") }
+        end_edit(mut s.form)
+        return
+    }
     s.form.editing = match field {
         .Argument(_) => .Some(.Argument(at)),
         .Name(_) => .Some(.Name(at)),

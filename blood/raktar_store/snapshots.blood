@@ -147,13 +147,11 @@ priv fn page_kind_rows(rows: Vec<ReadModel>, kind: str) -> PageSlice {
     }
     let start = if rows[0].kind == kind { 0u64 } else { lower_bound_kind(rows, kind) }
     let found: Vec<ReadModel> = Vec.with_capacity(rows.len() - start)
-    let done = false
-    for j in start..rows.len() {
-        if rows[j].kind != kind {
-            done = true
-            break
-        }
+    let done = for j in start..rows.len() {
+        if rows[j].kind != kind { break true }
         found.push(rows[j].clone())
+    } else {
+        false
     }
     PageSlice { rows: move found, done }
 }

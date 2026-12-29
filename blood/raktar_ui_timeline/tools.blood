@@ -30,7 +30,7 @@ priv fn add_detail(mut row: Row, name: str, value: std.json.Value) {
     if !text.is_empty() { row.details.push("$name · ${raktar_view.command_text(text)}") }
 }
 
-priv fn tool_row(mut row: Row, tool: raktar_view.ToolRow, src: TimelineSource, index: Option<u64>) {
+priv fn tool_summary(mut row: Row, tool: raktar_view.ToolRow, src: TimelineSource, index: Option<u64>) {
     row.icon = tool_icon(tool)
     row.label = raktar_view.command_text(tool.label)
     if tool.active && !(row.record.status is .Pending | .Waiting) { row.mark = "Active" }
@@ -42,9 +42,18 @@ priv fn tool_row(mut row: Row, tool: raktar_view.ToolRow, src: TimelineSource, i
     if tool.kind is .Command && !text.is_empty() { row.label = raktar_view.command_text(text) }
     if tool.kind is .Request { row.label = "Approval · ${row.label}" }
     read_label(mut row, src, tool)
+}
+
+priv fn tool_row(mut row: Row, tool: raktar_view.ToolRow, state: Timeline, src: TimelineSource,
+    index: Option<u64>, prior: Option<u64>, mut ctx: ProjectContext) {
+    tool_summary(mut row, tool, src, index)
     if !row.open { return }
-    if tool.kind is .Reasoning { row.document = markdown(text, src, false) }
-    else if !text.is_empty() { row.details.push(raktar_view.command_text(text)) }
+    let .Some(i) = index else { return }
+    let item = src.timeline.items[i]
+    let text = item.body.text.clone() ?? ""
+    if tool.kind is .Reasoning {
+        cached_document(mut row, state, src, prior, text, false, mut ctx)
+    } else if !text.is_empty() { row.details.push(raktar_view.command_text(text)) }
     add_detail(mut row, "Input", item.body.input)
     add_detail(mut row, "Output", item.body.output)
     row.files = raktar_view.changed_files(src.timeline.key, item)
@@ -93,7 +102,7 @@ priv fn group_row(mut row: Row, group: raktar_view.ToolGroup, src: TimelineSourc
     let target = all.rows[i]
     let .Tool(tool) = target.kind else { return }
     let last = Row { id: row_id(target), record: target.clone() }
-    tool_row(mut last, tool, src, items.lookup(target.item_id))
+    tool_summary(mut last, tool, src, items.lookup(target.item_id))
     row.label = last.label.clone()
     row.icon = last.icon.clone()
     row.mark = if group.active_item.is_some() { "Active" } else { last.mark.clone() }

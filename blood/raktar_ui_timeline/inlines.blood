@@ -30,7 +30,7 @@ priv fn add_link(mut part: InlineState, mut doc: Document, move link: Link) {
 }
 
 priv fn link_words(mut part: InlineState, mut doc: Document, src: TimelineSource, address: str, words: str) {
-    if part.image_depth == 0 && !part.address.is_some() && destination(src, address, words) is .Some(link) {
+    if part.image_depth == 0 && !part.address.is_some() && destination(mut doc, src, address, words) is .Some(link) {
         add_link(mut part, mut doc, link.clone())
     } else {
         let style = part.style

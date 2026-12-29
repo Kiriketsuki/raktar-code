@@ -240,3 +240,36 @@ test "deleting a full page and inserting boundary keys preserves binary search e
         assert next.lookup("zeta", "z-00") is .Some(r) && r.place == 902
     }
 }
+
+test "page_kind_rows reports done accurately across mixed and boundary pages" {
+    let empty_slice = page_kind_rows([], "beta")
+    assert empty_slice.rows.is_empty() && !empty_slice.done
+
+    let uniform: Vec<ReadModel> = [typed_model("beta", "b-1", 1), typed_model("beta", "b-2", 2)]
+    let all_same = page_kind_rows(uniform, "beta")
+    assert all_same.rows.len() == 2 && !all_same.done
+
+    let mixed: Vec<ReadModel> = [
+        typed_model("alpha", "a-1", 1),
+        typed_model("beta", "b-1", 2),
+        typed_model("beta", "b-2", 3),
+        typed_model("gamma", "g-1", 4),
+    ]
+    let before = page_kind_rows(mixed, "aaa")
+    assert before.rows.is_empty() && before.done
+
+    let early = page_kind_rows(mixed, "alpha")
+    assert early.rows.len() == 1 && early.rows[0].key == "a-1" && early.done
+
+    let middle = page_kind_rows(mixed, "beta")
+    assert middle.rows.len() == 2 && middle.rows[0].key == "b-1" && middle.done
+
+    let gap = page_kind_rows(mixed, "bi")
+    assert gap.rows.is_empty() && gap.done
+
+    let tail = page_kind_rows(mixed, "gamma")
+    assert tail.rows.len() == 1 && tail.rows[0].key == "g-1" && !tail.done
+
+    let after = page_kind_rows(mixed, "omega")
+    assert after.rows.is_empty() && !after.done
+}

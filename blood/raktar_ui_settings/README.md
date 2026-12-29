@@ -46,13 +46,18 @@ After close, keep the screen state. A late refusal can still show a notice.
 Never log a provider request. It can contain a replacement for a sensitive value.
 
 Replies can arrive out of order.
+Earlier replies cannot undo a later confirmed change or overwrite a new edit.
+A successful device save also confirms the appearance mode.
+Each environment keeps its own shortcut revision. A newer set of rules takes precedence over a late shortcut reply.
+
 A successful provider save confirms the full configuration.
+When you return to Providers, the form includes pending argument and variable changes for that environment.
+Later saves keep pending additions and removals. A refusal from an earlier visit cannot discard a new edit.
+The form never shows a pending private replacement on a new visit.
+
 Direct and queued saves can include a pending plain variable edit.
 If either save succeeds first, it confirms that value before the original reply.
 The form keeps a refused Sensitive flag change separate from the confirmed value.
-A successful device save also confirms the appearance mode.
-Earlier replies cannot undo a later confirmed change or overwrite a new edit.
-Each environment keeps its own shortcut revision. A newer set of rules takes precedence over a late shortcut reply.
 
 When a save changes a sensitive value or flag, the screen queues later edits for that provider in that environment.
 After each reply, the screen checks access and builds the next request from the confirmed configuration.
@@ -97,7 +102,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 340 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 393 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

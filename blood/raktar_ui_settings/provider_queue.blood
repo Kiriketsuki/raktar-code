@@ -73,7 +73,9 @@ priv fn rebase_arguments(mut save: ProviderSave, edit: ProviderSave, current: Ag
         apply_arguments(mut lists, mut profile, save.arguments.ticket, save)
     }
     apply_arguments(mut lists, mut profile, edit.arguments.ticket, edit)
-    save.arguments = carried_rows(profile.arguments, edit.arguments)
+    let next = carried_rows(profile.arguments, edit.arguments)
+    keep_removals(mut next, save.arguments)
+    save.arguments = move next
     save.lists.arguments = move lists.arguments
 }
 
@@ -86,6 +88,7 @@ priv fn rebase_variables(mut save: ProviderSave, edit: ProviderSave, current: Ag
     }
     apply_variables(mut lists, mut profile, edit.variables.ticket, edit, false)
     let next = carried_rows(profile.variables, edit.variables)
+    keep_removals(mut next, save.variables)
     save.lists.variables = move lists.variables
     let held: Vec<u64> = []
     save.changed_flags = edit.changed_flags.clone()
@@ -115,6 +118,31 @@ priv fn rebase_write(s: Settings, i: u64, edit: ProviderSave) -> ProviderSave {
     // Keep the rest of this queue in submission order, including replies that refuse a change.
     save.barrier = true
     save
+}
+
+// A queued edit first tracks its own changes. At dispatch it can also carry rows from a previous visit.
+priv fn track_rebased(mut rows: Vec<RowDraft>, mut removed: Vec<u64>, sent: SentRows, rev: u64, args: bool) {
+    for id in sent.removed {
+        if !removed.contains(id) && draft_index(rows, id) is .None { removed.push(id) }
+    }
+    for row in mut rows {
+        if row.dirty || row.ticket != NO_WRITE || !sent.ids.contains(row.id) { continue }
+        if args {
+            row.ticket = sent.ticket
+            row.sent_rev = rev
+        } else if row_at(sent.carried, row.id) is .Some(i) {
+            row.ticket = sent.carried[i].accepted_seq
+            row.sent_rev = sent.carried[i].confirmed_rev
+        }
+    }
+}
+
+priv fn track_released(mut form: ProviderForm, save: ProviderSave) {
+    if save.part == .Arguments {
+        track_rebased(mut form.arguments, mut form.removed_arguments, save.arguments, save.sent_rev, true)
+    } else if save.part == .Variables {
+        track_rebased(mut form.variables, mut form.removed_variables, save.variables, save.sent_rev, false)
+    }
 }
 
 priv fn replacement_allowed(edit: ProviderSave, i: u64) -> bool {
@@ -158,7 +186,10 @@ priv fn release_write(mut s: Settings, mut out: Vec<Request>, target: str, provi
         let .Some(item) = take_at(mut s.deferred, at) else { return }
         if !protect_references(mut s, i, mut item.edit) { continue }
         item.edit = rebase_write(s, i, item.edit)
+        let previous = item.visit != s.visit && s.form.target == item.target
         send_provider(mut s, mut out, i, move item, true)
-        if !out.is_empty() { return }
+        if out.is_empty() { continue }
+        if previous { reconcile_form(mut s, i) }
+        return
     }
 }

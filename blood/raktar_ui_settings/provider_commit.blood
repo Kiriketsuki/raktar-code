@@ -101,9 +101,17 @@ priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: Profi
     lists.variables = move items
 }
 
+priv fn keep_removals(mut sent: SentRows, previous: SentRows) {
+    for id in previous.removed {
+        // A newer server change can keep a row that the earlier request removed.
+        if !sent.ids.contains(id) && !sent.removed.contains(id) { sent.removed.push(id) }
+    }
+}
+
 priv fn carried_rows(rows: Vec<RowVersion>, sent: SentRows) -> SentRows {
-    let next = SentRows { ticket: sent.ticket, removed: sent.removed.clone() }
+    let next = SentRows { ticket: sent.ticket }
     for row in rows { next.ids.push(row.id) }
+    keep_removals(mut next, sent)
     next
 }
 
@@ -117,29 +125,4 @@ priv fn pending_variables(rows: Vec<RowVersion>, earlier: ProviderSave) -> SentR
         if row.accepted_seq == version.accepted_seq { next.carried.push(row) }
     }
     next
-}
-
-priv fn include_pending(mut save: ProviderSave, earlier: ProviderSave, ticket: u64,
-    agent: Agent, current: ProfileRevision) {
-    match earlier.part {
-        .Enabled => { save.enabled = earlier.enabled },
-        .Name => { save.display_name = earlier.display_name.clone() },
-        .Executable => { save.executable = earlier.executable.clone() },
-        .Arguments => {
-            let profile = current.clone()
-            let lists = agent.lists.clone()
-            apply_arguments(mut lists, mut profile, ticket, earlier)
-            save.lists.arguments = move lists.arguments
-            save.arguments = carried_rows(profile.arguments, earlier.arguments)
-        },
-        .Variables => {
-            let profile = current.clone()
-            let lists = agent.lists.clone()
-            apply_variables(mut lists, mut profile, ticket, earlier, true)
-            save.lists.variables = move lists.variables
-            save.variables = pending_variables(profile.variables, earlier)
-            save.held = earlier.held.clone()
-            for id in earlier.private_rows { save.held.push(id) }
-        },
-    }
 }

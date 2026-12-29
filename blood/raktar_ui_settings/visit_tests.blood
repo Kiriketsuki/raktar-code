@@ -1,0 +1,236 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum ReturnPath { Page, Window, Environment }
+
+priv fn revisit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, path: ReturnPath) {
+    let count = app.sent.len()
+    match path {
+        .Page => {
+            click(mut scene, mut app, "basic")
+            click(mut scene, mut app, "providers")
+            assert app.sent.len() == count
+        },
+        .Window => {
+            press(mut scene, mut app, .Escape)
+            assert !app.screen.modal.open && app.sent.len() == count + 1 && app.sent[count].intent == .CloseSettings
+            app.screen.open(opener(), composer(), .Some("local"))
+            redraw(mut scene, mut app)
+        },
+        .Environment => {
+            focus(mut scene, mut app, "environment")
+            choose(mut scene, mut app, "target-second")
+            focus(mut scene, mut app, "environment")
+            choose(mut scene, mut app, "target-local")
+            assert app.sent.len() == count
+        },
+    }
+    assert app.screen.modal.open && app.screen.modal.page == .Providers
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+    assert scene.rect_of(id_of(app, "argument-error")) is .None
+}
+
+priv fn accept_visits(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, early: u64, late: u64, first: bool) {
+    if first { finish(mut scene, mut app, early, .Saved) }
+    finish(mut scene, mut app, late, .Saved)
+    if !first { finish(mut scene, mut app, early, .Saved) }
+}
+
+@derive(Copy, Eq)
+priv enum PreviousSave { Plain, RefusedFlag, FailedQueue }
+
+priv fn visit_pair(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, previous: PreviousSave) {
+    match previous {
+        .Plain => {
+            app.screen.observe([carry_pair()])
+            providers(mut scene, mut app)
+            submit_field(mut scene, mut app, "value-0", "rose-73")
+        },
+        .RefusedFlag => {
+            start_flag(mut scene, mut app)
+            reject_direct_flag(mut scene, mut app)
+        },
+        .FailedQueue => {
+            start_carry(mut scene, mut app)
+            refuse_flag(mut scene, mut app)
+            finish(mut scene, mut app, 2, .Failed("Sibling refused."))
+        },
+    }
+    check_carried_pair(app, 0, "rose-73", "cloud")
+}
+
+priv fn visit_sibling(path: ReturnPath, previous: PreviousSave, key: ui.KeyIn, first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_pair(mut scene, mut app, previous)
+    revisit(mut scene, mut app, path)
+    assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-1", "cloud")
+    let next = app.sent.len()
+    edit(mut scene, mut app, "value-1", "frost")
+    press(mut scene, mut app, key)
+    assert app.sent.len() == next + 1
+    check_carried_pair(app, next, "rose-73", "frost")
+    accept_visits(mut scene, mut app, 0, next, first)
+    verify_direct_pair(mut scene, mut app, "frost")
+}
+
+test "a direct variable edit after a page change keeps both plain edits in either reply order" {
+    visit_sibling(.Page, .Plain, .Enter, false)
+    visit_sibling(.Page, .Plain, .Tab, true)
+}
+
+test "a direct variable edit after reopening keeps both plain edits in either reply order" {
+    visit_sibling(.Window, .Plain, .Tab, false)
+    visit_sibling(.Window, .Plain, .Enter, true)
+}
+
+test "a refused flag stays out of a direct save after leaving and returning to Providers" {
+    visit_sibling(.Page, .RefusedFlag, .Enter, true)
+    visit_sibling(.Page, .RefusedFlag, .Tab, false)
+}
+
+test "a refused flag stays out of a direct save after closing and reopening Settings" {
+    visit_sibling(.Window, .RefusedFlag, .Enter, false)
+    visit_sibling(.Window, .RefusedFlag, .Tab, true)
+}
+
+test "a failed queued edit leaves the pending plain value available on return to Providers" {
+    visit_sibling(.Page, .FailedQueue, .Enter, false)
+    visit_sibling(.Page, .FailedQueue, .Tab, true)
+}
+
+test "a failed queued edit leaves the pending plain value available after reopening Settings" {
+    visit_sibling(.Window, .FailedQueue, .Tab, false)
+    visit_sibling(.Window, .FailedQueue, .Enter, true)
+}
+
+priv fn visit_added_variable(path: ReturnPath, move empty: Outcome, first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_new_orchid(mut scene, mut app, move empty)
+    finish(mut scene, mut app, 2, .Failed("Refused."))
+    revisit(mut scene, mut app, path)
+    let next = app.sent.len()
+    submit_field(mut scene, mut app, "value-0", "snow")
+    assert app.sent.len() == next + 1
+    check_appended_orchid(app, next)
+    accept_visits(mut scene, mut app, 1, next, first)
+    revisit(mut scene, mut app, path)
+    assert speaks(scene, app, "name-1", "ORCHID") && !app.screen.variable_sensitive(1)
+    assert speaks(scene, app, "value-1", "rose-73")
+    let last = app.sent.len()
+    focus(mut scene, mut app, "add-argument")
+    press(mut scene, mut app, .Enter)
+    check_appended_orchid(app, last)
+}
+
+test "a new variable keeps its pending value on return after the empty save succeeded" {
+    visit_added_variable(.Page, .Saved, false)
+    visit_added_variable(.Window, .Saved, true)
+}
+
+test "a new variable keeps its pending value on return after the empty save failed" {
+    visit_added_variable(.Window, .Failed("No empty value."), false)
+    visit_added_variable(.Page, .Failed("No empty value."), true)
+}
+
+priv fn check_remaining_variable(app: Fixture, at: u64, name: str, value: str) {
+    assert app.sent.len() > at && provider_config(app, at).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 1 && config.variables[0].name == name &&
+        config.variables[0].value == .Some(value.clone()) && !config.variables[0].sensitive
+}
+
+priv fn visit_removed_variable(path: ReturnPath, remove_first: bool, first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    let key = if remove_first { "remove-var-0" } else { "remove-var-1" }
+    let name = if remove_first { "LILY" } else { "ORCHID" }
+    let value = if remove_first { "cloud" } else { "dawn" }
+    focus(mut scene, mut app, key)
+    press(mut scene, mut app, .Enter)
+    check_remaining_variable(app, 0, name, value)
+    revisit(mut scene, mut app, path)
+    let next = app.sent.len()
+    submit_field(mut scene, mut app, "value-0", "changed")
+    check_remaining_variable(app, next, name, "changed")
+    accept_visits(mut scene, mut app, 0, next, first)
+    revisit(mut scene, mut app, path)
+    assert speaks(scene, app, "name-0", name) && speaks(scene, app, "value-0", "changed")
+    assert id_of(app, "name-1").is_none()
+    let last = app.sent.len()
+    activate(mut scene, mut app, "add-argument")
+    check_remaining_variable(app, last, name, "changed")
+}
+
+test "a direct save in another visit cannot restore a removed variable" {
+    visit_removed_variable(.Page, false, false)
+    visit_removed_variable(.Window, false, true)
+}
+
+test "after the first variable is removed the next visit edits its surviving sibling by identity" {
+    visit_removed_variable(.Window, true, false)
+    visit_removed_variable(.Page, true, true)
+}
+
+test "an explicit change on return overrides the earlier pending variable value" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_pair(mut scene, mut app, .RefusedFlag)
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "value-0", "rose-73")
+    submit_field(mut scene, mut app, "value-0", "dawn")
+    check_carried_pair(app, 2, "dawn", "cloud")
+    accept_visits(mut scene, mut app, 0, 2, false)
+    revisit(mut scene, mut app, .Window)
+    assert speaks(scene, app, "value-0", "dawn")
+}
+
+test "a pending rename and an explicit new value travel together after reopening" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "name-0", "IRIS")
+    revisit(mut scene, mut app, .Window)
+    submit_field(mut scene, mut app, "value-0", "new")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2 && config.variables[0].name == "IRIS" && config.variables[0].value == .Some("new")
+    accept_visits(mut scene, mut app, 0, 2, false)
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "name-0", "IRIS") && speaks(scene, app, "value-0", "new")
+}
+
+test "moving between environments keeps each pending list at its original destination" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let remote = carry_pair("remote", "other")
+    remote.catalog = server("second").catalog
+    app.screen.observe([carry_pair(), remote])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "rose-73")
+    focus(mut scene, mut app, "environment")
+    choose(mut scene, mut app, "target-second")
+    assert speaks(scene, app, "value-0", "remote")
+    submit_field(mut scene, mut app, "value-1", "away")
+    check_carried_pair(app, 1, "remote", "away")
+    focus(mut scene, mut app, "environment")
+    choose(mut scene, mut app, "target-local")
+    submit_field(mut scene, mut app, "value-1", "snow")
+    check_carried_pair(app, 2, "rose-73", "snow")
+    assert provider_config(app, 2).environment_id == "local"
+    revisit(mut scene, mut app, .Environment)
+    assert speaks(scene, app, "value-0", "rose-73") && speaks(scene, app, "value-1", "snow")
+    accept_visits(mut scene, mut app, 0, 2, false)
+    finish(mut scene, mut app, 1, .Saved)
+    focus(mut scene, mut app, "environment")
+    choose(mut scene, mut app, "target-second")
+    assert speaks(scene, app, "value-0", "remote") && speaks(scene, app, "value-1", "away")
+}

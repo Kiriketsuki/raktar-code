@@ -41,13 +41,15 @@ priv fn update_text(mut form: ProviderForm, agent: Agent, part: Part) {
     if active && !selection_matches(form) { end_edit(mut form) }
 }
 
-priv fn reconcile_form(mut s: Settings, agent: Agent, profile: ProfileRevision) {
+priv fn reconcile_form(mut s: Settings, index: u64) {
+    let agent = s.servers[index].agent
     if !pending_write(s, .Enabled) { s.form.enabled = agent.enabled }
     if !pending_write(s, .Executable) { update_text(mut s.form, agent, .Executable) }
     if !pending_write(s, .Name) { update_text(mut s.form, agent, .Name) }
     let editing = editing_part(s.form)
     let changed = field_changed(s.form)
-    refresh_lists(mut s, agent, profile)
+    let view = visit_snapshot(s, index, s.form.prior_ticket)
+    refresh_lists(mut s, view)
     if editing is .Some(.Arguments) | .Some(.Variables) && !changed && !selection_matches(s.form) {
         end_edit(mut s.form)
     }
@@ -132,8 +134,14 @@ priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, resul
         }
     }
     if same && latest { reconcile_lists(mut s.form, save, error) }
-    if result is .Saved {
-        reconcile_form(mut s, s.servers[i].agent, s.profiles[i])
+    let prior = s.form.prior_ticket
+    let inherited = within_visit_limit(save.arguments, prior) || within_visit_limit(save.variables, prior)
+    if latest && inherited && error is .Some(_) {
+        keep_later_edits(mut s.form, save, profile)
+        reconcile_form(mut s, i)
+        if same { retry_baseline(mut s.form, call.ticket, s.servers[i].agent, profile) }
+    } else if result is .Saved {
+        reconcile_form(mut s, i)
     } else if latest && !pending_write(s, save.part, call.ticket) {
         let agent = s.servers[i].agent
         if save.part == .Enabled { s.form.enabled = agent.enabled }

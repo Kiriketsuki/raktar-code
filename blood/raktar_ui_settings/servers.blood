@@ -146,7 +146,10 @@ pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
             if before == binding_targets(s) && previous[old].bindings == server.bindings { return }
         } else if s.form.target == server_id(server) && connected(server) && can_edit(s, server) &&
             previous[old].agent.provider_id == server.agent.provider_id {
-            reconcile_form(mut s, server.agent, s.profiles[now])
+            let profile = s.profiles[now]
+            s.form.removed_arguments = current_removals(s.form.removed_arguments, profile.arguments, s.revision)
+            s.form.removed_variables = current_removals(s.form.removed_variables, profile.variables, s.revision)
+            reconcile_form(mut s, now)
             return
         }
     }

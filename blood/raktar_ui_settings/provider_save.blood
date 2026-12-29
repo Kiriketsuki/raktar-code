@@ -18,19 +18,11 @@ priv struct ProviderSave {
 }
 
 priv fn provider_base(s: Settings, index: u64, part: Part) -> ProviderSave {
-    let target = server_id(s.servers[index])
-    let agent = s.servers[index].agent
-    let profile = s.profiles[index]
-    let save = ProviderSave { provider_id: agent.provider_id.clone(), part, sent_rev: profile.confirmed_rev,
-        enabled: agent.enabled, display_name: agent.display_name.clone(),
-        executable: agent.executable.clone(), lists: agent.lists.clone() }
-    for call in s.pending {
-        if call.ticket <= profile.latest_seq || call.target != target { continue }
-        let .Provider(earlier) = call.kind else { continue }
-        if earlier.provider_id != agent.provider_id || !current_part(profile, earlier) { continue }
-        include_pending(mut save, earlier, call.ticket, agent, profile)
-    }
-    save
+    let view = provider_snapshot(s, index, s.next)
+    let agent = move view.agent
+    ProviderSave { provider_id: move agent.provider_id, part, sent_rev: view.profile.confirmed_rev,
+        enabled: agent.enabled, display_name: move agent.display_name, executable: move agent.executable,
+        lists: move agent.lists, arguments: move view.arguments, variables: move view.variables, held: move view.held }
 }
 
 priv fn provider_save(s: Settings, index: u64, part: Part, defer_write: bool) -> ProviderSave {
@@ -45,14 +37,16 @@ priv fn provider_save(s: Settings, index: u64, part: Part, defer_write: bool) ->
         .Name => { save.display_name = s.form.name.clone() },
         .Executable => { save.executable = s.form.executable.clone() },
         .Arguments => {
-            save.arguments = SentRows { ticket, removed: s.form.removed_arguments.clone() }
+            let sent = SentRows { ticket, removed: s.form.removed_arguments.clone() }
             save.lists.arguments.clear()
             for i in 0..s.form.arguments.len() {
                 let row = s.form.arguments[i]
                 if defer_write && !row.dirty { continue }
-                save.arguments.ids.push(row.id)
+                sent.ids.push(row.id)
                 save.lists.arguments.push(s.form.lists.arguments[i].clone())
             }
+            keep_removals(mut sent, save.arguments)
+            save.arguments = move sent
         },
         .Variables => submit_variables(mut save, s.form, agent, profile, ticket, defer_write),
     }
@@ -99,6 +93,7 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         sent.ids.push(row.id)
         items.push(move item)
     }
+    keep_removals(mut sent, save.variables)
     save.variables = move sent
     save.lists.variables = move items
     save.held = move held
@@ -107,6 +102,7 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
 priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64) {
     if save.part == .Arguments {
         form.argument_ticket = ticket
+        form.removed_arguments = save.arguments.removed.clone()
         for row in mut form.arguments {
             if !save.arguments.ids.contains(row.id) { continue }
             row.ticket = ticket
@@ -116,6 +112,7 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
     }
     if save.part != .Variables { return }
     form.variable_ticket = ticket
+    form.removed_variables = save.variables.removed.clone()
     for i in 0..form.variables.len() {
         let id = form.variables[i].id
         if !save.variables.ids.contains(id) || save.held.contains(id) { continue }
@@ -199,6 +196,7 @@ priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move i
     // Only the outgoing intent receives a private value. Pending state keeps a sanitized copy.
     save.lists = stored_lists(save.lists)
     if !queued { track_submission(mut s.form, save, item.ticket) }
+    else if item.visit == s.visit && item.target == s.form.target { track_released(mut s.form, save) }
     s.pending.push(Pending { ticket: item.ticket, target: command.environment_id.clone(), visit: item.visit,
         kind: .Provider(move save) })
     out.push(Request { ticket: item.ticket, intent: move intent })

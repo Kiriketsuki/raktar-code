@@ -1,0 +1,251 @@
+namespace raktar_ui_settings
+
+test "a queued save from the prior visit becomes visible when the flag reply releases it" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_carry(mut scene, mut app)
+    revisit(mut scene, mut app, .Page)
+    refuse_flag(mut scene, mut app)
+    assert speaks(scene, app, "value-0", "rose-73") && speaks(scene, app, "value-1", "snow")
+    assert !app.screen.variable_sensitive(0) && scene.rect_of(id_of(app, "variable-error")) is .None
+    submit_field(mut scene, mut app, "value-1", "ice")
+    assert app.sent.len() == 3
+    finish(mut scene, mut app, 2, .Saved)
+    check_carried_pair(app, 3, "rose-73", "ice")
+    accept_visits(mut scene, mut app, 0, 3, false)
+    verify_direct_pair(mut scene, mut app, "ice")
+}
+
+test "a refused queued save after a page change restores only the sibling" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_carry(mut scene, mut app)
+    refuse_flag(mut scene, mut app)
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "value-0", "rose-73") && speaks(scene, app, "value-1", "snow")
+    finish(mut scene, mut app, 2, .Failed("Not saved."))
+    assert speaks(scene, app, "value-0", "rose-73") && speaks(scene, app, "value-1", "cloud")
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+    submit_field(mut scene, mut app, "value-1", "ice")
+    check_carried_pair(app, 3, "rose-73", "ice")
+    accept_visits(mut scene, mut app, 0, 3, false)
+    verify_direct_pair(mut scene, mut app, "ice")
+}
+
+priv fn queue_after_removal(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, args: bool) {
+    let local = carry_pair()
+    local.agent.lists.arguments = ["first", "last"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    let remove = if args { "remove-arg-0" } else { "remove-var-0" }
+    focus(mut scene, mut app, remove)
+    press(mut scene, mut app, .Enter)
+    if args { argument_snapshot(app, 0, ["last"]) }
+    else { check_remaining_variable(app, 0, "LILY", "cloud") }
+    focus(mut scene, mut app, "sensitive-0")
+    press(mut scene, mut app, .Space)
+    revisit(mut scene, mut app, .Page)
+    let field = if args { "arg-0" } else { "value-0" }
+    submit_field(mut scene, mut app, field, "edited")
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Failed("Refused."))
+    if args { argument_snapshot(app, 2, ["edited"]) }
+    else { check_remaining_variable(app, 2, "LILY", "edited") }
+}
+
+test "a queued argument edit on return keeps a removal pending from the first visit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    queue_after_removal(mut scene, mut app, true)
+    accept_visits(mut scene, mut app, 0, 2, false)
+    check_returned_arguments(mut scene, mut app, ["edited"])
+}
+
+test "a released argument save keeps its removal when the first request fails" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    queue_after_removal(mut scene, mut app, true)
+    finish(mut scene, mut app, 0, .Failed("Original removal refused."))
+    focus(mut scene, mut app, "arg-0")
+    assert speaks(scene, app, "arg-0", "edited") && id_of(app, "arg-1").is_none()
+    submit_field(mut scene, mut app, "arg-0", "latest")
+    finish(mut scene, mut app, 2, .Saved)
+    argument_snapshot(app, 3, ["latest"])
+    finish(mut scene, mut app, 3, .Saved)
+    check_returned_arguments(mut scene, mut app, ["latest"])
+}
+
+test "a released variable save keeps its removal when the first request fails" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    queue_after_removal(mut scene, mut app, false)
+    finish(mut scene, mut app, 0, .Failed("Original removal refused."))
+    focus(mut scene, mut app, "value-0")
+    assert speaks(scene, app, "value-0", "edited") && id_of(app, "name-1").is_none()
+    submit_field(mut scene, mut app, "value-0", "latest")
+    finish(mut scene, mut app, 2, .Saved)
+    check_remaining_variable(app, 3, "LILY", "latest")
+    finish(mut scene, mut app, 3, .Saved)
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "value-0", "latest") && id_of(app, "name-1").is_none()
+    activate(mut scene, mut app, "add-argument")
+    check_remaining_variable(app, 4, "LILY", "latest")
+}
+
+test "a released sibling keeps an earlier plain variable visible through the original refusal" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_flag(mut scene, mut app)
+    revisit(mut scene, mut app, .Page)
+    submit_field(mut scene, mut app, "value-1", "snow")
+    refuse_flag(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Failed("Original refused."))
+    assert speaks(scene, app, "value-0", "rose-73") && speaks(scene, app, "value-1", "snow")
+    finish(mut scene, mut app, 2, .Saved)
+    verify_direct_pair(mut scene, mut app)
+}
+
+test "a released sibling keeps a new plain row visible through the original refusal" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_new_orchid(mut scene, mut app, .Failed("Empty refused."))
+    revisit(mut scene, mut app, .Window)
+    submit_field(mut scene, mut app, "value-0", "snow")
+    finish(mut scene, mut app, 2, .Failed("Flag refused."))
+    check_appended_orchid(app, 4)
+    finish(mut scene, mut app, 1, .Failed("Original refused."))
+    assert speaks(scene, app, "value-1", "rose-73") && speaks(scene, app, "name-1", "ORCHID")
+    finish(mut scene, mut app, 4, .Saved)
+    revisit(mut scene, mut app, .Page)
+    activate(mut scene, mut app, "add-argument")
+    check_appended_orchid(app, 5)
+}
+
+test "a released argument save keeps a new argument visible through the original refusal" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = carry_pair()
+    local.agent.lists.arguments = ["first"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-argument")
+    focus(mut scene, mut app, "sensitive-0")
+    press(mut scene, mut app, .Space)
+    revisit(mut scene, mut app, .Page)
+    submit_field(mut scene, mut app, "arg-0", "edited")
+    finish(mut scene, mut app, 1, .Failed("Flag refused."))
+    argument_snapshot(app, 2, ["edited", ""])
+    finish(mut scene, mut app, 0, .Failed("Original refused."))
+    assert !id_of(app, "arg-1").is_none()
+    finish(mut scene, mut app, 2, .Saved)
+    check_returned_arguments(mut scene, mut app, ["edited", ""])
+}
+
+test "two returns and reversed replies preserve the latest pair across three saves" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_pair(mut scene, mut app, .RefusedFlag)
+    revisit(mut scene, mut app, .Page)
+    submit_field(mut scene, mut app, "value-1", "snow")
+    revisit(mut scene, mut app, .Window)
+    assert speaks(scene, app, "value-0", "rose-73") && speaks(scene, app, "value-1", "snow")
+    submit_field(mut scene, mut app, "value-0", "chosen")
+    check_carried_pair(app, 4, "chosen", "snow")
+    finish(mut scene, mut app, 4, .Saved)
+    finish(mut scene, mut app, 2, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    revisit(mut scene, mut app, .Page)
+    activate(mut scene, mut app, "add-argument")
+    check_carried_pair(app, 5, "chosen", "snow")
+}
+
+test "a switch that carries a plain edit can still confirm it after the first request fails" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_pair(mut scene, mut app, .Plain)
+    activate(mut scene, mut app, "enabled")
+    check_carried_pair(app, 1, "rose-73", "cloud")
+    finish(mut scene, mut app, 0, .Failed("Original refused."))
+    revisit(mut scene, mut app, .Page)
+    submit_field(mut scene, mut app, "value-1", "snow")
+    check_carried_pair(app, 2, "rose-73", "snow")
+    accept_visits(mut scene, mut app, 1, 2, false)
+    verify_direct_pair(mut scene, mut app)
+}
+
+test "a switch that carries an argument removal protects the next visit after the original refusal" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_arguments(mut scene, mut app, ["first", "last"])
+    activate(mut scene, mut app, "remove-arg-0")
+    activate(mut scene, mut app, "enabled")
+    argument_snapshot(app, 1, ["last"])
+    finish(mut scene, mut app, 0, .Failed("Earlier removal refused."))
+    revisit(mut scene, mut app, .Page)
+    submit_field(mut scene, mut app, "arg-0", "changed")
+    argument_snapshot(app, 2, ["changed"])
+    accept_visits(mut scene, mut app, 1, 2, false)
+    check_returned_arguments(mut scene, mut app, ["changed"])
+}
+
+priv fn switch_on_return(fail_switch: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_pair(mut scene, mut app, .Plain)
+    revisit(mut scene, mut app, .Page)
+    activate(mut scene, mut app, "enabled")
+    check_carried_pair(app, 1, "rose-73", "cloud")
+    finish(mut scene, mut app, 0, .Failed("Original refused."))
+    assert speaks(scene, app, "value-0", "rose-73")
+    if fail_switch { finish(mut scene, mut app, 1, .Failed("Switch refused.")) }
+    let value = if fail_switch { "dawn" } else { "rose-73" }
+    assert speaks(scene, app, "value-0", value) && scene.rect_of(id_of(app, "variable-error")) is .None
+    submit_field(mut scene, mut app, "value-1", "snow")
+    check_carried_pair(app, 2, value, "snow")
+    finish(mut scene, mut app, 2, .Saved)
+    if !fail_switch { finish(mut scene, mut app, 1, .Saved) }
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "value-0", value) && speaks(scene, app, "value-1", "snow")
+}
+
+test "a switch on return keeps the inherited value eligible after the original refusal" {
+    switch_on_return(false)
+}
+
+test "the inherited value rolls back only after the last request that carries it fails" {
+    switch_on_return(true)
+}
+
+test "a direct variable save on return carries the prior argument removal through its refusal" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = carry_pair()
+    local.agent.lists.arguments = ["first", "last"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "remove-arg-0")
+    revisit(mut scene, mut app, .Window)
+    submit_field(mut scene, mut app, "value-0", "rose-73")
+    argument_snapshot(app, 2, ["last"])
+    finish(mut scene, mut app, 0, .Failed("Original removal refused."))
+    focus(mut scene, mut app, "arg-0")
+    assert speaks(scene, app, "arg-0", "last") && id_of(app, "arg-1").is_none()
+    submit_field(mut scene, mut app, "arg-0", "changed")
+    argument_snapshot(app, 3, ["changed"])
+    check_carried_pair(app, 3, "rose-73", "cloud")
+    accept_visits(mut scene, mut app, 2, 3, false)
+    check_returned_arguments(mut scene, mut app, ["changed"])
+}

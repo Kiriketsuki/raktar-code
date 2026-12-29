@@ -1,0 +1,106 @@
+namespace raktar_ui_settings
+
+// Earlier requests supply row identities and values without changing the confirmed server profile.
+priv struct ProviderSnapshot {
+    agent: Agent,
+    profile: ProfileRevision,
+    arguments: SentRows = SentRows {},
+    variables: SentRows = SentRows {},
+    held: Vec<u64> = [],
+}
+
+priv fn visit_snapshot(s: Settings, index: u64, through: u64) -> ProviderSnapshot {
+    let limit = if can_edit(s, s.servers[index]) { through } else { NO_WRITE }
+    provider_snapshot(s, index, limit)
+}
+
+priv fn within_visit_limit(sent: SentRows, through: u64) -> bool {
+    sent.ticket != NO_WRITE && sent.ticket <= through
+}
+
+priv fn provider_snapshot(s: Settings, index: u64, through: u64) -> ProviderSnapshot {
+    let server = s.servers[index]
+    let profile = s.profiles[index]
+    let view = ProviderSnapshot { agent: server.agent.clone(), profile: profile.clone() }
+    if through == NO_WRITE { return view }
+    let target = server_id(server)
+    let args: Option<u64> = .None
+    let vars: Option<u64> = .None
+    for i in 0..s.pending.len() {
+        let call = s.pending[i]
+        if call.ticket <= profile.latest_seq || call.target != target { continue }
+        let .Provider(save) = call.kind else { continue }
+        if save.provider_id != server.agent.provider_id || save.sent_rev < profile.since { continue }
+        if current_part(profile, save) {
+            match save.part {
+                .Enabled => { view.agent.enabled = save.enabled },
+                .Name => { view.agent.display_name = save.display_name.clone() },
+                .Executable => { view.agent.executable = save.executable.clone() },
+                .Arguments | .Variables => {},
+            }
+        }
+        // A later full request can still confirm a list if the original request fails.
+        if within_visit_limit(save.arguments, through) { args = .Some(i) }
+        if within_visit_limit(save.variables, through) { vars = .Some(i) }
+    }
+    if args is .Some(at) && s.pending[at].kind is .Provider(save) {
+        apply_arguments(mut view.agent.lists, mut view.profile, save.arguments.ticket, save)
+        view.arguments = carried_rows(view.profile.arguments, save.arguments)
+    }
+    if vars is .Some(at) && s.pending[at].kind is .Provider(save) {
+        apply_variables(mut view.agent.lists, mut view.profile, save.variables.ticket, save, true)
+        view.variables = pending_variables(view.profile.variables, save)
+        view.held = save.held.clone()
+        for id in save.private_rows { view.held.push(id) }
+    }
+    view
+}
+
+// A server edit supersedes a pending removal. An echo of an earlier local save does not.
+priv fn current_removals(removed: Vec<u64>, rows: Vec<RowVersion>, revision: u64) -> Vec<u64> {
+    let current: Vec<u64> = []
+    for id in removed {
+        if row_at(rows, id) is .Some(i) && rows[i].confirmed_rev == revision && rows[i].accepted_seq == NO_WRITE {
+            continue
+        }
+        current.push(id)
+    }
+    current
+}
+
+priv fn load_agent(mut s: Settings) {
+    let .Some(i) = selected_server(s) else { return }
+    let server = s.servers[i]
+    if !connected(server) { return }
+    let agent = server.agent
+    let view = visit_snapshot(s, i, s.next)
+    s.form = ProviderForm { target: server_id(server), enabled: agent.enabled, prior_ticket: s.next,
+        name: agent.display_name.clone(), executable: agent.executable.clone(), lists: move view.agent.lists }
+    for row in view.profile.arguments { s.form.arguments.push(RowDraft { id: row.id, stored: true }) }
+    for j in 0..view.profile.variables.len() {
+        s.form.variables.push(RowDraft { id: view.profile.variables[j].id, stored: true,
+            reference: s.form.lists.variables[j].redacted })
+    }
+}
+
+priv fn keep_new_edit(row: RowDraft, source: SentRows, confirmed: Vec<RowVersion>, active: bool) -> bool {
+    if !active && !row.dirty && row.ticket == NO_WRITE { return false }
+    source.ids.contains(row.id) && row_at(confirmed, row.id) is .None
+}
+
+// A new visit can edit a row before the server refuses its original addition.
+priv fn keep_later_edits(mut form: ProviderForm, save: ProviderSave, profile: ProfileRevision) {
+    let changed = field_changed(form)
+    for i in 0..form.arguments.len() {
+        let active = changed && form.editing == .Some(.Argument(i))
+        if keep_new_edit(form.arguments[i], save.arguments, profile.arguments, active) {
+            form.arguments[i].stored = false
+        }
+    }
+    for i in 0..form.variables.len() {
+        let active = changed && editing_variable(form, i)
+        if keep_new_edit(form.variables[i], save.variables, profile.variables, active) {
+            form.variables[i].stored = false
+        }
+    }
+}

@@ -10,6 +10,7 @@ priv enum FormAction { Switch, AddArgument, RemoveArgument(u64), AddVariable, Re
 
 priv struct ProviderForm {
     target: str = "",
+    prior_ticket: u64 = NO_WRITE,
     name: str = "",
     executable: str = "",
     enabled: bool = false,
@@ -58,21 +59,6 @@ priv fn invalid_names(s: Settings) -> Vec<u64> {
         }
     }
     invalid
-}
-
-priv fn load_agent(mut s: Settings) {
-    let .Some(i) = selected_server(s) else { return }
-    let server = s.servers[i]
-    if !connected(server) { return }
-    let agent = server.agent
-    s.form = ProviderForm { target: server_id(server), enabled: agent.enabled,
-        name: agent.display_name.clone(), executable: agent.executable.clone(), lists: agent.lists.clone() }
-    let profile = s.profiles[i]
-    for row in profile.arguments { s.form.arguments.push(RowDraft { id: row.id, stored: true }) }
-    for j in 0..profile.variables.len() {
-        s.form.variables.push(RowDraft { id: profile.variables[j].id, stored: true,
-            reference: agent.lists.variables[j].redacted })
-    }
 }
 
 priv fn stored_lists(lists: raktar_view.ProviderLists) -> raktar_view.ProviderLists {

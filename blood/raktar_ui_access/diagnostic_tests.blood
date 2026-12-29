@@ -475,3 +475,190 @@ test "known codes override both prose and longer value checks" {
         assert public_text(state, message).is_empty()
     }
 }
+
+test "two six digit groups in an assignment protect the entire row and copy" {
+    inspect_marked_code("Code=234567 892345.", "234567892345")
+}
+
+test "a hidden invitation field still protects the name and version" {
+    inspect_marked_code("invitation_code=ABCDEFGH 2345.", "ABCDEFGH2345")
+}
+
+test "assignments and links accept a break at any position in the typed code" {
+    for code in ["234567892345", "ABCDEFGHJKLM", "ABCDEFGH2345"] {
+        for split in 1..CODE_LENGTH {
+            let value = "${code[0..split]} ${code[split..CODE_LENGTH]}"
+            for label in ["Code=", "Code: ", "invitation_code=", "invite = ", "Bearer ", "Authorization: ",
+                "$LAN/join#", "#code=", "$LAN/?code=", "'Code' : "] {
+                let src = failed_entry("$label$value.", code, "v$code")
+                let state = AccessPages.new()
+                let clean = public_entry(state, src.entries[0])
+                assert clean.machine.display_name == "Environment"
+                let .Some(failure) = clean.failure else {
+                    assert false
+                    return
+                }
+                assert failure.server_version is .None && failure.safe_message is .None
+                assert failure.app_version == .Some("0.2.0") && state.known_secrets.is_empty()
+            }
+        }
+    }
+}
+
+test "the Add form and the diagnostic agree on uneven spacing and case" {
+    let gap = std.text.from_scalar(0x00a0)
+    for value in ["abcdef gh2345", "aB-cDE Fg-H23 45", "Abcdefg${gap}h2345", " - ab cd ef g h 2 3 4 5 - "] {
+        let src = fixture(.Environments)
+        let state = opened(src)
+        add(mut state, src, "desk.example", value)
+        let read = start(mut state, src, .Submit)
+        assert state.reply(src, read.ticket, .Card("desk")) is .Some(AccessEffect {
+            intent: .Environment { action: .Join { code: "ABCDEFGH2345", .. }, .. }, ..
+        })
+        inspect_marked_code("Code:$value.", "ABCDEFGH2345")
+    }
+}
+
+test "each uneven assignment contributes its own digest to the entry" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let message = "invitation_code=ABCDEFGH 2345, code: 234567 892345."
+    let app = Demo { source: failed_entry(message, "ABCDEFGH2345", "v234567892345") }
+    let copy = copy_from_scene(mut scene, mut app)
+    let row = content(root(), app.state).child("saved-lab")
+    assert copy.starts_with("Environment\n") && copy.contains("0.2.0") && !copy.contains("2345")
+    assert scene.a11y.speak(row.child("heading").child("title")).contains("Environment")
+    assert !scene.a11y.speak(row.child("facts")).contains("2345") && !displayed(app.state, "2345")
+}
+
+test "a hyphen in a verb does not make the HTTP status private" {
+    let message = "Status code 422 was re-sent by the server."
+    inspect_public_diagnostic(message, message, "422WasReSent")
+}
+
+test "four letter words in a sentence cannot hide a name or version" {
+    let message = "The code must have been reset."
+    inspect_public_diagnostic(message, message, "MustHaveBeen")
+}
+
+test "capital letters and dashes in ordinary code prose keep the message visible" {
+    for message in ["THE CODE MUST HAVE BEEN RESET.", "That code must have been used.",
+        "The code must have been.", "That code must-have been reset.", "This code must be re-sent.",
+        "Status code 429 was re-sent by the server.", "The code was re-sent by the server."] {
+        inspect_message(message, false)
+    }
+}
+
+test "a dash before a longer quoted value cannot expose its prefix as a separate code" {
+    inspect_public_diagnostic("Code: “- SERV-EREA-ST23 West -”", "SERV-EREA-ST23")
+}
+
+test "padding cannot detach a dashed group from its enclosing literal" {
+    for message in ["Code: '- SERV-EREA-ST23 West -'.", "Code: \"- SERV-EREA-ST23 West -\".",
+        "Code: ‘- SERV-EREA-ST23 West -’.", "Code: «- SERV-EREA-ST23 West -».",
+        "Code=[- SERV-EREA-ST23 West -]", "Code: (-- SERV-EREA-ST23 West --).",
+        "Code: { - SERV-EREA-ST23 West - }", "Code: < - SERV-EREA-ST23 West - >",
+        "Code = [“ -- SERV-EREA-ST23 West - ”].", "Code: “North SERV-EREA-ST23 West”."] {
+        inspect_public_diagnostic(message, "SERV-EREA-ST23")
+    }
+}
+
+test "complete padded literals still hide the same code outside the quotes" {
+    for message in ["Code: “- SERV-EREA-ST23 -”", "Code: [- SERV-EREA-ST23 -]", "Code='-- SERVEREA ST23 --'"] {
+        inspect_marked_code(message, "SERVEREAST23")
+    }
+}
+
+test "known digests and session values override plain prose and padding" {
+    let state = AccessPages.new()
+    remember_code(mut state, "MustHaveBeen")
+    remember_code(mut state, "422WasReSent")
+    remember_code(mut state, "ServerEast23")
+    for message in ["The code must have been reset.", "Status code 422 was re-sent by the server.",
+        "Code: “- SERV-EREA-ST23 West -”", "The code has failed. Bearer private",
+        "The code has failed. Authorization: private"] {
+        assert public_text(state, message).is_empty()
+    }
+}
+
+test "a longer outer quote owns the whole nested literal" {
+    for message in ["Code: “[- SERV-EREA-ST23 -] West”.", "Code = ‘(SERV-EREA-ST23) West’.",
+        "Code: «\"SERV-EREA-ST23\" West».", "Code: '- SERV-EREA-ST23 - West -'."] {
+        inspect_public_diagnostic(message, "SERV-EREA-ST23")
+    }
+}
+
+test "the next assignment starts a new value without a comma" {
+    let src = failed_entry("code=234567 892345 invitation_code=ABCDEFGH 2345.", "234567892345", "vABCDEFGH2345")
+    let state = opened(src)
+    local_action(mut state, src, .Details("lab"))
+    let copy = copied_details(mut state, src)
+    assert copy.starts_with("Environment\n") && copy.contains("0.2.0")
+    assert !copy.contains("2345") && !displayed(state, "2345")
+}
+
+test "plain invitation prose with no assigned value remains public" {
+    let message = "The invitation code must have been reset."
+    inspect_public_diagnostic(message, message, "MustHaveBeen")
+}
+
+test "a number and several short words do not form a grouped display" {
+    let message = "The code sent 2345 by me was wrong."
+    inspect_public_diagnostic(message, message, "Sent2345ByMe")
+}
+
+test "an apostrophe inside a word cannot open a quote around a later code" {
+    for message in ["The user's value [abcd-2345-efgh].", "The server’s value (abcd 2345 efgh)."] {
+        inspect_marked_code(message)
+    }
+}
+
+test "a marked code accepts every separator that the form treats as white space" {
+    for point in [0x09u32, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2000, 0x2001,
+        0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028,
+        0x2029, 0x202f, 0x205f, 0x3000, 0xfeff] {
+        let gap = std.text.from_scalar(point)
+        let value = "23456${gap}7892345"
+        assert normalized_code(value) == "234567892345"
+        inspect_marked_code("Code${gap}=${gap}$value.", "234567892345")
+    }
+}
+
+test "a sentence after an assigned code cannot expose an uneven group" {
+    inspect_marked_code("Code=234567 892345 was rejected.", "234567892345")
+    inspect_marked_code("invitation_code=ABCDEFGH 2345 has expired.", "ABCDEFGH2345")
+    inspect_marked_code("Code: ab cdefg hjklm was used.", "ABCDEFGHJKLM")
+}
+
+test "a status field with a number and a verb stays public" {
+    for message in ["HTTP status code: 422 was re-sent by the server.", "Error code = 523 was re-sent.",
+        "Status code: 422 was sent by the server.", "Status code: 422 was re-sent."] {
+        inspect_message(message, false)
+    }
+}
+
+test "a Bearer field accepts the same white space as a code label" {
+    let gap = std.text.from_scalar(0x00a0)
+    inspect_marked_code("Bearer${gap}234567 892345.", "234567892345")
+}
+
+test "the authorization scheme cannot become part of the code" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let src = failed_entry("Authorization: Bearer ABCDEF GHJKLM.", "BearerABCDEF", "vABCDEFGHJKLM")
+    let app = Demo { source: src }
+    let copy = copy_from_scene(mut scene, mut app)
+    let title = content(root(), app.state).child("saved-lab").child("heading").child("title")
+    assert scene.a11y.speak(title).contains("BearerABCDEF")
+    assert copy.starts_with("BearerABCDEF\n") && copy.contains("0.2.0")
+    assert !copy.contains("GHJKLM") && !displayed(app.state, "GHJKLM")
+}
+
+test "a longer padded value leaves a following assignment available" {
+    let src = failed_entry("Code: “- SERV-EREA-ST23 West -”. Code=234567 892345.", "ServerEast23", "v234567892345")
+    let state = opened(src)
+    local_action(mut state, src, .Details("lab"))
+    let copy = copied_details(mut state, src)
+    assert copy.starts_with("ServerEast23\n") && copy.contains("0.2.0")
+    assert !copy.contains("2345") && !displayed(state, "2345")
+}

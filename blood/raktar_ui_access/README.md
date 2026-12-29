@@ -51,10 +51,12 @@ It checks again before it joins because a code can arrive during the card reques
 The page checks each saved environment before it draws the row or copies the details.
 It checks the name, route addresses, app version, server version and error text together.
 A link or a marked value in any field can identify a code in another field.
-The code can follow its label after a space, a colon or an equals sign.
-The check accepts straight quotes, smart quotes, brackets and dashes around a code.
+After a colon or an equals sign, a code can use the same spacing and dashes as the Add form.
+The page also checks codes in quotes or brackets and codes in links and authorization headers.
+After a plain label, the page checks compact codes with digits and codes in three groups of four symbols.
 
 The page checks the whole quoted value before it hides a matching name or version.
+Spaces or dashes inside the quotes do not start a separate value.
 It keeps ordinary status messages and sentences that use the word code.
 The page checks all marked values, even when the first one hides the message.
 The page keeps ordinary counts in parentheses unless a digest or a label identifies a code.
@@ -96,4 +98,4 @@ A late failure still shows a notice. A late success leaves a newer form alone.
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
 The tests use a headless scene and a fake shell.
 Run `blood pkg fetch`, `blood check` and `blood lint --frozen` in the Blood workspace.
-Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 233 }` with fresh stores outside the checkout.
+Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 256 }` with fresh stores outside the checkout.

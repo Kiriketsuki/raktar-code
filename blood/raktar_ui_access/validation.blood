@@ -5,7 +5,9 @@ priv const FIRST_SUPPLEMENTARY: u32 = 0x10000
 priv const CODE_LENGTH: u64 = 12
 priv const CODE_GROUP: u64 = 4
 priv const CODE_DASHES: u64 = 2
+priv const STATUS_DIGITS: u64 = 3
 priv const SESSION_TOKEN_LENGTH: u64 = 43
+priv const BEARER: str = "bearer"
 priv const CODE_CHARS: str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 priv const JOIN_PATH: str = "/join#"
 priv const CODE_FRAGMENT: str = "#code="
@@ -108,7 +110,7 @@ priv fn digit_count(value: str) -> u64 {
     count
 }
 
-priv fn group_breaks(value: str) -> bool {
+priv fn group_breaks(value: str, exact: bool = false) -> bool {
     let symbols = 0u64
     let first = false
     let second = false
@@ -125,7 +127,8 @@ priv fn group_breaks(value: str) -> bool {
             first = true
         } else if symbols == CODE_LENGTH - CODE_GROUP {
             second = true
-        } else { split = true }
+        } else if exact { return false }
+        else { split = true }
     }
     first && second
 }
@@ -170,6 +173,11 @@ priv fn closing_mark(c: u32) -> u32 {
     }
 }
 
+priv fn word_apostrophe(value: str, at: u64, end: u64, c: u32) -> bool {
+    (c == SINGLE_QUOTE || c == '’') && at > 0 && end < value.len() &&
+        std.text.is_ascii_alnum(value.byte(at - 1)) && std.text.is_ascii_alnum(value.byte(end))
+}
+
 priv fn skip_padding(value: str, start: u64) -> u64 {
     let at = start
     while at < value.len() {
@@ -180,21 +188,24 @@ priv fn skip_padding(value: str, start: u64) -> u64 {
     at
 }
 
-// The innermost wrapper bounds the value. A quote before an assignment belongs to the label.
-priv fn marked_start(value: str, offset: u64) -> (u64, u32) {
+priv fn assignment_at(value: str, at: u64) -> bool {
+    at < value.len() && (value.byte(at) == ':' || value.byte(at) == '=')
+}
+
+priv fn space_at(value: str, at: u64) -> bool {
+    at < value.len() && trim_space(std.text.decode_char(value, at).c)
+}
+
+// A closing quote before an assignment belongs to the field name.
+priv fn marked_start(value: str, offset: u64) -> (u64, bool) {
     let at = skip_padding(value, offset)
-    let close = NO_MARK
-    while at < value.len() {
+    let separator = at
+    if at < value.len() {
         let ch = std.text.decode_char(value, at)
-        if ch.c == ':' || ch.c == '=' { close = NO_MARK }
-        else {
-            let mark = closing_mark(ch.c)
-            if mark == NO_MARK { break }
-            close = mark
-        }
-        at = skip_padding(value, at + ch.len)
+        if closing_mark(ch.c) != NO_MARK { separator = skip_padding(value, at + ch.len) }
     }
-    (at, close)
+    if assignment_at(value, separator) { return (skip_padding(value, separator + 1), true) }
+    (at, false)
 }
 
 priv fn token_symbol(b: u8) -> bool {
@@ -220,82 +231,110 @@ priv fn code_end(value: str, start: u64) -> Option<u64> {
     .Some(end)
 }
 
-// A label also occurs in prose. Do not join a status number to the words after it.
-priv fn bare_groups(token: str) -> bool {
-    if token.len() == CODE_LENGTH || token.contains("-") || group_breaks(token) { return true }
-    let letter = false
-    let digit = false
-    for c in token.chars() {
-        if trim_space(c) {
-            letter = false
-            digit = false
-        } else if code_digit(c) { digit = true }
-        else { letter = true }
-        if digit && letter { return true }
-    }
-    false
+// A bare label can be a noun in a sentence. Only a code display supplies its own structure.
+priv fn code_display(token: str, code: str) -> bool {
+    if dashed_code(token) { return true }
+    if digit_count(code) == 0 { return false }
+    token.len() == CODE_LENGTH || group_breaks(token, true)
 }
 
 // A sentence can end inside the quotes. A truncated diagnostic may omit the closing mark.
-priv fn ends_wrapped_value(value: str, start: u64, expected: u32) -> bool {
+priv fn ends_wrapped_value(value: str, start: u64, expected: Vec<u32>) -> bool {
+    let left = expected.len()
     let at = start
-    while at < value.len() {
+    while at < value.len() && left > 0 {
         let ch = std.text.decode_char(value, at)
         let c = ch.c
-        if c == expected { return true }
-        if !trim_space(c) && c != '.' && c != '!' && c != '?' && c != ',' { return false }
+        if c == expected[left - 1] { left -= 1 }
+        else if !code_separator(c) && c != '.' && c != '!' && c != '?' && c != ',' { return false }
         at += ch.len
     }
     true
 }
 
-// A further group can extend an unquoted value. Ordinary words can follow a complete code.
-priv fn continues_value(value: str, start: u64) -> bool {
+// A second assignment is a separate field. Otherwise a following group can extend the value.
+priv fn ends_unquoted_value(value: str, start: u64, assigned: bool, display: bool) -> bool {
+    if !assigned && !display { return false }
     let at = start
+    let continuation = false
     while at < value.len() && token_symbol(value.byte(at)) {
         let b = value.byte(at)
-        if b == '_' || (b >= '0' && b <= '9') { return true }
+        if b == '_' || (b >= '0' && b <= '9') { continuation = true }
         at += 1
     }
-    false
+    !continuation || assignment_at(value, skip_padding(value, at))
 }
 
-priv fn code_at(value: str, offset: u64, close: u32 = NO_MARK, literal: bool = false) -> Option<str> {
-    let (start, expected) = if close == NO_MARK { marked_start(value, offset) }
-        else { (skip_padding(value, offset), close) }
+@derive(Copy, Eq)
+priv enum CodeSource { Label, Field, Wrapped, Literal }
+
+priv fn code_at(value: str, offset: u64, source: CodeSource) -> Option<str> {
+    let (start, assigned) = marked_start(value, offset)
+    let expected: Vec<u32> = []
+    while start < value.len() {
+        let ch = std.text.decode_char(value, start)
+        let mark = closing_mark(ch.c)
+        if mark == NO_MARK { break }
+        expected.push(mark)
+        start = skip_padding(value, start + ch.len)
+    }
     let end = code_end(value, start)?
     let token = value[start..end]
     let code = normalized_code(token)
     if !valid_code(code) { return .None }
     let at = skip_padding(value, end)
-    if expected != NO_MARK {
+    if !expected.is_empty() {
         if !ends_wrapped_value(value, at, expected) { return .None }
-        if close != NO_MARK && !dashed_code(token) && !code_format(token, code, literal) { return .None }
-    } else if !bare_groups(token) || continues_value(value, at) { return .None }
+        if source == .Wrapped || source == .Literal {
+            if !dashed_code(token) && !code_format(token, code, source == .Literal) { return .None }
+        }
+    } else if !ends_unquoted_value(value, at, assigned || source == .Field, code_display(token, code)) {
+        return .None
+    }
     .Some(code)
 }
 
 @derive(Copy, Eq)
-priv enum FieldMarker { Plain, Literal, Code, Private }
+priv enum FieldMarker { Plain, Literal, Code, Private, Status }
+
+// A numeric status field ends after its three digits, before the diagnostic sentence.
+priv fn numeric_status(value: str, offset: u64) -> bool {
+    let (start, assigned) = marked_start(value, offset)
+    let end = start + STATUS_DIGITS
+    if !assigned || end >= value.len() { return false }
+    for at in start..end {
+        let b = value.byte(at)
+        if b < '0' || b > '9' { return false }
+    }
+    if !space_at(value, end) { return false }
+    let next = skip_padding(value, end)
+    next < value.len() && value.byte(next) >= 'a' && value.byte(next) <= 'z'
+}
 
 // A private field stays hidden even when its value is incomplete.
-priv fn field_marker(value: str, start: u64, end: u64) -> FieldMarker {
+priv fn field_marker(value: str, start: u64, end: u64, previous: FieldMarker) -> FieldMarker {
     let last = end
     while last > start && value.byte(last - 1) == '-' { last -= 1 }
     let key = value[start..last]
     let rest = value[end..value.len()]
     if key == "value" || key == "bad" { return .Literal }
+    if key == "status" || key == "error" || key == "http" { return .Status }
+    if previous == .Status && key == "code" && numeric_status(value, end) { return .Plain }
     if key.contains("invitation_code") || key.contains("session_token") ||
         key.contains("session-token") || key.contains("sessiontoken") { return .Private }
-    if key.ends_with("invitation") && rest.starts_with(" code") { return .Private }
-    if key.ends_with("bearer") && (rest.starts_with(" ") || rest.starts_with("\t")) { return .Private }
+    if key == "invitation" && rest.starts_with(" code") &&
+        assignment_at(value, skip_padding(value, end + " code".len())) { return .Private }
+    if key.ends_with(BEARER) && space_at(value, end) { return .Private }
     if key == "secret" || key == "token" || key.ends_with("authorization") {
-        let at = skip_padding(value, end)
-        if at < value.len() && (value.byte(at) == '=' || value.byte(at) == ':') { return .Private }
-        return .Code
+        let (at, assigned) = marked_start(value, end)
+        if !assigned { return .Code }
+        // The Bearer marker owns the payload. Including the scheme would create a second digest.
+        if key.ends_with("authorization") && value[at..value.len()].starts_with(BEARER) &&
+            space_at(value, at + BEARER.len()) { return .Plain }
+        return .Private
     }
     if key == "code" || key == "invite" || key == "invitation" || key == "invitation-code" ||
-        key == "bearer" { return .Code }
+        key == BEARER { return .Code }
     .Plain
 }
 
@@ -303,8 +342,8 @@ priv fn field_marker(value: str, start: u64, end: u64) -> FieldMarker {
 priv fn scan_field(mut found: Set<str>, text: str) -> bool {
     let value = std.text.lower(text)
     let hidden = false
-    let literal = false
-    let wrapped = false
+    let previous: FieldMarker = .Plain
+    let enclosing = NO_MARK
     let at = 0u64
     while at < value.len() {
         let ch = std.text.decode_char(value, at)
@@ -313,26 +352,27 @@ priv fn scan_field(mut found: Set<str>, text: str) -> bool {
         if token_symbol(value.byte(at)) {
             while end < value.len() && token_symbol(value.byte(end)) { end += 1 }
             if end - at >= SESSION_TOKEN_LENGTH { hidden = true }
-            let marker = field_marker(value, at, end)
+            let marker = field_marker(value, at, end, previous)
             if marker == .Private || marker == .Code {
                 if marker == .Private { hidden = true }
-                candidate = code_at(value, end)
-            } else if !wrapped && dashed_code(value[at..end]) && !host_label(value, at, end) {
-                candidate = code_at(value, at)
+                candidate = code_at(value, end, if marker == .Private { .Field } else { .Label })
+            } else if enclosing == NO_MARK && dashed_code(value[at..end]) && !host_label(value, at, end) {
+                candidate = code_at(value, at, .Label)
             }
-            wrapped = false
-            literal = marker == .Literal
-        } else if !trim_space(ch.c) {
+            previous = marker
+        } else if !trim_space(ch.c) && !word_apostrophe(value, at, end, ch.c) {
             let close = closing_mark(ch.c)
-            // Do not retry the first word of a longer quoted value as a bare code.
-            wrapped = close != NO_MARK
             if ch.c == '#' && (value[0..end].ends_with(JOIN_PATH) || value[at..value.len()].starts_with(CODE_FRAGMENT)) {
-                candidate = code_at(value, end)
+                candidate = code_at(value, end, .Field)
                 hidden = true
-            } else if close != NO_MARK {
-                candidate = code_at(value, end, close, literal)
+            } else if ch.c == enclosing {
+                enclosing = NO_MARK
+            } else if enclosing == NO_MARK && close != NO_MARK {
+                // Padding and words inside a quote cannot restart a bare code search.
+                enclosing = close
+                candidate = code_at(value, at, if previous == .Literal { .Literal } else { .Wrapped })
             }
-            literal = literal && (ch.c == ':' || ch.c == '=')
+            if ch.c != ':' && ch.c != '=' { previous = .Plain }
         }
         if candidate is .Some(code) {
             let _ = found.insert(code_digest(code))

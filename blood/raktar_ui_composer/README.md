@@ -79,16 +79,19 @@ A live snapshot replaces the displayed catalog history for its environment.
 A later click takes priority over an earlier reply.
 
 Catalog updates and command replies share no commit cursor.
-An older catalog update can arrive after the reply, even if another client sent the change.
-A matching row alone cannot settle a conflict.
-Confirming the current mode can produce no row at all.
+A newer thread row can replace an older one before delivery.
+The composer can receive only the last row, even when its mode matches the original mode.
+The reply can arrive before or after that row.
 
 Before Send or Steer, the composer requests the selected mode if it differs from the server mode.
 It also requests confirmation after a lost reply or a conflict with an accepted mode.
-If the mode reverses during confirmation, the composer stops the send and keeps the text.
-The next send requires confirmation even without another click.
+If any live row for that thread conflicts with the request, the composer stops the send and keeps the text.
+This rule also applies when the row matches an earlier request.
+A later matching row cannot settle the conflict.
+The next send requires fresh confirmation of the displayed mode, even without another click.
 A rejection keeps the text and the choice for a retry.
-After the server confirms the mode, another send can proceed directly until a new conflict or choice.
+Confirming the current mode can produce no row.
+After confirmation, sends proceed directly until a new conflict or choice.
 
 Stop stays available for an active run with an empty editor while a message awaits its reply.
 
@@ -122,5 +125,5 @@ Keep the original text until the server accepts it or the person can recover it.
 ## Native checks
 
 Use Blood 0.0.23 with the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
-From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 340 }`.
+From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 352 }`.
 The tests use a headless scene and a fake shell.

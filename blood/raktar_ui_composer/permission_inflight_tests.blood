@@ -1,0 +1,313 @@
+namespace raktar_ui_composer
+
+@derive(Copy, Eq)
+priv enum ConflictHistory { Coalesced, Twice, Lost, Queued, MatchAfter, WithReply, Title }
+
+@derive(Copy)
+priv struct InflightCase {
+    priv history: ConflictHistory,
+    priv report: CatalogReport = .Row,
+    priv local: bool = false,
+    priv target: Mode = .AskFirst,
+    priv reversal: Mode = .Unrestricted,
+    priv steer: bool = false,
+    priv visit: bool = false,
+}
+
+priv fn InflightCase.machine_id(trial: InflightCase) -> str {
+    if trial.local { "local" } else { "east" }
+}
+
+priv fn InflightCase.other_thread(trial: InflightCase) -> raktar_view.ThreadKey {
+    if trial.local { thread("east") } else { thread() }
+}
+
+priv fn InflightCase.update(trial: InflightCase) -> CatalogObservation {
+    match trial.report {
+        .Row => .Thread(thread(trial.machine_id())),
+        .Record => .ChangedRecords,
+        .Environment => .Environment(trial.machine_id()),
+        .All => .All,
+    }
+}
+
+priv fn live_mode(mut app: Example, trial: InflightCase, mode: Mode, observation: CatalogObservation) {
+    let index = if trial.local { 0u64 } else { 1u64 }
+    app.src.catalogs[index].threads[0].record.permission_mode = match mode {
+        .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits, .RoutineActions => .RoutineActions,
+        .Unrestricted => .Unrestricted,
+    }
+    app.src.catalogs[index].threads[0].record.updated_at += 1
+    app.state.refresh(app.src, observation)
+}
+
+priv fn choose_inflight(mut scene: ui.Scene<ComposerEvent>, mut app: Example, mode: Mode) {
+    scene.invalidate()
+    settle(mut scene, mut app)
+    click(mut scene, mut app, button("models"))
+    click(mut scene, mut app, option_at(2))
+    for index in 0..app.state.menu.rows.len() {
+        if app.state.menu.rows[index].control != .Mode(mode) { continue }
+        click(mut scene, mut app, option_at(index))
+        assert app.state.face.mode == mode && scene.focused() == field()
+        return
+    }
+    assert false
+}
+
+priv fn checked_permission(trial: InflightCase, request: Vec<ComposerEffect>, expected: Mode, id: str) -> u64 {
+    assert request.len() == 1 && request[0] is .Command { command_id, .. } && command_id == "permission-$id"
+    if trial.local { return expect_local_change(request, expected) }
+    let server = PermissionServer { mode: other_mode(expected) }
+    let ticket = apply_change(mut server, request)
+    assert server.mode == expected
+    ticket
+}
+
+priv fn check_message(app: Example, trial: InflightCase, effects: Vec<ComposerEffect>, id: str, message: str) {
+    assert effects[0] is .Command { command_id, intent: .Dispatch(cmd), .. } && command_id == "create-$id" &&
+        cmd.environment_id == trial.machine_id() &&
+        cmd.body is .SendMessage { thread_id: "t", message_id, text, delivery } && message_id == id && text == message &&
+        ((trial.steer && delivery is .Steer) || (!trial.steer && delivery is .Automatic))
+    assert !effects.slice(1, effects.len()).any({ e => e is .Command { .. } })
+    assert app.state.early() is .Some(row) && row.key == thread(trial.machine_id()) &&
+        row.message_id == id && row.text == message
+    assert saved_text(app.state.book, thread(trial.machine_id())).is_empty() && app.state.text().is_empty()
+}
+
+priv fn finish_message(mut app: Example, trial: InflightCase, effects: Vec<ComposerEffect>, id: str, message: str) {
+    check_message(app, trial, effects, id, message)
+    let done = app.state.reply(app.src, dispatched(effects), .Accepted)
+    assert has_intent(done, .Persist(.RemovePendingText { key: thread(trial.machine_id()), message_id: id.clone() }))
+    assert app.state.early() is .None
+}
+
+priv fn prior_request(mut scene: ui.Scene<ComposerEvent>, mut app: Example, trial: InflightCase,
+    mut server: PermissionServer) {
+    choose_inflight(mut scene, mut app, trial.reversal)
+    let prior = submit_remote(mut scene, mut app, "prior", trial.steer)
+    let ticket = checked_permission(trial, prior, trial.reversal, "prior")
+    if trial.history == .Lost {
+        // The command never reached the server. Its retry will confirm the original mode without a row.
+        choose_inflight(mut scene, mut app, trial.target)
+        let stopped = app.state.reply(app.src, ticket, .Lost)
+        assert !stopped.any({ e => e is .Command { .. } }) && server.mode == trial.target
+    } else {
+        // No catalog row for this command has reached the client yet.
+        server.mode = trial.reversal
+        let sent = app.state.reply(app.src, ticket, .Accepted)
+        finish_message(mut app, trial, sent, "prior", "prior text")
+        let _ = app.state.replace_text(app.src, "hold")
+        choose_inflight(mut scene, mut app, trial.target)
+    }
+    assert app.state.text() == "hold" && app.state.face.mode == trial.target
+}
+
+priv fn start_inflight(mut scene: ui.Scene<ComposerEvent>, mut app: Example, trial: InflightCase,
+    mut server: PermissionServer) -> u64 {
+    if trial.target == .RoutineActions || trial.reversal == .RoutineActions {
+        let index = if trial.local { 0u64 } else { 1u64 }
+        app.src.profiles[index].agents[0].modes.push(.RoutineActions)
+    }
+    if trial.steer { app.src.runs = [run(trial.machine_id())] }
+    live_mode(mut app, trial, server.mode, .All)
+    paint(mut scene, mut app)
+    if trial.history is .Lost | .Queued {
+        prior_request(mut scene, mut app, trial, mut server)
+    } else { choose_inflight(mut scene, mut app, trial.target) }
+    let request = submit_remote(mut scene, mut app, "held", trial.steer)
+    let ticket = checked_permission(trial, request, trial.target, "held")
+    assert saved_text(app.state.book, thread(trial.machine_id())) == "hold" && app.state.text() == "hold"
+    if trial.visit {
+        let _ = app.state.open(app.src, trial.other_thread().route())
+        let _ = app.state.replace_text(app.src, "away")
+    }
+    server.mode = trial.target
+    ticket
+}
+
+// Only the later write is visible. The HTTP reply still describes the earlier commit.
+priv fn reverse_inflight(mut app: Example, trial: InflightCase, mut server: PermissionServer) {
+    assert server.mode == trial.target
+    server.mode = trial.reversal
+    if trial.history == .WithReply {
+        live_mode(mut app, trial, server.mode, .None)
+    } else if trial.history == .Title {
+        let index = if trial.local { 0u64 } else { 1u64 }
+        app.src.catalogs[index].threads[0].record.title = "Updated thread"
+        app.state.refresh(app.src, .ChangedRecords)
+    } else {
+        live_mode(mut app, trial, server.mode, trial.update())
+    }
+    if trial.history == .Twice { live_mode(mut app, trial, server.mode, trial.update()) }
+    if trial.history == .MatchAfter {
+        server.mode = trial.target
+        live_mode(mut app, trial, server.mode, trial.update())
+    }
+}
+
+priv fn retry_inflight(mut scene: ui.Scene<ComposerEvent>, mut app: Example, trial: InflightCase,
+    mut server: PermissionServer) {
+    let displayed = app.state.face.mode
+    let next = submit_remote(mut scene, mut app, "retry", trial.steer)
+    let ticket = checked_permission(trial, next, displayed, "retry")
+    assert app.state.text() == "hold" && saved_text(app.state.book, thread(trial.machine_id())) == "hold"
+    app.state.refresh(app.src, .Thread(trial.other_thread()))
+    server.mode = displayed
+    let sent = app.state.reply(app.src, ticket, .Accepted)
+    assert app.state.face.mode == server.mode
+    finish_message(mut app, trial, sent, "retry", "hold")
+    let _ = app.state.replace_text(app.src, "direct")
+    let direct = submit_remote(mut scene, mut app, "fresh", trial.steer)
+    assert app.state.face.mode == server.mode
+    finish_message(mut app, trial, direct, "fresh", "direct")
+    if trial.visit { assert saved_text(app.state.book, trial.other_thread()) == "away" }
+}
+
+priv fn verify_inflight(trial: InflightCase) -> bool fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let text = if trial.history == .Queued { "prior text" } else { "hold" }
+    let initial = if trial.history is .Lost | .Queued { trial.target } else { trial.reversal }
+    let server = PermissionServer { mode: initial }
+    let app = example(text, true, trial.machine_id())?
+    let ticket = start_inflight(mut scene, mut app, trial, mut server)
+    reverse_inflight(mut app, trial, mut server)
+    let result = app.state.reply(app.src, ticket, .Accepted)
+    let key = thread(trial.machine_id())
+    if trial.visit {
+        assert app.state.text() == "away" && app.state.early() is .None
+        let _ = app.state.open(app.src, key.route())
+    }
+    if result.any({ e => e is .Command { .. } }) {
+        check_message(app, trial, result, "held", "hold")
+        assert server.mode != trial.target || trial.history == .MatchAfter
+        return false
+    }
+    assert has_intent(result, .Persist(.RemovePendingText { key: key.clone(), message_id: "held" }))
+    assert has_notice(result, CHANGED) && app.state.early() is .None
+    assert app.state.text() == "hold" && saved_text(app.state.book, key) == "hold"
+    assert app.state.reply(app.src, ticket, .Accepted).is_empty()
+    retry_inflight(mut scene, mut app, trial, mut server)
+    true
+}
+
+priv const INFLIGHT_CASES: u64 = 48
+
+priv fn paired_trials(trial: InflightCase) -> u64 fails { std.json.Bad } {
+    let passed = 0u64
+    let modes = [Mode.AskFirst, Mode.AcceptEdits, Mode.Unrestricted]
+    for target in modes {
+        for reversal in modes {
+            if target == reversal { continue }
+            let checked = verify_inflight(InflightCase { target, reversal, ..trial })?
+            if checked { passed += 1 }
+        }
+    }
+    passed
+}
+
+priv fn inflight_count(history: ConflictHistory, report: CatalogReport = .Row) -> u64 fails { std.json.Bad } {
+    let passed = 0u64
+    for local in [true, false] {
+        for steer in [true, false] {
+            for visit in [true, false] {
+                passed += paired_trials(InflightCase { history, report, local, steer, visit })?
+            }
+        }
+    }
+    passed
+}
+
+test "a coalesced reversal that repeats the original permission stops a pending send" {
+    let passed = inflight_count(.Coalesced)?
+    assert passed == INFLIGHT_CASES
+}
+
+test "two newer rows with the original permission stop a pending send" {
+    let passed = inflight_count(.Twice)?
+    assert passed == INFLIGHT_CASES
+}
+
+test "a thread update that matches a lost command can reverse the pending confirmation" {
+    let passed = inflight_count(.Lost)?
+    assert passed == INFLIGHT_CASES
+}
+
+test "a changed record that matches a lost command can reverse the pending confirmation" {
+    let passed = inflight_count(.Lost, .Record)?
+    assert passed == INFLIGHT_CASES
+}
+
+test "an environment snapshot that matches a lost command can reverse the pending confirmation" {
+    let passed = inflight_count(.Lost, .Environment)?
+    assert passed == INFLIGHT_CASES
+}
+
+test "a full snapshot that matches a lost command can reverse the pending confirmation" {
+    let passed = inflight_count(.Lost, .All)?
+    assert passed == INFLIGHT_CASES
+}
+
+test "a reversal that matches the oldest pending row still stops a pending send" {
+    let passed = inflight_count(.Queued)?
+    assert passed == INFLIGHT_CASES
+}
+
+test "a matching row cannot clear an earlier conflict on the same command" {
+    let passed = inflight_count(.MatchAfter)?
+    assert passed == INFLIGHT_CASES
+}
+
+test "a changed timestamp supplied with the reply can reveal a coalesced reversal" {
+    let passed = inflight_count(.WithReply)?
+    assert passed == INFLIGHT_CASES
+}
+
+test "a new thread record can carry the original mode even when only the title changes" {
+    let passed = inflight_count(.Title)?
+    assert passed == INFLIGHT_CASES
+}
+
+test "Routine actions needs the same confirmation after each kind of reversal" {
+    for history in [ConflictHistory.Coalesced, .Lost, .Queued] {
+        for local in [true, false] {
+            for steer in [true, false] {
+                let trial = InflightCase { history, local, steer, visit: true, target: .RoutineActions }
+                let held = verify_inflight(trial)?
+                assert held
+                let reverse = InflightCase { target: .AskFirst, reversal: .RoutineActions, ..trial }
+                let stopped = verify_inflight(reverse)?
+                assert stopped
+            }
+        }
+    }
+}
+
+priv fn matching_inflight(trial: InflightCase) fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let server = PermissionServer { mode: trial.target }
+    let app = example("prior text", true, trial.machine_id())?
+    let ticket = start_inflight(mut scene, mut app, trial, mut server)
+    live_mode(mut app, trial, server.mode, trial.update())
+    app.state.refresh(app.src, .Thread(trial.other_thread()))
+    let sent = app.state.reply(app.src, ticket, .Accepted)
+    assert app.state.text() == "away"
+    let _ = app.state.open(app.src, thread(trial.machine_id()).route())
+    assert app.state.face.mode == server.mode && server.mode == trial.target
+    finish_message(mut app, trial, sent, "held", "hold")
+    let _ = app.state.replace_text(app.src, "direct")
+    let direct = submit_remote(mut scene, mut app, "direct", trial.steer)
+    finish_message(mut app, trial, direct, "direct", "direct")
+}
+
+test "a matching observation allows delivery even when a previous permission row is pending" {
+    for report in [CatalogReport.Row, .Record, .Environment, .All] {
+        for local in [true, false] {
+            for steer in [true, false] {
+                matching_inflight(InflightCase { history: .Queued, report, local, steer, visit: true })?
+            }
+        }
+    }
+}

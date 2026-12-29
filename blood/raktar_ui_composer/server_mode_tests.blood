@@ -235,7 +235,7 @@ test "rejection after a title preserves the choice through both earlier rows" {
     for working in [false, true] { rejected_after_rows(true, working)? }
 }
 
-test "the last delayed row with a successful reply cannot cancel the request it predates" {
+test "a conflicting row with the reply requires confirmation before direct sends resume" {
     let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
     defer scene.close()
     let app = example("first", true, "east")?
@@ -244,8 +244,11 @@ test "the last delayed row with a successful reply cannot cancel the request it 
     let ticket = expect_ask(request)
     delayed_ask(mut app)
     app.src.catalogs[1].threads[0].record.permission_mode = .Unrestricted
-    confirm_ask(mut server, mut app, request, false)
+    assert app.state.face.mode == .AskFirst && server.mode == .Unrestricted
+    hold_conflict(mut app, mut server, request, .AskFirst)
     assert app.state.reply(app.src, ticket, .Accepted).is_empty()
+    delayed_ask(mut app)
+    confirm_remote_mode(mut scene, mut app, mut server, .AskFirst, false)
     assert app.state.face.mode == .AskFirst
     let _ = app.state.replace_text(app.src, "fourth")
     let sent = submit_remote(mut scene, mut app, "fourth")

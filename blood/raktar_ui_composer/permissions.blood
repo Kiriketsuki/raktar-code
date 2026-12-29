@@ -1,7 +1,7 @@
 namespace raktar_ui_composer
 
 @derive(Copy, Eq)
-priv enum PermissionObservation { Waiting, Conflict, MatchingRow, Confirmed, Reversed }
+priv enum PermissionObservation { Waiting, MatchingSnapshot, Conflict, Reversed }
 
 // Catalog rows have no command cursor. A row can change the display without proving the order of two writes.
 @derive(Copy, Eq)
@@ -14,6 +14,10 @@ priv struct PermissionRequest {
     priv observation: PermissionObservation = .Waiting,
 }
 
+priv fn PermissionRequest.conflicted(request: PermissionRequest) -> bool {
+    request.observation is .Conflict | .Reversed
+}
+
 // The subscription can trail several accepted commands for the same thread.
 priv struct PermissionOrder {
     priv key: raktar_view.ThreadKey,
@@ -21,7 +25,7 @@ priv struct PermissionOrder {
     priv pending_rows: Vec<Mode> = [],
     priv request: Option<PermissionRequest> = .None,
     priv choice: Option<Mode> = .None,
-    priv late_mode: Option<Mode> = .None,
+    priv last_input: Option<raktar_view.CatalogThread> = .None,
     priv evidence: PermissionEvidence = .Catalog,
 }
 
@@ -81,7 +85,7 @@ priv fn mode_changed(item: Delivery, src: ComposerSource, orders: Vec<Permission
     if item.phase == .Permission {
         return !orders.any({ order =>
             order.key == key && order.request is .Some(request) && request.ticket == item.ticket &&
-                request.observation != .Reversed && (order.choice ?? request.mode) == item.mode
+                !request.conflicted() && (order.choice ?? request.mode) == item.mode
         })
     }
     if current != item.mode && current != original { return true }
@@ -90,25 +94,18 @@ priv fn mode_changed(item: Delivery, src: ComposerSource, orders: Vec<Permission
 
 priv fn request_permission(mut state: Composer, item: Delivery, row: raktar_view.CatalogThread, ticket: u64) {
     let index = permission_index(mut state.permissions, item.pending.key, .Some(thread_mode(row)))
+    state.permissions[index].last_input = .Some(row.clone())
     // The request owns this choice. A click during the request belongs to the next send.
     state.permissions[index].request = .Some(PermissionRequest { ticket, mode: item.mode })
     state.permissions[index].choice = .None
 }
 
-priv fn unconfirmed_change(mut order: PermissionOrder, mode: Mode) {
-    order.evidence = .Uncertain
-    order.late_mode = .Some(mode)
-}
-
 priv fn accept_permission(mut order: PermissionOrder, request: PermissionRequest) {
-    // Without a commit cursor, both snapshots can precede the accepted change.
-    if request.observation is .Conflict | .Reversed {
-        unconfirmed_change(mut order, request.mode)
+    if request.conflicted() {
+        order.evidence = .Uncertain
         return
     }
     order.evidence = .Accepted(request.mode)
-    order.late_mode = .None
-    if request.observation != .Waiting { return }
     // Setting the same mode can produce no row. Waiting for one would hide the next real change.
     if projected_mode(order) != .Some(request.mode) { order.pending_rows.push(request.mode) }
 }
@@ -122,7 +119,7 @@ priv fn permission_reply(mut state: Composer, item: Delivery, reply: Reply) {
         if reply is .Accepted {
             accept_permission(mut order, request)
         } else {
-            if reply is .Lost { unconfirmed_change(mut order, request.mode) }
+            if reply is .Lost { order.evidence = .Uncertain }
             if order.choice is .None { order.choice = .Some(request.mode) }
         }
         return
@@ -130,50 +127,50 @@ priv fn permission_reply(mut state: Composer, item: Delivery, reply: Reply) {
 }
 
 priv fn observe_request(mut order: PermissionOrder, mode: Option<Mode>, snapshot: bool) {
-    if order.late_mode is .Some(previous) && mode == .Some(previous) {
-        order.late_mode = .None
-        // A lone update can belong to the earlier command. A later one can also reverse the pending confirmation.
-        if order.request is .Some(next) && next.observation == .Waiting && next.mode != previous { return }
-    }
-    if order.request is .Some(request) {
-        let seen = request.observation
-        // A delayed row can match the request before the server processes it.
-        let observation: PermissionObservation = if mode == .Some(request.mode) {
-            if snapshot { .Confirmed } else { .MatchingRow }
-        } else if snapshot && (seen is .Confirmed | .Reversed) && order.choice is .None {
-            .Reversed
-        } else { .Conflict }
-        order.request = .Some(PermissionRequest { observation, ..request })
-    } else if order.late_mode is .None && order.choice == mode {
-        order.choice = .None
-    }
+    let .Some(request) = order.request else { return }
+    // A newer row can replace the command row before delivery. Only a fresh request can settle a conflict.
+    if request.conflicted() { return }
+    let observation: PermissionObservation = if mode != .Some(request.mode) {
+        if snapshot && request.observation == .MatchingSnapshot { .Reversed } else { .Conflict }
+    } else if snapshot { .MatchingSnapshot } else { return }
+    order.request = .Some(PermissionRequest { observation, ..request })
 }
 
 priv fn observe_order(mut order: PermissionOrder, src: ComposerSource, observation: CatalogObservation) {
     let id = order.key.environment_id
     let replaces = full_snapshot(observation, id)
     let targeted = observation is .Thread(target) && target == order.key
-    if !replaces && !targeted && !(observation is .ChangedRecords) { return }
+    if !replaces && !targeted && !(observation is .ChangedRecords | .None) { return }
     if !src.catalogs.any({ catalog => catalog.environment.environment_id == id && live_catalog(catalog) }) { return }
-    let mode: Option<Mode> = if thread_for(src, order.key) is .Some(row) { .Some(thread_mode(row)) } else { .None }
+    let input = thread_for(src, order.key)
+    let mode: Option<Mode> = if input is .Some(row) { .Some(thread_mode(row)) } else { .None }
     if !replaces && mode is .None { return }
     let repeated = !replaces && mode == order.catalog
-    // An action can reuse the same input. A live thread update supplies a new observation.
-    if repeated && !targeted { return }
-    // Only a new command reply can settle a conflict. Even a later matching row can predate the command.
+    // Actions can reuse a record. A targeted update is always a live observation, even with identical fields.
+    let reused = repeated && !targeted && order.last_input is .Some(last) &&
+        input is .Some(row) && last.record == row.record
+    if reused { return }
+    if observation is .None {
+        // A presentation change alone must not become a new record on the next action.
+        if repeated && order.last_input is .Some(last) && input is .Some(row) &&
+            last.record.updated_at == row.record.updated_at { order.last_input = move input }
+        return
+    }
+    order.last_input = move input
+    observe_request(mut order, mode, replaces)
     if order.evidence is .Accepted(accepted) && mode != .Some(accepted) { order.evidence = .Uncertain }
+    // Pending rows affect the display only. They cannot establish which client sent a change.
     if repeated { return }
     order.catalog = mode
     if replaces {
         order.pending_rows = []
     } else if !order.pending_rows.is_empty() {
-        // An earlier command can echo the same mode as a newer request or click.
         if mode == .Some(order.pending_rows[0]) {
             order.pending_rows = order.pending_rows.slice(1, order.pending_rows.len())
         }
         return
     }
-    observe_request(mut order, mode, replaces)
+    if order.request is .None && order.choice == mode { order.choice = .None }
 }
 
 priv fn keep_permission(order: PermissionOrder) -> bool {

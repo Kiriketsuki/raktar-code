@@ -330,13 +330,16 @@ test "the lost raise can reach the catalog while the second request waits" {
     let app = example("third", true, "east")?
     let server = PermissionServer { mode: .AskFirst }
     lose_raise(mut scene, mut app, mut server)
-    let request = submit_remote(mut scene, mut app, "retry")
+    let request = submit_remote(mut scene, mut app, "second")
     delayed_open(mut app)
-    confirm_ask(mut server, mut app, request, false)
+    assert app.state.face.mode == .AskFirst && server.mode == .Unrestricted
+    hold_conflict(mut app, mut server, request, .AskFirst)
     delayed_ask(mut app)
+    confirm_remote_mode(mut scene, mut app, mut server, .AskFirst, false)
     let _ = app.state.replace_text(app.src, "fourth")
     let next = submit_remote(mut scene, mut app, "fourth")
     receive_remote(mut server, mut app, next, .AskFirst, "fourth")
+    assert server.delivered == [Mode.AskFirst, .AskFirst]
 }
 
 test "a lost raise and a second rejection cannot discard a newer third mode" {

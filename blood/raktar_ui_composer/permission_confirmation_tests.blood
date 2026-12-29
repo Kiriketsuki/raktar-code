@@ -186,7 +186,17 @@ test "a delayed first commit can reverse the confirmation after reconnect" {
     assert passed == BOTH_MODES_AND_ACTIONS
 }
 
-priv fn isolated_echo(order: ConfirmationOrder, desired: Mode, steer: bool) fails { std.json.Bad } {
+priv fn hold_conflict(mut app: Example, mut server: PermissionServer, request: Vec<ComposerEffect>, desired: Mode) {
+    let ticket = dispatched(request)
+    apply_permission(mut server, request, desired)
+    let held = app.state.reply(app.src, ticket, .Accepted)
+    assert has_notice(held, CHANGED) && !held.any({ effect => effect is .Command { .. } })
+    assert app.state.early() is .None && app.state.text() == "third"
+    assert saved_text(app.state.book, thread("east")) == "third"
+    assert app.state.reply(app.src, ticket, .Accepted).is_empty()
+}
+
+priv fn isolated_conflict(order: ConfirmationOrder, desired: Mode, steer: bool) fails { std.json.Bad } {
     let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
     defer scene.close()
     let initial: Mode = if desired == .AskFirst { .Unrestricted } else { .AskFirst }
@@ -198,17 +208,17 @@ priv fn isolated_echo(order: ConfirmationOrder, desired: Mode, steer: bool) fail
     let next = submit_remote(mut scene, mut app, "second", steer)
     report_mode(mut app, server.mode, .Thread(thread("east")))
     assert app.state.face.mode == initial && app.state.text() == "third"
-    apply_permission(mut server, next, initial)
-    let sent = app.state.reply(app.src, dispatched(next), .Accepted)
-    receive_remote(mut server, mut app, sent, initial, "third", steer)
+    hold_conflict(mut app, mut server, next, initial)
+    report_mode(mut app, server.mode, .Thread(thread("east")))
+    confirm_remote_mode(mut scene, mut app, mut server, initial, steer)
     assert server.delivered == [initial] && saved_text(app.state.book, thread("east")).is_empty()
 }
 
-test "one delayed row alone does not cancel the pending confirmation" {
+test "one conflicting row requires a fresh confirmation even if the server applied the change" {
     for mode in [Mode.AskFirst, Mode.Unrestricted] {
         for steer in [true, false] {
-            isolated_echo(.Repeated, mode, steer)?
-            isolated_echo(.Lost, mode, steer)?
+            isolated_conflict(.Repeated, mode, steer)?
+            isolated_conflict(.Lost, mode, steer)?
         }
     }
 }

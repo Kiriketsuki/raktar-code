@@ -13,6 +13,7 @@ priv struct Paint {
     user_width: f32,
     area: ui.Id,
     epoch: u64,
+    font_sig: u64 = 0,
 }
 
 priv fn scroll_keys<Msg: std.Storable>(mut v: ui.View<Msg>, paint: Paint, send: fn(TimelineEvent) -> Msg) {
@@ -66,7 +67,8 @@ priv fn history<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, paint: 
 }
 
 priv fn rows<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, paint: Paint,
-    send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> (), mut hint: LinkHint) {
+    send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> (), mut hint: LinkHint,
+    mut stats: DrawLayoutStats) {
     history(mut v, state, paint, send)
     if state.rows.is_empty() && !state.active {
         label(mut v, "empty", "Send a message to start this thread.", paint.p.muted)
@@ -78,8 +80,11 @@ priv fn rows<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, paint: Pai
         }
         let box = ui.Box { gap: GAP, align: if row.heading == "You" { .End } else { .Start } }
         v.col(row.id, box) { mut v =>
-            if row.record.kind is .Message(message) { message_view(mut v, state, row, message, paint, send, mut hint) }
-            else { activity_view(mut v, state, row, paint, send, mut hint) }
+            if row.record.kind is .Message(message) {
+                message_view(mut v, state, row, message, paint, send, mut hint, mut stats)
+            } else {
+                activity_view(mut v, state, row, paint, send, mut hint, mut stats)
+            }
         }
     }
     if state.sync_visible.is_some() { label(mut v, "sync", "Syncing this thread", paint.p.muted) }
@@ -114,7 +119,7 @@ priv fn top_wheel<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, send:
 }
 
 priv fn surface<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, left: f32, paint: Paint,
-    send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> ()) {
+    send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> (), mut stats: DrawLayoutStats) {
     let p = paint.p
     v.stack("surface", ui.Box.fill()) { mut v =>
         let hint = LinkHint { target: state.view.hint_target }
@@ -123,7 +128,7 @@ priv fn surface<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, left: f
             |request| send(.Scroll { epoch: state.epoch, request }), |mut v| {
                 v.col("margin", ui.Box { pad }) { mut v =>
                     v.col("column", ui.Box { w: .Fixed(paint.width), gap: PAD }) { mut v =>
-                        rows(mut v, state, paint, send, request, mut hint)
+                        rows(mut v, state, paint, send, request, mut hint, mut stats)
                     }
                 }
             })
@@ -132,19 +137,30 @@ priv fn surface<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, left: f
     }
 }
 
-pub fn timeline_with_requests<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Timeline, width: f32,
-    p: raktar_ui_base.Palette, send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> ()) {
+priv fn draw_timeline<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Timeline, width: f32,
+    p: raktar_ui_base.Palette, send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> (),
+    mut stats: DrawLayoutStats) {
     if state.key is .None { return }
     let layout = raktar_view.timeline_layout(ui.nonneg_f32(v.width()).to_u64(), ui.nonneg_f32(width).to_u64())
     let area = scroll_area(v.scope_id().child(key))
-    let paint = Paint { p, width: layout.width.to_f32(), user_width: layout.user_width.to_f32(), area, epoch: state.epoch }
+    let sig = if state.rows.any({ row => !row.document.blocks.is_empty() }) { font_signature(mut v) } else { 0 }
+    let paint = Paint {
+        p, width: layout.width.to_f32(), user_width: layout.user_width.to_f32(),
+        area, epoch: state.epoch, font_sig: sig,
+    }
     v.col(key, ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         header(mut v, state, p, send)
-        surface(mut v, state, layout.left.to_f32(), paint, send, request)
+        surface(mut v, state, layout.left.to_f32(), paint, send, request, mut stats)
         if state.memory.follow.show_end_control() {
             button(mut v, "end", "Scroll to end", paint, .End(state.epoch), send)
         }
     }
+}
+
+pub fn timeline_with_requests<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Timeline, width: f32,
+    p: raktar_ui_base.Palette, send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> ()) {
+    let stats = DrawLayoutStats {}
+    draw_timeline(mut v, key, state, width, p, send, request, mut stats)
 }
 
 pub fn timeline<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Timeline, width: f32,

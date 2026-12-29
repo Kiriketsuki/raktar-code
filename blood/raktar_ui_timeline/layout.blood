@@ -4,10 +4,13 @@ priv const LIST_INSET: f32 = 14.0
 priv const MAX_INDENT: u64 = 8
 priv const CELL_SPACE: f32 = 16.0
 priv const TITLE_HEIGHT: f32 = 30.0
+priv const FONT_SIG_SEED: u64 = 0x9e3779b97f4a7c15u64
+priv const FONT_SAMPLE: str = "Mi"
 
 pub const ITALIC_FACE: u8 = ui.FACE_USER
 pub const BOLD_ITALIC_FACE: u8 = ui.FACE_USER + 1u8
 
+@derive(Eq)
 priv struct Fragment {
     text: str,
     style: Marks,
@@ -16,11 +19,13 @@ priv struct Fragment {
     link: Option<u64>,
 }
 
+@derive(Eq)
 priv struct Line {
     parts: Vec<Fragment> = [],
     width: f32 = 0.0,
 }
 
+@derive(Eq)
 priv struct BlockLayout {
     lines: Vec<Line> = [],
     height: f32 = 0.0,
@@ -32,9 +37,29 @@ priv struct BlockLayout {
     wrap: bool = true,
 }
 
+@derive(Eq)
 priv struct Layout {
     blocks: Vec<BlockLayout> = [],
     height: f32 = 0.0,
+}
+
+@derive(Copy, Eq)
+priv struct LayoutKey {
+    revision: u64,
+    room_bits: u32,
+    state_rev: u64,
+    font_sig: u64,
+}
+
+priv struct CachedLayout {
+    key: LayoutKey,
+    layout: Layout,
+}
+
+@derive(Copy)
+priv struct DrawLayoutStats {
+    hits: u64 = 0,
+    misses: u64 = 0,
 }
 
 priv fn span_font(style: Marks, kind: BlockKind) -> ui.Font {
@@ -148,7 +173,8 @@ priv fn layout_block<Msg>(mut v: ui.View<Msg>, state: Timeline, row: Row, i: u64
     let key = BlockKey { row: row.id.clone(), block: i }
     let indent = std.num.min(block.indent, MAX_INDENT).to_f32() * LIST_INSET
     let inset = std.f32.min(room * 0.5, indent + if block.quote { LIST_INSET } else { 0.0 })
-    let layout = BlockLayout { room: ui.nonneg_f32(room - inset), inset, wrap: !state.unwrapped.contains(key) }
+    let wrap = state.unwrapped.is_empty() || !state.unwrapped.contains(key)
+    let layout = BlockLayout { room: ui.nonneg_f32(room - inset), inset, wrap }
     if block.kind is .Heading(_) { layout.pitch = TITLE_HEIGHT }
     if block.kind is .Table { table_layout(mut v, mut layout, block, row.document) }
     else if !(block.kind is .Rule) {
@@ -167,8 +193,8 @@ priv fn layout_block<Msg>(mut v: ui.View<Msg>, state: Timeline, row: Row, i: u64
     if block.kind is .Code { layout.height += ACTION_HEIGHT }
     if layout.maximum > 0.0 {
         layout.height += ACTION_HEIGHT
-        for pan in state.pans {
-            if pan.key == key { layout.offset = std.f32.min(pan.offset, layout.maximum) }
+        if !state.pans.is_empty() && state.pans.lookup(key) is .Some(offset) {
+            layout.offset = std.f32.min(offset, layout.maximum)
         }
     }
     layout
@@ -183,4 +209,72 @@ priv fn layout_document<Msg>(mut v: ui.View<Msg>, state: Timeline, row: Row, roo
         layout.blocks.push(move block)
     }
     layout
+}
+
+priv fn mix_measure<Msg>(mut v: ui.View<Msg>, acc: u64, text: str, font: ui.Font) -> u64 {
+    let bits = std.f32.to_bits(v.measure_text(text, font)).to_u64()
+    std.hash.mix64(acc ^ bits)
+}
+
+priv fn font_signature<Msg>(mut v: ui.View<Msg>) -> u64 {
+    let h = FONT_SIG_SEED
+    h = mix_measure(mut v, h, FONT_SAMPLE, raktar_ui_base.font(.Body))
+    h = mix_measure(mut v, h, FONT_SAMPLE, ui.Font.sized(14.0, ui.FACE_BOLD))
+    h = mix_measure(mut v, h, FONT_SAMPLE, ui.Font.sized(14.0, ITALIC_FACE))
+    h = mix_measure(mut v, h, FONT_SAMPLE, ui.Font.sized(14.0, BOLD_ITALIC_FACE))
+    h = mix_measure(mut v, h, FONT_SAMPLE, raktar_ui_base.font(.Code))
+    h = mix_measure(mut v, h, FONT_SAMPLE, ui.Font.sized(20.0, ui.FACE_BOLD))
+    h = mix_measure(mut v, h, FONT_SAMPLE, ui.Font.sized(18.0, ui.FACE_BOLD))
+    mix_measure(mut v, h, FONT_SAMPLE, ui.Font.sized(16.0, ui.FACE_BOLD))
+}
+
+priv fn layout_key(state: Timeline, row: Row, room: f32, font_sig: u64) -> LayoutKey {
+    let state_rev = if state.layout_state_rev.is_empty() { 0 }
+        else { state.layout_state_rev.lookup_str(row.id) ?? 0 }
+    LayoutKey {
+        revision: row.revision,
+        room_bits: std.f32.to_bits(ui.nonneg_f32(room)),
+        state_rev,
+        font_sig,
+    }
+}
+
+priv fn row_layout_room(state: Timeline, row: Row, width: f32, user_width: f32) -> Option<f32> {
+    if row.document.blocks.is_empty() { return .None }
+    match row.record.kind {
+        .Waiting(_) => .None,
+        .Message(message) => {
+            if message.agent.is_some() && !row.open { return .None }
+            if message.empty_response { return .None }
+            if state.selection is .Some(selection) && selection.revision == row.revision { return .None }
+            let user = message.role is .User && message.agent is .None
+            let span = if user { user_width } else { width }
+            let inset = if user { PAD } else { 0.0 }
+            .Some(ui.nonneg_f32(span - 2.0 * inset))
+        },
+        _ => .Some(ui.nonneg_f32(width)),
+    }
+}
+
+priv fn sync_layouts<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, root: ui.Id) {
+    let .Some(column) = scene.rect_of(folder(root)) else { return }
+    if !state.rows.any({ row => !row.document.blocks.is_empty() }) { return }
+    let col_w = ui.nonneg_f32(column.w).to_u64()
+    let dims = raktar_view.timeline_layout(
+        raktar_view.TIMELINE_NARROW_WIDTH,
+        col_w.saturating_add(2 * raktar_view.TIMELINE_MARGIN),
+    )
+    let width = dims.width.to_f32()
+    let user_width = dims.user_width.to_f32()
+    let sig = font_signature(mut scene.slab.v)
+    for i in 0..state.rows.len() {
+        let row = state.rows[i]
+        let .Some(room) = row_layout_room(state, row, width, user_width) else { continue }
+        let key = layout_key(state, row, room, sig)
+        if state.layouts.get_view_str(row.id) is .Some(cached) && cached.key == key { continue }
+        let computed = layout_document(mut scene.slab.v, state, row, room)
+        let id = row.id.clone()
+        state.layout_computes = state.layout_computes.wrapping_add(1)
+        state.layouts.insert(move id, CachedLayout { key, layout: move computed })
+    }
 }

@@ -87,6 +87,7 @@ pub fn Timeline.sync_scroll<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, 
     observe_press(mut state, scene, root)
     let focus_changed = observe_focus(mut state, scene, root)
     let changed = measure(mut state, scene, root)
+    sync_layouts(mut state, mut scene, root)
     if changed || focus_changed { scene.invalidate() }
     changed || focus_changed
 }

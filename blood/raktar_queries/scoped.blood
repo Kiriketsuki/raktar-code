@@ -43,14 +43,14 @@ priv fn thread_view(cursor: raktar_store.Cursor, move record: Option<raktar_mess
 }
 
 priv fn thread_rows(mut view: Projections, kind: raktar_messages.ReadModelKind, id: str,
-    move rows: Vec<raktar_store.ReadModel>) fails { QueryError } {
+    move rows: Vec<raktar_store.ReadModel>, by_id: Map<str, u64>) fails { QueryError } {
     for row in move rows {
         if row.thread_id is .Some(owner) && owner != id { continue }
         let value = decode_row(row, kind)?
         match move value {
             .Run(r) => if r.thread_id == id { view.runs.push(move r) },
             .Attempt(a) => {
-                if owns_run(view.runs, id, a.run_id) { view.attempts.push(move a) }
+                if owns_run(view.runs, by_id, id, a.run_id) { view.attempts.push(move a) }
                 else if row.thread_id.is_some() { fail .InvalidRecord }
             },
             .ActivityItem(i) => if i.thread_id == id { view.items.push(move i) },
@@ -64,18 +64,23 @@ pub fn snapshot_thread(snapshot: raktar_store.Snapshot, thread_id: str) -> Proje
     let id = id_value(thread_id)?
     let head = lookup_snapshot(snapshot, .Thread, id)?
     let view = thread_view(head.cursor, head.value)?
+    let by_id = Map.new<str, u64>()
     for kind in thread_kinds() {
-        thread_rows(mut view, kind, id, snapshot.records(std.Name.name(kind)))?
+        thread_rows(mut view, kind, id, snapshot.records(std.Name.name(kind)), by_id)?
+        if kind is .Run { by_id = run_index(view.runs) }
     }
-    checked_view(move view)?
+    checked_view(move view, by_id)?
 }
 
 pub fn store_thread<S: ?Discard + StoreReader>(mut store: S, thread_id: str) -> Projections fails { QueryError } {
     let id = id_value(thread_id)?
     let stable = stable_rows(mut store, .Some(id.clone()))?
     let view = thread_view(stable.cursor, move stable.thread)?
+    let by_id = Map.new<str, u64>()
     for group in move stable.groups {
-        thread_rows(mut view, group.kind, id, move group.rows)?
+        let kind = group.kind
+        thread_rows(mut view, kind, id, move group.rows, by_id)?
+        if kind is .Run { by_id = run_index(view.runs) }
     }
-    checked_view(move view)?
+    checked_view(move view, by_id)?
 }

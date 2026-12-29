@@ -49,8 +49,8 @@ priv fn decode_row(row: raktar_store.ReadModel, kind: raktar_messages.ReadModelK
     move value
 }
 
-priv fn collect_rows(mut view: Projections, kind: raktar_messages.ReadModelKind, move rows: Vec<raktar_store.ReadModel>)
-    fails { QueryError } {
+priv fn collect_rows(mut view: Projections, kind: raktar_messages.ReadModelKind,
+    move rows: Vec<raktar_store.ReadModel>, by_id: Map<str, u64>) fails { QueryError } {
     if kind is .KeyboardBinding | .KeyboardBindingProblem {
         rows.sort_by { a, b => a.place.cmp(b.place) }
     }
@@ -61,7 +61,7 @@ priv fn collect_rows(mut view: Projections, kind: raktar_messages.ReadModelKind,
             .Thread(t) => view.threads.push(move t),
             .Run(r) => view.runs.push(move r),
             .Attempt(a) => {
-                if row.thread_id is .Some(id) && !owns_run(view.runs, id, a.run_id) { fail .InvalidRecord }
+                if row.thread_id is .Some(id) && !owns_run(view.runs, by_id, id, a.run_id) { fail .InvalidRecord }
                 view.attempts.push(move a)
             },
             .ActivityItem(i) => view.items.push(move i),
@@ -81,9 +81,9 @@ priv fn collect_rows(mut view: Projections, kind: raktar_messages.ReadModelKind,
     }
 }
 
-priv fn owns_run(runs: Vec<raktar_messages.RunRecord>, thread: str, run: str) -> bool {
-    for r in runs { if r.run_id == run { return r.thread_id == thread } }
-    false
+priv fn owns_run(runs: Vec<raktar_messages.RunRecord>, by_id: Map<str, u64>, thread: str, run: str) -> bool {
+    let .Some(owner) = by_id.lookup(run) else { return false }
+    runs[owner].thread_id == thread
 }
 
 priv fn run_index(runs: Vec<raktar_messages.RunRecord>) -> Map<str, u64> {
@@ -92,8 +92,7 @@ priv fn run_index(runs: Vec<raktar_messages.RunRecord>) -> Map<str, u64> {
     move index
 }
 
-priv fn checked_view(move view: Projections) -> Projections fails { QueryError } {
-    let by_id = run_index(view.runs)
+priv fn checked_view(move view: Projections, by_id: Map<str, u64>) -> Projections fails { QueryError } {
     for item in view.items {
         let .Some(id) = item.run_id else { continue }
         let owner = by_id.lookup(id) ?? fail QueryError.InvalidRecord
@@ -102,20 +101,75 @@ priv fn checked_view(move view: Projections) -> Projections fails { QueryError }
     move view
 }
 
+priv struct RowBuckets {
+    projects: Vec<raktar_store.ReadModel> = [],
+    threads: Vec<raktar_store.ReadModel> = [],
+    runs: Vec<raktar_store.ReadModel> = [],
+    attempts: Vec<raktar_store.ReadModel> = [],
+    items: Vec<raktar_store.ReadModel> = [],
+    requests: Vec<raktar_store.ReadModel> = [],
+    settings: Vec<raktar_store.ReadModel> = [],
+    bindings: Vec<raktar_store.ReadModel> = [],
+    binding_problems: Vec<raktar_store.ReadModel> = [],
+    settings_problems: Vec<raktar_store.ReadModel> = [],
+    providers: Vec<raktar_store.ReadModel> = [],
+}
+
+priv fn group_snapshot_rows(move rows: Vec<raktar_store.ReadModel>) -> RowBuckets {
+    let grouped = RowBuckets {}
+    let last_name = ""
+    let last_kind: Option<raktar_messages.ReadModelKind> = .None
+    for row in move rows {
+        if row.kind != last_name {
+            last_name = row.kind.clone()
+            last_kind = std.FromName.from_name(row.kind)
+        }
+        let .Some(kind) = last_kind else { continue }
+        match kind {
+            .Project => grouped.projects.push(move row),
+            .Thread => grouped.threads.push(move row),
+            .Run => grouped.runs.push(move row),
+            .Attempt => grouped.attempts.push(move row),
+            .ActivityItem => grouped.items.push(move row),
+            .Request => grouped.requests.push(move row),
+            .ServerSettings => grouped.settings.push(move row),
+            .KeyboardBinding => grouped.bindings.push(move row),
+            .KeyboardBindingProblem => grouped.binding_problems.push(move row),
+            .SettingsFileProblem => grouped.settings_problems.push(move row),
+            .ProviderConfig => grouped.providers.push(move row),
+        }
+    }
+    move grouped
+}
+
 pub fn read_snapshot(snapshot: raktar_store.Snapshot) -> Projections fails { QueryError } {
     validate_cursor(snapshot.cursor)?
+    let grouped = group_snapshot_rows(snapshot.all_records())
     let view = Projections { cursor: snapshot.cursor }
-    for kind in kinds() {
-        collect_rows(mut view, kind, snapshot.records(std.Name.name(kind)))?
-    }
-    checked_view(move view)?
+    let empty = Map.new<str, u64>()
+    collect_rows(mut view, .Project, move grouped.projects, empty)?
+    collect_rows(mut view, .Thread, move grouped.threads, empty)?
+    collect_rows(mut view, .Run, move grouped.runs, empty)?
+    let by_id = run_index(view.runs)
+    collect_rows(mut view, .Attempt, move grouped.attempts, by_id)?
+    collect_rows(mut view, .ActivityItem, move grouped.items, by_id)?
+    collect_rows(mut view, .Request, move grouped.requests, by_id)?
+    collect_rows(mut view, .ServerSettings, move grouped.settings, by_id)?
+    collect_rows(mut view, .KeyboardBinding, move grouped.bindings, by_id)?
+    collect_rows(mut view, .KeyboardBindingProblem, move grouped.binding_problems, by_id)?
+    collect_rows(mut view, .SettingsFileProblem, move grouped.settings_problems, by_id)?
+    collect_rows(mut view, .ProviderConfig, move grouped.providers, by_id)?
+    checked_view(move view, by_id)?
 }
 
 pub fn read_store<S: ?Discard + StoreReader>(mut store: S) -> Projections fails { QueryError } {
     let stable = stable_rows(mut store, .None)?
     let view = Projections { cursor: stable.cursor }
+    let by_id = Map.new<str, u64>()
     for group in move stable.groups {
-        collect_rows(mut view, group.kind, move group.rows)?
+        let kind = group.kind
+        collect_rows(mut view, kind, move group.rows, by_id)?
+        if kind is .Run { by_id = run_index(view.runs) }
     }
-    checked_view(move view)?
+    checked_view(move view, by_id)?
 }

@@ -103,6 +103,10 @@ priv fn click_ask(mut scene: ui.Scene<ComposerEvent>, mut app: Example) {
 priv fn enter_again(mut scene: ui.Scene<ComposerEvent>, mut app: Example) -> Vec<ComposerEffect> {
     app.effects = []
     press(mut scene, mut app, .Enter)
+    after_send_event(mut app)
+}
+
+priv fn after_send_event(mut app: Example) -> Vec<ComposerEffect> {
     let .Send(revision) = app.effects[0] else {
         assert false
         return []

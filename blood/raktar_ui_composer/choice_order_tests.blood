@@ -1,0 +1,378 @@
+namespace raktar_ui_composer
+
+priv fn held_pair(mut scene: ui.Scene<ComposerEvent>, mut app: Example, working: bool = false) {
+    app.src.catalogs[1].threads[0].record.permission_mode = .AcceptEdits
+    paint(mut scene, mut app)
+    accept_pair(mut app.state, app.src)
+    if working { app.src.runs = [run("east")] }
+    app.state.refresh(app.src, .None)
+    scene.invalidate()
+    settle(mut scene, mut app)
+    assert app.state.face.mode == .Unrestricted && app.state.text() == "third"
+    assert app.src.catalogs[1].threads[0].record.permission_mode == .AcceptEdits
+}
+
+priv fn delayed_ask(mut app: Example) {
+    app.src.catalogs[1].threads[0].record.permission_mode = .AskFirst
+    app.state.refresh(app.src, .Thread(thread("east")))
+}
+
+priv fn delayed_open(mut app: Example) {
+    app.src.catalogs[1].threads[0].record.permission_mode = .Unrestricted
+    app.state.refresh(app.src, .Thread(thread("east")))
+}
+
+priv fn expect_remote_text(effects: Vec<ComposerEffect>, working: bool = false) {
+    assert effects[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "east" &&
+        cmd.body is .SendMessage { thread_id: "t", text: "third", delivery, .. } &&
+        ((working && delivery is .Steer) || (!working && delivery is .Automatic))
+    assert !effects.any({ item => item is .Command { intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SetThreadPermissionMode { .. } })
+}
+
+priv fn require_remote_ask(mut app: Example, effects: Vec<ComposerEffect>, working: bool = false) {
+    let ticket = expect_ask(effects)
+    assert effects.len() == 1 && effects[0] is .Command { intent: .Dispatch(cmd), .. } &&
+        cmd.environment_id == "east" && cmd.body is .SetThreadPermissionMode { thread_id: "t", .. }
+    assert app.state.text() == "third" && app.state.face.mode == .AskFirst
+    let sent = app.state.reply(app.src, ticket, .Accepted)
+    expect_remote_text(sent, working)
+    assert app.state.text().is_empty()
+}
+
+test "the first delayed permission row keeps the new Ask first button and menu selection" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("first", true, "east")?
+    held_pair(mut scene, mut app)
+    click_ask(mut scene, mut app)
+    assert accessible_label(scene, button("mode"), "Ask first")
+    delayed_ask(mut app)
+    scene.invalidate()
+    settle(mut scene, mut app)
+    assert accessible_label(scene, button("mode"), "Ask first") && scene.focused() == field()
+    click(mut scene, mut app, button("mode"))
+    assert app.state.menu.rows[0].selected && app.state.menu.rows[0].control == .Mode(.AskFirst)
+    assert !app.state.menu.rows[2].selected
+}
+
+test "Enter after a delayed matching row sends the remote text under Ask first" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("first", true, "east")?
+    held_pair(mut scene, mut app)
+    click_ask(mut scene, mut app)
+    delayed_ask(mut app)
+    scene.invalidate()
+    settle(mut scene, mut app)
+    let sent = enter_again(mut scene, mut app)
+    expect_remote_text(sent)
+    assert app.state.face.mode == .AskFirst && app.state.text().is_empty()
+}
+
+test "the Steer button keeps the selected permission through either delayed row" {
+    for both in [false, true] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+        defer scene.close()
+        let app = example("first", true, "east")?
+        held_pair(mut scene, mut app, true)
+        click_ask(mut scene, mut app)
+        delayed_ask(mut app)
+        if both { delayed_open(mut app) }
+        scene.invalidate()
+        settle(mut scene, mut app)
+        assert accessible_label(scene, button("primary"), "Steer")
+        app.effects = []
+        click(mut scene, mut app, button("primary"))
+        let effects = after_send_event(mut app)
+        if both { require_remote_ask(mut app, effects, true) } else { expect_remote_text(effects, true) }
+        assert app.state.face.mode == .AskFirst
+    }
+}
+
+test "a click survives delayed rows during a visit to the same thread identifier on another machine" {
+    for both in [false, true] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+        defer scene.close()
+        let app = example("first", true, "east")?
+        held_pair(mut scene, mut app)
+        click_ask(mut scene, mut app)
+        let _ = app.state.open(app.src, thread().route())
+        let _ = app.state.replace_text(app.src, "local")
+        delayed_ask(mut app)
+        if both { delayed_open(mut app) }
+        app.state.refresh(app.src, .Environment("local"))
+        assert app.state.face.mode == .Unrestricted && app.state.text() == "local"
+        let _ = app.state.open(app.src, thread("east").route())
+        scene.invalidate()
+        settle(mut scene, mut app)
+        assert app.state.text() == "third" && accessible_label(scene, button("mode"), "Ask first")
+        let effects = enter_again(mut scene, mut app)
+        if both { require_remote_ask(mut app, effects) } else { expect_remote_text(effects) }
+        assert saved_text(app.state.book, thread()) == "local"
+    }
+}
+
+test "Enter after both delayed rows requests Ask first before sending the remote message" {
+    for working in [false, true] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+        defer scene.close()
+        let app = example("first", true, "east")?
+        held_pair(mut scene, mut app, working)
+        click_ask(mut scene, mut app)
+        delayed_ask(mut app)
+        delayed_open(mut app)
+        scene.invalidate()
+        settle(mut scene, mut app)
+        let effects = enter_again(mut scene, mut app)
+        require_remote_ask(mut app, effects, working)
+    }
+}
+
+test "choosing Ask first between the two delayed rows survives the second row" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("first", true, "east")?
+    held_pair(mut scene, mut app)
+    delayed_ask(mut app)
+    scene.invalidate()
+    settle(mut scene, mut app)
+    click_ask(mut scene, mut app)
+    assert app.state.face.mode == .AskFirst
+    delayed_open(mut app)
+    scene.invalidate()
+    settle(mut scene, mut app)
+    let effects = enter_again(mut scene, mut app)
+    require_remote_ask(mut app, effects)
+}
+
+priv fn third_choice() -> Example fails { std.json.Bad } {
+    let app = example("first", true, "east")?
+    app.src.catalogs[1].threads[0].record.permission_mode = .AcceptEdits
+    app.state.refresh(app.src)
+    accept_pair(mut app.state, app.src)
+    ask_first(mut app.state, app.src)
+    app
+}
+
+test "a failed request before two delayed rows cannot erase the choice on retry" {
+    let app = third_choice()?
+    let request = next_message(mut app.state, app.src, "third")
+    let failed = app.state.reply(app.src, expect_ask(request), .Failed("Denied"))
+    assert !failed.any({ item => item is .Command { .. } })
+    delayed_ask(mut app)
+    delayed_open(mut app)
+    assert app.state.text() == "third" && app.state.face.mode == .AskFirst
+    let retry = next_message(mut app.state, app.src, "retry")
+    require_remote_ask(mut app, retry)
+}
+
+test "a matching row during a failed request cannot consume a later click before the next row" {
+    for before in [true, false] {
+        let app = third_choice()?
+        let request = next_message(mut app.state, app.src, "third")
+        let ticket = expect_ask(request)
+        if before { ask_first(mut app.state, app.src) }
+        delayed_ask(mut app)
+        if !before { ask_first(mut app.state, app.src) }
+        let failed = app.state.reply(app.src, ticket, .Failed("Denied"))
+        assert !failed.any({ item => item is .Command { .. } })
+        delayed_open(mut app)
+        assert app.state.face.mode == .AskFirst && app.state.text() == "third"
+        let retry = next_message(mut app.state, app.src, "retry")
+        require_remote_ask(mut app, retry)
+    }
+}
+
+test "a matching row before rejection cannot retire the choice for the failed send" {
+    let app = third_choice()?
+    let request = next_message(mut app.state, app.src, "third")
+    let ticket = expect_ask(request)
+    delayed_ask(mut app)
+    let failed = app.state.reply(app.src, ticket, .Failed("Denied"))
+    assert !failed.any({ item => item is .Command { .. } })
+    delayed_open(mut app)
+    let retry = next_message(mut app.state, app.src, "retry")
+    require_remote_ask(mut app, retry)
+}
+
+test "a choice during a pending change survives the first row and a late acceptance" {
+    let app = third_choice()?
+    let request = next_message(mut app.state, app.src, "third")
+    let ticket = expect_ask(request)
+    let _ = app.state.replace_text(app.src, "edited")
+    ask_first(mut app.state, app.src)
+    delayed_ask(mut app)
+    let late = app.state.reply(app.src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } })
+    delayed_open(mut app)
+    assert app.state.face.mode == .AskFirst && app.state.text() == "edited"
+    let _ = expect_ask(next_message(mut app.state, app.src, "edited"))
+}
+
+test "a failed permission change after two delayed rows keeps the next message and choice" {
+    let app = third_choice()?
+    delayed_ask(mut app)
+    app.state.refresh(app.src, .None)
+    delayed_open(mut app)
+    let request = next_message(mut app.state, app.src, "third")
+    let failed = app.state.reply(app.src, expect_ask(request), .Failed("Denied"))
+    assert !failed.any({ item => item is .Command { .. } })
+    assert app.state.text() == "third" && app.state.face.mode == .AskFirst
+    let retry = next_message(mut app.state, app.src, "retry")
+    require_remote_ask(mut app, retry)
+}
+
+test "a matching live snapshot or final confirmation releases the explicit choice" {
+    for snapshot in [true, false] {
+        let app = third_choice()?
+        if snapshot {
+            app.src.catalogs[1].threads[0].record.permission_mode = .AskFirst
+            app.state.refresh(app.src, .Environment("east"))
+        } else {
+            delayed_ask(mut app)
+            delayed_open(mut app)
+            delayed_ask(mut app)
+        }
+        assert app.state.face.mode == .AskFirst
+        delayed_open(mut app)
+        assert app.state.face.mode == .Unrestricted
+        expect_remote_text(next_message(mut app.state, app.src, "third"))
+    }
+}
+
+test "a later click on the accepted mode survives a different first live update" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    accept_and_send(mut state, src, ticket)
+    let _ = state.replace_text(src, "next")
+    ask_first(mut state, src)
+    state.refresh(src, .Thread(thread()))
+    assert state.face.mode == .AskFirst
+    let _ = expect_ask(next_message(mut state, src, "next"))
+}
+
+test "an earlier Accept edits reply cannot raise a later Ask first choice on an action" {
+    let src = source()?
+    let state = started(src)
+    let first = waiting_for_mode(mut state, src)
+    accept_and_send(mut state, src, first)
+    let _ = state.replace_text(src, "second")
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AcceptEdits))
+    let second = next_message(mut state, src, "second")
+    assert second[0] is .Command { intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SetThreadPermissionMode { permission_mode: .AcceptEdits, .. }
+    accept_and_send(mut state, src, dispatched(second))
+    ask_first(mut state, src)
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let _ = state.replace_text(src, "third")
+    assert state.face.mode == .AskFirst
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    state.refresh(src, .Thread(thread()))
+    let _ = expect_ask(next_message(mut state, src, "third"))
+}
+
+test "a delayed Accept edits row cannot restore an earlier Unrestricted choice" {
+    let src = source()?
+    let state = started(src)
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AcceptEdits))
+    let first = next_message(mut state, src, "first")
+    accept_and_send(mut state, src, dispatched(first))
+    let _ = state.replace_text(src, "second")
+    accepted_before_update(mut state, src)
+    let _ = state.replace_text(src, "third")
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AcceptEdits))
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    state.refresh(src, .Thread(thread()))
+    assert state.face.mode == .AcceptEdits
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    state.refresh(src, .Thread(thread()))
+    let next = next_message(mut state, src, "third")
+    assert next[0] is .Command { intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SetThreadPermissionMode { permission_mode: .AcceptEdits, .. }
+}
+
+test "a later click can replace the protected choice while permission rows arrive" {
+    let app = third_choice()?
+    delayed_ask(mut app)
+    let _ = act(mut app.state, app.src, .Models)
+    let _ = act(mut app.state, app.src, .Modes)
+    let _ = act(mut app.state, app.src, .Mode(.AcceptEdits))
+    delayed_open(mut app)
+    assert app.state.face.mode == .AcceptEdits
+    let effects = next_message(mut app.state, app.src, "third")
+    assert effects[0] is .Command { intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SetThreadPermissionMode { permission_mode: .AcceptEdits, .. }
+}
+
+test "a title update before or after the matching row cannot confirm the later permission change" {
+    for before in [true, false] {
+        let app = third_choice()?
+        if !before { delayed_ask(mut app) }
+        app.src.catalogs[1].threads[0].record.title = "Third title"
+        app.state.refresh(app.src, .Thread(thread("east")))
+        if before { delayed_ask(mut app) }
+        assert app.state.face.title == "Third title" && app.state.face.mode == .AskFirst
+        delayed_open(mut app)
+        let effects = next_message(mut app.state, app.src, "third")
+        require_remote_ask(mut app, effects)
+    }
+}
+
+test "repeated activity on the first delayed row cannot release the latest click" {
+    let app = example("first", true, "east")?
+    app.src.catalogs[1].threads[0].record.permission_mode = .AcceptEdits
+    app.state.refresh(app.src)
+    three_permissions(mut app.state, app.src)
+    ask_first(mut app.state, app.src)
+    delayed_ask(mut app)
+    for i in 1..4 {
+        app.src.catalogs[1].threads[0].latest_user_message = .Some(i.to_i64())
+        app.state.refresh(app.src, .Thread(thread("east")))
+    }
+    delayed_open(mut app)
+    assert app.state.face.mode == .AskFirst && app.state.text() == "fourth"
+    let _ = expect_ask(next_message(mut app.state, app.src, "fourth"))
+}
+
+test "a title update does not confirm a single outstanding permission change" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let state = started(src)
+    accepted_before_update(mut state, src)
+    ask_first(mut state, src)
+    src.catalogs[0].threads[0].record.title = "Current title"
+    state.refresh(src, .Thread(thread()))
+    assert state.face.mode == .AskFirst && state.face.title == "Current title"
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    state.refresh(src, .Thread(thread()))
+    let _ = expect_ask(next_message(mut state, src, "second"))
+}
+
+test "a different permission before the two replies cannot confirm the last accepted mode" {
+    let app = third_choice()?
+    app.src.catalogs[1].threads[0].record.permission_mode = .RoutineActions
+    app.state.refresh(app.src, .Thread(thread("east")))
+    delayed_ask(mut app)
+    delayed_open(mut app)
+    let effects = next_message(mut app.state, app.src, "third")
+    require_remote_ask(mut app, effects)
+}
+
+test "an earlier change to the same final mode cannot stand in for both accepted changes" {
+    let app = third_choice()?
+    app.src.catalogs[1].threads[0].record.permission_mode = .RoutineActions
+    app.state.refresh(app.src, .Thread(thread("east")))
+    delayed_open(mut app)
+    delayed_ask(mut app)
+    delayed_open(mut app)
+    assert app.state.face.mode == .AskFirst
+    let effects = next_message(mut app.state, app.src, "third")
+    require_remote_ask(mut app, effects)
+}

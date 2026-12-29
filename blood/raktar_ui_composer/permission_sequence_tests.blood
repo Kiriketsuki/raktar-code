@@ -12,7 +12,7 @@ priv fn accept_and_send(mut state: Composer, src: ComposerSource, ticket: u64) {
     let _ = state.reply(src, dispatched(sent), .Accepted)
 }
 
-priv fn request_again(mut state: Composer, src: ComposerSource) -> u64 {
+priv fn accept_pair(mut state: Composer, src: ComposerSource) {
     ask_first(mut state, src)
     let first = expect_ask(next_message(mut state, src, "first"))
     accept_and_send(mut state, src, first)
@@ -24,6 +24,10 @@ priv fn request_again(mut state: Composer, src: ComposerSource) -> u64 {
         command.body is .SetThreadPermissionMode { permission_mode: .Unrestricted, .. }
     accept_and_send(mut state, src, dispatched(second))
     let _ = state.replace_text(src, "third")
+}
+
+priv fn request_again(mut state: Composer, src: ComposerSource) -> u64 {
+    accept_pair(mut state, src)
     ask_first(mut state, src)
     expect_ask(next_message(mut state, src, "third"))
 }

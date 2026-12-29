@@ -86,9 +86,6 @@ priv fn selected_mode(choices: Vec<ThreadMode>, key: raktar_view.ThreadKey, fall
 
 priv fn choose_thread_mode(mut state: Composer, key: raktar_view.ThreadKey, mode: Mode) {
     let sequence = serial(mut state)
-    for order in mut state.permissions {
-        if order.key == key && order.catalog_seq > order.accepted_seq { order.unseen_rows = 0 }
-    }
     for choice in mut state.choices {
         if choice.key == key {
             choice.mode = mode

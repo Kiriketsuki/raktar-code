@@ -2,7 +2,7 @@ namespace raktar_messages
 
 // Stored identifiers and text can predate the limits on new commands.
 priv fn require_text(value: str, field: str) -> () fails { CodecError } {
-    if trim_text(value).is_empty() { fail CodecError.InvalidField(field.clone()) }
+    if !has_text(value) { fail CodecError.InvalidField(field.clone()) }
 }
 
 priv fn validate_sender(maker: Maker, sender: Option<str>) -> () fails { CodecError } {

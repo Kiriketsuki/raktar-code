@@ -1,12 +1,26 @@
 namespace raktar_messages
 
-priv fn validate_event(event: EventEnvelope) -> () fails { CodecError } {
+priv fn validate_event_header(event: EventEnvelope) -> () fails { CodecError } {
     check_version(event.schema_version)?
     require_text(event.event_id, "event_id")?
     require_text(event.stream, "stream")?
     if event.command_id is .Some(id) { require_text(id, "command_id")? }
     if event.run_id is .Some(id) { require_text(id, "run_id")? }
     if event.turn_step_id is .Some(id) { require_text(id, "turn_step_id")? }
+}
+
+priv fn validate_event(event: EventEnvelope) -> () fails { CodecError } {
+    validate_event_header(event)?
+    validate_event_payload(event.payload)?
+}
+
+// Decoded unknown payloads already passed strict object parsing and name matching.
+priv fn validate_decoded_event(event: EventEnvelope) -> () fails { CodecError } {
+    validate_event_header(event)?
+    if event.payload is .Unknown { event_type, .. } {
+        require_text(event_type, "event_type")?
+        return
+    }
     validate_event_payload(event.payload)?
 }
 
@@ -39,8 +53,8 @@ priv fn validate_queue(run: RunRecord) -> () fails { CodecError } {
 
 priv fn validate_extension(name: str, body: str) -> () fails { CodecError } {
     require_text(name, "event_type")?
+    if is_known_event_type(name) { fail .InvalidField("event_type") }
     validate_object(body)?
-    if !decode_payload(name, body)?.is_unknown() { fail .InvalidField("event_type") }
 }
 
 priv fn validate_event_payload(event: DomainEvent) -> () fails { CodecError } {

@@ -33,6 +33,68 @@ priv fn has_gap(page: raktar_store.EventPage, target: ReplayTarget, after_seq: i
     false
 }
 
+priv struct ReplayBudget {
+    cap: u64,
+    stored_used: u64 = 0,
+    bound_used: u64 = 0,
+    exact_used: u64 = 0,
+    exact_mode: bool = false,
+    skipped_bytes: u64 = 0,
+    overheads: Vec<u64> = [],
+    raw_lens: Vec<u64> = [],
+}
+
+priv fn exact_event_bytes(
+    event: raktar_messages.EventEnvelope, overhead: u64, raw_len: u64,
+) -> u64 fails { QueryError } {
+    if raktar_messages.event_payload_expansion_bound(event.payload) == 0 {
+        return overhead + raw_len
+    }
+    let encoded_len = try {
+        raktar_messages.encode_event_payload(event)?.len()
+    } catch {
+        cause => fail QueryError.Codec(cause),
+    }
+    overhead + std.num.max(raw_len, encoded_len)
+}
+
+priv fn exact_prior_bytes(batch: EventBatch, budget: ReplayBudget) -> u64 fails { QueryError } {
+    let total = budget.skipped_bytes
+    for i in 0..batch.events.len() {
+        total += exact_event_bytes(batch.events[i], budget.overheads[i], budget.raw_lens[i])?
+    }
+    total
+}
+
+// Re-encode payloads only when conservative expansion bounds cross the replay cap.
+priv fn consume_budget(
+    mut budget: ReplayBudget, batch: EventBatch, event: raktar_messages.EventEnvelope,
+    overhead: u64, raw_len: u64,
+) -> bool fails { QueryError } {
+    let stored_len = overhead + raw_len
+    if !budget.exact_mode {
+        let bound = raktar_messages.event_payload_expansion_bound(event.payload)
+        if budget.bound_used + stored_len + bound <= budget.cap {
+            budget.stored_used += stored_len
+            budget.bound_used += stored_len + bound
+            if event.payload.is_unknown() {
+                budget.skipped_bytes += stored_len
+            } else {
+                budget.overheads.push(overhead)
+                budget.raw_lens.push(raw_len)
+            }
+            return true
+        }
+        budget.exact_mode = true
+        budget.exact_used = exact_prior_bytes(batch, budget)?
+        if stored_len > budget.cap - budget.exact_used { return false }
+    }
+    let used = exact_event_bytes(event, overhead, raw_len)?
+    if used > budget.cap - budget.exact_used { return false }
+    budget.exact_used += used
+    true
+}
+
 pub fn replay_page(page: raktar_store.EventPage, target: ReplayTarget, after_seq: i64) -> Replay
     fails { QueryError } {
     let cap = window(target)
@@ -44,21 +106,16 @@ pub fn replay_page(page: raktar_store.EventPage, target: ReplayTarget, after_seq
     let batch = EventBatch {
         latest_sequence: page.latest_sequence, replay_boundary: page.replay_boundary, scanned_to: after_seq,
     }
-    let remaining = cap.bytes
+    let budget = ReplayBudget { cap: cap.bytes }
     for row in page.events {
         if row.seq <= after_seq { fail .InvalidRecord }
+        let remaining = budget.cap - (if budget.exact_mode { budget.exact_used } else { budget.stored_used })
         if row.payload.len() > remaining { return .FreshSnapshot }
-        let text = envelope_text(row)?
-        if text.len() > remaining { return .FreshSnapshot }
-        let event = decode_envelope(text)?
-        // An older payload can gain default fields when the codec writes it again.
-        let encoded = try {
-            raktar_messages.encode_event(event)?.len()
-        } catch {
-            cause => fail QueryError.Codec(cause),
-        }
-        if encoded > remaining { return .FreshSnapshot }
-        remaining -= std.num.max(text.len(), encoded)
+        let parts = event_parts(row)?
+        let overhead = raktar_messages.event_envelope_overhead(parts)
+        let event = decode_parts(move parts)?
+        if overhead + row.payload.len() > remaining { return .FreshSnapshot }
+        if !consume_budget(mut budget, batch, event, overhead, row.payload.len())? { return .FreshSnapshot }
         append_event(mut batch, row, move event, .Client)?
     }
     .Updates(move batch)

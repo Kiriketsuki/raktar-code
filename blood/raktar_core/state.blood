@@ -31,6 +31,8 @@ pub struct OpenItem {
     pub run_id: str,
     pub request_id: Option<str>,
     pub item_type: raktar_messages.ActivityItemType,
+    priv text_utf16_len: Option<u64> = .None,
+    priv text_bytes: u64 = 0,
 }
 
 @derive(Eq)
@@ -58,35 +60,61 @@ priv fn project_for(state: CoreState, id: str) -> raktar_messages.ProjectRecord 
     fail missing(.UnknownProject, "The project does not exist.")
 }
 
-priv fn thread_for(state: CoreState, id: str) -> raktar_messages.ThreadRecord fails { DecisionError } {
-    for thread in state.threads {
-        if thread.thread_id == id { return thread.clone() }
+priv fn thread_index_or_unknown(state: CoreState, id: str) -> u64 fails { DecisionError } {
+    for i in 0..state.threads.len() {
+        if state.threads[i].thread_id == id { return i }
     }
     fail missing(.UnknownThread, "The thread does not exist.")
 }
 
+priv fn thread_for(state: CoreState, id: str) -> raktar_messages.ThreadRecord fails { DecisionError } {
+    state.threads[thread_index_or_unknown(state, id)?].clone()
+}
+
+priv fn has_live_thread(state: CoreState, id: str) -> () fails { DecisionError } {
+    let i = thread_index_or_unknown(state, id)?
+    if state.threads[i].deleted_at is .Some(_) { fail missing(.UnknownThread, "The thread does not exist.") }
+}
+
 priv fn live_thread(state: CoreState, id: str) -> raktar_messages.ThreadRecord fails { DecisionError } {
-    let thread = thread_for(state, id)?
-    if thread.deleted_at is .Some(_) { fail missing(.UnknownThread, "The thread does not exist.") }
-    thread
+    let i = thread_index_or_unknown(state, id)?
+    if state.threads[i].deleted_at is .Some(_) { fail missing(.UnknownThread, "The thread does not exist.") }
+    state.threads[i].clone()
+}
+
+priv fn run_index_or_unknown(state: CoreState, id: str) -> u64 fails { DecisionError } {
+    for i in 0..state.runs.len() {
+        if state.runs[i].record.run_id == id { return i }
+    }
+    fail missing(.UnknownRun, "The run does not exist.")
 }
 
 priv fn run_for(state: CoreState, id: str) -> RunSlot fails { DecisionError } {
-    for run in state.runs {
-        if run.record.run_id == id { return run.clone() }
-    }
-    fail missing(.UnknownRun, "The run does not exist.")
+    state.runs[run_index_or_unknown(state, id)?].clone()
 }
 
 pub fn in_flight(status: raktar_messages.RunStatus) -> bool {
     status is .Preparing | .Starting | .Running
 }
 
-pub fn active_run(state: CoreState, thread_id: str) -> Option<RunSlot> {
-    for run in state.runs {
-        if run.record.thread_id == thread_id && in_flight(run.record.status) { return .Some(run.clone()) }
+priv fn active_run_index(state: CoreState, thread_id: str) -> Option<u64> {
+    for i in 0..state.runs.len() {
+        if state.runs[i].record.thread_id == thread_id && in_flight(state.runs[i].record.status) {
+            return .Some(i)
+        }
     }
     .None
+}
+
+priv fn has_active_run(state: CoreState, thread_id: str) -> bool {
+    active_run_index(state, thread_id) is .Some(_)
+}
+
+pub fn active_run(state: CoreState, thread_id: str) -> Option<RunSlot> {
+    match active_run_index(state, thread_id) {
+        .Some(i) => .Some(state.runs[i].clone()),
+        .None => .None,
+    }
 }
 
 priv fn provider_entry(input: DecisionFacts, id: str) -> Option<ProviderFacts> {

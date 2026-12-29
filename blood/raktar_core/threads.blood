@@ -52,12 +52,14 @@ priv fn delete_thread(mut out: DecisionOutcome, id: str, input: DecisionFacts) -
     let thread = thread_for(out.state, id)?
     if thread.deleted_at is .None {
         close_requests(mut out, id, .Closed, input)?
-        let runs = out.state.runs.clone()
-        for slot in runs {
-            if slot.record.thread_id != id { continue }
-            if in_flight(slot.record.status) || slot.record.status == .Queued {
-                finish(mut out, slot, .Cancelled, .None, input)?
+        let runs: Vec<RunSlot> = []
+        for slot in out.state.runs {
+            if slot.record.thread_id == id && (in_flight(slot.record.status) || slot.record.status == .Queued) {
+                runs.push(slot.clone())
             }
+        }
+        for slot in runs {
+            finish(mut out, slot, .Cancelled, .None, input)?
         }
         out.cancellations.push(.ThreadStarts(id.clone()))
         release(mut out, thread, input.now)
@@ -68,14 +70,14 @@ priv fn delete_thread(mut out: DecisionOutcome, id: str, input: DecisionFacts) -
 priv fn change_thread(mut out: DecisionOutcome, body: raktar_messages.CommandBody, input: DecisionFacts) -> () fails { DecisionError } {
     match body {
         .RenameThread { thread_id, title } => {
-            let _ = live_thread(out.state, thread_id)?
+            has_live_thread(out.state, thread_id)?
             let change = raktar_messages.TitleChange { thread_id: thread_id.clone(), title: title.clone() }
-            emit(mut out, .ThreadRenamed(change), input.now)?
+            emit(mut out, .ThreadRenamed(move change), input.now)?
         },
         .SetThreadPermissionMode { thread_id, permission_mode } => {
-            let _ = live_thread(out.state, thread_id)?
+            has_live_thread(out.state, thread_id)?
             let change = raktar_messages.PermissionChange { thread_id: thread_id.clone(), permission_mode }
-            emit(mut out, .ThreadPermissionModeSet(change), input.now)?
+            emit(mut out, .ThreadPermissionModeSet(move change), input.now)?
         },
         .AnswerRequest { thread_id, request_id, decision } => {
             answer_request(mut out, thread_id, request_id, decision, input)?

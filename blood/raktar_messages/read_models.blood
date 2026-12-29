@@ -93,7 +93,7 @@ priv fn validate_change(change: ReadModelChange) -> () fails { CodecError } {
                 require_text(id, "thread_id")?
                 if !matches_thread(record, id) { fail .InvalidField("thread_id") }
             }
-            validate_record(record)?
+            validate_record_fields(record)?
         },
         .Delete { key, thread_id, .. } => {
             require_text(key, "key")?
@@ -104,13 +104,12 @@ priv fn validate_change(change: ReadModelChange) -> () fails { CodecError } {
 
 pub fn encode_record(record: ReadModelRecord) -> str fails { CodecError } {
     validate_record(record)?
-    if record is .ActivityItem(item) { validate_body_data(item.body, RECORD_BODY_DEPTH)? }
     encode_frame(record.clone())
 }
 
 pub fn decode_record(text: str) -> ReadModelRecord fails { CodecError } {
     let record = decode_frame<ReadModelRecord>(text)?
-    validate_record(record)?
+    validate_record_fields(record)?
     record
 }
 

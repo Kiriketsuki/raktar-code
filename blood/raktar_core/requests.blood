@@ -33,7 +33,7 @@ pub fn request_raised(
 }
 
 priv fn pending_request(state: CoreState, id: str, target: str) -> raktar_messages.RequestRecord fails { DecisionError } {
-    let _ = live_thread(state, target)?
+    has_live_thread(state, target)?
     for request in state.pending {
         if request.request_id != id { continue }
         if request.thread_id != target { fail missing(.UnknownRequest, "The request does not exist.") }
@@ -65,11 +65,11 @@ priv fn finish_card(
     mut out: DecisionOutcome, id: str, status: raktar_messages.ActivityItemStatus, input: DecisionFacts,
 ) -> () fails { DecisionError } {
     for row in out.state.open_items {
-        if row.request_id != .Some(id.clone()) { continue }
+        if !(row.request_id is .Some(req_id) && req_id == id) { continue }
         let item = supplied_item(input, row.item_id, row.run_id)?
         item.status = status
         item.updated_at = input.now
-        emit(mut out, .ActivityItemUpdated(item), input.now)?
+        emit(mut out, .ActivityItemUpdated(move item), input.now)?
         return
     }
 }
@@ -78,22 +78,25 @@ priv fn finish_card(
 priv enum RequestEnd { Closed, Stopped, Restart, ConnectionFailed }
 
 priv fn close_requests(mut out: DecisionOutcome, id: str, cause: RequestEnd, input: DecisionFacts) -> () fails { DecisionError } {
+    let matching: Vec<raktar_messages.RequestRecord> = []
+    for request in out.state.pending {
+        if request.thread_id == id { matching.push(request.clone()) }
+    }
+    if matching.is_empty() { return }
     let status: raktar_messages.ActivityItemStatus = match cause {
         .Closed | .Restart => .Cancelled,
         .Stopped => .Interrupted,
         .ConnectionFailed => .Failed,
     }
-    let pending = out.state.pending.clone()
-    for request in move pending {
-        if request.thread_id != id { continue }
+    for request in move matching {
         request.resolved_at = .Some(input.now)
         let key = request.request_id.clone()
         if cause is .Restart | .ConnectionFailed {
             request.status = .Expired
-            emit(mut out, .RequestExpired(request), input.now)?
+            emit(mut out, .RequestExpired(move request), input.now)?
         } else {
             request.status = .Cancelled
-            emit(mut out, .RequestCancelled(request), input.now)?
+            emit(mut out, .RequestCancelled(move request), input.now)?
         }
         finish_card(mut out, key, status, input)?
     }

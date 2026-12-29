@@ -121,7 +121,7 @@ priv fn validate_settings(settings: ServerSettings) -> () fails { CodecError } {
     validate_display_length(trim_text(settings.display_name))?
 }
 
-priv fn validate_record(record: ReadModelRecord) -> () fails { CodecError } {
+priv fn validate_record_fields(record: ReadModelRecord) -> () fails { CodecError } {
     match record {
         .Project(project) => validate_project(project)?,
         .Thread(thread) => validate_thread(thread)?,
@@ -135,5 +135,17 @@ priv fn validate_record(record: ReadModelRecord) -> () fails { CodecError } {
         .SettingsFileProblem(problem) => require_text(problem.message, "message")?,
         // Unreadable saved bindings keep their place until a later version can read them.
         .KeyboardBinding(_) => (),
+    }
+}
+
+pub fn validate_activity_item(item: ActivityItemRecord) -> () fails { CodecError } {
+    validate_activity(item)?
+    validate_body_data(item.body, RECORD_BODY_DEPTH)?
+}
+
+pub fn validate_record(record: ReadModelRecord) -> () fails { CodecError } {
+    match record {
+        .ActivityItem(item) => validate_activity_item(item)?,
+        _ => validate_record_fields(record)?,
     }
 }

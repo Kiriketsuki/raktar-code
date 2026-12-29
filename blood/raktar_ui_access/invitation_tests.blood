@@ -1,0 +1,174 @@
+namespace raktar_ui_access
+
+priv fn create(mut state: AccessPages, src: AccessSource, id: str = "new") {
+    local_action(mut state, src, .Create)
+    let call = start(mut state, src, .Submit)
+    let _ = state.reply(src, call.ticket, .Created { record: invitation(id, src.now), code: EXAMPLE_CODE })
+}
+
+test "the standard grant starts checked with both scope warnings and the network warning" {
+    let src = fixture()
+    let state = opened(src)
+    local_action(mut state, src, .Create)
+    assert state.form.grant.selected == rights()
+    assert displayed(state, raktar_view.MANAGE_WARNING) && displayed(state, raktar_view.OPERATE_WARNING)
+    assert displayed(state, raktar_view.PLAIN_WARNING)
+    for scope in rights() {
+        assert available(state, .Scope(scope.clone()))
+        assert displayed(state, raktar_view.scope_help(scope))
+        local_action(mut state, src, .Scope(scope.clone()))
+    }
+    assert !available(state, .Submit) && displayed(state, "at least one permission")
+    assert !displayed(state, raktar_view.MANAGE_WARNING) && !displayed(state, raktar_view.OPERATE_WARNING)
+    for scope in rights() { assert displayed(state, raktar_view.scope_help(scope)) }
+    for choice in [raktar_view.InvitationPreset.ReadOnly, .Standard] {
+        assert displayed(state, raktar_view.preset_help(choice, src.local))
+    }
+}
+
+test "presets replace manual choices and describe only what the caller can grant" {
+    let src = fixture()
+    src.local.scopes = .Some(["state-read", "sessions-manage"])
+    let state = opened(src)
+    local_action(mut state, src, .Create)
+    assert missing(state, .Scope("providers-configure")) && !displayed(state, "program of your choice")
+    assert displayed(state, "changed file names") && !displayed(state, "Read files inside")
+    local_action(mut state, src, .Preset(.ReadOnly))
+    assert state.form.grant.selected == ["state-read"]
+    local_action(mut state, src, .Scope("state-read"))
+    assert !available(state, .Submit)
+    local_action(mut state, src, .Preset(.Standard))
+    assert state.form.grant.selected == ["state-read", "sessions-manage"]
+}
+
+test "the new invitation trims its label and blocks the whole form during the request" {
+    let src = fixture()
+    let state = opened(src)
+    local_action(mut state, src, .Create)
+    state.edit(src, .Primary, "  Kitchen tablet  ")
+    local_action(mut state, src, .Preset(.ReadOnly))
+    let call = start(mut state, src, .Submit)
+    let .Access { environment_id, action: .CreateInvitation { label, scopes } } = call.intent else {
+        assert false
+        return
+    }
+    assert environment_id == "here" && label == "Kitchen tablet" && scopes == ["state-read", "files-read"]
+    for action in [Action.Field(.Primary), .Preset(.Standard), .Scope("state-read"), .Cancel, .Submit] {
+        assert !available(state, action)
+    }
+    expect_notice(state.reply(src, call.ticket, .Failed(.Timeout)), "reply")
+    assert available(state, .Submit) && state.form.primary.value == "  Kitchen tablet  "
+    assert state.form.grant.selected == scopes
+}
+
+test "the page displays a new invitation before the stream catches up and only while open" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    assert !state.page.expanded && !state.modal()
+    assert displayed(state, "$LAN/join#code=$EXAMPLE_CODE") && displayed(state, raktar_view.PLAIN_WARNING)
+    assert available(state, .CopyLink("new")) && available(state, .CopyCode("new"))
+    src.stream.invitations = [invitation("new", src.now)]
+    state.refresh(src)
+    assert displayed(state, EXAMPLE_CODE)
+    src.page = .Basic
+    state.refresh(src)
+    assert state.panels.is_empty()
+    src.page = .Access
+    state.refresh(src)
+    local_action(mut state, src, .Lists)
+    assert displayed(state, raktar_view.CODE_UNAVAILABLE) && !displayed(state, EXAMPLE_CODE)
+}
+
+test "share choices affect one panel and copying marks only the exact copied value" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    local_action(mut state, src, .Choose(TAIL))
+    assert displayed(state, "$TAIL/join#code=$EXAMPLE_CODE") && !displayed(state, raktar_view.PLAIN_WARNING)
+    let copy = start(mut state, src, .CopyLink("new"))
+    assert copy.intent == .Copy { target: .InvitationLink("new"), text: "$TAIL/join#code=$EXAMPLE_CODE" }
+    assert !displayed(state, "Copied")
+    let _ = state.reply(src, copy.ticket, .Done)
+    assert displayed(state, "Copied") && displayed(state, "Copy code")
+    local_action(mut state, src, .Choose(LOOP))
+    assert !displayed(state, "Copied") && !displayed(state, raktar_view.PLAIN_WARNING)
+    let code = start(mut state, src, .CopyCode("new"))
+    assert code.intent == .Copy { target: .InvitationCode("new"), text: EXAMPLE_CODE }
+    let _ = state.reply(src, code.ticket, .Done)
+    src.now += 1_999
+    state.refresh(src)
+    assert displayed(state, "Copied") && displayed(state, "Copy link")
+    src.now += 1
+    state.refresh(src)
+    assert !displayed(state, "Copied")
+}
+
+test "a failed copy reveals only the current value and never puts the code in its notice" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    let copy = start(mut state, src, .CopyLink("new"))
+    expect_notice(state.reply(src, copy.ticket, .Failed(.Clipboard)), "copy")
+    assert state.modal() && displayed(state, "$LAN/join#code=$EXAMPLE_CODE")
+    src.now += LATER
+    state.refresh(src)
+    assert !state.modal() && !displayed(state, EXAMPLE_CODE)
+}
+
+test "a local loopback invitation and a remote invitation offer only a code" {
+    for remote_view in [true, false] {
+        let src = fixture()
+        if !remote_view { src.exposure.running = .Some(.Loopback) }
+        let state = opened(src)
+        if remote_view { local_action(mut state, src, .Pick("lab")) }
+        local_action(mut state, src, .Create)
+        assert !displayed(state, raktar_view.PLAIN_WARNING)
+        let call = start(mut state, src, .Submit)
+        let _ = state.reply(src, call.ticket, .Created { record: invitation("a"), code: EXAMPLE_CODE })
+        assert available(state, .CopyCode("a")) && displayed(state, EXAMPLE_CODE)
+        assert missing(state, .Share("a")) && missing(state, .CopyLink("a"))
+        assert !displayed(state, "/join#")
+    }
+}
+
+test "the picker discards invitation codes even when both machines use the same invitation id" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    src.stream.invitations = [invitation("new", src.now)]
+    state.refresh(src)
+    local_action(mut state, src, .Pick("lab"))
+    local_action(mut state, src, .Pick("here"))
+    local_action(mut state, src, .Lists)
+    assert displayed(state, "Tablet") && !displayed(state, EXAMPLE_CODE)
+    assert missing(state, .CopyCode("new"))
+}
+
+test "spend removes an invitation and discards its code before any late copy result" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    let copy = start(mut state, src, .CopyLink("new"))
+    src.stream.invitations = [invitation("new", src.now)]
+    src.stream.invitations[0].spent = true
+    state.refresh(src)
+    assert missing(state, .CopyCode("new"))
+    let _ = state.reply(src, copy.ticket, .Failed(.Clipboard))
+    assert !state.modal() && !displayed(state, EXAMPLE_CODE)
+}
+
+test "a revoke disables its own invitation and the source decides list membership" {
+    let src = fixture()
+    src.stream.invitations = [invitation("older"), invitation("latest", 900)]
+    let state = opened(src)
+    local_action(mut state, src, .Lists)
+    let call = start(mut state, src, .RevokeInvite("latest"))
+    assert call.intent is .Access { environment_id: "here", action: .RevokeInvitation("latest") }
+    assert !available(state, .RevokeInvite("latest")) && available(state, .RevokeInvite("older"))
+    expect_notice(state.reply(src, call.ticket, .Failed(.Timeout)), "reply")
+    assert available(state, .RevokeInvite("latest"))
+    src.stream.invitations = [invitation("older")]
+    state.refresh(src)
+    assert missing(state, .RevokeInvite("latest"))
+}

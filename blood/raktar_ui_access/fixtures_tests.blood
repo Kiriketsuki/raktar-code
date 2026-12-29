@@ -1,0 +1,104 @@
+namespace raktar_ui_access
+
+priv const EXAMPLE_CODE: str = "ABCD2345EFGH"
+priv const LATER: i64 = 300_000
+priv const LAN: str = "http://192.168.1.9:4300"
+priv const TAIL: str = "http://100.101.102.103:4300"
+priv const LOOP: str = "http://127.0.0.1:4300"
+
+priv fn rights() -> Vec<str> {
+    ["state-read", "state-operate", "settings-update", "providers-configure",
+        "files-read", "sessions-read", "sessions-manage"]
+}
+
+priv fn machine(id: str, name: str, local: bool = false) -> raktar_view.Environment {
+    raktar_view.Environment {
+        environment_id: id.clone(), display_name: name.clone(), local, connection: .Connected,
+        scopes: .Some(rights()),
+    }
+}
+
+priv fn remote() -> raktar_view.EnvironmentEntry {
+    raktar_view.EnvironmentEntry {
+        machine: machine("lab", "Laboratory"),
+        routes: [
+            raktar_view.RouteEntry { address: LAN, kind: .LocalNetwork, refused: true },
+            raktar_view.RouteEntry { address: TAIL, kind: .Tailnet, active: true, reported: true },
+            raktar_view.RouteEntry { address: "https://work.example", kind: .Public },
+        ],
+    }
+}
+
+priv fn fixture(page: raktar_view.SettingsPage = .Access) -> AccessSource {
+    AccessSource {
+        page, local: machine("here", "My desktop", true), host: true,
+        entries: [remote()], now: 1_000, secure_storage: true,
+        exposure: raktar_view.ExposureState {
+            running: .Some(.Network),
+            addresses: [
+                raktar_view.ReachableAddress { address: LOOP, kind: .Loopback },
+                raktar_view.ReachableAddress { address: LAN, kind: .LocalNetwork },
+                raktar_view.ReachableAddress { address: TAIL, kind: .Tailnet },
+            ],
+        },
+        stream: AccessStream { environment_id: "here", loaded: true },
+    }
+}
+
+priv fn invitation(id: str, at: i64 = 0) -> raktar_view.InvitationRecord {
+    raktar_view.InvitationRecord {
+        id: id.clone(), label: "Tablet", created_at: at, expires_at: at + LATER, scopes: ["state-read"],
+    }
+}
+
+priv fn session(id: str, current: bool = false, at: i64 = 1) -> AccessSession {
+    AccessSession {
+        device: "Laptop", expires_at: LATER,
+        record: raktar_view.SessionRecord {
+            id: id.clone(), current, issued_at: at, os: "Linux", kind: "Remote session",
+            ip: .Some("10.0.0.4"), scopes: ["files-read"],
+        },
+    }
+}
+
+priv fn opened(src: AccessSource) -> AccessPages {
+    let state = AccessPages.new()
+    state.refresh(src)
+    state
+}
+
+priv fn act(mut state: AccessPages, src: AccessSource, action: Action) -> Option<AccessEffect> {
+    let revision = state.revision
+    state.handle(src, .Activate { revision, action: action.clone() })
+}
+
+priv fn local_action(mut state: AccessPages, src: AccessSource, action: Action) {
+    assert act(mut state, src, action) is .None
+}
+
+priv fn start(mut state: AccessPages, src: AccessSource, action: Action) -> AccessEffect {
+    let intent = act(mut state, src, action)
+    assert intent is .Some(_)
+    intent.unwrap_or(AccessEffect { ticket: 0, intent: .CloseSettings })
+}
+
+priv fn available(state: AccessPages, action: Action) -> bool {
+    find_control(state, action) is .Some(Control { disabled: false, .. })
+}
+
+priv fn missing(state: AccessPages, action: Action) -> bool {
+    find_control(state, action) is .None
+}
+
+priv fn displayed(state: AccessPages, words: str) -> bool {
+    for panel in state.panels {
+        if panel.title.contains(words) || panel.section.contains(words) { return true }
+        for line in panel.lines {
+            if line.text.contains(words) { return true }
+            for item in line.items {
+                if item.label.contains(words) { return true }
+            }
+        }
+    }
+    false
+}

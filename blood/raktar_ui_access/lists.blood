@@ -1,0 +1,181 @@
+namespace raktar_ui_access
+
+priv const SECOND: i64 = 1_000
+priv const MINUTE: i64 = 60
+priv const NS_PER_MS: i64 = 1_000_000
+priv const TIMESTAMP_LIMIT_MS: i64 = 9_223_372_036_854
+
+priv fn duration(ms: i64) -> str {
+    let seconds = if ms <= 0 { 0i64 } else { 1 + (ms - 1) / SECOND }
+    if seconds < MINUTE { return "$seconds s" }
+    "${seconds / MINUTE} min ${seconds % MINUTE} s"
+}
+
+priv fn time_text(src: AccessSource, at: i64, known: Set<str> = Set.new<str>()) -> str {
+    for stamp in src.times {
+        if stamp.at == at && !stamp.text.is_empty() && public_fact(.Some(stamp.text.clone()), known) is .Some(text) {
+            return text.clone()
+        }
+    }
+    if at < -TIMESTAMP_LIMIT_MS || at > TIMESTAMP_LIMIT_MS { return "Time unavailable" }
+    let stamp = std.time.Timestamp { ns: at * NS_PER_MS }
+    std.time.format_datetime_utc(std.time.utc(stamp))
+}
+
+priv fn scope_count(mut panel: Panel, state: AccessPages, action: Action, scopes: Vec<str>) {
+    let count = scopes.len()
+    let label = if count == 1 { "1 scope" } else { "$count scopes" }
+    button(mut panel, "scopes", control(action, label))
+    if state.scopes == action { note(mut panel, "granted", public_text(state, std.text.join(scopes, ", ")), .Muted) }
+}
+
+priv fn revoke(mut panel: Panel, state: AccessPages, action: Action, status: raktar_view.RevokeControl) {
+    if status == .Hidden { return }
+    let pending = status == .Busy || busy(state, action)
+    let disabled = status != .Enabled || pending || busy(state, .Others)
+    button(mut panel, "revoke", control(action, if pending { "Revoking" } else { "Revoke" }, disabled, .Danger))
+}
+
+priv fn session_status(src: AccessSource, status: raktar_view.SessionStatus, known: Set<str> = Set.new<str>()) -> (str, str) {
+    match status {
+        .Connected(.Some(ms)) => ("Connected", "Connected for ${duration(ms)}"),
+        .Connected(.None) => ("Connected", "Connected"),
+        .LastConnected(at) => ("Last connected", "Last connected ${time_text(src, at, known)}"),
+        .NeverConnected => ("Never connected", "Never connected"),
+    }
+}
+
+priv fn session_panel(state: AccessPages, src: AccessSource, row: raktar_view.SessionRow, data: AccessSession) -> Panel {
+    let id = row.id
+    let panel = Panel { key: "session-$id", title: public_text(state, row.title, "Session") }
+    let (label, text) = session_status(src, row.status, state.known_secrets)
+    let record = row.record
+    if record.current { note(mut panel, "self", "This session", .Good) }
+    button(mut panel, "status", hint(.Status(id.clone()), label, text))
+    let facts: Vec<str> = []
+    for value in [record.kind.clone(), data.device.clone(), record.os.clone(), (record.ip ?? "").clone()] {
+        let fact = public_text(state, value)
+        if !fact.is_empty() { facts.push(move fact) }
+    }
+    note(mut panel, "device", std.text.join(facts, " / "))
+    note(mut panel, "expiry", "Expires ${time_text(src, data.expires_at, state.known_secrets)}", .Muted)
+    scope_count(mut panel, state, .SessionScopes(id.clone()), record.scopes)
+    revoke(mut panel, state, .RevokeSession(id.clone()), row.revoke)
+    panel
+}
+
+priv fn copy_label(state: AccessPages, src: AccessSource, id: str, link: bool) -> str {
+    let target: raktar_view.CopyTarget = if link { .InvitationLink(id.clone()) } else { .InvitationCode(id.clone()) }
+    if state.copied is .Some(mark) && mark.shown(target, src.now) &&
+        (!link || state.copy_address == chosen_address(state)) { return "Copied" }
+    if link { "Copy link" } else { "Copy code" }
+}
+
+priv fn sharing(mut panel: Panel, state: AccessPages, src: AccessSource, machine: raktar_view.Environment,
+    id: str, code: str) {
+    let network = exposure(state, src, machine)
+    let can_link = network.share_address(machine) is .Some(_)
+    if can_link {
+        let open = state.page.sharing == .Some(id.clone())
+        button(mut panel, "share", control(.Share(id.clone()), if open { "Hide sharing" } else { "Share" }))
+        if !open { return }
+        for addr in network.addresses {
+            let key = addr.address
+            let name = "${kind_name(addr.kind)} / $key"
+            button(mut panel, "address-$key", choice(.Choose(key.clone()), name, .Radio, chosen_address(state) == key))
+        }
+        if state.page.link(machine, network) is .Some(link) {
+            if state.page.selected is .Some(selected) && selected.plain_warning() {
+                note(mut panel, "plain", raktar_view.PLAIN_WARNING, .Warning)
+            }
+            note(mut panel, "link", link, .Code)
+            let action = Action.CopyLink(id.clone())
+            button(mut panel, "copy-link", control(action, copy_label(state, src, id, true), busy(state, action)))
+        }
+    }
+    note(mut panel, "code", code, .Code)
+    let copy = Action.CopyCode(id.clone())
+    button(mut panel, "copy-code", control(copy, copy_label(state, src, id, false), busy(state, copy)))
+}
+
+priv fn invitation_panel(state: AccessPages, src: AccessSource, machine: raktar_view.Environment,
+    row: raktar_view.InvitationRow) -> Panel {
+    let id = row.id
+    let panel = Panel { key: "invite-$id", title: public_text(state, row.title, "Invitation") }
+    buttons(mut panel, "status", [
+        hint(.Created(id.clone()), "Open", "Created ${time_text(src, row.created_at, state.known_secrets)}"),
+        hint(.Expires(id.clone()), "${duration(row.remaining_ms)} left", "Expires ${time_text(src, row.expires_at, state.known_secrets)}"),
+    ])
+    scope_count(mut panel, state, .InvitationScopes(id.clone()), row.scopes)
+    if state.page.code(id, machine) is .Some(code) {
+        sharing(mut panel, state, src, machine, id, code)
+    } else {
+        note(mut panel, "unavailable", raktar_view.CODE_UNAVAILABLE, .Muted)
+    }
+    revoke(mut panel, state, .RevokeInvite(id.clone()), row.revoke)
+    panel
+}
+
+priv fn list_header(state: AccessPages, machine: raktar_view.Environment, counts: raktar_view.AccessSnapshot) -> Panel {
+    let panel = Panel { key: "sessions", title: "Access sessions" }
+    let summary = if counts.session_count == 1 { "1 session" } else { "${counts.session_count} sessions" }
+    if counts.invitation_count == 1 { summary.push(" / 1 invitation") }
+    if counts.invitation_count > 1 { summary.push(" / ${counts.invitation_count} invitations") }
+    let label = if state.page.expanded { "Hide $summary" } else { "Show $summary" }
+    button(mut panel, "expand", control(.Lists, label))
+    if machine.has_scope(raktar_view.SESSIONS_MANAGE) {
+        let others = if counts.revoking { "Revoking" } else { "Revoke other sessions" }
+        let disabled = !counts.revoke_others_enabled(machine)
+        buttons(mut panel, "options", [
+            control(.Others, others, disabled, .Danger),
+            control(.Create, "Create invitation", machine.connection != .Connected, .Primary),
+        ])
+    }
+    note(mut panel, "error", state.list_error, .Error)
+    panel
+}
+
+priv fn list_message(mut panel: Panel, state: AccessPages, stream: AccessStream,
+    machine: raktar_view.Environment, counts: raktar_view.AccessSnapshot) {
+    if !machine.has_scope(raktar_view.SESSIONS_READ) {
+        note(mut panel, "denied", "This session cannot view invitations or sessions.", .Muted)
+        return
+    }
+    if !state.page.expanded { return }
+    if stream.failed { note(mut panel, "stream", "Could not load the access list.", .Error) }
+    if !counts.loaded && !stream.failed {
+        note(mut panel, "loading", "Loading access sessions.", .Muted)
+    } else if counts.session_count + counts.invitation_count == 0 {
+        note(mut panel, "empty", "No invitations or sessions.", .Muted)
+    }
+}
+
+priv fn access_lists(mut panels: Vec<Panel>, state: AccessPages, src: AccessSource,
+    machine: raktar_view.Environment) {
+    let stream = current_stream(state, src)
+    let records: Vec<raktar_view.SessionRecord> = []
+    for item in stream.sessions { records.push(item.record.clone()) }
+    let invitations = raktar_view.invitation_rows(invitation_records(state, src), machine, src.now)
+    let sessions = raktar_view.session_rows(records, machine, src.now)
+    let loaded = stream.loaded && machine.has_scope(raktar_view.SESSIONS_READ)
+    let counts = raktar_view.AccessSnapshot {
+        loaded, invitation_count: if loaded { invitations.len() } else { 0 },
+        session_count: sessions.len(), revoking: busy(state, .Others),
+    }
+    let header = list_header(state, machine, counts)
+    list_message(mut header, state, stream, machine, counts)
+    panels.push(move header)
+    if state.page.expanded && !loaded { return }
+    for row in invitations {
+        if state.page.expanded || row.id == state.featured { panels.push(invitation_panel(state, src, machine, row)) }
+    }
+    if !state.page.expanded { return }
+    for row in sessions {
+        for item in stream.sessions {
+            if item.record.id == row.id {
+                panels.push(session_panel(state, src, row, item))
+                break
+            }
+        }
+    }
+}

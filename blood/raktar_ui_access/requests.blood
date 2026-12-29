@@ -1,0 +1,207 @@
+namespace raktar_ui_access
+
+priv fn notice(mut state: AccessPages, message: str, error: bool = true) -> Option<AccessEffect> {
+    let id = serial(mut state)
+    let note = raktar_view.Notice {
+        id: "access-$id", message: message.clone(),
+        copy: if error { .Reason(message.clone()) } else { .None },
+    }
+    .Some(AccessEffect { ticket: 0, intent: .Notify(note) })
+}
+
+priv fn request(mut state: AccessPages, pending: Pending, intent: raktar_view.ViewIntent) -> Option<AccessEffect> {
+    let ticket = serial(mut state)
+    let call = pending.clone()
+    call.ticket = ticket
+    state.pending.push(move call)
+    .Some(AccessEffect { ticket, intent: intent.clone() })
+}
+
+priv fn pending_call(state: AccessPages, action: Action, target: str) -> Pending {
+    Pending { ticket: 0, visit: state.visit, action: action.clone(), target: target.clone() }
+}
+
+priv fn failed_form(mut state: AccessPages, message: str) -> Option<AccessEffect> {
+    state.form.error = message.clone()
+    state.form.busy = false
+    notice(mut state, message)
+}
+
+priv fn join_error(check: raktar_view.JoinCheck) -> str {
+    match check {
+        .NoStorage => "This device cannot save an environment. Check secure storage.",
+        .MissingAddress => "Enter an environment address.",
+        .MissingCode => "Enter an invitation code.",
+        .InvalidAddress => "The address is not valid.",
+        .Busy | .ReadCard(_) => "",
+    }
+}
+
+priv fn start_join(mut state: AccessPages, src: AccessSource) -> Option<AccessEffect> {
+    // A link entered one character at a time can still occupy the address field.
+    normalize_paste(mut state.form)
+    let opener = state.form.opener.clone()
+    let target = environment_target(opener)
+    let dialog = raktar_view.JoinDialog.new(target)
+    dialog.address = join_address(state.form.primary.value)
+    dialog.code = normalized_code(state.form.code.value)
+    remember_code(mut state, dialog.code)
+    // A bad origin can prevent the form from splitting a complete invitation link.
+    if invitation_fragment(dialog.address) is .Some(code) {
+        dialog.code = code.clone()
+        remember_code(mut state, code)
+    }
+    let checked = dialog.begin(src.secure_storage)
+    let .Some(intent) = checked.intent else { return failed_form(mut state, join_error(checked.check)) }
+    if contains_known(state.known_secrets, checked.dialog.address) {
+        return failed_form(mut state, join_error(.InvalidAddress))
+    }
+    if !valid_code(checked.dialog.code) { return failed_form(mut state, "The invitation code is not valid.") }
+    let call = pending_call(state, opener, target ?? "")
+    call.form = state.form.serial
+    call.address = checked.dialog.address.clone()
+    call.join = .Some(checked.dialog.clone())
+    state.form.busy = true
+    state.form.error = ""
+    request(mut state, call, intent)
+}
+
+priv fn rename_intent(machine: raktar_view.Environment, value: str) -> Option<raktar_view.ViewIntent> {
+    let .Ready(name) = raktar_view.rename_environment(machine, value, false) else { return .None }
+    let save = raktar_view.ServerCommand {
+        environment_id: machine.environment_id.clone(), body: .SaveServerSettings { display_name: .Some(name.clone()) },
+    }
+    save.intent(machine)
+}
+
+priv fn submit_intent(state: AccessPages, src: AccessSource, target: str) -> Option<raktar_view.ViewIntent> {
+    let form = state.form
+    if form.opener is .Rename(_) | .Create && contains_known(state.known_secrets, form.primary.value) { return .None }
+    let machine = find_machine(src, target)?
+    match form.opener {
+        .Rename(_) => rename_intent(machine, form.primary.value),
+        .Remove(_) => .Some(.Environment { environment_id: target.clone(), action: .Remove }),
+        .RemoveRoute { address, .. } => .Some(.Environment {
+            environment_id: target.clone(), action: .RemoveRoute { address: address.clone() },
+        }),
+        .Create => {
+            let grant = form.grant.clone()
+            grant.label = form.primary.value.clone()
+            grant.submit(machine, src.composing)
+        },
+        .Exposure => {
+            if !can_expose(src, machine) { return .None }
+            let question = form.exposure?
+            src.exposure.change(machine, question.mode)
+        },
+        _ => .None,
+    }
+}
+
+priv fn submit_form(mut state: AccessPages, src: AccessSource) -> Option<AccessEffect> {
+    if src.composing || !enabled(state, .Submit) { return .None }
+    if state.form.opener is .Add | .AddRoute(_) { return start_join(mut state, src) }
+    let action = state.form.opener.clone()
+    let id = environment_target(action) ?? state.selected()
+    let intent = submit_intent(state, src, id)?
+    let pending = pending_call(state, action, id)
+    pending.form = state.form.serial
+    if action == .Create { pending.sub_gen = state.sub_gen }
+    state.form.busy = true
+    state.form.error = ""
+    if action is .Remove(_) | .RemoveRoute { .. } { close_form(mut state) }
+    request(mut state, pending, intent)
+}
+
+priv fn move_route(src: AccessSource, id: str, address: str, up: bool) -> Option<raktar_view.EnvironmentIntent> {
+    for entry in src.entries {
+        if entry.machine.environment_id != id { continue }
+        for i in 0..entry.routes.len() {
+            if entry.routes[i].address != address { continue }
+            if (up && i == 0) || (!up && i + 1 == entry.routes.len()) { return .None }
+            let position = if up { i - 1 } else { i + 1 }
+            return .Some(.MoveRoute { address: address.clone(), position })
+        }
+    }
+    .None
+}
+
+priv fn entry_request(mut state: AccessPages, src: AccessSource, action: Action, id: str) -> Option<AccessEffect> {
+    let machine = find_machine(src, id)?
+    let change: raktar_view.EnvironmentIntent = match action {
+        .Pin(_) | .MenuPin(_) => .Pin(!machine.pinned),
+        .Switch(_) => .Switch(machine.connection == .Off),
+        .Retry(_) => .Retry,
+        .Move { address, up, .. } => move_route(src, id, address, up)?,
+        _ => return .None,
+    }
+    let key = if action is .MenuPin(_) { Action.Pin(id.clone()) } else { action.clone() }
+    let pending = pending_call(state, key, id)
+    state.menu = ""
+    request(mut state, pending, .Environment { environment_id: id.clone(), action: change })
+}
+
+priv fn revoke_intent(state: AccessPages, src: AccessSource, machine: raktar_view.Environment,
+    action: Action) -> Option<raktar_view.ViewIntent> {
+    if action == .Others {
+        return .Some(.Access { environment_id: machine.environment_id.clone(), action: .RevokeOthers })
+    }
+    if action is .RevokeInvite(id) {
+        for row in raktar_view.invitation_rows(invitation_records(state, src), machine, src.now) {
+            if row.id == id { return row.revoke_intent(machine, src.now) }
+        }
+    }
+    if action is .RevokeSession(id) {
+        let stream = current_stream(state, src)
+        let records: Vec<raktar_view.SessionRecord> = []
+        for item in stream.sessions { records.push(item.record.clone()) }
+        for row in raktar_view.session_rows(records, machine, src.now) {
+            if row.id == id { return row.revoke_intent(machine) }
+        }
+    }
+    .None
+}
+
+priv fn access_request(mut state: AccessPages, src: AccessSource, action: Action) -> Option<AccessEffect> {
+    let machine = find_machine(src, state.page.environment_id)?
+    let call = pending_call(state, action, machine.environment_id)
+    if action is .Default(address) {
+        let network = exposure(state, src, machine)
+        for item in network.addresses {
+            if item.address == address { return request(mut state, call, .Persist(.DefaultLinkAddress(item.kind))) }
+        }
+        return .None
+    }
+    let intent = revoke_intent(state, src, machine, action)?
+    if action == .Others { call.cutoff_seq = state.create_seq }
+    state.list_error = ""
+    request(mut state, call, intent)
+}
+
+priv fn copy_value(state: AccessPages, src: AccessSource, action: Action) -> Option<str> {
+    if action is .CopyDetails(id) {
+        for row in saved_rows(state, src) {
+            if row.environment_id == id && row.failure is .Some(failure) { return .Some(failure.copy.clone()) }
+        }
+        return .None
+    }
+    let machine = find_machine(src, state.page.environment_id)?
+    if action is .CopyCode(id) { return state.page.code(id, machine) }
+    if action is .CopyLink(id) && state.page.sharing == .Some(id.clone()) {
+        return state.page.link(machine, exposure(state, src, machine))
+    }
+    .None
+}
+
+priv fn copy_request(mut state: AccessPages, src: AccessSource, action: Action) -> Option<AccessEffect> {
+    let text = copy_value(state, src, action)?
+    let target = match action {
+        .CopyCode(id) => raktar_view.CopyTarget.InvitationCode(id.clone()),
+        .CopyLink(id) => raktar_view.CopyTarget.InvitationLink(id.clone()),
+        .CopyDetails(id) => raktar_view.CopyTarget.ConnectionDetails(id.clone()),
+        _ => return .None,
+    }
+    let call = pending_call(state, action, state.page.environment_id)
+    if action is .CopyLink(_) { call.address = chosen_address(state) }
+    request(mut state, call, .Copy { target, text })
+}

@@ -4,10 +4,12 @@ priv fn join_waiting(mut out: DecisionOutcome, run: raktar_messages.RunRecord, i
     if input.pending_question { return }
     let .Some(provider) = provider_entry(input, run.provider_id) else { return }
     if !provider.enabled || !provider.ready || provider.steering == .None { return }
-    let runs = out.state.runs.clone()
-    for wait in runs {
-        if wait.record.thread_id != run.thread_id || wait.record.status != .Queued || wait.record.on_hold ||
-            wait.steer_target != .Some(run.run_id.clone()) { continue }
+    let waiting: Vec<RunSlot> = []
+    for run_slot in out.state.runs {
+        if run_slot.record.thread_id != run.thread_id || run_slot.record.status != .Queued || run_slot.record.on_hold { continue }
+        if run_slot.steer_target is .Some(target) && target == run.run_id { waiting.push(run_slot.clone()) }
+    }
+    for wait in waiting {
         let slot = run_for(out.state, run.run_id)?
         let message = original_message(wait, input)?
         if message_problem(message) is .Some(reason) {
@@ -70,5 +72,5 @@ priv fn restart_turn(
     write_message(mut out, run, attempt, message, input.now)?
     update_status(mut out, thread.thread_id, input.now)?
     start_action(mut out, thread, run, attempt, message, input)?
-    if active_run(out.state, thread.thread_id) is .None { promote(mut out, thread.thread_id, input)? }
+    if !has_active_run(out.state, thread.thread_id) { promote(mut out, thread.thread_id, input)? }
 }

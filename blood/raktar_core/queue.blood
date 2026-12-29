@@ -1,7 +1,7 @@
 namespace raktar_core
 
 priv fn queued_run(state: CoreState, thread_id: str, run_id: str) -> RunSlot fails { DecisionError } {
-    let _ = live_thread(state, thread_id)?
+    has_live_thread(state, thread_id)?
     if state.history.get_view(run_id) is .Some(old) && old.thread_id == thread_id {
         fail conflict(.NotQueued, "The run is no longer in the queue.")
     }
@@ -23,8 +23,8 @@ priv fn original_message(slot: RunSlot, input: DecisionFacts) -> raktar_messages
         if message.message_id == slot.record.user_message_id { return message_for(slot, message.text) }
     }
     for item in input.items {
-        if item.run_id != .Some(slot.record.run_id.clone()) { continue }
-        if item.body.message_id == .Some(slot.record.user_message_id.clone()) {
+        if !(item.run_id is .Some(rid) && rid == slot.record.run_id) { continue }
+        if item.body.message_id is .Some(mid) && mid == slot.record.user_message_id {
             if item.body.text is .Some(text) { return message_for(slot, text) }
         }
     }
@@ -47,7 +47,7 @@ priv fn edit_queued(
 
 priv fn supplied_item(input: DecisionFacts, id: str, run_id: str) -> raktar_messages.ActivityItemRecord fails { DecisionError } {
     for item in input.items {
-        if item.item_id == id && item.run_id == .Some(run_id.clone()) { return item.clone() }
+        if item.item_id == id && item.run_id is .Some(rid) && rid == run_id { return item.clone() }
     }
     fail missing_fact("activity item")
 }
@@ -65,11 +65,19 @@ priv enum HoldChange { Hold, Release, ReleaseCallers }
 priv fn holds(mut out: DecisionOutcome, id: str, change: HoldChange, input: DecisionFacts) -> () fails { DecisionError } {
     let hold = change == .Hold
     for i in 0..out.state.runs.len() {
-        let slot = out.state.runs[i].clone()
-        if slot.record.thread_id != id || slot.record.status != .Queued || slot.record.on_hold == hold { continue }
-        if change == .ReleaseCallers && slot.maker != .Agent { continue }
-        let event = raktar_messages.QueueHold { run_id: slot.record.run_id.clone(), on_hold: hold }
-        emit_with_rows(mut out, .QueueHoldChanged(event), input.now, input)?
+        let matched = false
+        let run_id = ""
+        {
+            let slot = out.state.runs[i]
+            if slot.record.thread_id == id && slot.record.status == .Queued && slot.record.on_hold != hold &&
+                !(change == .ReleaseCallers && slot.maker != .Agent) {
+                matched = true
+                run_id = slot.record.run_id.clone()
+            }
+        }
+        if !matched { continue }
+        let event = raktar_messages.QueueHold { run_id: move run_id, on_hold: hold }
+        emit_with_rows(mut out, .QueueHoldChanged(move event), input.now, input)?
     }
 }
 
@@ -96,7 +104,7 @@ priv fn next_queued(state: CoreState, id: str) -> Option<RunSlot> {
 // A failed start must not leave the next message waiting behind a terminal run.
 priv fn promote(mut out: DecisionOutcome, id: str, input: DecisionFacts) -> () fails { DecisionError } {
     let thread = live_thread(out.state, id)?
-    while active_run(out.state, id) is .None {
+    while !has_active_run(out.state, id) {
         let .Some(slot) = next_queued(out.state, id) else { break }
         let message = original_message(slot, input)?
         let attempt = current_attempt(slot)?

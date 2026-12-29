@@ -79,7 +79,8 @@ priv fn activity_ordinal(state: CoreState, id: str, item: raktar_messages.Activi
         }
         return following_place(old.ordinal, old.last_item)?
     }
-    let slot = run_for(state, id)?
+    let ri = run_index_or_unknown(state, id)?
+    let slot = state.runs[ri]
     if slot.record.thread_id != item.thread_id { fail stale() }
     if item.attempt_id is .Some(_) && slot.record.current_attempt != item.attempt_id { fail stale() }
     next_item(slot)?

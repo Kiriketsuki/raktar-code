@@ -1,0 +1,134 @@
+namespace raktar_ui_access
+
+priv fn toggle_id(current: str, id: str) -> str {
+    if current == id { "" } else { id.clone() }
+}
+
+priv fn toggle_share(mut state: AccessPages, src: AccessSource, id: str) {
+    if state.page.sharing == .Some(id.clone()) {
+        state.page.sharing = .None
+        state.page.selected = .None
+        return
+    }
+    let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
+    let .Some(address) = share_address(state, src, machine) else { return }
+    if state.page.code(id, machine) is .None { return }
+    state.page.sharing = .Some(id.clone())
+    state.page.selected = .Some(address.clone())
+}
+
+priv fn choose(mut state: AccessPages, src: AccessSource, address: str) {
+    let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
+    let network = exposure(state, src, machine)
+    for item in network.addresses {
+        if item.address == address {
+            state.page = state.page.choose_address(item, machine, network)
+            return
+        }
+    }
+}
+
+priv fn grant_action(mut state: AccessPages, src: AccessSource, action: Action) {
+    let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
+    let grant = state.form.grant.clone()
+    if action is .Preset(preset) { state.form.grant = grant.preset(preset, machine) }
+    if action is .Scope(scope) { state.form.grant = grant.toggle(scope, machine) }
+}
+
+priv fn local_control(mut state: AccessPages, src: AccessSource, action: Action) {
+    match action {
+        .Cancel => close_form(mut state),
+        .Add | .Rename(_) | .Remove(_) | .AddRoute(_) | .RemoveRoute { .. } | .Create | .Exposure =>
+            open_form(mut state, src, action),
+        .Menu(id) => { state.menu = toggle_id(state.menu, id) },
+        .Routes(id) | .MenuRoutes(id) => {
+            state.menu = ""
+            state.routes = toggle_id(state.routes, id)
+            state.focus.wanted = .Routes(id.clone())
+        },
+        .Details(id) => { state.details = toggle_id(state.details, id) },
+        .Pick(id) => {
+            if state.page.environment_id != id {
+                reset_view(mut state, id)
+                state.focus.wanted = action.clone()
+            }
+        },
+        .Addresses => { state.addresses = !state.addresses },
+        .Lists => {
+            state.page.expanded = !state.page.expanded
+            state.featured = ""
+        },
+        .Preset(_) | .Scope(_) => grant_action(mut state, src, action),
+        .InvitationScopes(_) | .SessionScopes(_) => {
+            state.scopes = if state.scopes == action { .Idle } else { action.clone() }
+        },
+        .Share(id) => toggle_share(mut state, src, id),
+        .Choose(address) => choose(mut state, src, address),
+        .Created(_) | .Status(_) | .Expires(_) => { state.focus.wanted = action.clone() },
+        _ => (),
+    }
+}
+
+priv fn activate(mut state: AccessPages, src: AccessSource, action: Action) -> Option<AccessEffect> {
+    if !enabled(state, action) { return .None }
+    match action {
+        .Submit => submit_form(mut state, src),
+        .Switch(id) | .Pin(id) | .MenuPin(id) | .Retry(id) | .Move { id, .. } =>
+            entry_request(mut state, src, action, id),
+        .Others | .RevokeInvite(_) | .RevokeSession(_) | .Default(_) => access_request(mut state, src, action),
+        .CopyCode(_) | .CopyLink(_) | .CopyDetails(_) => copy_request(mut state, src, action),
+        _ => {
+            local_control(mut state, src, action)
+            .None
+        },
+    }
+}
+
+priv fn escape(mut state: AccessPages, src: AccessSource) {
+    if src.composing { return }
+    if state.modal() {
+        if enabled(state, .Cancel) { close_form(mut state) }
+    } else if !state.menu.is_empty() {
+        state.focus.wanted = .Menu(state.menu.clone())
+        state.menu = ""
+    }
+}
+
+priv fn field_event(mut state: AccessPages, field: InputField, change: ui.FieldChange) {
+    if !enabled(state, .Field(field)) { return }
+    if field == .Code {
+        let _ = state.form.code.apply_change(change)
+    } else if state.form.primary.apply_change(change) is .Changed {
+        state.form.prefilled = false
+        if change.operation is .Paste | .Commit || change.text.len() > 1 { normalize_paste(mut state.form) }
+    }
+}
+
+pub fn AccessPages.handle(mut state: AccessPages, src: AccessSource, move event: AccessEvent) -> Option<AccessEffect> {
+    state.refresh(src)
+    let result: Option<AccessEffect> = .None
+    match move event {
+        .Activate { revision, action } => {
+            if revision != state.revision || !enabled(state, action) { return .None }
+            result = activate(mut state, src, action)
+        },
+        .Edit { revision, field, change } => {
+            if revision != state.revision { return .None }
+            field_event(mut state, field, change)
+        },
+        .Escape(revision) => {
+            if revision != state.revision { return .None }
+            escape(mut state, src)
+        },
+        .Focus { revision, id } => {
+            if revision == state.revision { state.focus.next = id }
+            return .None
+        },
+        .Scroll(request) => {
+            state.focus.request = .Some(request)
+            return .None
+        },
+    }
+    changed(mut state, src)
+    result
+}

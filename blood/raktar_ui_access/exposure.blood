@@ -1,0 +1,80 @@
+namespace raktar_ui_access
+
+priv fn picker(state: AccessPages, src: AccessSource, selected: str) -> Option<Panel> {
+    let choices = raktar_view.settings_environments(.Access, machines(src))
+    if choices.len() < 2 { return .None }
+    let panel = Panel { key: "picker", title: "Choose an environment" }
+    for option in choices {
+        let .One(id) = option.target else { continue }
+        let name = entry_name(state, src, id, option.name)
+        if option.offline { name.push(" (Offline)") }
+        button(mut panel, "machine-$id", choice(.Pick(id.clone()), name, .Radio, id == selected))
+    }
+    .Some(panel)
+}
+
+priv fn environment_header(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel {
+    let id = machine.environment_id
+    let panel = Panel { key: "environment", title: entry_name(state, src, id, machine.display_name), icon: true }
+    let blocked = removing(state, src, id)
+    button(mut panel, "actions", control(.Menu(id.clone()), "Actions", blocked))
+    if !blocked { menu_items(mut panel, state, machine, false) }
+    note(mut panel, "state", connection_name(machine.connection), .Muted)
+    if machine.local { note(mut panel, "local", "This machine", .Good) }
+    panel
+}
+
+priv fn list_addresses(mut panel: Panel, state: AccessPages, network: raktar_view.ExposureState,
+    primary: raktar_view.ReachableAddress) {
+    if network.addresses.len() < 2 { return }
+    let label = if state.addresses { "Hide addresses" } else { "Show all addresses" }
+    button(mut panel, "expand", control(.Addresses, label))
+    if !state.addresses { return }
+    let saving = state.pending.any({ item => item.visit == state.visit && item.action is .Default(_) })
+    for address in network.addresses {
+        let key = address.address
+        let kind = kind_name(address.kind)
+        note(mut panel, "kind-$key", kind, .Heading)
+        note(mut panel, "url-$key", key, .Code)
+        if address == primary {
+            note(mut panel, "default-$key", "Default", .Good)
+        } else {
+            button(mut panel, "save-$key", control(.Default(key.clone()), "Set as default", saving))
+        }
+    }
+}
+
+priv fn network_panel(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel {
+    let panel = Panel { key: "network", title: "Network exposure" }
+    let network = exposure(state, src, machine)
+    let mode = if network.checked() { "Network mode" } else { "Loopback mode" }
+    let known = !network.loading && network.running is .Some(_)
+    let label = if known { mode } else { "Network mode" }
+    note(mut panel, "mode", label, .Heading)
+    button(mut panel, "exposure", choice(.Exposure, "Network mode", .Switch, network.checked(), !network.enabled()))
+    if network.loading {
+        note(mut panel, "loading", "Loading network settings.", .Muted)
+    } else if network.running is .None {
+        note(mut panel, "unavailable", "Could not load the current exposure mode.", .Error)
+    } else if !network.checked() {
+        note(mut panel, "loopback", "Only this machine can connect.")
+    } else if network.share_address(machine) is .Some(primary) {
+        note(mut panel, "primary", primary.address, .Code)
+        list_addresses(mut panel, state, network, primary)
+    } else {
+        note(mut panel, "empty", "No reachable network address.", .Warning)
+    }
+    note(mut panel, "error", state.network_error, .Error)
+    note(mut panel, "note", raktar_view.NETWORK_NOTE, .Muted)
+    panel
+}
+
+priv fn access_panels(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Vec<Panel> {
+    if state.restart { return [Panel { key: "restart", title: "Restarting the app" }] }
+    let panels: Vec<Panel> = []
+    if picker(state, src, machine.environment_id) is .Some(selection) { panels.push(selection.clone()) }
+    panels.push(environment_header(state, src, machine))
+    if can_expose(src, machine) { panels.push(network_panel(state, src, machine)) }
+    if raktar_view.access_permissions(machine).section { access_lists(mut panels, state, src, machine) }
+    panels
+}

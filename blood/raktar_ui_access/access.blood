@@ -1,0 +1,214 @@
+namespace raktar_ui_access
+
+@derive(Eq)
+pub struct AccessSession {
+    pub record: raktar_view.SessionRecord,
+    pub device: str = "",
+    pub expires_at: i64,
+}
+
+@derive(Eq)
+pub struct AccessStream {
+    pub environment_id: str = "",
+    pub loaded: bool = false,
+    pub failed: bool = false,
+    pub revision: u64 = 0,
+    pub invitations: Vec<raktar_view.InvitationRecord> = [],
+    pub sessions: Vec<AccessSession> = [],
+}
+
+@derive(Eq)
+pub struct TimeLabel {
+    pub at: i64,
+    pub text: str,
+}
+
+@derive(Eq)
+pub struct AccessSource {
+    pub page: raktar_view.SettingsPage,
+    pub local: raktar_view.Environment,
+    pub entries: Vec<raktar_view.EnvironmentEntry> = [],
+    pub host: bool = false,
+    pub secure_storage: bool = false,
+    pub exposure: raktar_view.ExposureState = raktar_view.ExposureState {},
+    pub stream: AccessStream = AccessStream {},
+    pub now: i64,
+    pub times: Vec<TimeLabel> = [],
+    pub composing: bool = false,
+    pub generation: u64 = 0,
+}
+
+@derive(Copy, Eq)
+pub enum InputField { Primary, Code }
+
+@derive(Eq)
+pub enum Action {
+    Idle, Add, Pin(str), Switch(str), Menu(str), MenuPin(str), Routes(str), MenuRoutes(str),
+    Rename(str), Remove(str), Details(str), Retry(str), CopyDetails(str), AddRoute(str),
+    Move { id: str, address: str, up: bool }, RemoveRoute { id: str, address: str },
+    Pick(str), Exposure, Addresses, Default(str), Lists, Create, Others,
+    Preset(raktar_view.InvitationPreset), Scope(str), Choose(str),
+    Share(str), CopyCode(str), CopyLink(str), RevokeInvite(str), RevokeSession(str),
+    InvitationScopes(str), SessionScopes(str), Created(str), Expires(str), Status(str),
+    Field(InputField), Submit, Cancel, Reveal,
+}
+
+pub enum AccessEvent {
+    Activate { revision: u64, action: Action },
+    Edit { revision: u64, field: InputField, change: ui.FieldChange },
+    Focus { revision: u64, id: ui.Id },
+    Scroll(raktar_ui_base.ScrollRequest),
+    Escape(u64),
+}
+
+@derive(Copy, Eq)
+pub enum AccessFailure {
+    NoAnswer, InvalidCode, NoAddress, Timeout, Denied, Offline, Save, Clipboard, OwnSession, Rejected,
+}
+
+pub enum AccessReply {
+    Done,
+    Card(str),
+    Created { record: raktar_view.InvitationRecord, code: str },
+    Ended(u64),
+    Failed(AccessFailure),
+}
+
+pub struct AccessEffect {
+    pub ticket: u64,
+    pub intent: raktar_view.ViewIntent,
+}
+
+priv struct Form {
+    opener: Action = .Idle,
+    serial: u64 = 0,
+    primary: ui.TextField = ui.TextField {},
+    prefilled: bool = false,
+    code: ui.TextField = ui.TextField {},
+    grant: raktar_view.InvitationDialog = raktar_view.InvitationDialog {},
+    exposure: Option<raktar_view.ExposureConfirmation> = .None,
+    error: str = "",
+    busy: bool = false,
+    reveal: Option<Action> = .None,
+}
+
+priv struct Pending {
+    ticket: u64,
+    visit: u64,
+    action: Action,
+    target: str,
+    form: u64 = 0,
+    join: Option<raktar_view.JoinDialog> = .None,
+    address: str = "",
+    sub_gen: u64 = 0,
+    saw_new_snapshot: bool = false,
+    cutoff_seq: u64 = 0,
+    open_invitations: Vec<str> = [],
+    removed_invitations: Set<str> = Set.new<str>(),
+}
+
+priv struct Created {
+    record: raktar_view.InvitationRecord,
+    confirmed: bool,
+    sub_gen: u64,
+    create_seq: u64,
+}
+
+pub struct AccessPages {
+    priv prior: Option<AccessSource> = .None,
+    priv page: raktar_view.AccessPage = raktar_view.AccessPage.new(""),
+    priv panels: Vec<Panel> = [],
+    priv serial: u64 = 0,
+    priv revision: u64 = 0,
+    priv visit: u64 = 0,
+    priv form: Form = Form {},
+    priv pending: Vec<Pending> = [],
+    priv menu: str = "",
+    priv routes: str = "",
+    priv details: str = "",
+    priv addresses: bool = false,
+    priv restart: bool = false,
+    priv network_error: str = "",
+    priv list_error: str = "",
+    priv sub_gen: u64 = 0,
+    priv create_seq: u64 = 0,
+    priv known_secrets: Set<str> = Set.new<str>(),
+    priv recent: Vec<Created> = [],
+    priv featured: str = "",
+    priv scopes: Action = .Idle,
+    priv copied: Option<raktar_view.CopyMark> = .None,
+    priv copy_address: str = "",
+    priv focus: Focus = Focus {},
+}
+
+pub fn AccessPages.new() -> AccessPages { AccessPages {} }
+
+pub fn AccessPages.selected(state: AccessPages) -> str { state.page.environment_id.clone() }
+
+pub fn AccessPages.modal(state: AccessPages) -> bool { state.form.opener != .Idle }
+
+pub fn AccessPages.restarting(state: AccessPages) -> bool { state.restart }
+
+priv fn serial(mut state: AccessPages) -> u64 {
+    state.serial = state.serial.wrapping_add(1)
+    state.serial
+}
+
+priv fn machines(src: AccessSource) -> Vec<raktar_view.Environment> {
+    let machines: Vec<raktar_view.Environment> = [src.local.clone()]
+    for entry in src.entries {
+        if entry.machine.local || entry.machine.environment_id == src.local.environment_id { continue }
+        machines.push(entry.machine.clone())
+    }
+    machines
+}
+
+priv fn find_machine(src: AccessSource, id: str) -> Option<raktar_view.Environment> {
+    if id.is_empty() { return .None }
+    if id == src.local.environment_id { return .Some(src.local.clone()) }
+    for entry in src.entries {
+        if id == entry.machine.environment_id && !entry.machine.local { return .Some(entry.machine.clone()) }
+    }
+    .None
+}
+
+priv fn busy(state: AccessPages, action: Action) -> bool {
+    state.pending.any({ p => p.visit == state.visit && p.action == action })
+}
+
+priv fn removing(state: AccessPages, src: AccessSource, id: str) -> bool {
+    if busy(state, .Remove(id.clone())) { return true }
+    src.entries.any({ entry => entry.machine.environment_id == id && entry.removing })
+}
+
+priv fn saved_rows(state: AccessPages, src: AccessSource) -> Vec<raktar_view.EnvironmentRow> {
+    let entries: Vec<raktar_view.EnvironmentEntry> = []
+    for entry in src.entries {
+        let id = entry.machine.environment_id
+        if id.is_empty() || id == src.local.environment_id || entry.machine.local { continue }
+        let row = public_entry(state, entry)
+        row.removing = entry.removing || busy(state, .Remove(id.clone()))
+        entries.push(move row)
+    }
+    raktar_view.environment_rows(entries, src.now)
+}
+
+priv fn current_stream(state: AccessPages, src: AccessSource) -> AccessStream {
+    if src.stream.environment_id != state.page.environment_id { return AccessStream {} }
+    if !src.stream.loaded { return AccessStream { failed: src.stream.failed } }
+    src.stream.clone()
+}
+
+priv fn invitation_records(state: AccessPages, src: AccessSource) -> Vec<raktar_view.InvitationRecord> {
+    let stream = current_stream(state, src)
+    let rows = stream.invitations.clone()
+    for value in state.recent {
+        if !value.confirmed || !stream.loaded { rows.push(value.record.clone()) }
+    }
+    rows
+}
+
+priv fn chosen_address(state: AccessPages) -> str {
+    if state.page.selected is .Some(value) { return value.address.clone() }
+    ""
+}

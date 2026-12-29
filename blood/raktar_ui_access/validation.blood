@@ -1,0 +1,494 @@
+namespace raktar_ui_access
+
+priv const LABEL_UNITS: u64 = 256
+priv const FIRST_SUPPLEMENTARY: u32 = 0x10000
+priv const CODE_LENGTH: u64 = 12
+priv const CODE_GROUP: u64 = 4
+priv const CODE_DASHES: u64 = 2
+priv const STATUS_DIGITS: u64 = 3
+priv const SESSION_TOKEN_LENGTH: u64 = 43
+priv const BEARER: str = "bearer"
+priv const CODE_CHARS: str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+priv const JOIN_PATH: str = "/join#"
+priv const CODE_FRAGMENT: str = "#code="
+priv const SINGLE_QUOTE: u32 = 0x27
+priv const NO_MARK: u32 = 0
+
+priv fn trim_space(c: u32) -> bool {
+    c == 0xfeff || (c != 0x85 && std.text.is_whitespace(std.text.Char(c)))
+}
+
+priv fn trimmed(value: str) -> str {
+    let start = value.len()
+    let end = 0u64
+    let at = 0u64
+    while at < value.len() {
+        let ch = std.text.decode_char(value, at)
+        if !trim_space(ch.c) {
+            if start == value.len() { start = at }
+            end = at + ch.len
+        }
+        at += ch.len
+    }
+    if end == 0 { return "" }
+    value[start..end].clone()
+}
+
+priv fn valid_label(value: str) -> bool {
+    let units = 0u64
+    for c in trimmed(value).chars() {
+        if c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x061c || c == 0x200e || c == 0x200f ||
+            (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { return false }
+        units += if c < FIRST_SUPPLEMENTARY { 1u64 } else { 2u64 }
+        if units > LABEL_UNITS { return false }
+    }
+    true
+}
+
+priv fn code_separator(c: u32) -> bool {
+    trim_space(c) || c == '-'
+}
+
+priv fn normalized_code(value: str) -> str {
+    let code = ""
+    for c in value.chars() {
+        if code_separator(c) { continue }
+        std.text.push_char(mut code, c)
+    }
+    std.text.upper(code)
+}
+
+priv fn code_symbol(value: str, at: u64) -> bool {
+    std.text.is_ascii_alnum(value.byte(at)) && CODE_CHARS.contains(value[at..at + 1])
+}
+
+priv fn valid_code(value: str) -> bool {
+    if value.len() != CODE_LENGTH { return false }
+    for i in 0..value.len() {
+        if !code_symbol(value, i) { return false }
+    }
+    true
+}
+
+// Digests let public text stay safe after the page releases the shareable code.
+priv fn code_digest(code: str) -> str {
+    let bytes = std.bytes.of_str(code)
+    let digest = std.crypto.sha256(bytes)
+    std.enc.hex_str(digest)
+}
+
+priv fn remember_code(mut state: AccessPages, value: str) {
+    let code = normalized_code(value)
+    if valid_code(code) { let _ = state.known_secrets.insert(code_digest(code)) }
+}
+
+// Names and failure text can contain a code with no word boundary on either side.
+priv fn contains_known(known: Set<str>, text: str) -> bool {
+    if known.is_empty() || text.len() < CODE_LENGTH { return false }
+    let value = normalized_code(text)
+    let count = 0u64
+    for at in 0..value.len() {
+        if !code_symbol(value, at) {
+            count = 0
+            continue
+        }
+        count += 1
+        if count < CODE_LENGTH { continue }
+        let end = at + 1
+        if known.contains(code_digest(value[end - CODE_LENGTH..end])) { return true }
+    }
+    false
+}
+
+priv fn code_digit(c: u32) -> bool { c >= '2' && c <= '9' }
+
+priv fn digit_count(value: str) -> u64 {
+    let count = 0u64
+    for c in value.chars() {
+        if code_digit(c) { count += 1 }
+    }
+    count
+}
+
+priv fn group_breaks(value: str, exact: bool = false) -> bool {
+    let symbols = 0u64
+    let first = false
+    let second = false
+    let split = false
+    let digit = false
+    for c in value.chars() {
+        if !code_separator(c) {
+            // Keep a short number and its unit separate in a diagnostic.
+            if split && digit != code_digit(c) { return false }
+            split = false
+            digit = code_digit(c)
+            symbols += 1
+        } else if symbols == CODE_GROUP {
+            first = true
+        } else if symbols == CODE_LENGTH - CODE_GROUP {
+            second = true
+        } else if exact { return false }
+        else { split = true }
+    }
+    first && second
+}
+
+// An identifier with a numeric suffix can fit the code alphabet even inside brackets.
+priv fn compact_code(code: str) -> bool {
+    let digit = false
+    for c in code.chars() {
+        if code_digit(c) { digit = true } else if digit { return true }
+    }
+    false
+}
+
+priv fn code_format(value: str, code: str, literal: bool) -> bool {
+    if value.len() == CODE_LENGTH { return compact_code(code) }
+    if !group_breaks(value) { return false }
+    let last = CODE_LENGTH - CODE_GROUP
+    let left = digit_count(code[0..CODE_GROUP])
+    let right = digit_count(code[last..CODE_LENGTH])
+    let middle = digit_count(code[CODE_GROUP..last])
+    // A count between words needs a literal label. Brackets alone also surround prose.
+    if left == 0 && right == 0 && middle == CODE_GROUP && !value.contains("-") { return literal }
+    (left > 0 && left < CODE_GROUP) || (right > 0 && right < CODE_GROUP) || middle > 0
+}
+
+priv fn host_label(value: str, start: u64, end: u64) -> bool {
+    if start > 0 && (value.byte(start - 1) == '/' || value.byte(start - 1) == '.') { return true }
+    end + 1 < value.len() && value.byte(end) == '.' && std.text.is_ascii_alnum(value.byte(end + 1))
+}
+
+priv fn dashed_code(value: str) -> bool {
+    value.len() == CODE_LENGTH + CODE_DASHES && value.byte(CODE_GROUP) == '-' &&
+        value.byte(value.len() - CODE_GROUP - 1) == '-'
+}
+
+priv fn closing_mark(c: u32) -> u32 {
+    if c == '"' || c == SINGLE_QUOTE || c == '`' { return c }
+    if c == '”' || c == '’' || c == '»' { return c }
+    match c {
+        '(' => ')', '[' => ']', '{' => '}', '<' => '>',
+        '“' => '”', '‘' => '’', '«' => '»', _ => NO_MARK,
+    }
+}
+
+priv fn word_apostrophe(value: str, at: u64, end: u64, c: u32) -> bool {
+    (c == SINGLE_QUOTE || c == '’') && at > 0 && end < value.len() &&
+        std.text.is_ascii_alnum(value.byte(at - 1)) && std.text.is_ascii_alnum(value.byte(end))
+}
+
+priv fn skip_padding(value: str, start: u64) -> u64 {
+    let at = start
+    while at < value.len() {
+        let ch = std.text.decode_char(value, at)
+        if !code_separator(ch.c) { break }
+        at += ch.len
+    }
+    at
+}
+
+priv fn assignment_at(value: str, at: u64) -> bool {
+    at < value.len() && (value.byte(at) == ':' || value.byte(at) == '=')
+}
+
+priv fn space_at(value: str, at: u64) -> bool {
+    at < value.len() && trim_space(std.text.decode_char(value, at).c)
+}
+
+// A closing quote before an assignment belongs to the field name.
+priv fn marked_start(value: str, offset: u64) -> (u64, bool) {
+    let at = skip_padding(value, offset)
+    let separator = at
+    if at < value.len() {
+        let ch = std.text.decode_char(value, at)
+        if closing_mark(ch.c) != NO_MARK { separator = skip_padding(value, at + ch.len) }
+    }
+    if assignment_at(value, separator) { return (skip_padding(value, separator + 1), true) }
+    (at, false)
+}
+
+priv fn token_symbol(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '-' || b == '_'
+}
+
+priv fn code_end(value: str, start: u64) -> Option<u64> {
+    let at = start
+    let symbols = 0u64
+    while at < value.len() && symbols < CODE_LENGTH {
+        let ch = std.text.decode_char(value, at)
+        if !code_separator(ch.c) {
+            if !std.text.is_ascii_alnum(value.byte(at)) { return .None }
+            symbols += 1
+        }
+        at += ch.len
+    }
+    if symbols != CODE_LENGTH { return .None }
+    // A typed code may end in dashes. Any further symbol belongs to a longer value.
+    let end = at
+    while at < value.len() && value.byte(at) == '-' { at += 1 }
+    if at < value.len() && token_symbol(value.byte(at)) { return .None }
+    .Some(end)
+}
+
+// A bare label can be a noun in a sentence. Only a code display supplies its own structure.
+priv fn code_display(token: str, code: str) -> bool {
+    if dashed_code(token) { return true }
+    if digit_count(code) == 0 { return false }
+    token.len() == CODE_LENGTH || group_breaks(token, true)
+}
+
+// A sentence can end inside the quotes. A truncated diagnostic may omit the closing mark.
+priv fn ends_wrapped_value(value: str, start: u64, expected: Vec<u32>) -> bool {
+    let left = expected.len()
+    let at = start
+    while at < value.len() && left > 0 {
+        let ch = std.text.decode_char(value, at)
+        let c = ch.c
+        if c == expected[left - 1] { left -= 1 }
+        else if !code_separator(c) && c != '.' && c != '!' && c != '?' && c != ',' { return false }
+        at += ch.len
+    }
+    true
+}
+
+// A second assignment is a separate field. Otherwise a following group can extend the value.
+priv fn ends_unquoted_value(value: str, start: u64, assigned: bool, display: bool) -> bool {
+    if !assigned && !display { return false }
+    let at = start
+    let continuation = false
+    while at < value.len() && token_symbol(value.byte(at)) {
+        let b = value.byte(at)
+        if b == '_' || (b >= '0' && b <= '9') { continuation = true }
+        at += 1
+    }
+    !continuation || assignment_at(value, skip_padding(value, at))
+}
+
+@derive(Copy, Eq)
+priv enum CodeSource { Label, Field, Wrapped, Literal }
+
+priv fn code_at(value: str, offset: u64, source: CodeSource) -> Option<str> {
+    let (start, assigned) = marked_start(value, offset)
+    let expected: Vec<u32> = []
+    while start < value.len() {
+        let ch = std.text.decode_char(value, start)
+        let mark = closing_mark(ch.c)
+        if mark == NO_MARK { break }
+        expected.push(mark)
+        start = skip_padding(value, start + ch.len)
+    }
+    let end = code_end(value, start)?
+    let token = value[start..end]
+    let code = normalized_code(token)
+    if !valid_code(code) { return .None }
+    let at = skip_padding(value, end)
+    if !expected.is_empty() {
+        if !ends_wrapped_value(value, at, expected) { return .None }
+        if source == .Wrapped || source == .Literal {
+            if !dashed_code(token) && !code_format(token, code, source == .Literal) { return .None }
+        }
+    } else if !ends_unquoted_value(value, at, assigned || source == .Field, code_display(token, code)) {
+        return .None
+    }
+    .Some(code)
+}
+
+@derive(Copy, Eq)
+priv enum FieldMarker { Plain, Literal, Code, Private, Status }
+
+// A numeric status field ends after its three digits, before the diagnostic sentence.
+priv fn numeric_status(value: str, offset: u64) -> bool {
+    let (start, assigned) = marked_start(value, offset)
+    let end = start + STATUS_DIGITS
+    if !assigned || end >= value.len() { return false }
+    for at in start..end {
+        let b = value.byte(at)
+        if b < '0' || b > '9' { return false }
+    }
+    if !space_at(value, end) { return false }
+    let next = skip_padding(value, end)
+    next < value.len() && value.byte(next) >= 'a' && value.byte(next) <= 'z'
+}
+
+// A private field stays hidden even when its value is incomplete.
+priv fn field_marker(value: str, start: u64, end: u64, previous: FieldMarker) -> FieldMarker {
+    let last = end
+    while last > start && value.byte(last - 1) == '-' { last -= 1 }
+    let key = value[start..last]
+    let rest = value[end..value.len()]
+    if key == "value" || key == "bad" { return .Literal }
+    if key == "status" || key == "error" || key == "http" { return .Status }
+    if previous == .Status && key == "code" && numeric_status(value, end) { return .Plain }
+    if key.contains("invitation_code") || key.contains("session_token") ||
+        key.contains("session-token") || key.contains("sessiontoken") { return .Private }
+    if key == "invitation" && rest.starts_with(" code") &&
+        assignment_at(value, skip_padding(value, end + " code".len())) { return .Private }
+    if key.ends_with(BEARER) && space_at(value, end) { return .Private }
+    if key == "secret" || key == "token" || key.ends_with("authorization") {
+        let (at, assigned) = marked_start(value, end)
+        if !assigned { return .Code }
+        // The Bearer marker owns the payload. Including the scheme would create a second digest.
+        if key.ends_with("authorization") && value[at..value.len()].starts_with(BEARER) &&
+            space_at(value, at + BEARER.len()) { return .Plain }
+        return .Private
+    }
+    if key == "code" || key == "invite" || key == "invitation" || key == "invitation-code" ||
+        key == BEARER { return .Code }
+    .Plain
+}
+
+// Scan the whole field. One diagnostic can identify several codes in other fields.
+priv fn scan_field(mut found: Set<str>, text: str) -> bool {
+    let value = std.text.lower(text)
+    let hidden = false
+    let previous: FieldMarker = .Plain
+    let enclosing = NO_MARK
+    let at = 0u64
+    while at < value.len() {
+        let ch = std.text.decode_char(value, at)
+        let end = at + ch.len
+        let candidate: Option<str> = .None
+        if token_symbol(value.byte(at)) {
+            while end < value.len() && token_symbol(value.byte(end)) { end += 1 }
+            if end - at >= SESSION_TOKEN_LENGTH { hidden = true }
+            let marker = field_marker(value, at, end, previous)
+            if marker == .Private || marker == .Code {
+                if marker == .Private { hidden = true }
+                candidate = code_at(value, end, if marker == .Private { .Field } else { .Label })
+            } else if enclosing == NO_MARK && dashed_code(value[at..end]) && !host_label(value, at, end) {
+                candidate = code_at(value, at, .Label)
+            }
+            previous = marker
+        } else if !trim_space(ch.c) && !word_apostrophe(value, at, end, ch.c) {
+            let close = closing_mark(ch.c)
+            if ch.c == '#' && (value[0..end].ends_with(JOIN_PATH) || value[at..value.len()].starts_with(CODE_FRAGMENT)) {
+                candidate = code_at(value, end, .Field)
+                hidden = true
+            } else if ch.c == enclosing {
+                enclosing = NO_MARK
+            } else if enclosing == NO_MARK && close != NO_MARK {
+                // Padding and words inside a quote cannot restart a bare code search.
+                enclosing = close
+                candidate = code_at(value, at, if previous == .Literal { .Literal } else { .Wrapped })
+            }
+            if ch.c != ':' && ch.c != '=' { previous = .Plain }
+        }
+        if candidate is .Some(code) {
+            let _ = found.insert(code_digest(code))
+            hidden = true
+        }
+        at = end
+    }
+    hidden
+}
+
+priv fn public_fact(fact: Option<str>, known: Set<str> = Set.new<str>()) -> Option<str> {
+    let value = fact?
+    let found = Set.new<str>()
+    if scan_field(mut found, value) || contains_known(known, value) { return .None }
+    .Some(value.clone())
+}
+
+priv fn public_text(state: AccessPages, value: str, fallback: str = "") -> str {
+    public_fact(.Some(value.clone()), state.known_secrets) ?? fallback.clone()
+}
+
+// A diagnostic must never register a code for another environment or a later join.
+priv fn entry_codes(state: AccessPages, entry: raktar_view.EnvironmentEntry) -> Set<str> {
+    let local = state.known_secrets.clone()
+    let _ = scan_field(mut local, entry.machine.display_name)
+    for route in entry.routes { let _ = scan_field(mut local, route.address) }
+    if entry.failure is .Some(failure) {
+        if failure.safe_message is .Some(value) { let _ = scan_field(mut local, value) }
+        if failure.app_version is .Some(value) { let _ = scan_field(mut local, value) }
+        if failure.server_version is .Some(value) { let _ = scan_field(mut local, value) }
+    }
+    local
+}
+
+priv fn display_codes(state: AccessPages, src: AccessSource, id: str) -> Set<str> {
+    for entry in src.entries {
+        if !entry.machine.local && entry.machine.environment_id == id && id != src.local.environment_id {
+            return entry_codes(state, entry)
+        }
+    }
+    state.known_secrets.clone()
+}
+
+priv fn entry_name(state: AccessPages, src: AccessSource, id: str, value: str, fallback: str = "Environment") -> str {
+    public_fact(.Some(value.clone()), display_codes(state, src, id)) ?? fallback.clone()
+}
+
+// Keep the address as the action target even when its text must stay private.
+priv fn visible_address(known: Set<str>, address: str) -> str {
+    public_fact(.Some(address.clone()), known) ?? "Address hidden"
+}
+
+priv fn public_failure(failure: raktar_view.ConnectionFailure, known: Set<str>) -> raktar_view.ConnectionFailure {
+    raktar_view.ConnectionFailure {
+        safe_message: public_fact(failure.safe_message, known),
+        app_version: public_fact(failure.app_version, known),
+        server_version: public_fact(failure.server_version, known), ..failure.clone()
+    }
+}
+
+priv fn public_entry(state: AccessPages, entry: raktar_view.EnvironmentEntry) -> raktar_view.EnvironmentEntry {
+    let known = entry_codes(state, entry)
+    let clean = entry.clone()
+    clean.machine.display_name = public_fact(.Some(entry.machine.display_name.clone()), known) ?? "Environment"
+    if entry.failure is .Some(failure) {
+        clean.failure = .Some(public_failure(failure, known))
+    }
+    for route in mut clean.routes {
+        let .Some(origin) = raktar_view.environment_origin(join_address(route.address)) else {
+            route.address = "Invalid address"
+            route.kind = .Other
+            continue
+        }
+        if route.address.contains("#") || route.address.contains("?") { route.address = origin.clone() }
+        if route.reported {
+            let kind = address_kind(origin)
+            if route.kind != .Tailnet || kind == .Public { route.kind = kind }
+        }
+    }
+    clean
+}
+
+// A terminal DNS dot does not change route identity. Keep dots in the path and fragment intact.
+priv fn join_address(value: str) -> str {
+    let text = trimmed(value)
+    let start = if (try text.find("://")) is .Ok(colon) { colon + 3 } else { 0u64 }
+    if start >= text.len() || text.byte(start) == '[' { return text }
+    let end = for i in start..text.len() {
+        let b = text.byte(i)
+        if b == ':' || b == '/' || b == '?' || b == '#' { break i }
+    } else { text.len() }
+    let host = end
+    while host > start && text.byte(host - 1) == '.' { host -= 1 }
+    if host == end || host == start { return text }
+    "${text[0..host]}${text[end..text.len()]}"
+}
+
+priv fn fragment_start(text: str, hash: u64) -> Option<u64> {
+    if text[hash..text.len()].starts_with(CODE_FRAGMENT) { return .Some(hash + CODE_FRAGMENT.len()) }
+    if text[0..hash + 1].ends_with(JOIN_PATH) { return .Some(hash + 1) }
+    .None
+}
+
+priv fn invitation_fragment(text: str) -> Option<str> {
+    let .Ok(hash) = try text.find("#") else { return .None }
+    let start = fragment_start(text, hash)?
+    let code = normalized_code(text[start..text.len()])
+    if valid_code(code) { .Some(code) } else { .None }
+}
+
+priv fn pasted_link(value: str) -> Option<raktar_view.InvitationLink> {
+    let text = join_address(value)
+    if raktar_view.parse_invitation(text) is .Some(link) && valid_code(normalized_code(link.code)) {
+        return .Some(link.clone())
+    }
+    let code = invitation_fragment(text)?
+    let origin = raktar_view.environment_origin(text)?
+    .Some(raktar_view.InvitationLink { origin, code })
+}

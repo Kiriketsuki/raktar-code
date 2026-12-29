@@ -1,0 +1,255 @@
+namespace raktar_ui_access
+
+priv const TEST_CAPACITY: u64 = 1_024
+priv const TEST_PASSES: u64 = 16
+
+priv struct Demo {
+    source: AccessSource,
+    state: AccessPages = AccessPages.new(),
+    effects: Vec<AccessEffect> = [],
+    palette: raktar_ui_base.Palette = raktar_ui_base.light(),
+}
+
+priv fn root() -> ui.Id { ui.key("access") }
+
+priv fn forward(event: AccessEvent) -> AccessEvent { event.clone() }
+
+priv fn draw(app: Demo, mut v: ui.View<AccessEvent>) {
+    let width = v.width()
+    access_page(mut v, "access", app.state, width, app.palette, forward)
+}
+
+priv fn update(mut app: Demo, move event: AccessEvent, move cmds: ui.Cmds<AccessEvent>) -> ui.Cmds<AccessEvent> {
+    let effect = app.state.handle(app.source, move event)
+    if move effect is .Some(item) { app.effects.push(move item) }
+    move cmds
+}
+
+priv fn settle(mut scene: ui.Scene<AccessEvent>, mut app: Demo) {
+    let shell = ui.FakeShell {}
+    for _ in 0..TEST_PASSES {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
+        if app.state.sync_scroll(mut scene, root()) { continue }
+        let .Some(input) = app.state.next_input(scene, root()) else { return }
+        scene.input_with(mut app, input, draw, update)
+    }
+    assert false
+}
+
+priv fn render(mut scene: ui.Scene<AccessEvent>, mut app: Demo) {
+    scene.prefer(.Instant)
+    app.state.refresh(app.source)
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+priv fn send(mut scene: ui.Scene<AccessEvent>, mut app: Demo, move event: ui.Input) {
+    scene.input_with(mut app, event, draw, update)
+    settle(mut scene, mut app)
+}
+
+priv fn key(mut scene: ui.Scene<AccessEvent>, mut app: Demo, pressed: ui.KeyIn, shift: bool = false) {
+    send(mut scene, mut app, .Key { key: pressed, mods: ui.Mods { shift } })
+}
+
+priv fn target(app: Demo, action: Action) -> ui.Id {
+    let id = app.state.id(root(), action)
+    assert !id.is_none()
+    id
+}
+
+priv fn bounds(scene: ui.Scene<AccessEvent>, id: ui.Id) -> ui.Rect {
+    let rect = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    assert rect.w > 0.0 && rect.h > 0.0
+    rect
+}
+
+priv fn point(scene: ui.Scene<AccessEvent>, app: Demo, action: Action) -> (f32, f32) {
+    let r = bounds(scene, target(app, action))
+    (r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+priv fn click(mut scene: ui.Scene<AccessEvent>, mut app: Demo, action: Action) {
+    let (x, y) = point(scene, app, action)
+    send(mut scene, mut app, .Down { x, y })
+    send(mut scene, mut app, .Up { x, y })
+}
+
+test "the headless environment list opens a keyboard dialog and returns focus on Escape" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 400.0, 360.0)
+    defer scene.close()
+    let app = Demo { source: fixture(.Environments) }
+    render(mut scene, mut app)
+    let add_id = target(app, .Add)
+    assert scene.a11y.speak(add_id).contains("Add environment")
+    send(mut scene, mut app, .Focus { id: add_id })
+    key(mut scene, mut app, .Enter)
+    assert scene.focused() == target(app, .Field(.Primary))
+    key(mut scene, mut app, .Tab)
+    assert scene.focused() == target(app, .Field(.Code))
+    key(mut scene, mut app, .Tab, true)
+    assert scene.focused() == target(app, .Field(.Primary))
+    key(mut scene, mut app, .Escape)
+    assert scene.focused() == add_id && app.effects.is_empty()
+}
+
+test "a link paste and keyboard submit pass only the address through the first request" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 360.0, 480.0)
+    defer scene.close()
+    let app = Demo { source: fixture(.Environments) }
+    render(mut scene, mut app)
+    click(mut scene, mut app, .Add)
+    send(mut scene, mut app, .Commit { text: "https://WORK.example/join#code=$EXAMPLE_CODE" })
+    assert app.state.form.primary.value == "https://work.example" && app.state.form.code.value == EXAMPLE_CODE
+    key(mut scene, mut app, .Enter)
+    assert app.effects.len() == 1 && app.effects[0].intent == .ReadEnvironmentCard("https://work.example")
+    assert !available(app.state, .Submit)
+}
+
+test "the invitation form focuses the label and respects composition and busy state" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 360.0, 360.0)
+    defer scene.close()
+    let app = Demo { source: fixture(), palette: raktar_ui_base.dark() }
+    render(mut scene, mut app)
+    local_action(mut app.state, app.source, .Create)
+    render(mut scene, mut app)
+    let label = target(app, .Field(.Primary))
+    assert scene.focused() == label && scene.a11y.speak(label).contains("Label")
+    send(mut scene, mut app, .Commit { text: "Tablet" })
+    app.source.composing = true
+    render(mut scene, mut app)
+    key(mut scene, mut app, .Enter)
+    assert app.effects.is_empty()
+    app.source.composing = false
+    render(mut scene, mut app)
+    key(mut scene, mut app, .Enter)
+    assert app.effects.len() == 1 && app.effects[0].intent is .Access { action: .CreateInvitation { label: "Tablet", .. }, .. }
+    key(mut scene, mut app, .Escape)
+    assert app.state.modal() && !available(app.state, .Cancel)
+    let _ = app.state.reply(app.source, app.effects[0].ticket, .Failed(.Denied))
+    render(mut scene, mut app)
+    assert scene.focused() == label && app.state.form.primary.value == "Tablet"
+}
+
+test "a narrow invitation form keeps every enabled control in the tab cycle and reveals it" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 320.0, 320.0)
+    defer scene.close()
+    let app = Demo { source: fixture() }
+    render(mut scene, mut app)
+    local_action(mut app.state, app.source, .Create)
+    render(mut scene, mut app)
+    let first = target(app, .Field(.Primary))
+    let seen: Vec<ui.Id> = []
+    for _ in 0..24 {
+        let id = scene.focused()
+        let r = bounds(scene, id)
+        assert r.x >= 0.0 && r.right() <= 320.0 && r.y >= -0.5 && r.bottom() <= 320.5
+        seen.push(id)
+        key(mut scene, mut app, .Tab)
+        if scene.focused() == first { break }
+    }
+    assert scene.focused() == first && seen.contains(target(app, .Submit)) && seen.contains(target(app, .Cancel))
+    for scope in rights() { assert seen.contains(target(app, .Scope(scope.clone()))) }
+}
+
+test "changing the enabled state under a held press cannot reverse the new state" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 680.0, 540.0)
+    defer scene.close()
+    let app = Demo { source: fixture(.Environments) }
+    render(mut scene, mut app)
+    let (x, y) = point(scene, app, .Switch("lab"))
+    send(mut scene, mut app, .Down { x, y })
+    assert !scene.pressed().is_none()
+    app.source.entries[0].machine.connection = .Off
+    render(mut scene, mut app)
+    send(mut scene, mut app, .Up { x, y })
+    assert app.effects.is_empty() && scene.pressed().is_none()
+    click(mut scene, mut app, .Switch("lab"))
+    assert app.effects.len() == 1 && app.effects[0].intent is .Environment { action: .Switch(true), .. }
+}
+
+test "replacing a session at the same position cancels the old pointer press" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 720.0, 1_200.0)
+    defer scene.close()
+    let app = Demo { source: fixture() }
+    app.source.stream.sessions = [session("a")]
+    render(mut scene, mut app)
+    click(mut scene, mut app, .Lists)
+    let (x, y) = point(scene, app, .RevokeSession("a"))
+    send(mut scene, mut app, .Down { x, y })
+    assert !scene.pressed().is_none()
+    app.source.stream.sessions = [session("b")]
+    render(mut scene, mut app)
+    send(mut scene, mut app, .Up { x, y })
+    assert app.effects.is_empty()
+    click(mut scene, mut app, .RevokeSession("b"))
+    assert app.effects.len() == 1 && app.effects[0].intent is .Access { action: .RevokeSession("b"), .. }
+}
+
+test "a press cannot survive loss and recovery of access on the same row" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 720.0, 1_200.0)
+    defer scene.close()
+    let app = Demo { source: fixture() }
+    app.source.stream.invitations = [invitation("a")]
+    render(mut scene, mut app)
+    click(mut scene, mut app, .Lists)
+    let (x, y) = point(scene, app, .RevokeInvite("a"))
+    send(mut scene, mut app, .Down { x, y })
+    app.source.local.scopes = .Some(["sessions-read"])
+    render(mut scene, mut app)
+    app.source.local.scopes = .Some(rights())
+    render(mut scene, mut app)
+    send(mut scene, mut app, .Up { x, y })
+    assert app.effects.is_empty()
+}
+
+test "a focused saved environment keeps its action across pinning and the menu returns focus" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 640.0, 740.0)
+    defer scene.close()
+    let app = Demo { source: fixture(.Environments) }
+    app.source.entries.push(raktar_view.EnvironmentEntry { machine: machine("home", "Home") })
+    render(mut scene, mut app)
+    let menu = target(app, .Menu("home"))
+    send(mut scene, mut app, .Focus { id: menu })
+    app.source.entries[1].machine.pinned = true
+    render(mut scene, mut app)
+    assert scene.focused() == menu && app.state.panels[1].title == "Home"
+    key(mut scene, mut app, .Space)
+    key(mut scene, mut app, .Tab)
+    assert scene.focused() == target(app, .MenuPin("home"))
+    key(mut scene, mut app, .Escape)
+    assert scene.focused() == menu && missing(app.state, .MenuPin("home"))
+}
+
+test "the focused route action follows its address when the source changes the route order" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 760.0, 940.0)
+    defer scene.close()
+    let app = Demo { source: fixture(.Environments) }
+    render(mut scene, mut app)
+    click(mut scene, mut app, .Routes("lab"))
+    let action = Action.Move { id: "lab", address: TAIL, up: true }
+    send(mut scene, mut app, .Focus { id: target(app, action) })
+    let routes = app.source.entries[0].routes.clone()
+    app.source.entries[0].routes = [routes[0].clone(), routes[2].clone(), routes[1].clone()]
+    render(mut scene, mut app)
+    assert scene.focused() == target(app, action)
+    key(mut scene, mut app, .Enter)
+    assert app.effects.len() == 1
+    assert app.effects[0].intent == .Environment { environment_id: "lab", action: .MoveRoute { address: TAIL, position: 1 } }
+}
+
+test "a route reorder while the pointer is down cancels activation of the replacement row" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 760.0, 940.0)
+    defer scene.close()
+    let app = Demo { source: fixture(.Environments) }
+    render(mut scene, mut app)
+    click(mut scene, mut app, .Routes("lab"))
+    let (x, y) = point(scene, app, .Move { id: "lab", address: TAIL, up: true })
+    send(mut scene, mut app, .Down { x, y })
+    assert !scene.pressed().is_none()
+    let routes = app.source.entries[0].routes.clone()
+    app.source.entries[0].routes = [routes[0].clone(), routes[2].clone(), routes[1].clone()]
+    render(mut scene, mut app)
+    send(mut scene, mut app, .Up { x, y })
+    assert app.effects.is_empty()
+}

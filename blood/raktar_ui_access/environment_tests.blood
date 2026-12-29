@@ -1,0 +1,133 @@
+namespace raktar_ui_access
+
+test "the saved list omits this machine and offers Add environment in the empty state" {
+    let src = fixture(.Environments)
+    src.entries = []
+    let state = opened(src)
+    assert displayed(state, "No saved environments") && available(state, .Add)
+    assert !displayed(state, "My desktop")
+    for action in [Action.Switch("here"), .Retry("here"), .Remove("here")] {
+        assert missing(state, action)
+        local_action(mut state, src, action)
+    }
+}
+
+test "the saved list groups pinned machines and shows the active class and route count" {
+    let src = fixture(.Environments)
+    let second = raktar_view.EnvironmentEntry { machine: machine("home", "Home") }
+    second.machine.pinned = true
+    src.entries.push(second)
+    let state = opened(src)
+    assert displayed(state, "Pinned") && displayed(state, "Other environments")
+    assert displayed(state, "Tailnet") && displayed(state, "3 routes") && displayed(state, "Connected")
+    assert state.panels[1].title == "Home" && state.panels[2].title == "Laboratory"
+    assert available(state, .Pin("lab")) && available(state, .Switch("lab")) && available(state, .Menu("lab"))
+}
+
+test "a paused machine keeps full controls and asks to reconnect on this device" {
+    let src = fixture(.Environments)
+    src.entries[0].machine.connection = .Off
+    let state = opened(src)
+    assert state.panels[1].dimmed && displayed(state, "Paused")
+    assert missing(state, .Retry("lab"))
+    let request = start(mut state, src, .Switch("lab"))
+    assert request.intent is .Environment { environment_id: "lab", action: .Switch(true) }
+    assert !available(state, .Switch("lab"))
+    assert state.reply(src, request.ticket, .Failed(.Save)) is .Some(AccessEffect { intent: .Notify(_), .. })
+    assert state.panels[1].dimmed && available(state, .Switch("lab"))
+}
+
+test "a menu opens rename and save requires a different trimmed name and live settings access" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    local_action(mut state, src, .Menu("lab"))
+    local_action(mut state, src, .Rename("lab"))
+    assert !available(state, .Submit)
+    state.edit(src, .Primary, "  Laboratory  ")
+    assert !available(state, .Submit)
+    state.edit(src, .Primary, std.text.repeat("a", 65))
+    assert !available(state, .Submit) && displayed(state, "64")
+    state.edit(src, .Primary, "  Garden  ")
+    src.entries[0].machine.connection = .Failed
+    state.refresh(src)
+    assert !available(state, .Submit) && displayed(state, "Connect")
+    src.entries[0].machine.connection = .Connected
+    src.entries[0].machine.scopes = .None
+    state.refresh(src)
+    assert !available(state, .Submit) && displayed(state, "settings-update")
+    src.entries[0].machine.scopes = .Some(["settings-update"])
+    state.refresh(src)
+    let request = start(mut state, src, .Submit)
+    assert request.intent is .Dispatch(raktar_view.ServerCommand {
+        environment_id: "lab", body: .SaveServerSettings { display_name: .Some("Garden") },
+    })
+    assert !available(state, .Submit) && !available(state, .Field(.Primary))
+    assert state.reply(src, request.ticket, .Failed(.Save)) is .Some(_)
+    assert available(state, .Submit) && state.form.primary.value == "  Garden  "
+}
+
+test "a removal warns about a surviving session only when disconnected" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    local_action(mut state, src, .Menu("lab"))
+    local_action(mut state, src, .Remove("lab"))
+    assert displayed(state, "credential") && displayed(state, "cached threads")
+    assert !displayed(state, "session stays")
+    src.entries[0].machine.connection = .Failed
+    state.refresh(src)
+    assert displayed(state, "session stays")
+    let request = start(mut state, src, .Submit)
+    assert request.intent is .Environment { environment_id: "lab", action: .Remove }
+    assert !available(state, .Switch("lab")) && !available(state, .Pin("lab"))
+    assert !available(state, .Menu("lab")) && displayed(state, "Removing")
+    assert state.reply(src, request.ticket, .Failed(.Save)) is .Some(_)
+    assert available(state, .Switch("lab"))
+}
+
+test "route details show active refused and automatic marks and keep reported routes" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    local_action(mut state, src, .Routes("lab"))
+    assert displayed(state, "In use") && displayed(state, "Found automatically")
+    assert displayed(state, "refused this device") && displayed(state, "Add route")
+    assert available(state, .RemoveRoute { id: "lab", address: LAN })
+    assert missing(state, .RemoveRoute { id: "lab", address: TAIL })
+    let change = start(mut state, src, .Move { id: "lab", address: TAIL, up: true })
+    assert change.intent == .Environment { environment_id: "lab", action: .MoveRoute { address: TAIL, position: 0 } }
+    src.entries[0].routes = src.entries[0].routes.slice(0, 2)
+    state.refresh(src)
+    assert missing(state, .RemoveRoute { id: "lab", address: LAN })
+}
+
+test "removing a route requires confirmation of the address and class" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    local_action(mut state, src, .Routes("lab"))
+    local_action(mut state, src, .RemoveRoute { id: "lab", address: LAN })
+    assert displayed(state, LAN) && displayed(state, "Local network")
+    let remove = start(mut state, src, .Submit)
+    assert remove.intent == .Environment { environment_id: "lab", action: .RemoveRoute { address: LAN } }
+}
+
+test "failure details copy public facts and never include a credential" {
+    let src = fixture(.Environments)
+    src.entries[0].machine.connection = .Reconnecting
+    src.entries[0].machine.failed_attempts = 3
+    src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+        reason: .NoAnswer, http_status: .Some(503), retry_at: .Some(3_001),
+        app_version: .Some("0.2"), safe_message: .Some("Bearer private"),
+    })
+    let state = opened(src)
+    assert displayed(state, "Retry in 3 s") && displayed(state, "Attempt 3")
+    assert missing(state, .Retry("lab"))
+    local_action(mut state, src, .Details("lab"))
+    let copy = start(mut state, src, .CopyDetails("lab"))
+    let .Copy { text, .. } = copy.intent else {
+        assert false
+        return
+    }
+    assert text.contains("Laboratory") && text.contains("HTTP 503")
+    assert text.contains("Check that the server runs") && text.contains("0.2") && !text.contains("private")
+    let retry = start(mut state, src, .Retry("lab"))
+    assert retry.intent is .Environment { environment_id: "lab", action: .Retry }
+}

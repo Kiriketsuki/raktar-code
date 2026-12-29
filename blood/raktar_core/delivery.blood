@@ -63,7 +63,7 @@ priv fn send(
         }
     } else {
         new_run(mut out, thread, message, choice, .Starting, input)?
-        if active_run(out.state, id) is .None { promote(mut out, id, input)? }
+        if !has_active_run(out.state, id) { promote(mut out, id, input)? }
     }
     if caller {
         out.reply = .Some(.ToolSendMessage { message_id: message.message_id.clone(), run_id, outcome })

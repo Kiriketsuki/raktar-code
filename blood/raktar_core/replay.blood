@@ -1,5 +1,9 @@
 namespace raktar_core
 
+pub fn apply_event_in_place(mut state: CoreState, event: raktar_messages.EventEnvelope) -> () fails { DecisionError } {
+    fold(mut state, event.payload, event.occurred_at)?
+}
+
 pub fn apply_event(state: CoreState, event: raktar_messages.EventEnvelope) -> CoreState fails { DecisionError } {
     let next = state.clone()
     fold(mut next, event.payload, event.occurred_at)?
@@ -29,9 +33,7 @@ priv fn fold(mut state: CoreState, event: raktar_messages.DomainEvent, now: i64)
             let _ = state.known_message_ids.insert(message.message_id.clone())
         },
         .ActivityItemUpdated(item) => fold_item(mut state, item),
-        .ActivityTextAppended(delta) => {
-            if delta.complete { close_item(mut state, delta.item_id) }
-        },
+        .ActivityTextAppended(delta) => fold_text_append(mut state, delta),
         .QueueHoldChanged(hold) => {
             let i = run_index(state, hold.run_id)?
             state.runs[i].record.on_hold = hold.on_hold
@@ -80,10 +82,9 @@ priv fn thread_index(state: CoreState, id: str) -> u64 fails { DecisionError } {
     fail missing_fact("thread record")
 }
 
-priv fn fold_thread(mut state: CoreState, event: raktar_messages.DomainEvent, now: i64) -> () fails { DecisionError } {
-    let .Some(id) = changed_thread(event) else { return }
-    let i = thread_index(state, id)?
-    let thread = state.threads[i].clone()
+priv fn apply_thread_change(
+    mut thread: raktar_messages.ThreadRecord, event: raktar_messages.DomainEvent, now: i64,
+) -> () fails { DecisionError } {
     match event {
         .ThreadRenamed(change) => thread.title = change.title.clone(),
         .ThreadPermissionModeSet(change) => thread.permission_mode = change.permission_mode,
@@ -103,7 +104,12 @@ priv fn fold_thread(mut state: CoreState, event: raktar_messages.DomainEvent, no
         _ => fail missing_fact("thread change"),
     }
     if !(event is .ThreadVisitRecorded(_)) { thread.updated_at = now }
-    state.threads[i] = thread
+}
+
+priv fn fold_thread(mut state: CoreState, event: raktar_messages.DomainEvent, now: i64) -> () fails { DecisionError } {
+    let .Some(id) = changed_thread(event) else { return }
+    let i = thread_index(state, id)?
+    apply_thread_change(mut state.threads[i], event, now)?
     if event is .ThreadStatusChanged(_) { compact_history(mut state, id) }
 }
 
@@ -114,33 +120,45 @@ priv fn run_index(state: CoreState, id: str) -> u64 fails { DecisionError } {
     fail missing_fact("run record")
 }
 
+priv fn compact_run_record(record: raktar_messages.RunRecord) -> raktar_messages.RunRecord {
+    raktar_messages.RunRecord {
+        run_id: record.run_id.clone(), thread_id: record.thread_id.clone(), ordinal: record.ordinal,
+        user_message_id: record.user_message_id.clone(), queued_message: .None, delivery: record.delivery,
+        status: record.status, current_attempt: record.current_attempt.clone(), stopped_by: record.stopped_by,
+        stop_reason: record.stop_reason.clone(), provider_id: record.provider_id.clone(), model: record.model.clone(),
+        requested_at: record.requested_at, started_at: record.started_at, completed_at: record.completed_at,
+        on_hold: record.on_hold,
+    }
+}
+
 priv fn fold_run(mut state: CoreState, record: raktar_messages.RunRecord) {
     let _ = state.known_message_ids.insert(record.user_message_id.clone())
-    let compact = record.clone()
-    compact.queued_message = .None
-    let slot = RunSlot { record: compact }
     if !in_flight(record.status) && record.status != .Queued { forget_open(mut state, record.run_id) }
+    let compact = compact_run_record(record)
     for run in mut state.runs {
         if run.record.run_id == record.run_id {
-            run.record = slot.record
+            run.record = move compact
             if record.status == .Queued { run.stop = .None }
             if !(record.status is .Starting | .Queued) { run.initial_notices.clear() }
             return
         }
     }
+    let slot = RunSlot { record: move compact }
     if record.status == .Queued && record.delivery == .Steer {
-        if active_run(state, record.thread_id) is .Some(active) { slot.steer_target = .Some(active.record.run_id.clone()) }
+        if active_run_index(state, record.thread_id) is .Some(ai) {
+            slot.steer_target = .Some(state.runs[ai].record.run_id.clone())
+        }
     }
     if record.queued_message is .Some(message) {
         slot.maker = message.maker
         slot.sender = message.sending_thread_id.clone()
     }
-    state.runs.push(slot)
+    state.runs.push(move slot)
 }
 
 priv fn fold_turn(mut state: CoreState, turn: raktar_messages.TurnState) -> () fails { DecisionError } {
     for run in mut state.runs {
-        if run.record.current_attempt != .Some(turn.attempt_id.clone()) { continue }
+        if !(run.record.current_attempt is .Some(aid) && aid == turn.attempt_id) { continue }
         run.turn = .Some(turn.clone())
         run.reached_turn = true
         return
@@ -161,63 +179,139 @@ priv fn fold_notice(mut run: RunSlot, item: raktar_messages.ActivityItemRecord) 
     }
 }
 
+priv fn fold_text_append(mut state: CoreState, delta: raktar_messages.ActivityText) {
+    if delta.complete {
+        close_item(mut state, delta.item_id)
+        return
+    }
+    for item in mut state.open_items {
+        if item.item_id != delta.item_id { continue }
+        if item.text_utf16_len is .Some(len) && len == delta.offset {
+            item.text_utf16_len = .Some(len + raktar_messages.utf16_length(delta.text))
+            item.text_bytes += delta.text.len()
+        } else {
+            item.text_utf16_len = .None
+            item.text_bytes = 0
+        }
+        return
+    }
+}
+
 priv fn fold_item(mut state: CoreState, item: raktar_messages.ActivityItemRecord) {
     if item.body.message_id is .Some(mid) { let _ = state.known_message_ids.insert(mid.clone()) }
     let .Some(id) = item.run_id else { return }
-    note_position(mut state, id, item.ordinal)
+    let found = false
+    let active = false
     for run in mut state.runs {
         if run.record.run_id != id { continue }
+        found = true
+        active = in_flight(run.record.status)
         run.last_item = std.num.max(run.last_item, item.ordinal)
         if item.item_type == .Notice { fold_notice(mut run, item) }
-        if item.body.message_id == .Some(run.record.user_message_id.clone()) {
+        if item.body.message_id is .Some(mid) && mid == run.record.user_message_id {
             run.maker = item.body.maker
             run.sender = item.body.sending_thread_id.clone()
             run.has_message_item = true
         }
+        break
     }
+    if !found { note_position(mut state, id, item.ordinal) }
     close_item(mut state, item.item_id)
-    if !(item.status is .Pending | .Running | .Waiting) { return }
-    for run in state.runs {
-        if run.record.run_id != id || !in_flight(run.record.status) { continue }
-        state.open_items.push(OpenItem {
-            item_id: item.item_id.clone(), run_id: id.clone(), request_id: item.body.request_id.clone(),
-            item_type: item.item_type,
-        })
+    if !active || !(item.status is .Pending | .Running | .Waiting) { return }
+    let tracked_len: Option<u64> = .None
+    let tracked_bytes: u64 = 0
+    if item.status == .Running && item.body.streaming != .Some(false) {
+        if item.body.text is .Some(text) {
+            tracked_len = .Some(raktar_messages.utf16_length(text))
+            tracked_bytes = text.len()
+        }
     }
+    state.open_items.push(OpenItem {
+        item_id: item.item_id.clone(), run_id: id.clone(), request_id: item.body.request_id.clone(),
+        item_type: item.item_type, text_utf16_len: tracked_len, text_bytes: tracked_bytes,
+    })
 }
 
 priv fn forget_open(mut state: CoreState, run_id: str) {
-    let open: Vec<OpenItem> = []
-    for row in state.open_items {
-        if row.run_id != run_id { open.push(row.clone()) }
+    let kept: u64 = 0
+    for i in 0..state.open_items.len() {
+        if state.open_items[i].run_id != run_id {
+            if i != kept { state.open_items.swap(i, kept) }
+            kept += 1
+        }
     }
-    state.open_items = open
+    if kept < state.open_items.len() { state.open_items.truncate(kept) }
 }
 
 priv fn close_item(mut state: CoreState, id: str) {
-    let open: Vec<OpenItem> = []
-    for row in state.open_items {
-        if row.item_id != id { open.push(row.clone()) }
+    let kept: u64 = 0
+    for i in 0..state.open_items.len() {
+        if state.open_items[i].item_id != id {
+            if i != kept { state.open_items.swap(i, kept) }
+            kept += 1
+        }
     }
-    state.open_items = open
+    if kept < state.open_items.len() { state.open_items.truncate(kept) }
+}
+
+priv fn pending_summary_after(
+    pending: Vec<raktar_messages.RequestRecord>, request: raktar_messages.RequestRecord,
+) -> Option<raktar_messages.PendingRequest> {
+    let best_idx: Option<u64> = .None
+    for idx in 0..pending.len() {
+        let other = pending[idx]
+        if other.thread_id != request.thread_id || other.request_id == request.request_id { continue }
+        if best_idx is .Some(prev) && pending[prev].created_at > other.created_at { continue }
+        best_idx = .Some(idx)
+    }
+    if request.status == .Pending {
+        if best_idx is .Some(prev) && pending[prev].created_at > request.created_at {
+            let chosen = pending[prev]
+            return .Some(raktar_messages.PendingRequest {
+                request_id: chosen.request_id.clone(), kind: chosen.kind, created_at: chosen.created_at,
+            })
+        }
+        return .Some(raktar_messages.PendingRequest {
+            request_id: request.request_id.clone(), kind: request.kind, created_at: request.created_at,
+        })
+    }
+    match best_idx {
+        .Some(idx) => {
+            let chosen = pending[idx]
+            .Some(raktar_messages.PendingRequest {
+                request_id: chosen.request_id.clone(), kind: chosen.kind, created_at: chosen.created_at,
+            })
+        },
+        .None => .None,
+    }
 }
 
 priv fn fold_request(mut state: CoreState, request: raktar_messages.RequestRecord) -> () fails { DecisionError } {
-    let _ = state.known_request_ids.insert(request.request_id.clone())
-    let pending: Vec<raktar_messages.RequestRecord> = []
-    for other in state.pending {
-        if other.request_id != request.request_id { pending.push(other.clone()) }
-    }
-    if request.status == .Pending { pending.push(request.clone()) }
-    let summary: Option<raktar_messages.PendingRequest> = .None
-    for other in pending {
-        if other.thread_id != request.thread_id { continue }
-        if summary is .Some(last) && last.created_at > other.created_at { continue }
-        summary = .Some(raktar_messages.PendingRequest {
-            request_id: other.request_id.clone(), kind: other.kind, created_at: other.created_at,
-        })
-    }
     let i = thread_index(state, request.thread_id)?
-    state.threads[i].pending_request = summary
-    state.pending = pending
+    let _ = state.known_request_ids.insert(request.request_id.clone())
+    let kept: u64 = 0
+    for idx in 0..state.pending.len() {
+        if state.pending[idx].request_id != request.request_id {
+            if idx != kept { state.pending.swap(idx, kept) }
+            kept += 1
+        }
+    }
+    if kept < state.pending.len() { state.pending.truncate(kept) }
+    if request.status == .Pending { state.pending.push(request.clone()) }
+    let best: Option<u64> = .None
+    for idx in 0..state.pending.len() {
+        let other = state.pending[idx]
+        if other.thread_id != request.thread_id { continue }
+        if best is .Some(prev) && state.pending[prev].created_at > other.created_at { continue }
+        best = .Some(idx)
+    }
+    state.threads[i].pending_request = match best {
+        .Some(idx) => {
+            let chosen = state.pending[idx]
+            .Some(raktar_messages.PendingRequest {
+                request_id: chosen.request_id.clone(), kind: chosen.kind, created_at: chosen.created_at,
+            })
+        },
+        .None => .None,
+    }
 }

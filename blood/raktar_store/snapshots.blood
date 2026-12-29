@@ -56,26 +56,126 @@ pub fn Snapshot.release(move s: Snapshot) {
     Vec.drain_with(move pages) { move page => std.sync.Shared.release(move page) }
 }
 
-pub fn Snapshot.lookup(s: Snapshot, kind: str, key: str) -> Option<ReadModel> {
-    for i in 0..s.pages.len() {
-        let found: Option<ReadModel> = s.pages[i].with { rows: Vec<ReadModel> =>
-            for row in rows {
-                if row.kind == kind && row.key == key { return .Some(row.clone()) }
-            }
-            .None
+priv fn compare_row(row: ReadModel, kind: str, key: str) -> std.Ordering {
+    let by_kind = std.text.cmp(row.kind, kind)
+    if by_kind is .Equal { std.text.cmp(row.key, key) } else { by_kind }
+}
+
+priv enum PageProbe {
+    Before,
+    After,
+    InRange(Option<ReadModel>),
+}
+
+priv fn find_in_page(rows: Vec<ReadModel>, kind: str, key: str) -> PageProbe {
+    if rows.is_empty() { return .InRange(.None) }
+    match compare_row(rows[0], kind, key) {
+        .Greater => return .Before,
+        .Equal => return .InRange(.Some(rows[0].clone())),
+        .Less => (),
+    }
+    let last = rows.len() - 1
+    match compare_row(rows[last], kind, key) {
+        .Less => return .After,
+        .Equal => return .InRange(.Some(rows[last].clone())),
+        .Greater => (),
+    }
+    let low = 1u64
+    let high = last
+    while low < high {
+        let mid = low + (high - low) / 2
+        match compare_row(rows[mid], kind, key) {
+            .Equal => return .InRange(.Some(rows[mid].clone())),
+            .Less => low = mid + 1,
+            .Greater => high = mid,
         }
-        if found.is_some() { return move found }
+    }
+    .InRange(.None)
+}
+
+pub fn Snapshot.lookup(s: Snapshot, kind: str, key: str) -> Option<ReadModel> {
+    let low = 0u64
+    let high = s.pages.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        let probe = s.pages[mid].with { rows: Vec<ReadModel> => find_in_page(rows, kind, key) }
+        match move probe {
+            .Before => high = mid,
+            .After => low = mid + 1,
+            .InRange(found) => return move found,
+        }
     }
     .None
 }
 
+priv struct PageSlice {
+    rows: Vec<ReadModel>,
+    done: bool,
+}
+
+priv fn first_kind_page(s: Snapshot, kind: str) -> u64 {
+    let low = 0u64
+    let high = s.pages.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        let before = s.pages[mid].with { rows: Vec<ReadModel> =>
+            !rows.is_empty() && std.text.cmp(rows[rows.len() - 1].kind, kind) is .Less
+        }
+        if before { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+priv fn lower_bound_kind(rows: Vec<ReadModel>, kind: str) -> u64 {
+    let low = 0u64
+    let high = rows.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if std.text.cmp(rows[mid].kind, kind) is .Less { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+priv fn page_kind_rows(rows: Vec<ReadModel>, kind: str) -> PageSlice {
+    if rows.is_empty() { return PageSlice { rows: [], done: false } }
+    if std.text.cmp(rows[0].kind, kind) is .Greater {
+        return PageSlice { rows: [], done: true }
+    }
+    let last = rows.len() - 1
+    if rows[0].kind == kind && rows[last].kind == kind {
+        return PageSlice { rows: [row.clone() for row in rows], done: false }
+    }
+    let start = if rows[0].kind == kind { 0u64 } else { lower_bound_kind(rows, kind) }
+    let found: Vec<ReadModel> = Vec.with_capacity(rows.len() - start)
+    let done = false
+    for j in start..rows.len() {
+        if rows[j].kind != kind {
+            done = true
+            break
+        }
+        found.push(rows[j].clone())
+    }
+    PageSlice { rows: move found, done }
+}
+
 pub fn Snapshot.records(s: Snapshot, kind: str) -> Vec<ReadModel> {
     let result: Vec<ReadModel> = []
+    let start = first_kind_page(s, kind)
+    for i in start..s.pages.len() {
+        let slice = s.pages[i].with { rows: Vec<ReadModel> => page_kind_rows(rows, kind) }
+        result.append_move(move slice.rows)
+        if slice.done { break }
+    }
+    move result
+}
+
+pub fn Snapshot.all_records(s: Snapshot) -> Vec<ReadModel> {
+    let result: Vec<ReadModel> = Vec.with_capacity(s.pages.len() * PAGE_ROWS)
     for i in 0..s.pages.len() {
-        let found: Vec<ReadModel> = s.pages[i].with { rows: Vec<ReadModel> =>
-            [row.clone() for row in rows if row.kind == kind]
+        let batch: Vec<ReadModel> = s.pages[i].with { rows: Vec<ReadModel> =>
+            [row.clone() for row in rows]
         }
-        result.append_move(move found)
+        result.append_move(move batch)
     }
     move result
 }

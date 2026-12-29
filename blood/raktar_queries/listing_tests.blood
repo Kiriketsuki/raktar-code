@@ -103,3 +103,117 @@ test "status skips held and outlived runs but a named run stays readable" {
     view.threads[0].deleted_at = .Some(1)
     assert (try get_run_status(view, "t", .None)) is .Err(.AbsentThread)
 }
+
+test "ascii title fast path matches unicode normalization and stays lazy on ascii" {
+    let form = normalizer()
+    let all_ascii = ""
+    for code in 0..128u32 { std.text.push_char(mut all_ascii, std.text.Char(code)) }
+    assert title_key(form, all_ascii) == title_key_unicode(form, all_ascii)
+    assert title_key(form, all_ascii) == std.text.ascii_lower_str(all_ascii)
+
+    let lazy: Option<Normalizer> = .None
+    assert title_key_lazy(mut lazy, "Release Thread 42") == "release thread 42"
+    assert lazy.is_none()
+    assert title_key_lazy(mut lazy, "e\u{0301}") == title_key(form, "é")
+    assert lazy.is_some()
+    assert title_key_lazy(mut lazy, "CAFÉ") == title_key(form, "café")
+
+    let view = sample()
+    view.threads.push(raktar_messages.ThreadRecord { title: "e\u{0301}", ..topic("accent") })
+    view.threads.push(raktar_messages.ThreadRecord { title: "Echo", ..topic("echo") })
+    let page = show_threads(view, caller(), ThreadFilter { title_has: .Some("e") })?.value
+    assert page.total == 1 && page.threads[0].thread_id == "echo"
+}
+
+priv fn summary_fixture() -> Projections {
+    let view = sample()
+    let pending_summary = raktar_messages.PendingRequest { request_id: "req", kind: .FileRead, created_at: 9 }
+    view.threads = [
+        raktar_messages.ThreadRecord { updated_at: 300, pending_request: .Some(pending_summary), ..topic("t") },
+        raktar_messages.ThreadRecord { updated_at: 200, ..topic("u") },
+        raktar_messages.ThreadRecord { updated_at: 100, ..topic("v") },
+    ]
+    view.runs = [
+        raktar_messages.RunRecord { thread_id: "t", run_id: "rt2", ordinal: 2, ..run_row(2) },
+        raktar_messages.RunRecord { thread_id: "t", run_id: "rt1", ordinal: 1, ..run_row(1) },
+        raktar_messages.RunRecord {
+            thread_id: "t", run_id: "rt3", ordinal: 3, status: .Queued, on_hold: true, ..run_row(3)
+        },
+        raktar_messages.RunRecord {
+            thread_id: "u", run_id: "ru1", ordinal: 1, status: .Cancelled, started_at: .None, ..run_row(1)
+        },
+    ]
+    let blank_body = raktar_messages.ActivityBody {
+        label: "Message", text: .Some("  "), message_id: .Some("a1"), role: .Some(.Assistant), streaming: .Some(false),
+    }
+    let reply_body = raktar_messages.ActivityBody {
+        label: "Message", text: .Some("done"), message_id: .Some("a2"), role: .Some(.Assistant), streaming: .Some(false),
+    }
+    let empty_body = raktar_messages.ActivityBody {
+        label: "Message", text: .Some(""), message_id: .Some("au"), role: .Some(.Assistant), streaming: .Some(false),
+    }
+    view.items = [
+        raktar_messages.ActivityItemRecord { item_id: "it1", thread_id: "t", run_id: .Some("rt1"), ..message(1, 1) },
+        raktar_messages.ActivityItemRecord {
+            item_id: "it2", thread_id: "t", run_id: .Some("rt1"), ordinal: 2, body: blank_body, ..message(2, 1)
+        },
+        raktar_messages.ActivityItemRecord {
+            item_id: "it3", thread_id: "t", run_id: .Some("rt1"), ordinal: 3, body: reply_body, ..message(3, 1)
+        },
+        raktar_messages.ActivityItemRecord { item_id: "it4", thread_id: "t", run_id: .Some("rt3"), ..message(4, 3) },
+        raktar_messages.ActivityItemRecord { item_id: "it5", thread_id: "t", ..notice(5) },
+        raktar_messages.ActivityItemRecord { item_id: "iu1", thread_id: "u", run_id: .Some("ru1"), ..message(6, 1) },
+        raktar_messages.ActivityItemRecord {
+            item_id: "iu2", thread_id: "u", run_id: .Some("ru1"), ordinal: 2, body: empty_body, ..message(7, 1)
+        },
+    ]
+    view.requests.push(raktar_messages.RequestRecord { thread_id: "u", ..pending() })
+    move view
+}
+
+test "single pass thread summaries match timeline counts runs pending flags and cutoff errors" {
+    let view = summary_fixture()
+    let page = show_threads(view, caller(), ThreadFilter { limit: 10 })?.value
+    assert page.threads.len() == 3
+    for row in page.threads {
+        let source = timeline(view, row.thread_id)?
+        let expected_run: Option<str> = if presented(source.runs) is .Some(i) { .Some(source.runs[i].run_id.clone()) } else { .None }
+        let thread = find_thread(view, row.thread_id) ?? fail QueryError.AbsentThread
+        assert row.newest_run == expected_run
+        assert row.items_total == source.entries.len()
+        assert row.needs_answer == (pending_count(view, thread) > 0)
+    }
+    assert page.threads[0].items_total == 3 && page.threads[0].newest_run == .Some("rt2") && page.threads[0].needs_answer
+    assert page.threads[1].items_total == 1 && page.threads[1].newest_run == .Some("ru1") && page.threads[1].needs_answer
+    assert page.threads[2].items_total == 0 && page.threads[2].newest_run.is_none() && !page.threads[2].needs_answer
+
+    // An invalid item on a later thread does not fail a page that stops before that thread.
+    view.threads[0].title = copies("a", 29_500)
+    view.items.push(raktar_messages.ActivityItemRecord { item_id: "bad", thread_id: "v", run_id: .Some("missing"), ..message(9, 9) })
+    let clipped = show_threads(view, caller(), ThreadFilter { limit: 10 })?.value
+    assert clipped.threads.len() == 1 && clipped.next_cursor == .Some(1)
+    assert (try show_threads(view, caller(), ThreadFilter { cursor: 2, limit: 10 })) is .Err(.InvalidRecord)
+}
+
+test "incremental thread page byte tracking matches exact json boundary" {
+    let view = sample()
+    view.threads = []
+    for i in 0..12u64 {
+        let t = topic("t$i")
+        t.updated_at = 500 - i.to_i64()
+        t.title = copies("b", 2600)
+        view.threads.push(move t)
+    }
+    let page = show_threads(view, caller(), ThreadFilter { every_project: true, limit: 100 })?.value
+    assert page.threads.len() > 1 && page.threads.len() < 12
+    assert std.json.encode(page).len() <= REPLY_BYTES
+    assert page.next_cursor == .Some(page.threads.len())
+    // Adding the next row would strictly exceed REPLY_BYTES.
+    let probe = ThreadList {
+        project_id: page.project_id.clone(), caller: page.caller.clone(),
+        threads: page.threads.clone(), next_cursor: .Some(page.threads.len() + 1), total: page.total,
+    }
+    let extra = view.threads[page.threads.len()]
+    probe.threads.push(thread_entry_from("home", extra, .None, false, 0))
+    assert std.json.encode(probe).len() > REPLY_BYTES
+}

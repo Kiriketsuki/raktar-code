@@ -39,6 +39,25 @@ priv fn presented(runs: Vec<raktar_messages.RunRecord>) -> Option<u64> {
     newest
 }
 
+priv fn presented_indices(runs: Vec<raktar_messages.RunRecord>, order: Vec<u64>) -> Option<u64> {
+    let newest: Option<u64> = .None
+    let finished: Option<i64> = .None
+    let working = false
+    for run_idx in order {
+        let run = runs[run_idx]
+        if run.status == .Queued {
+            if !run.on_hold { newest = .Some(run_idx) }
+            continue
+        }
+        let cancelled = run.status == .Cancelled && run.started_at.is_none()
+        let outlived = working || (finished is .Some(end) && end >= (run.completed_at ?? std.i64.MAX))
+        if !cancelled || !outlived { newest = .Some(run_idx) }
+        if run.completed_at is .Some(end) { finished = .Some(std.num.max(end, finished ?? end)) }
+        else { working = true }
+    }
+    newest
+}
+
 priv fn active_thread(view: Projections, raw: str) -> raktar_messages.ThreadRecord fails { QueryError } {
     let thread = find_thread(view, call_id(raw)?) ?? fail QueryError.AbsentThread
     if thread.deleted_at.is_some() { fail .AbsentThread }

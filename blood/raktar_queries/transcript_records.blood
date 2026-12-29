@@ -95,17 +95,21 @@ pub struct TranscriptPage {
 
 priv fn thread_detail(view: Projections, environment: str, thread: raktar_messages.ThreadRecord,
     source: Timeline) -> ThreadDetail {
-    let row = thread_entry(view, environment, thread, source)
+    let newest_run: Option<str> = .None
+    if presented(source.runs) is .Some(index) { newest_run = .Some(source.runs[index].run_id.clone()) }
     let in_flight_run: Option<str> = .None
     for run in source.runs {
         if run.status is .Starting | .Preparing | .Running { in_flight_run = .Some(run.run_id.clone()) }
     }
     ThreadDetail {
-        thread_id: row.thread_id, project_id: row.project_id, title: row.title, link: row.link,
-        maker: row.maker, status: row.status, newest_run: row.newest_run, in_flight_run,
-        provider: row.provider, model: row.model, permission_mode: row.permission_mode, work_style: row.work_style,
-        retired: row.retired, retired_at: row.retired_at, requests_pending: pending_count(view, thread),
-        run_total: source.runs.len(), items_total: row.items_total, created_at: row.created_at, updated_at: row.updated_at,
+        thread_id: thread.thread_id.clone(), project_id: thread.project_id.clone(),
+        title: thread.title.clone(), link: thread_link(environment, thread.thread_id),
+        maker: thread.maker, status: thread.status, newest_run, in_flight_run,
+        provider: thread.provider_id.clone(), model: thread.model.clone(),
+        permission_mode: thread.permission_mode, work_style: thread.work_style,
+        retired: thread.retired, retired_at: thread.retired_at,
+        requests_pending: pending_count(view, thread), run_total: source.runs.len(),
+        items_total: source.entries.len(), created_at: thread.created_at, updated_at: thread.updated_at,
     }
 }
 

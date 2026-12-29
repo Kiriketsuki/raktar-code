@@ -52,18 +52,103 @@ priv fn thread_link(environment: str, thread: str) -> str {
     move address
 }
 
-priv fn thread_entry(view: Projections, environment: str, t: raktar_messages.ThreadRecord,
-    source: Timeline) -> ThreadEntry {
-    let newest_run: Option<str> = .None
-    if presented(source.runs) is .Some(index) { newest_run = .Some(source.runs[index].run_id.clone()) }
+priv fn thread_entry_from(environment: str, t: raktar_messages.ThreadRecord, move newest_run: Option<str>,
+    needs_answer: bool, items_total: u64) -> ThreadEntry {
     ThreadEntry {
         thread_id: t.thread_id.clone(), project_id: t.project_id.clone(), title: t.title.clone(),
         link: thread_link(environment, t.thread_id), maker: t.maker, status: t.status, newest_run,
         provider: t.provider_id.clone(), model: t.model.clone(), permission_mode: t.permission_mode,
         work_style: t.work_style, retired: t.retired, retired_at: t.retired_at,
-        needs_answer: pending_count(view, t) > 0, items_total: source.entries.len(),
-        created_at: t.created_at, updated_at: t.updated_at,
+        needs_answer, items_total, created_at: t.created_at, updated_at: t.updated_at,
     }
+}
+
+priv struct ThreadSummary {
+    newest_run: Option<str> = .None,
+    visible_items: u64 = 0,
+    has_pending: bool = false,
+    invalid: bool = false,
+}
+
+priv fn collect_run_summaries(view: Projections, selected: Map<str, u64>, mut slots: Vec<ThreadSummary>)
+    -> Vec<Map<str, u64>> {
+    let span = slots.len()
+    let slot_runs: Vec<Vec<u64>> = Vec.with_capacity(span)
+    let run_maps: Vec<Map<str, u64>> = Vec.with_capacity(span)
+    for _ in 0..span {
+        slot_runs.push([])
+        run_maps.push(Map.new<str, u64>())
+    }
+    for i in 0..view.runs.len() {
+        if selected.lookup(view.runs[i].thread_id) is .Some(slot) { slot_runs[slot].push(i) }
+    }
+    for slot in 0..span {
+        if slot_runs[slot].is_empty() { continue }
+        slot_runs[slot].sort_by { a, b =>
+            let left = view.runs[a]
+            let right = view.runs[b]
+            if left.ordinal == right.ordinal { std.text.cmp(left.run_id, right.run_id) }
+            else { left.ordinal.cmp(right.ordinal) }
+        }
+        if presented_indices(view.runs, slot_runs[slot]) is .Some(run_idx) {
+            slots[slot].newest_run = .Some(view.runs[run_idx].run_id.clone())
+        }
+        for j in 0..slot_runs[slot].len() {
+            let run_idx = slot_runs[slot][j]
+            run_maps[slot].insert(view.runs[run_idx].run_id.clone(), run_idx)
+        }
+    }
+    move run_maps
+}
+
+priv fn collect_item_summaries(view: Projections, selected: Map<str, u64>, run_maps: Vec<Map<str, u64>>,
+    mut slots: Vec<ThreadSummary>) {
+    let answered = Set.new<u64>()
+    let blanks: Vec<(u64, u64)> = []
+    for i in 0..view.items.len() {
+        let item = view.items[i]
+        let .Some(slot) = selected.lookup(item.thread_id) else { continue }
+        if slots[slot].invalid { continue }
+        let .Some(run_id) = item.run_id else {
+            slots[slot].visible_items += 1
+            continue
+        }
+        let .Some(run_idx) = run_maps[slot].lookup(run_id) else {
+            slots[slot].invalid = true
+            continue
+        }
+        let run = view.runs[run_idx]
+        if run.status == .Queued { continue }
+        if run.status == .Cancelled && run.started_at.is_none() && starts_run(item, run) != .None { continue }
+        slots[slot].visible_items += 1
+        if item.item_type != .Message || item.body.role != .Some(.Assistant) { continue }
+        if item.body.streaming == .Some(true) ||
+            (item.body.text is .Some(text) && !raktar_messages.trim_text(text).is_empty()) {
+            let _ = answered.insert(run_idx)
+        } else if item.status == .Completed {
+            blanks.push((slot, run_idx))
+        }
+    }
+    for blank in blanks {
+        if !slots[blank.0].invalid && answered.contains(blank.1) { slots[blank.0].visible_items -= 1 }
+    }
+}
+
+priv fn summarize_threads(view: Projections, matches: Vec<u64>, start: u64, end: u64) -> Vec<ThreadSummary> {
+    let span = end - start
+    let selected = Map.new<str, u64>()
+    let slots: Vec<ThreadSummary> = Vec.with_capacity(span)
+    for offset in 0..span {
+        selected.insert(view.threads[matches[start + offset]].thread_id.clone(), offset)
+        slots.push(ThreadSummary {})
+    }
+    let run_maps = collect_run_summaries(view, selected, mut slots)
+    collect_item_summaries(view, selected, run_maps, mut slots)
+    for q in view.requests {
+        if q.status != .Pending { continue }
+        if selected.lookup(q.thread_id) is .Some(slot) { slots[slot].has_pending = true }
+    }
+    move slots
 }
 
 priv fn selected_project(view: Projections, caller: str, filter: ThreadFilter) -> Option<str> fails { QueryError } {
@@ -79,14 +164,12 @@ priv fn selected_project(view: Projections, caller: str, filter: ThreadFilter) -
 
 priv fn matching_threads(view: Projections, project_id: Option<str>, filter: ThreadFilter)
     -> Vec<u64> fails { QueryError } {
-    let needle = ""
+    let needle: Option<str> = .None
     let form: Option<Normalizer> = .None
     if filter.title_has is .Some(raw) {
         let text = raktar_messages.trim_text(raw)
         if text.is_empty() || raktar_messages.utf16_length(text) > MAX_SEARCH_UNITS { fail .InvalidCall }
-        let normal = normalizer()
-        needle = title_key(normal, text)
-        form = .Some(move normal)
+        needle = .Some(title_key_lazy(mut form, text))
     }
     let found: Vec<u64> = []
     for i in 0..view.threads.len() {
@@ -95,7 +178,7 @@ priv fn matching_threads(view: Projections, project_id: Option<str>, filter: Thr
         if project_id is .Some(id) && id != row.project_id { continue }
         if filter.retired is .Some(retired) && row.retired != retired { continue }
         if !filter.statuses.is_empty() && !filter.statuses.contains(row.status) { continue }
-        if form is .Some(normal) && !title_key(normal, row.title).contains(needle) { continue }
+        if needle is .Some(wanted) && !title_key_lazy(mut form, row.title).contains(wanted) { continue }
         found.push(i)
     }
     found.sort_by { a, b =>
@@ -105,6 +188,34 @@ priv fn matching_threads(view: Projections, project_id: Option<str>, filter: Thr
         else { right.updated_at.cmp(left.updated_at) }
     }
     move found
+}
+
+priv fn fill_thread_page(mut page: ThreadList, view: Projections, environment: str, matches: Vec<u64>,
+    summaries: Vec<ThreadSummary>, start: u64) fails { QueryError } {
+    let base_bytes = std.json.encode(page).len() - NULL_BYTES
+    let entries_bytes = 0u64
+    let at = start
+    for offset in 0..summaries.len() {
+        let summary = summaries[offset]
+        if summary.invalid { fail .InvalidRecord }
+        let t = view.threads[matches[at]]
+        let entry = thread_entry_from(environment, t, move summary.newest_run.clone(),
+            summary.has_pending || t.pending_request.is_some(), summary.visible_items)
+        let entry_bytes = std.json.encode(entry).len()
+        let comma = if page.threads.is_empty() { 0u64 } else { 1u64 }
+        let next_at = at + 1
+        let next_cursor: Option<u64> = if next_at < matches.len() { .Some(next_at) } else { .None }
+        let cursor_bytes = if next_cursor is .Some(n) { decimal_len(n) } else { NULL_BYTES }
+        let total_bytes = base_bytes + cursor_bytes + entries_bytes + comma + entry_bytes
+        if !page.threads.is_empty() && total_bytes > REPLY_BYTES {
+            page.next_cursor = .Some(at)
+            break
+        }
+        page.threads.push(move entry)
+        entries_bytes += comma + entry_bytes
+        at = next_at
+        page.next_cursor = next_cursor
+    }
 }
 
 pub fn show_threads(view: Projections, caller: Caller, filter: ThreadFilter) -> Committed<ThreadList>
@@ -119,16 +230,9 @@ pub fn show_threads(view: Projections, caller: Caller, filter: ThreadFilter) -> 
     }
     let at = std.num.min(filter.cursor, matches.len())
     let end = at + std.num.min(matches.len() - at, std.num.min(filter.limit, MAX_ROWS))
-    while at < end {
-        let t = view.threads[matches[at]]
-        page.threads.push(thread_entry(view, environment, t, timeline(view, t.thread_id)?))
-        at += 1
-        page.next_cursor = if at < matches.len() { .Some(at) } else { .None }
-        if page.threads.len() > 1 && std.json.encode(page).len() > REPLY_BYTES {
-            page.threads.truncate(page.threads.len() - 1)
-            page.next_cursor = .Some(at - 1)
-            break
-        }
+    if at < end {
+        let summaries = summarize_threads(view, matches, at, end)
+        fill_thread_page(mut page, view, environment, matches, summaries, at)?
     }
     Committed { cursor: view.cursor, value: page }
 }

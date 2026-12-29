@@ -10,6 +10,7 @@ priv const TRAILING_COUNT: u32 = 28
 priv const VOWEL_BLOCK: u32 = VOWEL_COUNT * TRAILING_COUNT
 priv const SYLLABLE_COUNT: u32 = LEADING_COUNT * VOWEL_BLOCK
 priv const TRIPLE_SIZE: u64 = 3
+priv const ASCII_LIMIT: u8 = 0x80
 
 priv struct Normalizer {
     parts: Map<u32, (u32, u32)>,
@@ -93,7 +94,14 @@ priv fn ordered_scalars(form: Normalizer, text: str) -> Vec<Scalar> {
     move result
 }
 
-priv fn title_key(form: Normalizer, text: str) -> str {
+priv fn is_ascii(text: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) >= ASCII_LIMIT { return false }
+    }
+    true
+}
+
+priv fn title_key_unicode(form: Normalizer, text: str) -> str {
     let result: Vec<u32> = []
     let starter: Option<u64> = .None
     let last = 0u32
@@ -110,5 +118,19 @@ priv fn title_key(form: Normalizer, text: str) -> str {
     }
     let key = ""
     for c in result { std.text.push_char(mut key, std.text.fold_char(std.text.Char(c))) }
+    move key
+}
+
+priv fn title_key(form: Normalizer, text: str) -> str {
+    if is_ascii(text) { return std.text.ascii_lower_str(text) }
+    title_key_unicode(form, text)
+}
+
+priv fn title_key_lazy(mut form: Option<Normalizer>, text: str) -> str {
+    if is_ascii(text) { return std.text.ascii_lower_str(text) }
+    if form is .Some(normal) { return title_key_unicode(normal, text) }
+    let normal = normalizer()
+    let key = title_key_unicode(normal, text)
+    form = .Some(move normal)
     move key
 }

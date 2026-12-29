@@ -4,6 +4,14 @@ priv const MAX_CHARS: u64 = 20_000
 priv const MAX_RUNS: u64 = 50
 priv const MIN_ITEM_BYTES: u64 = 15_000
 priv const ARRAY_BYTES: u64 = 2
+priv const NULL_BYTES: u64 = 4
+priv const TRUE_BYTES: u64 = 4
+priv const FALSE_BYTES: u64 = 5
+// Byte length of `,"older_at":` in compact JSON.
+priv const OLDER_FIELD_BYTES: u64 = 12
+// Byte length of `,"note":` in compact JSON.
+priv const NOTE_PREFIX_BYTES: u64 = 8
+priv const QUOTE_BYTES: u64 = 2
 priv const REST_NOTE: str = "Use item_id, text_from and char_limit to read the remaining text."
 
 priv struct Selection {
@@ -70,8 +78,26 @@ priv fn describe(mut page: TranscriptPage, selection: Selection, before: Option<
     page.more = selection.newer is .Some(newest) && newest > end
 }
 
-priv fn allowance(page: TranscriptPage) -> u64 {
-    let overhead = std.json.encode(page).len() - ARRAY_BYTES
+priv fn decimal_len(value: u64) -> u64 {
+    let n = value
+    let digits = 1u64
+    while n >= 10 {
+        n /= 10
+        digits += 1
+    }
+    digits
+}
+
+priv fn fixed_overhead(page: TranscriptPage) -> u64 {
+    std.json.encode(page).len() - ARRAY_BYTES - NULL_BYTES - FALSE_BYTES
+}
+
+priv fn allowance_for(fixed: u64, page: TranscriptPage) -> u64 {
+    let last = if page.last_at is .Some(n) { decimal_len(n) } else { NULL_BYTES }
+    let more = if page.more { TRUE_BYTES } else { FALSE_BYTES }
+    let older = if page.older_at is .Some(n) { OLDER_FIELD_BYTES + decimal_len(n) } else { 0 }
+    let note = if page.note.is_some() { NOTE_PREFIX_BYTES + QUOTE_BYTES + REST_NOTE.len() } else { 0 }
+    let overhead = fixed + last + more + older + note
     std.num.max(MIN_ITEM_BYTES, REPLY_BYTES - std.num.min(overhead, REPLY_BYTES))
 }
 
@@ -81,6 +107,11 @@ priv fn fill_page(mut page: TranscriptPage, view: Projections, source: Timeline,
     let from = if selection.single { options.text_from } else { 0 }
     let chars = std.num.min(options.char_limit, MAX_CHARS)
     let count = std.num.min(selection.positions.len(), std.num.min(options.limit, MAX_ROWS))
+    if count == 0 {
+        describe(mut page, selection, options.before, 0, false)
+        return
+    }
+    let fixed = fixed_overhead(page)
     let rows: Vec<ItemEntry> = []
     let cut = false
     let used = ARRAY_BYTES
@@ -92,10 +123,10 @@ priv fn fill_page(mut page: TranscriptPage, view: Projections, source: Timeline,
         let row = sliced(entry, form, from, chars)
         let bytes = std.json.encode(row).len()
         describe(mut page, selection, options.before, i + 1, cut || row.is_cut)
-        if used + bytes > allowance(page) {
+        if used + bytes > allowance_for(fixed, page) {
             if i > 0 { break }
             describe(mut page, selection, options.before, 1, true)
-            row = fit_first(entry, form, from, chars, allowance(page) - ARRAY_BYTES)?
+            row = fit_first(entry, form, from, chars, allowance_for(fixed, page) - ARRAY_BYTES)?
             bytes = std.json.encode(row).len()
         }
         cut = cut || row.is_cut

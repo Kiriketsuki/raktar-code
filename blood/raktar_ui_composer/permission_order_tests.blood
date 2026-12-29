@@ -1,0 +1,304 @@
+namespace raktar_ui_composer
+
+priv fn local_catalog_mode(mut state: Composer, mut src: ComposerSource, mode: Mode, observation: CatalogObservation) {
+    src.catalogs[0].threads[0].record.permission_mode = match mode {
+        .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits, .RoutineActions => .RoutineActions,
+        .Unrestricted => .Unrestricted,
+    }
+    state.refresh(src, observation)
+}
+
+priv fn pick_local_mode(mut state: Composer, src: ComposerSource, mode: Mode) {
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(mode))
+    assert state.face.mode == mode
+}
+
+priv fn expect_local_change(effects: Vec<ComposerEffect>, expected: Mode) -> u64 {
+    assert effects.len() == 1
+    let .Command { ticket, intent: .Dispatch(cmd), .. } = effects[0] else {
+        assert false
+        return 0
+    }
+    assert cmd.environment_id == "local"
+    let .SetThreadPermissionMode { thread_id, permission_mode } = cmd.body else {
+        assert false
+        return 0
+    }
+    let mode: Mode = match permission_mode {
+        .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits, .RoutineActions => .RoutineActions,
+        .Unrestricted => .Unrestricted,
+    }
+    assert thread_id == "t" && mode == expected
+    ticket
+}
+
+priv fn finish_local_change(mut state: Composer, src: ComposerSource, desired: Mode) {
+    assert state.face.mode == desired && state.text() == "local retry"
+    let request = next_message(mut state, src, "again")
+    let _ = expect_local_change(request, desired)
+    finish_retry(mut state, src, request, "local retry")
+}
+
+priv fn local_conflict(mut state: Composer, mut src: ComposerSource, desired: Mode, early: bool,
+    end: CatalogObservation) {
+    let change = other_mode(desired)
+    local_catalog_mode(mut state, mut src, desired, .All)
+    pick_local_mode(mut state, src, change)
+    let ticket = expect_local_change(next_message(mut state, src, "initial"), change)
+    pick_local_mode(mut state, src, desired)
+    if early { local_catalog_mode(mut state, mut src, change, .Thread(thread())) }
+    let stopped = state.reply(src, ticket, .Accepted)
+    assert !stopped.any({ effect => effect is .Command { .. } })
+    if !early { local_catalog_mode(mut state, mut src, change, .Thread(thread())) }
+    local_catalog_mode(mut state, mut src, desired, end)
+    assert state.face.mode == desired && saved_text(state.book, thread()) == "local retry"
+}
+
+test "a local row after a matching update cannot prove that a raise took effect last" {
+    let src = source()?
+    let state = started(src, "local retry")
+    local_conflict(mut state, mut src, .AskFirst, true, .Thread(thread()))
+    finish_local_change(mut state, src, .AskFirst)
+}
+
+test "a local reversal after two delayed updates can precede an accepted decrease" {
+    let src = source()?
+    let state = started(src, "local retry")
+    local_conflict(mut state, mut src, .Unrestricted, false, .ChangedRecords)
+    finish_local_change(mut state, src, .Unrestricted)
+}
+
+test "a matching local snapshot cannot retire the evidence of an accepted change" {
+    for early in [true, false] {
+        let src = source()?
+        let state = started(src, "local retry")
+        local_conflict(mut state, mut src, .AskFirst, early, .Environment("local"))
+        state.refresh(src, .All)
+        finish_local_change(mut state, src, .AskFirst)
+    }
+}
+
+test "an early Accept edits row can precede the accepted permission" {
+    let src = source()?
+    let state = started(src, "local retry")
+    local_conflict(mut state, mut src, .AcceptEdits, false, .All)
+    finish_local_change(mut state, src, .AcceptEdits)
+}
+
+test "another client can repeat an accepted mode after a conflicting update" {
+    let src = source()?
+    let state = started(src, "local retry")
+    local_conflict(mut state, mut src, .AskFirst, false, .Thread(thread()))
+    local_catalog_mode(mut state, mut src, .Unrestricted, .Thread(thread()))
+    state.refresh(src, .Environment("local"))
+    finish_local_change(mut state, src, .Unrestricted)
+}
+
+test "a rejected confirmation cannot turn an older snapshot into permission" {
+    let src = source()?
+    let state = started(src, "local retry")
+    local_conflict(mut state, mut src, .AskFirst, true, .All)
+    let retry = expect_ask(next_message(mut state, src, "retry"))
+    let denied = state.reply(src, retry, .Failed("Denied"))
+    assert has_notice(denied, "Denied") && !denied.any({ effect => effect is .Command { .. } })
+    assert state.text() == "local retry" && saved_text(state.book, thread()) == "local retry"
+    state.refresh(src, .All)
+    finish_local_change(mut state, src, .AskFirst)
+}
+
+test "a matching row cannot prove that a lost command reached the server" {
+    let src = source()?
+    let state = started(src, "local retry")
+    let lost = waiting_for_mode(mut state, src)
+    let stopped = state.reply(src, lost, .Lost)
+    assert !stopped.any({ effect => effect is .Command { .. } })
+    local_catalog_mode(mut state, mut src, .AskFirst, .Thread(thread()))
+    finish_local_change(mut state, src, .AskFirst)
+}
+
+test "a snapshot can predate a permission reply even before its first row" {
+    let src = source()?
+    let state = started(src, "local retry")
+    let ticket = waiting_for_mode(mut state, src)
+    pick_local_mode(mut state, src, .Unrestricted)
+    let held = state.reply(src, ticket, .Accepted)
+    assert !held.any({ item => item is .Command { .. } })
+    state.refresh(src, .Environment("local"))
+    finish_local_change(mut state, src, .Unrestricted)
+}
+
+test "a delayed snapshot of the first accepted change cannot prove the second change failed" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("first", true, "east")?
+    let server = remote_pair(mut scene, mut app)
+    delayed_ask(mut app)
+    app.state.refresh(app.src, .Environment("east"))
+    assert server.mode == .Unrestricted
+    confirm_remote_mode(mut scene, mut app, mut server, .AskFirst, false)
+}
+
+test "three old matching rows can precede the last local change and a conflicting row" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    let state = started(src)
+    three_permissions(mut state, src)
+    confirm_local_third(mut state, mut src)
+    local_catalog_mode(mut state, mut src, .Unrestricted, .Thread(thread()))
+    let _ = state.replace_text(src, "local retry")
+    finish_local_change(mut state, src, .Unrestricted)
+}
+
+test "an unchanged confirmed mode still permits a direct send after a title and matching snapshots" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    accept_and_send(mut state, src, ticket)
+    local_catalog_mode(mut state, mut src, .AskFirst, .Thread(thread()))
+    src.catalogs[0].threads[0].record.title = "Renamed"
+    state.refresh(src, .ChangedRecords)
+    state.refresh(src, .Environment("local"))
+    state.refresh(src, .All)
+    let _ = state.replace_text(src, "again")
+    let sent = next_message(mut state, src, "again")
+    assert sent[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "local" &&
+        cmd.body is .SendMessage { thread_id: "t", text: "again", .. }
+}
+
+test "a remote conflict leaves a local thread with the same identifier ready to send" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let server = PermissionServer { mode: .AskFirst }
+    let trial = CommitTrial { boundary: .BetweenRows, first: .Row, visit: true, steer: true }
+    two_clients(mut scene, mut app, mut server, trial)
+    let sent = next_message(mut app.state, app.src, "local")
+    assert sent[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "local" &&
+        cmd.body is .SendMessage { thread_id: "t", text: "local", .. }
+    let _ = app.state.reply(app.src, dispatched(sent), .Accepted)
+    let _ = app.state.open(app.src, thread("east").route())
+    app.src.queue.push(raktar_view.QueueRow {
+        target: run("east"), message_id: "earlier", text: "Queued", agent: .None, editing: false,
+    })
+    confirm_remote_mode(mut scene, mut app, mut server, .AskFirst, true)
+    assert app.state.face.queue.len() == 1 && app.state.face.queue[0].message_id == "earlier"
+}
+
+// A lost change might never reach the server. Confirming the existing mode then produces no row.
+priv fn confirm_unchanged(mut state: Composer, src: ComposerSource, initial: Mode) {
+    pick_local_mode(mut state, src, other_mode(initial))
+    let first = expect_local_change(next_message(mut state, src, "lost"), other_mode(initial))
+    pick_local_mode(mut state, src, initial)
+    let failed = state.reply(src, first, .Lost)
+    assert !failed.any({ item => item is .Command { .. } }) && state.text() == "first"
+    let confirm = expect_local_change(next_message(mut state, src, "same"), initial)
+    accept_and_send(mut state, src, confirm)
+    assert state.face.mode == initial
+    let _ = state.replace_text(src, "local retry")
+}
+
+priv fn reversal_after_unchanged(initial: Mode, edit: bool) fails { std.json.Bad } {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = if initial == .AskFirst { .AskFirst } else { .Unrestricted }
+    let state = started(src, "first")
+    confirm_unchanged(mut state, src, initial)
+    let change = other_mode(initial)
+    pick_local_mode(mut state, src, change)
+    let ticket = expect_local_change(next_message(mut state, src, "change"), change)
+    local_catalog_mode(mut state, mut src, change, .Thread(thread()))
+    if edit { let _ = state.replace_text(src, "edited") }
+    local_catalog_mode(mut state, mut src, initial, .Thread(thread()))
+    let stopped = state.reply(src, ticket, .Accepted)
+    assert !stopped.any({ item => item is .Command { .. } })
+    let text = if edit { "edited" } else { "local retry" }
+    assert state.text() == text && state.face.mode == initial && saved_text(state.book, thread()) == text
+    let retry = next_message(mut state, src, "again")
+    let _ = expect_local_change(retry, initial)
+    finish_retry(mut state, src, retry, text)
+}
+
+test "an unchanged permission cannot consume the next reversal as its own row" {
+    for mode in [Mode.AskFirst, Mode.Unrestricted] { reversal_after_unchanged(mode, false)? }
+}
+
+test "an edit after an unchanged permission cannot hide a later reversal" {
+    for mode in [Mode.AskFirst, Mode.Unrestricted] { reversal_after_unchanged(mode, true)? }
+}
+
+test "a conflicting live row during storage needs confirmation even if its catalog mode repeats" {
+    let src = source()?
+    let state = started(src)
+    let first = waiting_for_mode(mut state, src)
+    accept_and_send(mut state, src, first)
+    let _ = state.replace_text(src, "local retry")
+    let saved = released(mut state, src, "again")
+    src.catalogs[0].threads[0].record.title = "New title"
+    state.refresh(src, .Thread(thread()))
+    assert state.face.title == "New title" && state.face.mode == .AskFirst
+    let request = state.reply(src, saved, .Saved)
+    let _ = expect_ask(request)
+    finish_retry(mut state, src, request, "local retry")
+}
+
+test "a held catalog does not conflict with an accepted mode before its first live update" {
+    let src = source()?
+    let state = started(src)
+    let first = waiting_for_mode(mut state, src)
+    accept_and_send(mut state, src, first)
+    src.catalogs[0].live = false
+    state.refresh(src, .Thread(thread()))
+    state.refresh(src, .All)
+    src.catalogs[0].live = true
+    let _ = state.replace_text(src, "send")
+    let sent = next_message(mut state, src, "second")
+    assert sent[0] is .Command { intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SendMessage { text: "send", .. }
+}
+
+test "an omitted thread still needs confirmation when it returns to a live catalog" {
+    let src = source()?
+    let state = started(src, "local retry")
+    local_conflict(mut state, mut src, .AskFirst, false, .Thread(thread()))
+    let row = src.catalogs[0].threads[0].clone()
+    newer_retired(mut src, 25, 0)
+    state.refresh(src, .Environment("local"))
+    assert !state.face.available && !state.face.deleted
+    src.catalogs[0].threads.push(move row)
+    state.refresh(src, .Environment("local"))
+    assert state.face.available
+    finish_local_change(mut state, src, .AskFirst)
+}
+
+test "an environment replacement cannot inherit a conflict from the old thread" {
+    let src = source()?
+    let state = started(src, "local retry")
+    local_conflict(mut state, mut src, .AskFirst, false, .All)
+    src.catalogs = [catalog("east")?]
+    let _ = state.removed(src, "local")
+    src.catalogs.push(catalog("local")?)
+    let _ = state.open(src, thread().route())
+    assert state.text().is_empty() && state.face.mode == .Unrestricted
+    let _ = state.replace_text(src, "new thread")
+    let sent = next_message(mut state, src, "new")
+    assert sent[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "local" &&
+        cmd.body is .SendMessage { thread_id: "t", text: "new thread", .. }
+}
+
+test "one local thread cannot require a permission command for its sibling" {
+    let src = source()?
+    let other = src.catalogs[0].threads[0].clone()
+    other.record.thread_id = "other"
+    src.catalogs[0].threads.push(move other)
+    let state = started(src, "local retry")
+    local_conflict(mut state, mut src, .AskFirst, true, .Thread(thread()))
+    let _ = state.open(src, thread("local", "other").route())
+    let _ = state.replace_text(src, "sibling")
+    let sent = next_message(mut state, src, "sibling")
+    assert sent[0] is .Command { intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SendMessage { thread_id: "other", text: "sibling", .. }
+    let _ = state.reply(src, dispatched(sent), .Accepted)
+    let _ = state.open(src, thread().route())
+    finish_local_change(mut state, src, .AskFirst)
+}

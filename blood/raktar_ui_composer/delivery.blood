@@ -206,8 +206,8 @@ priv fn pending_command(state: Composer, src: ComposerSource, item: Delivery,
         },
     }
     let .Some(plan) = raktar_view.prepare_message(message, input) else { return .None }
-    // SendMessage has no permission field. A matching catalog value alone cannot resolve a lost reply.
-    if plan.first.body is .SendMessage { .. } && needs_confirmation(state.permissions, key) {
+    // SendMessage has no permission field. A matching display cannot settle an earlier conflict.
+    if plan.first.body is .SendMessage { .. } && needs_confirmation(state.permissions, key, item.mode) {
         return .Some(raktar_view.ServerCommand {
             environment_id: key.environment_id.clone(),
             body: .SetThreadPermissionMode { thread_id: key.thread_id.clone(), permission_mode: message.selected_mode },

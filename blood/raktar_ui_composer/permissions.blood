@@ -3,6 +3,10 @@ namespace raktar_ui_composer
 @derive(Copy, Eq)
 priv enum PermissionObservation { Waiting, Conflict, MatchingRow, Confirmed, Reversed }
 
+// Catalog rows have no command cursor. A row can change the display without proving the order of two writes.
+@derive(Copy, Eq)
+priv enum PermissionEvidence { Catalog, Accepted(Mode), Uncertain }
+
 @derive(Copy)
 priv struct PermissionRequest {
     priv ticket: u64,
@@ -14,11 +18,11 @@ priv struct PermissionRequest {
 priv struct PermissionOrder {
     priv key: raktar_view.ThreadKey,
     priv catalog: Option<Mode>,
-    priv accepted: Vec<Mode> = [],
-    priv ambiguous_echo: bool = false,
+    priv pending_rows: Vec<Mode> = [],
     priv request: Option<PermissionRequest> = .None,
     priv choice: Option<Mode> = .None,
-    priv uncertain: Option<Mode> = .None,
+    priv late_mode: Option<Mode> = .None,
+    priv evidence: PermissionEvidence = .Catalog,
 }
 
 priv fn permission_index(mut orders: Vec<PermissionOrder>, key: raktar_view.ThreadKey, catalog: Option<Mode>) -> u64 {
@@ -35,11 +39,15 @@ priv fn choose_thread_mode(mut state: Composer, key: raktar_view.ThreadKey, mode
     state.permissions[index].choice = .Some(mode)
 }
 
+priv fn projected_mode(order: PermissionOrder) -> Option<Mode> {
+    let count = order.pending_rows.len()
+    if count == 0 { return order.catalog }
+    .Some(order.pending_rows[count - 1])
+}
+
 priv fn server_mode(orders: Vec<PermissionOrder>, key: raktar_view.ThreadKey, catalog: Mode) -> Mode {
     for order in orders {
-        if order.key != key { continue }
-        if !order.accepted.is_empty() { return order.accepted[order.accepted.len() - 1] }
-        return order.catalog ?? catalog
+        if order.key == key { return projected_mode(order) ?? catalog }
     }
     catalog
 }
@@ -53,8 +61,16 @@ priv fn selected_mode(orders: Vec<PermissionOrder>, key: raktar_view.ThreadKey, 
     current
 }
 
-priv fn needs_confirmation(orders: Vec<PermissionOrder>, key: raktar_view.ThreadKey) -> bool {
-    orders.any({ order => order.key == key && (order.ambiguous_echo || order.uncertain is .Some(_)) })
+priv fn needs_confirmation(orders: Vec<PermissionOrder>, key: raktar_view.ThreadKey, desired: Mode) -> bool {
+    for order in orders {
+        if order.key != key { continue }
+        return match order.evidence {
+            .Catalog => false,
+            .Accepted(mode) => mode != desired,
+            .Uncertain => true,
+        }
+    }
+    false
 }
 
 priv fn mode_changed(item: Delivery, src: ComposerSource, orders: Vec<PermissionOrder>) -> bool {
@@ -79,22 +95,22 @@ priv fn request_permission(mut state: Composer, item: Delivery, row: raktar_view
     state.permissions[index].choice = .None
 }
 
-priv fn consume_echo(mut order: PermissionOrder) {
-    order.accepted = order.accepted.slice(1, order.accepted.len())
-    order.ambiguous_echo = false
+priv fn unconfirmed_change(mut order: PermissionOrder, mode: Mode) {
+    order.evidence = .Uncertain
+    order.late_mode = .Some(mode)
 }
 
 priv fn accept_permission(mut order: PermissionOrder, request: PermissionRequest) {
     // Without a commit cursor, both snapshots can precede the accepted change.
     if request.observation is .Conflict | .Reversed {
-        order.uncertain = .Some(request.mode)
+        unconfirmed_change(mut order, request.mode)
         return
     }
-    order.uncertain = .None
-    if order.ambiguous_echo { consume_echo(mut order) }
+    order.evidence = .Accepted(request.mode)
+    order.late_mode = .None
     if request.observation != .Waiting { return }
-    let count = order.accepted.len()
-    if count == 0 || order.accepted[count - 1] != request.mode { order.accepted.push(request.mode) }
+    // Setting the same mode can produce no row. Waiting for one would hide the next real change.
+    if projected_mode(order) != .Some(request.mode) { order.pending_rows.push(request.mode) }
 }
 
 priv fn permission_reply(mut state: Composer, item: Delivery, reply: Reply) {
@@ -106,7 +122,7 @@ priv fn permission_reply(mut state: Composer, item: Delivery, reply: Reply) {
         if reply is .Accepted {
             accept_permission(mut order, request)
         } else {
-            if reply is .Lost { order.uncertain = .Some(request.mode) }
+            if reply is .Lost { unconfirmed_change(mut order, request.mode) }
             if order.choice is .None { order.choice = .Some(request.mode) }
         }
         return
@@ -114,8 +130,8 @@ priv fn permission_reply(mut state: Composer, item: Delivery, reply: Reply) {
 }
 
 priv fn observe_request(mut order: PermissionOrder, mode: Option<Mode>, snapshot: bool) {
-    if order.uncertain is .Some(previous) && mode == .Some(previous) {
-        order.uncertain = .None
+    if order.late_mode is .Some(previous) && mode == .Some(previous) {
+        order.late_mode = .None
         // A lone update can belong to the earlier command. A later one can also reverse the pending confirmation.
         if order.request is .Some(next) && next.observation == .Waiting && next.mode != previous { return }
     }
@@ -128,7 +144,7 @@ priv fn observe_request(mut order: PermissionOrder, mode: Option<Mode>, snapshot
             .Reversed
         } else { .Conflict }
         order.request = .Some(PermissionRequest { observation, ..request })
-    } else if order.uncertain is .None && order.choice == mode {
+    } else if order.late_mode is .None && order.choice == mode {
         order.choice = .None
     }
 }
@@ -136,38 +152,50 @@ priv fn observe_request(mut order: PermissionOrder, mode: Option<Mode>, snapshot
 priv fn observe_order(mut order: PermissionOrder, src: ComposerSource, observation: CatalogObservation) {
     let id = order.key.environment_id
     let replaces = full_snapshot(observation, id)
-    let update = observation is .ChangedRecords || (observation is .Thread(target) && target == order.key)
-    if !replaces && !update { return }
+    let targeted = observation is .Thread(target) && target == order.key
+    if !replaces && !targeted && !(observation is .ChangedRecords) { return }
     if !src.catalogs.any({ catalog => catalog.environment.environment_id == id && live_catalog(catalog) }) { return }
     let mode: Option<Mode> = if thread_for(src, order.key) is .Some(row) { .Some(thread_mode(row)) } else { .None }
-    if !replaces && (mode is .None || mode == order.catalog) { return }
-    let previous = order.catalog
+    if !replaces && mode is .None { return }
+    let repeated = !replaces && mode == order.catalog
+    // An action can reuse the same input. A live thread update supplies a new observation.
+    if repeated && !targeted { return }
+    // Only a new command reply can settle a conflict. Even a later matching row can predate the command.
+    if order.evidence is .Accepted(accepted) && mode != .Some(accepted) { order.evidence = .Uncertain }
+    if repeated { return }
     order.catalog = mode
     if replaces {
-        order.accepted = []
-        order.ambiguous_echo = false
-    } else if !order.accepted.is_empty() {
+        order.pending_rows = []
+    } else if !order.pending_rows.is_empty() {
         // An earlier command can echo the same mode as a newer request or click.
-        if mode == .Some(order.accepted[0]) {
-            consume_echo(mut order)
-        } else if previous == .Some(order.accepted[0]) {
-            // Setting the current mode can produce no row. This update could be a reversal or a delayed change.
-            order.ambiguous_echo = true
+        if mode == .Some(order.pending_rows[0]) {
+            order.pending_rows = order.pending_rows.slice(1, order.pending_rows.len())
         }
         return
     }
     observe_request(mut order, mode, replaces)
 }
 
+priv fn keep_permission(order: PermissionOrder) -> bool {
+    order.request is .Some(_) || order.choice is .Some(_) || order.evidence != .Catalog
+}
+
 priv fn observe_permissions(mut state: Composer, src: ComposerSource, observation: CatalogObservation) {
     if state.permissions.is_empty() { return }
-    let keep: Vec<PermissionOrder> = []
+    // Evidence survives a matching row. Most refreshes can keep every entry without copying the history.
+    let prune = false
     for order in mut state.permissions {
-        if is_deleted(state.deleted, order.key) { continue }
-        observe_order(mut order, src, observation)
-        if order.request is .Some(_) || order.choice is .Some(_) || order.uncertain is .Some(_) || !order.accepted.is_empty() {
-            keep.push(order.clone())
+        if is_deleted(state.deleted, order.key) {
+            prune = true
+            continue
         }
+        observe_order(mut order, src, observation)
+        if !keep_permission(order) { prune = true }
+    }
+    if !prune { return }
+    let keep: Vec<PermissionOrder> = []
+    for order in state.permissions {
+        if keep_permission(order) && !is_deleted(state.deleted, order.key) { keep.push(order.clone()) }
     }
     state.permissions = move keep
 }

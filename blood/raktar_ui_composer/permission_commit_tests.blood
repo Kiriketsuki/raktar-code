@@ -1,0 +1,197 @@
+namespace raktar_ui_composer
+
+@derive(Copy, Eq)
+priv enum CommitBoundary { BeforeRows, BetweenRows, AfterRows }
+
+@derive(Copy)
+priv enum CatalogReport { Row, Record, Environment, All }
+
+@derive(Copy)
+priv struct CommitTrial {
+    priv boundary: CommitBoundary,
+    priv first: CatalogReport,
+    priv last: CatalogReport = .Row,
+    priv lost: bool = false,
+    priv edit: bool = false,
+    priv visit: bool = false,
+    priv steer: bool = false,
+    priv desired: Mode = .AskFirst,
+}
+
+priv fn catalog_notice(report: CatalogReport) -> CatalogObservation {
+    match report {
+        .Row => .Thread(thread("east")),
+        .Record => .ChangedRecords,
+        .Environment => .Environment("east"),
+        .All => .All,
+    }
+}
+
+priv fn other_mode(mode: Mode) -> Mode {
+    if mode == .AskFirst { .Unrestricted } else { .AskFirst }
+}
+
+priv fn hold_message(mut scene: ui.Scene<ComposerEvent>, mut app: Example, trial: CommitTrial) {
+    if trial.edit {
+        let _ = app.state.replace_text(app.src, "edited")
+    } else { select_remote_mode(mut scene, mut app, trial.desired) }
+    if trial.visit { visit_local(mut app) }
+}
+
+// Both catalog updates can predate the commit, even when the second update follows the reply.
+priv fn two_clients(mut scene: ui.Scene<ComposerEvent>, mut app: Example, mut server: PermissionServer,
+    trial: CommitTrial) {
+    let change = other_mode(trial.desired)
+    report_mode(mut app, trial.desired, .None)
+    paint(mut scene, mut app)
+    select_remote_mode(mut scene, mut app, change)
+    let request = submit_remote(mut scene, mut app, "first")
+    assert request[0] is .Command { command_id: "permission-first", .. }
+    hold_message(mut scene, mut app, trial)
+    server.mode = change
+    if trial.boundary != .BeforeRows { report_mode(mut app, server.mode, catalog_notice(trial.first)) }
+    server.mode = trial.desired
+    if trial.boundary == .AfterRows { report_mode(mut app, server.mode, catalog_notice(trial.last)) }
+    apply_permission(mut server, request, change)
+    finish_change(mut app, dispatched(request), false)
+    if trial.boundary == .BeforeRows { report_mode(mut app, change, catalog_notice(trial.first)) }
+    if trial.boundary != .AfterRows { report_mode(mut app, trial.desired, catalog_notice(trial.last)) }
+}
+
+priv fn lost_before_commit(mut scene: ui.Scene<ComposerEvent>, mut app: Example, mut server: PermissionServer,
+    trial: CommitTrial) {
+    let change = other_mode(trial.desired)
+    server.mode = change
+    let first = first_change(mut scene, mut app, mut server, trial.desired, .Delayed)
+    let second = submit_remote(mut scene, mut app, "second")
+    assert first[0] is .Command { command_id: "permission-first", .. }
+    assert second[0] is .Command { command_id: "permission-second", .. }
+    report_mode(mut app, change, catalog_notice(trial.first))
+    hold_message(mut scene, mut app, trial)
+    apply_permission(mut server, first, trial.desired)
+    if trial.boundary == .AfterRows { report_mode(mut app, server.mode, catalog_notice(trial.last)) }
+    apply_permission(mut server, second, change)
+    finish_change(mut app, dispatched(second), false)
+    if trial.boundary == .BetweenRows { report_mode(mut app, trial.desired, catalog_notice(trial.last)) }
+}
+
+priv fn retry_after_commit(mut scene: ui.Scene<ComposerEvent>, mut app: Example, mut server: PermissionServer,
+    trial: CommitTrial) -> bool {
+    let text = if trial.edit { "edited" } else { "third" }
+    if trial.visit {
+        assert app.state.face.mode == .Unrestricted && app.state.text() == "local"
+        let _ = app.state.open(app.src, thread("east").route())
+    }
+    if trial.steer { app.src.runs = [run("east")] }
+    app.state.refresh(app.src, .None)
+    assert app.state.face.mode == trial.desired && app.state.text() == text
+    assert saved_text(app.state.book, thread("east")) == text
+    assert server.mode != trial.desired && server.delivered.is_empty()
+    let retry = submit_remote(mut scene, mut app, "retry", trial.steer)
+    if retry[0] is .Command { intent: .Dispatch(call), .. } && call.body is .SendMessage { .. } { return false }
+    assert retry[0] is .Command { command_id: "permission-retry", .. }
+    assert saved_text(app.state.book, thread("east")) == text && app.state.text() == text
+    apply_permission(mut server, retry, trial.desired)
+    let sent = app.state.reply(app.src, dispatched(retry), .Accepted)
+    assert sent[0] is .Command { command_id: "create-retry", intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SendMessage { message_id: "retry", .. }
+    receive_remote(mut server, mut app, sent, trial.desired, text, trial.steer)
+    assert server.delivered == [trial.desired] && saved_text(app.state.book, thread("east")).is_empty()
+    if trial.visit { assert saved_text(app.state.book, thread()) == "local" }
+    true
+}
+
+priv fn verify_retry(trial: CommitTrial) -> bool fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let server = PermissionServer { mode: trial.desired }
+    if trial.lost {
+        lost_before_commit(mut scene, mut app, mut server, trial)
+    } else { two_clients(mut scene, mut app, mut server, trial) }
+    retry_after_commit(mut scene, mut app, mut server, trial)
+}
+
+priv fn commit_cases(timing: CommitTrial) -> u64 fails { std.json.Bad } {
+    let passed = 0u64
+    for desired in [Mode.AskFirst, Mode.Unrestricted] {
+        for steer in [true, false] {
+            for visit in [true, false] {
+                let confirmed = verify_retry(CommitTrial { desired, steer, visit, ..timing })?
+                if confirmed { passed += 1 }
+            }
+        }
+    }
+    passed
+}
+
+test "a lost command row before acceptance still requires the selected permission" {
+    let passed = commit_cases(CommitTrial { boundary: .AfterRows, first: .Environment, lost: true })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "a lost command row after acceptance cannot authorize the selected permission" {
+    let passed = commit_cases(CommitTrial { boundary: .BetweenRows, first: .Environment, lost: true })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "a late record after a full snapshot and a lost command cannot authorize delivery" {
+    let passed = commit_cases(CommitTrial { boundary: .BetweenRows, first: .All, last: .Record, lost: true })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "an edit after a lost command keeps the text when the older row arrives first" {
+    let passed = commit_cases(CommitTrial { boundary: .AfterRows, first: .All, lost: true, edit: true })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "an edit after a lost command keeps the text when the reply arrives first" {
+    let passed = commit_cases(CommitTrial { boundary: .BetweenRows, first: .All, lost: true, edit: true })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "a delayed first command cannot authorize delivery through an environment snapshot" {
+    let passed = commit_cases(CommitTrial { boundary: .BetweenRows, first: .All, last: .Environment, lost: true })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "a full snapshot after a delayed first command cannot confirm an edited message" {
+    let timing = CommitTrial { boundary: .BetweenRows, first: .Environment, last: .All, lost: true, edit: true }
+    let passed = commit_cases(timing)?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "two earlier client rows before a permission reply still require confirmation" {
+    let passed = commit_cases(CommitTrial { boundary: .AfterRows, first: .Row })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "the second client row after a permission reply cannot authorize delivery" {
+    let passed = commit_cases(CommitTrial { boundary: .BetweenRows, first: .Row })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "two client rows after a permission reply cannot authorize delivery" {
+    let passed = commit_cases(CommitTrial { boundary: .BeforeRows, first: .Row })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "an earlier full snapshot and a later client row still require confirmation" {
+    let passed = commit_cases(CommitTrial { boundary: .BetweenRows, first: .All })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "an earlier client update can match a permission reply before a delayed snapshot" {
+    let passed = commit_cases(CommitTrial { boundary: .BeforeRows, first: .Row, last: .Environment })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "a later client record after a matching update cannot release edited text" {
+    let passed = commit_cases(CommitTrial { boundary: .BetweenRows, first: .Environment, last: .Record, edit: true })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}
+
+test "an edit and two delayed client rows cannot release the saved text" {
+    let passed = commit_cases(CommitTrial { boundary: .BeforeRows, first: .Row, edit: true })?
+    assert passed == WITH_AND_WITHOUT_VISIT
+}

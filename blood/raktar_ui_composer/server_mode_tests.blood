@@ -257,7 +257,7 @@ test "the last delayed row with a successful reply cannot cancel the request it 
     assert app.state.face.mode == server.mode
 }
 
-test "a complete remote snapshot replaces the pending rows and confirms a new server mode" {
+test "a remote snapshot replaces the displayed mode and the command confirms it for delivery" {
     let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
     defer scene.close()
     let app = example("first", true, "east")?
@@ -265,8 +265,11 @@ test "a complete remote snapshot replaces the pending rows and confirms a new se
     delayed_ask(mut app)
     server.mode = .AskFirst
     app.state.refresh(app.src, .Environment("east"))
-    let sent = submit_remote(mut scene, mut app, "third")
-    receive_remote(mut server, mut app, sent, .AskFirst, "third")
+    confirm_remote_mode(mut scene, mut app, mut server, .AskFirst, false)
+    let _ = app.state.replace_text(app.src, "fourth")
+    let sent = submit_remote(mut scene, mut app, "fourth")
+    receive_remote(mut server, mut app, sent, .AskFirst, "fourth")
+    assert server.delivered == [Mode.AskFirst, .Unrestricted, .AskFirst, .AskFirst]
 }
 
 test "a replacement snapshot on another machine leaves the accepted remote raise in effect" {

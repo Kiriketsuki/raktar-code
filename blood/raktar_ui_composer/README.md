@@ -72,25 +72,23 @@ For a cut, use an empty replacement.
 Pass each completion to `reply` once.
 Use public failure text.
 
-Each thread keeps its next permission choice across visits.
-The server can accept several permission changes before the catalog shows the first one.
-The composer uses the last accepted mode while it matches earlier updates in order.
-A live replacement snapshot resets this history for its environment.
-The composer keeps the ticket for a pending permission change until the reply arrives.
-Title changes do not confirm a permission change.
+The composer tracks permissions by environment and thread across visits.
+The server can accept several changes before the catalog shows the first one.
+The chooser follows the last accepted mode while earlier updates arrive.
+A live snapshot replaces the displayed catalog history for its environment.
+A later click takes priority over an earlier reply.
 
-Before Send or Steer, the composer compares the choice with the server mode.
-If they differ, it requests the change first.
-A delayed thread update can match a request before the server processes it.
-Two live snapshots can show a change and its reversal before the server accepts the original request.
-After a reversal, the composer stops the send and keeps the text.
-Before the next send, it asks the server to confirm the displayed mode, even without another click.
-The same check applies after a lost reply or conflicting thread updates.
-A lone delayed update can belong to the earlier command.
-If an update already matched the pending confirmation, a later update can reverse it.
-The composer checks the displayed mode again before sending and keeps the text until confirmation.
+Catalog updates and command replies share no commit cursor.
+An older catalog update can arrive after the reply, even if another client sent the change.
+A matching row alone cannot settle a conflict.
+Confirming the current mode can produce no row at all.
+
+Before Send or Steer, the composer requests the selected mode if it differs from the server mode.
+It also requests confirmation after a lost reply or a conflict with an accepted mode.
+If the mode reverses during confirmation, the composer stops the send and keeps the text.
+The next send requires confirmation even without another click.
 A rejection keeps the text and the choice for a retry.
-A later click takes priority over a reply to an earlier request.
+After the server confirms the mode, another send can proceed directly until a new conflict or choice.
 
 Stop stays available for an active run with an empty editor while a message awaits its reply.
 
@@ -124,5 +122,5 @@ Keep the original text until the server accepts it or the person can recover it.
 ## Native checks
 
 Use Blood 0.0.23 with the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
-From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 307 }`.
+From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 340 }`.
 The tests use a headless scene and a fake shell.

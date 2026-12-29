@@ -40,18 +40,20 @@ priv fn require_remote_ask(mut app: Example, effects: Vec<ComposerEffect>, worki
     assert app.state.text().is_empty()
 }
 
-priv fn check_ask_send(mut state: Composer, src: ComposerSource, key: raktar_view.ThreadKey,
-    text: str, reversed: bool) {
+priv fn check_ask_send(mut state: Composer, src: ComposerSource, key: raktar_view.ThreadKey, text: str) {
     assert state.face.mode == .AskFirst && state.text() == text
     let first = next_message(mut state, src, text)
-    let sent = if reversed {
-        let ticket = expect_ask(first)
-        assert state.text() == text
-        state.reply(src, ticket, .Accepted)
-    } else { first.clone() }
+    let ticket = expect_ask(first)
+    assert first.len() == 1 && state.text() == text && saved_text(state.book, key) == text
+    let sent = state.reply(src, ticket, .Accepted)
     assert sent[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == key.environment_id &&
         cmd.body is .SendMessage { thread_id, text: message, .. } && thread_id == key.thread_id && message == text
     assert state.text().is_empty()
+    let _ = state.reply(src, dispatched(sent), .Accepted)
+    let _ = state.replace_text(src, "unchanged")
+    let next = next_message(mut state, src, "following")
+    assert next[0] is .Command { intent: .Dispatch(call), .. } && call.environment_id == key.environment_id &&
+        call.body is .SendMessage { thread_id: target, text: "unchanged", .. } && target == key.thread_id
 }
 
 test "the first delayed permission row keeps the new Ask first button and menu selection" {
@@ -226,7 +228,7 @@ test "a choice during a pending change survives the first row and a late accepta
             delayed_ask(mut app)
             delayed_open(mut app)
         }
-        check_ask_send(mut app.state, app.src, thread("east"), "edited", reversed)
+        check_ask_send(mut app.state, app.src, thread("east"), "edited")
     }
 }
 
@@ -243,7 +245,7 @@ test "a failed permission change after two delayed rows keeps the next message a
     require_remote_ask(mut app, retry)
 }
 
-test "a matching live snapshot or final confirmation releases the explicit choice" {
+test "a matching snapshot or row releases the displayed choice but cannot authorize a reversal" {
     for snapshot in [true, false] {
         let app = third_choice()?
         if snapshot {
@@ -257,7 +259,15 @@ test "a matching live snapshot or final confirmation releases the explicit choic
         assert app.state.face.mode == .AskFirst
         delayed_open(mut app)
         assert app.state.face.mode == .Unrestricted
-        expect_remote_text(next_message(mut app.state, app.src, "third"))
+        let request = next_message(mut app.state, app.src, "third")
+        assert request.len() == 1 && request[0] is .Command { intent: .Dispatch(cmd), .. } &&
+            cmd.environment_id == "east" && cmd.body is .SetThreadPermissionMode { permission_mode: .Unrestricted, .. }
+        assert app.state.text() == "third" && saved_text(app.state.book, thread("east")) == "third"
+        let sent = app.state.reply(app.src, dispatched(request), .Accepted)
+        expect_remote_text(sent)
+        let _ = app.state.reply(app.src, dispatched(sent), .Accepted)
+        let _ = app.state.replace_text(app.src, "third")
+        expect_remote_text(next_message(mut app.state, app.src, "following"))
     }
 }
 
@@ -272,7 +282,7 @@ test "a later click on the accepted mode survives a different first live update"
         state.refresh(src, .Thread(thread()))
         assert state.face.mode == .AskFirst
         if reversed { local_ask_then_open(mut state, mut src) }
-        check_ask_send(mut state, src, thread(), "next", reversed)
+        check_ask_send(mut state, src, thread(), "next")
     }
 }
 
@@ -366,7 +376,7 @@ test "repeated activity on the first delayed row cannot release the latest click
             delayed_ask(mut app)
             delayed_open(mut app)
         }
-        check_ask_send(mut app.state, app.src, thread("east"), "fourth", reversed)
+        check_ask_send(mut app.state, app.src, thread("east"), "fourth")
     }
 }
 

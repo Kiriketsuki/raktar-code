@@ -77,7 +77,7 @@ test "another environment snapshot cannot roll back an accepted permission" {
         command.body is .SendMessage { text: "fourth", .. }
 }
 
-test "a delayed raise does not require a second change to the accepted Ask first mode" {
+test "a delayed raise keeps Ask first visible and requires confirmation before delivery" {
     let src = source()?
     src.catalogs[0].threads[0].record.permission_mode = .AskFirst
     let state = started(src)
@@ -89,7 +89,10 @@ test "a delayed raise does not require a second change to the accepted Ask first
     state.refresh(src, .Thread(thread()))
     assert state.face.mode == .AskFirst
     let _ = state.replace_text(src, "third")
-    let sent = next_message(mut state, src, "third")
+    let retry = next_message(mut state, src, "third")
+    let ticket = expect_ask(retry)
+    assert retry.len() == 1 && state.text() == "third" && saved_text(state.book, thread()) == "third"
+    let sent = state.reply(src, ticket, .Accepted)
     assert sent[0] is .Command { intent: .Dispatch(command), .. } && command.environment_id == "local" &&
         command.body is .SendMessage { thread_id: "t", text: "third", .. }
     let _ = state.reply(src, dispatched(sent), .Accepted)
@@ -190,13 +193,13 @@ test "a replacement snapshot drops confirmations for a retired thread outside it
     let _ = expect_ask(next_message(mut state, src, "again"))
 }
 
-test "an Unrestricted choice needs a command until a live reversal confirms that mode" {
-    for confirmed in [false, true] {
+test "an Unrestricted choice needs confirmation even if earlier rows match all three commands" {
+    for all_rows in [false, true] {
         let src = source()?
         src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
         let state = started(src)
         three_permissions(mut state, src)
-        if confirmed { confirm_local_third(mut state, mut src) }
+        if all_rows { confirm_local_third(mut state, mut src) }
         src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
         state.refresh(src, .Thread(thread()))
         let _ = act(mut state, src, .Models)
@@ -204,13 +207,11 @@ test "an Unrestricted choice needs a command until a live reversal confirms that
         let _ = act(mut state, src, .Mode(.Unrestricted))
         assert state.face.mode == .Unrestricted
         let result = next_message(mut state, src, "fourth")
-        if confirmed {
-            assert result[0] is .Command { intent: .Dispatch(command), .. } &&
-                command.body is .SendMessage { text: "fourth", .. }
-        } else {
-            assert result[0] is .Command { intent: .Dispatch(command), .. } &&
-                command.body is .SetThreadPermissionMode { permission_mode: .Unrestricted, .. }
-            assert state.text() == "fourth"
-        }
+        let ticket = expect_local_change(result, .Unrestricted)
+        assert state.text() == "fourth" && saved_text(state.book, thread()) == "fourth"
+        let sent = state.reply(src, ticket, .Accepted)
+        assert sent[0] is .Command { intent: .Dispatch(command), .. } &&
+            command.body is .SendMessage { text: "fourth", .. }
+        assert state.text().is_empty() && saved_text(state.book, thread()).is_empty()
     }
 }

@@ -71,31 +71,6 @@ priv fn thread_mode(value: raktar_view.CatalogThread) -> Mode {
     }
 }
 
-priv struct ThreadMode {
-    priv key: raktar_view.ThreadKey,
-    priv mode: Mode,
-    priv sequence: u64,
-}
-
-priv fn selected_mode(choices: Vec<ThreadMode>, key: raktar_view.ThreadKey, fallback: Mode) -> Mode {
-    for choice in choices {
-        if choice.key == key { return choice.mode }
-    }
-    fallback
-}
-
-priv fn choose_thread_mode(mut state: Composer, key: raktar_view.ThreadKey, mode: Mode) {
-    let sequence = serial(mut state)
-    for choice in mut state.choices {
-        if choice.key == key {
-            choice.mode = mode
-            choice.sequence = sequence
-            return
-        }
-    }
-    state.choices.push(ThreadMode { key: key.clone(), mode, sequence })
-}
-
 priv fn mode_options(agent: Agent) -> Vec<Mode> {
     let result: Vec<Mode> = []
     for mode in [Mode.AskFirst, .AcceptEdits, .RoutineActions, .Unrestricted] {
@@ -192,7 +167,7 @@ priv fn thread_face(state: Composer, src: ComposerSource, key: raktar_view.Threa
         face.title = row.record.title.clone()
         let current = server_mode(state.permissions, key, thread_mode(row))
         face.server_mode = .Some(current)
-        face.selected = desired_mode(state.choices, state.permissions, key, current)
+        face.selected = selected_mode(state.permissions, key, current)
         choice = .Some(raktar_view.ModelChoice {
             provider_id: row.record.provider_id.clone(), model_id: row.record.model.clone(),
         })
@@ -200,7 +175,7 @@ priv fn thread_face(state: Composer, src: ComposerSource, key: raktar_view.Threa
         for item in state.book.drafts {
             if promoting_key(item) != .Some(key.clone()) { continue }
             choice = item.choice.clone()
-            face.selected = selected_mode(state.choices, key, draft_mode(item))
+            face.selected = selected_mode(state.permissions, key, draft_mode(item))
             face.title = raktar_view.first_title(item.text)
             break
         }
@@ -269,7 +244,6 @@ pub fn Composer.refresh(mut state: Composer, src: ComposerSource, observation: C
     observe_deletions(mut state, src, observation)
     retain_dismissals(mut state, src)
     observe_permissions(mut state, src, observation)
-    retire_confirmed_modes(mut state, src)
     refresh_pending(mut state, src)
     let next = presentation(state, src)
     if state.face != next {

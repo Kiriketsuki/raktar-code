@@ -147,7 +147,6 @@ pub struct Composer {
     pub changed_at: Option<i64> = .None,
     priv visit: u64 = 0,
     priv next: u64 = 0,
-    priv choices: Vec<ThreadMode> = [],
     priv permissions: Vec<PermissionOrder> = [],
     priv startup: Vec<StartupPromotion> = [],
     priv removed_environments: Vec<str> = [],

@@ -72,14 +72,15 @@ For a cut, use an empty replacement.
 Pass each completion to `reply` once.
 Use public failure text.
 Each thread keeps its next permission choice across visits.
-The composer uses an accepted permission until the next live thread update or replacement snapshot.
-Delayed updates can repeat a mode that the person just selected.
-The composer matches earlier permission changes in order and keeps the newer choice while it waits.
-Title changes and failed requests cannot erase that choice.
-Before sending, it compares the chosen mode with the latest confirmed mode.
+The server can accept several permission changes before the catalog shows the first one.
+The composer uses the last accepted mode while it matches earlier updates in order.
+A live replacement snapshot resets this history for its environment.
+Title changes do not confirm a permission change.
+Before Send or Steer, the composer compares the choice with the server mode.
 If they differ, it requests the change first.
-An update that reverses a pending change stops the send and keeps the text.
-A new click on the same mode survives the late reply.
+A rejection keeps the text and the choice for a retry.
+A later click takes priority over a reply to an earlier request.
+A new server change that reverses a pending request stops the send and keeps the text.
 Stop stays available for an active run with an empty editor while a message awaits its reply.
 
 Call `tick` on reconnect, on thread deletion and at each send deadline.
@@ -112,5 +113,5 @@ Keep the original text until the server accepts it or the person can recover it.
 ## Native checks
 
 Use Blood 0.0.23 with the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
-From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 212 }`.
+From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 226 }`.
 The tests use a headless scene and a fake shell.

@@ -32,6 +32,21 @@ priv fn request_again(mut state: Composer, src: ComposerSource) -> u64 {
     expect_ask(next_message(mut state, src, "third"))
 }
 
+priv fn local_ask_then_open(mut state: Composer, mut src: ComposerSource) {
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    state.refresh(src, .Thread(thread()))
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    state.refresh(src, .Thread(thread()))
+}
+
+priv fn confirm_local_third(mut state: Composer, mut src: ComposerSource) {
+    local_ask_then_open(mut state, mut src)
+    assert state.face.mode == .AskFirst
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    state.refresh(src, .Thread(thread()))
+    assert state.face.mode == .AskFirst
+}
+
 test "repeated catalog modes supersede the third permission request before its reply" {
     let src = source()?
     src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
@@ -139,6 +154,7 @@ test "a changed record supplied with a reply takes effect before the matching co
     src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
     let state = started(src)
     let ticket = request_again(mut state, src)
+    confirm_local_third(mut state, mut src)
     src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
     let late = state.reply(src, ticket, .Accepted)
     assert !late.any({ item => item is .Command { .. } }) && state.text() == "third"
@@ -162,13 +178,15 @@ test "a later local choice survives a conflicting observation and the old reply"
         command.body is .SetThreadPermissionMode { permission_mode: .AcceptEdits, .. }
 }
 
-test "an observation of the same value after acceptance supersedes one unobserved change" {
+test "a repeated row leaves the acceptance in effect until confirmation and reversal" {
     let src = source()?
     let state = started(src)
     let ticket = waiting_for_mode(mut state, src)
     accept_and_send(mut state, src, ticket)
     assert state.face.mode == .AskFirst
     state.refresh(src, .Thread(thread()))
+    assert state.face.mode == .AskFirst
+    local_ask_then_open(mut state, mut src)
     assert state.face.mode == .Unrestricted
     let _ = state.replace_text(src, "again")
     ask_first(mut state, src)

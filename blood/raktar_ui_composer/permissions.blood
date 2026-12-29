@@ -1,97 +1,107 @@
 namespace raktar_ui_composer
 
-// The request ticket, reply and catalog observations use the same sequence.
+priv struct PermissionRequest {
+    priv ticket: u64,
+    priv mode: Mode,
+}
+
+// The subscription can trail several accepted commands for the same thread.
 priv struct PermissionOrder {
     priv key: raktar_view.ThreadKey,
-    priv source: raktar_view.CatalogThread,
-    priv catalog_seq: u64 = 0,
-    priv request_seq: u64,
-    priv reply_seq: u64 = 0,
-    priv accepted_ticket: u64 = 0,
-    priv unseen_rows: u64 = 0,
-    priv unseen_modes: Vec<Mode> = [],
-    priv latest: Mode,
+    priv catalog: Option<Mode>,
+    priv accepted: Vec<Mode> = [],
+    priv request: Option<PermissionRequest> = .None,
+    priv choice: Option<Mode> = .None,
+}
+
+priv fn permission_index(mut orders: Vec<PermissionOrder>, key: raktar_view.ThreadKey, catalog: Option<Mode>) -> u64 {
+    for i in 0..orders.len() {
+        if orders[i].key == key { return i }
+    }
+    let index = orders.len()
+    orders.push(PermissionOrder { key: key.clone(), catalog })
+    index
+}
+
+priv fn choose_thread_mode(mut state: Composer, key: raktar_view.ThreadKey, mode: Mode) {
+    let index = permission_index(mut state.permissions, key, state.face.server_mode)
+    state.permissions[index].choice = .Some(mode)
 }
 
 priv fn server_mode(orders: Vec<PermissionOrder>, key: raktar_view.ThreadKey, catalog: Mode) -> Mode {
     for order in orders {
-        if order.key == key && order.accepted_ticket > order.catalog_seq { return order.latest }
+        if order.key != key { continue }
+        if !order.accepted.is_empty() { return order.accepted[order.accepted.len() - 1] }
+        return order.catalog ?? catalog
     }
     catalog
 }
 
-// Individual delayed rows can leave a later choice on display. Only the confirmed mode can authorize a send.
-priv fn desired_mode(choices: Vec<ThreadMode>, orders: Vec<PermissionOrder>,
-    key: raktar_view.ThreadKey, current: Mode) -> Mode {
+priv fn selected_mode(orders: Vec<PermissionOrder>, key: raktar_view.ThreadKey, current: Mode) -> Mode {
     for order in orders {
-        if order.key == key && order.unseen_rows > 0 { return selected_mode(choices, key, order.latest) }
+        if order.key != key { continue }
+        if order.choice is .Some(mode) { return mode }
+        if order.request is .Some(request) { return request.mode }
     }
-    selected_mode(choices, key, current)
+    current
 }
 
-priv fn superseded(orders: Vec<PermissionOrder>, item: Delivery) -> bool {
-    item.phase == .Permission && orders.any({ order =>
-        order.key == item.pending.key && order.catalog_seq > item.ticket
-    })
-}
-
-priv fn mode_changed(item: Delivery, src: ComposerSource, orders: Vec<PermissionOrder>,
-    choices: Vec<ThreadMode>) -> bool {
+priv fn mode_changed(item: Delivery, src: ComposerSource, orders: Vec<PermissionOrder>) -> bool {
     let .Some(original) = item.server_mode else { return false }
-    let .Some(row) = thread_for(src, item.pending.key) else { return false }
-    let current = server_mode(orders, item.pending.key, thread_mode(row))
-    if current != item.mode && (current != original || superseded(orders, item)) { return true }
-    desired_mode(choices, orders, item.pending.key, current) != item.mode
+    let key = item.pending.key
+    let .Some(row) = thread_for(src, key) else { return false }
+    let current = server_mode(orders, key, thread_mode(row))
+    let superseded = item.phase == .Permission && !orders.any({ order =>
+        order.key == key && order.request is .Some(request) && request.ticket == item.ticket
+    })
+    if current != item.mode && (current != original || superseded) { return true }
+    selected_mode(orders, key, current) != item.mode
 }
 
 priv fn request_permission(mut state: Composer, item: Delivery, row: raktar_view.CatalogThread, ticket: u64) {
-    for order in mut state.permissions {
-        if order.key == item.pending.key {
-            order.request_seq = ticket
-            order.source = row.clone()
-            return
-        }
-    }
-    state.permissions.push(PermissionOrder {
-        key: item.pending.key.clone(), source: row.clone(), request_seq: ticket, latest: item.mode,
-    })
+    let index = permission_index(mut state.permissions, item.pending.key, .Some(thread_mode(row)))
+    // The request owns this choice. A click during the request belongs to the next send.
+    state.permissions[index].request = .Some(PermissionRequest { ticket, mode: item.mode })
+    state.permissions[index].choice = .None
 }
 
 priv fn permission_reply(mut state: Composer, item: Delivery, reply: Reply) {
-    let seq = serial(mut state)
     for order in mut state.permissions {
-        if order.key != item.pending.key || order.request_seq != item.ticket { continue }
-        order.reply_seq = seq
-        if reply is .Accepted && order.catalog_seq < order.request_seq {
-            order.latest = item.mode
-            order.accepted_ticket = item.ticket
-            order.unseen_rows += 1
-            order.unseen_modes.push(item.mode)
+        if order.key != item.pending.key { continue }
+        let .Some(request) = order.request else { return }
+        if request.ticket != item.ticket { return }
+        order.request = .None
+        if reply is .Accepted {
+            order.accepted.push(item.mode)
+        } else if order.choice is .None {
+            order.choice = .Some(item.mode)
         }
         return
     }
 }
 
-priv fn observe_order(mut order: PermissionOrder, src: ComposerSource, observation: CatalogObservation, mut next: u64) {
+priv fn observe_order(mut order: PermissionOrder, src: ComposerSource, observation: CatalogObservation) {
     let id = order.key.environment_id
-    if !src.catalogs.any({ catalog => catalog.environment.environment_id == id && live_catalog(catalog) }) { return }
-    // A replacement snapshot also supersedes replies for threads outside its retired list.
     let replaces = full_snapshot(observation, id)
-    let changed = false
-    if thread_for(src, order.key) is .Some(row) {
-        changed = (observation is .Thread(target) && target == order.key) ||
-            (observation is .ChangedRecords && order.source.record != row.record)
-        order.source = row.clone()
-    }
-    if !replaces && !changed { return }
-    order.catalog_seq = next_sequence(mut next)
-    let pending = order.request_seq > order.reply_seq
-    order.unseen_rows = if pending || replaces { 0 } else { order.unseen_rows.saturating_sub(1) }
-    // Any row updates the catalog. Only matching modes in command order can confirm earlier changes.
+    let update = observation is .ChangedRecords || (observation is .Thread(target) && target == order.key)
+    if !replaces && !update { return }
+    if !src.catalogs.any({ catalog => catalog.environment.environment_id == id && live_catalog(catalog) }) { return }
+    let mode: Option<Mode> = if thread_for(src, order.key) is .Some(row) { .Some(thread_mode(row)) } else { .None }
+    if !replaces && (mode is .None || mode == order.catalog) { return }
+    order.catalog = mode
     if replaces {
-        order.unseen_modes = []
-    } else if !order.unseen_modes.is_empty() && order.unseen_modes[0] == thread_mode(order.source) {
-        order.unseen_modes = order.unseen_modes.slice(1, order.unseen_modes.len())
+        order.accepted = []
+    } else if !order.accepted.is_empty() {
+        // An earlier command can echo the same mode as a newer request or click.
+        if mode == .Some(order.accepted[0]) {
+            order.accepted = order.accepted.slice(1, order.accepted.len())
+        }
+        return
+    }
+    if order.request is .Some(_) {
+        order.request = .None
+    } else if order.choice == mode {
+        order.choice = .None
     }
 }
 
@@ -100,38 +110,10 @@ priv fn observe_permissions(mut state: Composer, src: ComposerSource, observatio
     let keep: Vec<PermissionOrder> = []
     for order in mut state.permissions {
         if is_deleted(state.deleted, order.key) { continue }
-        let pending = order.request_seq > order.reply_seq
-        if !pending && order.unseen_modes.is_empty() { continue }
-        observe_order(mut order, src, observation, mut state.next)
-        if pending || !order.unseen_modes.is_empty() { keep.push(order.clone()) }
-    }
-    state.permissions = move keep
-}
-
-// A new click can select the same value as a request that the catalog has superseded.
-priv fn keep_choice(state: Composer, src: ComposerSource, choice: ThreadMode) -> bool {
-    if is_deleted(state.deleted, choice.key) { return false }
-    let source = thread_for(src, choice.key)
-    for item in state.deliveries {
-        if item.phase != .Permission || item.pending.key != choice.key { continue }
-        if choice.sequence > item.ticket { return true }
-        if superseded(state.permissions, item) {
-            let .Some(row) = source else { return false }
-            if thread_mode(row) != choice.mode { return false }
+        observe_order(mut order, src, observation)
+        if order.request is .Some(_) || order.choice is .Some(_) || !order.accepted.is_empty() {
+            keep.push(order.clone())
         }
     }
-    // A delayed row can match a newer click. A failed retry cannot change which request the row confirms.
-    if state.permissions.any({ order =>
-        order.key == choice.key && !order.unseen_modes.is_empty() && choice.sequence > order.accepted_ticket
-    }) { return true }
-    let .Some(row) = source else { return true }
-    server_mode(state.permissions, choice.key, thread_mode(row)) != choice.mode
-}
-
-priv fn retire_confirmed_modes(mut state: Composer, src: ComposerSource) {
-    let keep: Vec<ThreadMode> = []
-    for choice in state.choices {
-        if keep_choice(state, src, choice) { keep.push(choice.clone()) }
-    }
-    state.choices = move keep
+    state.permissions = move keep
 }

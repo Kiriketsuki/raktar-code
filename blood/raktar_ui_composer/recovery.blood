@@ -20,11 +20,6 @@ priv fn forget_environment(mut state: Composer, id: str) {
         if item.environment_id != id { dismissed.push(item.clone()) }
     }
     state.dismissed = move dismissed
-    let choices: Vec<ThreadMode> = []
-    for choice in state.choices {
-        if choice.key.environment_id != id { choices.push(choice.clone()) }
-    }
-    state.choices = move choices
     let permissions: Vec<PermissionOrder> = []
     for order in state.permissions {
         if order.key.environment_id != id { permissions.push(order.clone()) }

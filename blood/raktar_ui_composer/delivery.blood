@@ -67,7 +67,7 @@ priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
         let machine = machine_for(src, item.pending.key.environment_id)
         if machine.connection != .Connected { item.invalid = .Some("The environment is offline. The message was not sent.") }
         else if !machine.can_operate() { item.invalid = .Some(NO_ACCESS) }
-        else if mode_changed(item, src, state.permissions, state.choices) { item.invalid = .Some(CHANGED) }
+        else if mode_changed(item, src, state.permissions) { item.invalid = .Some(CHANGED) }
     }
 }
 

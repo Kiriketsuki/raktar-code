@@ -1,0 +1,664 @@
+namespace raktar_ui_access
+
+priv fn failed_entry(message: str, name: str = "Laboratory", version: str = "2.1.0",
+    status: Option<u64> = .None) -> AccessSource {
+    let src = fixture(.Environments)
+    src.entries[0].machine.connection = .Failed
+    src.entries[0].machine.display_name = name.clone()
+    src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+        reason: .Rejected, http_status: status, safe_message: .Some(message.clone()),
+        app_version: .Some("0.2.0"), server_version: .Some(version.clone()),
+    })
+    src
+}
+
+priv fn copy_from_scene(mut scene: ui.Scene<AccessEvent>, mut app: Demo) -> str {
+    render(mut scene, mut app)
+    click(mut scene, mut app, .Details("lab"))
+    let facts = content(root(), app.state).child("saved-lab").child("facts")
+    assert bounds(scene, facts).h > 0.0
+    click(mut scene, mut app, .CopyDetails("lab"))
+    assert app.effects.len() == 1
+    let .Copy { target: .ConnectionDetails("lab"), text } = app.effects[0].intent else {
+        assert false
+        return ""
+    }
+    assert app.state.known_secrets.is_empty()
+    text.clone()
+}
+
+priv fn inspect_message(message: str, hidden: bool) {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let app = Demo { source: failed_entry(message) }
+    let copy = copy_from_scene(mut scene, mut app)
+    assert displayed(app.state, "0.2.0") && copy.contains("0.2.0")
+    assert displayed(app.state, "Laboratory") && copy.starts_with("Laboratory\n")
+    assert displayed(app.state, message) == !hidden
+    assert copy.contains(message) == !hidden
+    let facts = content(root(), app.state).child("saved-lab").child("facts")
+    assert scene.a11y.speak(facts).contains(message) == !hidden
+    if hidden && message.contains("2345") {
+        assert !displayed(app.state, "2345") && !copy.contains("2345") && !scene.a11y.speak(facts).contains("2345")
+    }
+}
+
+test "the scene and Copy details hide a quoted lowercase code field" {
+    inspect_message("Rejected code=\"abcd2345efgh\".", true)
+}
+
+test "a space beside the equals sign does not expose the code field" {
+    for message in ["Rejected code= ABCD2345EFGH.", "code =abcd2345efgh", "code = \"abcd2345efgh\"",
+        "Code\t=\t'aBcD2345eFgH'", "CODE = 'abcd-efgh-2345'.", "code = “abcd2345efgh”"] {
+        inspect_message(message, true)
+    }
+}
+
+test "a marked value accepts the same separators as a typed code" {
+    let gap = std.text.from_scalar(0x00a0)
+    for message in ["code${gap}=${gap}[ Abcd 23-45 EFgh ]", "code=(\"a B-cD 2345 e fGh\")",
+        "code = <abcd-efgh-jklm>", "code = { '2345 6789 2345' }", "code=(read 2345 keys)",
+        "code = ' - abcd 2345 efgh- '", "code = [-abcd2345efgh--]"] {
+        inspect_message(message, true)
+    }
+}
+
+test "an invitation secret or token field hides its quoted value in both copies" {
+    for key in ["invite", "Secret", "TOKEN", "?code", "#Code", "&code"] {
+        inspect_message("Response $key = 'aBcd2345EFGH'.", true)
+    }
+}
+
+test "an assignment next to a URL boundary hides compact codes and leaves other facts intact" {
+    for message in ["See https://office.lan/x?code=\"abcd2345efgh\"&x=1",
+        "See https://office.lan/#code = 'abcdeFgh2345'", "Use ?invite=abcdefghjklm", "Try &secret=abcd2345efgh"] {
+        inspect_message(message, true)
+    }
+}
+
+test "a similar key or a numeric status is still a public diagnostic" {
+    for message in ["Barcode = 'ServerEast23'", "sitecode=servereast23", "error_code = 404",
+        "code = \"404\"", "status code=503", "invites = 23", "Retry in 2345 seconds.",
+        "code = 'ServerEast23-4'", "code = 'ServerEast23_West'"] {
+        inspect_message(message, false)
+    }
+}
+
+test "a diagnostic link hides the environment name in the row and first line of Copy details" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let app = Demo { source: failed_entry("Check https://office.lan/join#code=$EXAMPLE_CODE", EXAMPLE_CODE, EXAMPLE_CODE) }
+    let copy = copy_from_scene(mut scene, mut app)
+    let title = content(root(), app.state).child("saved-lab").child("heading").child("title")
+    assert scene.a11y.speak(title).contains("Environment")
+    assert !displayed(app.state, "2345") && !copy.contains("2345") && copy.starts_with("Environment\n")
+    assert app.source.entries[0].machine.display_name == EXAMPLE_CODE
+}
+
+test "a marked message hides the same code in the name and version with different separators" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let app = Demo { source: failed_entry("Rejected code = 'abcd2345efgh'", "NorthABCD-2345-efghLab", "vABCD2345EFGH6") }
+    let copy = copy_from_scene(mut scene, mut app)
+    assert !displayed(app.state, "2345") && !copy.contains("2345")
+    assert copy.starts_with("Environment\n") && copy.contains("0.2.0")
+}
+
+test "a marked version protects the row name and the matching unmarked error" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let app = Demo { source: failed_entry("Read 2345 keys.", "EastRead2345KeysOffice", "invite = [READ2345KEYS]") }
+    let copy = copy_from_scene(mut scene, mut app)
+    assert !displayed(app.state, "2345") && !copy.contains("2345")
+    assert copy.starts_with("Environment\n") && copy.contains("0.2.0")
+}
+
+test "a diagnostic link hides matching hostnames in the subtitle and the expanded routes" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 1_480.0)
+    defer scene.close()
+    let app = Demo { source: failed_entry("Check https://office.lan/join#code=$EXAMPLE_CODE") }
+    let address = "https://northabcd2345efghwest.example"
+    app.source.entries[0].routes[0] = raktar_view.RouteEntry { address: address.clone(), kind: .Public }
+    let copy = copy_from_scene(mut scene, mut app)
+    assert !displayed(app.state, "2345") && !copy.contains("2345")
+    click(mut scene, mut app, .Routes("lab"))
+    assert !displayed(app.state, "2345") && displayed(app.state, "Address hidden")
+    assert displayed(app.state, TAIL) && displayed(app.state, "https://work.example")
+    assert app.source.entries[0].routes[0].address == address
+}
+
+test "a diagnostic digest also protects a single route and its removal confirmation" {
+    let src = failed_entry("See $LAN/join#abcd-2345-efgh")
+    let address = "https://abcd2345efgh.lan:8080"
+    src.entries[0].routes = [raktar_view.RouteEntry { address: address.clone(), kind: .Public }]
+    let state = opened(src)
+    local_action(mut state, src, .Routes("lab"))
+    assert !displayed(state, "2345") && displayed(state, "Address hidden")
+    src.entries[0].routes.push(raktar_view.RouteEntry { address: TAIL, kind: .Tailnet })
+    state.refresh(src)
+    local_action(mut state, src, .RemoveRoute { id: "lab", address: address.clone() })
+    assert state.modal() && !displayed(state, "2345") && displayed(state, "Address hidden")
+    assert state.known_secrets.is_empty()
+}
+
+test "diagnostic evidence covers the saved name in confirmation and the access picker" {
+    let src = failed_entry("See $LAN/join#abcd-2345-efgh", "West${EXAMPLE_CODE}")
+    let state = opened(src)
+    local_action(mut state, src, .Menu("lab"))
+    local_action(mut state, src, .Remove("lab"))
+    assert state.modal() && !displayed(state, "2345")
+    local_action(mut state, src, .Cancel)
+    local_action(mut state, src, .Menu("lab"))
+    local_action(mut state, src, .Rename("lab"))
+    assert state.form.primary.value == "Environment"
+    local_action(mut state, src, .Cancel)
+    src.page = .Access
+    state.refresh(src)
+    assert available(state, .Pick("lab")) && !displayed(state, "2345")
+    local_action(mut state, src, .Pick("lab"))
+    assert !displayed(state, "2345")
+}
+
+test "a marked name or route also protects a matching unmarked fact" {
+    for source in ["name", "route"] {
+        let src = failed_entry("Header preABCD2345EFGHpost")
+        let link = "https://office.lan/join#code=abcd2345efgh"
+        if source == "name" { src.entries[0].machine.display_name = link.clone() }
+        else { src.entries[0].routes[0].address = link.clone() }
+        let state = opened(src)
+        local_action(mut state, src, .Details("lab"))
+        let copy = copied_details(mut state, src)
+        assert !displayed(state, "2345") && !copy.contains("2345") && copy.contains("2.1.0")
+        assert state.known_secrets.is_empty()
+    }
+}
+
+test "all marked values take effect together without a lasting digest" {
+    let src = failed_entry("code = 'abcd2345efgh' and secret = \"jklm6789pqrs\"", "preABCD2345EFGH", "vJKLM6789PQRS")
+    let state = opened(src)
+    local_action(mut state, src, .Details("lab"))
+    let copy = copied_details(mut state, src)
+    for part in ["2345", "6789"] { assert !displayed(state, part) && !copy.contains(part) }
+    assert state.known_secrets.is_empty()
+    src.entries[0].failure = .None
+    src.entries[0].machine.connection = .Connected
+    state.refresh(src)
+    assert displayed(state, "preABCD2345EFGH")
+    add(mut state, src, "https://abcd2345efgh.lan", NEXT_CODE)
+    assert start(mut state, src, .Submit).intent == .ReadEnvironmentCard("https://abcd2345efgh.lan")
+}
+
+test "diagnostic digests apply only to the entry that supplied them" {
+    let src = failed_entry("See $LAN/join#code=SERVEREAST23", "ServerEast23")
+    src.entries.push(raktar_view.EnvironmentEntry { machine: machine("other", "ServerEast23") })
+    let state = opened(src)
+    assert state.panels[1].title == "Environment" && state.panels[2].title == "ServerEast23"
+    assert state.known_secrets.is_empty()
+}
+
+test "the scene keeps a count between words inside parentheses" {
+    inspect_message("Status (Read 2345 keys).", false)
+    inspect_message("Status: (sent 5678 data) packets.", false)
+}
+
+test "brackets and quotes do not turn a number in prose into a secret" {
+    for message in ["Status [read 2345 keys].", "Status: [SENT 5678 DATA] packets.",
+        "Status \"Read 2345 keys\".", "Sent 'read 2345 keys'.", "Time (retry 1234 ms).",
+        "Status (READ  2345  KEYS).", "Status [save 6789 rows].", "Stats [read 6789 tags]."] {
+        inspect_message(message, false)
+    }
+}
+
+test "wrapped grouped invitation codes stay private even without a known digest" {
+    for message in ["Value (abcd 2345 efgh).", "Rejected [ABCD-2345-EFGH].", "Code 'aBcD 2345 EfGh'.",
+        "Value \"ABCD 2345 EFGH\".", "Check [A2BC 3DEF 4GHJ].", "Value (2345 6789 2345).",
+        "Value (ABCD-EFGH-2345).", "Value 'abcd-efgh-2345'."] {
+        inspect_message(message, true)
+    }
+}
+
+test "a known code overrides a wrapped count in details and the copy" {
+    let src = failed_entry("Status: (sent 5678 data) packets.")
+    let state = opened(src)
+    remember_code(mut state, "sent-5678-data")
+    local_action(mut state, src, .Details("lab"))
+    assert !displayed(state, "5678") && !copied_details(mut state, src).contains("5678")
+}
+
+priv fn inspect_marked_code(message: str, code: str = EXAMPLE_CODE) {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let app = Demo { source: failed_entry(message, code, "v$code") }
+    let copy = copy_from_scene(mut scene, mut app)
+    let row = content(root(), app.state).child("saved-lab")
+    let heading = scene.a11y.speak(row.child("heading").child("title"))
+    let facts = scene.a11y.speak(row.child("facts"))
+    assert heading.contains("Environment") && !heading.contains(code)
+    assert facts.contains("0.2.0") && !normalized_code(facts).contains(code)
+    assert !displayed(app.state, code) && !displayed(app.state, message)
+    assert copy.starts_with("Environment\n") && copy.contains("0.2.0")
+    assert !normalized_code(copy).contains(code) && !copy.contains(message)
+    assert app.source.entries[0].machine.display_name == code
+}
+
+test "a code in smart quotes protects the title and the version" {
+    inspect_marked_code("Code “aBcD 2345 EfGh”.")
+}
+
+test "a dash before the closing quote does not expose a marked code" {
+    inspect_marked_code("Code \"ABCD-2345-EFGH-\".")
+}
+
+test "an invitation code after a colon protects the whole entry" {
+    inspect_marked_code("Invitation code: “abcd2345efgh”.")
+}
+
+test "code labels use the same alphabet with spaces colons and equals signs" {
+    for label in ["Code ", "CODE:", "Code : ", "code=", "Invitation code: ", "invitation_code ",
+        "“Invitation code”: ", "‘Code’ = ", "«Invite»: ", "\"code\": "] {
+        inspect_marked_code("$label“aBcd 2345 eFGH”.")
+        inspect_marked_code("$label‘--a Bcd 23-45 Efgh--’.")
+    }
+}
+
+test "a code without quotes protects a compact name and a longer version" {
+    for message in ["Code abcd2345efgh.", "CODE:abcd 2345 efgh!", "Invite --aBcd-2345-Efgh--, rejected.",
+        "Invitation code ABCD 2345 EFGH", "Code: - abcd-23 45-efgh -"] {
+        inspect_marked_code(message)
+    }
+}
+
+test "a marked code can contain only letters or only digits" {
+    inspect_marked_code("Invitation code: «abcd efgh jklm».", "ABCDEFGHJKLM")
+    inspect_marked_code("Code [2345 6789 2345].", "234567892345")
+}
+
+test "the page accepts padding and nested wrappers after a code label" {
+    let gap = std.text.from_scalar(0x00a0)
+    inspect_marked_code("Code${gap}:${gap}{ “ --abCD${gap}2345 eFGH- ” }.")
+    inspect_marked_code("Code\t< ['- abcd-23-45-efgh--'] >.")
+    inspect_marked_code("Code(“ABCD2345EFGH”).")
+    inspect_marked_code("Code: ”-aBcd 2345 Efgh-”.")
+    inspect_marked_code("Code: ’-aBcd 2345 Efgh-’.")
+    inspect_marked_code("Invitation code-- “--aBcd 2345 Efgh--”.")
+}
+
+test "private field markers provide evidence before they hide a message" {
+    for label in ["Secret:", "token ", "session_token:", "Session-Token=", "Bearer ", "Authorization: ",
+        "Proxy-Authorization: "] {
+        inspect_marked_code("$label“aBcD 2345 EfGh”.")
+    }
+    for message in ["$LAN/join#", "#code=", "Invitation code: missing", "invitation_code", "Bearer private",
+        "session_token", "Session-Token", "SessionToken", "token=short", "Secret = hidden",
+        "Authorization: hidden", "Proxy-Authorization: hidden"] {
+        assert public_fact(.Some(message.clone())) is .None
+        inspect_message(message, true)
+    }
+}
+
+test "links and field labels share the same rules for quoted codes" {
+    for link in ["$LAN/join#", "$LAN/join#code=", "$LAN/?code=", "#code=", "?invite=", "$LAN/JOIN#"] {
+        inspect_marked_code("Check $link«-aBcd 2345 Efgh--».")
+    }
+}
+
+test "a private marker does not stop discovery of a later code" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let message = "Invitation code: “abcd2345efgh”. Next code ‘JKLM 6789 PQRS-’."
+    let app = Demo { source: failed_entry(message, EXAMPLE_CODE, "v$NEXT_CODE") }
+    let copy = copy_from_scene(mut scene, mut app)
+    for part in ["2345", "6789"] { assert !displayed(app.state, part) && !copy.contains(part) }
+    assert copy.starts_with("Environment\n") && copy.contains("0.2.0")
+}
+
+test "a marked version protects a matching address and message in the scene" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 1_480.0)
+    defer scene.close()
+    let app = Demo { source: failed_entry("Read 2345 keys.", "Laboratory", "Code: “READ 2345 KEYS”") }
+    let address = "https://read2345keys.lan"
+    app.source.entries[0].routes[0].address = address.clone()
+    let copy = copy_from_scene(mut scene, mut app)
+    click(mut scene, mut app, .Routes("lab"))
+    assert displayed(app.state, "Address hidden") && displayed(app.state, TAIL)
+    assert !displayed(app.state, "2345") && !copy.contains("2345")
+    assert copy.starts_with("Laboratory\n") && app.source.entries[0].routes[0].address == address
+}
+
+test "a wrapped value keeps its code shape across straight and smart quotes" {
+    for message in ["Value ‘abcd 2345 efgh’.", "Bad «ABCD 2345 EFGH».", "Value (ABCD-2345-EFGH--).",
+        "Check “A2BC 3DEF 4GHJ”.", "Value: “abcd 2345 efgh”.", "Bad = 'ABCD 2345 EFGH'."] {
+        inspect_message(message, true)
+    }
+}
+
+priv fn spoken_message(message: str) -> str {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let app = Demo { source: failed_entry(message) }
+    let copy = copy_from_scene(mut scene, mut app)
+    assert displayed(app.state, message) && copy.contains(message)
+    let facts = content(root(), app.state).child("saved-lab").child("facts")
+    scene.a11y.speak(facts)
+}
+
+test "smart quotes around ordinary counts and names keep the diagnostic intact" {
+    assert spoken_message("Status “Read 2345 keys”.").contains("Read 2345 keys")
+    assert spoken_message("Status: ‘sent 5678 data’ packets.").contains("sent 5678 data")
+    assert spoken_message("Read «2345 keys».").contains("2345 keys")
+    assert spoken_message("Value “ServerEast23”.").contains("ServerEast23")
+    assert spoken_message("Value «West Data Desk».").contains("West Data Desk")
+    assert spoken_message("Value: “ServerEast23”.").contains("ServerEast23")
+    assert spoken_message("Status: «sent 5678 data».").contains("sent 5678 data")
+    for message in ["Value (Headquarters).", "Code: 404.", "Value read 2345 keys here", "Retry in 2345 seconds."] {
+        inspect_message(message, false)
+    }
+}
+
+test "longer names and fields cannot supply a shorter code" {
+    for message in ["Code: ‘ServerEast23-4’.", "Code “ServerEast23_West”.", "sitecode: ServerEast23",
+        "Barcode ServerEast23", "Code: ServerEast234"] {
+        let src = failed_entry(message, "ServerEast23", "vServerEast23")
+        let state = opened(src)
+        local_action(mut state, src, .Details("lab"))
+        let copy = copied_details(mut state, src)
+        assert displayed(state, "ServerEast23") && displayed(state, message)
+        assert copy.starts_with("ServerEast23\n") && copy.contains("vServerEast23") && copy.contains(message)
+    }
+}
+
+priv fn inspect_public_diagnostic(message: str, words: str, name: str = "ServerEast23") {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let version = "v$name"
+    let app = Demo { source: failed_entry(message, name, version, .Some(422)) }
+    let copy = copy_from_scene(mut scene, mut app)
+    let row = content(root(), app.state).child("saved-lab")
+    let facts = scene.a11y.speak(row.child("facts"))
+    assert scene.a11y.speak(row.child("heading").child("title")).contains(name)
+    assert displayed(app.state, message) && displayed(app.state, version)
+    assert facts.contains(words) && facts.contains(version) && facts.contains("HTTP 422")
+    assert copy.starts_with("$name\n") && copy.contains(message) && copy.contains(version)
+    assert copy.contains("HTTP 422") && copy.contains("0.2.0")
+}
+
+test "a 422 status does not join the words that follow it" {
+    let message = "Status code 422 was sent by the server."
+    inspect_public_diagnostic(message, message)
+}
+
+test "other status digits give the same details as 401" {
+    for status in ["401", "422", "423", "424", "429", "522", "523", "529"] {
+        inspect_message("Status code $status was sent by the server.", false)
+    }
+}
+
+test "punctuation and case do not turn a status into an invitation" {
+    for message in ["HTTP status code: 422 was sent by the server.", "STATUS CODE 429 WAS SENT BY THE SERVER.",
+        "Error code = 523 was sent by the server.", "Status code  422  was  sent  by the server."] {
+        inspect_message(message, false)
+    }
+}
+
+test "ordinary sentences after the word code remain intact" {
+    for message in ["The code has been reset.", "The code may have reset.", "The code has been saved.",
+        "The code was sent by the server.", "This code has been used."] {
+        inspect_public_diagnostic(message, message)
+    }
+}
+
+test "a status sentence cannot create a digest for a matching name" {
+    let message = "Status code 422 was sent by the server."
+    inspect_public_diagnostic(message, message, "422WasSentBy")
+}
+
+test "a longer value in smart quotes keeps the matching name and version" {
+    inspect_public_diagnostic("Code: “ServerEast23 4”.", "ServerEast23 4")
+}
+
+test "the final group in a quoted value counts toward its length" {
+    for message in ["Code: \"SERV EREA ST23 4567\".", "Code = 'SERV EREA ST23 4567'.",
+        "Code «SERV EREA ST23 4567».", "Code: [SERV EREA ST23 4567].", "Code (SERV EREA ST23 4567)."] {
+        inspect_public_diagnostic(message, "SERV EREA ST23 4567")
+    }
+}
+
+test "a longer quoted value can continue with letters or a number after whitespace" {
+    let gap = std.text.from_scalar(0x00a0)
+    for message in ["Code: “ServerEast23 West”.", "Code: ‘ServerEast23  4’.", "Code = <ServerEast23 -4>.",
+        "Code: 'ServerEast23- 4'.", "Code = [ 'ServerEast23${gap}4' ]", "Code: “ServerEast23-4”."] {
+        inspect_public_diagnostic(message, "ServerEast23")
+    }
+}
+
+test "a dashed prefix inside a longer value cannot supply a separate digest" {
+    for message in ["Code: “SERV-EREA-ST23 4567”.", "Code = [SERV-EREA-ST23 4].",
+        "Code: \"SERV-EREA-ST23 West\"."] {
+        inspect_public_diagnostic(message, "SERV-EREA-ST23")
+    }
+}
+
+test "an unquoted continuation still belongs to a longer code field" {
+    for message in ["Code: ServerEast23 4.", "Code = SERV EREA ST23 4567.", "Code SERV-EREA-ST23 4567.",
+        "Code: ServerEast23 A4.", "Code: ServerEast23 _more.", "Code: SERV EREA ST23 A4BC."] {
+        inspect_public_diagnostic(message, "Code")
+    }
+}
+
+test "a hidden field with a longer value cannot hide a prefix in a different field" {
+    for label in ["Invitation code: ", "token=", "$LAN/join#code="] {
+        let src = failed_entry("$label“ServerEast23 4”.", "ServerEast23", "vServerEast23")
+        let state = opened(src)
+        local_action(mut state, src, .Details("lab"))
+        let copy = copied_details(mut state, src)
+        assert copy.starts_with("ServerEast23\n") && copy.contains("vServerEast23")
+        assert !copy.contains("ServerEast23 4") && displayed(state, "vServerEast23")
+    }
+}
+
+test "complete marked codes still protect the whole entry beside ordinary words" {
+    for message in ["Code abcd 2345 efgh.", "Code: “--a Bcd 23 45 eFGH--”.", "Code=abcd2345efgh, retry now.",
+        "Use code ABCD-2345-EFGH here.", "Code: ( 'Ab Cd-2345-Efgh' ).", "Code: ABCD2345EFGH was rejected.",
+        "Use code abcd 2345 efgh here.", "Code: “ABCD2345EFGH.”", "Code: 'ABCD-2345-EFGH!'.",
+        "Code: “ABCD2345EFGH", "Code: “ABCD2345EFGH” 4 attempts remain."] {
+        inspect_marked_code(message)
+    }
+    inspect_marked_code("Code: “ServerEast23”.", "ServerEast23")
+    inspect_marked_code("Code 422A BCDE FGHJ.", "422ABCDEFGHJ")
+}
+
+test "known codes override both prose and longer value checks" {
+    let state = AccessPages.new()
+    remember_code(mut state, "ServerEast23")
+    remember_code(mut state, "422wassentby")
+    for message in ["Code: “ServerEast23 4”.", "Status code 422 was sent by the server."] {
+        assert public_text(state, message).is_empty()
+    }
+}
+
+test "two six digit groups in an assignment protect the entire row and copy" {
+    inspect_marked_code("Code=234567 892345.", "234567892345")
+}
+
+test "a hidden invitation field still protects the name and version" {
+    inspect_marked_code("invitation_code=ABCDEFGH 2345.", "ABCDEFGH2345")
+}
+
+test "assignments and links accept a break at any position in the typed code" {
+    for code in ["234567892345", "ABCDEFGHJKLM", "ABCDEFGH2345"] {
+        for split in 1..CODE_LENGTH {
+            let value = "${code[0..split]} ${code[split..CODE_LENGTH]}"
+            for label in ["Code=", "Code: ", "invitation_code=", "invite = ", "Bearer ", "Authorization: ",
+                "$LAN/join#", "#code=", "$LAN/?code=", "'Code' : "] {
+                let src = failed_entry("$label$value.", code, "v$code")
+                let state = AccessPages.new()
+                let clean = public_entry(state, src.entries[0])
+                assert clean.machine.display_name == "Environment"
+                let .Some(failure) = clean.failure else {
+                    assert false
+                    return
+                }
+                assert failure.server_version is .None && failure.safe_message is .None
+                assert failure.app_version == .Some("0.2.0") && state.known_secrets.is_empty()
+            }
+        }
+    }
+}
+
+test "the Add form and the diagnostic agree on uneven spacing and case" {
+    let gap = std.text.from_scalar(0x00a0)
+    for value in ["abcdef gh2345", "aB-cDE Fg-H23 45", "Abcdefg${gap}h2345", " - ab cd ef g h 2 3 4 5 - "] {
+        let src = fixture(.Environments)
+        let state = opened(src)
+        add(mut state, src, "desk.example", value)
+        let read = start(mut state, src, .Submit)
+        assert state.reply(src, read.ticket, .Card("desk")) is .Some(AccessEffect {
+            intent: .Environment { action: .Join { code: "ABCDEFGH2345", .. }, .. }, ..
+        })
+        inspect_marked_code("Code:$value.", "ABCDEFGH2345")
+    }
+}
+
+test "each uneven assignment contributes its own digest to the entry" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let message = "invitation_code=ABCDEFGH 2345, code: 234567 892345."
+    let app = Demo { source: failed_entry(message, "ABCDEFGH2345", "v234567892345") }
+    let copy = copy_from_scene(mut scene, mut app)
+    let row = content(root(), app.state).child("saved-lab")
+    assert copy.starts_with("Environment\n") && copy.contains("0.2.0") && !copy.contains("2345")
+    assert scene.a11y.speak(row.child("heading").child("title")).contains("Environment")
+    assert !scene.a11y.speak(row.child("facts")).contains("2345") && !displayed(app.state, "2345")
+}
+
+test "a hyphen in a verb does not make the HTTP status private" {
+    let message = "Status code 422 was re-sent by the server."
+    inspect_public_diagnostic(message, message, "422WasReSent")
+}
+
+test "four letter words in a sentence cannot hide a name or version" {
+    let message = "The code must have been reset."
+    inspect_public_diagnostic(message, message, "MustHaveBeen")
+}
+
+test "capital letters and dashes in ordinary code prose keep the message visible" {
+    for message in ["THE CODE MUST HAVE BEEN RESET.", "That code must have been used.",
+        "The code must have been.", "That code must-have been reset.", "This code must be re-sent.",
+        "Status code 429 was re-sent by the server.", "The code was re-sent by the server."] {
+        inspect_message(message, false)
+    }
+}
+
+test "a dash before a longer quoted value cannot expose its prefix as a separate code" {
+    inspect_public_diagnostic("Code: “- SERV-EREA-ST23 West -”", "SERV-EREA-ST23")
+}
+
+test "padding cannot detach a dashed group from its enclosing literal" {
+    for message in ["Code: '- SERV-EREA-ST23 West -'.", "Code: \"- SERV-EREA-ST23 West -\".",
+        "Code: ‘- SERV-EREA-ST23 West -’.", "Code: «- SERV-EREA-ST23 West -».",
+        "Code=[- SERV-EREA-ST23 West -]", "Code: (-- SERV-EREA-ST23 West --).",
+        "Code: { - SERV-EREA-ST23 West - }", "Code: < - SERV-EREA-ST23 West - >",
+        "Code = [“ -- SERV-EREA-ST23 West - ”].", "Code: “North SERV-EREA-ST23 West”."] {
+        inspect_public_diagnostic(message, "SERV-EREA-ST23")
+    }
+}
+
+test "complete padded literals still hide the same code outside the quotes" {
+    for message in ["Code: “- SERV-EREA-ST23 -”", "Code: [- SERV-EREA-ST23 -]", "Code='-- SERVEREA ST23 --'"] {
+        inspect_marked_code(message, "SERVEREAST23")
+    }
+}
+
+test "known digests and session values override plain prose and padding" {
+    let state = AccessPages.new()
+    remember_code(mut state, "MustHaveBeen")
+    remember_code(mut state, "422WasReSent")
+    remember_code(mut state, "ServerEast23")
+    for message in ["The code must have been reset.", "Status code 422 was re-sent by the server.",
+        "Code: “- SERV-EREA-ST23 West -”", "The code has failed. Bearer private",
+        "The code has failed. Authorization: private"] {
+        assert public_text(state, message).is_empty()
+    }
+}
+
+test "a longer outer quote owns the whole nested literal" {
+    for message in ["Code: “[- SERV-EREA-ST23 -] West”.", "Code = ‘(SERV-EREA-ST23) West’.",
+        "Code: «\"SERV-EREA-ST23\" West».", "Code: '- SERV-EREA-ST23 - West -'."] {
+        inspect_public_diagnostic(message, "SERV-EREA-ST23")
+    }
+}
+
+test "the next assignment starts a new value without a comma" {
+    let src = failed_entry("code=234567 892345 invitation_code=ABCDEFGH 2345.", "234567892345", "vABCDEFGH2345")
+    let state = opened(src)
+    local_action(mut state, src, .Details("lab"))
+    let copy = copied_details(mut state, src)
+    assert copy.starts_with("Environment\n") && copy.contains("0.2.0")
+    assert !copy.contains("2345") && !displayed(state, "2345")
+}
+
+test "plain invitation prose with no assigned value remains public" {
+    let message = "The invitation code must have been reset."
+    inspect_public_diagnostic(message, message, "MustHaveBeen")
+}
+
+test "a number and several short words do not form a grouped display" {
+    let message = "The code sent 2345 by me was wrong."
+    inspect_public_diagnostic(message, message, "Sent2345ByMe")
+}
+
+test "an apostrophe inside a word cannot open a quote around a later code" {
+    for message in ["The user's value [abcd-2345-efgh].", "The server’s value (abcd 2345 efgh)."] {
+        inspect_marked_code(message)
+    }
+}
+
+test "a marked code accepts every separator that the form treats as white space" {
+    for point in [0x09u32, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2000, 0x2001,
+        0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028,
+        0x2029, 0x202f, 0x205f, 0x3000, 0xfeff] {
+        let gap = std.text.from_scalar(point)
+        let value = "23456${gap}7892345"
+        assert normalized_code(value) == "234567892345"
+        inspect_marked_code("Code${gap}=${gap}$value.", "234567892345")
+    }
+}
+
+test "a sentence after an assigned code cannot expose an uneven group" {
+    inspect_marked_code("Code=234567 892345 was rejected.", "234567892345")
+    inspect_marked_code("invitation_code=ABCDEFGH 2345 has expired.", "ABCDEFGH2345")
+    inspect_marked_code("Code: ab cdefg hjklm was used.", "ABCDEFGHJKLM")
+}
+
+test "a status field with a number and a verb stays public" {
+    for message in ["HTTP status code: 422 was re-sent by the server.", "Error code = 523 was re-sent.",
+        "Status code: 422 was sent by the server.", "Status code: 422 was re-sent."] {
+        inspect_message(message, false)
+    }
+}
+
+test "a Bearer field accepts the same white space as a code label" {
+    let gap = std.text.from_scalar(0x00a0)
+    inspect_marked_code("Bearer${gap}234567 892345.", "234567892345")
+}
+
+test "the authorization scheme cannot become part of the code" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 780.0, 980.0)
+    defer scene.close()
+    let src = failed_entry("Authorization: Bearer ABCDEF GHJKLM.", "BearerABCDEF", "vABCDEFGHJKLM")
+    let app = Demo { source: src }
+    let copy = copy_from_scene(mut scene, mut app)
+    let title = content(root(), app.state).child("saved-lab").child("heading").child("title")
+    assert scene.a11y.speak(title).contains("BearerABCDEF")
+    assert copy.starts_with("BearerABCDEF\n") && copy.contains("0.2.0")
+    assert !copy.contains("GHJKLM") && !displayed(app.state, "GHJKLM")
+}
+
+test "a longer padded value leaves a following assignment available" {
+    let src = failed_entry("Code: “- SERV-EREA-ST23 West -”. Code=234567 892345.", "ServerEast23", "v234567892345")
+    let state = opened(src)
+    local_action(mut state, src, .Details("lab"))
+    let copy = copied_details(mut state, src)
+    assert copy.starts_with("ServerEast23\n") && copy.contains("0.2.0")
+    assert !copy.contains("2345") && !displayed(state, "2345")
+}

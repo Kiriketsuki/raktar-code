@@ -1,0 +1,192 @@
+namespace raktar_ui_access
+
+priv fn problem(reason: AccessFailure) -> str {
+    match reason {
+        .NoAnswer => "No environment answered at this address.",
+        .InvalidCode => "The invitation code is not valid.",
+        .NoAddress => "This machine has no usable network address.",
+        .Timeout => "No reply arrived in time. Check the list before you try again.",
+        .Denied => "This session lacks permission for that action.",
+        .Offline => "The environment is offline. Connect and try again.",
+        .Save => "This device could not save the change.",
+        .Clipboard => "Could not copy the value.",
+        .OwnSession => "You cannot revoke your own session.",
+        .Rejected => "The environment refused the change.",
+    }
+}
+
+priv fn join_failure(mut state: AccessPages, call: Pending, message: str) -> Option<AccessEffect> {
+    if state.form.serial == call.form && call.visit == state.visit { return failed_form(mut state, message) }
+    notice(mut state, message)
+}
+
+priv fn identity_problem(identity: raktar_view.JoinIdentity) -> str {
+    match identity {
+        .Local => "This address belongs to this machine. The invitation is still open.",
+        .AlreadySaved => "This environment is already saved. Add a route in its settings.",
+        .DifferentMachine => "This address reaches a different machine. Add that machine as an environment.",
+        _ => "",
+    }
+}
+
+priv fn card_reply(mut state: AccessPages, src: AccessSource, call: Pending, identity: str) -> Option<AccessEffect> {
+    let .Some(dialog) = call.join else { return .None }
+    if !src.secure_storage { return join_failure(mut state, call, join_error(.NoStorage)) }
+    // A delayed creation can identify a code in the origin while the card read is pending.
+    if contains_known(state.known_secrets, dialog.address) {
+        return join_failure(mut state, call, join_error(.InvalidAddress))
+    }
+    if identity.is_empty() || src.local.environment_id.is_empty() {
+        return join_failure(mut state, call, problem(.NoAnswer))
+    }
+    if !call.target.is_empty() && (find_machine(src, call.target) is .None || removing(state, src, call.target)) {
+        return join_failure(mut state, call, "The saved environment is no longer available.")
+    }
+    let local = src.local.environment_id
+    let check = raktar_view.join_identity(identity, local, dialog.target, call.address, src.entries)
+    let reason = identity_problem(check)
+    if !reason.is_empty() { return join_failure(mut state, call, reason) }
+    let .Some(intent) = dialog.submit(identity, local, src.entries) else {
+        return join_failure(mut state, call, problem(.Rejected))
+    }
+    let next = call.clone()
+    next.join = .None
+    next.target = identity.clone()
+    request(mut state, next, intent)
+}
+
+priv fn joined(mut state: AccessPages, src: AccessSource, call: Pending, result: AccessReply) -> Option<AccessEffect> {
+    if result is .Failed(reason) {
+        let message = problem(reason)
+        if (reason == .NoAnswer || (reason == .Timeout && call.join is .Some(_))) {
+            message = problem(.NoAnswer)
+            if address_kind(call.address) == .Public {
+                message.push(" The server closes connections from the internet. Use a private network such as a tailnet.")
+            }
+        }
+        return join_failure(mut state, call, message)
+    }
+    if call.join is .Some(_) {
+        if result is .Card(identity) { return card_reply(mut state, src, call, identity) }
+        return join_failure(mut state, call, problem(.NoAnswer))
+    }
+    if !(result is .Done) { return join_failure(mut state, call, problem(.Rejected)) }
+    if call.visit != state.visit || state.form.serial != call.form { return .None }
+    close_form(mut state)
+    if call.action is .AddRoute(id) && find_machine(src, id) is .Some(machine) {
+        let name = entry_name(state, src, id, machine.display_name, "this environment")
+        return notice(mut state, "You have one more way to connect to $name.", false)
+    }
+    notice(mut state, "The app saved the environment and connects to it at each start.", false)
+}
+
+priv fn copy_reply(mut state: AccessPages, src: AccessSource, call: Pending, result: AccessReply) -> Option<AccessEffect> {
+    if call.action is .CopyLink(_) && call.address != chosen_address(state) { return .None }
+    let text = copy_value(state, src, call.action)?
+    if !(result is .Done) {
+        if !state.modal() && !(call.action is .CopyDetails(_)) {
+            let id = serial(mut state)
+            state.form = Form { opener: .Reveal, serial: id, reveal: .Some(call.action.clone()) }
+            state.form.primary.set(text)
+            state.focus.wanted = .Cancel
+        }
+        return notice(mut state, problem(.Clipboard))
+    }
+    let target = match call.action {
+        .CopyLink(id) => raktar_view.CopyTarget.InvitationLink(id.clone()),
+        .CopyCode(id) => raktar_view.CopyTarget.InvitationCode(id.clone()),
+        _ => return .None,
+    }
+    state.copied = .Some(raktar_view.CopyMark { target, copied_at: src.now })
+    state.copy_address = call.address.clone()
+    .None
+}
+
+priv fn created(mut state: AccessPages, src: AccessSource, call: Pending,
+    record: raktar_view.InvitationRecord, code: str) -> Option<AccessEffect> {
+    if state.form.serial != call.form { return .None }
+    close_form(mut state)
+    let machine = find_machine(src, call.target)?
+    if !machine.has_scope(raktar_view.SESSIONS_READ) || !is_open(record, src.now) ||
+        call.removed_invitations.contains(record.id) { return .None }
+    let confirmed = call.open_invitations.contains(record.id)
+    if call.saw_new_snapshot && !confirmed { return .None }
+    state.create_seq = state.create_seq.saturating_add(1)
+    state.recent.push(Created {
+        record: record.clone(), confirmed, sub_gen: call.sub_gen, create_seq: state.create_seq,
+    })
+    state.featured = record.id.clone()
+    if !valid_code(code) { return notice(mut state, "The invitation has no usable code. Create a new invitation.") }
+    state.page = state.page.created(machine, record.id, code, share_address(state, src, machine))
+    state.focus.wanted = .CopyCode(record.id.clone())
+    .None
+}
+
+priv fn failed_request(mut state: AccessPages, call: Pending, reason: AccessFailure) -> Option<AccessEffect> {
+    let message = problem(reason)
+    if call.action == .Exposure {
+        if state.form.serial == call.form { close_form(mut state) }
+        state.network_error = message.clone()
+    } else if call.action is .RevokeInvite(_) | .RevokeSession(_) | .Others {
+        state.list_error = message.clone()
+    } else if call.action is .Create | .Rename(_) && state.form.serial == call.form {
+        return failed_form(mut state, message)
+    }
+    notice(mut state, message)
+}
+
+priv fn finish_request(mut state: AccessPages, src: AccessSource, call: Pending, reply: AccessReply) -> Option<AccessEffect> {
+    if call.action is .Add | .AddRoute(_) { return joined(mut state, src, call, reply) }
+    if call.action == .Create && reply is .Created { code, .. } { remember_code(mut state, code) }
+    if call.visit != state.visit { return .None }
+    if call.action is .CopyCode(_) | .CopyLink(_) | .CopyDetails(_) {
+        return copy_reply(mut state, src, call, reply)
+    }
+    if reply is .Failed(reason) { return failed_request(mut state, call, reason) }
+    if call.action == .Create && reply is .Created { record, code } {
+        return created(mut state, src, call, record, code)
+    }
+    if call.action == .Others && reply is .Ended(count) {
+        // A later creation can reach the page before this reply. The count covers sessions only.
+        let newer: Vec<Created> = []
+        for item in state.recent {
+            if item.create_seq > call.cutoff_seq { newer.push(item.clone()) }
+        }
+        state.recent = move newer
+        return notice(mut state, "Ended $count sessions. Other clients need a new invitation link to reconnect.", false)
+    }
+    if !(reply is .Done) || call.action is .Create | .Others { return failed_request(mut state, call, .Rejected) }
+    match call.action {
+        .Exposure => {
+            if state.form.serial == call.form { close_form(mut state) }
+            state.restart = true
+        },
+        .Rename(_) => {
+            if state.form.serial == call.form { close_form(mut state) }
+        },
+        .RevokeInvite(id) => {
+            let kept: Vec<Created> = []
+            for item in state.recent {
+                if item.record.id != id { kept.push(item.clone()) }
+            }
+            state.recent = move kept
+            return notice(mut state, "Invitation revoked.", false)
+        },
+        .RevokeSession(_) => return notice(mut state, "Session revoked.", false),
+        _ => (),
+    }
+    .None
+}
+
+pub fn AccessPages.reply(mut state: AccessPages, src: AccessSource, ticket: u64,
+    result: AccessReply) -> Option<AccessEffect> {
+    state.refresh(src)
+    let index = for i in 0..state.pending.len() {
+        if state.pending[i].ticket == ticket { break i }
+    } else { return .None }
+    let .Ok(call) = try state.pending.swap_remove(index) else { return .None }
+    let effect = finish_request(mut state, src, call, result)
+    state.revision = state.revision.wrapping_add(1)
+    state.refresh(src)
+    effect
+}

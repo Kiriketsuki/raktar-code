@@ -1,0 +1,177 @@
+namespace raktar_ui_files
+
+priv const PATCH: str = "diff --git a/src/old.txt b/src/new.txt\n--- a/src/old.txt\n+++ b/src/new.txt\n@@ -8,3 +17,4 @@ fn test\n same\n-old\n+new\n+extra\n end\n@@ -40 +50 @@\n-left\n+right\n"
+
+priv fn example_diff(patch: str = PATCH, cut: bool = false) -> FileDiff {
+    FileDiff {
+        file_change: .Some(FileChange {
+            path: "src/new.txt", previous_path: .Some("src/old.txt"), kind: .Renamed, added: 3, removed: 2,
+        }),
+        patch: patch.clone(), is_truncated: cut,
+    }
+}
+
+test "a diff opens one file since the last commit and labels its rename and totals" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1340.0, 760.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    changes(mut scene, mut app)
+    assert last_read(app) is .Diff { path: "/work/src/new.txt", folder: "/work", ignore_whitespace: true, .. }
+    assert shows(scene, panel(), "Loading diff")
+    reply(mut scene, mut app, .Diff(example_diff()))
+    for words in ["Changes since the last commit", "src/new.txt", "src/old.txt", "Renamed", "+3", "-2"] {
+        assert shows(scene, panel(), words)
+    }
+    assert scene.a11y.speak(control("wrap")).contains("selected")
+    assert scene.a11y.speak(control("ignore")).contains("selected")
+    assert !scene.a11y.speak(control("split")).contains("selected")
+    for line in ["@@ -8,3 +17,4 @@ fn test", "same", "old", "new", "extra", "end", "left", "right"] {
+        assert shows(scene, body(), line)
+    }
+    assert shows(scene, body(), "8") && shows(scene, body(), "17")
+    assert shows(scene, body(), "40") && shows(scene, body(), "50")
+    click(mut scene, mut app, panel().child("file"))
+    assert !shows(scene, panel(), "same")
+    click(mut scene, mut app, panel().child("file"))
+    assert shows(scene, body(), "same") && app.intents.len() == 1
+}
+
+test "split layout pairs replacement rows and preserves each side of context and extra additions" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1400.0, 800.0)
+    defer scene.close()
+    let app = Sample { palette: raktar_ui_base.dark() }
+    refresh(mut scene, mut app)
+    changes(mut scene, mut app)
+    reply(mut scene, mut app, .Diff(example_diff()))
+    click(mut scene, mut app, control("split"))
+    let pair = content().child("row-2")
+    assert shows(scene, pair.child("left"), "old") && shows(scene, pair.child("right"), "new")
+    assert shows(scene, pair.child("left"), "9") && shows(scene, pair.child("right"), "18")
+    let context = content().child("row-1")
+    assert shows(scene, context.child("left"), "same") && shows(scene, context.child("right"), "same")
+    assert shows(scene, content().child("row-3").child("right"), "extra")
+    click(mut scene, mut app, control("wrap"))
+    assert app.intents.len() == 1 && scene.focused() == control("wrap")
+    assert !scene.a11y.speak(control("wrap")).contains("selected")
+}
+
+test "copy path follows the environment and uses the record path instead of the absolute request" {
+    for windows in [true, false] {
+        let scene = ui.Scene.open<Message>(CAPACITY, 1280.0, 600.0)
+        defer scene.close()
+        let app = Sample { src: source("first", "remote") }
+        app.src.machine.windows = windows
+        app.src.shortcuts.platform = if windows { .Linux } else { .Windows }
+        app.src.folder = if windows { "E:\\repo" } else { "/repo" }
+        refresh(mut scene, mut app)
+        changes(mut scene, mut app)
+        reply(mut scene, mut app, .Diff(example_diff()))
+        click(mut scene, mut app, control("copy"))
+        let expected = if windows { "src\\new.txt" } else { "src/new.txt" }
+        assert app.intents[1] is .Copy { target: .Path { path: "src/new.txt", .. }, text } && text == expected
+    }
+}
+
+test "the same diff tab always reloads and reopens the body for the next timeline row" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1350.0, 600.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    changes(mut scene, mut app)
+    reply(mut scene, mut app, .Diff(example_diff()))
+    click(mut scene, mut app, panel().child("file"))
+    changes(mut scene, mut app, "/repo/different")
+    let previous = last_read(app)
+    assert previous is .Diff { path: "/repo/different", .. }
+    assert !shows(scene, panel(), "src/old.txt")
+    changes(mut scene, mut app)
+    assert !app.files.receive(previous, .Diff(example_diff()))
+    assert app.intents.len() == 3 && scene.rect_of(tab(1)) is .None
+    reply(mut scene, mut app, .Diff(example_diff()))
+    assert shows(scene, body(), "new")
+}
+
+test "ignore whitespace owns the only option that reads again" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1250.0, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    changes(mut scene, mut app)
+    reply(mut scene, mut app, .Diff(FileDiff {}))
+    assert shows(scene, panel(), "This file has no changes since the last commit.")
+    assert shows(scene, panel(), "This view ignores white space.")
+    click(mut scene, mut app, control("ignore"))
+    assert last_read(app) is .Diff { ignore_whitespace: false, .. }
+    assert shows(scene, panel(), "Loading diff")
+    reply(mut scene, mut app, .Diff(FileDiff {}))
+    assert !shows(scene, panel(), "This view ignores white space.")
+    assert scene.focused() == control("ignore")
+    click(mut scene, mut app, control("ignore"))
+    assert app.intents.len() == 3 && last_read(app) is .Diff { ignore_whitespace: true, .. }
+}
+
+test "a cut hunk keeps the parsed prefix and explains the full counts" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1310.0, 700.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    changes(mut scene, mut app)
+    reply(mut scene, mut app, .Diff(example_diff("@@ -3,4 +5,6 @@\n ready\n-cut\n+pa", true)))
+    assert shows(scene, body(), "ready") && shows(scene, body(), "pa")
+    assert shows(scene, panel(), "The patch is incomplete. Totals include all changes.")
+    assert shows(scene, panel(), "+3") && shows(scene, panel(), "-2")
+    changes(mut scene, mut app)
+    reply(mut scene, mut app, .Diff(FileDiff { is_truncated: true }))
+    assert shows(scene, panel(), "The patch is incomplete. Totals include all changes.")
+    assert !shows(scene, panel(), "This file has no changes since the last commit.")
+}
+
+test "a binary notice has no hunks or format warning" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1310.0, 660.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    changes(mut scene, mut app)
+    let notice = "Binary files a/logo and b/logo differ"
+    let change = FileChange { path: "logo", kind: .Changed, added: 0, removed: 0 }
+    reply(mut scene, mut app, .Diff(FileDiff { file_change: .Some(change), patch: "$notice\n" }))
+    assert shows(scene, panel(), "+0") && shows(scene, panel(), "-0")
+    assert shows(scene, body(), notice) && !shows(scene, panel(), "Unsupported patch format.")
+}
+
+test "a cut in the next hunk header preserves earlier line numbers and the partial header" {
+    let patch = "@@ -3 +9 @@\n-before\n+after\n@@ -22,4 +"
+    let result = parse_patch(patch, true)
+    assert result.kind == .Unified && result.cut && result.lines.len() == 4
+    assert result.lines[1].old == 3 && result.lines[2].new_line == 9
+    let tail = result.lines[3]
+    assert tail.kind == .Note && patch[tail.start..tail.end] == "@@ -22,4 +"
+    assert parse_patch(patch, false).kind == .Raw
+    assert parse_patch("$patch\nmore", true).kind == .Raw
+}
+
+test "invalid patches show the raw text and a format note instead of invented changes" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1300.0, 660.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    for patch in ["invalid", "@@ bad\n+lost", "@@ -2,4 +5,4 @@\n too short", "@@ -1 +1 @@\n here\n+stray"] {
+        changes(mut scene, mut app)
+        reply(mut scene, mut app, .Diff(example_diff(patch)))
+        assert shows(scene, panel(), "Unsupported patch format.")
+        assert shows(scene, body(), patch.split("\n")[0])
+    }
+}
+
+test "no newline metadata and header shaped body lines retain their hunk meaning" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1200.0, 760.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    changes(mut scene, mut app)
+    let patch = "@@ -11 +14 @@\r\n--- old\r\n+++ new\r\n\\ No newline at end of file\r\n"
+    reply(mut scene, mut app, .Diff(example_diff(patch)))
+    assert shows(scene, body(), "-- old") && shows(scene, body(), "++ new")
+    assert shows(scene, body(), "\\ No newline at end of file")
+}

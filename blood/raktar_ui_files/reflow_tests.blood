@@ -1,0 +1,119 @@
+namespace raktar_ui_files
+
+priv fn long_rows(through: u64) -> str {
+    let text = ""
+    for index in 1..181 {
+        if index <= through {
+            text.push("this source line takes several visual rows in a narrow preview and only one row without word wrap ")
+        }
+        text.push("line $index\n")
+    }
+    text
+}
+
+priv fn middle_line(scene: ui.Scene<Message>, app: Sample) -> u64 {
+    let viewport = body().child("viewport")
+    let view = bounds(scene, viewport)
+    let middle = view.h * 0.5 + scene.scroll_of(viewport)
+    let at = ((middle - GAP) / ROW_HEIGHT).to_u64()
+    let row = content().child("preview").child("rows").child("row-$at")
+    let rect = scene.rect_of(row).unwrap_or(ui.Rect.zero())
+    let y = view.y + view.h * 0.5
+    assert rect.y <= y && rect.bottom() >= y
+    let .Some(line) = app.files.sheet.rows[at].left else {
+        assert false
+        return 0
+    }
+    line.new_line
+}
+
+test "word wrap keeps the marked source line centered as visual rows disappear" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 360.0, 580.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "wide.txt", .Some(90))
+    loaded(mut scene, mut app, long_rows(180))
+    assert middle_line(scene, app) == 90
+    click(mut scene, mut app, control("wrap"))
+    assert app.files.target_line() == .Some(90) && middle_line(scene, app) == 90
+    click(mut scene, mut app, control("wrap"))
+    assert middle_line(scene, app) == 90 && app.intents.len() == 1
+}
+
+test "a reload keeps the same source line in view after earlier lines grow" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 360.0, 580.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "wide.txt", .Some(90))
+    loaded(mut scene, mut app, numbered(180))
+    assert middle_line(scene, app) == 90
+    preview(mut scene, mut app, "wide.txt", .Some(90))
+    loaded(mut scene, mut app, long_rows(89))
+    assert middle_line(scene, app) == 90 && shows(scene, body(), "90")
+    preview(mut scene, mut app, "wide.txt", .Some(90))
+    loaded(mut scene, mut app, numbered(180))
+    assert middle_line(scene, app) == 90
+}
+
+test "reflow keeps a manual scroll position away from the original line target" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 360.0, 580.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "wide.txt", .Some(20))
+    loaded(mut scene, mut app, long_rows(180))
+    let rect = bounds(scene, body())
+    deliver(mut scene, mut app, .Wheel { x: rect.x + 30.0, y: rect.y + 60.0, dy: 760.0 })
+    let visible = middle_line(scene, app)
+    assert visible > 20
+    click(mut scene, mut app, control("wrap"))
+    assert middle_line(scene, app) == visible && app.files.target_line() == .Some(20)
+    click(mut scene, mut app, control("wrap"))
+    assert middle_line(scene, app) == visible
+    deliver(mut scene, mut app, .Resize { width: 1280.0, height: 580.0 })
+    assert middle_line(scene, app) == visible
+}
+
+test "a line target near the top stays visible when earlier lines start to wrap" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 360.0, 580.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "wide.txt", .Some(8))
+    loaded(mut scene, mut app, numbered(180))
+    let viewport = body().child("viewport")
+    assert scene.scroll_of(viewport) == 0.0 && shows(scene, body(), "8")
+    preview(mut scene, mut app, "wide.txt", .Some(8))
+    loaded(mut scene, mut app, long_rows(7))
+    assert app.files.target_line() == .Some(8) && shows(scene, body(), "8")
+}
+
+test "a line target at the end stays visible when the last few lines grow" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 360.0, 580.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    for requested in [178u64, 999u64] {
+        let line = std.num.min(requested, 180u64)
+        preview(mut scene, mut app, "wide.txt", .Some(requested))
+        loaded(mut scene, mut app, numbered(180))
+        assert shows(scene, body(), "$line")
+        preview(mut scene, mut app, "wide.txt", .Some(requested))
+        loaded(mut scene, mut app, long_rows(179))
+        assert app.files.target_line() == .Some(line) && shows(scene, body(), "$line")
+    }
+}
+
+test "a preview at the top without a target stays at the first source line" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 360.0, 580.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "wide.txt")
+    loaded(mut scene, mut app, numbered(180))
+    preview(mut scene, mut app, "wide.txt")
+    loaded(mut scene, mut app, long_rows(89))
+    assert scene.scroll_of(body().child("viewport")) == 0.0 && shows(scene, body(), "1")
+}

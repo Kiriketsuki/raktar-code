@@ -1,0 +1,93 @@
+namespace raktar_ui_files
+
+priv fn safe_label(value: str) -> str {
+    raktar_view.safe_text(value).plain().replace("\n", "\\n").replace("\t", "\\t")
+}
+
+priv fn safe_title(tab: raktar_view.PanelTab) -> str { safe_label(tab.title()) }
+
+priv fn button_ink(p: raktar_ui_base.Palette, id: ui.Id, selected: bool) -> ui.Style {
+    ui.Style {
+        font: ui.Font.aligned(raktar_ui_base.font(.Caption).effective_pt(), ui.FACE_MEDIUM, .Center),
+        color: .Some(raktar_ui_base.color(if selected { p.info } else { p.text })),
+        bg: .Some(raktar_ui_base.color(if selected { p.selected } else { p.raised })),
+        hover_bg: .Some(raktar_ui_base.color(p.hover)), pressed_bg: .Some(raktar_ui_base.color(p.pressed)),
+        border: .Some(raktar_ui_base.color(if selected { p.focus } else { p.border })), border_w: 1.0,
+        radius: raktar_ui_base.RADIUS_CONTROL, pad: ui.Insets.all(GAP), focus_for: id, clip_children: true,
+    }
+}
+
+priv fn action_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, active: bool,
+    p: raktar_ui_base.Palette, move event: Msg, disabled: bool = false, width: ui.Sizing = .Fill) {
+    let style = button_ink(p, v.scope_id().child(key), active)
+    if disabled { style.opacity = 0.55 }
+    let ink = v.style(style)
+    v.button_box(key, label, width, .Fixed(BUTTON), ink, move event)
+    let flags = if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    v.describe(if disabled { flags | ui.DISABLED } else { flags }, "")
+}
+
+priv fn tab_item<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, index: u64, room: f32,
+    p: raktar_ui_base.Palette, send: fn(FileEvent) -> Msg) {
+    let state = files.threads[files.index].state
+    let title = safe_title(state.tabs[index])
+    let label = ui.tokens.fit(title, fit_columns(room - BUTTON - 2.0 * INSET, FALLBACK_ADVANCE), .Middle)
+    v.row("tab-$index", ui.Box { h: .Fixed(BUTTON), align: .Center }) { mut v =>
+        action_button(mut v, "title", label, state.active_tab == .Some(index), p, send(make_event(files, .Activate(index))))
+        raktar_ui_base.icon_button(mut v, "close", "Close $title", "×", p, send(make_event(files, .Close(index))))
+    }
+}
+
+priv fn tab_strip<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, width: f32,
+    p: raktar_ui_base.Palette, send: fn(FileEvent) -> Msg) {
+    let state = files.threads[files.index].state
+    let count = state.tabs.len()
+    let index = state.active_tab ?? 0
+    let available = ui.nonneg_f32(width - 2.0 * INSET)
+    let paging = count.to_f32() * MIN_TAB > available
+    let room = if paging { ui.nonneg_f32(available - 2.0 * BUTTON) } else { available }
+    let shown = std.num.min(count, std.num.max(1u64, (room / MIN_TAB).to_u64()))
+    let first = std.num.min(index.saturating_sub(shown / 2), count - shown)
+    v.row("tabs", ui.Box { h: .Fixed(BUTTON), align: .Center }) { mut v =>
+        if paging {
+            raktar_ui_base.icon_button(mut v, "previous", "Previous tab", "‹", p,
+                send(make_event(files, .Activate(index.saturating_sub(1)))), index == 0)
+        }
+        for i in first..first + shown { tab_item(mut v, files, i, room / shown.to_f32(), p, send) }
+        if paging {
+            raktar_ui_base.icon_button(mut v, "next", "Next tab", "›", p,
+                send(make_event(files, .Activate(index + 1))), index + 1 >= count)
+        }
+    }
+}
+
+priv fn tool_row<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, wrap_on: bool, copy: str,
+    p: raktar_ui_base.Palette, send: fn(FileEvent) -> Msg) {
+    let book = files.threads[files.index]
+    let sheet = files.sheet
+    let index = book.state.active_tab ?? 0
+    v.row("tools", ui.Box { h: .Fixed(BUTTON), gap: GAP }) { mut v =>
+        action_button(mut v, "wrap", "Word wrap", wrap_on, p, send(make_event(files, .Option(.Wrap))))
+        if !copy.is_empty() {
+            action_button(mut v, "copy", copy, false, p, send(make_event(files, .Copy)))
+        }
+        if !wrap_on && sheet.widest > sheet.columns {
+            let offset = book.places[index].horizontal
+            action_button(mut v, "left", "Left", false, p, send(make_event(files, .Pan(false))), offset == 0, .Hug)
+            action_button(mut v, "right", "Right", false, p, send(make_event(files, .Pan(true))),
+                offset >= sheet.widest - sheet.columns, .Hug)
+        }
+    }
+}
+
+priv fn diff_tools<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, tab: raktar_view.DiffTab,
+    p: raktar_ui_base.Palette, send: fn(FileEvent) -> Msg) {
+    let available = files.source is .Some(src) && src.machine.connection == .Connected
+    let copy = if tab.state is .NoChange | .Rendered(_) | .Raw(_) { "Copy path" } else { "" }
+    tool_row(mut v, files, tab.wrap, copy, p, send)
+    v.row("options", ui.Box { h: .Fixed(BUTTON), gap: GAP }) { mut v =>
+        action_button(mut v, "split", "Split", tab.split, p, send(make_event(files, .Option(.Split))), false, .Hug)
+        action_button(mut v, "ignore", "Ignore whitespace", tab.ignore_whitespace, p,
+            send(make_event(files, .Option(.IgnoreWhitespace))), !available)
+    }
+}

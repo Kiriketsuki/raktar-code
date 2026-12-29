@@ -1,0 +1,83 @@
+namespace raktar_ui_files
+
+@derive(Copy)
+priv struct SourcePoint {
+    number: u64,
+    within: u64,
+    y: f32,
+}
+
+// A preview orders its rows by source line and then by byte position in that line.
+priv fn source_boundary(sheet: Sheet, number: u64, start: u64) -> u64 {
+    let low = 0u64
+    let high = sheet.rows.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        let .Some(row) = sheet.rows[mid].left else { return sheet.rows.len() }
+        if row.new_line < number || (row.new_line == number && row.start < start) {
+            low = mid + 1
+        } else { high = mid }
+    }
+    low
+}
+
+// At either end the viewport can stop before the target reaches the middle.
+priv fn reference_row(sheet: Sheet, metrics: raktar_ui_base.ScrollMetrics) -> Option<u64> {
+    if (metrics.offset == 0.0 || metrics.offset >= metrics.maximum()) && sheet.target_row is .Some(target) {
+        let y = GAP + (target.to_f32() + 0.5) * ROW_HEIGHT - metrics.offset
+        if y >= 0.0 && y <= metrics.viewport.h { return .Some(target) }
+    }
+    if metrics.offset <= 0.0 { return .None }
+    let mid = ui.nonneg_f32(metrics.offset + metrics.viewport.h * 0.5 - GAP)
+    .Some(std.num.min((mid / ROW_HEIGHT).to_u64(), sheet.rows.len() - 1))
+}
+
+priv fn source_point(sheet: Sheet, metrics: raktar_ui_base.ScrollMetrics) -> Option<SourcePoint> {
+    if !sheet.area.read_only || sheet.rows.is_empty() { return .None }
+    let index = reference_row(sheet, metrics)?
+    let row = sheet.rows[index].left?
+    let first = if row.old > 0 { index } else { source_boundary(sheet, row.new_line, 0) }
+    if first > index { return .None }
+    let line = sheet.rows[first].left?
+    .Some(SourcePoint {
+        number: row.new_line, within: row.start - line.start, y: GAP + index.to_f32() * ROW_HEIGHT - metrics.offset,
+    })
+}
+
+priv fn save_position(mut place: Place, sheet: Sheet, metrics: raktar_ui_base.ScrollMetrics) {
+    if place.offset == metrics.offset { return }
+    place.offset = metrics.offset
+    place.point = source_point(sheet, metrics)
+}
+
+priv fn reflow_offset(sheet: Sheet, point: SourcePoint, height: f32) -> Option<f32> {
+    let first = source_boundary(sheet, point.number, 0)
+    if first >= sheet.rows.len() { return .None }
+    let line = sheet.rows[first].left?
+    let after = source_boundary(sheet, point.number, line.start + point.within + 1)
+    let index = after.saturating_sub(1)
+    let room = ui.nonneg_f32(height - ROW_HEIGHT)
+    let inset = std.f32.min(GAP, room * 0.5)
+    let top = std.f32.clamp(point.y, inset, room - inset)
+    .Some(GAP + index.to_f32() * ROW_HEIGHT - top)
+}
+
+priv fn restore_offset(mut place: Place, sheet: Sheet, metrics: raktar_ui_base.ScrollMetrics, loaded: bool) -> f32 {
+    let offset = place.offset
+    if loaded && place.center && sheet.target_row is .Some(line) {
+        offset = GAP + (line.to_f32() + 0.5) * ROW_HEIGHT - metrics.viewport.h * 0.5
+        place.center = false
+        place.point = .None
+    } else if place.point is .Some(point) && sheet.area.read_only {
+        let next = reflow_offset(sheet, point, metrics.viewport.h)
+        if next is .None { place.point = .None }
+        offset = next ?? metrics.maximum()
+    }
+    place.offset = std.f32.clamp(offset, 0.0, metrics.maximum())
+    // A temporary notice must not replace the saved source row with the row at the new center.
+    if place.point is .None {
+        let restored = raktar_ui_base.ScrollMetrics { offset: place.offset, ..metrics }
+        place.point = source_point(sheet, restored)
+    }
+    place.offset
+}

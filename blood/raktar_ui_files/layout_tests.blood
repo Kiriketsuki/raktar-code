@@ -1,0 +1,138 @@
+namespace raktar_ui_files
+
+test "a wide window shares space with the chat and a narrow window overlays it" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1600.0, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    app.frame.sidebar = 256.0
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "one")
+    preview(mut scene, mut app, "two")
+    assert bounds(scene, panel()).w == 540.0
+    assert bounds(scene, thread()).right() == bounds(scene, panel()).x
+    deliver(mut scene, mut app, .Resize { width: 1000.0, height: 640.0 })
+    assert bounds(scene, panel()).w == 384.0 && bounds(scene, thread()).w == 360.0
+    deliver(mut scene, mut app, .Resize { width: 950.0, height: 640.0 })
+    let rect = bounds(scene, panel())
+    assert rect.w == 399.0 && rect.right() == 950.0 && rect.y == app.frame.top_bar
+    assert bounds(scene, root().child("outside").child("shade")).right() == rect.x
+    deliver(mut scene, mut app, .Resize { width: 759.0, height: 640.0 })
+    assert bounds(scene, panel()).w == 384.0
+    assert shows(scene, tabs(), "one") && shows(scene, tabs(), "two")
+    press(mut scene, mut app, .Escape)
+    assert scene.rect_of(panel()) is .None && scene.focused() == composer()
+    toggle_key(mut scene, mut app)
+    assert shows(scene, tabs(), "two") && scene.focused() == tab(1)
+    deliver(mut scene, mut app, .Down { x: 30.0, y: 120.0 })
+    assert scene.rect_of(panel()) is .None
+    deliver(mut scene, mut app, .Up { x: 30.0, y: 120.0 })
+    assert app.presses == 0
+    deliver(mut scene, mut app, .Resize { width: 1600.0, height: 640.0 })
+    toggle_key(mut scene, mut app)
+    assert bounds(scene, panel()).w == 540.0 && shows(scene, tabs(), "one")
+}
+
+test "mac overlays start at the top and a popup gets escape first" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 700.0, 520.0)
+    defer scene.close()
+    let app = Sample {}
+    app.src.shortcuts.platform = .Mac
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "a")
+    assert bounds(scene, panel()).y == 0.0
+    app.src.shortcuts.popup = true
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Escape)
+    assert scene.rect_of(panel()) is .Some(_)
+    app.src.shortcuts.popup = false
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Escape)
+    assert scene.rect_of(panel()) is .None
+}
+
+test "tab order reaches the close and wrap controls and avoids the covered composer" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 470.0, 620.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "a.txt")
+    loaded(mut scene, mut app, "abc")
+    assert scene.focused() == tab(0)
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == close_tab(0)
+    assert shows(scene, root().child("hint"), "Close a.txt")
+    press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    assert scene.focused() == tab(0)
+    let reached = false
+    for _ in 0..10 {
+        press(mut scene, mut app, .Tab)
+        assert scene.focused() != composer()
+        if scene.focused() == control("wrap") { reached = true }
+    }
+    assert reached
+}
+
+test "narrow diff controls fit and the tab strip can reach every file" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 320.0, 480.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    for i in 0..12 { preview(mut scene, mut app, "a-very-long-file-name-$i.txt") }
+    changes(mut scene, mut app)
+    reply(mut scene, mut app, .Diff(example_diff()))
+    let rect = bounds(scene, panel())
+    for id in [tab(12), close_tab(12), control("wrap"), control("split"), control("ignore"), control("copy")] {
+        let r = bounds(scene, id)
+        assert r.x >= rect.x && r.right() <= rect.right() && r.bottom() <= rect.bottom()
+    }
+    for _ in 0..12 { click(mut scene, mut app, tabs().child("previous").child("action")) }
+    assert last_read(app) is .Preview { path: "a-very-long-file-name-0.txt", .. }
+    assert scene.focused() == tab(0)
+}
+
+test "an old close press cannot remove the replacement at the same index" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1200.0, 580.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "one")
+    preview(mut scene, mut app, "two")
+    let r = bounds(scene, close_tab(0))
+    deliver(mut scene, mut app, .Down { x: r.x + 10.0, y: r.y + 10.0 })
+    assert scene.pressed() == close_tab(0)
+    click_after_change(mut scene, mut app, r)
+    assert shows(scene, tabs(), "two") && !shows(scene, tabs(), "one")
+}
+
+priv fn click_after_change(mut scene: ui.Scene<Message>, mut app: Sample, r: ui.Rect) {
+    let event = make_event(app.files, .Close(0))
+    let output = app.files.handle(event.clone())
+    record(mut app, move output)
+    refresh(mut scene, mut app)
+    assert scene.pressed().is_none()
+    deliver(mut scene, mut app, .Up { x: r.x + 10.0, y: r.y + 10.0 })
+    assert app.files.handle(event) is .None
+    refresh(mut scene, mut app)
+}
+
+test "a pending copy press cannot copy a replacement or survive an access change" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1280.0, 560.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    preview(mut scene, mut app, "one")
+    loaded(mut scene, mut app, "initial")
+    preview(mut scene, mut app, "one")
+    let r = bounds(scene, control("copy"))
+    deliver(mut scene, mut app, .Down { x: r.x + 4.0, y: r.y + 4.0 })
+    loaded(mut scene, mut app, "replacement")
+    assert scene.pressed().is_none()
+    deliver(mut scene, mut app, .Up { x: r.x + 4.0, y: r.y + 4.0 })
+    assert app.intents.len() == 2
+    deliver(mut scene, mut app, .Down { x: r.x + 4.0, y: r.y + 4.0 })
+    app.src.machine.scopes = .None
+    refresh(mut scene, mut app)
+    assert scene.pressed().is_none()
+    deliver(mut scene, mut app, .Up { x: r.x + 4.0, y: r.y + 4.0 })
+    assert app.intents.len() == 2 && scene.focused() == tab(0)
+}

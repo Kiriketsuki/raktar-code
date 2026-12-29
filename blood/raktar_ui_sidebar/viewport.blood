@@ -1,0 +1,79 @@
+namespace raktar_ui_sidebar
+
+priv const DIVIDER_HEIGHT: f32 = 1.0
+priv const OVERSCAN_ROWS: f32 = 2.0
+priv const OVERSCAN_PX: f32 = OVERSCAN_ROWS * THREAD_HEIGHT
+
+@derive(Copy, Eq)
+priv struct SidebarWindow {
+    draft_start: u64 = 0,
+    draft_end: u64 = 0,
+    show_divider: bool = false,
+    thread_start: u64 = 0,
+    thread_end: u64 = 0,
+    above: f32 = 0.0,
+    below: f32 = 0.0,
+    total_height: f32 = 0.0,
+}
+
+priv fn list_heights(draft_count: u64, thread_count: u64) -> (f32, f32, f32) {
+    let drafts = draft_count.to_f32() * DRAFT_HEIGHT
+    let divider = if draft_count > 0 && thread_count > 0 { DIVIDER_HEIGHT } else { 0.0 }
+    let threads = thread_count.to_f32() * THREAD_HEIGHT
+    (drafts, divider, threads)
+}
+
+priv fn slice_range(count: u64, row_height: f32, band_top: f32, band_bottom: f32) -> (u64, u64) {
+    let section_height = count.to_f32() * row_height
+    if count == 0 || band_bottom <= 0.0 || band_top >= section_height { return (0, 0) }
+    let start = if band_top <= 0.0 { 0u64 }
+        else { std.num.min(count, std.f32.floor(band_top / row_height).to_u64()) }
+    let end = if band_bottom >= section_height { count }
+        else { std.num.min(count, std.f32.ceil(band_bottom / row_height).to_u64()) }
+    if end <= start { return (0, 0) }
+    (start, end)
+}
+
+priv fn visible_window(draft_count: u64, thread_count: u64, metrics: raktar_ui_base.ScrollMetrics) -> SidebarWindow {
+    let (drafts_h, divider_h, threads_h) = list_heights(draft_count, thread_count)
+    let threads_start = drafts_h + divider_h
+    let total = threads_start + threads_h
+    if total <= 0.0 { return SidebarWindow {} }
+    let viewport_h = ui.nonneg_f32(metrics.viewport.h)
+    if viewport_h <= 0.0 { return SidebarWindow { below: total, total_height: total } }
+    let max_offset = ui.nonneg_f32(total - viewport_h)
+    let offset = std.f32.clamp(metrics.offset, 0.0, max_offset)
+    let band_top = ui.nonneg_f32(offset - OVERSCAN_PX)
+    let band_bottom = std.f32.min(total, offset + viewport_h + OVERSCAN_PX)
+    let (draft_start, draft_end) = slice_range(draft_count, DRAFT_HEIGHT, band_top, band_bottom)
+    let show_divider = divider_h > 0.0 && band_top < threads_start && band_bottom > drafts_h
+    let (thread_start, thread_end) = slice_range(
+        thread_count, THREAD_HEIGHT, band_top - threads_start, band_bottom - threads_start,
+    )
+    let has_drafts = draft_start < draft_end
+    let has_threads = thread_start < thread_end
+    if !has_drafts && !show_divider && !has_threads {
+        return SidebarWindow { below: total, total_height: total }
+    }
+    let above = if has_drafts { draft_start.to_f32() * DRAFT_HEIGHT }
+        else if show_divider { drafts_h }
+        else { threads_start + thread_start.to_f32() * THREAD_HEIGHT }
+    let below = if has_threads { (thread_count - thread_end).to_f32() * THREAD_HEIGHT }
+        else if show_divider { threads_h }
+        else { (draft_count - draft_end).to_f32() * DRAFT_HEIGHT + divider_h + threads_h }
+    SidebarWindow {
+        draft_start, draft_end, show_divider, thread_start, thread_end,
+        above, below, total_height: total,
+    }
+}
+
+priv fn thread_span(side: Sidebar, key: raktar_view.ThreadKey) -> Option<(f32, f32)> {
+    let (drafts_h, divider_h, _) = list_heights(side.drafts.len(), side.threads.len())
+    let threads_start = drafts_h + divider_h
+    for i in 0..side.threads.len() {
+        if side.threads[i].key != key { continue }
+        let top = threads_start + i.to_f32() * THREAD_HEIGHT
+        return .Some((top, top + THREAD_HEIGHT))
+    }
+    .None
+}

@@ -49,15 +49,11 @@ priv fn selection_view<Msg: std.Storable>(mut v: ui.View<Msg>, selection: Select
     scroll_keys(mut v, paint, send)
 }
 
-priv fn message_body<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row, user: bool,
-    paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: LinkHint) {
+priv fn paint_message_body<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row, user: bool,
+    width: f32, inset: f32, layout: Layout, paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: LinkHint) {
     let p = paint.p
-    let width = if user { paint.user_width } else { paint.width }
-    let inset = if user { PAD } else { 0.0 }
-    let room = ui.nonneg_f32(width - 2.0 * inset)
-    let layout = layout_document(mut v, state, row, room)
     let folds = user && layout.height >= raktar_view.MESSAGE_FOLD_HEIGHT.to_f32()
-    let closed = folds && !state.expanded.contains(row.id)
+    let closed = folds && !state.expanded.contains_str(row.id)
     let height = if closed { raktar_view.MESSAGE_PREVIEW_HEIGHT.to_f32() } else { layout.height }
     let style = v.style(ui.Style {
         bg: if user { .Some(raktar_ui_base.color(p.selected)) } else { .Some(ui.Color.clear()) },
@@ -78,8 +74,27 @@ priv fn message_body<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, ro
     }
 }
 
+priv fn message_body<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row, user: bool,
+    paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: LinkHint, mut stats: DrawLayoutStats) {
+    let width = if user { paint.user_width } else { paint.width }
+    let inset = if user { PAD } else { 0.0 }
+    let room = ui.nonneg_f32(width - 2.0 * inset)
+    if !row.document.blocks.is_empty() {
+        let key = layout_key(state, row, room, paint.font_sig)
+        if state.layouts.get_view_str(row.id) is .Some(cached) && cached.key == key {
+            stats.hits += 1
+            paint_message_body(mut v, state, row, user, width, inset, cached.layout, paint, send, mut hint)
+            return
+        }
+        stats.misses += 1
+    }
+    let layout = layout_document(mut v, state, row, room)
+    paint_message_body(mut v, state, row, user, width, inset, layout, paint, send, mut hint)
+}
+
 priv fn message_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row,
-    message: raktar_view.MessageRow, paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: LinkHint) {
+    message: raktar_view.MessageRow, paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: LinkHint,
+    mut stats: DrawLayoutStats) {
     heading(mut v, row.heading)
     if message.agent.is_some() {
         let arrow = if row.open { "▾" } else { "▸" }
@@ -94,6 +109,6 @@ priv fn message_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, ro
     if message.empty_response { label(mut v, "empty", row.label, paint.p.muted) }
     else if state.selection is .Some(selection) && selection.revision == row.revision {
         selection_view(mut v, selection, paint, send)
-    } else { message_body(mut v, state, row, user, paint, send, mut hint) }
+    } else { message_body(mut v, state, row, user, paint, send, mut hint, mut stats) }
     message_actions(mut v, state, row, paint, user, send)
 }

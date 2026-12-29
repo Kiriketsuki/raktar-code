@@ -89,7 +89,7 @@ priv fn diff_button<Msg: std.Storable>(mut v: ui.View<Msg>, row: Row, index: u64
 }
 
 priv fn activity_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row,
-    paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: LinkHint) {
+    paint: Paint, send: fn(TimelineEvent) -> Msg, mut hint: LinkHint, mut stats: DrawLayoutStats) {
     let clip = v.style(ui.Style { clip_children: true })
     if row.record.toggle.is_some() {
         v.stack("control", ui.Box { style: clip }) { mut v => activity_toggle(mut v, row, paint, send) }
@@ -100,8 +100,15 @@ priv fn activity_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, r
         label(mut v, "detail-$i", row.details[i], paint.p.text, .Code)
     }
     if !row.document.blocks.is_empty() {
-        let layout = layout_document(mut v, state, row, paint.width)
-        paint_document(mut v, state, row, layout, layout.height, paint, send, mut hint)
+        let key = layout_key(state, row, paint.width, paint.font_sig)
+        if state.layouts.get_view_str(row.id) is .Some(cached) && cached.key == key {
+            stats.hits += 1
+            paint_document(mut v, state, row, cached.layout, cached.layout.height, paint, send, mut hint)
+        } else {
+            stats.misses += 1
+            let layout = layout_document(mut v, state, row, paint.width)
+            paint_document(mut v, state, row, layout, layout.height, paint, send, mut hint)
+        }
     }
     for i in 0..row.files.len() { diff_button(mut v, row, i, paint, send) }
 }

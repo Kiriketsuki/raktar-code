@@ -66,7 +66,7 @@ priv fn reconcile_forms(mut state: AccessPages, src: AccessSource) {
     // A late create reply can make the automatic name private while Rename is open.
     if state.form.prefilled && state.form.opener is .Rename(id) {
         let .Some(machine) = find_machine(src, id) else { return }
-        let name = public_text(state, machine.display_name, "Environment")
+        let name = entry_name(state, src, id, machine.display_name)
         if state.form.primary.value != name { prefill_name(mut state.form, name) }
         return
     }

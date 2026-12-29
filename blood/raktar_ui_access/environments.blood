@@ -75,7 +75,7 @@ priv fn route_buttons(state: AccessPages, row: raktar_view.EnvironmentRow, i: u6
     items
 }
 
-priv fn route_lines(mut panel: Panel, state: AccessPages, row: raktar_view.EnvironmentRow) {
+priv fn route_lines(mut panel: Panel, state: AccessPages, row: raktar_view.EnvironmentRow, known: Set<str>) {
     let id = row.environment_id
     if state.routes != id { return }
     for i in 0..row.routes.len() {
@@ -84,7 +84,7 @@ priv fn route_lines(mut panel: Panel, state: AccessPages, row: raktar_view.Envir
         if route.active { marks.push("In use") }
         if route.reported { marks.push("Found automatically") }
         note(mut panel, "kind-$i", std.text.join(marks, " / "), .Heading)
-        note(mut panel, "address-$i", public_text(state, route.address, "Address hidden"), .Code)
+        note(mut panel, "address-$i", visible_address(known, route.address), .Code)
         if route.refused {
             note(mut panel, "refused-$i", "The server refused this device here. Use Add route to add this address again.", .Warning)
         }
@@ -93,18 +93,19 @@ priv fn route_lines(mut panel: Panel, state: AccessPages, row: raktar_view.Envir
     button(mut panel, "add-route", control(.AddRoute(id.clone()), "Add route", !row.controls_enabled))
 }
 
-priv fn saved_panel(state: AccessPages, row: raktar_view.EnvironmentRow, machine: raktar_view.Environment) -> Panel {
+priv fn saved_panel(state: AccessPages, row: raktar_view.EnvironmentRow,
+    machine: raktar_view.Environment, known: Set<str>) -> Panel {
     let id = row.environment_id
     let section = match row.group { .Pinned => "Pinned", .Remaining => "Other environments", .None => "" }
     let panel = Panel { key: "saved-$id", section, title: row.title.clone(), icon: true, dimmed: row.dimmed }
     row_controls(mut panel, state, machine, !row.controls_enabled)
     note(mut panel, "connection", connection_name(row.connection), if row.connection == .Connected { .Good } else { .Muted })
-    note(mut panel, "subtitle", public_text(state, row.subtitle, "Address hidden"), .Muted)
+    note(mut panel, "subtitle", visible_address(known, row.subtitle), .Muted)
     let count = row.routes.len()
     let count_label = if count == 1 { "1 route" } else { "$count routes" }
     button(mut panel, "routes", control(.Routes(id.clone()), count_label, !row.controls_enabled))
     failure_lines(mut panel, state, row)
-    route_lines(mut panel, state, row)
+    route_lines(mut panel, state, row, known)
     panel
 }
 
@@ -116,7 +117,7 @@ priv fn environments(state: AccessPages, src: AccessSource) -> Vec<Panel> {
     let panels: Vec<Panel> = [move header]
     for row in rows {
         let .Some(machine) = find_machine(src, row.environment_id) else { continue }
-        panels.push(saved_panel(state, row, machine))
+        panels.push(saved_panel(state, row, machine, display_codes(state, src, row.environment_id)))
     }
     panels
 }

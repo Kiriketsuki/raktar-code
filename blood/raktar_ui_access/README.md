@@ -47,9 +47,13 @@ When a late reply identifies a code, the page checks the automatic name in the R
 The page keeps edits and blocks a name or invitation label that contains a known code.
 The page checks the origin for known codes before it requests the public card.
 It checks again before it joins because a code can arrive during the card request.
-An ordinary name or sentence can look like a code. The page uses the digest to check text without code markers.
-A link in a diagnostic can identify a code in another field of the same diagnostic.
-That link does not change later joins.
+
+The page checks each saved environment before it draws the row or copies the details.
+It checks the name, route addresses, app version, server version and error text together.
+A link or a marked value in any field can identify a code in another field.
+The check accepts quotes, brackets and spaces around the equals sign.
+The page keeps ordinary counts in parentheses unless a digest or a label identifies a code.
+This check affects only the current entry. It does not change other environments or later joins.
 The window releases the shareable code when the Access view ends. It saves no code or digest to disk.
 
 ## Draw and handle input
@@ -86,4 +90,4 @@ A late failure still shows a notice. A late success leaves a newer form alone.
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
 The tests use a headless scene and a fake shell.
 Run `blood pkg fetch`, `blood check` and `blood lint --frozen` in the Blood workspace.
-Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 187 }` with fresh stores outside the checkout.
+Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 206 }` with fresh stores outside the checkout.

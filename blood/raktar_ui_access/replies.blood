@@ -74,7 +74,7 @@ priv fn joined(mut state: AccessPages, src: AccessSource, call: Pending, result:
     if call.visit != state.visit || state.form.serial != call.form { return .None }
     close_form(mut state)
     if call.action is .AddRoute(id) && find_machine(src, id) is .Some(machine) {
-        let name = public_text(state, machine.display_name, "this environment")
+        let name = entry_name(state, src, id, machine.display_name, "this environment")
         return notice(mut state, "You have one more way to connect to $name.", false)
     }
     notice(mut state, "The app saved the environment and connects to it at each start.", false)

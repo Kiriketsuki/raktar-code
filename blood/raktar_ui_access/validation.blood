@@ -9,7 +9,7 @@ priv const SESSION_TOKEN_LENGTH: u64 = 43
 priv const CODE_CHARS: str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 priv const JOIN_PATH: str = "/join#"
 priv const CODE_FRAGMENT: str = "#code="
-priv const CODE_FIELD: str = "code="
+priv const SINGLE_QUOTE: u8 = 0x27
 
 priv fn trim_space(c: u32) -> bool {
     c == 0xfeff || (c != 0x85 && std.text.is_whitespace(std.text.Char(c)))
@@ -139,16 +139,31 @@ priv fn compact_code(value: str) -> bool {
     false
 }
 
-priv fn code_format(value: str) -> bool {
+priv fn value_label(text: str, start: u64) -> bool {
+    if start == 0 { return false }
+    let prefix = trimmed(text[0..start - 1])
+    let first = prefix.len()
+    while first > 0 && token_symbol(prefix.byte(first - 1)) { first -= 1 }
+    let label = std.text.lower(prefix[first..prefix.len()])
+    label == "code" || label == "invite" || label == "invitation" || label == "secret" ||
+        label == "token" || label == "value" || label == "bad"
+}
+
+priv fn code_format(text: str, start: u64, end: u64) -> bool {
+    let value = text[start..end]
     if value.len() == CODE_LENGTH { return compact_code(value) }
     let code = normalized_code(value)
     if !valid_code(code) { return false }
     if !group_breaks(value) { return false }
-    // A separate number before or after two words does not identify a code.
     let last = CODE_LENGTH - CODE_GROUP
     let left = digit_count(code[0..CODE_GROUP])
     let right = digit_count(code[last..CODE_LENGTH])
-    (left > 0 && left < CODE_GROUP) || (right > 0 && right < CODE_GROUP) || digit_count(code[CODE_GROUP..last]) > 0
+    let middle = digit_count(code[CODE_GROUP..last])
+    // A count between words needs a literal label. Brackets alone also surround prose.
+    if left == 0 && right == 0 && middle == CODE_GROUP && !value.contains("-") {
+        return value_label(text, start)
+    }
+    (left > 0 && left < CODE_GROUP) || (right > 0 && right < CODE_GROUP) || middle > 0
 }
 
 priv fn host_label(value: str, start: u64, end: u64) -> bool {
@@ -160,8 +175,8 @@ priv fn enclosed(value: str, start: u64, end: u64) -> bool {
     if start == 0 || end == value.len() { return false }
     let open = value.byte(start - 1)
     let close = value.byte(end)
-    (open == '(' && close == ')') || (open == '[' && close == ']') ||
-        (open == '<' && close == '>') || (open == '"' && close == '"') || (open == '`' && close == '`')
+    (open == '(' && close == ')') || (open == '[' && close == ']') || (open == '{' && close == '}') ||
+        (open == '<' && close == '>') || (open == close && (open == '"' || open == SINGLE_QUOTE || open == '`'))
 }
 
 priv fn dashed_code(value: str) -> bool {
@@ -169,14 +184,36 @@ priv fn dashed_code(value: str) -> bool {
         value.byte(value.len() - CODE_GROUP - 1) == '-'
 }
 
-priv fn code_field(value: str, start: u64) -> bool {
-    if start < CODE_FIELD.len() || value.byte(start - 1) != '=' { return false }
-    let key = start - CODE_FIELD.len()
-    if key > 0 && (std.text.is_ascii_alnum(value.byte(key - 1)) || value.byte(key - 1) == '_') { return false }
-    std.text.lower(value[0..start]).ends_with(CODE_FIELD)
+priv fn skip_padding(value: str, start: u64, wrappers: bool = false) -> u64 {
+    let at = start
+    while at < value.len() {
+        let ch = std.text.decode_char(value, at)
+        let c = ch.c
+        let open = c == '(' || c == '[' || c == '<' || c == '{' || c == '"' || c == '`' ||
+            value.byte(at) == SINGLE_QUOTE || c == '“' || c == '‘' || c == '«'
+        if !trim_space(c) && !(wrappers && open) { break }
+        at += ch.len
+    }
+    at
 }
 
-priv fn code_end(value: str, start: u64) -> Option<u64> {
+// A token or secret field is private even when its value is not an invitation code.
+priv fn field_value(value: str, start: u64) -> Option<(u64, bool)> {
+    if value.byte(start) == '#' {
+        if value[0..start + 1].ends_with(JOIN_PATH) { return .Some((start + 1, true)) }
+        return .None
+    }
+    let end = start
+    while end < value.len() && token_symbol(value.byte(end)) { end += 1 }
+    let equals = skip_padding(value, end)
+    if equals == value.len() || value.byte(equals) != '=' { return .None }
+    let key = std.text.lower(value[start..end])
+    let opaque = key == "token" || key == "secret"
+    if !opaque && key != "code" && key != "invite" && key != "invitation_code" { return .None }
+    .Some((equals + 1, opaque))
+}
+
+priv fn code_end(value: str, start: u64, marked: bool) -> Option<u64> {
     let at = start
     let symbols = 0u64
     while at < value.len() && symbols < CODE_LENGTH {
@@ -188,44 +225,63 @@ priv fn code_end(value: str, start: u64) -> Option<u64> {
         at += ch.len
     }
     if symbols != CODE_LENGTH { return .None }
+    // A typed code may end in dashes. Any further symbol belongs to a longer value.
+    while marked && at < value.len() && value.byte(at) == '-' { at += 1 }
     if at < value.len() && token_symbol(value.byte(at)) { return .None }
     .Some(at)
 }
 
-priv fn code_at(value: str, start: u64) -> bool {
-    let .Some(at) = code_end(value, start) else { return false }
-    let token = value[start..at]
-    if code_field(value, start) { return valid_code(normalized_code(token)) }
-    // Prose can have the same word lengths as a grouped code. Only a digest identifies it there.
-    if !enclosed(value, start, at) && !dashed_code(token) { return false }
-    !host_label(value, start, at) && code_format(token)
+priv fn code_at(value: str, start: u64, marked: bool) -> Option<str> {
+    let end = code_end(value, start, marked)?
+    let token = value[start..end]
+    if !marked {
+        if host_label(value, start, end) { return .None }
+        if !dashed_code(token) && !(enclosed(value, start, end) && code_format(value, start, end)) { return .None }
+    }
+    let code = normalized_code(token)
+    if valid_code(code) { .Some(code) } else { .None }
 }
 
 priv fn token_symbol(b: u8) -> bool {
     std.text.is_ascii_alnum(b) || b == '-' || b == '_'
 }
 
-priv fn private_value(value: str) -> bool {
+// Scan the whole field. One diagnostic can identify several codes in other fields.
+priv fn scan_field(mut found: Set<str>, value: str) -> bool {
+    if value.len() < CODE_LENGTH && !value.contains("=") { return false }
+    let hidden = false
     let length = 0u64
     for i in 0..value.len() {
         let b = value.byte(i)
-        if length == 0 && std.text.is_ascii_alnum(b) && code_at(value, i) { return true }
+        if b == '#' || (length == 0 && std.text.is_ascii_alnum(b)) {
+            let field = field_value(value, i)
+            let start = i
+            if field is .Some((offset, opaque)) {
+                start = skip_padding(value, offset, true)
+                if opaque { hidden = true }
+            }
+            if code_at(value, start, field is .Some(_)) is .Some(code) {
+                let _ = found.insert(code_digest(code))
+                hidden = true
+            }
+        }
         if token_symbol(b) {
             length += 1
-            if length >= SESSION_TOKEN_LENGTH { return true }
+            if length >= SESSION_TOKEN_LENGTH { hidden = true }
         } else { length = 0 }
     }
-    false
+    hidden
 }
 
 priv fn public_fact(fact: Option<str>, known: Set<str> = Set.new<str>()) -> Option<str> {
     let value = fact?
     let lower = std.text.lower(value)
-    for marker in [JOIN_PATH, CODE_FRAGMENT, "invitation code", "invitation_code", "token=", "authorization:",
+    for marker in [JOIN_PATH, CODE_FRAGMENT, "invitation code", "invitation_code", "authorization:",
         "bearer ", "bearer\t", "session_token", "session-token", "sessiontoken"] {
         if lower.contains(marker) { return .None }
     }
-    if private_value(value) || contains_known(known, value) { return .None }
+    let found = Set.new<str>()
+    if scan_field(mut found, value) || contains_known(known, value) { return .None }
     .Some(value.clone())
 }
 
@@ -233,35 +289,51 @@ priv fn public_text(state: AccessPages, value: str, fallback: str = "") -> str {
     public_fact(.Some(value.clone()), state.known_secrets) ?? fallback.clone()
 }
 
-priv fn diagnostic_codes(mut known: Set<str>, fact: Option<str>) {
-    let .Some(text) = fact else { return }
-    for hash in 0..text.len() {
-        if text.byte(hash) != '#' { continue }
-        let .Some(start) = fragment_start(text, hash) else { continue }
-        let .Some(end) = code_end(text, start) else { continue }
-        let code = normalized_code(text[start..end])
-        if valid_code(code) { let _ = known.insert(code_digest(code)) }
+// A diagnostic must never register a code for another environment or a later join.
+priv fn entry_codes(state: AccessPages, entry: raktar_view.EnvironmentEntry) -> Set<str> {
+    let local = state.known_secrets.clone()
+    let _ = scan_field(mut local, entry.machine.display_name)
+    for route in entry.routes { let _ = scan_field(mut local, route.address) }
+    if entry.failure is .Some(failure) {
+        if failure.safe_message is .Some(value) { let _ = scan_field(mut local, value) }
+        if failure.app_version is .Some(value) { let _ = scan_field(mut local, value) }
+        if failure.server_version is .Some(value) { let _ = scan_field(mut local, value) }
     }
+    local
+}
+
+priv fn display_codes(state: AccessPages, src: AccessSource, id: str) -> Set<str> {
+    for entry in src.entries {
+        if !entry.machine.local && entry.machine.environment_id == id && id != src.local.environment_id {
+            return entry_codes(state, entry)
+        }
+    }
+    state.known_secrets.clone()
+}
+
+priv fn entry_name(state: AccessPages, src: AccessSource, id: str, value: str, fallback: str = "Environment") -> str {
+    public_fact(.Some(value.clone()), display_codes(state, src, id)) ?? fallback.clone()
+}
+
+// Keep the address as the action target even when its text must stay private.
+priv fn visible_address(known: Set<str>, address: str) -> str {
+    public_fact(.Some(address.clone()), known) ?? "Address hidden"
 }
 
 priv fn public_failure(failure: raktar_view.ConnectionFailure, known: Set<str>) -> raktar_view.ConnectionFailure {
-    // A link in one fact can identify a code in another. Incoming facts must not change later joins.
-    let local = known.clone()
-    diagnostic_codes(mut local, failure.safe_message)
-    diagnostic_codes(mut local, failure.app_version)
-    diagnostic_codes(mut local, failure.server_version)
     raktar_view.ConnectionFailure {
-        safe_message: public_fact(failure.safe_message, local),
-        app_version: public_fact(failure.app_version, local),
-        server_version: public_fact(failure.server_version, local), ..failure.clone()
+        safe_message: public_fact(failure.safe_message, known),
+        app_version: public_fact(failure.app_version, known),
+        server_version: public_fact(failure.server_version, known), ..failure.clone()
     }
 }
 
 priv fn public_entry(state: AccessPages, entry: raktar_view.EnvironmentEntry) -> raktar_view.EnvironmentEntry {
+    let known = entry_codes(state, entry)
     let clean = entry.clone()
-    clean.machine.display_name = public_text(state, entry.machine.display_name, "Environment")
+    clean.machine.display_name = public_fact(.Some(entry.machine.display_name.clone()), known) ?? "Environment"
     if entry.failure is .Some(failure) {
-        clean.failure = .Some(public_failure(failure, state.known_secrets))
+        clean.failure = .Some(public_failure(failure, known))
     }
     for route in mut clean.routes {
         let .Some(origin) = raktar_view.environment_origin(join_address(route.address)) else {

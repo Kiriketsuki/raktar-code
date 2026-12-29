@@ -6,7 +6,7 @@ priv fn picker(state: AccessPages, src: AccessSource, selected: str) -> Option<P
     let panel = Panel { key: "picker", title: "Choose an environment" }
     for option in choices {
         let .One(id) = option.target else { continue }
-        let name = public_text(state, option.name, "Environment")
+        let name = entry_name(state, src, id, option.name)
         if option.offline { name.push(" (Offline)") }
         button(mut panel, "machine-$id", choice(.Pick(id.clone()), name, .Radio, id == selected))
     }
@@ -14,8 +14,8 @@ priv fn picker(state: AccessPages, src: AccessSource, selected: str) -> Option<P
 }
 
 priv fn environment_header(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel {
-    let panel = Panel { key: "environment", title: public_text(state, machine.display_name, "Environment"), icon: true }
     let id = machine.environment_id
+    let panel = Panel { key: "environment", title: entry_name(state, src, id, machine.display_name), icon: true }
     let blocked = removing(state, src, id)
     button(mut panel, "actions", control(.Menu(id.clone()), "Actions", blocked))
     if !blocked { menu_items(mut panel, state, machine, false) }

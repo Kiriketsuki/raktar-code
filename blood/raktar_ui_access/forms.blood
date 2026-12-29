@@ -117,14 +117,14 @@ priv fn form_panels(state: AccessPages, src: AccessSource) -> Vec<Panel> {
         .Rename(id) | .Remove(id) => {
             let .Some(machine) = find_machine(src, id) else { return [] }
             let safe = machine.clone()
-            safe.display_name = public_text(state, machine.display_name, "Environment")
+            safe.display_name = entry_name(state, src, id, machine.display_name)
             if form.opener is .Rename(_) { return [rename_form(state, safe)] }
             return [remove_form(form, safe)]
         },
         .RemoveRoute { id, address } => {
             let .Some(route) = route_for(state, src, id, address) else { return [] }
             let safe = route.clone()
-            safe.address = public_text(state, route.address, "Address hidden")
+            safe.address = visible_address(display_codes(state, src, id), route.address)
             return [route_form(form, safe)]
         },
         .Exposure => {
@@ -167,7 +167,7 @@ priv fn open_form(mut state: AccessPages, src: AccessSource, action: Action) {
     match action {
         .Rename(key) => {
             let .Some(machine) = find_machine(src, key) else { return }
-            prefill_name(mut form, public_text(state, machine.display_name, "Environment"))
+            prefill_name(mut form, entry_name(state, src, key, machine.display_name))
         },
         .Create => {
             let .Some(machine) = find_machine(src, state.page.environment_id) else { return }

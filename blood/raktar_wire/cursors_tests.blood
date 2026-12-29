@@ -46,3 +46,36 @@ test "reject malformed noncanonical and wrong version history tokens" {
             e.tag is .InvalidRequest && e.details.reason == .Some(INVALID_CURSOR)
     }
 }
+
+priv fn flip_base64_tail_bit(token: str) -> str {
+    let alphabet: [u8] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let last = token.byte(token.len() - 1)
+    let .Some(value) = base64_url_value(last) else {
+        assert false
+        return ""
+    }
+    let flipped = alphabet[(value ^ 1u8).to_u64()]
+    "${token[..token.len() - 1]}${std.text.from_scalar(flipped.to_u32())}"
+}
+
+test "history cursor rejects noncanonical base64 padding bits and noncanonical JSON" {
+    let spaced = std.enc.base64_str(r#"{"version": 1,"thread_id":"t","before":7}"#, .UrlNoPad)
+    let reordered = std.enc.base64_str(r#"{"before":7,"thread_id":"t","version":1}"#, .UrlNoPad)
+    let escaped = std.enc.base64_str(r#"{"version":1,"thread_id":"\u0074","before":7}"#, .UrlNoPad)
+    let extra = std.enc.base64_str(r#"{"version":1,"thread_id":"t","before":7,"x":1}"#, .UrlNoPad)
+    // Choose thread IDs that produce base64url remainders of 2 and 3 to test trailing bits.
+    let rem2_token = HistoryCursor { thread_id: "a", before: 7 }.encode()?
+    assert rem2_token.len() % 4 == 2
+    let flipped2 = flip_base64_tail_bit(rem2_token)
+    let rem3_token = HistoryCursor { thread_id: "ab", before: 7 }.encode()?
+    assert rem3_token.len() % 4 == 3
+    let flipped3 = flip_base64_tail_bit(rem3_token)
+    for bad in [spaced, reordered, escaped, extra, flipped2, flipped3, "$rem2_token==", "$rem3_token="] {
+        assert (try HistoryCursor.decode(bad, "t")) is .Err(e) &&
+            e.tag is .InvalidRequest && e.details.reason == .Some(INVALID_CURSOR)
+        assert (try HistoryCursor.decode(bad, "a")) is .Err(e) &&
+            e.tag is .InvalidRequest && e.details.reason == .Some(INVALID_CURSOR)
+        assert (try HistoryCursor.decode(bad, "ab")) is .Err(e) &&
+            e.tag is .InvalidRequest && e.details.reason == .Some(INVALID_CURSOR)
+    }
+}

@@ -231,3 +231,66 @@ test "UTF-8 bytes determine the encoded request boundary" {
     let over = Envelope { payload: "{\"t\":\"$value$tail!\"}", ..exact }
     assert (try encode_envelope(over, .HttpRequest)) is .Err(e) && e.tag is .PayloadTooLarge
 }
+
+priv fn alternating_payload(depth: u64) -> str {
+    let open = ""
+    let close = ""
+    for level in 0u64..depth {
+        if level == 0 {
+            open.push(r#"{"a":"#)
+            close = "}$close"
+        } else if level % 2 == 1 {
+            open.push("[")
+            close = "]$close"
+        } else {
+            open.push(r#"{"a":"#)
+            close = "}$close"
+        }
+    }
+    "${open}1$close"
+}
+
+test "envelope depth limit holds across arrays empty containers mixed trees and siblings" {
+    let max_inner = std.json.MAX_DEPTH - 1
+    let ok_empty_obj = "${"{\"row\":".repeat(max_inner - 1)}{}${"}".repeat(max_inner - 1)}"
+    let bad_empty_obj = "${"{\"row\":".repeat(max_inner)}{}${"}".repeat(max_inner)}"
+    let ok_arrays = "{\"row\":${"[".repeat(max_inner - 1)}1${"]".repeat(max_inner - 1)}}"
+    let bad_arrays = "{\"row\":${"[".repeat(max_inner)}1${"]".repeat(max_inner)}}"
+    let ok_empty_arr = "{\"row\":${"[".repeat(max_inner - 2)}[]${"]".repeat(max_inner - 2)}}"
+    let bad_empty_arr = "{\"row\":${"[".repeat(max_inner - 1)}[]${"]".repeat(max_inner - 1)}}"
+    let ok_mixed = alternating_payload(max_inner)
+    let bad_mixed = alternating_payload(std.json.MAX_DEPTH)
+    let branch = "${"[".repeat(max_inner - 1)}0${"]".repeat(max_inner - 1)}"
+    let ok_siblings = "{\"a\":$branch,\"b\":$branch}"
+
+    for valid in [ok_empty_obj, ok_arrays, ok_empty_arr, ok_mixed, ok_siblings] {
+        let frame = Envelope { kind: .Reply, id: .None, name: "read", payload: valid.clone() }
+        let wire = encode_envelope(frame, .HttpReply)?
+        assert decode_envelope(wire, .HttpReply)?.payload == valid
+    }
+    for deep in [bad_empty_obj, bad_arrays, bad_empty_arr, bad_mixed] {
+        let frame = Envelope { kind: .Reply, id: .None, name: "read", payload: deep.clone() }
+        assert (try encode_envelope(frame, .HttpReply)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}
+
+test "encoder enforces strict payload syntax numbers surrogates and exact wire bytes" {
+    let bom = std.text.from_scalar(0xfeff)
+    for bad in [
+        r#"{"a":1,}"#, r#"{"a":[1,]}"#, r#"{"a":[1}"#, r#"{"a":1]"#, r#"{"a":[}"#,
+        r#"{"a":1"#, r#"{"a":[1"#, r#"{"a":"#, r#"{"a" 1}"#, r#"{1:2}"#,
+        r#"{"\ud800":1}"#, r#"{"a":"\udc00"}"#, r#"{"a":"\u123g"}"#,
+        "{\"a\":\"\n\"}", "${bom}{}",
+        r#"{"n":01}"#, r#"{"n":-01}"#, r#"{"n":+1}"#, r#"{"n":1.}"#, r#"{"n":.1}"#,
+        r#"{"n":1e}"#, r#"{"n":1e+}"#, r#"{"n":-}"#, r#"{"v":tru}"#, r#"{"v":truefalse}"#
+    ] {
+        let frame = Envelope { kind: .Reply, id: .None, name: "test", payload: bad.clone() }
+        assert (try encode_envelope(frame, .HttpReply)) is .Err(e) && e.tag is .InvalidRequest
+    }
+    let valid_payload = " \t\n {\"n\":-0,\"f\":1.25e-10,\"e\":1E+0,\"ok\":[true,false,null,\"\\ud801\\udc37\"]} \r\n "
+    let frame = Envelope { kind: .Command, id: .Some("a\"b"), name: "v2-read", payload: valid_payload.clone() }
+    let wire = encode_envelope(frame, .HttpRequest)?
+    assert wire == "{\"version\":1,\"kind\":\"command\",\"id\":\"a\\\"b\",\"name\":\"v2-read\",\"payload\":$valid_payload}"
+    let decoded = decode_envelope(wire, .HttpRequest)?
+    assert decoded.id == .Some("a\"b") && decoded.name == "v2-read"
+}

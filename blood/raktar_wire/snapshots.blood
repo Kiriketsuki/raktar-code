@@ -105,11 +105,7 @@ pub fn SnapshotAssembler.with_limit(id: str, limit: u64) -> SnapshotAssembler fa
 
 priv fn decode_part(data: str) -> Vec<u8> fails { ErrorPayload } {
     if data.is_empty() { fail invalid_request() }
-    let bytes = try { std.enc.base64_decode_vec_with(data, .UrlNoPad, .Strict)? } catch {
-        std.Malformed { .. } => fail invalid_request()
-    }
-    if std.enc.base64_str(bytes, .UrlNoPad) != data { fail invalid_request() }
-    bytes
+    decode_canonical_base64_url(data)?
 }
 
 priv fn append_part(mut assembly: SnapshotAssembler, part: SnapshotPart) fails { ErrorPayload } {

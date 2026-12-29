@@ -100,24 +100,50 @@ pub fn decode_envelope(bytes: [u8], medium: Medium) -> Envelope fails { ErrorPay
     read_envelope(bytes)?
 }
 
+priv fn kind_name(kind: EnvelopeKind) -> str {
+    match kind {
+        .Command => "command"
+        .Reply => "reply"
+        .Error => "error"
+        .Subscribe => "subscribe"
+        .Unsubscribe => "unsubscribe"
+        .Snapshot => "snapshot"
+        .Update => "update"
+        .Marker => "marker"
+    }
+}
+
+priv const ENVELOPE_PREFIX: str = r#"{"version":1,"kind":""#
+priv const ENVELOPE_ID_FIELD: str = r#"","id":"#
+priv const ENVELOPE_NAME_FIELD: str = r#","name":""#
+priv const ENVELOPE_PAYLOAD_FIELD: str = r#"","payload":"#
+priv const ENVELOPE_SUFFIX: str = "}"
+
+priv fn format_envelope(frame: Envelope, id: Option<str>) -> str {
+    let encoded_id = std.json.encode(id)
+    let kind = kind_name(frame.kind)
+    let cap = ENVELOPE_PREFIX.len() + kind.len() + ENVELOPE_ID_FIELD.len() + encoded_id.len() +
+        ENVELOPE_NAME_FIELD.len() + frame.name.len() + ENVELOPE_PAYLOAD_FIELD.len() +
+        frame.payload.len() + ENVELOPE_SUFFIX.len()
+    let out = std.text.with_capacity(cap)
+    out.push(ENVELOPE_PREFIX)
+    out.push(kind)
+    out.push(ENVELOPE_ID_FIELD)
+    out.push(encoded_id)
+    out.push(ENVELOPE_NAME_FIELD)
+    out.push(frame.name)
+    out.push(ENVELOPE_PAYLOAD_FIELD)
+    out.push(frame.payload)
+    out.push(ENVELOPE_SUFFIX)
+    out
+}
+
 priv fn write_envelope(frame: Envelope) -> str fails { ErrorPayload } {
     if frame.version != PROTOCOL_VERSION { fail unsupported_version() }
     check_name(frame.name)?
-    if !frame.payload.trim_start_view().starts_with("{") { fail invalid_request() }
     let id = checked_id(frame.id)?
-    let writer = std.json.Writer.with_capacity(frame.payload.len())
-    writer.begin_object()
-    writer.field_u64("version", frame.version)
-    writer.field("kind", frame.kind)
-    writer.field("id", id)
-    writer.field_str("name", frame.name)
-    try { writer.field_raw("payload", frame.payload)? } catch {
-        std.json.Bad { .. } => fail invalid_request()
-    }
-    writer.end_object()
-    // The envelope adds one level to the depth of the raw payload.
-    check_encoded_json(writer.view_of())?
-    writer.finish()
+    check_payload_object(frame.payload)?
+    format_envelope(frame, id)
 }
 
 pub fn encode_envelope(frame: Envelope, medium: Medium) -> str fails { ErrorPayload } {

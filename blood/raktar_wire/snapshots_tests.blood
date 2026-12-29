@@ -185,3 +185,46 @@ test "changing the snapshot ID on the last part invalidates the whole transfer" 
     }
     assert (try receiver.check_complete()) is .Err(_)
 }
+
+test "canonical base64 url decoder enforces zero trailing bits for all tail characters" {
+    let alphabet: [u8] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    for i in 0u64..alphabet.len() {
+        let ch = std.text.from_scalar(alphabet[i].to_u32())
+        let two = "A$ch"
+        let two_result = try decode_part(two)
+        if (i & 0x0f) == 0 {
+            assert two_result is .Ok(bytes) && std.enc.base64_str(bytes, .UrlNoPad) == two
+        } else {
+            assert two_result is .Err(e) && e.tag is .InvalidRequest
+        }
+        let three = "AA$ch"
+        let three_result = try decode_part(three)
+        if (i & 0x03) == 0 {
+            assert three_result is .Ok(bytes) && std.enc.base64_str(bytes, .UrlNoPad) == three
+        } else {
+            assert three_result is .Err(e) && e.tag is .InvalidRequest
+        }
+    }
+}
+
+test "snapshot parts reject padding whitespace standard alphabet and bad lengths" {
+    let raw: [u8] = [0xfbu8, 0xff, 0xfe, 0x01]
+    let valid_url = std.enc.base64_str(raw, .UrlNoPad)
+    assert decode_part(valid_url)? == [0xfbu8, 0xff, 0xfe, 0x01]
+    let std_encoded = std.enc.base64_str(raw, .StandardNoPad)
+    assert std_encoded != valid_url
+    for bad in [
+        "", "A", "AAAAA", "YQ==", "YWI=", "YQ=", "====", "Y=Q", "YW=I",
+        " YQ", "YQ ", "YW\nI", "YW\r\nI", "YW\tI", "ab+c", "ab/c", std_encoded, "水", "AB", "AAB"
+    ] {
+        assert (try decode_part(bad)) is .Err(e) && e.tag is .InvalidRequest
+    }
+    let frames = SnapshotFrames.with_limit(sample_snapshot("x".repeat(400)), "one", SMALL_FRAME_BYTES)?
+    let first = frames.frame(0)?
+    let part = std.json.decode<SnapshotPart>(first)?
+    for bad_data in ["AB", "AAB", "YQ==", " YQ", "ab+c", "ab/c", "A"] {
+        let altered = first.replace(part.data, bad_data)
+        let receiver = SnapshotAssembler.with_limit("s", SMALL_FRAME_BYTES)?
+        assert (try receiver.accept(altered)) is .Err(e) && e.tag is .InvalidRequest
+    }
+}

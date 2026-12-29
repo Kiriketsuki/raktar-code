@@ -115,3 +115,128 @@ test "an outstanding reader sees committed rows and cursor during an uncommitted
         assert snapshot.records("activity") == list_models("activity")?
     }
 }
+
+priv fn typed_model(kind: str, key: str, place: i64) -> ReadModel {
+    ReadModel {
+        kind: kind.clone(), key: key.clone(), record_text: "text $kind:$key",
+        thread_id: .Some("one"), place, updated_at: 80,
+    }
+}
+
+priv fn reference_lookup(rows: Vec<ReadModel>, kind: str, key: str) -> Option<ReadModel> {
+    for row in rows {
+        if row.kind == kind && row.key == key { return .Some(row.clone()) }
+    }
+    .None
+}
+
+priv fn reference_records(rows: Vec<ReadModel>, kind: str) -> Vec<ReadModel> {
+    [row.clone() for row in rows if row.kind == kind]
+}
+
+priv fn multi_kind_commit(id: str) -> Commit {
+    let changes: Vec<ModelChange> = []
+    for i in 0..80u64 {
+        let pad = if i < 10 { "0$i" } else { "$i" }
+        changes.push(.Upsert(typed_model("alpha", "k-$pad-b", i.to_i64())))
+    }
+    for i in 0..10u64 {
+        changes.push(.Upsert(typed_model("beta", "m-0$i-b", i.to_i64())))
+    }
+    for i in 0..150u64 {
+        let pad = if i < 10 { "00$i" } else if i < 100 { "0$i" } else { "$i" }
+        changes.push(.Upsert(typed_model("gamma", "g-$pad-b", i.to_i64())))
+    }
+    for i in 0..40u64 {
+        let pad = if i < 10 { "0$i" } else { "$i" }
+        changes.push(.Upsert(typed_model("omega", "o-$pad-b", i.to_i64())))
+    }
+    Commit { command: command(id), changes }
+}
+
+test "empty and single-page snapshots handle boundary lookups and all_records" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let empty = load_snapshot()?
+        defer Snapshot.release(move empty)
+        assert empty.lookup("alpha", "k") is .None
+        assert empty.records("alpha").is_empty()
+        assert empty.all_records().is_empty()
+
+        let one = Commit { command: command("one"), changes: [.Upsert(typed_model("beta", "b", 1))] }
+        let saved = commit(one)?
+        let single = updated(empty, one.changes, saved.cursor)
+        defer Snapshot.release(move single)
+        assert single.lookup("alpha", "z") is .None
+        assert single.lookup("beta", "a") is .None
+        assert single.lookup("beta", "b") is .Some(r) && r.place == 1
+        assert single.lookup("beta", "c") is .None
+        assert single.lookup("gamma", "a") is .None
+        assert single.records("alpha").is_empty()
+        assert single.records("beta").len() == 1
+        assert single.records("gamma").is_empty()
+        assert single.all_records() == single.records("beta")
+    }
+}
+
+test "multi-page lookup records and all_records match reference scan across boundaries" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let _ = commit(multi_kind_commit("seed"))?
+        let snap = load_snapshot()?
+        defer Snapshot.release(move snap)
+        let expected = sql.query_as<ReadModel>("SELECT * FROM read_models ORDER BY kind, key", [])?
+        assert snap.pages.len() == 5
+        assert snap.all_records() == expected
+
+        for kind in ["aaa", "alpha", "am", "beta", "delta", "gamma", "mu", "omega", "zzz"] {
+            assert snap.records(kind) == reference_records(expected, kind)
+        }
+        for i in 0..snap.pages.len() {
+            let edges = snap.pages[i].with { rows: Vec<ReadModel> =>
+                (rows[0].clone(), rows[rows.len() - 1].clone())
+            }
+            assert snap.lookup(edges.0.kind, edges.0.key) == .Some(edges.0.clone())
+            assert snap.lookup(edges.1.kind, edges.1.key) == .Some(edges.1.clone())
+            assert snap.lookup(edges.1.kind, "${edges.1.key}-between") is .None
+        }
+        assert snap.lookup("alpha", "k-00-a") is .None
+        assert snap.lookup("alpha", "k-63-c") is .None
+        assert snap.lookup("alpha", "k-64-a") is .None
+        assert snap.lookup("gamma", "g-075-b") == reference_lookup(expected, "gamma", "g-075-b")
+        assert snap.lookup("omega", "o-39-c") is .None
+    }
+}
+
+test "deleting a full page and inserting boundary keys preserves binary search equivalence" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let _ = commit(multi_kind_commit("seed"))?
+        let base = load_snapshot()?
+        defer Snapshot.release(move base)
+        let edits: Vec<ModelChange> = []
+        for i in 0..80u64 {
+            let pad = if i < 10 { "0$i" } else { "$i" }
+            edits.push(.Delete { kind: "alpha", key: "k-$pad-b" })
+        }
+        edits.push(.Upsert(typed_model("beta", "m-00-a", 900)))
+        edits.push(.Upsert(typed_model("gamma", "g-064-a", 901)))
+        edits.push(.Upsert(typed_model("zeta", "z-00", 902)))
+        let update = Commit { command: command("wipe-page"), changes: edits }
+        let saved = commit(update)?
+        let next = updated(base, update.changes, saved.cursor)
+        defer Snapshot.release(move next)
+        let cold = load_snapshot()?
+        defer Snapshot.release(move cold)
+        let all = cold.all_records()
+        assert next.all_records() == all
+        for kind in ["alpha", "beta", "gamma", "omega", "zeta"] {
+            assert next.records(kind) == cold.records(kind)
+        }
+        for row in all {
+            assert next.lookup(row.kind, row.key) == .Some(row.clone())
+        }
+        assert next.lookup("alpha", "k-00-b") is .None
+        assert next.lookup("zeta", "z-00") is .Some(r) && r.place == 902
+    }
+}

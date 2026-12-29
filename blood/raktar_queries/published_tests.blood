@@ -119,3 +119,170 @@ test "published snapshots keep the committed positions through a project change 
         assert read_thread_history(reopened.views[0], "t", .None)?.items == thread.items
     }
 }
+
+priv linear struct SnapshotCheck {
+    seed: Option<raktar_store.Request>,
+    done: bool = false,
+    snapshots: std.sync.Channel<raktar_store.Snapshot>,
+}
+
+impl raktar_store.Session for SnapshotCheck {
+    fn report(mut _s: Self, _step: raktar_store.MigrationReport) {}
+    fn action_error(_s: Self, _action: raktar_store.Action) -> Option<str> { .None }
+    fn publish(mut s: Self, snapshot: raktar_store.Snapshot) {
+        if snapshot.cursor.generation == 0 { return }
+        match s.snapshots.try_send(snapshot.share()) {
+            .Ok(()) => (),
+            .Err(error) => {
+                let item = match move error {
+                    .Closed { item } => move item,
+                    .Full { item } => move item,
+                }
+                raktar_store.Snapshot.release(move item)
+                assert false
+            },
+        }
+    }
+    fn ready(mut _s: Self, _settings: raktar_store.Settings, _recovery: raktar_store.Recovery) {}
+    fn next(mut s: Self) -> Option<raktar_store.Request> {
+        if s.done { return .None }
+        s.done = true
+        s.seed.clone()
+    }
+    fn reply(mut _s: Self, move result: Result<raktar_store.Reply, raktar_store.StoreError>) {
+        assert result is .Ok(_)
+    }
+}
+
+priv fn close_snapshot_check(move session: SnapshotCheck) {
+    let SnapshotCheck { snapshots, .. } = move session
+    std.sync.Channel.close_drain(move snapshots) { move held => raktar_store.Snapshot.release(move held) }
+}
+
+priv fn multi_page_rows() -> Vec<raktar_store.ReadModel> fails { raktar_messages.CodecError } {
+    let rows: Vec<raktar_store.ReadModel> = [
+        stored(.Project(project("p1")), "p1", 0)?,
+        stored(.Thread(topic("other")), "other", 1)?,
+        stored(.Thread(topic("t")), "t", 0)?,
+        stored(.ServerSettings(raktar_messages.ServerSettings { display_name: "Desk" }), "server", 0)?,
+        stored(.KeyboardBinding(raktar_messages.KeyboardBindingRule {
+            action: "stop_work", chord: "Escape",
+        }), "a", 2)?,
+        stored(.KeyboardBinding(raktar_messages.KeyboardBindingRule {
+            action: "new_thread", chord: "Ctrl+N",
+        }), "z", 0)?,
+        stored(.KeyboardBindingProblem(raktar_messages.KeyboardBindingProblem {
+            message: "Unknown rule.", place: 1,
+        }), "b", 1)?,
+        stored(.SettingsFileProblem(raktar_messages.SettingsFileProblem {
+            message: "Unreadable settings.",
+        }), "server", 0)?,
+        stored(.ProviderConfig(raktar_messages.ProviderConfig { provider_id: "local", driver: "acp" }), "local", 0)?,
+        indexed(.Request(pending()), "ask")?,
+    ]
+    for i in 0..80u64 {
+        let n = 100 + i
+        rows.push(indexed(.Run(run_row(n)), "r$n")?)
+        let a1 = indexed(.Attempt(raktar_messages.AttemptRecord {
+            attempt_id: "a${100 + i * 2}", run_id: "r$n", ordinal: 1, status: .Completed,
+            reason: .Initial, provider_conversation_id: "c1-$n",
+        }), "a${100 + i * 2}")?
+        let a2 = indexed(.Attempt(raktar_messages.AttemptRecord {
+            attempt_id: "a${100 + i * 2 + 1}", run_id: "r$n", ordinal: 2, status: .Completed,
+            reason: .SteerRestart, provider_conversation_id: "c2-$n",
+        }), "a${100 + i * 2 + 1}")?
+        rows.push(move a1)
+        rows.push(move a2)
+        rows.push(indexed(.ActivityItem(message(n, n)), "i$n")?)
+    }
+    move rows
+}
+
+test "multi-page snapshot reads match store reads and reject orphan attempts" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "query-parity")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let rows = multi_page_rows()?
+        let changes: Vec<raktar_store.ModelChange> = []
+        for row in rows { changes.push(.Upsert(row.clone())) }
+        changes.push(.Upsert(raktar_store.ReadModel {
+            kind: "unknown_future_kind", key: "k1", record_text: "ignored", place: 0, updated_at: 1,
+        }))
+        let cmd = raktar_store.Command {
+            command_id: "parity", target_kind: "thread", target: "t", command_name: "seed", accepted_at: 1,
+        }
+        let session = SnapshotCheck {
+            seed: .Some(.Commit(raktar_store.Commit { command: cmd, changes })),
+            snapshots: std.sync.Channel.new<raktar_store.Snapshot>(2),
+        }
+        defer close_snapshot_check(move session)
+        raktar_store.open(dir.join("parity.db")?, 1, mut session)?
+        let held = session.snapshots.recv()?
+        defer raktar_store.Snapshot.release(move held)
+
+        let snap_view = read_snapshot(held)?
+        let store = TestStore { rows: rows.clone() }
+        let store_view = read_store(mut store)?
+        assert snap_view.projects == store_view.projects
+        assert snap_view.threads == store_view.threads
+        assert snap_view.runs == store_view.runs && snap_view.runs.len() == 80
+        assert snap_view.attempts == store_view.attempts && snap_view.attempts.len() == 160
+        assert snap_view.items == store_view.items && snap_view.items.len() == 80
+        assert snap_view.requests == store_view.requests
+        assert snap_view.bindings.rules[0].chord == "Ctrl+N"
+        assert snap_view.bindings.rules[1].chord == "Escape"
+        assert snap_view.providers == store_view.providers
+
+        let scoped_snap = snapshot_thread(held, "t")?
+        let scoped_store = store_thread(mut store, "t")?
+        assert scoped_snap.runs == scoped_store.runs
+        assert scoped_snap.attempts == scoped_store.attempts
+        assert scoped_snap.items == scoped_store.items
+        assert scoped_snap.requests == scoped_store.requests
+    }
+}
+
+test "snapshot reads reject orphan and mismatched attempts with InvalidRecord" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "query-orphan")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let other_run = raktar_messages.RunRecord { thread_id: "other", ..run_row(1) }
+        let mismatch: Vec<raktar_store.ModelChange> = [
+            .Upsert(stored(.Thread(topic("t")), "t", 0)?),
+            .Upsert(stored(.Thread(topic("other")), "other", 0)?),
+            .Upsert(stored(.Run(other_run), "r1", 1)?),
+            .Upsert(attempt_row()?),
+        ]
+        let cmd1 = raktar_store.Command {
+            command_id: "mismatch", target_kind: "thread", target: "t", command_name: "seed", accepted_at: 1,
+        }
+        let s1 = SnapshotCheck {
+            seed: .Some(.Commit(raktar_store.Commit { command: cmd1, changes: mismatch })),
+            snapshots: std.sync.Channel.new<raktar_store.Snapshot>(2),
+        }
+        defer close_snapshot_check(move s1)
+        raktar_store.open(dir.join("mismatch.db")?, 1, mut s1)?
+        let held1 = s1.snapshots.recv()?
+        defer raktar_store.Snapshot.release(move held1)
+        assert (try read_snapshot(held1)) is .Err(.InvalidRecord)
+        assert (try snapshot_thread(held1, "t")) is .Err(.InvalidRecord)
+
+        let orphan: Vec<raktar_store.ModelChange> = [
+            .Upsert(stored(.Thread(topic("t")), "t", 0)?),
+            .Upsert(attempt_row()?),
+        ]
+        let cmd2 = raktar_store.Command {
+            command_id: "orphan", target_kind: "thread", target: "t", command_name: "seed", accepted_at: 1,
+        }
+        let s2 = SnapshotCheck {
+            seed: .Some(.Commit(raktar_store.Commit { command: cmd2, changes: orphan })),
+            snapshots: std.sync.Channel.new<raktar_store.Snapshot>(2),
+        }
+        defer close_snapshot_check(move s2)
+        raktar_store.open(dir.join("orphan.db")?, 1, mut s2)?
+        let held2 = s2.snapshots.recv()?
+        defer raktar_store.Snapshot.release(move held2)
+        assert (try read_snapshot(held2)) is .Err(.InvalidRecord)
+        assert (try snapshot_thread(held2, "t")) is .Err(.InvalidRecord)
+    }
+}

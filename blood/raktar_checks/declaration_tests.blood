@@ -14,23 +14,25 @@ test "a value parameter cannot mask a prelude synchronization type" {
             ("Mutex", "x.into_inner() + Mutex.len()"),
             ("Shared", "x.release()\nShared.len()"),
         ]
-        for (name, read) in cases {
-            let core = Sample {
-                name: "raktar_core",
-                body: "pub fn sample($name: str) -> u64 {\nlet x: $name<u64> = .new(1u64)\n$read\n}",
+        with_compiler_store { mut store =>
+            for (name, read) in cases {
+                let core = Sample {
+                    name: "raktar_core",
+                    body: "pub fn sample($name: str) -> u64 {\nlet x: $name<u64> = .new(1u64)\n$read\n}",
+                }
+                let result = verify_case_in(mut store, [core], .Accepted)?
+                if result.inspection is .Err(.Effect { word, .. }) {
+                    assert word == name
+                } else {
+                    std.r#test.fail_msg("The source guard missed $name.")
+                }
+                if result.resolved is .Some(.Err(.Caller { target, .. })) {
+                    assert target == "std.sync.$name"
+                } else {
+                    std.r#test.fail_msg("The compiler report missed $name.")
+                }
             }
-            let result = verify_case([core], .Accepted)?
-            if result.inspection is .Err(.Effect { word, .. }) {
-                assert word == name
-            } else {
-                std.r#test.fail_msg("The source guard missed $name.")
-            }
-            if result.resolved is .Some(.Err(.Caller { target, .. })) {
-                assert target == "std.sync.$name"
-            } else {
-                std.r#test.fail_msg("The compiler report missed $name.")
-            }
-        }
+        }?
     }
 }
 

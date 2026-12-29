@@ -108,3 +108,30 @@ test "a partial view with an unowned item cannot return messages or report visib
     let options = Transcript { thread_id: "t", item_id: .Some("i1") }
     assert (try show_thread(view, caller(), options)) is .Err(.InvalidRecord)
 }
+
+test "a run index check rejects mismatched attempt ownership and keeps unindexed thread matches" {
+    let other_run = raktar_messages.RunRecord { thread_id: "other", ..run_row(1) }
+    let wrong = attempt_row()?
+    let store = TestStore { rows: [
+        stored(.Thread(topic("t")), "t", 0)?,
+        stored(.Thread(topic("other")), "other", 0)?,
+        stored(.Run(other_run.clone()), "r1", 1)?,
+        wrong,
+    ] }
+    assert (try read_store(mut store)) is .Err(.InvalidRecord)
+    assert (try store_thread(mut store, "t")) is .Err(.InvalidRecord)
+
+    let unindexed = stored(.Attempt(raktar_messages.AttemptRecord {
+        attempt_id: "a", run_id: "r1", ordinal: 1, status: .Completed, reason: .Initial,
+        provider_conversation_id: "conversation",
+    }), "a", 1)?
+    let matched = TestStore { rows: [
+        stored(.Thread(topic("t")), "t", 0)?,
+        stored(.Thread(topic("other")), "other", 0)?,
+        indexed(.Run(run_row(2)), "r2")?,
+        stored(.Run(other_run), "r1", 1)?,
+        unindexed,
+    ] }
+    let scoped = store_thread(mut matched, "t")?
+    assert scoped.runs == [run_row(2)] && scoped.attempts.is_empty()
+}

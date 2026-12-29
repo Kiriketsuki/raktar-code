@@ -206,11 +206,12 @@ test "long_windows_paths_grow_and_reuse_wide_scratch_buffers" {
     provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close(move dir)?
+        let base = resolve_path(dir.path(), dir.path())?.path
         let scratch = wide_scratch()
         let root_handle = windows_open(dir.path(), READ_ATTRIBUTES, SHARE_READ)?
         defer close_handle(root_handle)?
         let short_name = final_name(root_handle, mut scratch)?
-        assert same_path_in(.Windows, short_name, dir.path())
+        assert same_path_in(.Windows, short_name, base)
         assert scratch.heap.is_empty()
         assert local_volume(drive_device("C:", mut scratch)?)
         assert scratch.heap.is_empty()
@@ -219,16 +220,19 @@ test "long_windows_paths_grow_and_reuse_wide_scratch_buffers" {
         let leaf = std.path.join_in(.Windows, deep, "Mixed Case Long Leaf.txt")
         assert leaf.len > 550
         std.sys.write_text(leaf, "long-ok")?
+        let rel = deep[(dir.path().len + 1)..deep.len].clone()
+        let expected_leaf = std.path.join_in(.Windows, std.path.join_in(.Windows, base, rel), "Mixed Case Long Leaf.txt")
         let upper_leaf = std.path.join_in(.Windows, deep, "MIXED CASE LONG LEAF.TXT")
         let resolved = resolve_path(dir.path(), upper_leaf)?
         assert resolved.entry.is_some()
+        assert same_path_in(.Windows, resolved.path, expected_leaf)
         assert resolved.path.ends_with("Mixed Case Long Leaf.txt")
         assert !resolved.path.starts_with(r"\\?\")
 
         let deep_handle = windows_open(leaf, READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE)?
         defer close_handle(deep_handle)?
         let first = final_name(deep_handle, mut scratch)?
-        assert same_path_in(.Windows, first, leaf)
+        assert same_path_in(.Windows, first, expected_leaf)
         let grown = scratch.heap.len()
         assert grown > STACK_WIDE_CAP
         let second = final_name(deep_handle, mut scratch)?
@@ -247,6 +251,7 @@ test "long_windows_junction_path_resolves_without_truncation" {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close(move dir)?
         let root = dir.path()
+        let base = resolve_path(root, root)?.path
         let real = dir.join("real")?
         std.sys.Fs.create_dir(real)?
         make_junctions(root)?
@@ -255,11 +260,13 @@ test "long_windows_junction_path_resolves_without_truncation" {
         assert leaf.len > 550
         std.sys.write_text(leaf, "ok")?
         let rel = deep[(real.len + 1)..deep.len].clone()
+        let expected_leaf = std.path.join_in(.Windows,
+            std.path.join_in(.Windows, std.path.join_in(.Windows, base, "real"), rel), "Target Leaf.txt")
         let alias = dir.join("alias")?
         let through_alias = std.path.join_in(.Windows, std.path.join_in(.Windows, alias, rel), "TARGET LEAF.TXT")
         let resolved = resolve_path(root, through_alias)?
         assert resolved.entry.is_some()
-        assert same_path_in(.Windows, resolved.path, leaf)
+        assert same_path_in(.Windows, resolved.path, expected_leaf)
         assert resolved.path.ends_with("Target Leaf.txt")
         let missing = std.path.join_in(.Windows, std.path.join_in(.Windows, alias, rel), "missing_tail")
         let absent = resolve_path(root, missing)?

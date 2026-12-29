@@ -1,0 +1,186 @@
+namespace raktar_ui_access
+
+priv struct Stop {
+    action: Action,
+    id: ui.Id,
+    hint: str = "",
+}
+
+priv struct Focus {
+    wanted: Action = .Idle,
+    next: ui.Id = ui.Id.none(),
+    previous: ui.Id = ui.Id.none(),
+    previous_action: Action = .Idle,
+    index: u64 = 0,
+    pressed: ui.Id = ui.Id.none(),
+    bounds: ui.Rect = ui.Rect.zero(),
+    revision: u64 = 0,
+    cancel: bool = false,
+    metrics: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    request: Option<raktar_ui_base.ScrollRequest> = .None,
+    hint: raktar_ui_base.HintState = raktar_ui_base.HintState {},
+    hint_text: str = "",
+    anchor: ui.Rect = ui.Rect.zero(),
+}
+
+priv fn scroll_key(state: AccessPages) -> str {
+    if state.modal() { "form-${state.form.serial}" } else { "page-${state.visit}" }
+}
+
+priv fn content(root: ui.Id, state: AccessPages) -> ui.Id {
+    root.child(scroll_key(state)).child("viewport").child("content")
+}
+
+priv fn control_id(line: ui.Id, slot: u64, item: Control) -> ui.Id {
+    let base = line.child("item-$slot")
+    if item.shape == .Switch { base.child("action") } else { base }
+}
+
+priv fn line_id(parent: ui.Id, panel: Panel, line: Line) -> ui.Id {
+    let from = parent.child(panel.key)
+    if header_line(panel, line) { from.child("heading").child(line.key) } else { from.child(line.key) }
+}
+
+priv fn ordered_stops(state: AccessPages, root: ui.Id) -> Vec<Stop> {
+    let from = content(root, state)
+    let result: Vec<Stop> = []
+    for panel in state.panels {
+        for line in panel.lines {
+            let group = line_id(from, panel, line)
+            for i in 0..line.items.len() {
+                let item = line.items[i]
+                if item.disabled { continue }
+                let id = control_id(group, i, item)
+                result.push(Stop { id, action: item.action.clone(), hint: item.hint.clone() })
+            }
+        }
+    }
+    result
+}
+
+pub fn AccessPages.id(state: AccessPages, root: ui.Id, action: Action) -> ui.Id {
+    let from = content(root, state)
+    for panel in state.panels {
+        for line in panel.lines {
+            for i in 0..line.items.len() {
+                if line.items[i].action == action {
+                    return control_id(line_id(from, panel, line), i, line.items[i])
+                }
+            }
+        }
+    }
+    ui.Id.none()
+}
+
+priv fn tab_neighbors(stops: Vec<Stop>, id: ui.Id, modal: bool) -> raktar_ui_base.TabLinks {
+    let count = stops.len()
+    for i in 0..count {
+        if stops[i].id != id { continue }
+        let prior = if i == 0 && !modal { ui.Id.none() } else { stops[(i + count - 1) % count].id }
+        let next = if i + 1 == count && !modal { ui.Id.none() } else { stops[(i + 1) % count].id }
+        return raktar_ui_base.TabLinks { before: prior, after: next }
+    }
+    raktar_ui_base.TabLinks {}
+}
+
+priv fn find_stop(stops: Vec<Stop>, action: Action) -> ui.Id {
+    for item in stops {
+        if item.action == action { return item.id }
+    }
+    ui.Id.none()
+}
+
+priv fn track_press<Msg>(mut focus: Focus, scene: ui.Scene<Msg>, stops: Vec<Stop>, revision: u64) {
+    let pressed = scene.pressed()
+    let rect = scene.rect_of(pressed).unwrap_or(ui.Rect.zero())
+    if !pressed.is_none() && pressed == focus.pressed &&
+        (revision != focus.revision || rect != focus.bounds || scene.control(pressed) is .None) {
+        focus.cancel = true
+    }
+    focus.revision = revision
+    focus.bounds = rect
+    focus.pressed = if stops.any({ item => item.id == pressed }) { pressed } else { ui.Id.none() }
+}
+
+priv fn remember_focus<Msg>(mut focus: Focus, scene: ui.Scene<Msg>, stops: Vec<Stop>, modal: bool) {
+    let current = scene.focused()
+    if focus.wanted != .Idle {
+        focus.next = find_stop(stops, focus.wanted)
+        focus.wanted = .Idle
+    }
+    if !focus.next.is_none() { return }
+    let prior = focus.previous_action
+    for i in 0..stops.len() {
+        if stops[i].id != current { continue }
+        if current == focus.previous && prior != stops[i].action {
+            let restored = find_stop(stops, prior)
+            if !restored.is_none() { focus.next = restored }
+        }
+        focus.previous_action = stops[i].action.clone()
+        focus.index = i
+        focus.previous = current
+        return
+    }
+    if stops.is_empty() { return }
+    if (current.is_none() || current == focus.previous || modal) && prior != .Idle {
+        let restored = find_stop(stops, prior)
+        let nearest = stops[std.num.min(focus.index, stops.len() - 1)].id
+        focus.next = if restored.is_none() { nearest } else { restored }
+    } else if modal {
+        focus.next = stops[0].id
+    } else {
+        focus.previous_action = .Idle
+        focus.previous = ui.Id.none()
+    }
+}
+
+pub fn AccessPages.advance_hints<Msg>(mut state: AccessPages, scene: ui.Scene<Msg>, root: ui.Id, ms: u64) -> bool {
+    let next = state.focus.hint.advance(raktar_ui_base.hint_trigger(scene), ms)
+    state.focus.hint = next
+    let text = ""
+    let rect = ui.Rect.zero()
+    for item in ordered_stops(state, root) {
+        if item.hint.is_empty() || !next.visible(item.id) { continue }
+        if scene.rect_of(item.id) is .Some(anchor) {
+            text = item.hint.clone()
+            rect = anchor
+        }
+        break
+    }
+    let changed = text != state.focus.hint_text || rect != state.focus.anchor
+    state.focus.hint_text = move text
+    state.focus.anchor = rect
+    changed
+}
+
+pub fn AccessPages.sync_scroll<Msg>(mut state: AccessPages, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let stops = ordered_stops(state, root)
+    let modal = state.modal()
+    let revision = state.revision
+    track_press(mut state.focus, scene, stops, revision)
+    remember_focus(mut state.focus, scene, stops, modal)
+    let metrics = raktar_ui_base.measure_scroll(scene, root.child(scroll_key(state)))
+    let changed = state.advance_hints(scene, root, 0) || state.focus.metrics != metrics
+    state.focus.metrics = metrics
+    if changed { scene.invalidate() }
+    changed
+}
+
+pub fn AccessPages.next_input<Msg>(mut state: AccessPages, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    if state.focus.cancel {
+        state.focus.cancel = false
+        if !scene.pressed().is_none() { return .Some(.Cancel) }
+    }
+    let area = root.child(scroll_key(state))
+    if state.focus.request is .Some(request) {
+        state.focus.request = .None
+        if request.area == area && request.input(scene) is .Some(input) { return .Some(input.clone()) }
+    }
+    let target = state.focus.next
+    if target.is_none() { return .None }
+    let viewport = area.child("viewport")
+    if raktar_ui_base.reveal_input(scene, viewport, target) is .Some(wheel) { return .Some(wheel.clone()) }
+    state.focus.next = ui.Id.none()
+    if scene.focused() != target && scene.control(target) is .Some(_) { return .Some(.Focus { id: target }) }
+    .None
+}

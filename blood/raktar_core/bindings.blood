@@ -107,23 +107,29 @@ priv fn save_binding(
     out.reply = .Some(.KeyboardBindings(after))
 }
 
-priv fn project_bindings(mut out: DecisionOutcome, before: raktar_messages.KeyboardBindings, after: raktar_messages.KeyboardBindings) {
+priv fn push_binding_changes(
+    mut changes: Vec<raktar_messages.ReadModelChange>, before: raktar_messages.KeyboardBindings, after: raktar_messages.KeyboardBindings,
+) {
     for i in 0..after.rules.len() {
         if i < before.rules.len() && before.rules[i] == after.rules[i] { continue }
-        upsert(mut out, "$i", .None, .Some(i), .KeyboardBinding(after.rules[i].clone()))
+        push_upsert(mut changes, "$i", .None, .Some(i), .KeyboardBinding(after.rules[i].clone()))
     }
     for i in after.rules.len()..before.rules.len() {
-        out.changes.push(.Delete { kind: .KeyboardBinding, key: "$i", thread_id: .None, place: .Some(i) })
+        changes.push(.Delete { kind: .KeyboardBinding, key: "$i", thread_id: .None, place: .Some(i) })
     }
     for problem in before.problems {
         if !after.problems.contains(problem) {
-            out.changes.push(.Delete {
+            changes.push(.Delete {
                 kind: .KeyboardBindingProblem, key: "${problem.place}", thread_id: .None, place: .Some(problem.place),
             })
         }
     }
     for problem in after.problems {
         if before.problems.contains(problem) { continue }
-        upsert(mut out, "${problem.place}", .None, .Some(problem.place), .KeyboardBindingProblem(problem.clone()))
+        push_upsert(mut changes, "${problem.place}", .None, .Some(problem.place), .KeyboardBindingProblem(problem.clone()))
     }
+}
+
+priv fn project_bindings(mut out: DecisionOutcome, before: raktar_messages.KeyboardBindings, after: raktar_messages.KeyboardBindings) {
+    push_binding_changes(mut out.changes, before, after)
 }

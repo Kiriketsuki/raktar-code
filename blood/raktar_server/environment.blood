@@ -9,9 +9,9 @@ priv fn local_config(view_: raktar_queries.Projections) -> raktar_messages.Provi
     raktar_messages.ProviderConfig { provider_id: LOCAL, driver: raktar_messages.ACP_DRIVER }
 }
 
-priv fn environment_data(service: Service) -> raktar_streams.Environment
+priv fn environment_data(mut service: Service) -> raktar_streams.Environment
     needs { std.sys.Clock } fails { raktar_wire.ErrorPayload } {
-    let view_ = projections(service)?
+    let view_ = projections(mut service)?
     let settings = view_.settings.clone() ?? raktar_messages.ServerSettings {}
     settings.problem = view_.settings_problem.clone()
     let profile = card(service, settings)?
@@ -22,16 +22,17 @@ priv fn environment_data(service: Service) -> raktar_streams.Environment
 }
 
 priv fn announce(mut service: Service, change: raktar_streams.EnvironmentChange) {
-    for client in mut service.clients {
-        if client.closed { continue }
-        let registrations = client.subscriptions.clone()
+    for i in 0..service.clients.len() {
+        if service.clients[i].closed { continue }
+        let registrations = service.clients[i].subscriptions.clone()
         for entry in registrations {
             if entry.stream != .Environment { continue }
-            if (try client.streams.update_environment(entry.id, change)).is_err() {
-                client.closed = true
+            if (try service.clients[i].streams.update_environment(entry.id, change)).is_err() {
+                service.clients[i].closed = true
                 break
             }
         }
+        sync_client_signal(service.clients[i])
     }
 }
 
@@ -39,7 +40,7 @@ priv fn settings_changed(mut service: Service, body: raktar_messages.CommandBody
     needs { std.sys.Clock } fails { raktar_wire.ErrorPayload } {
     match body {
         .SaveServerSettings(_) | .ResetServerSettings => {
-            let data = environment_data(service)?
+            let data = environment_data(mut service)?
             announce(mut service, .Settings { settings: data.server_settings, profile: data.environment_profile })
             if body is .ResetServerSettings {
                 announce(mut service, .Agent(data.local_agent_settings))
@@ -47,11 +48,11 @@ priv fn settings_changed(mut service: Service, body: raktar_messages.CommandBody
             }
         },
         .SaveKeyboardBinding { .. } | .ResetKeyboardBinding { .. } => {
-            let bindings = projections(service)?.bindings
+            let bindings = projections(mut service)?.bindings
             announce(mut service, .Bindings(move bindings))
         },
         .SaveProviderConfig(_) => {
-            let config = local_config(projections(service)?)
+            let config = local_config(projections(mut service)?)
             announce(mut service, .Agent(move config))
         },
         _ => (),

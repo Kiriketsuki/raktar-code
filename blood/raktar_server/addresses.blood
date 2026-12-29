@@ -17,9 +17,9 @@ priv fn addresses(launch: raktar_runtime.Launch) -> Vec<raktar_streams.ReportedA
     AddressLookup.reported(launch.port.to_u16())
 }
 
-priv fn watch_environment(service: Service, mut client: Client, frame: raktar_wire.Envelope, id: str, snapshot: str)
+priv fn watch_environment(mut service: Service, mut client: Client, frame: raktar_wire.Envelope, id: str, snapshot: str)
     needs { std.sys.Clock, AddressLookup } fails { raktar_wire.ErrorPayload } {
-    let data = environment_data(service)?
+    let data = environment_data(mut service)?
     data.reported_addresses = .Some(addresses(service.launch))
     client.streams.subscribe_environment(frame, client.grant.scopes, snapshot, data)?
     client.streams.resolve_addresses(id, addresses(service.launch))?

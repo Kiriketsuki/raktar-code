@@ -184,3 +184,43 @@ test "record_and_change_decoders_check_types_and_versions_before_use" {
     let delete = r#"{"schema_version":2,"payload":{"op":"delete","kind":"run","key":" "}}"#
     assert (try decode_change(delete)) is .Err(.InvalidField("key"))
 }
+
+test "validate_record_matches_encode_record_without_serialization" {
+    validate_record(.Project(project_record()))?
+    validate_record(.Thread(thread_record()))?
+    validate_record(.Run(run_record()))?
+    validate_record(.Attempt(attempt_record()))?
+    validate_record(.ActivityItem(activity_record()))?
+    validate_record(.Request(request_record()))?
+    let numbers = std.json.decode<std.json.Value>(r#"[-0, 42, 3.14, 1e+2, -2.5E-3]"#)?
+    let valid_item = ActivityItemRecord {
+        body: ActivityBody { label: "Numbers", output: numbers },
+        item_type: .OtherToolCall, ..activity_record()
+    }
+    validate_activity_item(valid_item)?
+    validate_record(.ActivityItem(valid_item))?
+    let bad_run = RunRecord { stopped_by: .Some(.Person), stop_reason: .Some("why"), ..run_record() }
+    assert (try validate_record(.Run(bad_run))) is .Err(.InvalidField(_))
+    let deep = std.json.decode<std.json.Value>(nested_object(std.json.MAX_DEPTH - 2))?
+    let deep_item = ActivityItemRecord {
+        body: ActivityBody { label: "Deep", detail: deep },
+        item_type: .OtherToolCall, ..activity_record()
+    }
+    assert (try validate_activity_item(deep_item)) is .Err(.MalformedJson)
+    assert (try validate_record(.ActivityItem(deep_item))) is .Err(.MalformedJson)
+    let bad_num = ActivityItemRecord {
+        body: ActivityBody { label: "Bad", output: .Number(std.json.Number { text: "null" }) },
+        item_type: .OtherToolCall, ..activity_record()
+    }
+    assert (try validate_activity_item(bad_num)) is .Err(.InvalidShape)
+    let spaced_num = ActivityItemRecord {
+        body: ActivityBody { label: "Spaced", output: .Number(std.json.Number { text: " 1" }) },
+        item_type: .OtherToolCall, ..activity_record()
+    }
+    assert (try validate_activity_item(spaced_num)) is .Err(.InvalidShape)
+    let junk_num = ActivityItemRecord {
+        body: ActivityBody { label: "Junk", output: .Number(std.json.Number { text: "1x" }) },
+        item_type: .OtherToolCall, ..activity_record()
+    }
+    assert (try validate_activity_item(junk_num)) is .Err(.MalformedJson)
+}

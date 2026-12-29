@@ -1,0 +1,597 @@
+namespace raktar_ui_access
+
+priv fn submit_route(mut state: AccessPages, src: AccessSource, code: str = EXAMPLE_CODE,
+    host: str = "work.ts.net") -> AccessEffect {
+    if missing(state, .AddRoute("lab")) { local_action(mut state, src, .Routes("lab")) }
+    local_action(mut state, src, .AddRoute("lab"))
+    state.edit(src, .Primary, host)
+    state.edit(src, .Code, code)
+    let read = start(mut state, src, .Submit)
+    let .Some(call) = state.reply(src, read.ticket, .Card("lab")) else {
+        assert false
+        return read
+    }
+    call.clone()
+}
+
+priv fn add_route(mut state: AccessPages, src: AccessSource, code: str = EXAMPLE_CODE,
+    host: str = "work.ts.net") {
+    let call = submit_route(mut state, src, code, host)
+    expect_notice(state.reply(src, call.ticket, .Done), "one more way")
+}
+
+priv fn show_details(mut state: AccessPages, mut src: AccessSource, message: str) {
+    src.entries[0].machine.connection = .Failed
+    src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+        reason: .Rejected, safe_message: .Some(message.clone()), app_version: .Some("0.2.0"),
+    })
+    state.refresh(src)
+    local_action(mut state, src, .Details("lab"))
+}
+
+priv fn copied_details(mut state: AccessPages, src: AccessSource) -> str {
+    let effect = start(mut state, src, .CopyDetails("lab"))
+    let .Copy { text, .. } = effect.intent else {
+        assert false
+        return ""
+    }
+    assert state.reply(src, effect.ticket, .Done) is .None
+    text.clone()
+}
+
+test "a connected environment row hides a submitted code embedded in its name" {
+    let src = fixture(.Environments)
+    src.entries[0].machine.display_name = "North${EXAMPLE_CODE}South"
+    let state = opened(src)
+    add_route(mut state, src)
+    assert !displayed(state, EXAMPLE_CODE) && displayed(state, "Connected")
+    assert !saved_rows(state, src)[0].title.contains(EXAMPLE_CODE)
+    assert src.entries[0].machine.display_name == "North${EXAMPLE_CODE}South"
+}
+
+test "details hide an unmarked submitted code inside a diagnostic word" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src)
+    show_details(mut state, mut src, "Read prefix${EXAMPLE_CODE}suffix.")
+    assert displayed(state, "0.2.0") && !displayed(state, EXAMPLE_CODE)
+}
+
+test "copy details omits a submitted code in a diagnostic without losing the environment name" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src)
+    show_details(mut state, mut src, "Read prefix${EXAMPLE_CODE}suffix.")
+    let text = copied_details(mut state, src)
+    assert !text.contains(EXAMPLE_CODE) && text.contains("Laboratory") && text.contains("0.2.0")
+}
+
+test "the name in copied details uses the same filter as the route notice" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src)
+    src.entries[0].machine.display_name = "North${EXAMPLE_CODE}South"
+    show_details(mut state, mut src, "TLS handshake failed.")
+    let text = copied_details(mut state, src)
+    assert !text.contains(EXAMPLE_CODE) && !displayed(state, EXAMPLE_CODE)
+    assert displayed(state, "TLS handshake failed.") && text.contains("TLS handshake failed.")
+}
+
+test "uppercase and repeated spaces in ordinary diagnostics survive the display and copy" {
+    for message in ["TLS handshake failed.", "TLS HANDSHAKE FAILED.", "TLS  handshake  failed.",
+        "TLS  HANDSHAKE  FAILED.", "Shared Server East"] {
+        let src = fixture(.Environments)
+        src.entries[0].machine.display_name = "Shared Server East"
+        let state = opened(src)
+        add_route(mut state, src)
+        show_details(mut state, mut src, message)
+        let copy = copied_details(mut state, src)
+        assert displayed(state, message) && copy.contains(message)
+        assert copy.contains("Shared Server East") && displayed(state, "Shared Server East")
+    }
+}
+
+test "the public filter preserves uppercase and repeated spaces in a route notice" {
+    for name in ["SHARED SERVER EAST", "Shared  Server  East", "TLS HANDSHAKE FAILED."] {
+        assert route_notice(name, EXAMPLE_CODE).contains(name)
+    }
+}
+
+test "a later route does not forget an earlier code or its mixed separators" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src, "abcd-2345 efgh")
+    src.entries[0].machine.display_name = "North${EXAMPLE_CODE}South"
+    state.refresh(src)
+    add_route(mut state, src, "jklm 6789 pqrs", "second.ts.net")
+    let gap = std.text.from_scalar(0x00a0)
+    src.entries[0].machine.display_name = "NorthabCd${gap}23-45eFghSouth"
+    show_details(mut state, mut src, "Read prefixJkLm6789PqRsSuffix.")
+    let copy = copied_details(mut state, src)
+    assert !copy.contains("23-45") && !copy.contains("6789")
+    assert !displayed(state, "23-45") && !displayed(state, "6789")
+}
+
+test "a submitted code stays private after a failed join or a dismissed dialog" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    let call = submit_route(mut state, src)
+    local_action(mut state, src, .Cancel)
+    expect_notice(state.reply(src, call.ticket, .Failed(.Denied)), "permission")
+    show_details(mut state, mut src, "Read prefix${EXAMPLE_CODE}suffix.")
+    assert !copied_details(mut state, src).contains(EXAMPLE_CODE) && !displayed(state, EXAMPLE_CODE)
+}
+
+test "a created code remains private outside its share view" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    assert displayed(state, EXAMPLE_CODE) && available(state, .CopyCode("new"))
+    src.page = .Environments
+    src.entries[0].machine.display_name = "North${EXAMPLE_CODE}South"
+    show_details(mut state, mut src, "Read prefix${EXAMPLE_CODE}suffix.")
+    assert state.page.code("new", src.local) is .None
+    assert !displayed(state, EXAMPLE_CODE) && !copied_details(mut state, src).contains(EXAMPLE_CODE)
+    src.page = .Access
+    publish(mut state, mut src, [invitation("new")])
+    local_action(mut state, src, .Lists)
+    assert missing(state, .CopyCode("new")) && !displayed(state, EXAMPLE_CODE)
+}
+
+test "a code that resembles a phrase stays private in later diagnostics" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src, "shared-server")
+    show_details(mut state, mut src, "Check Shared Server East.")
+    let copy = copied_details(mut state, src)
+    assert !copy.contains("Shared Server") && !displayed(state, "Shared Server")
+}
+
+test "a submitted code cannot enter version facts or a route subtitle" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src)
+    src.entries[0].routes = [raktar_view.RouteEntry { address: "https://north${EXAMPLE_CODE}south.example", kind: .Public }]
+    src.entries[0].machine.connection = .Failed
+    src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+        reason: .Rejected, app_version: .Some("v${EXAMPLE_CODE}release"),
+        server_version: .Some("build${EXAMPLE_CODE}next"), safe_message: .Some("TLS handshake failed."),
+    })
+    state.refresh(src)
+    local_action(mut state, src, .Details("lab"))
+    let copy = copied_details(mut state, src)
+    assert !displayed(state, EXAMPLE_CODE) && !copy.contains(EXAMPLE_CODE) && copy.contains("TLS handshake failed.")
+}
+
+test "the access picker and session labels cannot repeat a submitted code" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src)
+    src.page = .Access
+    src.entries[0].machine.display_name = "North${EXAMPLE_CODE}South"
+    src.stream.sessions = [session("guest")]
+    src.stream.sessions[0].record.label = "My${EXAMPLE_CODE}session"
+    src.stream.sessions[0].device = "Device${EXAMPLE_CODE}Name"
+    let record = invitation("active")
+    record.label = "Label${EXAMPLE_CODE}Text"
+    publish(mut state, mut src, [record])
+    local_action(mut state, src, .Lists)
+    assert !displayed(state, EXAMPLE_CODE)
+    assert available(state, .Pick("lab")) && available(state, .RevokeSession("guest"))
+    assert available(state, .RevokeInvite("active"))
+}
+
+test "rename and removal never prefill a name that contains a submitted code" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src)
+    src.entries[0].machine.display_name = "North${EXAMPLE_CODE}South"
+    state.refresh(src)
+    local_action(mut state, src, .Menu("lab"))
+    local_action(mut state, src, .Rename("lab"))
+    assert !state.form.primary.value.contains(EXAMPLE_CODE) && !available(state, .Submit)
+    state.edit(src, .Primary, "Science lab")
+    assert available(state, .Submit)
+    local_action(mut state, src, .Cancel)
+    local_action(mut state, src, .Menu("lab"))
+    local_action(mut state, src, .Remove("lab"))
+    assert !displayed(state, EXAMPLE_CODE) && available(state, .Submit)
+}
+
+test "an address that embeds an earlier code cannot become the next share link" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src)
+    src.page = .Access
+    src.exposure.addresses = [raktar_view.ReachableAddress {
+        kind: .LocalNetwork, address: "http://north${EXAMPLE_CODE}south.local:4300",
+    }]
+    state.refresh(src)
+    assert !displayed(state, "2345")
+    let ticket = start_create(mut state, src)
+    let result = state.reply(src, ticket, .Created { record: invitation("second"), code: "JKLM6789PQRS" })
+    assert result is .None && !displayed(state, "2345")
+    assert available(state, .CopyCode("second")) && missing(state, .CopyLink("second"))
+}
+
+test "a submitted code from Add environment stays private before the card reply" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "other.ts.net/join#code=$EXAMPLE_CODE", "")
+    let read = start(mut state, src, .Submit)
+    local_action(mut state, src, .Cancel)
+    show_details(mut state, mut src, "Read prefix${EXAMPLE_CODE}suffix.")
+    assert !copied_details(mut state, src).contains(EXAMPLE_CODE)
+    expect_notice(state.reply(src, read.ticket, .Failed(.Timeout)), "answered")
+    assert !displayed(state, EXAMPLE_CODE)
+}
+
+test "a fresh window keeps ordinary words that matched a code in a different window" {
+    let src = fixture(.Environments)
+    let first = opened(src)
+    add_route(mut first, src, "shared-server")
+    let second = opened(src)
+    show_details(mut second, mut src, "Shared Server East")
+    assert displayed(second, "Shared Server East")
+    assert copied_details(mut second, src).contains("Shared Server East")
+}
+
+priv fn cancel_rejected_join(mut state: AccessPages, mut src: AccessSource, reason: str) {
+    expect_notice(act(mut state, src, .Submit), reason)
+    assert state.modal() && state.pending.is_empty()
+    local_action(mut state, src, .Cancel)
+    src.entries[0].machine.display_name = "North${EXAMPLE_CODE}South"
+    show_details(mut state, mut src, "Read prefix${EXAMPLE_CODE}suffix.")
+    let copy = copied_details(mut state, src)
+    assert !copy.contains(EXAMPLE_CODE) && !displayed(state, EXAMPLE_CODE)
+    assert !saved_rows(state, src)[0].title.contains(EXAMPLE_CODE) && copy.contains("0.2.0")
+}
+
+test "a local address error still protects the submitted code after cancel" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add(mut state, src, "bad host", "abCd 23-45 eFGh")
+    cancel_rejected_join(mut state, mut src, "address")
+}
+
+test "a rejected route protects its code when secure storage is unavailable" {
+    let src = fixture(.Environments)
+    src.secure_storage = false
+    let state = opened(src)
+    local_action(mut state, src, .Routes("lab"))
+    local_action(mut state, src, .AddRoute("lab"))
+    state.edit(src, .Primary, "work.ts.net/join#code=$EXAMPLE_CODE")
+    cancel_rejected_join(mut state, mut src, "cannot save")
+}
+
+test "an invitation fragment with an invalid host still protects the submitted code" {
+    for link in ["bad host/join#code=$EXAMPLE_CODE", "bad host/join#$EXAMPLE_CODE"] {
+        let src = fixture(.Environments)
+        let state = opened(src)
+        add(mut state, src, link, "")
+        cancel_rejected_join(mut state, mut src, "address")
+    }
+}
+
+priv fn rename_during_create(mut state: AccessPages, mut src: AccessSource) -> u64 {
+    let ticket = start_create(mut state, src)
+    src.local.scopes = .Some(["sessions-read", "settings-update"])
+    src.local.display_name = "North${EXAMPLE_CODE}South"
+    state.refresh(src)
+    assert !state.modal()
+    local_action(mut state, src, .Menu("here"))
+    local_action(mut state, src, .Rename("here"))
+    assert state.form.primary.value == src.local.display_name
+    ticket
+}
+
+priv fn late_code(mut state: AccessPages, src: AccessSource, ticket: u64) {
+    let result = state.reply(src, ticket, .Created { record: invitation("late"), code: EXAMPLE_CODE })
+    assert result is .None && state.form.opener == .Rename("here")
+    assert !displayed(state, EXAMPLE_CODE) && missing(state, .CopyCode("late"))
+}
+
+priv fn paste_primary(mut state: AccessPages, src: AccessSource, text: str) {
+    let change = ui.FieldChange { operation: .Paste, selection: state.form.primary.selection, text: text.clone() }
+    let revision = state.revision
+    assert state.handle(src, .Edit { revision, field: .Primary, change }) is .None
+    assert state.form.primary.value == text
+}
+
+test "a late create reply clears a code from an open rename prefill" {
+    let src = fixture()
+    let state = opened(src)
+    let ticket = rename_during_create(mut state, mut src)
+    late_code(mut state, src, ticket)
+    assert !state.form.primary.value.contains(EXAMPLE_CODE) && !available(state, .Submit)
+    paste_primary(mut state, src, "Field office")
+    assert available(state, .Submit)
+}
+
+test "a late create reply leaves the replacement name in the rename field" {
+    let src = fixture()
+    let state = opened(src)
+    let ticket = rename_during_create(mut state, mut src)
+    paste_primary(mut state, src, "Field office")
+    late_code(mut state, src, ticket)
+    assert state.form.primary.value == "Field office" && available(state, .Submit)
+}
+
+test "an invitation label with an embedded known code cannot leave the form" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    local_action(mut state, src, .Create)
+    paste_primary(mut state, src, "Tablet abCd-23 45-eFgh North")
+    assert act(mut state, src, .Submit) is .None && state.pending.is_empty()
+    assert !available(state, .Submit) && displayed(state, "invitation code")
+    state.edit(src, .Primary, "Tablet North")
+    assert available(state, .Submit) && !displayed(state, "invitation code")
+    let _ = start(mut state, src, .Submit)
+}
+
+test "a display name with an embedded known code cannot leave the form" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src)
+    local_action(mut state, src, .Menu("lab"))
+    local_action(mut state, src, .Rename("lab"))
+    paste_primary(mut state, src, "North${EXAMPLE_CODE}South")
+    assert act(mut state, src, .Submit) is .None && state.pending.is_empty()
+    assert !available(state, .Submit) && displayed(state, "invitation code")
+    state.edit(src, .Primary, "North field office")
+    assert available(state, .Submit) && !displayed(state, "invitation code")
+    let _ = start(mut state, src, .Submit)
+}
+
+test "ordinary names remain visible in the row and both name dialogs" {
+    for name in ["Headquarters", "Server East 23", "Server East 234", "Shared Server East"] {
+        let src = fixture(.Environments)
+        src.entries[0].machine.display_name = name.clone()
+        let state = opened(src)
+        assert displayed(state, name)
+        local_action(mut state, src, .Menu("lab"))
+        local_action(mut state, src, .Rename("lab"))
+        assert state.form.primary.value == name && !available(state, .Submit)
+        local_action(mut state, src, .Cancel)
+        local_action(mut state, src, .Menu("lab"))
+        local_action(mut state, src, .Remove("lab"))
+        assert displayed(state, name)
+    }
+}
+
+test "ordinary names and byte counts stay in notices and in copied details" {
+    for name in ["Headquarters", "Server East 23", "Server East 234"] {
+        assert route_notice(name, EXAMPLE_CODE).contains(name)
+        let src = fixture(.Environments)
+        src.entries[0].machine.display_name = name.clone()
+        let state = opened(src)
+        show_details(mut state, mut src, "Server sent 42 bytes.")
+        let copy = copied_details(mut state, src)
+        assert displayed(state, name) && copy.contains(name)
+        assert displayed(state, "Server sent 42 bytes.") && copy.contains("Server sent 42 bytes.")
+    }
+}
+
+test "short numbers in sentences do not change what the page can display" {
+    for text in ["Server East 23", "Server sent 42 bytes.", "Server sent 142 bytes.", "Server  sent  42 bytes.",
+        "HEADQUARTERS", "Headquarters", "headquarters", "Shared Server East", "TLS  HANDSHAKE  FAILED.",
+        "West Data Desk", "EAST DESK NAME", "west data desk", "East Data 2345", "Server rack 23"] {
+        assert public_fact(.Some(text.clone())) == .Some(text.clone())
+    }
+}
+
+test "a numbered hostname remains visible in the route list and removal dialog" {
+    let address = "https://server-east-23.lan"
+    let src = fixture(.Environments)
+    src.entries[0].routes[0].address = address.clone()
+    let state = opened(src)
+    local_action(mut state, src, .Routes("lab"))
+    assert displayed(state, address)
+    local_action(mut state, src, .RemoveRoute { id: "lab", address: address.clone() })
+    assert state.modal() && displayed(state, address)
+    assert available(state, .Submit)
+}
+
+test "a known code still overrides an ordinary name or a numbered hostname" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src, "headquarters")
+    add_route(mut state, src, "server-east-23", "second.ts.net")
+    assert public_text(state, "Headquarters").is_empty()
+    assert public_text(state, "https://server-east-23.lan").is_empty()
+    assert public_text(state, "Server East 23").is_empty()
+}
+
+test "the public filter keeps host labels that look like groups of code symbols" {
+    for origin in ["https://server-east-23.lan", "https://west-data-desk.lan", "https://servereast23.lan",
+        "http://rack-2345-west.lan:4300", "https://headquarters.net", "https://north-read-2345-keys-south.lan"] {
+        assert public_fact(.Some(origin.clone())) == .Some(origin.clone())
+    }
+}
+
+test "a late code blocks a matching typed rename without replacing the draft" {
+    let src = fixture()
+    let state = opened(src)
+    let ticket = rename_during_create(mut state, mut src)
+    state.edit(src, .Primary, "My${EXAMPLE_CODE}desk")
+    late_code(mut state, src, ticket)
+    assert state.form.primary.value == "My${EXAMPLE_CODE}desk"
+    assert act(mut state, src, .Submit) is .None && !available(state, .Submit)
+}
+
+test "a short measurement between two words stays in the details" {
+    for message in ["West 42 ms late.", "East  23  ms  late.", "East 42-ms late."] {
+        let src = fixture(.Environments)
+        let state = opened(src)
+        show_details(mut state, mut src, message)
+        assert displayed(state, message) && copied_details(mut state, src).contains(message)
+    }
+}
+
+test "the intent builder also rejects known codes in both kinds of name" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    local_action(mut state, src, .Create)
+    state.edit(src, .Primary, EXAMPLE_CODE)
+    assert submit_intent(state, src, "here") is .None
+    local_action(mut state, src, .Cancel)
+    local_action(mut state, src, .Menu("here"))
+    local_action(mut state, src, .Rename("here"))
+    state.edit(src, .Primary, "Remote abcd 2345 efgh user")
+    assert submit_intent(state, src, "here") is .None
+}
+
+test "the rename scene keeps focus and replaces a private prefill before Enter" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 360.0, 360.0)
+    defer scene.close()
+    let app = Demo { source: fixture() }
+    render(mut scene, mut app)
+    let ticket = rename_during_create(mut app.state, mut app.source)
+    render(mut scene, mut app)
+    let name = target(app, .Field(.Primary))
+    assert scene.focused() == name
+    late_code(mut app.state, app.source, ticket)
+    render(mut scene, mut app)
+    assert scene.focused() == name && !scene.a11y.speak(name).contains(EXAMPLE_CODE)
+    assert !app.state.form.primary.value.contains(EXAMPLE_CODE)
+    key(mut scene, mut app, .Enter)
+    assert app.effects.is_empty()
+    send(mut scene, mut app, .Commit { text: "Office" })
+    key(mut scene, mut app, .Enter)
+    assert app.effects.len() == 1
+    assert app.effects[0].intent is .Dispatch(raktar_view.ServerCommand {
+        environment_id: "here", body: .SaveServerSettings { display_name: .Some("Office") },
+    })
+}
+
+test "an alphanumeric environment name stays in the row and the copied details" {
+    for name in ["ServerEast23", "ServerRack23", "SERVEREAST23", "servereast23", "West2345Data"] {
+        let src = fixture(.Environments)
+        src.entries[0].machine.display_name = name.clone()
+        let state = opened(src)
+        assert saved_rows(state, src)[0].title == name && displayed(state, name)
+        show_details(mut state, mut src, "TLS handshake failed.")
+        let text = copied_details(mut state, src)
+        assert displayed(state, name) && text.contains(name) && text.contains("TLS handshake failed.")
+    }
+}
+
+test "an unrelated invitation leaves numbered names in notices and Rename" {
+    for name in ["ServerEast23", "Server East 23", "Headquarters"] {
+        assert route_notice(name, EXAMPLE_CODE).contains(name)
+        let src = fixture(.Environments)
+        src.entries[0].machine.display_name = name.clone()
+        let state = opened(src)
+        add_route(mut state, src)
+        local_action(mut state, src, .Menu("lab"))
+        local_action(mut state, src, .Rename("lab"))
+        assert state.form.primary.value == name && !available(state, .Submit)
+    }
+}
+
+test "four digits between ordinary words stay in failure details and the copy" {
+    for message in ["Read 2345 keys.", "Status: sent 5678 data packets.", "Read  2345  keys.",
+        "READ 2345 KEYS.", "Status: SENT 5678 DATA packets.", "Server sent 42 bytes."] {
+        let src = fixture(.Environments)
+        let state = opened(src)
+        show_details(mut state, mut src, message)
+        assert displayed(state, message)
+        assert copied_details(mut state, src).contains(message)
+    }
+}
+
+test "ordinary identifiers and numbers stay in public text without a matching digest" {
+    let state = AccessPages.new()
+    remember_code(mut state, NEXT_CODE)
+    for text in ["ServerEast23", "Value (ServerEast23).", "Read 2345 keys", "read 2345 keys",
+        "WEST 2345 DATA", "Value read 2345 keys here", "Status: sent 5678 data packets.",
+        "ServerEast23 reported 2345 keys.", "https://server-east-23.lan", "https://read-2345-keys.lan",
+        "Headquarters", "Server East 23", "Server sent 42 bytes.", "TLS  handshake  failed."] {
+        assert public_text(state, text) == text
+    }
+}
+
+test "a matching digest protects ordinary identifiers and sentences in every case" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src, "server-east-23")
+    add_route(mut state, src, "read-2345-keys", "second.ts.net")
+    add_route(mut state, src, "sent-5678-data", "third.ts.net")
+    src.entries[0].machine.display_name = "ServerEast23"
+    show_details(mut state, mut src, "Read 2345 keys.")
+    let copy = copied_details(mut state, src)
+    assert !displayed(state, "ServerEast23") && !copy.contains("ServerEast23")
+    assert !displayed(state, "2345") && !copy.contains("2345")
+    assert public_text(state, "Status: sent 5678 data packets.").is_empty()
+    assert public_text(state, "https://server-east-23.lan").is_empty()
+}
+
+test "clear invitation tokens stay private without a digest" {
+    for text in ["Secret (abcd 2345 efgh).", "Token [ABCD-2345-EFGH]", "Value ABCD-2345-EFGH here",
+        "Invalid code=ABCD2345EFGH", "https://work.ts.net/join#code=ABCD2345EFGH"] {
+        assert public_fact(.Some(text.clone())) is .None
+    }
+}
+
+test "an address containing a known name cannot escape the join checks" {
+    let src = fixture(.Environments)
+    let state = opened(src)
+    add_route(mut state, src, "server-east-23")
+    add(mut state, src, "https://servereast23.lan", NEXT_CODE)
+    blocked_read(mut state, src)
+    state.edit(src, .Primary, "https://servereast24.lan")
+    let read = start(mut state, src, .Submit)
+    assert read.intent == .ReadEnvironmentCard("https://servereast24.lan")
+}
+
+test "a link in a diagnostic protects the same code in adjacent facts" {
+    for message in ["Read $LAN/join#code=$EXAMPLE_CODE", "Try $LAN/join#abcd-2345-efgh",
+        "Try ($LAN/join#code=$EXAMPLE_CODE). Check the address.", "Read #1 then $LAN/join#abcd-2345-efgh."] {
+        let src = fixture(.Environments)
+        src.entries[0].machine.connection = .Failed
+        src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+            reason: .Rejected, safe_message: .Some(message.clone()),
+            server_version: .Some("vAbcd-2345-EfghBuild"), app_version: .Some("0.2.0"),
+        })
+        let state = opened(src)
+        local_action(mut state, src, .Details("lab"))
+        let copy = copied_details(mut state, src)
+        assert !displayed(state, "2345") && !copy.contains("2345")
+        assert displayed(state, "0.2.0") && copy.contains("0.2.0")
+        assert state.known_secrets.is_empty()
+    }
+}
+
+test "a marked version protects a matching code in the diagnostic message" {
+    let src = fixture(.Environments)
+    src.entries[0].machine.connection = .Failed
+    src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+        reason: .Rejected, safe_message: .Some("Read 2345 keys."),
+        server_version: .Some("$LAN/join#code=READ2345KEYS"), app_version: .Some("0.2.0"),
+    })
+    let state = opened(src)
+    local_action(mut state, src, .Details("lab"))
+    let copy = copied_details(mut state, src)
+    assert !displayed(state, "2345") && !copy.contains("2345")
+    assert state.known_secrets.is_empty()
+}
+
+test "a longer field name ending in code cannot hide a normal identifier" {
+    for message in ["sitecode=ServerEast23", "Barcode=ServerEast23", "Host code=404",
+        "Status: sent 5678 data packets.", "Server (SERVEREAST23) replied."] {
+        assert public_fact(.Some(message.clone())) == .Some(message.clone())
+    }
+}
+
+test "a link does not register a prefix of a longer value as a code" {
+    for host in ["ServerEast234", "ServerEast23-4", "ServerEast23_West"] {
+        let failure = raktar_view.ConnectionFailure {
+            reason: .Rejected, safe_message: .Some("Try $LAN/join#code=$host."),
+            server_version: .Some("ServerEast23"),
+        }
+        let safe = public_failure(failure, Set.new<str>())
+        assert safe.safe_message is .None && safe.server_version == .Some("ServerEast23")
+    }
+}

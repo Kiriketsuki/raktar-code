@@ -24,16 +24,16 @@ priv fn current_turn(slot: RunSlot) -> raktar_messages.TurnState fails { Decisio
 pub fn workspace_ready(state: CoreState, run_id: str, input: DecisionFacts) -> DecisionOutcome fails { DecisionError } {
     let slot = run_for(state, run_id)?
     if slot.record.status != .Preparing { fail stale() }
-    let out = observing(state, input)?
     let thread = live_thread(state, slot.record.thread_id)?
     let attempt = current_attempt(slot)?
     let message = original_message(slot, input)?
+    let out = observing(state, input)?
     let run = slot.record
     run.status = .Starting
     emit(mut out, .RunStatusChanged(run.clone()), input.now)?
     update_status(mut out, thread.thread_id, input.now)?
     start_action(mut out, thread, run, attempt, message, input)?
-    if active_run(out.state, thread.thread_id) is .None { promote(mut out, thread.thread_id, input)? }
+    if !has_active_run(out.state, thread.thread_id) { promote(mut out, thread.thread_id, input)? }
     out
 }
 

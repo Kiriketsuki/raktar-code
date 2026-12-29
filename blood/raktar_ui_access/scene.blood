@@ -1,0 +1,224 @@
+namespace raktar_ui_access
+
+priv const GAP: f32 = raktar_ui_base.SPACE_MEDIUM
+priv const PAD: f32 = raktar_ui_base.SPACE_LARGE
+priv const SMALL: f32 = raktar_ui_base.SPACE_SMALL
+priv const PANEL_GUTTER: f32 = raktar_ui_base.SCROLLBAR_WIDTH + SMALL
+priv const ACTION_PAD: f32 = 28.0
+priv const SWITCH_ROOM: f32 = 48.0
+priv const ICON: f32 = 16.0
+priv const ICON_SCREEN: f32 = 11.0
+priv const ICON_FOOT: f32 = 2.0
+priv const ICON_BASE: f32 = 8.0
+
+priv fn text_style(kind: TextKind, p: raktar_ui_base.Palette, dim: bool) -> ui.Style {
+    let ink = match kind {
+        .Warning => p.warning, .Error => p.danger, .Good => p.success, .Muted => p.muted, _ => p.text,
+    }
+    let size: raktar_ui_base.TypeSize = match kind {
+        .Heading => .Heading, .Code => .Code, .Muted => .Caption, _ => .Body,
+    }
+    ui.Style { color: .Some(raktar_ui_base.color(if dim { p.muted } else { ink })), font: raktar_ui_base.font(size) }
+}
+
+priv fn label<Msg>(mut v: ui.View<Msg>, key: str, text: str, kind: TextKind, p: raktar_ui_base.Palette, dim: bool = false) {
+    v.text_box(key, text, .Fill, .Hug, v.style(text_style(kind, p, dim)))
+    if kind == .Heading { v.describe_heading() }
+}
+
+priv fn environment_icon<Msg>(mut v: ui.View<Msg>, p: raktar_ui_base.Palette, dim: bool) {
+    let ink = raktar_ui_base.color(if dim { p.muted } else { p.info })
+    let edge = v.style(ui.Style { border: .Some(ink), border_w: 1.5, radius: 2.0 })
+    let base = v.style(ui.Style { bg: .Some(ink), radius: 1.0 })
+    v.col("icon", ui.Box { w: .Fixed(ICON), align: .Center, gap: 2.0 }) { mut v =>
+        v.decorative()
+        v.rect("screen", ui.Box { style: edge, h: .Fixed(ICON_SCREEN) })
+        v.rect("base", ui.Box { style: base, w: .Fixed(ICON_BASE), h: .Fixed(ICON_FOOT) })
+    }
+}
+
+priv fn field<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, item: Control, state: AccessPages,
+    p: raktar_ui_base.Palette, send: fn(AccessEvent) -> Msg) {
+    let .Field(which) = item.action else { return }
+    let id = v.scope_id().child(key)
+    let revision = state.revision
+    let style = v.style(ui.Style {
+        font: raktar_ui_base.font(.Body), color: .Some(raktar_ui_base.color(p.text)),
+        border: .Some(raktar_ui_base.color(p.border)), border_w: 1.0,
+        bg: .Some(raktar_ui_base.color(p.raised)), radius: raktar_ui_base.RADIUS_CONTROL,
+        pad: ui.Insets.xy(GAP, SMALL), focus_for: id, opacity: if item.disabled { 0.55 } else { 1.0 },
+    })
+    let spec = ui.FieldSpec { style, h: .Fixed(raktar_ui_base.CONTROL_HEIGHT) }
+    if which == .Primary {
+        v.text_field(key, item.label, state.form.primary, spec,
+            |move change| send(.Edit { revision, field: which, change: move change }))
+    } else {
+        v.text_field(key, item.label, state.form.code, spec,
+            |move change| send(.Edit { revision, field: which, change: move change }))
+    }
+    if item.disabled { v.describe(ui.DISABLED, "") }
+    v.on_input(|move event| {
+        if event.kind is .Key { key: .Enter, repeat } && event.mods == (ui.Mods {}) {
+            if repeat { return .Take }
+            return .Send(send(.Activate { revision, action: .Submit }))
+        }
+        .Pass
+    })
+}
+
+priv fn selection<Msg>(mut v: ui.View<Msg>, key: str, item: Control, p: raktar_ui_base.Palette, move msg: Msg) {
+    let check = item.shape == .Check
+    let mark = if check {
+        if item.checked { "[x]" } else { "[ ]" }
+    } else if item.checked { "(•)" } else { "( )" }
+    let flags = if check {
+        if item.checked { ui.CHECKED } else { 0u8 }
+    } else if item.checked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    let style = v.style(ui.Style {
+        font: raktar_ui_base.font(.Body), color: .Some(raktar_ui_base.color(p.text)),
+        bg: .Some(raktar_ui_base.color(if item.checked { p.selected } else { p.raised })),
+        border_w: 1.0, border: .Some(raktar_ui_base.color(if item.checked { p.focus } else { p.border })),
+        hover_bg: .Some(raktar_ui_base.color(p.hover)), pressed_bg: .Some(raktar_ui_base.color(p.pressed)),
+        pad: ui.Insets.all(GAP), radius: raktar_ui_base.RADIUS_CONTROL,
+        focus_for: v.scope_id().child(key), opacity: if item.disabled { 0.55 } else { 1.0 },
+    })
+    v.button_box(key, "$mark  ${item.label}", .Fill, .Hug, style, move msg)
+    v.describe(if item.disabled { flags | ui.DISABLED } else { flags }, "")
+}
+
+priv fn item_keys<Msg: std.Storable>(mut v: ui.View<Msg>, item: Control, id: ui.Id, area: ui.Id,
+    stops: Vec<Stop>, state: AccessPages, send: fn(AccessEvent) -> Msg) {
+    let revision = state.revision
+    let links = tab_neighbors(stops, id, state.modal())
+    raktar_ui_base.tab_links(mut v, links, |next| send(.Focus { revision, id: next }))
+    if item.shape == .Field {
+        v.on_key(.PageUp, ui.Mods {}, send(.Scroll(raktar_ui_base.ScrollRequest { area, step: .PageUp })))
+        v.on_key(.PageDown, ui.Mods {}, send(.Scroll(raktar_ui_base.ScrollRequest { area, step: .PageDown })))
+    } else {
+        raktar_ui_base.scroll_keys(mut v, area, |request| send(.Scroll(request)))
+    }
+}
+
+priv fn draw_items<Msg: std.Storable>(mut v: ui.View<Msg>, line: Line, state: AccessPages, p: raktar_ui_base.Palette,
+    stops: Vec<Stop>, area: ui.Id, fill: bool, send: fn(AccessEvent) -> Msg) {
+    for i in 0..line.items.len() {
+        let item = line.items[i]
+        let key = "item-$i"
+        let id = control_id(v.scope_id(), i, item)
+        let msg = send(.Activate { revision: state.revision, action: item.action.clone() })
+        match item.shape {
+            .Field => field(mut v, key, item, state, p, send),
+            .Switch => {
+                let enabled: raktar_ui_base.Availability = if item.disabled { .Disabled } else { .Enabled }
+                raktar_ui_base.toggle(mut v, key, item.label, item.checked, p, move msg, enabled)
+            },
+            .Check | .Radio => selection(mut v, key, item, p, move msg),
+            .Button | .Hint => {
+                let style = raktar_ui_base.Button { kind: item.kind, disabled: item.disabled, fill }
+                raktar_ui_base.button(mut v, key, item.label, p, move msg, style)
+                if !item.hint.is_empty() { v.describe(0u8, item.hint) }
+            },
+        }
+        if !item.disabled { item_keys(mut v, item, id, area, stops, state, send) }
+    }
+}
+
+priv fn action_width<Msg>(mut v: ui.View<Msg>, line: Line) -> f32 {
+    let required: f32 = 0.0
+    for item in line.items {
+        if required > 0.0 { required += GAP }
+        if item.shape == .Switch { required += SWITCH_ROOM }
+        else { required += v.measure_text(item.label, raktar_ui_base.font(.Body)) + ACTION_PAD }
+    }
+    required
+}
+
+priv fn line_view<Msg: std.Storable>(mut v: ui.View<Msg>, line: Line, width: f32, state: AccessPages,
+    p: raktar_ui_base.Palette, stops: Vec<Stop>, area: ui.Id, dim: bool, send: fn(AccessEvent) -> Msg) {
+    if line.items.is_empty() {
+        label(mut v, line.key, line.text, line.kind, p, dim)
+        return
+    }
+    let stack = line.items[0].shape is .Field | .Check | .Radio || action_width(mut v, line) > width
+    if stack {
+        v.col(line.key, ui.Box { gap: GAP }) { mut v =>
+            draw_items(mut v, line, state, p, stops, area, true, send)
+        }
+    } else {
+        v.row(line.key, ui.Box { gap: GAP, align: .Center }) { mut v =>
+            draw_items(mut v, line, state, p, stops, area, false, send)
+        }
+    }
+}
+
+priv fn panel_title<Msg>(mut v: ui.View<Msg>, panel: Panel, p: raktar_ui_base.Palette) {
+    if panel.icon { environment_icon(mut v, p, panel.dimmed) }
+    label(mut v, "title", panel.title, .Heading, p, panel.dimmed)
+}
+
+priv fn panel_body<Msg: std.Storable>(mut v: ui.View<Msg>, panel: Panel, room: f32, state: AccessPages,
+    p: raktar_ui_base.Palette, stops: Vec<Stop>, area: ui.Id, send: fn(AccessEvent) -> Msg) {
+    let start = 0u64
+    if !panel.title.is_empty() {
+        let header = !panel.lines.is_empty() && header_line(panel, panel.lines[0])
+        let need = v.measure_text(panel.title, raktar_ui_base.font(.Heading)) + ICON + PAD + GAP
+        let inline = header && action_width(mut v, panel.lines[0]) + need <= room
+        if inline {
+            v.row("heading", ui.Box { gap: GAP, align: .Center }) { mut v =>
+                panel_title(mut v, panel, p)
+                v.row(panel.lines[0].key, ui.Box { w: .Hug, gap: GAP, align: .Center }) { mut v =>
+                    draw_items(mut v, panel.lines[0], state, p, stops, area, false, send)
+                }
+            }
+        } else {
+            v.col("heading", ui.Box { gap: GAP }) { mut v =>
+                v.row("name", ui.Box { gap: GAP, align: .Center }) { mut v => panel_title(mut v, panel, p) }
+                if header { line_view(mut v, panel.lines[0], room, state, p, stops, area, false, send) }
+            }
+        }
+        if header { start = 1 }
+    }
+    for i in start..panel.lines.len() {
+        let line = panel.lines[i]
+        let dim = panel.dimmed && (line.key == "connection" || line.key == "subtitle")
+        line_view(mut v, line, room, state, p, stops, area, dim, send)
+    }
+}
+
+priv fn draw_panels<Msg: std.Storable>(mut v: ui.View<Msg>, state: AccessPages, width: f32,
+    p: raktar_ui_base.Palette, stops: Vec<Stop>, area: ui.Id, send: fn(AccessEvent) -> Msg) {
+    let style = v.style(ui.Style {
+        bg: .Some(raktar_ui_base.color(p.panel)), radius: raktar_ui_base.RADIUS_PANEL,
+        border: .Some(raktar_ui_base.color(p.border)), border_w: 1.0,
+    })
+    let box = ui.Box { style, gap: GAP, pad: ui.Insets.all(PAD) }
+    let room = ui.nonneg_f32(width - PANEL_GUTTER - PAD - PAD)
+    for panel in state.panels {
+        let id = panel.key
+        if !panel.section.is_empty() { label(mut v, "section-$id", panel.section, .Heading, p) }
+        v.col(id, box) { mut v =>
+            panel_body(mut v, panel, room, state, p, stops, area, send)
+        }
+        v.spacer("gap-$id", .Fixed(0.0), .Fixed(GAP))
+    }
+}
+
+pub fn access_page<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: AccessPages, width: f32,
+    p: raktar_ui_base.Palette, send: fn(AccessEvent) -> Msg) {
+    if state.panels.is_empty() { return }
+    v.stack(key, ui.Box.fill()) { mut v =>
+        let root = v.scope_id()
+        let name = scroll_key(state)
+        let area = root.child(name)
+        let stops = ordered_stops(state, root)
+        if state.modal() { v.describe_dialog() }
+        if state.modal() || !state.menu.is_empty() { v.key(.Escape, ui.Mods {}, send(.Escape(state.revision))) }
+        raktar_ui_base.scrollable(mut v, name, "Scroll settings", state.focus.metrics, p,
+            |request| send(.Scroll(request)), |mut body| {
+                draw_panels(mut body, state, width, p, stops, area, send)
+            })
+        if !state.focus.hint_text.is_empty() {
+            raktar_ui_base.tooltip(mut v, "hint", state.focus.hint_text, p, state.focus.anchor)
+        }
+    }
+}

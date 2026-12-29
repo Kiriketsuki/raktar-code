@@ -1,0 +1,206 @@
+namespace raktar_ui_access
+
+priv fn actions(mut panel: Panel, form: Form, label: str, valid: bool, danger: bool = false) {
+    let can_close = form.opener is .Add | .AddRoute(_) | .Rename(_)
+    note(mut panel, "error", form.error, .Error)
+    buttons(mut panel, "buttons", [
+        control(.Cancel, "Cancel", form.busy && !can_close),
+        control(.Submit, label, form.busy || !valid, if danger { .Danger } else { .Primary }),
+    ])
+}
+
+priv fn add_form(form: Form) -> Panel {
+    let route = form.opener is .AddRoute(_)
+    let title = if route { "Add route" } else { "Add environment" }
+    let panel = Panel { key: "join", title: title.clone() }
+    if route {
+        note(mut panel, "detail", "Connect to this machine at another address, such as a tailnet name. The app adds a route without a second environment.")
+    }
+    form_field(mut panel, .Primary, "Address or invitation link", form.busy)
+    form_field(mut panel, .Code, "Invitation code", form.busy)
+    if warning_address(form.primary.value) { note(mut panel, "warning", raktar_view.PLAIN_WARNING, .Warning) }
+    actions(mut panel, form, if form.busy { "Connecting" } else { title.clone() }, true)
+    panel
+}
+
+priv fn safe_name(mut panel: Panel, state: AccessPages) -> bool {
+    if !contains_known(state.known_secrets, state.form.primary.value) { return true }
+    note(mut panel, "private", "Remove the invitation code before you continue.", .Error)
+    false
+}
+
+priv fn rename_form(state: AccessPages, machine: raktar_view.Environment) -> Panel {
+    let form = state.form
+    let panel = Panel { key: "rename", title: "Rename environment" }
+    form_field(mut panel, .Primary, "Display name", form.busy)
+    let safe = safe_name(mut panel, state)
+    let check = raktar_view.rename_environment(machine, form.primary.value, form.busy)
+    let reason = match check {
+        .NoScope => "Ask for settings-update permission to rename this environment.",
+        .Offline => "Connect to this environment before you rename it.",
+        .TooLong => "Use at most 64 UTF-16 units.",
+        .Busy | .Unchanged | .Ready(_) => "",
+    }
+    note(mut panel, "reason", reason, .Warning)
+    actions(mut panel, form, if form.busy { "Saving" } else { "Save" }, safe && check is .Ready(_))
+    panel
+}
+
+priv fn remove_form(form: Form, machine: raktar_view.Environment) -> Panel {
+    let panel = Panel { key: "remove", title: "Remove ${machine.display_name}?" }
+    note(mut panel, "detail", "This device forgets the credential, cached threads, drafts and unsent text. Switch the environment off to keep it.")
+    if machine.connection != .Connected {
+        note(mut panel, "offline", "The access session stays in the list on that machine until it ends.", .Warning)
+    }
+    actions(mut panel, form, "Remove", true, true)
+    panel
+}
+
+priv fn route_form(form: Form, route: raktar_view.RouteRow) -> Panel {
+    let panel = Panel { key: "remove-route", title: "Remove this route?" }
+    note(mut panel, "class", kind_name(route.kind))
+    note(mut panel, "address", route.address, .Code)
+    actions(mut panel, form, "Remove route", true, true)
+    panel
+}
+
+priv fn exposure_form(form: Form, question: raktar_view.ExposureConfirmation) -> Panel {
+    let name = if question.mode == .Network { "Network" } else { "Loopback" }
+    let panel = Panel { key: "change", title: "Use $name mode?" }
+    note(mut panel, "detail", question.message)
+    if question.plain_warning { note(mut panel, "warning", raktar_view.PLAIN_WARNING, .Warning) }
+    actions(mut panel, form, if form.busy { "Changing mode" } else { "Continue" }, true)
+    panel
+}
+
+priv fn permissions(mut panel: Panel, form: Form, machine: raktar_view.Environment) {
+    note(mut panel, "permissions", "Permissions", .Heading)
+    for preset in [raktar_view.InvitationPreset.ReadOnly, .Standard] {
+        let name = if preset == .ReadOnly { "Read only" } else { "Standard" }
+        button(mut panel, "preset-$name", control(.Preset(preset), name, form.busy))
+        note(mut panel, "preset-help-$name", raktar_view.preset_help(preset, machine), .Muted)
+    }
+    for scope in raktar_view.preset_scopes(.Standard, machine) {
+        let selected = form.grant.selected.contains(scope)
+        button(mut panel, "scope-$scope", choice(.Scope(scope.clone()), scope, .Check, selected, form.busy))
+        note(mut panel, "help-$scope", raktar_view.scope_help(scope), .Muted)
+        if scope == raktar_view.STATE_OPERATE && selected {
+            note(mut panel, "operate", raktar_view.OPERATE_WARNING, .Warning)
+        }
+        if scope == raktar_view.SESSIONS_MANAGE && selected {
+            note(mut panel, "manage", raktar_view.MANAGE_WARNING, .Warning)
+        }
+    }
+}
+
+priv fn create_form(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel {
+    let form = state.form
+    let panel = Panel { key: "create", title: "Create invitation" }
+    note(mut panel, "lifetime", "The code works once and expires in five minutes.", .Muted)
+    form_field(mut panel, .Primary, "Label (optional)", form.busy)
+    let safe = safe_name(mut panel, state)
+    let valid = valid_label(form.primary.value)
+    if !valid { note(mut panel, "label-error", "Use up to 256 UTF-16 units without control or direction marks.", .Error) }
+    permissions(mut panel, form, machine)
+    let options = form.grant.controls(machine, share_address(state, src, machine))
+    if options.empty { note(mut panel, "empty", "Select at least one permission.", .Warning) }
+    if options.plain_warning { note(mut panel, "plain", raktar_view.PLAIN_WARNING, .Warning) }
+    if machine.connection != .Connected { note(mut panel, "offline", "Connect to create an invitation.", .Warning) }
+    actions(mut panel, form, if form.busy { "Creating" } else { "Create" }, options.create && valid && safe)
+    panel
+}
+
+priv fn form_panels(state: AccessPages, src: AccessSource) -> Vec<Panel> {
+    let form = state.form
+    match form.opener {
+        .Add | .AddRoute(_) => return [add_form(form)],
+        .Rename(id) | .Remove(id) => {
+            let .Some(machine) = find_machine(src, id) else { return [] }
+            let safe = machine.clone()
+            safe.display_name = entry_name(state, src, id, machine.display_name)
+            if form.opener is .Rename(_) { return [rename_form(state, safe)] }
+            return [remove_form(form, safe)]
+        },
+        .RemoveRoute { id, address } => {
+            let .Some(route) = route_for(state, src, id, address) else { return [] }
+            let safe = route.clone()
+            safe.address = visible_address(display_codes(state, src, id), route.address)
+            return [route_form(form, safe)]
+        },
+        .Exposure => {
+            if form.exposure is .Some(question) { return [exposure_form(form, question)] }
+        },
+        .Create => {
+            if find_machine(src, state.page.environment_id) is .Some(machine) { return [create_form(state, src, machine)] }
+        },
+        .Reveal => {
+            let panel = Panel { key: "reveal", title: "Copy this value" }
+            note(mut panel, "value", form.primary.value, .Code)
+            button(mut panel, "close", control(.Cancel, "Close"))
+            return [move panel]
+        },
+        _ => (),
+    }
+    []
+}
+
+priv fn close_form(mut state: AccessPages) {
+    let opener = state.form.opener.clone()
+    state.focus.wanted = match opener {
+        .Rename(id) | .Remove(id) => .Menu(id.clone()),
+        .Reveal => state.form.reveal.clone() ?? .Idle,
+        _ => opener.clone(),
+    }
+    state.form = Form {}
+}
+
+priv fn prefill_name(mut form: Form, name: str) {
+    form.prefilled = true
+    form.primary = ui.TextField {}
+    form.primary.set(name)
+    form.primary.select_all()
+}
+
+priv fn open_form(mut state: AccessPages, src: AccessSource, action: Action) {
+    let id = serial(mut state)
+    let form = Form { opener: action.clone(), serial: id }
+    match action {
+        .Rename(key) => {
+            let .Some(machine) = find_machine(src, key) else { return }
+            prefill_name(mut form, entry_name(state, src, key, machine.display_name))
+        },
+        .Create => {
+            let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
+            form.grant = raktar_view.InvitationDialog.new(machine)
+        },
+        .Exposure => {
+            let mode: raktar_view.ExposureMode = if src.exposure.checked() { .Loopback } else { .Network }
+            form.exposure = src.exposure.confirm(mode)
+            if form.exposure is .None { return }
+        },
+        _ => (),
+    }
+    state.menu = ""
+    state.focus.wanted = if action is .Rename(_) | .Create | .Add | .AddRoute(_) { .Field(.Primary) } else { .Cancel }
+    state.form = move form
+}
+
+priv fn normalize_paste(mut form: Form) {
+    if !(form.opener is .Add | .AddRoute(_)) { return }
+    let .Some(link) = pasted_link(form.primary.value) else { return }
+    form.primary.set(link.origin)
+    form.code.set(link.code)
+}
+
+pub fn AccessPages.edit(mut state: AccessPages, src: AccessSource, field: InputField, text: str) {
+    state.refresh(src)
+    if !enabled(state, .Field(field)) { return }
+    if field == .Code {
+        state.form.code.set(text)
+    } else {
+        state.form.prefilled = false
+        state.form.primary.set(text)
+        normalize_paste(mut state.form)
+    }
+    changed(mut state, src)
+}

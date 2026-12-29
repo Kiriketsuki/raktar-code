@@ -1,0 +1,100 @@
+namespace raktar_ui_access
+
+@derive(Copy, Eq)
+priv enum TextKind { Body, Heading, Muted, Warning, Error, Code, Good }
+
+@derive(Copy, Eq)
+priv enum Shape { Button, Switch, Check, Radio, Field, Hint }
+
+priv struct Control {
+    action: Action,
+    label: str,
+    disabled: bool = false,
+    shape: Shape = .Button,
+    kind: raktar_ui_base.ButtonKind = .Secondary,
+    checked: bool = false,
+    hint: str = "",
+}
+
+priv struct Line {
+    key: str,
+    text: str = "",
+    kind: TextKind = .Body,
+    items: Vec<Control> = [],
+}
+
+priv struct Panel {
+    key: str,
+    section: str = "",
+    title: str = "",
+    icon: bool = false,
+    dimmed: bool = false,
+    lines: Vec<Line> = [],
+}
+
+priv fn header_line(panel: Panel, line: Line) -> bool {
+    !panel.title.is_empty() && (line.key == "actions" || line.key == "add")
+}
+
+priv fn control(action: Action, label: str, disabled: bool = false,
+    kind: raktar_ui_base.ButtonKind = .Secondary) -> Control {
+    Control { action: action.clone(), label: label.clone(), disabled, kind }
+}
+
+priv fn choice(action: Action, label: str, shape: Shape, checked: bool, disabled: bool = false) -> Control {
+    Control { action: action.clone(), label: label.clone(), disabled, shape, checked }
+}
+
+priv fn hint(action: Action, label: str, detail: str) -> Control {
+    Control { action: action.clone(), label: label.clone(), shape: .Hint, hint: detail.clone(), kind: .Subtle }
+}
+
+priv fn note(mut panel: Panel, key: str, text: str, kind: TextKind = .Body) {
+    if text.is_empty() { return }
+    panel.lines.push(Line { key: key.clone(), text: text.clone(), kind })
+}
+
+priv fn buttons(mut panel: Panel, key: str, items: Vec<Control>) {
+    if !items.is_empty() { panel.lines.push(Line { key: key.clone(), items: items.clone() }) }
+}
+
+priv fn button(mut panel: Panel, key: str, item: Control) {
+    buttons(mut panel, key, [item.clone()])
+}
+
+priv fn form_field(mut panel: Panel, field: InputField, label: str, disabled: bool) {
+    let key = if field == .Primary { "primary" } else { "code" }
+    note(mut panel, "$key-label", label, .Muted)
+    button(mut panel, key, Control { action: .Field(field), label: label.clone(), shape: .Field, disabled })
+}
+
+priv fn find_control(state: AccessPages, action: Action) -> Option<Control> {
+    for panel in state.panels {
+        for line in panel.lines {
+            for item in line.items {
+                if item.action == action { return .Some(item.clone()) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn enabled(state: AccessPages, action: Action) -> bool {
+    find_control(state, action) is .Some(Control { disabled: false, .. })
+}
+
+priv fn rebuild(mut state: AccessPages, src: AccessSource) {
+    state.panels = []
+    if state.modal() {
+        state.panels = form_panels(state, src)
+    } else if src.page == .Environments {
+        state.panels = environments(state, src)
+    } else if src.page == .Access && find_machine(src, state.page.environment_id) is .Some(selected) {
+        state.panels = access_panels(state, src, selected)
+    }
+}
+
+priv fn changed(mut state: AccessPages, src: AccessSource) {
+    state.revision = state.revision.wrapping_add(1)
+    rebuild(mut state, src)
+}

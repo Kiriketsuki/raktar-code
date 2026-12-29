@@ -1,0 +1,365 @@
+namespace raktar_ui_access
+
+priv fn restart_stream(mut state: AccessPages, mut src: AccessSource, records: Vec<raktar_view.InvitationRecord>) {
+    src.stream = AccessStream { environment_id: "here" }
+    state.refresh(src)
+    src.stream.sessions = [session("me", true)]
+    publish(mut state, mut src, records)
+    assert src.stream.revision == 1
+}
+
+priv fn absent_after_snapshot(mut state: AccessPages, src: AccessSource, id: str) {
+    unshared(state, src, id)
+    if !state.page.expanded { local_action(mut state, src, .Lists) }
+    assert missing(state, .RevokeInvite(id.clone())) && missing(state, .CopyCode(id.clone()))
+    assert !displayed(state, EXAMPLE_CODE)
+}
+
+test "a fresh snapshot without the provisional invitation removes its code and row" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    assert available(state, .CopyLink("new"))
+    restart_stream(mut state, mut src, [])
+    absent_after_snapshot(mut state, src, "new")
+}
+
+test "a fresh snapshot can confirm one provisional invitation and remove another" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src, "missing")
+    create(mut state, src, "present")
+    local_action(mut state, src, .Choose(TAIL))
+    restart_stream(mut state, mut src, [invitation("present")])
+    local_action(mut state, src, .Lists)
+    unshared(state, src, "missing")
+    assert missing(state, .RevokeInvite("missing")) && invitation_records(state, src).len() == 1
+    assert available(state, .CopyLink("present")) && displayed(state, "$TAIL/join#code=$EXAMPLE_CODE")
+}
+
+test "an ordinary revision one on the original subscription preserves an unconfirmed invitation" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    src.stream.sessions = [session("me", true)]
+    publish(mut state, mut src, [])
+    assert src.stream.revision == 1 && available(state, .CopyCode("new"))
+    publish(mut state, mut src, [invitation("new")])
+    assert invitation_records(state, src).len() == 1 && available(state, .CopyLink("new"))
+}
+
+test "loading notifications during a create belong to a single subscription" {
+    let src = fixture()
+    let state = opened(src)
+    src.stream.loaded = false
+    state.refresh(src)
+    let ticket = start_create(mut state, src)
+    state.refresh(src)
+    finish_create(mut state, src, ticket, "new")
+    state.refresh(src)
+    publish(mut state, mut src, [])
+    assert available(state, .CopyCode("new")) && displayed(state, EXAMPLE_CODE)
+    restart_stream(mut state, mut src, [])
+    absent_after_snapshot(mut state, src, "new")
+}
+
+test "a new subscription can settle an unconfirmed create before its reply" {
+    let src = fixture()
+    let state = opened(src)
+    let ticket = start_create(mut state, src)
+    restart_stream(mut state, mut src, [])
+    finish_create(mut state, src, ticket, "new")
+    absent_after_snapshot(mut state, src, "new")
+}
+
+test "a new subscription can confirm a create before its reply" {
+    let src = fixture()
+    let state = opened(src)
+    let ticket = start_create(mut state, src)
+    restart_stream(mut state, mut src, [invitation("new")])
+    finish_create(mut state, src, ticket, "new")
+    assert available(state, .CopyCode("new")) && invitation_records(state, src).len() == 1
+    publish(mut state, mut src, [])
+    absent_after_snapshot(mut state, src, "new")
+}
+
+test "a second gap cannot undo a fresh snapshot that omitted a pending create" {
+    let src = fixture()
+    let state = opened(src)
+    let ticket = start_create(mut state, src)
+    restart_stream(mut state, mut src, [])
+    src.stream.loaded = false
+    state.refresh(src)
+    finish_create(mut state, src, ticket, "new")
+    unshared(state, src, "new")
+    assert !displayed(state, EXAMPLE_CODE)
+    publish(mut state, mut src, [])
+    absent_after_snapshot(mut state, src, "new")
+}
+
+test "an empty resubscription settles a late create after zero other sessions ended" {
+    let src = fixture()
+    src.stream.sessions = [session("me", true), session("guest")]
+    let state = opened(src)
+    let others = start(mut state, src, .Others)
+    let ticket = start_create(mut state, src)
+    expect_notice(state.reply(src, others.ticket, .Ended(0)), "Ended 0")
+    finish_create(mut state, src, ticket, "late")
+    assert available(state, .CopyCode("late"))
+    restart_stream(mut state, mut src, [])
+    absent_after_snapshot(mut state, src, "late")
+}
+
+test "a delayed bulk reply keeps a newer confirmed code and its chosen link" {
+    let src = fixture()
+    src.stream.sessions = [session("me", true), session("guest")]
+    let state = opened(src)
+    let others = start(mut state, src, .Others)
+    src.stream.sessions = [session("me", true)]
+    publish(mut state, mut src, [])
+    create(mut state, src, "later")
+    publish(mut state, mut src, [invitation("later")])
+    local_action(mut state, src, .Choose(TAIL))
+    expect_notice(state.reply(src, others.ticket, .Ended(1)), "Ended 1")
+    assert available(state, .CopyCode("later")) && displayed(state, "$TAIL/join#code=$EXAMPLE_CODE")
+    restart_stream(mut state, mut src, [invitation("later")])
+    assert available(state, .CopyLink("later")) && displayed(state, "$TAIL/join#code=$EXAMPLE_CODE")
+}
+
+test "the bulk cutoff removes older records and preserves every newer provisional code" {
+    let src = fixture()
+    src.stream.sessions = [session("me", true), session("guest")]
+    let state = opened(src)
+    create(mut state, src, "old")
+    let others = start(mut state, src, .Others)
+    create(mut state, src, "first")
+    create(mut state, src, "second")
+    expect_notice(state.reply(src, others.ticket, .Ended(0)), "Ended 0")
+    local_action(mut state, src, .Lists)
+    unshared(state, src, "old")
+    assert missing(state, .RevokeInvite("old"))
+    assert available(state, .Share("first")) && available(state, .CopyCode("second"))
+    local_action(mut state, src, .Share("first"))
+    assert available(state, .CopyCode("first")) && available(state, .Share("second"))
+    assert invitation_records(state, src).len() == 2
+}
+
+test "a later bulk call includes the codes that survived the first cutoff" {
+    let src = fixture()
+    src.stream.sessions = [session("me", true), session("guest")]
+    let state = opened(src)
+    let first = start(mut state, src, .Others)
+    create(mut state, src, "between")
+    expect_notice(state.reply(src, first.ticket, .Ended(1)), "Ended 1")
+    assert available(state, .CopyLink("between"))
+    let second = start(mut state, src, .Others)
+    expect_notice(state.reply(src, second.ticket, .Ended(1)), "Ended 1")
+    absent_after_snapshot(mut state, src, "between")
+}
+
+priv fn retry_first_load(mut state: AccessPages, mut src: AccessSource) {
+    assert !src.stream.loaded
+    src.stream.failed = true
+    state.refresh(src)
+    src.stream.failed = false
+    state.refresh(src)
+}
+
+priv fn only_caller(mut state: AccessPages, mut src: AccessSource) {
+    src.stream.sessions = [session("me", true)]
+    publish(mut state, mut src, [])
+    assert src.stream.revision == 1
+}
+
+test "a retry before the first snapshot retires a missing code and all three actions" {
+    let src = fixture()
+    src.stream.loaded = false
+    let state = opened(src)
+    create(mut state, src)
+    assert available(state, .CopyCode("new")) && available(state, .CopyLink("new"))
+    retry_first_load(mut state, mut src)
+    only_caller(mut state, mut src)
+    for action in [Action.CopyCode("new"), Action.CopyLink("new"), Action.RevokeInvite("new")] {
+        assert act(mut state, src, action) is .None
+    }
+    absent_after_snapshot(mut state, src, "new")
+}
+
+test "the first snapshot after a failure can arrive with the retry" {
+    let src = fixture()
+    src.stream.loaded = false
+    let state = opened(src)
+    let ticket = start_create(mut state, src)
+    src.stream.failed = true
+    state.refresh(src)
+    src.stream.failed = false
+    only_caller(mut state, mut src)
+    finish_create(mut state, src, ticket, "new")
+    absent_after_snapshot(mut state, src, "new")
+}
+
+test "a second disconnect during loading starts another subscription" {
+    let src = fixture()
+    let state = opened(src)
+    src.local.connection = .Reconnecting
+    src.stream.loaded = false
+    state.refresh(src)
+    src.local.connection = .Connected
+    state.refresh(src)
+    create(mut state, src)
+    src.local.connection = .Reconnecting
+    state.refresh(src)
+    src.local.connection = .Connected
+    state.refresh(src)
+    only_caller(mut state, mut src)
+    absent_after_snapshot(mut state, src, "new")
+}
+
+test "detaching a stream before the first snapshot retires a missing invitation" {
+    let src = fixture()
+    src.stream.loaded = false
+    let state = opened(src)
+    create(mut state, src)
+    src.stream = AccessStream {}
+    state.refresh(src)
+    src.stream.environment_id = "here"
+    state.refresh(src)
+    only_caller(mut state, mut src)
+    absent_after_snapshot(mut state, src, "new")
+}
+
+test "a retry during a bulk revoke settles a late create after zero sessions ended" {
+    let src = fixture()
+    src.stream.loaded = false
+    let state = opened(src)
+    let others = start(mut state, src, .Others)
+    let ticket = start_create(mut state, src)
+    expect_notice(state.reply(src, others.ticket, .Ended(0)), "Ended 0")
+    retry_first_load(mut state, mut src)
+    finish_create(mut state, src, ticket, "late")
+    only_caller(mut state, mut src)
+    absent_after_snapshot(mut state, src, "late")
+}
+
+test "a retry settles an older create but keeps a new one across ordinary loading ticks" {
+    let src = fixture()
+    src.stream.loaded = false
+    let state = opened(src)
+    create(mut state, src, "old")
+    retry_first_load(mut state, mut src)
+    create(mut state, src, "latest")
+    src.now += 1
+    state.refresh(src)
+    src.entries[0].machine.connection = .Failed
+    state.refresh(src)
+    only_caller(mut state, mut src)
+    unshared(state, src, "old")
+    assert available(state, .CopyCode("latest")) && available(state, .CopyLink("latest"))
+    assert invitation_records(state, src).len() == 1
+}
+
+test "a retry that includes a pending creation preserves its share controls" {
+    let src = fixture()
+    src.stream.loaded = false
+    let state = opened(src)
+    let ticket = start_create(mut state, src)
+    retry_first_load(mut state, mut src)
+    publish(mut state, mut src, [invitation("present")])
+    finish_create(mut state, src, ticket, "present")
+    assert available(state, .CopyCode("present")) && available(state, .CopyLink("present"))
+    publish(mut state, mut src, [])
+    absent_after_snapshot(mut state, src, "present")
+}
+
+test "a remote disconnect while loading retires a creation on the selected machine" {
+    let src = fixture()
+    src.stream = AccessStream { environment_id: "lab" }
+    let state = opened(src)
+    local_action(mut state, src, .Pick("lab"))
+    create(mut state, src)
+    assert available(state, .CopyCode("new"))
+    src.entries[0].machine.connection = .Failed
+    state.refresh(src)
+    src.entries[0].machine.connection = .Connected
+    only_caller(mut state, mut src)
+    assert state.page.code("new", src.entries[0].machine) is .None
+    assert missing(state, .CopyCode("new")) && missing(state, .RevokeInvite("new"))
+}
+
+test "the first snapshot after retry removes a pressed copy target from the scene" {
+    let scene = ui.Scene.open<AccessEvent>(TEST_CAPACITY, 720.0, 1_200.0)
+    defer scene.close()
+    let app = Demo { source: fixture() }
+    app.source.stream.loaded = false
+    render(mut scene, mut app)
+    create(mut app.state, app.source)
+    render(mut scene, mut app)
+    let (x, y) = point(scene, app, .CopyCode("new"))
+    send(mut scene, mut app, .Down { x, y })
+    retry_first_load(mut app.state, mut app.source)
+    only_caller(mut app.state, mut app.source)
+    render(mut scene, mut app)
+    send(mut scene, mut app, .Up { x, y })
+    assert app.effects.is_empty() && scene.pressed().is_none()
+    assert missing(app.state, .CopyCode("new")) && missing(app.state, .CopyLink("new"))
+}
+
+test "a loader can fail and retry before it attaches the selected environment" {
+    let src = fixture()
+    src.stream = AccessStream {}
+    let state = opened(src)
+    create(mut state, src)
+    retry_first_load(mut state, mut src)
+    src.stream.environment_id = "here"
+    only_caller(mut state, mut src)
+    absent_after_snapshot(mut state, src, "new")
+}
+
+test "attaching the selected environment during ordinary loading keeps a new creation" {
+    let src = fixture()
+    src.stream = AccessStream {}
+    let state = opened(src)
+    create(mut state, src)
+    src.stream.environment_id = "here"
+    state.refresh(src)
+    only_caller(mut state, mut src)
+    assert available(state, .CopyCode("new")) && available(state, .CopyLink("new"))
+}
+
+test "a disconnect cannot turn the last loaded snapshot into a new snapshot" {
+    let src = fixture()
+    let state = opened(src)
+    create(mut state, src)
+    src.local.connection = .Reconnecting
+    state.refresh(src)
+    src.stream.loaded = false
+    state.refresh(src)
+    src.local.connection = .Connected
+    state.refresh(src)
+    publish(mut state, mut src, [invitation("new")])
+    assert available(state, .CopyCode("new")) && available(state, .CopyLink("new"))
+}
+
+test "a creation during a stream error belongs to the subscription before the retry" {
+    let src = fixture()
+    src.stream.loaded = false
+    src.stream.failed = true
+    let state = opened(src)
+    create(mut state, src)
+    state.refresh(src)
+    src.stream.failed = false
+    state.refresh(src)
+    only_caller(mut state, mut src)
+    absent_after_snapshot(mut state, src, "new")
+}
+
+test "failure of another environment cannot settle a local creation" {
+    let src = fixture()
+    src.stream = AccessStream { environment_id: "lab" }
+    let state = opened(src)
+    create(mut state, src)
+    retry_first_load(mut state, mut src)
+    src.stream.environment_id = "here"
+    only_caller(mut state, mut src)
+    assert available(state, .CopyCode("new")) && available(state, .CopyLink("new"))
+}

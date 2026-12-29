@@ -1,12 +1,12 @@
 namespace raktar_core
 
 priv fn validate_item(item: raktar_messages.ActivityItemRecord) -> () fails { DecisionError } {
-    if (try raktar_messages.encode_record(.ActivityItem(item.clone()))) is .Err(error) { fail invalid_input(error) }
+    if (try raktar_messages.validate_activity_item(item)) is .Err(error) { fail invalid_input(error) }
 }
 
-priv fn previous_item(input: DecisionFacts, item: raktar_messages.ActivityItemRecord) -> Option<raktar_messages.ActivityItemRecord> {
-    for older in input.items {
-        if older.item_id == item.item_id { return .Some(older.clone()) }
+priv fn previous_item_index(input: DecisionFacts, item_id: str) -> Option<u64> {
+    for i in 0..input.items.len() {
+        if input.items[i].item_id == item_id { return .Some(i) }
     }
     .None
 }
@@ -15,11 +15,12 @@ pub fn record_activity(
     state: CoreState, item: raktar_messages.ActivityItemRecord, input: DecisionFacts,
 ) -> DecisionOutcome fails { DecisionError } {
     let .Some(id) = item.run_id else { fail invalid_field("run_id") }
-    let _ = live_thread(state, item.thread_id)?
+    has_live_thread(state, item.thread_id)?
     let ordinal = activity_ordinal(state, id, item)?
     validate_item(item)?
     let row = item.clone()
-    if previous_item(input, item) is .Some(previous) {
+    if previous_item_index(input, item.item_id) is .Some(pi) {
+        let previous = input.items[pi]
         if previous.run_id != item.run_id || previous.thread_id != item.thread_id ||
             previous.body.message_id != item.body.message_id { fail stale() }
         row.ordinal = previous.ordinal
@@ -28,25 +29,54 @@ pub fn record_activity(
         row.ordinal = ordinal
     }
     let out = observing(state, input)?
-    emit(mut out, .ActivityItemUpdated(row), input.now)?
+    emit(mut out, .ActivityItemUpdated(move row), input.now)?
     out
 }
 
-priv fn append_text(input: DecisionFacts, delta: raktar_messages.ActivityText, now: i64) -> raktar_messages.ActivityItemRecord fails { DecisionError } {
+priv fn open_text_tracking(state: CoreState, item_id: str) -> (Option<u64>, u64) {
+    for open in state.open_items {
+        if open.item_id == item_id { return (open.text_utf16_len, open.text_bytes) }
+    }
+    (.None, 0)
+}
+
+priv fn utf16_len_of(previous: str, tracked_utf16: Option<u64>, tracked_bytes: u64) -> u64 {
+    if tracked_utf16 is .Some(units) && previous.len() == tracked_bytes { return units }
+    raktar_messages.utf16_length(previous)
+}
+
+priv fn appended_body(body: raktar_messages.ActivityBody, move text: str, complete: bool) -> raktar_messages.ActivityBody {
+    let streaming: Option<bool> = if complete && body.streaming is .Some(_) { .Some(false) } else { body.streaming }
+    raktar_messages.ActivityBody {
+        label: body.label.clone(), text: .Some(move text), message_id: body.message_id.clone(),
+        role: body.role, maker: body.maker, sending_thread_id: body.sending_thread_id.clone(),
+        streaming, input: body.input.clone(), output: body.output.clone(), detail: body.detail.clone(),
+        changed_files: body.changed_files.clone(), steps: body.steps.clone(),
+        request_id: body.request_id.clone(), request_kind: body.request_kind, reason: body.reason.clone(),
+        paths_unknown: body.paths_unknown, error_code: body.error_code.clone(),
+        created_at: body.created_at, started_at: body.started_at, completed_at: body.completed_at,
+    }
+}
+
+priv fn append_text_for(
+    expected_run: Option<str>, tracked_utf16: Option<u64>, tracked_bytes: u64,
+    input: DecisionFacts, delta: raktar_messages.ActivityText, now: i64,
+) -> raktar_messages.ActivityItemRecord fails { DecisionError } {
     for row in input.items {
         if row.item_id != delta.item_id { continue }
+        if expected_run is .Some(run_id) && !(row.run_id is .Some(rid) && rid == run_id) { continue }
         let .Some(previous) = row.body.text else { fail invalid_field("text") }
-        if raktar_messages.utf16_length(previous) != delta.offset { fail invalid_field("offset") }
+        if utf16_len_of(previous, tracked_utf16, tracked_bytes) != delta.offset { fail invalid_field("offset") }
         if row.body.streaming == .Some(false) || row.status != .Running { fail stale() }
-        let item = row.clone()
-        item.body.text = .Some("${previous}${delta.text}")
-        item.updated_at = now
-        if delta.complete {
-            item.status = .Completed
-            if item.body.streaming is .Some(_) { item.body.streaming = .Some(false) }
+        let body = appended_body(row.body, "${previous}${delta.text}", delta.complete)
+        let status = if delta.complete { raktar_messages.ActivityItemStatus.Completed } else { row.status }
+        return raktar_messages.ActivityItemRecord {
+            item_id: row.item_id.clone(), thread_id: row.thread_id.clone(), run_id: row.run_id.clone(),
+            attempt_id: row.attempt_id.clone(), ordinal: row.ordinal, item_type: row.item_type,
+            status, body, updated_at: now,
         }
-        return item
     }
+    if expected_run is .Some(_) { fail missing_fact("activity item") }
     fail missing_fact("activity text")
 }
 
@@ -55,11 +85,15 @@ pub fn append_activity(
 ) -> DecisionOutcome fails { DecisionError } {
     for open in state.open_items {
         if open.item_id != delta.item_id { continue }
-        let run = run_for(state, open.run_id)?
-        let _ = live_thread(state, run.record.thread_id)?
-        let _ = supplied_item(input, open.item_id, open.run_id)?
+        let ri = run_index_or_unknown(state, open.run_id)?
+        has_live_thread(state, state.runs[ri].record.thread_id)?
+        let row = append_text_for(.Some(open.run_id), open.text_utf16_len, open.text_bytes, input, delta, input.now)?
         let out = observing(state, input)?
-        emit_with_rows(mut out, .ActivityTextAppended(delta.clone()), input.now, input)?
+        emit(mut out, .ActivityTextAppended(delta.clone()), input.now)?
+        let key = row.item_id.clone()
+        let tid = row.thread_id.clone()
+        let ord = row.ordinal
+        upsert(mut out, key, .Some(move tid), .Some(ord), .ActivityItem(move row))
         return out
     }
     fail stale()
@@ -71,10 +105,11 @@ pub fn conversation_replaced(
     let slot = run_for(state, run_id)?
     let attempt = current_attempt(slot)?
     if slot.record.status != .Starting || attempt.attempt_id != attempt_id { fail stale() }
+    if attempt.provider_conversation_id == conversation_id { return observing(state, input)? }
+    let next_conv = supplied_id(conversation_id, "conversation_id")?
     let out = observing(state, input)?
-    if attempt.provider_conversation_id == conversation_id { return out }
-    attempt.provider_conversation_id = supplied_id(conversation_id, "conversation_id")?
-    emit(mut out, .AttemptStatusChanged(attempt), input.now)?
+    attempt.provider_conversation_id = move next_conv
+    emit(mut out, .AttemptStatusChanged(move attempt), input.now)?
     let position = NoticePosition {
         item_id: "conversation:${slot.notice_count}:$run_id", offset: slot.notice_count, created_at: .Some(input.now),
     }
@@ -96,16 +131,18 @@ priv fn write_conversation_notice(
             text: .Some("The provider could not open its earlier conversation. It has no earlier messages from this thread."),
         },
     }
-    emit(mut out, .ActivityItemUpdated(notice), now)?
+    emit(mut out, .ActivityItemUpdated(move notice), now)?
 }
 
 priv fn end_activity(
     mut out: DecisionOutcome, run_id: str, status: raktar_messages.TurnStatus, input: DecisionFacts,
 ) -> () fails { DecisionError } {
-    let rows = out.state.open_items.clone()
-    for row in rows {
-        if row.run_id != run_id || row.item_type == .Plan { continue }
-        let item = supplied_item(input, row.item_id, run_id)?
+    let ids: Vec<str> = []
+    for row in out.state.open_items {
+        if row.run_id == run_id && row.item_type != .Plan { ids.push(row.item_id.clone()) }
+    }
+    for id in ids {
+        let item = supplied_item(input, id, run_id)?
         item.status = match status {
             .Completed => .Completed,
             .Interrupted => .Interrupted,
@@ -115,6 +152,6 @@ priv fn end_activity(
         }
         if item.body.streaming is .Some(_) { item.body.streaming = .Some(false) }
         item.updated_at = input.now
-        emit(mut out, .ActivityItemUpdated(item), input.now)?
+        emit(mut out, .ActivityItemUpdated(move item), input.now)?
     }
 }

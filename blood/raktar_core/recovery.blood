@@ -36,14 +36,16 @@ priv fn requeue(mut out: DecisionOutcome, slot: RunSlot, input: DecisionFacts) -
 }
 
 priv fn cancel_unfinished(mut out: DecisionOutcome, id: str, input: DecisionFacts) -> () fails { DecisionError } {
-    let open = out.state.open_items.clone()
-    for row in open {
-        if row.run_id != id { continue }
-        let item = supplied_item(input, row.item_id, id)?
+    let ids: Vec<str> = []
+    for row in out.state.open_items {
+        if row.run_id == id { ids.push(row.item_id.clone()) }
+    }
+    for item_id in ids {
+        let item = supplied_item(input, item_id, id)?
         item.status = .Cancelled
         if item.body.streaming is .Some(_) { item.body.streaming = .Some(false) }
         item.updated_at = input.now
-        emit(mut out, .ActivityItemUpdated(item), input.now)?
+        emit(mut out, .ActivityItemUpdated(move item), input.now)?
     }
 }
 

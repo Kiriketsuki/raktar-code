@@ -11,6 +11,7 @@ Workspace {
         "raktar_ui_operations", "raktar_ui_settings",
         "raktar_ui_timeline",
         "raktar_ui_files",
+        "raktar_ui_access",
         "raktar_streams", "raktar_values", "raktar_engine",
         "raktar_git",
         "raktar_provider",

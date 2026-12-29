@@ -364,6 +364,7 @@ priv fn earlier_reversal(first: CatalogObservation, second: CatalogObservation,
     exercise_reversal(first, second, ReversalCase { desired, repeat, steer: reverse })?
 }
 
+@derive(Copy)
 priv struct ReversalCase {
     priv desired: Mode,
     priv steer: bool = false,

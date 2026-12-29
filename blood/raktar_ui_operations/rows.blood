@@ -8,19 +8,42 @@ priv const SENDER_SHARE: f32 = 0.42
 priv const PREVIEW_LIMIT: u64 = 1_024
 priv const ELLIPSIS: str = "…"
 
-priv fn fit<Msg: std.Storable>(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+priv trait TextMeasurer {
+    fn measure_prefix(mut m: Self, text: str, end: u64, font: ui.Font) -> f32 from {}
+}
+
+impl<Msg: std.Storable> TextMeasurer for ui.View<Msg> {
+    fn measure_prefix(mut v: Self, text: str, end: u64, font: ui.Font) -> f32 {
+        v.measure_text(text[0..end], font)
+    }
+}
+
+priv fn grapheme_ends(text: str) -> Vec<u64> {
+    let ends: Vec<u64> = [0]
+    let cursor = 0u64
+    while cursor < text.len() && cursor < PREVIEW_LIMIT {
+        cursor = std.text.next_grapheme(text, cursor)
+        if cursor > PREVIEW_LIMIT { break }
+        ends.push(cursor)
+    }
+    ends
+}
+
+priv fn fit<M: TextMeasurer>(mut m: M, text: str, font: ui.Font, width: f32) -> str {
     if width <= 0.0 || text.is_empty() { return "" }
-    if text.len() <= PREVIEW_LIMIT && v.measure_text(text, font) <= width { return text.clone() }
-    let room = width - v.measure_text(ELLIPSIS, font)
+    if text.len() <= PREVIEW_LIMIT && m.measure_prefix(text, text.len(), font) <= width { return text.clone() }
+    let room = width - m.measure_prefix(ELLIPSIS, ELLIPSIS.len(), font)
     if room < 0.0 { return "" }
     // Stop at a grapheme boundary so the one-line summary keeps combined characters intact.
-    let end = 0u64
-    while end < text.len() && end < PREVIEW_LIMIT {
-        let next = std.text.next_grapheme(text, end)
-        if next > PREVIEW_LIMIT || v.measure_text(text[0..next], font) > room { break }
-        end = next
+    let ends = grapheme_ends(text)
+    let low = 0u64
+    let high = ends.len()
+    while high > low + 1 {
+        let mid = low + (high - low) / 2
+        if m.measure_prefix(text, ends[mid], font) <= room { low = mid }
+        else { high = mid }
     }
-    let head = text[0..end]
+    let head = text[0..ends[low]]
     "$head$ELLIPSIS"
 }
 

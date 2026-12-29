@@ -70,8 +70,11 @@ New rows stay visible while the user edits another row.
 The screen keeps refused changes and their notes until the user saves the changes or leaves Providers.
 
 The screen trims variable names with the same Unicode rules as the server.
+Spaces at either end of a name do not cause a save or unlock a stored value.
 If the server adds the new name before you submit a rename, the form keeps both variables.
+This also applies when an invalid name in another row blocks the save.
 The new variable keeps its own value and sensitive flag, even if you already submitted the rename.
+An earlier value change stays with the original variable while its save awaits a reply.
 If a stored value locks the name field during an edit, focus moves to the value field.
 A later save keeps the stored reference without sending a value.
 
@@ -107,7 +110,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 450 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 468 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

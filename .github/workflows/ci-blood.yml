@@ -93,6 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           blood lint --frozen
+          blood lint raktar_ui_settings --frozen
           git diff --exit-code -- package.lock
       - name: Build and check the fake ACP agent on Linux
         working-directory: blood
@@ -271,7 +272,7 @@ jobs:
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105
             raktar_ui_operations = 101
-            raktar_ui_settings = 450
+            raktar_ui_settings = 468
             raktar_ui_timeline = 126
             raktar_ui_files = 85
             raktar_ui_access = 256
@@ -399,6 +400,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Blood workspace check failed' }
           blood lint --frozen
           if ($LASTEXITCODE -ne 0) { throw 'Blood workspace lint failed' }
+          blood lint raktar_ui_settings --frozen
+          if ($LASTEXITCODE -ne 0) { throw 'Settings lint failed' }
           git diff --exit-code -- package.lock
           if ($LASTEXITCODE -ne 0) { throw 'The package lock file changed' }
       - name: Build and check the fake ACP agent on Windows
@@ -484,7 +487,7 @@ jobs:
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105
             raktar_ui_operations = 101
-            raktar_ui_settings = 450
+            raktar_ui_settings = 468
             raktar_ui_timeline = 126
             raktar_ui_files = 85
             raktar_ui_access = 256

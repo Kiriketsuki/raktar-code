@@ -117,7 +117,8 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
         .Executable => { form.executable = text.clone() },
         .Argument(i) => { form.lists.arguments[i] = text.clone() },
         .Name(i) => {
-            form.lists.variables[i].name = text.clone()
+            // Keep the cursor in the raw text buffer and compare names as the server does.
+            form.lists.variables[i].name = provider_text(text)
             if form.pristine == .Some(i) { form.pristine = .None }
         },
         .Value(i) => {

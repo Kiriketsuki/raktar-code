@@ -23,22 +23,36 @@ priv fn editing_variable(form: ProviderForm, i: u64) -> bool {
     form.editing == .Some(.Name(i)) || form.editing == .Some(.Value(i))
 }
 
+// A preview includes submitted values before the server has accepted them. A refusal still needs the original ticket.
+priv fn track_carried_variables(mut rows: Vec<RowDraft>, sent: SentRows, after: u64) {
+    for version in sent.carried {
+        if version.accepted_seq <= after { continue }
+        let .Some(i) = draft_index(rows, version.id) else { continue }
+        if rows[i].dirty || rows[i].ticket != NO_WRITE { continue }
+        rows[i].ticket = version.accepted_seq
+        rows[i].sent_rev = version.confirmed_rev
+    }
+}
+
 priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     value: raktar_view.VariableField, changed: bool) {
     let row = form.variables[i]
     let active = changed && editing_variable(form, i)
-    // A matching name alone cannot transfer a draft value or a pending write to another row.
-    let new_target = row.id != confirmed.id && form.editing == .Some(.Name(i))
-    let pending = !new_target && waiting(row, confirmed)
+    let same = row.id == confirmed.id
+    let pending = same && waiting(row, confirmed)
     let stale = row.ticket != NO_WRITE && row.sent_rev < confirmed.confirmed_rev
     let adjacent = form.relabel == .Some(i)
     if active && !pending {
         if form.editing == .Some(.Name(i)) { form.before = value.name.clone() }
         else { form.before = value.value.clone() }
     }
-    let retain = active || row.dirty || pending || (adjacent && !stale)
-    let newly_stored = value.redacted && !row.reference && form.lists.variables[i].value.is_empty()
-    if new_target || !retain || newly_stored {
+    // Draft values and write tickets belong to an identity, even when another field blocks submission.
+    let retain = same && (active || row.dirty || pending || (adjacent && !stale))
+    let local = form.lists.variables[i]
+    let replacement = local.sensitive && !local.value.is_empty() && !row.sensitivity_changed
+    let newly_stored = value.redacted && !row.reference && !replacement
+    if !retain || newly_stored {
+        if active && form.editing == .Some(.Value(i)) { end_edit(mut form) }
         form.lists.variables[i] = value.clone()
         form.variables[i] = RowDraft { id: confirmed.id }
         if adjacent {
@@ -62,7 +76,7 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
         let state = form.variables[i]
         let value = incoming[at]
         // An unlocked name is not permission to delete a secret that arrived during the edit.
-        if value.redacted && !state.reference && provider_text(form.lists.variables[i].name) != value.name &&
+        if value.redacted && !state.reference && provider_text(form.lists.variables[i].name) != provider_text(value.name) &&
             state.replacement == NO_WRITE && form.relabel != .Some(i) {
             next_row += 1
             form.variables[i] = RowDraft { id: next_row, dirty: true }

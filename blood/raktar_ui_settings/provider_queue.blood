@@ -125,15 +125,14 @@ priv fn track_rebased(mut rows: Vec<RowDraft>, mut removed: Vec<u64>, sent: Sent
     for id in sent.removed {
         if !removed.contains(id) && draft_index(rows, id) is .None { removed.push(id) }
     }
+    if !args {
+        track_carried_variables(mut rows, sent, NO_WRITE)
+        return
+    }
     for row in mut rows {
         if row.dirty || row.ticket != NO_WRITE || !sent.ids.contains(row.id) { continue }
-        if args {
-            row.ticket = sent.ticket
-            row.sent_rev = rev
-        } else if row_at(sent.carried, row.id) is .Some(i) {
-            row.ticket = sent.carried[i].accepted_seq
-            row.sent_rev = sent.carried[i].confirmed_rev
-        }
+        row.ticket = sent.ticket
+        row.sent_rev = rev
     }
 }
 

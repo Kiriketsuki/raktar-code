@@ -77,7 +77,7 @@ priv fn check_fig_form(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, sto
 }
 
 priv fn check_fig_request(app: Fixture, at: u64, stored: bool, plum: str, plain: str = "server-fig",
-    pear: str = "") {
+    pear: str = "", sibling: str = "PLUM") {
     assert app.sent.len() == at + 1
     let command = provider_config(app, at)
     assert command.environment_id == "local"
@@ -94,7 +94,7 @@ priv fn check_fig_request(app: Fixture, at: u64, stored: bool, plum: str, plain:
             if stored { assert row.value is .None }
             else { assert row.value == .Some(plain.clone()) }
             fig_found = true
-        } else if row.name == "PLUM" {
+        } else if row.name == sibling {
             assert !plum_found && !row.sensitive && !row.redacted && row.value == .Some(plum.clone())
             plum_found = true
         } else {
@@ -107,13 +107,13 @@ priv fn check_fig_request(app: Fixture, at: u64, stored: bool, plum: str, plain:
 }
 
 priv fn check_fig_after_reopen(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, stored: bool, plum: str,
-    pear: str = "") {
+    pear: str = "", sibling: str = "PLUM") {
     revisit(mut scene, mut app, .Window)
     check_fig_form(mut scene, mut app, stored)
     let next = app.sent.len()
     focus(mut scene, mut app, "enabled")
     press(mut scene, mut app, .Space)
-    check_fig_request(app, next, stored, plum, "server-fig", pear)
+    check_fig_request(app, next, stored, plum, "server-fig", pear, sibling)
 }
 
 priv fn probe_rename(sample: RenameCase, probe: RenameProbe, refuse: bool) {

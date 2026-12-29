@@ -1,0 +1,167 @@
+namespace raktar_ui_settings
+
+priv fn submitted_pear(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    app.screen.observe([orchard()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "new-a")
+    assert app.sent.len() == 1 && provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables[0].name == "PEAR" && config.variables[0].value == .Some("new-a")
+}
+
+priv fn retry_pear(collision: bool, stored: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    submitted_pear(mut scene, mut app)
+    if collision { edit(mut scene, mut app, "name-0", "FIG") }
+    app.screen.observe([orchard_update(stored, true)])
+    redraw(mut scene, mut app)
+    if collision { press(mut scene, mut app, .Enter) }
+    let pear = orchard_row(mut scene, mut app, "PEAR")
+    focus(mut scene, mut app, "value-$pear")
+    assert speaks(scene, app, "value-$pear", "new-a")
+    edit(mut scene, mut app, "value-$pear", "intermediate")
+    finish(mut scene, mut app, 0, .Failed("Value refused."))
+    assert scene.focused() == id_of(app, "value-$pear") && speaks(scene, app, "value-$pear", "intermediate")
+    submit_field(mut scene, mut app, "value-$pear", "new-a")
+    check_fig_request(app, 1, stored, "old-b", "server-fig", "new-a")
+    finish(mut scene, mut app, 1, .Saved)
+    check_fig_after_reopen(mut scene, mut app, stored, "old-b", "new-a")
+}
+
+test "a profile refresh keeps the ticket for a plain edit that the user retries during a refusal" {
+    retry_pear(false, true)
+    retry_pear(false, false)
+}
+
+test "a distinct target keeps the pending source eligible for a retry after refusal" {
+    retry_pear(true, true)
+    retry_pear(true, false)
+}
+
+priv fn supersede_pear(stored: bool, first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    submitted_pear(mut scene, mut app)
+    edit(mut scene, mut app, "name-0", "FIG")
+    app.screen.observe([orchard_update(stored, true)])
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    let local = orchard_update(stored, false)
+    local.agent.lists.variables[0].value = "server-pear"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    let plum = orchard_row(mut scene, mut app, "PLUM")
+    submit_field(mut scene, mut app, "value-$plum", "chosen")
+    check_fig_request(app, 1, stored, "chosen", "server-fig", "server-pear")
+    accept_visits(mut scene, mut app, 0, 1, first)
+    check_fig_after_reopen(mut scene, mut app, stored, "chosen", "server-pear")
+}
+
+test "a newer server edit to the source supersedes the pending plain value in either reply order" {
+    for stored in [false, true] {
+        for first in [false, true] { supersede_pear(stored, first) }
+    }
+}
+
+priv fn blocked_value(stored: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([orchard()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "name-1", "9BAD")
+    submit_field(mut scene, mut app, "name-0", "FIG")
+    edit(mut scene, mut app, "value-0", "unsent")
+    app.screen.observe([orchard_update(stored, true)])
+    redraw(mut scene, mut app)
+    assert scene.focused() == id_of(app, "value-0") && !speaks(scene, app, "value-0", "unsent")
+    press(mut scene, mut app, .Tab)
+    assert app.sent.is_empty()
+    submit_field(mut scene, mut app, "name-1", "LIME")
+    check_fig_request(app, 0, stored, "old-b", "server-fig", "old-a", "LIME")
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_after_reopen(mut scene, mut app, stored, "old-b", "old-a", "LIME")
+}
+
+test "a blocked rename cannot move an active value buffer to another server identity" {
+    blocked_value(true)
+    blocked_value(false)
+}
+
+test "padding alone leaves a plain name unchanged on blur and on Enter" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([orchard()])
+    providers(mut scene, mut app)
+    let pad = std.text.from_scalar(0x3000)
+    submit_field(mut scene, mut app, "name-0", " PEAR$pad")
+    edit(mut scene, mut app, "name-1", "${pad}PLUM ")
+    press(mut scene, mut app, .Tab)
+    assert app.sent.is_empty()
+    submit_field(mut scene, mut app, "value-1", "chosen")
+    assert app.sent.len() == 1 && provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2 && config.variables[0].name == "PEAR" && config.variables[1].name == "PLUM"
+}
+
+test "a server lock replaces a blocked flag change without saving the original plain value" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([orchard()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "name-1", "9BAD")
+    activate(mut scene, mut app, "sensitive-0")
+    assert app.sent.is_empty() && app.screen.variable_sensitive(0)
+    let local = orchard()
+    local.agent.lists.variables[0] = .{ name: "PEAR", sensitive: true, redacted: true }
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    submit_field(mut scene, mut app, "name-1", "LIME")
+    assert app.sent.len() == 1 && provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables[0].name == "PEAR" && config.variables[0].redacted &&
+        config.variables[0].sensitive && config.variables[0].value is .None
+}
+
+priv fn refuse_current_rename(stored: bool, first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    pending_rename(mut scene, mut app)
+    observe_fig(mut scene, mut app, stored, first)
+    finish(mut scene, mut app, 0, .Failed("Rename refused."))
+    check_fig_form(mut scene, mut app, stored)
+    let plum = orchard_row(mut scene, mut app, "PLUM")
+    submit_field(mut scene, mut app, "value-$plum", "chosen")
+    check_fig_request(app, 1, stored, "chosen", "server-fig", "old-a")
+    finish(mut scene, mut app, 1, .Saved)
+    check_fig_after_reopen(mut scene, mut app, stored, "chosen", "old-a")
+}
+
+test "a refused rename in the same visit cannot carry a source removal into a later save" {
+    for stored in [false, true] {
+        for first in [false, true] { refuse_current_rename(stored, first) }
+    }
+}
+
+test "a pending addition stays editable through an unrelated refresh and a refusal" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "PEAR")
+    check_single_name(app, 0, "PEAR")
+    let local = server()
+    local.agent.executable = "other"
+    app.screen.observe([local.clone()])
+    finish(mut scene, mut app, 0, .Failed("Addition refused."))
+    local.agent.executable = "latest"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "name-0", "PEAR") && speaks(scene, app, "variable-error", "Addition refused")
+    submit_field(mut scene, mut app, "name-0", "LIME")
+    check_single_name(app, 1, "LIME")
+}

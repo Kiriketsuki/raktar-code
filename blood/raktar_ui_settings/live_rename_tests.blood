@@ -55,17 +55,19 @@ priv fn live_rename(order: Vec<u64>, stored: bool, key: ui.KeyIn, probe: RenameP
     check_fig_after_reopen(mut scene, mut app, stored, value, "old-a")
 }
 
-priv fn live_rename_orders(stored: bool, key: ui.KeyIn, probe: RenameProbe) {
+priv fn orchard_orders() -> Vec<Vec<u64>> {
     let pear = 0u64
     let plum = 1u64
     let fig = 2u64
+    [
+        [pear, plum, fig], [pear, fig, plum], [plum, pear, fig],
+        [plum, fig, pear], [fig, pear, plum], [fig, plum, pear],
+    ]
+}
+
+priv fn live_rename_orders(stored: bool, key: ui.KeyIn, probe: RenameProbe) {
     for compact in [false, true] {
-        live_rename([pear, plum, fig], stored, key, probe, compact)
-        live_rename([pear, fig, plum], stored, key, probe, compact)
-        live_rename([plum, pear, fig], stored, key, probe, compact)
-        live_rename([plum, fig, pear], stored, key, probe, compact)
-        live_rename([fig, pear, plum], stored, key, probe, compact)
-        live_rename([fig, plum, pear], stored, key, probe, compact)
+        for order in orchard_orders() { live_rename(order, stored, key, probe, compact) }
     }
 }
 

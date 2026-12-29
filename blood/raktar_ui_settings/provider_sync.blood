@@ -134,9 +134,9 @@ priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, resul
         }
     }
     if same && latest { reconcile_lists(mut s.form, save, error) }
-    let prior = s.form.prior_ticket
-    let inherited = within_visit_limit(save.arguments, prior) || within_visit_limit(save.variables, prior)
-    if latest && inherited && error is .Some(_) {
+    // A refusal must remove the same projected changes that a refresh can display.
+    let previewed = within_visit_limit(save.arguments, s.form.prior_ticket) || save.variables.ticket != NO_WRITE
+    if latest && previewed && error is .Some(_) {
         keep_later_edits(mut s.form, save, profile)
         reconcile_form(mut s, i)
         if same { retry_baseline(mut s.form, call.ticket, s.servers[i].agent, profile) }

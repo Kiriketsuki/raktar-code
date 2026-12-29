@@ -18,7 +18,7 @@ priv struct ProviderSave {
 }
 
 priv fn provider_base(s: Settings, index: u64, part: Part) -> ProviderSave {
-    let view = provider_snapshot(s, index, s.next)
+    let view = provider_snapshot(s, index, s.next, s.next)
     let agent = move view.agent
     ProviderSave { provider_id: move agent.provider_id, part, sent_rev: view.profile.confirmed_rev,
         enabled: agent.enabled, display_name: move agent.display_name, executable: move agent.executable,

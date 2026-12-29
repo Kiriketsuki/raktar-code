@@ -64,37 +64,20 @@ priv fn event_rows<S: ?Discard + StoreReader>(mut store: S, filter: EventFilter)
 }
 
 // The store assigns both positions at commit and keeps the payload apart from the envelope.
-@derive(std.Json)
-priv struct EventColumns {
-    event_sequence: i64,
-    event_id: str,
-    command_id: Option<str>,
-    stream: str,
-    stream_position: i64,
-    event_type: str,
-    schema_version: i64,
-    occurred_at: i64,
-    run_id: Option<str>,
-    turn_step_id: Option<str>,
-    @std.Json(raw)
-    payload: str,
+priv fn event_parts(row: raktar_store.Event) -> raktar_messages.EventParts fails { QueryError } {
+    if row.seq <= 0 || row.stream_position <= 0 || row.schema_version <= 0 { fail .InvalidRecord }
+    raktar_messages.EventParts {
+        event_sequence: row.seq.to_u64(), event_id: row.event_id.clone(), command_id: row.command_id.clone(),
+        stream: row.stream.clone(), stream_position: row.stream_position.to_u64(),
+        event_type: row.event_type.clone(), schema_version: row.schema_version.to_u64(),
+        occurred_at: row.occurred_at, run_id: row.run_id.clone(), turn_step_id: row.turn_step_id.clone(),
+        payload: row.payload.clone(),
+    }
 }
 
-priv fn envelope_text(row: raktar_store.Event) -> str fails { QueryError } {
-    if row.seq <= 0 || row.stream_position <= 0 || row.schema_version <= 0 { fail .InvalidRecord }
-    // A raw payload must be exactly one object. It cannot add a field to the envelope.
-    let doc = try {
-        std.json.Doc.parse_with(row.payload, max_depth: std.json.MAX_DEPTH - 1, surrogates: .Reject)?
-    } catch {
-        _ => fail QueryError.Codec(.MalformedJson),
-    }
-    if !doc.root().is_object() { fail .Codec(.InvalidShape) }
-    std.json.encode(EventColumns {
-        event_sequence: row.seq, event_id: row.event_id.clone(), command_id: row.command_id.clone(),
-        stream: row.stream.clone(), stream_position: row.stream_position, event_type: row.event_type.clone(),
-        schema_version: row.schema_version, occurred_at: row.occurred_at, run_id: row.run_id.clone(),
-        turn_step_id: row.turn_step_id.clone(), payload: row.payload.clone(),
-    })
+priv fn envelope_bytes(row: raktar_store.Event) -> u64 fails { QueryError } {
+    let parts = event_parts(row)?
+    raktar_messages.event_envelope_overhead(parts) + row.payload.len()
 }
 
 priv fn check_order(page: raktar_store.EventPage) fails { QueryError } {
@@ -106,12 +89,16 @@ priv fn check_order(page: raktar_store.EventPage) fails { QueryError } {
     }
 }
 
-priv fn decode_envelope(text: str) -> raktar_messages.EventEnvelope fails { QueryError } {
+priv fn decode_parts(move parts: raktar_messages.EventParts) -> raktar_messages.EventEnvelope fails { QueryError } {
     try {
-        raktar_messages.decode_event(text)?
+        raktar_messages.decode_event_parts(move parts)?
     } catch {
         cause => fail QueryError.Codec(cause),
     }
+}
+
+priv fn decode_event_row(row: raktar_store.Event) -> raktar_messages.EventEnvelope fails { QueryError } {
+    decode_parts(event_parts(row)?)?
 }
 
 priv fn append_event(mut batch: EventBatch, row: raktar_store.Event, move event: raktar_messages.EventEnvelope,
@@ -130,7 +117,7 @@ priv fn append_event(mut batch: EventBatch, row: raktar_store.Event, move event:
 pub fn decode_events(page: raktar_store.EventPage, mode: ReadMode) -> EventBatch fails { QueryError } {
     check_order(page)?
     let batch = EventBatch { latest_sequence: page.latest_sequence, replay_boundary: page.replay_boundary }
-    for row in page.events { append_event(mut batch, row, decode_envelope(envelope_text(row)?)?, mode)? }
+    for row in page.events { append_event(mut batch, row, decode_event_row(row)?, mode)? }
     move batch
 }
 

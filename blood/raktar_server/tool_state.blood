@@ -8,9 +8,9 @@ priv fn public_provider(record: raktar_messages.ProviderCheckResult) -> raktar_t
     }
 }
 
-priv fn tool_snapshot(service: Service, intent: raktar_tools.Intent) -> raktar_tools.Snapshot
+priv fn tool_snapshot(mut service: Service, intent: raktar_tools.Intent) -> raktar_tools.Snapshot
     fails { raktar_tools.Failure } {
-    let .Ok(rows) = try projections(service) else { fail raktar_tools.endpoint_fault() }
+    let .Ok(rows) = try projections(mut service) else { fail raktar_tools.endpoint_fault() }
     let data = raktar_tools.Snapshot { environment_id: service.id.clone(), projects: move rows.projects }
     for record in service.records { data.providers.push(public_provider(record)) }
     let index = Map.new<str, u64>()

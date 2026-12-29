@@ -1,5 +1,36 @@
 namespace raktar_server
 
+priv const TAKE_BATCH_FRAMES: u64 = 64
+priv const TAKE_BATCH_BYTES: u64 = 1_048_576
+
+@derive(Copy)
+priv struct CacheCursor {
+    generation: i64 = -1,
+    latest_sequence: i64 = 0,
+    projection_position: i64 = 0,
+    replay_boundary: i64 = 0,
+}
+
+priv fn cursor_key(generation: i64, latest: i64, position: i64, boundary: i64) -> CacheCursor {
+    CacheCursor {
+        generation, latest_sequence: latest, projection_position: position, replay_boundary: boundary,
+    }
+}
+
+priv fn same_cursor(a: Option<CacheCursor>, b: CacheCursor) -> bool {
+    let .Some(saved) = a else { return false }
+    saved.generation == b.generation && saved.latest_sequence == b.latest_sequence &&
+        saved.projection_position == b.projection_position && saved.replay_boundary == b.replay_boundary
+}
+
+priv struct ProjectionCache {
+    cursor: Option<CacheCursor> = .None,
+    projections: Option<raktar_queries.Projections> = .None,
+    catalog: Option<raktar_streams.CatalogIndex> = .None,
+    decode_count: u64 = 0,
+    catalog_builds: u64 = 0,
+}
+
 priv linear struct Backend {
     port: raktar_engine.Attachment,
     host: HostFacts,
@@ -9,12 +40,31 @@ priv linear struct Backend {
     id: str,
 }
 
-priv struct Client {
+priv linear struct Client {
     id: u64,
     grant: raktar_sessions.SocketGrant,
     streams: raktar_streams.SocketStreams = raktar_streams.SocketStreams.new(),
     subscriptions: Vec<Registration> = [],
+    signal: Option<SocketSignal> = .None,
     closed: bool = false,
+}
+
+priv fn release_client(move client: Client) {
+    let Client { signal, .. } = move client
+    if move signal is .Some(flag) {
+        set_signal(flag, true)
+        release_signal(move flag)
+    }
+}
+
+priv fn close_clients(move clients: Vec<Client>) {
+    for client in move clients { release_client(move client) }
+}
+
+priv fn sync_client_signal(client: Client) {
+    if client.signal is .Some(flag) && (client.closed || client.streams.has_pending()) {
+        set_signal(flag, true)
+    }
 }
 
 priv struct Journal {
@@ -76,9 +126,11 @@ priv linear struct Service {
     configure_agents: bool = false,
     checks: Vec<PendingCheck>,
     startup: Option<raktar_streams.StartupReport> = .None,
-    clients: Vec<Client> = [],
+    clients: Vec<Client>,
     live: Option<raktar_queries.EventBatch> = .None,
     serial: u64 = 0,
+    cache: ProjectionCache = ProjectionCache {},
+    take_polls: u64 = 0,
 }
 
 priv fn submit_service(mut service: Service, move request: raktar_engine.Work) -> u64 fails { raktar_engine.EngineError } {
@@ -120,6 +172,7 @@ priv fn report_warnings(mut log: Journal) needs { std.sys.Stdio } {
 
 priv fn flush(mut service: Service) needs { std.sys.Stdio } {
     report_warnings(mut service.log)
+    invalidate_cache(mut service)
     let changes = std.mem.replace(mut service.log.changes, [])
     for change in changes {
         for event in change.events {
@@ -132,10 +185,15 @@ priv fn flush(mut service: Service) needs { std.sys.Stdio } {
 }
 
 priv fn next_reply(mut service: Service, client: u64) -> Reply {
-    for entry in mut service.clients {
-        if entry.id != client || entry.closed { continue }
-        let .Ok(next) = try entry.streams.take() else { return Reply { close: true } }
-        return Reply { body: next ?? "" }
+    service.take_polls += 1
+    for index in 0..service.clients.len() {
+        if service.clients[index].id != client || service.clients[index].closed { continue }
+        let .Ok(frames) = try service.clients[index].streams.take_batch(TAKE_BATCH_FRAMES, TAKE_BATCH_BYTES) else {
+            return Reply { close: true }
+        }
+        let more = service.clients[index].streams.has_pending()
+        if service.clients[index].signal is .Some(flag) { set_signal(flag, more) }
+        return Reply { frames, more }
     }
     Reply { close: true }
 }
@@ -144,7 +202,9 @@ priv fn close_socket(mut service: Service, client: u64) -> Reply needs { Workers
     for index in 0..service.clients.len() {
         if service.clients[index].id != client { continue }
         let .Ok(entry) = try service.clients.swap_remove(index) else { break }
-        if (try access(mut service, .Close(entry.grant.access_session_id))) is .Err(error) {
+        let owner = entry.grant.access_session_id.clone()
+        release_client(move entry)
+        if (try access(mut service, .Close(owner))) is .Err(error) {
             if !service.log.writer_closed || error.tag != .Unavailable { service.log.fatal = true }
         }
         break
@@ -154,7 +214,7 @@ priv fn close_socket(mut service: Service, client: u64) -> Reply needs { Workers
 
 priv fn deliver(mut service: Service, move call: Call) needs { Workers, AddressLookup } {
     let reply = match call.operation {
-        .Http(request) => handle_http(mut service, call.id, request),
+        .Http(request) => handle_http(mut service, call.id, request, call.signal.take()),
         .Tools(request) => open_tool(mut service, call.id, request),
         .Continue(connected) => continue_tool(mut service, call.id, connected),
         .Take => next_reply(mut service, call.id),
@@ -184,8 +244,11 @@ priv fn serve_requests(mut service: Service, requests: std.sync.Channel<Call>, f
         if raktar_host.now_ns() >= check {
             let _ = service.keys.store.expire_idle(reading(raktar_provider.Time.now()))
             let expired = service.engine.expired_sockets(raktar_host.unix_millis())
-            for entry in mut service.clients {
-                if expired.contains(entry.grant.access_session_id) { entry.closed = true }
+            for i in 0..service.clients.len() {
+                if expired.contains(service.clients[i].grant.access_session_id) {
+                    service.clients[i].closed = true
+                    sync_client_signal(service.clients[i])
+                }
             }
             check = raktar_host.now_ns() + 100_000_000
         }
@@ -233,7 +296,7 @@ priv fn open_service(move engine: raktar_engine.Engine, move log: Journal, launc
     Service {
         engine, inbox, sender, log, launch: launch.clone(), id: id.clone(), home, folder, machine, version: host.version.clone(),
         monitor, checks: Vec.new_linear<PendingCheck>(), agents: Vec.new_linear<raktar_provider.Agent>(),
-        keys: new_keys(id), gateway, endpoint: tool_endpoint(launch),
+        clients: Vec.new_linear<Client>(), keys: new_keys(id), gateway, endpoint: tool_endpoint(launch),
     }
 }
 
@@ -266,7 +329,8 @@ priv fn operate(move port: raktar_engine.Attachment, move requests: std.sync.Cha
 
 priv fn stop_service(move service: Service, limits: raktar_host.Shutdown) -> bool needs { Workers, std.sys.Env } {
     close_gateway(mut service)
-    let Service { engine, inbox, sender, log, monitor, checks, agents, keys, .. } = move service
+    let Service { engine, inbox, sender, log, monitor, checks, agents, clients, keys, .. } = move service
+    close_clients(move clients)
     close_checks(move checks)
     let stopped = try monitor.stop()
     let joined = close_workers(move agents, move keys, limits)

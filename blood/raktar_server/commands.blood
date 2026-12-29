@@ -84,7 +84,7 @@ priv fn project_path(mut service: Service, cmd: raktar_messages.Command)
     let request = raktar_files.ProjectRequest {
         title: title.clone(), workspace_root: workspace_root.clone(), create_folder,
     }
-    let active = roots(projections(service)?)
+    let active = roots(projections(mut service)?)
     let plan = try { raktar_files.prepare_project(service.folder, service.home, request, active)? } catch {
         error => fail raktar_wire.ErrorPayload {
             tag: if error is .DuplicateRoot { .Conflict } else { .InvalidRequest },

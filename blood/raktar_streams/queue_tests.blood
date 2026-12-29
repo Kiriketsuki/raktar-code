@@ -1,0 +1,61 @@
+namespace raktar_streams
+
+test "take_batch preserves round-robin order and updates has_pending across streams" {
+    let source = feed(1)
+    let socket = SocketStreams.new()
+    assert !socket.has_pending()
+    socket.subscribe_state(subscribe("a", "catalog", WATCH), READ, "one", mut source)?
+    socket.subscribe_state(subscribe("b", "thread", THREAD), READ, "two", mut source)?
+    assert socket.has_pending()
+    socket.catalog_update("a", 2, .Position)?
+    socket.thread_update("b", rename(2))?
+    let first = socket.take_batch(3, 1_048_576)?
+    assert first.len() == 3 && socket.has_pending()
+    let ids: Vec<Option<str>> = []
+    for raw in first {
+        let env = raktar_wire.decode_envelope(raw, .SocketFrame)?
+        ids.push(move env.id)
+    }
+    assert ids == [.Some("a"), .Some("b"), .Some("a")]
+    let rest = socket.take_batch(10, 1_048_576)?
+    assert rest.len() == 3 && !socket.has_pending()
+    let more_ids: Vec<Option<str>> = []
+    for raw in rest {
+        let env = raktar_wire.decode_envelope(raw, .SocketFrame)?
+        more_ids.push(move env.id)
+    }
+    assert more_ids == [.Some("b"), .Some("a"), .Some("b")]
+    assert socket.take_batch(4, 1_048_576)?.is_empty()
+}
+
+test "take_batch honors byte budget and paces split snapshots one frame at a time" {
+    let source = feed(0)
+    let size = raktar_wire.MAX_SOCKET_FRAME_BYTES + 1
+    source.rows.projects[0].title = "x".repeat(size)
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("s", "catalog", WATCH), READ, "split", mut source)?
+    assert socket.has_pending()
+    let part = socket.take_batch(64, 1_048_576)?
+    assert part.len() == 1 && socket.has_pending()
+    let count = 1u64
+    while socket.has_pending() {
+        let next = socket.take_batch(64, 1_048_576)?
+        assert !next.is_empty()
+        count += next.len()
+    }
+    assert count >= 3 && socket.waiting_bytes() == 0
+}
+
+test "catalog_changes reuses CatalogIndex for contiguous updates and skips gaps" {
+    let source = feed(3)
+    source.log[1].payload = .ServerSettingsReset
+    let index = CatalogIndex.build(source.rows)
+    let page = batch(source, .{ after_seq: 0, end_seq: .Some(3) })
+    let .Some(updates) = catalog_changes(source.rows, mut index, page, 0, 3) else { assert false; return }
+    assert updates.len() == 3
+    assert updates[0].0 == 1 && updates[0].1 is .Thread(_)
+    assert updates[1].0 == 2 && updates[1].1 is .Position
+    assert updates[2].0 == 3 && updates[2].1 is .Thread(_)
+    let gap = batch(source, .{ after_seq: 1, end_seq: .Some(3) })
+    assert catalog_changes(source.rows, mut index, gap, 0, 3) is .None
+}

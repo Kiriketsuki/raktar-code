@@ -1,0 +1,86 @@
+namespace raktar_messages
+
+// Fixed JSON punctuation and field names of EventText without the payload value.
+priv const EVENT_ENVELOPE_FIXED_BYTES: u64 = 158
+priv const QUOTE_BYTES: u64 = 2
+priv const ESCAPE_SHORT_EXTRA: u64 = 1
+priv const ESCAPE_UNICODE_EXTRA: u64 = 5
+priv const NULL_JSON_BYTES: u64 = 4
+priv const I64_MIN_JSON_BYTES: u64 = 20
+priv const ASCII_SPACE: u8 = 0x20
+priv const ASCII_BACKSPACE: u8 = 0x08
+priv const ASCII_TAB: u8 = 0x09
+priv const ASCII_NEWLINE: u8 = 0x0A
+priv const ASCII_FORM_FEED: u8 = 0x0C
+priv const ASCII_CARRIAGE_RETURN: u8 = 0x0D
+
+// Upper bounds on byte growth when re-encoding a decoded payload with defaulted fields.
+priv const MAX_FIXED_PAYLOAD_EXPANSION: u64 = 512
+priv const MAX_BINDING_EXPANSION: u64 = 32
+priv const MAX_VARIABLE_EXPANSION: u64 = 64
+
+priv fn u64_json_len(value: u64) -> u64 {
+    let n = value
+    let digits = 1u64
+    while n >= 10 {
+        n /= 10
+        digits += 1
+    }
+    digits
+}
+
+priv fn i64_json_len(value: i64) -> u64 {
+    if value >= 0 { return u64_json_len(value.to_u64()) }
+    if value == std.i64.MIN { return I64_MIN_JSON_BYTES }
+    1 + u64_json_len((-value).to_u64())
+}
+
+priv fn str_json_len(text: str) -> u64 {
+    let total = text.len() + QUOTE_BYTES
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '"' || b == '\\' || b == ASCII_BACKSPACE || b == ASCII_TAB ||
+            b == ASCII_NEWLINE || b == ASCII_FORM_FEED || b == ASCII_CARRIAGE_RETURN {
+            total += ESCAPE_SHORT_EXTRA
+        } else if b < ASCII_SPACE {
+            total += ESCAPE_UNICODE_EXTRA
+        }
+    }
+    total
+}
+
+priv fn opt_str_json_len(value: Option<str>) -> u64 {
+    match value {
+        .Some(text) => str_json_len(text),
+        .None => NULL_JSON_BYTES,
+    }
+}
+
+pub fn event_envelope_overhead(parts: EventParts) -> u64 {
+    EVENT_ENVELOPE_FIXED_BYTES +
+        u64_json_len(parts.event_sequence) +
+        str_json_len(parts.event_id) +
+        opt_str_json_len(parts.command_id) +
+        str_json_len(parts.stream) +
+        u64_json_len(parts.stream_position) +
+        str_json_len(parts.event_type) +
+        u64_json_len(parts.schema_version) +
+        i64_json_len(parts.occurred_at) +
+        opt_str_json_len(parts.run_id) +
+        opt_str_json_len(parts.turn_step_id)
+}
+
+pub fn event_payload_expansion_bound(payload: DomainEvent) -> u64 {
+    match payload {
+        .Unknown { .. } | .ServerSettingsReset |
+        .ThreadRenamed(_) | .ThreadPermissionModeSet(_) | .ThreadStatusChanged(_) |
+        .ThreadRetired(_) | .ThreadReactivated(_) | .ThreadDeleted(_) |
+        .TurnChanged(_) | .QueuedMessageEdited(_) | .QueuedMessageRemoved(_) |
+        .QueueHoldChanged(_) => 0,
+        .KeyboardBindingsSaved(list) | .KeyboardBindingReset(list) =>
+            MAX_FIXED_PAYLOAD_EXPANSION + list.rules.len() * MAX_BINDING_EXPANSION,
+        .ProviderConfigSaved(config) =>
+            MAX_FIXED_PAYLOAD_EXPANSION + config.variables.len() * MAX_VARIABLE_EXPANSION,
+        _ => MAX_FIXED_PAYLOAD_EXPANSION,
+    }
+}

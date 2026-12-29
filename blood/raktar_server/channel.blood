@@ -1,5 +1,30 @@
 namespace raktar_server
 
+priv linear struct SocketSignal {
+    pending: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+priv fn new_signal() -> SocketSignal {
+    SocketSignal { pending: std.sync.Shared.new_atomic(false) }
+}
+
+priv fn share_signal(signal: SocketSignal) -> SocketSignal {
+    SocketSignal { pending: signal.pending.share() }
+}
+
+priv fn release_signal(move signal: SocketSignal) {
+    let SocketSignal { pending } = move signal
+    pending.release_atomic()
+}
+
+priv fn signal_pending(signal: SocketSignal) -> bool {
+    signal.pending.with({ flag => flag.load(.SeqCst) })
+}
+
+priv fn set_signal(signal: SocketSignal, value: bool) {
+    signal.pending.with({ flag => flag.store(value, .SeqCst) })
+}
+
 priv enum Operation {
     Http(Request),
     Tools(raktar_tools.Request),
@@ -12,6 +37,8 @@ priv enum Operation {
 priv struct Reply {
     status: u16 = 200,
     body: str = "",
+    frames: Vec<str> = [],
+    more: bool = false,
     headers: Vec<(str, str)> = [],
     read: Option<ReadPlan> = .None,
     check: Option<CheckRequest> = .None,
@@ -23,6 +50,7 @@ priv struct Reply {
 priv linear struct Call {
     id: u64,
     operation: Operation,
+    signal: Option<SocketSignal> = .None,
     result: std.sync.Sink<Reply>,
 }
 
@@ -35,14 +63,16 @@ priv fn clear_authorization(move operation: Operation) {
 }
 
 priv fn abandon(move call: Call) {
-    let Call { result, operation, .. } = move call
+    let Call { result, operation, signal, .. } = move call
+    if move signal is .Some(flag) { release_signal(move flag) }
     clear_authorization(move operation)
     result.close()
     result.release()
 }
 
 priv fn answer(move call: Call, move reply: Reply) {
-    let Call { result, operation, .. } = move call
+    let Call { result, operation, signal, .. } = move call
+    if move signal is .Some(flag) { release_signal(move flag) }
     clear_authorization(move operation)
     defer result.release()
     if result.try_send(move reply).is_err() { result.close() }
@@ -66,10 +96,10 @@ priv fn client_link(link: Link, id: u64) -> Link {
     Link { flag: share_switch(link.flag), requests: link.requests.share(), early: link.early.clone(), variables: link.variables.clone(), id }
 }
 
-priv fn ask_link(link: Link, move operation: Operation) -> Reply {
+priv fn ask_link_signal(link: Link, move operation: Operation, move signal: Option<SocketSignal>) -> Reply {
     let result = std.sync.Channel.new<Reply>(1)
     defer result.release()
-    let call = Call { id: link.id, operation, result: result.sink() }
+    let call = Call { id: link.id, operation, signal, result: result.sink() }
     match link.requests.send(move call) {
         .Ok(_) => (),
         .Err(.Closed { item }) | .Err(.Full { item }) => {
@@ -78,4 +108,8 @@ priv fn ask_link(link: Link, move operation: Operation) -> Reply {
         },
     }
     result.recv() ?? Reply { close: true }
+}
+
+priv fn ask_link(link: Link, move operation: Operation) -> Reply {
+    ask_link_signal(link, move operation, .None)
 }

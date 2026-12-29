@@ -18,11 +18,22 @@ priv fn check_event(payload: DomainEvent, name: str) -> () fails { CodecError } 
     let event = envelope(payload)
     assert event.event_type() == name
     let text = encode_event(event)?
+    let body = encode_event_payload(event)?
     let restored = decode_event(text)?
     assert restored == event
     assert restored.event_type() == name
     assert restored.is_setting() == name.starts_with("settings.")
     assert !restored.payload.is_unknown()
+    let parts = EventParts {
+        event_sequence: event.event_sequence, event_id: event.event_id.clone(),
+        command_id: event.command_id.clone(), stream: event.stream.clone(),
+        stream_position: event.stream_position, event_type: name.clone(),
+        schema_version: event.schema_version, occurred_at: event.occurred_at,
+        run_id: event.run_id.clone(), turn_step_id: event.turn_step_id.clone(),
+        payload: body.clone(),
+    }
+    assert event_envelope_overhead(parts) + body.len() == text.len()
+    assert decode_event_parts(move parts)? == event
 }
 
 test "event_envelopes_keep_sequence_stream_command_and_turn_fields" {
@@ -136,4 +147,85 @@ test "a_settings_event_cannot_carry_a_sensitive_value" {
     let text = encode_event(envelope(.ProviderConfigSaved(config_input().redacted()?)))?
     let invalid = text.replace(r#""name":"TWO2""#, r#""name":"TWO2","value":"private sample""#)
     assert (try decode_event(invalid)) is .Err(.InvalidShape)
+}
+
+priv fn parts_for(name: str, payload: str, version: u64 = CURRENT_SCHEMA) -> EventParts {
+    EventParts {
+        event_sequence: 1, event_id: "e", stream: "thread:t", stream_position: 1,
+        event_type: name.clone(), schema_version: version, occurred_at: 1, payload: payload.clone(),
+    }
+}
+
+test "decode_event_parts_enforces_strict_json_depth_surrogates_and_object_shape" {
+    for bad in [
+        "{bad",
+        r#"{"thread_id":"t","unused":"\uD800"}"#,
+        r#"{"\udfff":0}"#,
+        r#"{"thread_id":"t"}null"#,
+        r#"{},"event_id":"injected""#,
+        nested_object(std.json.MAX_DEPTH),
+    ] {
+        assert (try decode_event_parts(parts_for("thread_retired", bad))) is .Err(.MalformedJson)
+        assert (try decode_event_parts(parts_for("future", bad))) is .Err(.MalformedJson)
+    }
+    for non_object in ["42", "[]", "null", "false", r#""text""#] {
+        assert (try decode_event_parts(parts_for("thread_retired", non_object))) is .Err(.InvalidShape)
+        assert (try decode_event_parts(parts_for("settings.reset", non_object))) is .Err(.InvalidShape)
+        assert (try decode_event_parts(parts_for("future", non_object))) is .Err(.InvalidShape)
+    }
+    let allowed = nested_object(std.json.MAX_DEPTH - 1)
+    let ok = decode_event_parts(parts_for("future", allowed))?
+    assert ok.payload == .Unknown { event_type: "future", payload: allowed }
+    assert (try decode_event_parts(parts_for("thread_retired", r#"{"thread_id":"t"}"#, 9))) is .Err(.UnsupportedVersion(9))
+    assert (try decode_event_parts(parts_for("   ", "{}"))) is .Err(.InvalidField("event_type"))
+    assert (try decode_event_parts(parts_for("thread_created", "{}"))) is .Err(.InvalidShape)
+}
+
+test "encode_event_payload_validates_envelope_depth_and_extension_rules" {
+    let deep = nested_object(std.json.MAX_DEPTH)
+    let bad_ext = envelope(.Unknown { event_type: "future", payload: deep })
+    assert (try encode_event_payload(bad_ext)) is .Err(.MalformedJson)
+    let spoof = envelope(.Unknown { event_type: "settings.reset", payload: "{}" })
+    assert (try encode_event_payload(spoof)) is .Err(.InvalidField("event_type"))
+    let non_obj = envelope(.Unknown { event_type: "future", payload: "[]" })
+    assert (try encode_event_payload(non_obj)) is .Err(.InvalidShape)
+    let blank_id = EventEnvelope { event_id: " ", ..envelope(.ServerSettingsReset) }
+    assert (try encode_event_payload(blank_id)) is .Err(.InvalidField("event_id"))
+    assert encode_event_payload(envelope(.ServerSettingsReset))? == "{}"
+}
+
+test "event_envelope_overhead_matches_encoded_bytes_for_escapes_and_extremes" {
+    let special = EventEnvelope {
+        event_sequence: std.u64.MAX,
+        event_id: "id\"\\\x08\t\n\x0c\r\x01é",
+        command_id: .None,
+        stream: "stream\\a\"b",
+        stream_position: 0,
+        schema_version: SLICE_ONE_SCHEMA,
+        occurred_at: std.i64.MIN,
+        run_id: .Some("run\n1"),
+        turn_step_id: .None,
+        payload: .ThreadRetired(ThreadRef { thread_id: "t" }),
+    }
+    let text = encode_event(special)?
+    let body = encode_event_payload(special)?
+    let parts = EventParts {
+        event_sequence: special.event_sequence, event_id: special.event_id.clone(),
+        command_id: special.command_id.clone(), stream: special.stream.clone(),
+        stream_position: special.stream_position, event_type: special.event_type(),
+        schema_version: special.schema_version, occurred_at: special.occurred_at,
+        run_id: special.run_id.clone(), turn_step_id: special.turn_step_id.clone(),
+        payload: body.clone(),
+    }
+    assert event_envelope_overhead(parts) + body.len() == text.len()
+}
+
+test "event_payload_expansion_bound_covers_defaulted_v1_payloads" {
+    let raw = r#"{"message_id":"m","text":"hi","created_at":0}"#
+    let decoded = decode_event_parts(parts_for("message_steered", raw, SLICE_ONE_SCHEMA))?
+    let encoded = encode_event_payload(decoded)?
+    assert encoded.len() > raw.len()
+    assert encoded.len() <= raw.len() + event_payload_expansion_bound(decoded.payload)
+    let reset = decode_event_parts(parts_for("settings.reset", "{}"))?
+    assert event_payload_expansion_bound(reset.payload) == 0
 }

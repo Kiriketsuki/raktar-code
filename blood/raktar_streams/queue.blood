@@ -92,3 +92,17 @@ pub fn SocketStreams.take(mut socket: SocketStreams) -> Option<str> fails { rakt
     }
     .None
 }
+
+pub fn SocketStreams.take_batch(mut socket: SocketStreams, max_frames: u64, max_bytes: u64)
+    -> Vec<str> fails { raktar_wire.ErrorPayload } {
+    let frames: Vec<str> = []
+    let bytes = 0u64
+    while frames.len() < max_frames {
+        let .Some(frame) = socket.take()? else { break }
+        let size = frame.len()
+        frames.push(move frame)
+        bytes += size
+        if bytes >= max_bytes { break }
+    }
+    move frames
+}

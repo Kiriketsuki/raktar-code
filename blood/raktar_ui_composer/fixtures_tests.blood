@@ -1,0 +1,91 @@
+namespace raktar_ui_composer
+
+priv const PROJECT: str = r#"{"project_id":"p","title":"Harbor","workspace_root":"/work","created_at":1,"updated_at":1}"#
+priv const THREAD: str = r#"{"thread_id":"t","project_id":"p","title":"Repair gate","status":"idle","provider_id":"agent","model":"one","permission_mode":"unrestricted","work_style":"normal_work","created_at":1,"updated_at":1}"#
+priv const ONE: str = r#"{"id":"one","name":"First","is_default":false}"#
+priv const TWO: str = r#"{"id":"two","name":"Second","is_default":true}"#
+
+priv fn machine(id: str) -> raktar_view.Environment {
+    raktar_view.Environment {
+        environment_id: id.clone(), display_name: "Machine $id", local: id == "local",
+        connection: .Connected, scopes: .Some([raktar_view.STATE_OPERATE]),
+    }
+}
+
+priv fn project(id: str = "local", name: str = "p") -> raktar_view.ProjectKey {
+    raktar_view.ProjectKey { environment_id: id.clone(), project_id: name.clone() }
+}
+
+priv fn thread(id: str = "local", name: str = "t") -> raktar_view.ThreadKey {
+    raktar_view.ThreadKey { environment_id: id.clone(), thread_id: name.clone() }
+}
+
+priv fn run(id: str = "local", name: str = "r") -> raktar_view.RunKey {
+    raktar_view.RunKey { thread: thread(id), run_id: name.clone() }
+}
+
+priv fn choice(model: str = "two", agent: str = "agent") -> raktar_view.ModelChoice {
+    raktar_view.ModelChoice { provider_id: agent.clone(), model_id: model.clone() }
+}
+
+priv fn ids(message: str = "m") -> raktar_view.PromotionIds {
+    raktar_view.PromotionIds { thread_id: "new", message_id: message.clone(), command_id: "create-$message" }
+}
+
+priv fn catalog(id: str) -> raktar_view.Catalog fails { std.json.Bad } {
+    raktar_view.Catalog {
+        environment: machine(id), first_catalog: true, live: true, projects: [std.json.decode(PROJECT)?],
+        threads: [raktar_view.CatalogThread { record: std.json.decode(THREAD)? }],
+    }
+}
+
+priv fn profile(id: str) -> Profile fails { std.json.Bad } {
+    let record = raktar_view.ProviderOption {
+        provider_id: "agent", name: "Local agent", status: .Ready,
+        models: [std.json.decode(ONE)?, std.json.decode(TWO)?],
+    }
+    Profile { environment_id: id.clone(), agents: [Agent { record }] }
+}
+
+priv fn source() -> ComposerSource fails { std.json.Bad } {
+    ComposerSource {
+        catalogs: [catalog("local")?, catalog("east")?],
+        profiles: [profile("local")?, profile("east")?], now: 100,
+    }
+}
+
+priv fn draft(text: str = "", id: str = "d", env: str = "local") -> raktar_view.Draft {
+    raktar_view.Draft { draft_id: id.clone(), project: project(env), text: text.clone(), created_at: 1 }
+}
+
+priv fn editing(src: ComposerSource, text: str = "hello", env: str = "local") -> Composer {
+    let state = Composer.new(Book { drafts: [draft(text, "d", env)] })
+    assert state.open(src, .Draft("d")).is_empty()
+    state
+}
+
+priv fn started(src: ComposerSource, text: str = "hello", env: str = "local") -> Composer {
+    let key = thread(env)
+    let saved = raktar_view.ThreadText { key: key.clone(), text: text.clone() }
+    let state = Composer.new(Book { texts: [saved] })
+    assert state.open(src, key.route()).is_empty()
+    state
+}
+
+priv fn has_intent(effects: Vec<ComposerEffect>, value: raktar_view.ViewIntent) -> bool {
+    effects.any({ effect => effect is .Intent(intent) && intent == value })
+}
+
+priv fn has_notice(effects: Vec<ComposerEffect>, part: str) -> bool {
+    effects.any({ e => e is .Intent(.Notify(note)) && note.message.contains(part) })
+}
+
+priv fn act(mut state: Composer, src: ComposerSource, control: Control) -> Vec<ComposerEffect> {
+    let event = state.event(control)
+    state.handle(src, move event)
+}
+
+priv fn send_now(mut state: Composer, src: ComposerSource, message: str = "m") -> Vec<ComposerEffect> {
+    let stamp = state.revision
+    state.begin(src, stamp, ids(message), "mode-$message")
+}

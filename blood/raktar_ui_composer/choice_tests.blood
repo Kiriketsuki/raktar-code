@@ -1,0 +1,173 @@
+namespace raktar_ui_composer
+
+test "the chooser follows the selected environment and shows the default then the first model" {
+    let src = source()?
+    let state = editing(src)
+    assert state.face.choice() == .Some(choice())
+    src.profiles[1].agents[0].record.models[1].is_default = false
+    state.refresh(src)
+    assert state.face.choice() == .Some(choice())
+    src.profiles[0].agents[0].record.models[1].is_default = false
+    state.refresh(src)
+    assert state.face.choice() == .Some(choice("one"))
+    let _ = act(mut state, src, .Models)
+    assert state.menu.rows[0].label == "First" && state.menu.rows[1].label == "Second"
+    src.profiles[0].agents[0].record.models[1].name = "Medium"
+    state.refresh(src)
+    assert state.menu.rows[1].label == "Medium"
+    assert state.face.label.contains("Local agent") && state.face.label.contains("First")
+}
+
+test "one default entry keeps tracking the agent and does not become unavailable" {
+    let src = source()?
+    let record = src.profiles[0].agents[0].record.clone()
+    src.profiles[0].agents[0].record.models = [record.models[1].clone()]
+    src.profiles[0].agents[0].record.models[0].id = "default"
+    let state = editing(src)
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Model("default"))
+    assert state.book.drafts[0].choice == .Some(choice("default"))
+    src.profiles[0].agents[0].record = record
+    state.refresh(src)
+    assert state.face.choice() == .Some(choice()) && !state.face.label.contains("unavailable")
+}
+
+test "a chosen model can leave the list and stay on the first send" {
+    let src = source()?
+    let state = editing(src)
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Model("one"))
+    src.profiles[0].agents[0].record.models = [src.profiles[0].agents[0].record.models[1].clone()]
+    state.refresh(src)
+    assert state.face.label.contains("unavailable") && state.face.action == .Send
+    let ticket = stored(send_now(mut state, src))
+    let call = state.reply(src, ticket, .Saved)
+    assert call[0] is .Command { intent: .Promote { command, .. }, .. } &&
+        command.body is .CreateThread { model: "one", .. }
+}
+
+test "loading has no model and setup opens provider settings in the right environment" {
+    let src = source()?
+    src.profiles = [profile("local")?]
+    let state = editing(src, "check", "east")
+    assert state.face.chooser is .Loading && state.face.choice() is .None
+    assert state.face.action == .Disabled && act(mut state, src, .Models).is_empty()
+    assert state.menu.kind == .Closed
+    src.profiles.push(Profile { environment_id: "east" })
+    state.refresh(src)
+    assert state.face.chooser is .Setup
+    assert has_intent(act(mut state, src, .Settings), .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+    src.profiles[0].agents[0].record.status = .Disabled
+    src.catalogs[0].environment.scopes = .None
+    let local = editing(src)
+    assert local.face.chooser is .Setup && local.face.notice is .None
+    assert has_intent(act(mut local, src, .Settings), .OpenSettings { page: .Providers, target: .Some(.One("local")) })
+}
+
+test "a warning permits send while an error needs a choice or a started thread" {
+    let src = source()?
+    src.profiles[0].agents[0].record.status = .Error
+    let state = editing(src)
+    assert state.face.action == .Disabled && state.face.chooser is .Setup && state.face.notice is .Some(_)
+    src.profiles[0].agents[0].record.status = .Warning
+    state.refresh(src)
+    assert state.face.action == .Send && state.face.notice is .Some(_)
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Model("one"))
+    src.profiles[0].agents[0].record.status = .Error
+    state.refresh(src)
+    assert state.face.action == .Send && state.face.choice() == .Some(choice("one"))
+    let live = started(src)
+    assert live.face.action == .Send && live.face.chooser is .Active(model) && model.read_only
+    src.profiles[0].agents[0].record.status = .Disabled
+    live.refresh(src)
+    assert live.face.action == .Disabled && live.face.notice is .None
+}
+
+test "a dismissed agent notice follows the agent across routes and returns on a detail change" {
+    let src = source()?
+    src.profiles[0].agents[0].record.status = .Warning
+    src.profiles[0].agents[0].record.message = "Missing program"
+    let state = editing(src)
+    assert state.face.notice is .Some(note) && note.message == "Missing program"
+    assert act(mut state, src, .Check)[0] is .Check { environment_id: "local", provider_id: "agent" }
+    src.profiles[0].agents[0].checking = true
+    state.refresh(src)
+    assert !state.face.check_enabled && act(mut state, src, .Check).is_empty()
+    let _ = act(mut state, src, .Dismiss)
+    let _ = state.open(src, thread().route())
+    assert state.face.notice is .None
+    src.profiles[0].agents[0].record.sign_in = .Unauthenticated
+    state.refresh(src)
+    assert state.face.notice is .Some(_)
+    let _ = act(mut state, src, .Dismiss)
+    src.profiles[0].agents[0].record.message = "Check failed"
+    state.refresh(src)
+    assert state.face.notice is .Some(note) && note.message == "Check failed"
+    src.profiles[0].agents[0].record.status = .Ready
+    state.refresh(src)
+    assert state.face.notice is .None
+}
+
+test "a thread chooser locks the other models and contains the permission control" {
+    let src = source()?
+    let state = started(src, "", "east")
+    assert state.face.mark.is_empty() && state.face.choice() == .Some(choice("one"))
+    assert !state.face.extra_mode()
+    let _ = act(mut state, src, .Models)
+    assert state.menu.rows[0].selected && state.menu.rows[1].disabled
+    assert state.menu.rows[1].reason.contains("thread")
+    assert state.menu.rows[2].control == .Modes && state.menu.rows[2].label.contains("Unrestricted")
+    assert act(mut state, src, .Model("two")).is_empty()
+    assert state.face.choice() == .Some(choice("one"))
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AskFirst))
+    assert state.face.extra_mode() && state.face.mode == .AskFirst
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.Unrestricted))
+    assert !state.face.extra_mode()
+}
+
+test "permission modes follow the supported order and store the draft choice" {
+    let src = source()?
+    let state = editing(src)
+    assert state.face.modes == [Mode.AskFirst, .AcceptEdits, .Unrestricted]
+    assert state.face.extra_mode() && state.face.mode == .Unrestricted
+    let _ = act(mut state, src, .Modes)
+    assert state.menu.rows[0].label == "Ask first" && state.menu.rows[1].label == "Accept edits"
+    assert act(mut state, src, .Mode(.RoutineActions)).is_empty()
+    assert state.face.mode == .Unrestricted
+    let effects = act(mut state, src, .Mode(.AcceptEdits))
+    assert effects[0] is .Intent(.Persist(.SaveDraft(saved))) && saved.permission_mode == .AcceptEdits
+    src.profiles[0].agents[0].modes = [.Unrestricted, .RoutineActions, .AskFirst, .AcceptEdits, .AskFirst]
+    state.refresh(src)
+    assert state.face.modes == [Mode.AskFirst, .AcceptEdits, .RoutineActions, .Unrestricted]
+    let _ = act(mut state, src, .Models)
+    assert state.menu.rows[2].label.contains("Accept edits")
+}
+
+test "a stored unsupported mode displays ask first without changing the record" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .RoutineActions
+    let state = started(src)
+    assert state.face.mode == .AskFirst && state.face.extra_mode()
+    let other = draft("test")
+    other.permission_mode = .RoutineActions
+    state.book.drafts = [other]
+    let _ = state.open(src, .Draft("d"))
+    assert state.face.mode == .AskFirst && state.book.drafts[0].permission_mode == .RoutineActions
+}
+
+test "read only sessions keep local controls and disable checks and sends" {
+    let src = source()?
+    src.catalogs[1].environment.scopes = .Some([raktar_view.STATE_READ])
+    src.profiles[1].agents[0].record.status = .Warning
+    let state = editing(src, "send", "east")
+    assert !state.face.check_enabled && state.face.action == .Disabled
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AskFirst))
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Model("one"))
+    assert state.face.choice() == .Some(choice("one")) && state.face.mode == .AskFirst
+    assert send_now(mut state, src).is_empty() && state.text() == "send"
+}

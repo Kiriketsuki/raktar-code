@@ -1,0 +1,80 @@
+namespace raktar_ui_composer
+
+priv fn ask_first(mut state: Composer, src: ComposerSource) {
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AskFirst))
+}
+
+test "a lost mode reply clears the pending write and cannot deliver a message" {
+    let src = source()?
+    let state = started(src, "still here")
+    ask_first(mut state, src)
+    let ticket = dispatched(next_call(mut state, src))
+    let result = state.reply(src, ticket, .Lost)
+    assert !result.any({ e => e is .Command { .. } }) && has_notice(result, "permission")
+    assert has_intent(result, .Persist(.RemovePendingText { key: thread(), message_id: "m" }))
+    assert state.text() == "still here" && state.face.action == .Send && state.tick(src).is_empty()
+    assert state.reply(src, ticket, .Accepted).is_empty()
+}
+
+test "a permission change has a distinct id and a confirmed mode follows later thread updates" {
+    let src = source()?
+    let state = started(src)
+    ask_first(mut state, src)
+    let first = next_call(mut state, src)
+    assert first[0] is .Command { command_id: "mode-m", .. }
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let sent = state.reply(src, dispatched(first), .Accepted)
+    assert sent[0] is .Command { command_id: "create-m", intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SendMessage { text: "hello", .. }
+    let _ = state.reply(src, dispatched(sent), .Accepted)
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    state.refresh(src)
+    assert state.face.mode == .AcceptEdits
+}
+
+test "a changed permission choice during a save cancels the old send" {
+    let src = source()?
+    let state = started(src)
+    let ticket = released(mut state, src)
+    ask_first(mut state, src)
+    let result = state.reply(src, ticket, .Saved)
+    assert !result.any({ e => e is .Command { .. } }) && has_notice(result, "changed")
+    assert state.text() == "hello" && state.face.mode == .AskFirst
+}
+
+test "a server mode change while approval cards work cannot overwrite the new mode" {
+    let src = source()?
+    let state = started(src)
+    let ticket = released(mut state, src)
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    let result = state.reply(src, ticket, .Saved)
+    assert !result.any({ e => e is .Command { .. } }) && has_notice(result, "changed")
+    assert state.text() == "hello" && state.face.mode == .AcceptEdits
+}
+
+test "a run that ends before permission success uses automatic delivery" {
+    let src = source()?
+    src.runs = [run("east")]
+    let state = started(src, "new work", "east")
+    ask_first(mut state, src)
+    let ticket = dispatched(next_call(mut state, src))
+    src.runs = []
+    let result = state.reply(src, ticket, .Accepted)
+    assert result[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "east" &&
+        cmd.body is .SendMessage { delivery: .Automatic, .. }
+}
+
+test "a mode failure during a save on a different thread cannot replace the active editor" {
+    let src = source()?
+    let state = started(src)
+    ask_first(mut state, src)
+    let ticket = dispatched(next_call(mut state, src))
+    let _ = state.open(src, thread("east").route())
+    let _ = state.replace_text(src, "another thread")
+    let result = state.reply(src, ticket, .Failed("Permission denied"))
+    assert state.text() == "another thread" && has_notice(result, "Permission denied")
+    let _ = state.open(src, thread().route())
+    assert state.text() == "hello"
+}

@@ -1,0 +1,74 @@
+namespace raktar_ui_composer
+
+test "typing and pasting without a focused control append to the text" {
+    let src = source()?
+    let state = started(src, "first")
+    state.area.select(0, 0)
+    let _ = state.unfocused(src, " second", ui.Mods {}, false)
+    assert state.text() == "first second"
+    let _ = state.unfocused(src, " third", ui.Mods { cmd: true }, true)
+    assert state.text() == "first second third"
+    for mods in [ui.Mods { cmd: true }, ui.Mods { ctrl: true }, ui.Mods { opt: true }] {
+        assert state.unfocused(src, "ignored", mods, false).is_empty()
+    }
+    assert state.text() == "first second third"
+}
+
+test "a popup another control or a modal prevents automatic text capture" {
+    let src = source()?
+    let state = started(src)
+    for owner in [Owner.Button, .Dialog, .Settings, .Menu, .List, .SidebarKey, .OtherField, .Rename] {
+        src.owner = owner
+        assert state.unfocused(src, "x", ui.Mods {}, false).is_empty()
+        assert state.unfocused(src, "paste", ui.Mods { cmd: true }, true).is_empty()
+    }
+    src.owner = .None
+    let _ = act(mut state, src, .Models)
+    assert state.unfocused(src, "x", ui.Mods {}, false).is_empty() && state.text() == "hello"
+}
+
+test "opening and reactivation respect external focus and an active selection" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example()?
+    app.src.owner = .Rename
+    let _ = app.state.open(app.src, thread().route())
+    paint(mut scene, mut app)
+    assert scene.focused() != field()
+    app.src.owner = .None
+    app.src.selection = true
+    app.state.activated(app.src)
+    paint(mut scene, mut app)
+    assert scene.focused() != field()
+    app.src.selection = false
+    app.state.activated(app.src)
+    paint(mut scene, mut app)
+    assert scene.focused() == field()
+}
+
+test "a delayed paste cannot write to a second document with the same caret" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("same")?
+    paint(mut scene, mut app)
+    press(mut scene, mut app, .Char { ch: 'v' }, ui.Mods { cmd: true })
+    let .Clipboard { visit, action: .Paste(target) } = app.effects[0] else {
+        assert false
+        return
+    }
+    app.state.book.texts = [raktar_view.ThreadText { key: thread(), text: "same" }]
+    let _ = app.state.open(app.src, thread().route())
+    assert app.state.clipboard(app.src, visit, target, "late").is_empty()
+    assert app.state.text() == "same"
+}
+
+test "a stale activation or id response cannot send the current text" {
+    let src = source()?
+    let state = editing(src)
+    let old = state.event(.Primary)
+    let revision = state.revision
+    let _ = state.replace_text(src, "new")
+    assert state.handle(src, move old).is_empty()
+    assert state.begin(src, revision, ids(), "mode").is_empty()
+    assert state.text() == "new"
+}

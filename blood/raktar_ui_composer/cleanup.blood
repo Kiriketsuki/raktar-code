@@ -1,0 +1,99 @@
+namespace raktar_ui_composer
+
+// Keep the storage keys and tickets after the editor and its deliveries disappear.
+priv struct Cleanup {
+    priv key: raktar_view.ThreadKey,
+    priv drafts: Vec<str> = [],
+    priv pending: Vec<str> = [],
+    priv clear_text: bool = false,
+    priv waiting: Vec<u64> = [],
+    priv cancelled: Vec<u64> = [],
+    priv home_visit: Option<u64> = .None,
+}
+
+priv fn detach_promotions(mut state: Composer, mut entry: Cleanup) {
+    for draft in state.book.drafts {
+        if promoting_key(draft) == .Some(entry.key.clone()) { entry.drafts.push(draft.draft_id.clone()) }
+    }
+    for id in entry.drafts {
+        if state.route == .Draft(id.clone()) {
+            state.route = .Home
+            detach_editor(mut state)
+            entry.home_visit = .Some(state.visit)
+        }
+        retire_startup(mut state, id)
+        forget_draft(mut state.book, id)
+    }
+}
+
+priv fn detach_deliveries(mut state: Composer, mut entry: Cleanup) {
+    let keep: Vec<Delivery> = []
+    for item in state.deliveries {
+        if item.pending.key != entry.key {
+            keep.push(item.clone())
+            continue
+        }
+        if item.phase == .Saving { entry.waiting.push(item.ticket) }
+        else { entry.cancelled.push(item.ticket) }
+        if item.first is .None && item.phase != .Approvals { entry.pending.push(item.pending.message_id.clone()) }
+    }
+    state.deliveries = move keep
+    let copies: Vec<CopyNotice> = []
+    for copy in state.copies {
+        if copy.pending.key == entry.key { entry.pending.push(copy.pending.message_id.clone()) }
+        else { copies.push(copy.clone()) }
+    }
+    state.copies = move copies
+}
+
+priv fn queue_cleanup(mut state: Composer, key: raktar_view.ThreadKey) {
+    let entry = Cleanup { key: key.clone() }
+    detach_promotions(mut state, mut entry)
+    detach_deliveries(mut state, mut entry)
+    entry.clear_text = forget_text(mut state.book, key)
+    if entry.clear_text || !entry.drafts.is_empty() || !entry.pending.is_empty() {
+        state.cleanup.push(move entry)
+    }
+}
+
+priv fn cleanup_writes(entry: Cleanup, book: Book, mut effects: Vec<ComposerEffect>) {
+    for id in entry.drafts { effects.push(.Intent(.Persist(.RemoveDraft(id.clone())))) }
+    for id in entry.pending {
+        effects.push(.Intent(.Persist(.RemovePendingText { key: entry.key.clone(), message_id: id.clone() })))
+    }
+    // A replacement environment may already have a new editor under the same key.
+    if entry.clear_text && !book.texts.any({ value => value.key == entry.key && !value.text.is_empty() }) {
+        effects.push(.Intent(.Persist(.SaveThreadText(raktar_view.ThreadText { key: entry.key.clone(), text: "" }))))
+    }
+}
+
+priv fn collect_cleanup(mut state: Composer, ticket: Option<u64> = .None) -> Vec<ComposerEffect> {
+    let effects: Vec<ComposerEffect> = []
+    let waiting: Vec<Cleanup> = []
+    for entry in mut state.cleanup {
+        if ticket is .Some(id) && !entry.waiting.contains(id) && !entry.cancelled.contains(id) {
+            waiting.push(entry.clone())
+            continue
+        }
+        if entry.home_visit == .Some(state.visit) && state.route == .Home {
+            effects.push(.Intent(raktar_view.return_home()))
+            entry.home_visit = .None
+        }
+        if ticket is .Some(id) {
+            let remaining: Vec<u64> = []
+            for pending in entry.waiting {
+                if pending != id { remaining.push(pending) }
+            }
+            entry.waiting = move remaining
+        }
+        if entry.waiting.is_empty() { cleanup_writes(entry, state.book, mut effects) }
+        else { waiting.push(entry.clone()) }
+    }
+    state.cleanup = move waiting
+    effects
+}
+
+priv fn cleanup_reply(mut state: Composer, ticket: u64, reply: Reply) -> Vec<ComposerEffect> {
+    if !handles(.Saving, reply) && state.cleanup.any({ entry => entry.waiting.contains(ticket) }) { return [] }
+    collect_cleanup(mut state, .Some(ticket))
+}

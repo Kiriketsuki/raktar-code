@@ -1,0 +1,258 @@
+namespace raktar_ui_composer
+
+// This copy changes only through storage effects, including writes that complete after navigation.
+priv struct DeviceCopy {
+    priv book: Book,
+    priv pending: Vec<raktar_view.PendingText> = [],
+}
+
+priv fn replay_write(mut device: DeviceCopy, write: raktar_view.ViewIntent) {
+    match write {
+        .Persist(.SaveDraft(value)) => {
+            let keep: Vec<raktar_view.Draft> = []
+            for draft in device.book.drafts {
+                if draft.draft_id != value.draft_id { keep.push(draft.clone()) }
+            }
+            keep.push(value.clone())
+            device.book.drafts = move keep
+        },
+        .Persist(.RemoveDraft(id)) => {
+            let keep: Vec<raktar_view.Draft> = []
+            for draft in device.book.drafts {
+                if draft.draft_id != id { keep.push(draft.clone()) }
+            }
+            device.book.drafts = move keep
+        },
+        .Persist(.SaveThreadText(value)) => {
+            let texts: Vec<raktar_view.ThreadText> = []
+            for text in device.book.texts {
+                if text.key != value.key { texts.push(text.clone()) }
+            }
+            if !value.text.is_empty() { texts.push(value.clone()) }
+            device.book.texts = move texts
+        },
+        .Persist(.SavePendingText { message_id, composer }) => {
+            device.pending.push(raktar_view.PendingText {
+                key: composer.key.clone(), text: composer.text.clone(), message_id: message_id.clone(),
+            })
+        },
+        .Persist(.RemovePendingText { key, message_id }) => {
+            let pending: Vec<raktar_view.PendingText> = []
+            for item in device.pending {
+                if item.key != key || item.message_id != message_id { pending.push(item.clone()) }
+            }
+            device.pending = move pending
+        },
+        _ => (),
+    }
+}
+
+priv fn replay(mut device: DeviceCopy, effects: Vec<ComposerEffect>, saved: bool = false) {
+    for effect in effects {
+        if effect is .Intent(write) { replay_write(mut device, write) }
+        if saved && effect is .Store { write, .. } { replay_write(mut device, write) }
+    }
+}
+
+priv fn clear_record(key: raktar_view.ThreadKey) -> raktar_view.ViewIntent {
+    .Persist(.SaveThreadText(raktar_view.ThreadText { key: key.clone(), text: "" }))
+}
+
+priv fn finish_write(mut state: Composer, src: ComposerSource, mut device: DeviceCopy,
+    writes: Vec<ComposerEffect>, saved: bool) -> Vec<ComposerEffect> {
+    let ticket = stored(writes)
+    assert state.reply(src, ticket, .Accepted).is_empty()
+    assert state.reply(src, ticket, .Lost).is_empty()
+    replay(mut device, writes, saved)
+    let reply: Reply = if saved { .Saved } else { .Failed("No space") }
+    let done = state.reply(src, ticket, reply)
+    replay(mut device, done)
+    assert !done.any({ item => item is .Command { .. } | .Store { .. } })
+    assert state.reply(src, ticket, .Saved).is_empty() && state.reply(src, ticket, .Failed("late")).is_empty()
+    done
+}
+
+priv fn second_write(mut state: Composer, mut src: ComposerSource, mut device: DeviceCopy) -> Vec<ComposerEffect> {
+    let first = send_now(mut state, src)
+    replay(mut device, first, true)
+    let create = state.reply(src, stored(first), .Saved)
+    let _ = state.reply(src, dispatched(create), .Accepted)
+    reveal_target(mut state, mut src, 1)
+    assert state.book.drafts.len() == 1 && state.face.available
+    replay(mut device, state.replace_text(src, "second"))
+    let start = send_now(mut state, src, "next")
+    let .Approvals { ticket, .. } = start[0] else {
+        assert false
+        return []
+    }
+    state.reply(src, ticket, .Released)
+}
+
+priv fn no_saved_send(device: DeviceCopy, src: ComposerSource) {
+    assert device.book.drafts.is_empty() && device.book.texts.is_empty() && device.pending.is_empty()
+    let restarted = Composer.new(device.book)
+    assert restarted.recover_drafts(src).is_empty()
+    assert has_intent(restarted.open(src, .Draft("d")), raktar_view.return_home())
+    assert restarted.text().is_empty() && send_now(mut restarted, src).is_empty()
+}
+
+test "the second store reply removes the deleted promotion without another tick" {
+    for saved in [true, false] {
+        let src = source()?
+        let state = editing(src, "first", "east")
+        let device = DeviceCopy { book: state.book.clone() }
+        let writes = second_write(mut state, mut src, mut device)
+        delete_row(mut src, saved, 1)
+        let waiting = state.tick(src)
+        replay(mut device, waiting)
+        assert !has_intent(waiting, .Persist(.RemoveDraft("d"))) && state.book.drafts.is_empty()
+        let done = finish_write(mut state, src, mut device, writes, saved)
+        assert has_intent(done, .Persist(.RemoveDraft("d")))
+        assert has_intent(done, .Persist(.RemovePendingText { key: thread("east", "new"), message_id: "next" }))
+        src.catalogs[1].live = false
+        no_saved_send(device, src)
+        assert state.tick(src).is_empty()
+    }
+}
+
+test "removal during the first write waits for its own ticket with or without prior deletion" {
+    for saved in [true, false] {
+        for deleted in [true, false] {
+            let src = source()?
+            let state = editing(src, "first", "east")
+            let device = DeviceCopy { book: state.book.clone() }
+            let writes = send_now(mut state, src)
+            if deleted {
+                src.catalogs[1].threads[0].record.thread_id = "new"
+                delete_row(mut src, true, 1)
+                let early = state.tick(src)
+                assert !has_intent(early, .Persist(.RemoveDraft("d")))
+                replay(mut device, early)
+            }
+            let removed = state.removed(src, "east")
+            assert !has_intent(removed, .Persist(.RemoveDraft("d"))) && state.book.drafts.is_empty()
+            assert state.route == .Home && state.text().is_empty() && state.early() is .None
+            replay(mut device, removed)
+            assert state.removed(src, "east").is_empty() && state.tick(src).is_empty()
+            src.catalogs = [catalog("local")?]
+            let _ = state.open(src, thread().route())
+            assert state.reply(src, stored(writes) + 1, .Saved).is_empty()
+            let done = finish_write(mut state, src, mut device, writes, saved)
+            assert done.len() == 1 && has_intent(done, .Persist(.RemoveDraft("d")))
+            src.catalogs.push(catalog("east")?)
+            no_saved_send(device, src)
+            assert state.route == thread().route() && state.tick(src).is_empty()
+        }
+    }
+}
+
+test "an environment can disappear after deletion while the second write is pending" {
+    let src = source()?
+    let state = editing(src, "first", "east")
+    let device = DeviceCopy { book: state.book.clone() }
+    let writes = second_write(mut state, mut src, mut device)
+    delete_row(mut src, false, 1)
+    replay(mut device, state.tick(src))
+    let removed = state.removed(src, "east")
+    assert !has_intent(removed, .Persist(.RemoveDraft("d")))
+    replay(mut device, removed)
+    let done = finish_write(mut state, src, mut device, writes, true)
+    assert has_intent(done, .Persist(.RemoveDraft("d")))
+    no_saved_send(device, src)
+}
+
+test "a missing inactive thread clears only its own stored text before restart" {
+    for explicit in [true, false] {
+        let src = source()?
+        let state = started(src, "", "east")
+        state.book.drafts.push(draft("unrelated draft", "t"))
+        let device = DeviceCopy { book: state.book.clone() }
+        replay(mut device, state.replace_text(src, "remote edits"))
+        let _ = state.open(src, thread().route())
+        replay(mut device, state.replace_text(src, "local edits"))
+        delete_row(mut src, explicit, 1)
+        state.refresh(src)
+        let removed = state.tick(src)
+        assert removed.len() == 1 && has_intent(removed, clear_record(thread("east")))
+        replay(mut device, removed)
+        assert state.tick(src).is_empty() && state.text() == "local edits"
+        src.catalogs[1].live = false
+        let restarted = Composer.new(device.book)
+        let _ = restarted.open(src, thread("east").route())
+        assert restarted.text().is_empty()
+        let _ = restarted.open(src, thread().route())
+        assert restarted.text() == "local edits"
+        let _ = restarted.open(src, .Draft("t"))
+        assert restarted.text() == "unrelated draft"
+    }
+}
+
+test "a replacement environment keeps new text when an old pending write completes" {
+    let src = source()?
+    let state = started(src, "old text", "east")
+    let device = DeviceCopy { book: state.book.clone() }
+    let request = send_now(mut state, src)
+    let .Approvals { ticket, .. } = request[0] else {
+        assert false
+        return
+    }
+    let writes = state.reply(src, ticket, .Released)
+    replay(mut device, state.removed(src, "east"))
+    src.catalogs = [catalog("local")?]
+    state.refresh(src)
+    src.catalogs.push(catalog("east")?)
+    state.refresh(src)
+    replay(mut device, state.replace_text(src, "new text"))
+    let done = finish_write(mut state, src, mut device, writes, true)
+    assert removed_copy(done, thread("east"))
+    assert device.pending.is_empty() && state.text() == "new text"
+    let restarted = Composer.new(device.book)
+    let _ = restarted.open(src, thread("east").route())
+    assert restarted.text() == "new text"
+}
+
+test "an unrelated store cannot release cleanup for an inactive draft on a removed machine" {
+    let src = source()?
+    let state = editing(src, "remote", "east")
+    let device = DeviceCopy { book: state.book.clone() }
+    let remote = send_now(mut state, src)
+    replay(mut device, state.create(src, project(), "local", .Push))
+    replay(mut device, state.replace_text(src, "local"))
+    let local = send_now(mut state, src, "local")
+    let removed = state.removed(src, "east")
+    assert removed.is_empty() && state.route == .Draft("local")
+    replay(mut device, local, true)
+    let create = state.reply(src, stored(local), .Saved)
+    assert create.len() == 1 && create[0] is .Command { intent: .Promote { environment_id: "local", .. }, .. }
+    assert state.tick(src).is_empty() && device.book.drafts.len() == 2
+    let done = finish_write(mut state, src, mut device, remote, true)
+    assert done.len() == 1 && has_intent(done, .Persist(.RemoveDraft("d")))
+    assert device.book.drafts.len() == 1 && device.book.drafts[0].draft_id == "local"
+    assert state.route == .Draft("local") && state.face.position == .Promoting
+}
+
+test "early run evidence cannot detach the first write before removal" {
+    let src = source()?
+    let state = editing(src, "first", "east")
+    let device = DeviceCopy { book: state.book.clone() }
+    let writes = send_now(mut state, src)
+    assert state.observed(src, thread("east", "new"), .Some("m"), true).is_empty()
+    let removed = state.removed(src, "east")
+    assert !has_intent(removed, .Persist(.RemoveDraft("d")))
+    replay(mut device, removed)
+    let done = finish_write(mut state, src, mut device, writes, true)
+    assert has_intent(done, .Persist(.RemoveDraft("d")))
+    no_saved_send(device, src)
+}
+
+test "a recovery result cannot release the pending copy while its write is in flight" {
+    let src = source()?
+    let state = started(src, "old")
+    let ticket = released(mut state, src)
+    delete_row(mut src, false)
+    assert state.tick(src).is_empty()
+    let pending = pending_for(thread(), "old")
+    assert state.recover_message(src, pending, pending.key, .Missing).is_empty()
+    let result = state.reply(src, ticket, .Saved)
+    assert removed_copy(result, thread(), true) && state.tick(src).is_empty()
+}

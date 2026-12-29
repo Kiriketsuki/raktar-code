@@ -1,0 +1,98 @@
+namespace raktar_ui_composer
+
+test "a late startup catalog cannot roll back a draft accepted during this session" {
+    for newer in ["", "next message"] {
+        let src = source()?
+        let before = editing(src, "waiting", "east")
+        let _ = first_call(mut before, src)
+        before.book.drafts.push(draft("first local", "local-draft"))
+        let state = Composer.new(before.book)
+        src.catalogs[1].live = false
+        assert state.recover_drafts(src).is_empty()
+        let _ = state.open(src, .Draft("local-draft"))
+        let ticket = first_call(mut state, src)
+        let _ = state.reply(src, ticket, .Accepted)
+        let local = thread("local", "new")
+        assert state.route == local.route()
+        if !newer.is_empty() { let _ = state.replace_text(src, newer) }
+        let _ = state.open(src, .Draft("local-draft"))
+        src.catalogs[1].live = true
+        let changes = state.recover_drafts(src)
+        assert changes.len() == 1 && changes[0] is .Intent(.Persist(.SaveDraft(d))) && d.draft_id == "d"
+        assert state.text() == newer && state.book.drafts[1].phase is .Promoting { .. }
+        assert state.book.drafts[1].text == "first local" && state.recover_drafts(src).is_empty()
+        let evidence = state.observed(src, local, .Some("m"), false)
+        assert has_intent(evidence, .Navigate { route: local.route(), change: .Replace })
+        assert state.route == local.route() && state.text() == newer && state.book.drafts.len() == 1
+    }
+}
+
+test "restart recovery runs once even if the same draft starts another send" {
+    let src = source()?
+    let before = editing(src, "waiting")
+    let _ = first_call(mut before, src)
+    let state = Composer.new(before.book)
+    let _ = state.open(src, .Draft("d"))
+    assert !state.recover_drafts(src).is_empty() && state.face.position == .Draft
+    let ticket = first_call(mut state, src)
+    let _ = state.reply(src, ticket, .Accepted)
+    assert state.recover_drafts(src).is_empty() && state.book.drafts[0].phase is .Promoting { .. }
+    assert has_intent(state.observed(src, thread("local", "new"), .None, true), .Persist(.RemoveDraft("d")))
+}
+
+test "a held project row cannot move the draft after removal before the catalog refresh" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("keep here")?
+    paint(mut scene, mut app)
+    click(mut scene, mut app, body().child("heading"))
+    assert app.state.menu.rows[1].control == .Project(project("east"))
+    let up = hold(mut scene, mut app, option_at(1))
+    let _ = app.state.removed(app.src, "east")
+    paint(mut scene, mut app)
+    deliver(mut scene, mut app, move up)
+    assert !app.state.menu.rows.any({ row => row.control == .Project(project("east")) })
+    assert app.effects.is_empty() && app.state.book.drafts[0].project == project()
+    app.src.catalogs = [catalog("local")?]
+    paint(mut scene, mut app)
+    assert app.state.book.drafts[0].project == project() && app.state.text() == "keep here"
+}
+
+test "an old catalog cannot create a draft or add a project on a removed machine" {
+    let src = source()?
+    let state = editing(src, "stay")
+    let _ = state.removed(src, "east")
+    assert state.select_project(src, project("east")).is_empty()
+    let created = state.create(src, project("east"), "new", .Push)
+    assert !created.any({ item => item is .Intent(.Persist(_) | .Navigate { .. }) })
+    assert state.route == .Draft("d") && state.book.drafts.len() == 1
+    let _ = act(mut state, src, .Projects)
+    let add = act(mut state, src, .AddProject)
+    assert add[0] is .AddProject(step) && step.selected == .Some("local") && step.choices.len() == 1
+    src.catalogs[0].projects = []
+    state.refresh(src)
+    assert !state.face.has_projects && state.face.heading == "Add project"
+    let empty = act(mut state, src, .Projects)
+    assert empty[0] is .AddProject(only) && only.selected == .Some("local")
+}
+
+test "opening a removed route cannot restore editing until the environment is added again" {
+    let src = source()?
+    let state = started(src, "old", "east")
+    let _ = state.removed(src, "east")
+    for route in [thread("east").route(), thread().route(), thread("east").route()] {
+        let _ = state.open(src, route)
+        if route == thread().route() { continue }
+        assert state.replace_text(src, "late").is_empty()
+        assert state.unfocused(src, "late", ui.Mods {}, false).is_empty()
+        assert send_now(mut state, src).is_empty() && state.face.no_connection && state.text().is_empty()
+        assert state.book.texts.is_empty()
+    }
+    let _ = state.open(src, thread().route())
+    src.catalogs = [catalog("local")?]
+    state.refresh(src)
+    src.catalogs.push(catalog("east")?)
+    let _ = state.open(src, thread("east").route())
+    assert !state.face.no_connection && state.text().is_empty()
+    assert !state.replace_text(src, "fresh").is_empty() && !send_now(mut state, src).is_empty()
+}

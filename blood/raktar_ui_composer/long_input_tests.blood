@@ -1,0 +1,77 @@
+namespace raktar_ui_composer
+
+test "pointer drags select the same text in short and long editor views" {
+    for count in [50u64, 90u64, 2_000u64] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+        defer scene.close()
+        let app = example(std.text.repeat("abcdef\n", count))?
+        paint(mut scene, mut app)
+        let viewport = form().child("text").child("scroll").child("viewport")
+        let x = bounds(scene, field()).x + raktar_ui_base.SPACE_MEDIUM + 1.0
+        let y = bounds(scene, viewport).y + 52.0
+        deliver(mut scene, mut app, .Down { x, y })
+        deliver(mut scene, mut app, .Move { x: x + 24.0, y })
+        deliver(mut scene, mut app, .Up { x: x + 24.0, y })
+        assert app.state.area.selected() == "abc"
+        let position = app.state.area.target().selection
+        assert position.anchor > (count - 12) * 7 && position.caret == position.anchor + 3
+        deliver(mut scene, mut app, .Move { x: x + 32.0, y })
+        assert app.state.area.selected() == "abc"
+        deliver(mut scene, mut app, .Commit { text: "next" })
+        assert app.state.text().contains("nextdef") && app.state.text().len() == count * 7 + 1
+    }
+}
+
+test "Escape cancels preedit in short and long composers without editing the document" {
+    for count in [50u64, 90u64, 2_000u64] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+        defer scene.close()
+        let text = std.text.repeat("line\n", count)
+        let app = example(text)?
+        paint(mut scene, mut app)
+        deliver(mut scene, mut app, .Preedit { text: "東" })
+        assert app.state.area.composing() && app.state.area.display().ends_with("東")
+        press(mut scene, mut app, .Escape)
+        assert !app.state.area.composing() && app.state.area.display() == text
+        assert app.state.text() == text && app.effects.is_empty() && scene.focused() == field()
+        press(mut scene, mut app, .Enter)
+        assert app.effects.any({ e => e is .Send(_) })
+    }
+}
+
+test "the native field keeps full document offsets and revision when only nearby lines paint" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let text = std.text.repeat("long text\n", 1_000)
+    let app = example(text)?
+    paint(mut scene, mut app)
+    deliver(mut scene, mut app, .Commit { text: "end" })
+    let target = app.state.area.target()
+    let full = text.len() + 3
+    assert scene.slab.v.fields.any({ binding => binding.id == field() && binding.text_rev == target.revision &&
+        binding.value_len.to_u64() == full && binding.selection.caret == full })
+    press(mut scene, mut app, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    assert app.state.area.selected().len() == full
+    deliver(mut scene, mut app, .Commit { text: "short" })
+    assert app.state.text() == "short"
+    press(mut scene, mut app, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert app.state.text().len() == full && scene.focused() == field()
+}
+
+test "cancelling a long preedit reveals the original caret" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let text = std.text.repeat("line\n", 90)
+    let app = example(text)?
+    app.state.area.select(0, 0)
+    paint(mut scene, mut app)
+    let viewport = form().child("text").child("scroll").child("viewport")
+    assert scene.scroll_of(viewport) == 0.0
+    let marked = std.text.repeat("east\n", 30)
+    let end = marked.len().to_u32()
+    deliver(mut scene, mut app, .Preedit { text: move marked, cursor_start: end, cursor_end: end })
+    assert app.state.area.composing() && scene.scroll_of(viewport) > 0.0
+    press(mut scene, mut app, .Escape)
+    assert !app.state.area.composing() && scene.scroll_of(viewport) == 0.0
+    assert app.state.text() == text && app.state.area.target().selection.caret == 0
+}

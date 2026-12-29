@@ -1,0 +1,117 @@
+namespace raktar_ui_composer
+
+priv fn waiting_for_mode(mut state: Composer, src: ComposerSource) -> u64 {
+    ask_first(mut state, src)
+    let request = next_call(mut state, src)
+    assert request[0] is .Command { intent: .Dispatch(command), .. } &&
+        command.body is .SetThreadPermissionMode { permission_mode: .AskFirst, .. }
+    dispatched(request)
+}
+
+priv fn confirm_and_reverse(mut state: Composer, mut src: ComposerSource) {
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    state.refresh(src)
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    state.refresh(src)
+}
+
+test "a late permission reply cannot replace a newer catalog mode" {
+    let src = source()?
+    let state = started(src, "still here")
+    let ticket = waiting_for_mode(mut state, src)
+    confirm_and_reverse(mut state, mut src)
+    assert state.face.mode == .Unrestricted
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } }) && has_notice(late, "changed")
+    assert state.text() == "still here" && state.face.mode == .Unrestricted
+    assert state.reply(src, ticket, .Accepted).is_empty()
+}
+
+test "choosing the earlier mode again after navigation still requires permission" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    let _ = state.open(src, thread("east").route())
+    let _ = state.replace_text(src, "other")
+    confirm_and_reverse(mut state, mut src)
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } }) && state.text() == "other"
+    let _ = state.open(src, thread().route())
+    ask_first(mut state, src)
+    let retry = next_message(mut state, src, "retry")
+    assert retry[0] is .Command { intent: .Dispatch(command), .. } &&
+        command.body is .SetThreadPermissionMode { permission_mode: .AskFirst, .. }
+    assert state.text() == "hello"
+}
+
+priv fn finish_retry(mut state: Composer, src: ComposerSource, request: Vec<ComposerEffect>, text: str) {
+    assert request.len() == 1 && request[0] is .Command { command_id: "mode-again", .. }
+    assert state.text() == text && saved_text(state.book, thread()) == text
+    let sent = state.reply(src, dispatched(request), .Accepted)
+    assert sent[0] is .Command { command_id: "create-again", intent: .Dispatch(cmd), .. } &&
+        cmd.environment_id == "local" && cmd.body is .SendMessage { thread_id: "t", message_id: "again", text: body, .. } &&
+        body == text
+    assert state.text().is_empty() && saved_text(state.book, thread()).is_empty()
+    let done = state.reply(src, dispatched(sent), .Accepted)
+    assert has_intent(done, .Persist(.RemovePendingText { key: thread(), message_id: "again" }))
+}
+
+test "an edited message waits for permission after a catalog reversal" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    let _ = state.replace_text(src, "new text")
+    confirm_and_reverse(mut state, mut src)
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } })
+    assert state.text() == "new text" && state.face.mode == .Unrestricted
+    let again = next_message(mut state, src, "again")
+    assert again[0] is .Command { intent: .Dispatch(command), .. } && command.environment_id == "local" &&
+        command.body is .SetThreadPermissionMode { thread_id: "t", permission_mode: .Unrestricted }
+    finish_retry(mut state, src, again, "new text")
+}
+
+test "a late acceptance preserves a third mode and a later selection" {
+    let src = source()?
+    let state = started(src)
+    let ticket = waiting_for_mode(mut state, src)
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    state.refresh(src)
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    state.refresh(src)
+    assert state.face.mode == .AcceptEdits
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.Unrestricted))
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } })
+    assert state.face.mode == .Unrestricted && state.text() == "hello"
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AcceptEdits))
+    let again = next_message(mut state, src, "again")
+    assert again[0] is .Command { intent: .Dispatch(command), .. } && command.environment_id == "local" &&
+        command.body is .SetThreadPermissionMode { thread_id: "t", permission_mode: .AcceptEdits }
+    finish_retry(mut state, src, again, "hello")
+}
+
+test "a rejected confirmation after a reversal preserves the choice and text for another retry" {
+    let src = source()?
+    let state = started(src, "retry me")
+    let ticket = waiting_for_mode(mut state, src)
+    confirm_and_reverse(mut state, mut src)
+    let late = state.reply(src, ticket, .Accepted)
+    assert !late.any({ item => item is .Command { .. } })
+    let retry = next_message(mut state, src, "retry")
+    assert retry.len() == 1 && retry[0] is .Command { intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SetThreadPermissionMode { permission_mode: .Unrestricted, .. }
+    let failed = state.reply(src, dispatched(retry), .Failed("Denied"))
+    assert has_notice(failed, "Denied") && !failed.any({ item => item is .Command { .. } })
+    assert state.text() == "retry me" && state.face.mode == .Unrestricted
+    let again = next_message(mut state, src, "again")
+    assert again[0] is .Command { intent: .Dispatch(command), .. } &&
+        command.body is .SetThreadPermissionMode { permission_mode: .Unrestricted, .. }
+    finish_retry(mut state, src, again, "retry me")
+    let _ = state.replace_text(src, "next")
+    let next = next_message(mut state, src, "next")
+    assert next[0] is .Command { intent: .Dispatch(call), .. } && call.body is .SendMessage { text: "next", .. }
+}

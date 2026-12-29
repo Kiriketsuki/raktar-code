@@ -1,0 +1,97 @@
+namespace raktar_ui_composer
+
+priv const MENU_WIDTH: f32 = 420.0
+priv const MENU_GUTTER: f32 = 16.0
+priv const MENU_ROWS: u64 = 8
+priv const MENU_ROW: f32 = 40.0
+
+priv fn keys<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, search: bool, send: fn(ComposerEvent) -> Msg) {
+    let revision = state.revision
+    for shift in [true, false] {
+        v.on_key(.Tab, ui.Mods { shift }, send(.Browse { revision, key: .Tab, back: shift }))
+    }
+    for key in [ui.KeyIn.Up, .Down, .Escape, .Home, .End] {
+        if search && key is .Home | .End { continue }
+        v.on_key(key, ui.Mods {}, send(.Browse { revision, key, back: false }))
+    }
+    if search {
+        v.on_input(|move event| {
+            if event.kind is .Key { key: .Enter, repeat } && event.mods == (ui.Mods {}) {
+                if repeat || !state.menu.search.marked_line.is_empty() { return .Take }
+                return .Send(send(.Browse { revision, key: .Enter, back: false }))
+            }
+            .Pass
+        })
+    }
+}
+
+priv fn menu_entry<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, index: u64, width: f32,
+    p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg) {
+    let item = state.menu.rows[index]
+    let row = ui.Box { h: .Fixed(MENU_ROW), align: .Center, gap: GAP }
+    let selected = raktar_ui_base.RowState {
+        selected: item.selected, active: state.menu.highlight == index, disabled: item.disabled,
+    }
+    v.row("item-$index", row) { mut v =>
+        if item.control is .Project(_) { raktar_ui_base.letter_tile(mut v, "icon", item.label, p) }
+        raktar_ui_base.list_row(mut v, "pick", item.label, selected, p, send(state.event(item.control)))
+        keys(mut v, state, false, send)
+        if !item.mark.is_empty() { environment_mark(mut v, item.mark, p, width * 0.36) }
+        if !item.reason.is_empty() { label(mut v, "reason", item.reason, p.muted, .Caption) }
+    }
+}
+
+priv fn popup_contents<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, width: f32, p: raktar_ui_base.Palette,
+    send: fn(ComposerEvent) -> Msg) {
+    if state.menu.kind == .Projects {
+        let visit = state.visit
+        let style = v.style(ui.Style {
+            color: .Some(raktar_ui_base.color(p.text)), bg: .Some(raktar_ui_base.color(p.canvas)),
+            font: raktar_ui_base.font(.Body), radius: raktar_ui_base.RADIUS_CONTROL, pad: ui.Insets.xy(PAD, GAP),
+            focus_for: v.scope_id().child("search").child("field"),
+        })
+        v.col("search", ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
+            let spec = ui.FieldSpec { style, h: .Fixed(raktar_ui_base.CONTROL_HEIGHT) }
+            v.text_field("field", "Search projects", state.menu.search, spec,
+                |move change| send(.Search { visit, change: move change }))
+            keys(mut v, state, true, send)
+        }
+    } else {
+        let agent = state.face.agent
+        let status = state.face.status
+        let title = if state.menu.kind == .Modes { "Permission mode" } else { "$agent · $status" }
+        v.row("title", ui.Box { h: .Fixed(MENU_ROW), align: .Center }) { mut v =>
+            label(mut v, "name", title, p.text, .Heading)
+        }
+    }
+    if state.menu.rows.is_empty() {
+        label(mut v, "empty", "No matching projects", p.muted)
+        return
+    }
+    raktar_ui_base.scrollable(mut v, "list", "Scroll choices", state.menu.metrics, p,
+        |request| send(.Scroll(request)), |mut v| {
+            for i in 0..state.menu.rows.len() { menu_entry(mut v, state, i, width, p, send) }
+        })
+}
+
+priv fn popup<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, size: Space,
+    p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg) {
+    let width = std.f32.min(MENU_WIDTH, ui.nonneg_f32(size.width.to_f32() - MENU_GUTTER * 2.0))
+    let count = std.num.clamp(state.menu.rows.len(), 1u64, MENU_ROWS)
+    let height = std.f32.min((count + 1).to_f32() * MENU_ROW + PAD * 2.0,
+        ui.nonneg_f32(size.height.to_f32() - MENU_GUTTER * 2.0))
+    let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.22)), overlay: true })
+    v.rect("outside", ui.Box { style: shade, h: .Fill })
+    v.on_click(send(state.event(.Close)))
+    v.decorative()
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let panel = v.style(ui.Style {
+        overlay: true, blocks_input: true, clip_children: true, bg: .Some(raktar_ui_base.color(p.raised)),
+        border: .Some(raktar_ui_base.color(p.border)), border_w: 1.0, radius: raktar_ui_base.RADIUS_PANEL,
+    })
+    v.col("layer", ui.Box { style: layer, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.key(.Escape, ui.Mods {}, send(state.event(.Close)))
+        let box = ui.Box { style: panel, w: .Fixed(width), h: .Fixed(height), pad: ui.Insets.all(PAD) }
+        v.col("popup", box) { mut v => popup_contents(mut v, state, width - PAD * 2.0, p, send) }
+    }
+}

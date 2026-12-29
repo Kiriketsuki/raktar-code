@@ -1,0 +1,150 @@
+namespace raktar_ui_composer
+
+priv const FULL_EDITOR_LINES: u64 = 64
+priv const EXTRA_LINES: u64 = 3
+
+priv const CARET_WIDTH: f32 = 1.5
+priv const UNDERLINE: f32 = 2.0
+
+@derive(Copy)
+priv struct EditorMarks {
+    priv start: u64,
+    priv end: u64,
+    priv caret: u64,
+    priv composing: bool,
+}
+
+priv fn editor_marks(state: Composer) -> EditorMarks {
+    let s = state.area.target().selection
+    let start = std.num.min(s.anchor, s.caret)
+    let composing = state.area.composing()
+    EditorMarks {
+        start, composing,
+        end: if composing { start + state.focus.marked_bytes } else { std.num.max(s.anchor, s.caret) },
+        caret: if composing { start + state.focus.clause } else { s.caret },
+    }
+}
+
+priv fn caret_row(area: raktar_ui_base.TextArea, marks: EditorMarks, spec: raktar_ui_base.AreaSpec,
+    rows: Vec<ui.tokens.TextLine>) -> u64 {
+    for i in 1..rows.len() {
+        if rows[i].start > marks.caret { return i - 1 }
+        if marks.composing || rows[i].start != marks.caret || rows[i - 1].end != marks.caret { continue }
+        // Only the editor knows which side of a soft wrap owns this offset. Home follows that same side.
+        let probe = area.clone()
+        let _ = probe.key(.Home, ui.Mods {}, spec)
+        if probe.target().selection.caret < marks.caret { return i - 1 }
+        return i
+    }
+    rows.len() - 1
+}
+
+priv fn editor_input(state: Composer, event: ui.InputEvent) -> bool {
+    match event.kind {
+        .Down { button: .Left, .. } | .Focus | .Blur | .Composing | .Text => true,
+        .Move | .Up | .Cancel => state.focus.dragging,
+        .Key { key, .. } => {
+            if key is .Escape { return state.area.composing() }
+            if key is .Space && !event.mods.cmd && !event.mods.ctrl { return true }
+            key is .Enter | .Up | .Down || !(ui.edit_key(key, event.mods) is .Pass)
+        },
+        _ => false,
+    }
+}
+
+// The native field owns the whole document. Changing the painted lines must preserve its input and revision.
+priv fn full_field<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, spec: raktar_ui_base.AreaSpec,
+    p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg) {
+    let visit = state.visit
+    let style = v.style(ui.Style {
+        bg: .Some(raktar_ui_base.color(p.raised)), border: .Some(raktar_ui_base.color(p.border)), border_w: 1.0,
+        hover_border: .Some(raktar_ui_base.color(p.focus)), pressed_border: .Some(raktar_ui_base.color(p.focus)),
+        font: ui.Font.sized(0.0, ui.FACE_MONO), color: .Some(ui.Color.clear()),
+        pad: ui.Insets.xy(PAD, GAP), radius: raktar_ui_base.RADIUS_CONTROL,
+    })
+    let target = state.area.target()
+    let selection = ui.FieldSelection { anchor: target.selection.anchor, caret: target.selection.caret }
+    v.platform_field_with_hint("field", "Message", "", state.text(), selection,
+        target.revision, true, ui.FieldSpec { style, h: .Fill })
+    v.on_input(|move event| {
+        if !editor_input(state, event) { return .Pass }
+        .Send(send(.Edit { visit, input: move event, spec }))
+    })
+}
+
+priv fn column_at(text: str, row: ui.tokens.TextLine, at: u64, advance: f32) -> f32 {
+    let edge = std.num.clamp(at, row.start, row.end)
+    ui.tokens.str_width_range_with(text, row.start, edge, .Unicode, 0).to_f32() * advance
+}
+
+priv fn line_marks<Msg>(mut v: ui.View<Msg>, text: str, row: ui.tokens.TextLine, marks: EditorMarks,
+    caret: bool, spec: raktar_ui_base.AreaSpec, p: raktar_ui_base.Palette) {
+    let start = column_at(text, row, marks.start, spec.advance)
+    let end = column_at(text, row, marks.end, spec.advance)
+    let h = spec.line_height
+    if end > start {
+        let color = if marks.composing { p.focus } else { p.selected }
+        let y = if marks.composing { h - UNDERLINE } else { 0.0 }
+        let at = ui.Rect.new(start, y, end - start, h - y)
+        let _ = v.paint_rect(ui.PaintRect { at, fill: raktar_ui_base.color(color) })
+    }
+    if caret {
+        let x = column_at(text, row, marks.caret, spec.advance)
+        let at = ui.Rect.new(x, 0.0, CARET_WIDTH, h)
+        let _ = v.paint_rect(ui.PaintRect { at, fill: raktar_ui_base.color(p.text) })
+    }
+}
+
+priv fn visible_rows<Msg>(mut v: ui.View<Msg>, state: Composer, text: str, rows: Vec<ui.tokens.TextLine>,
+    spec: raktar_ui_base.AreaSpec, p: raktar_ui_base.Palette) {
+    let count = (raktar_view.COMPOSER_MAX_HEIGHT / LINE) + EXTRA_LINES
+    let offset = ui.nonneg_f32(state.focus.metrics.offset - GAP)
+    let first = std.num.min((offset / spec.line_height).to_u64(), rows.len() - count)
+    let marks = editor_marks(state)
+    let current = caret_row(state.area, marks, spec, rows)
+    let ink = v.style(ui.Style { color: .Some(raktar_ui_base.color(p.text)), font: raktar_ui_base.font(.Code) })
+    let box = ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }), pad: ui.Insets.xy(PAD, GAP) }
+    v.col("lines", box) { mut v =>
+        v.decorative()
+        if first > 0 { v.spacer("before", .Fill, .Fixed(first.to_f32() * spec.line_height)) }
+        for i in first..(first + count) {
+            let row = rows[i]
+            let caret = state.area.focused && i == current
+            v.row_ix(i, ui.Box { h: .Fixed(spec.line_height) }) { mut v =>
+                line_marks(mut v, text, row, marks, caret, spec, p)
+                v.text_box("line", text[row.start..row.end], .Fill, .Fill, ink)
+            }
+        }
+    }
+}
+
+// A pasted message can have more lines than the scene has nodes. Only the visible rows need paint.
+priv fn visible_editor<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, spec: raktar_ui_base.AreaSpec,
+    p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg) {
+    let text = state.area.display()
+    let rows = spec.lines(text)
+    if rows.len() <= FULL_EDITOR_LINES {
+        let visit = state.visit
+        raktar_ui_base.multi_line(mut v, "composer", "Message", state.area, p, spec, raktar_ui_base.FieldState {},
+            |move input| send(.Edit { visit, input: move input, spec }))
+        return
+    }
+    let height = rows.len().to_f32() * spec.line_height + 2.0 * GAP
+    v.col("composer", ui.Box { w: .Fixed(spec.width) }) { mut v =>
+        v.stack("editor", ui.Box.fixed(spec.width, height)) { mut v =>
+            full_field(mut v, state, spec, p, send)
+            visible_rows(mut v, state, text, rows, spec, p)
+        }
+    }
+}
+
+priv fn text_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, box: Layout,
+    p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg) {
+    let spec = editor_spec(box.width, state.face.shortcut)
+    v.col("text", ui.Box { h: .Fixed(box.editor) }) { mut v =>
+        raktar_ui_base.scrollable(mut v, "scroll", "Scroll message", state.focus.metrics, p,
+            |request| send(.Scroll(request)), |mut v| {
+                visible_editor(mut v, state, spec, p, send)
+            })
+    }
+}

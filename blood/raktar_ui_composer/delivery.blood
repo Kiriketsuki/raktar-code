@@ -1,0 +1,254 @@
+namespace raktar_ui_composer
+
+priv const ID_LIMIT: u64 = 256
+priv const SUPPLEMENTARY: u32 = 0x10000
+priv const SEND_LIMIT_MS: i64 = 60_000
+priv const ATTEMPTS: u64 = 3
+priv const UNCONFIRMED: str = "The server did not confirm the message."
+priv const NO_ACCESS: str = "The session lacks permission to change threads. The message was not sent."
+priv const CHANGED: str = "The text or the permission mode changed. Check it before you send the message."
+
+@derive(Copy, Eq)
+priv enum Phase { Approvals, Saving, Permission, Sent, Reconnect }
+
+pub enum Reply { Released, Saved, Accepted, Cancelled, Lost, Failed(str) }
+
+priv struct Delivery {
+    priv ticket: u64,
+    priv pending: raktar_view.PendingText,
+    priv command_id: str,
+    priv first: Option<raktar_view.Promotion> = .None,
+    priv mode: Mode,
+    priv server_mode: Option<Mode> = .None,
+    priv permission_id: str = "",
+    priv command: Option<raktar_view.ServerCommand> = .None,
+    priv phase: Phase,
+    priv invalid: Option<str> = .None,
+    priv attempts: u64 = 0,
+    priv since: i64 = 0,
+}
+
+priv struct CopyNotice {
+    priv id: str,
+    priv pending: raktar_view.PendingText,
+}
+
+priv fn valid_id(id: str) -> bool {
+    let .Ready(trimmed) = raktar_view.validate_message(id) else { return false }
+    if trimmed != id { return false }
+    let count = 0u64
+    for c in id.chars() {
+        count += if c < SUPPLEMENTARY { 1u64 } else { 2u64 }
+        if count > ID_LIMIT { return false }
+    }
+    true
+}
+
+priv fn interrupt_send(mut state: Composer, key: raktar_view.ThreadKey) {
+    for item in mut state.deliveries {
+        if item.pending.key == key && item.first is .None && item.phase is .Approvals | .Saving | .Permission {
+            item.invalid = .Some(CHANGED)
+        }
+    }
+}
+
+priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
+    let pending: Vec<raktar_view.StopState> = []
+    for stop in state.stopping {
+        if stop is .Pending { target, .. } && src.runs.contains(target) &&
+            stop.observe(.Some(target.clone()), src.now) is .Pending { .. } {
+            pending.push(stop.clone())
+        }
+    }
+    state.stopping = move pending
+    for item in mut state.deliveries {
+        if item.phase is .Sent | .Reconnect { continue }
+        if item.invalid is .Some(_) { continue }
+        let machine = machine_for(src, item.pending.key.environment_id)
+        if machine.connection != .Connected { item.invalid = .Some("The environment is offline. The message was not sent.") }
+        else if !machine.can_operate() { item.invalid = .Some(NO_ACCESS) }
+        else if mode_changed(item, src, state.permissions) { item.invalid = .Some(CHANGED) }
+    }
+}
+
+pub fn Composer.early(state: Composer) -> Option<raktar_view.PendingText> {
+    for item in state.deliveries {
+        if item.first is .Some(start) && state.route == .Draft(start.draft.draft_id.clone()) {
+            return .Some(item.pending.clone())
+        }
+        if item.phase is .Sent | .Reconnect && item.pending.key.route() == state.route {
+            return .Some(item.pending.clone())
+        }
+    }
+    .None
+}
+
+priv fn start_promotion(mut state: Composer, item: raktar_view.Draft,
+    ids: raktar_view.PromotionIds) -> Vec<ComposerEffect> {
+    let .Some(choice) = state.face.choice() else { return [] }
+    if !valid_id(choice.provider_id) || !valid_id(choice.model_id) {
+        return problem("agent-id", "Choose a valid agent and model.")
+    }
+    let value = item.clone()
+    value.text = state.text()
+    value.choice = .Some(choice.clone())
+    let .Some(start) = raktar_view.start_draft(value, ids, composer_input(state.face)) else { return [] }
+    let .Some(key) = promoting_key(start.draft) else { return problem("target", "The new thread has no target.") }
+    let pending = raktar_view.PendingText { key, message_id: ids.message_id.clone(), text: value.text.clone() }
+    let ticket = serial(mut state)
+    let write = start.persist()
+    let _ = save_draft(mut state.book, start.saved_draft())
+    state.deliveries.push(Delivery {
+        ticket, pending: move pending, command_id: ids.command_id.clone(), mode: state.face.selected,
+        phase: .Saving, first: .Some(start.clone()),
+    })
+    reset_area(mut state, "")
+    state.focus.request = .Editor
+    [.Store { ticket, write: move write }]
+}
+
+priv fn start_message(mut state: Composer, key: raktar_view.ThreadKey, ids: raktar_view.PromotionIds,
+    permission_id: str) -> Vec<ComposerEffect> {
+    let ticket = serial(mut state)
+    let text = state.text()
+    let pending = raktar_view.PendingText { key: key.clone(), message_id: ids.message_id.clone(), text: text.clone() }
+    state.deliveries.push(Delivery {
+        ticket, pending: move pending, command_id: ids.command_id.clone(), mode: state.face.selected,
+        phase: .Approvals, permission_id: permission_id.clone(), server_mode: state.face.server_mode,
+    })
+    [.Approvals { ticket, thread: key.clone(), text }]
+}
+
+priv fn new_target(state: Composer, src: ComposerSource, item: raktar_view.Draft, id: str) -> bool {
+    if !valid_id(id) || !valid_id(item.project.project_id) { return false }
+    let key = raktar_view.ThreadKey { environment_id: item.project.environment_id.clone(), thread_id: id.clone() }
+    if is_deleted(state.deleted, key) || thread_for(src, key) is .Some(_) || !saved_text(state.book, key).is_empty() { return false }
+    !state.book.drafts.any({ other => promoting_key(other) == .Some(key.clone()) })
+}
+
+// The caller allocates identifiers only for an enabled action. A delayed answer must still refer to that action.
+pub fn Composer.begin(mut state: Composer, src: ComposerSource, revision: u64,
+    ids: raktar_view.PromotionIds, permission_id: str) -> Vec<ComposerEffect> {
+    state.refresh(src, .ChangedRecords)
+    if state.revision != revision || state.menu.kind != .Closed || src.owner is .Dialog | .Settings { return [] }
+    let requested = request_send(state)
+    if !requested.any({ e => e is .Send(_) }) { return requested }
+    if !valid_id(ids.command_id) || !valid_id(ids.message_id) || !valid_id(state.face.machine.environment_id) {
+        return problem("message-id", "The message needs valid identifiers.")
+    }
+    let result = if current_draft(state) is .Some(item) {
+        if !new_target(state, src, item, ids.thread_id) {
+            return problem("thread-id", "The new thread needs valid identifiers.")
+        }
+        start_promotion(mut state, item, ids)
+    } else if current_thread(state.route) is .Some(key) {
+        if !valid_id(key.thread_id) || !valid_id(permission_id) || ids.command_id == permission_id {
+            return problem("command-id", "The message and the permission change need distinct identifiers.")
+        }
+        start_message(mut state, key, ids, permission_id)
+    } else { return [] }
+    state.refresh(src, .ChangedRecords)
+    result
+}
+
+priv fn track(mut state: Composer, move item: Delivery, move effect: ComposerEffect) -> Vec<ComposerEffect> {
+    state.deliveries.push(move item)
+    [move effect]
+}
+
+priv fn store_message(mut state: Composer, move item: Delivery) -> Vec<ComposerEffect> {
+    let next = serial(mut state)
+    let write = item.pending.persist()
+    item.ticket = next
+    item.phase = .Saving
+    track(mut state, move item, .Store { ticket: next, write: move write })
+}
+
+priv fn transmit(mut state: Composer, src: ComposerSource, move item: Delivery,
+    move request: raktar_view.ViewIntent) -> Vec<ComposerEffect> {
+    let ticket = serial(mut state)
+    item.ticket = ticket
+    item.since = src.now
+    item.attempts += 1
+    item.phase = .Sent
+    let call = ComposerEffect.Command { ticket, command_id: item.command_id.clone(), intent: move request }
+    let effects: Vec<ComposerEffect> = [move call]
+    if item.first is .None && item.attempts == 1 {
+        effects.push(save_text(mut state.book, item.pending.key, ""))
+        if item.pending.key.route() == state.route {
+            reset_area(mut state, "")
+            state.focus.request = .Editor
+        }
+    }
+    state.deliveries.push(move item)
+    effects
+}
+
+priv fn pending_command(state: Composer, src: ComposerSource, item: Delivery,
+    row: raktar_view.CatalogThread) -> Option<raktar_view.ServerCommand> {
+    let key = item.pending.key
+    let machine = machine_for(src, key.environment_id)
+    let pick = raktar_view.ModelChoice { provider_id: row.record.provider_id.clone(), model_id: row.record.model.clone() }
+    let chooser = raktar_view.choose_model(providers_for(src, key.environment_id), .Some(pick), .Started)
+    let .Active(model) = chooser else { return .None }
+    let input = raktar_view.ComposerInput {
+        machine, working: run_for(src, key) is .Some(_), provider_available: model.provider.status != .Disabled,
+    }
+    let message = raktar_view.ThreadMessage {
+        key: key.clone(), message_id: item.pending.message_id.clone(), text: item.pending.text.clone(),
+        current_mode: match server_mode(state.permissions, key, thread_mode(row)) {
+            .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits, .RoutineActions => .RoutineActions,
+            .Unrestricted => .Unrestricted,
+        },
+        selected_mode: match item.mode {
+            .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits, .RoutineActions => .RoutineActions,
+            .Unrestricted => .Unrestricted,
+        },
+    }
+    let .Some(plan) = raktar_view.prepare_message(message, input) else { return .None }
+    // SendMessage has no permission field. A matching display cannot settle an earlier conflict.
+    if plan.first.body is .SendMessage { .. } && needs_confirmation(state.permissions, key, item.mode) {
+        return .Some(raktar_view.ServerCommand {
+            environment_id: key.environment_id.clone(),
+            body: .SetThreadPermissionMode { thread_id: key.thread_id.clone(), permission_mode: message.selected_mode },
+        })
+    }
+    .Some(plan.first.clone())
+}
+
+priv fn message_ready(mut state: Composer, src: ComposerSource, move item: Delivery) -> Vec<ComposerEffect> {
+    if saved_text(state.book, item.pending.key) != item.pending.text {
+        return abort_send(mut state, item, CHANGED)
+    }
+    let .Some(row) = thread_for(src, item.pending.key) else {
+        return abort_send(mut state, item, "The thread is unavailable. The message was not sent.")
+    }
+    let .Some(command) = pending_command(state, src, item, row) else {
+        return abort_send(mut state, item, "The thread or agent is unavailable. The message was not sent.")
+    }
+    let machine = machine_for(src, item.pending.key.environment_id)
+    let .Some(request) = command.intent(machine) else { return abort_send(mut state, item, NO_ACCESS) }
+    if command.body is .SetThreadPermissionMode { .. } {
+        if item.phase == .Permission { return abort_send(mut state, item, CHANGED) }
+        let ticket = serial(mut state)
+        request_permission(mut state, item, row, ticket)
+        item.phase = .Permission
+        item.ticket = ticket
+        let command_id = item.permission_id.clone()
+        return track(mut state, move item, .Command { ticket, command_id, intent: request.clone() })
+    }
+    item.command = .Some(command.clone())
+    transmit(mut state, src, move item, request.clone())
+}
+
+priv fn saved(mut state: Composer, src: ComposerSource, move item: Delivery) -> Vec<ComposerEffect> {
+    if item.first is .None { return message_ready(mut state, src, move item) }
+    let .Some(start) = item.first else { return [] }
+    let id = item.pending.key.environment_id
+    let target: Option<raktar_view.PromotionTarget> = if catalog_for(src, id) is .Some(catalog) {
+        .Some(raktar_view.PromotionTarget { catalog: catalog.clone(), providers: providers_for(src, id) ?? [] })
+    } else { .None }
+    let result = start.after_save(true, target, saved_text(state.book, item.pending.key))
+    if result.notice is .Some(note) { return abort_send(mut state, item, note.message) }
+    transmit(mut state, src, move item, move result.intent)
+}

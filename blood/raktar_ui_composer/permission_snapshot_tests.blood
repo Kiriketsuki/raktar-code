@@ -1,0 +1,217 @@
+namespace raktar_ui_composer
+
+priv fn choose_again(mut state: Composer, src: ComposerSource) {
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.Unrestricted))
+    assert state.face.mode == .Unrestricted
+    ask_first(mut state, src)
+    assert state.face.mode == .AskFirst
+}
+
+priv fn three_permissions(mut state: Composer, src: ComposerSource) {
+    let ticket = request_again(mut state, src)
+    accept_and_send(mut state, src, ticket)
+    let _ = state.replace_text(src, "fourth")
+    assert state.face.mode == .AskFirst
+}
+
+test "a snapshot and a reversal supersede three replies before the next remote send" {
+    for observation in [CatalogObservation.Environment("east"), .All] {
+        let src = source()?
+        src.catalogs[1].threads[0].record.permission_mode = .AcceptEdits
+        let state = started(src, "first", "east")
+        three_permissions(mut state, src)
+        src.catalogs[1].threads[0].record.permission_mode = .AskFirst
+        state.refresh(src, observation)
+        src.catalogs[1].threads[0].record.permission_mode = .Unrestricted
+        state.refresh(src, .Thread(thread("east")))
+        choose_again(mut state, src)
+        let result = next_message(mut state, src, "fourth")
+        let _ = expect_ask(result)
+        assert result[0] is .Command { intent: .Dispatch(command), .. } && command.environment_id == "east"
+        assert state.text() == "fourth"
+    }
+}
+
+test "a fresh reconnect snapshot replaces both accepted permissions for its own machine" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let state = started(src)
+    accepted_before_update(mut state, src)
+    ask_first(mut state, src)
+    let request = next_message(mut state, src, "second")
+    accept_and_send(mut state, src, expect_ask(request))
+    src.catalogs[0].environment.connection = .Reconnecting
+    src.catalogs[0].live = false
+    state.refresh(src, .All)
+    src.catalogs[0] = catalog("local")?
+    state.refresh(src, .Environment("local"))
+    assert state.face.mode == .Unrestricted
+    let _ = state.replace_text(src, "after reconnect")
+    ask_first(mut state, src)
+    let _ = expect_ask(next_message(mut state, src, "third"))
+}
+
+test "a reversal after three confirmations requires Ask first again" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    let state = started(src)
+    three_permissions(mut state, src)
+    confirm_local_third(mut state, mut src)
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    state.refresh(src, .Thread(thread()))
+    choose_again(mut state, src)
+    let _ = expect_ask(next_message(mut state, src, "fourth"))
+}
+
+test "another environment snapshot cannot roll back an accepted permission" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    let state = started(src)
+    three_permissions(mut state, src)
+    state.refresh(src, .Environment("east"))
+    assert state.face.mode == .AskFirst
+    let result = next_message(mut state, src, "fourth")
+    assert result[0] is .Command { intent: .Dispatch(command), .. } &&
+        command.body is .SendMessage { text: "fourth", .. }
+}
+
+test "a delayed raise keeps Ask first visible and requires confirmation before delivery" {
+    let src = source()?
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let state = started(src)
+    accepted_before_update(mut state, src)
+    ask_first(mut state, src)
+    let request = next_message(mut state, src, "second")
+    accept_and_send(mut state, src, expect_ask(request))
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    state.refresh(src, .Thread(thread()))
+    assert state.face.mode == .AskFirst
+    let _ = state.replace_text(src, "third")
+    let retry = next_message(mut state, src, "third")
+    let ticket = expect_ask(retry)
+    assert retry.len() == 1 && state.text() == "third" && saved_text(state.book, thread()) == "third"
+    let sent = state.reply(src, ticket, .Accepted)
+    assert sent[0] is .Command { intent: .Dispatch(command), .. } && command.environment_id == "local" &&
+        command.body is .SendMessage { thread_id: "t", text: "third", .. }
+    let _ = state.reply(src, dispatched(sent), .Accepted)
+    local_ask_then_open(mut state, mut src)
+    assert state.face.mode == .Unrestricted
+    let _ = state.replace_text(src, "fourth")
+    ask_first(mut state, src)
+    let _ = expect_ask(next_message(mut state, src, "fourth"))
+}
+
+priv fn click_ask(mut scene: ui.Scene<ComposerEvent>, mut app: Example) {
+    click(mut scene, mut app, button("models"))
+    assert app.state.menu.rows[2].control == .Modes
+    click(mut scene, mut app, option_at(2))
+    assert app.state.menu.rows[0].control == .Mode(.AskFirst)
+    click(mut scene, mut app, option_at(0))
+    assert app.state.menu.kind == .Closed && scene.focused() == field()
+}
+
+priv fn enter_again(mut scene: ui.Scene<ComposerEvent>, mut app: Example) -> Vec<ComposerEffect> {
+    app.effects = []
+    press(mut scene, mut app, .Enter)
+    after_send_event(mut app)
+}
+
+priv fn after_send_event(mut app: Example, message: str = "again") -> Vec<ComposerEffect> {
+    let .Send(revision) = app.effects[0] else {
+        assert false
+        return []
+    }
+    let request = app.state.begin(app.src, revision, ids(message), "permission-$message")
+    let .Approvals { ticket, .. } = request[0] else {
+        assert false
+        return []
+    }
+    let writes = app.state.reply(app.src, ticket, .Released)
+    app.state.reply(app.src, stored(writes), .Saved)
+}
+
+test "a chooser click before or after the superseded reply requests permission on Enter" {
+    for before in [true, false] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+        defer scene.close()
+        let app = example("preserve this", true)?
+        let ticket = waiting_for_mode(mut app.state, app.src)
+        confirm_and_reverse(mut app.state, mut app.src)
+        paint(mut scene, mut app)
+        assert app.state.face.mode == .Unrestricted
+        if before { click_ask(mut scene, mut app) }
+        let late = app.state.reply(app.src, ticket, .Accepted)
+        assert !late.any({ item => item is .Command { .. } }) && app.state.text() == "preserve this"
+        scene.invalidate()
+        settle(mut scene, mut app)
+        if !before { click_ask(mut scene, mut app) }
+        let next = enter_again(mut scene, mut app)
+        let retry = expect_ask(next)
+        assert retry != ticket && app.state.face.mode == .AskFirst
+        assert app.state.text() == "preserve this"
+    }
+}
+
+test "a new click on the same mode survives a late reply and navigation" {
+    for accepted in [true, false] {
+        let src = source()?
+        let state = started(src)
+        let ticket = waiting_for_mode(mut state, src)
+        src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+        state.refresh(src, .Thread(thread()))
+        src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+        state.refresh(src, .Thread(thread()))
+        ask_first(mut state, src)
+        assert state.face.mode == .AskFirst
+        let _ = state.open(src, thread("east").route())
+        let reply: Reply = if accepted { .Accepted } else { .Failed("late rejection") }
+        let late = state.reply(src, ticket, reply)
+        assert !late.any({ item => item is .Command { .. } }) && state.face.mode == .Unrestricted
+        let _ = state.open(src, thread().route())
+        assert state.face.mode == .AskFirst && state.text() == "hello"
+        let _ = expect_ask(next_message(mut state, src, "again"))
+    }
+}
+
+test "a replacement snapshot drops confirmations for a retired thread outside its window" {
+    let src = source()?
+    let state = started(src, "remote", "east")
+    let row = src.catalogs[1].threads[0].clone()
+    let ticket = waiting_for_mode(mut state, src)
+    accept_and_send(mut state, src, ticket)
+    assert state.face.mode == .AskFirst
+    newer_retired(mut src, 25)
+    state.refresh(src, .Environment("east"))
+    assert !state.face.available && !state.face.deleted
+    src.catalogs[1].threads.push(move row)
+    let _ = state.open(src, thread("east").route())
+    assert state.face.mode == .Unrestricted
+    let _ = state.replace_text(src, "again")
+    ask_first(mut state, src)
+    let _ = expect_ask(next_message(mut state, src, "again"))
+}
+
+test "an Unrestricted choice needs confirmation even if earlier rows match all three commands" {
+    for all_rows in [false, true] {
+        let src = source()?
+        src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+        let state = started(src)
+        three_permissions(mut state, src)
+        if all_rows { confirm_local_third(mut state, mut src) }
+        src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+        state.refresh(src, .Thread(thread()))
+        let _ = act(mut state, src, .Models)
+        let _ = act(mut state, src, .Modes)
+        let _ = act(mut state, src, .Mode(.Unrestricted))
+        assert state.face.mode == .Unrestricted
+        let result = next_message(mut state, src, "fourth")
+        let ticket = expect_local_change(result, .Unrestricted)
+        assert state.text() == "fourth" && saved_text(state.book, thread()) == "fourth"
+        let sent = state.reply(src, ticket, .Accepted)
+        assert sent[0] is .Command { intent: .Dispatch(command), .. } &&
+            command.body is .SendMessage { text: "fourth", .. }
+        assert state.text().is_empty() && saved_text(state.book, thread()).is_empty()
+    }
+}

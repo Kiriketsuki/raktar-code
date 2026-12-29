@@ -1,0 +1,210 @@
+namespace raktar_ui_composer
+
+pub const DRAFT_TITLE: str = "New thread"
+
+@derive(Copy, Eq)
+pub enum Mode { AskFirst, AcceptEdits, RoutineActions, Unrestricted }
+
+pub fn Mode.label(mode: Mode) -> str {
+    match mode {
+        .AskFirst => "Ask first",
+        .AcceptEdits => "Accept edits",
+        .RoutineActions => "Routine actions",
+        .Unrestricted => "Unrestricted",
+    }
+}
+
+@derive(Eq)
+pub struct Agent {
+    pub record: raktar_view.ProviderOption,
+    pub modes: Vec<Mode> = [.AskFirst, .AcceptEdits, .Unrestricted],
+    pub checking: bool = false,
+}
+
+@derive(Eq)
+pub struct Profile {
+    pub environment_id: str,
+    pub agents: Vec<Agent> = [],
+}
+
+@derive(Copy, Eq)
+pub enum Owner { None, Composer, Button, SidebarKey, Rename, OtherField, Dialog, Settings, Menu, List }
+
+pub enum CatalogObservation {
+    All, Environment(str), Thread(raktar_view.ThreadKey), Removed(raktar_view.ThreadKey), ChangedRecords, None,
+}
+
+priv fn full_snapshot(observation: CatalogObservation, id: str) -> bool {
+    observation is .All || (observation is .Environment(target) && target == id)
+}
+
+pub struct ComposerSource {
+    pub catalogs: Vec<raktar_view.Catalog> = [],
+    pub profiles: Vec<Profile> = [],
+    pub runs: Vec<raktar_view.RunKey> = [],
+    pub queue: Vec<raktar_view.QueueRow> = [],
+    pub stops: Vec<raktar_view.StopState> = [],
+    pub shortcut: raktar_view.SendShortcut = .Enter,
+    pub now: i64,
+    pub disconnected_at: i64 = 0,
+    pub selected_at: i64 = 0,
+    pub reason: Option<raktar_view.FailureReason> = .None,
+    pub switching_off: bool = false,
+    pub owner: Owner = .None,
+    pub selection: bool = false,
+}
+
+@derive(Eq)
+pub struct Book {
+    pub drafts: Vec<raktar_view.Draft> = [],
+    pub texts: Vec<raktar_view.ThreadText> = [],
+    pub last_choice: Option<raktar_view.ModelChoice> = .None,
+}
+
+@derive(Eq)
+pub struct Face {
+    pub position: raktar_view.ComposerPosition = .Draft,
+    pub title: str = "",
+    pub heading: str = "",
+    pub mark: str = "",
+    pub machine: raktar_view.Environment = raktar_view.Environment { environment_id: "", display_name: "" },
+    pub project: Option<raktar_view.ProjectKey> = .None,
+    pub available: bool = false,
+    pub no_connection: bool = false,
+    pub deleted: bool = false,
+    pub has_projects: bool = false,
+    pub chooser: raktar_view.ChooserState = .Loading,
+    pub label: str = "",
+    pub agent: str = "",
+    pub status: str = "",
+    pub notice: Option<raktar_view.AgentNotice> = .None,
+    pub check_enabled: bool = false,
+    pub checking: bool = false,
+    pub modes: Vec<Mode> = [],
+    pub mode: Mode = .Unrestricted,
+    pub selected: Mode = .Unrestricted,
+    priv server_mode: Option<Mode> = .None,
+    pub banner: Option<raktar_view.ConnectionBanner> = .None,
+    pub action: raktar_view.ComposerAction = .Disabled,
+    pub excess: u64 = 0,
+    pub run: Option<raktar_view.RunKey> = .None,
+    pub queue: Vec<raktar_view.QueueRow> = [],
+    pub stopping: bool = false,
+    pub blocked: bool = false,
+    priv busy_notice: bool = false,
+    pub shortcut: raktar_view.SendShortcut = .Enter,
+}
+
+priv fn hidden(face: Face) -> bool { face.no_connection || face.deleted }
+
+pub fn Face.choice(face: Face) -> Option<raktar_view.ModelChoice> {
+    if face.chooser is .Active(model) { return .Some(model.choice.clone()) }
+    .None
+}
+
+pub fn Face.extra_mode(face: Face) -> bool {
+    face.position == .Draft || face.mode != .Unrestricted
+}
+
+priv fn fixed_disabled(face: Face) -> bool {
+    face.chooser is .Active(model) && model.provider.status == .Disabled
+}
+
+@derive(Eq)
+pub enum Control {
+    Projects, AddProject, Project(raktar_view.ProjectKey),
+    Models, Model(str), Modes, Mode(Mode), Primary,
+    Settings, Check, Dismiss, Retry, Disconnect, Close,
+}
+
+pub enum ComposerEvent {
+    Activate { revision: u64, control: Control },
+    Edit { visit: u64, input: ui.InputEvent, spec: raktar_ui_base.AreaSpec },
+    Search { visit: u64, change: ui.FieldChange },
+    Browse { revision: u64, key: ui.KeyIn, back: bool },
+    Scroll(raktar_ui_base.ScrollRequest),
+}
+
+pub enum ComposerEffect {
+    Intent(raktar_view.ViewIntent),
+    AddProject(raktar_view.AddProjectStep),
+    Check { environment_id: str, provider_id: str },
+    Clipboard { visit: u64, action: raktar_ui_base.TextAction },
+    Send(u64),
+    Approvals { ticket: u64, thread: raktar_view.ThreadKey, text: str },
+    Store { ticket: u64, write: raktar_view.ViewIntent },
+    Command { ticket: u64, command_id: str, intent: raktar_view.ViewIntent },
+    Stop { command: raktar_view.ServerCommand, pending: raktar_view.StopState },
+}
+
+pub struct Composer {
+    pub book: Book,
+    pub route: raktar_view.Route = .Home,
+    pub face: Face = Face {},
+    pub area: raktar_ui_base.TextArea = raktar_ui_base.TextArea.new(""),
+    pub menu: Menu = Menu {},
+    pub revision: u64 = 0,
+    pub changed_at: Option<i64> = .None,
+    priv visit: u64 = 0,
+    priv next: u64 = 0,
+    priv permissions: Vec<PermissionOrder> = [],
+    priv startup: Vec<StartupPromotion> = [],
+    priv removed_environments: Vec<str> = [],
+    priv withdrawn: Vec<str> = [],
+    priv known: Vec<raktar_view.ThreadKey> = [],
+    priv retired_lists: Vec<RetiredList> = [],
+    priv deleted: Vec<Deletion> = [],
+    priv cleanup: Vec<Cleanup> = [],
+    priv dismissed: Vec<raktar_view.AgentNotice> = [],
+    priv stopping: Vec<raktar_view.StopState> = [],
+    priv deliveries: Vec<Delivery> = [],
+    priv copies: Vec<CopyNotice> = [],
+    priv focus: Focus = Focus {},
+}
+
+pub fn Composer.new(book: Book = Book {}) -> Composer {
+    let state = Composer { book: book.clone() }
+    for item in book.drafts {
+        if item.phase is .Promoting { .. } {
+            state.startup.push(StartupPromotion {
+                id: item.draft_id.clone(), project: item.project.clone(), phase: item.phase.clone(),
+            })
+        }
+    }
+    for saved in book.texts {
+        if !book.drafts.any({ item => promoting_key(item) == .Some(saved.key.clone()) }) {
+            state.known.push(saved.key.clone())
+        }
+    }
+    state
+}
+
+pub fn Composer.text(state: Composer) -> str { state.area.value() }
+
+pub fn Composer.event(state: Composer, control: Control) -> ComposerEvent {
+    .Activate { revision: state.revision, control: control.clone() }
+}
+
+priv fn next_sequence(mut value: u64) -> u64 {
+    value = value.wrapping_add(1)
+    value
+}
+
+priv fn serial(mut state: Composer) -> u64 { next_sequence(mut state.next) }
+
+priv fn revise(mut state: Composer) {
+    state.revision = state.revision.wrapping_add(1)
+}
+
+priv fn current_thread(route: raktar_view.Route) -> Option<raktar_view.ThreadKey> {
+    let .Thread { environment_id, thread_id } = route else { return .None }
+    .Some(raktar_view.ThreadKey { environment_id: environment_id.clone(), thread_id: thread_id.clone() })
+}
+
+priv fn intent(value: raktar_view.ViewIntent) -> Vec<ComposerEffect> {
+    [.Intent(value.clone())]
+}
+
+priv fn problem(id: str, message: str) -> Vec<ComposerEffect> {
+    intent(.Notify(raktar_view.Notice { id: id.clone(), message: message.clone() }))
+}

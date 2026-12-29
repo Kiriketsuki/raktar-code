@@ -1,0 +1,101 @@
+namespace raktar_ui_composer
+
+test "an empty composer gets the exact original after a rejected message" {
+    let src = source()?
+    let state = started(src, " send me \n")
+    let ticket = dispatched(next_call(mut state, src))
+    let effects = state.reply(src, ticket, .Failed("Not accepted"))
+    assert state.text() == " send me \n"
+    assert has_intent(effects, .Persist(.RemovePendingText { key: thread(), message_id: "m" }))
+    assert has_notice(effects, "Not accepted")
+}
+
+test "the command id and delivery survive a connection loss in a started thread" {
+    let src = source()?
+    src.runs = [run("east")]
+    let state = started(src, "turn", "east")
+    let ticket = dispatched(next_call(mut state, src))
+    src.catalogs[1].environment.connection = .Reconnecting
+    let _ = state.reply(src, ticket, .Lost)
+    src.now += 61_000
+    assert state.tick(src).is_empty()
+    src.catalogs[1].environment.connection = .Connected
+    src.runs = []
+    let retry = state.tick(src)
+    assert retry.any({ e => e is .Command { command_id: "create-m", intent: .Dispatch(cmd), .. } &&
+        cmd.environment_id == "east" && cmd.body is .SendMessage { message_id: "m", delivery: .Steer, .. } })
+    assert state.reply(src, ticket, .Failed("late")).is_empty()
+    let _ = state.reply(src, dispatched(retry), .Accepted)
+    assert state.text().is_empty()
+}
+
+test "replies to a removed environment cannot recreate a draft or replace the current route" {
+    let src = source()?
+    let state = editing(src, "removed", "east")
+    let ticket = first_call(mut state, src)
+    let _ = state.removed(src, "east")
+    let _ = state.open(src, thread().route())
+    assert state.reply(src, ticket, .Accepted).is_empty()
+    assert state.reply(src, ticket, .Failed("later")).is_empty()
+    assert state.book.drafts.is_empty() && state.route == thread().route()
+}
+
+test "recovery waits for live data before removing or restoring a promoting draft" {
+    for found in [true, false] {
+        let src = source()?
+        let before = editing(src)
+        let _ = first_call(mut before, src)
+        let state = Composer.new(before.book)
+        src.catalogs[0].live = false
+        assert state.recover_drafts(src).is_empty()
+        if found { src.catalogs[0].threads[0].record.thread_id = "new" }
+        src.catalogs[0].live = true
+        let result = state.recover_drafts(src)
+        if found {
+            assert has_intent(result, .Persist(.RemoveDraft("d"))) && state.book.drafts.is_empty()
+        } else {
+            assert state.book.drafts[0].phase is .Saved && state.book.drafts[0].text == "hello"
+        }
+        assert state.recover_drafts(src).is_empty()
+    }
+}
+
+test "a changed draft or mode stops the pending message after permission approval" {
+    let src = source()?
+    let state = started(src, "first")
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AskFirst))
+    let ticket = dispatched(next_call(mut state, src))
+    let _ = state.replace_text(src, "different")
+    let effects = state.reply(src, ticket, .Accepted)
+    assert !effects.any({ e => e is .Command { .. } }) && state.text() == "different"
+    assert state.face.action == .Send
+}
+
+test "the route of a failed send keeps its text when another thread has focus" {
+    let src = source()?
+    let state = started(src, "original")
+    let ticket = dispatched(next_call(mut state, src))
+    let _ = state.open(src, thread("east").route())
+    let _ = state.replace_text(src, "other")
+    let _ = state.reply(src, ticket, .Failed("Rejected"))
+    assert state.route == thread("east").route() && state.text() == "other"
+    let _ = state.open(src, thread().route())
+    assert state.text() == "original"
+}
+
+test "an approved send cannot start after an intervening edit or permission loss" {
+    let src = source()?
+    let state = started(src, "first")
+    let effects = send_now(mut state, src)
+    let .Approvals { ticket, .. } = effects[0] else {
+        assert false
+        return
+    }
+    let _ = state.replace_text(src, "changed")
+    let _ = state.replace_text(src, "first")
+    let result = state.reply(src, ticket, .Released)
+    assert !result.any({ e => e is .Store { .. } | .Command { .. } })
+    assert state.text() == "first" && state.face.action == .Send
+}

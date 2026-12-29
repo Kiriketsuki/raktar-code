@@ -214,7 +214,8 @@ jobs:
                  [ "$package" != raktar_ui_welcome ] && [ "$package" != raktar_ui_sidebar ] &&
                  [ "$package" != raktar_ui_requests ] && [ "$package" != raktar_ui_operations ] &&
                  [ "$package" != raktar_ui_timeline ] && [ "$package" != raktar_ui_files ] &&
-                 [ "$package" != raktar_ui_access ]; then
+                 [ "$package" != raktar_ui_access ] &&
+                 [ "$package" != raktar_ui_composer ]; then
                 targets+=("$package")
               fi
             done
@@ -273,6 +274,7 @@ jobs:
             raktar_ui_timeline = 126
             raktar_ui_files = 85
             raktar_ui_access = 256
+            raktar_ui_composer = 352
           }'
       - name: Check the tool helper over pipes and loopback HTTP on Linux
         if: inputs.test_filter == ''
@@ -485,6 +487,7 @@ jobs:
             raktar_ui_timeline = 126
             raktar_ui_files = 85
             raktar_ui_access = 256
+            raktar_ui_composer = 352
           }
       - name: Check the tool helper over pipes and loopback HTTP on Windows
         working-directory: blood

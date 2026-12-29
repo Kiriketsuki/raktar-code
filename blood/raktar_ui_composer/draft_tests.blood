@@ -1,0 +1,102 @@
+namespace raktar_ui_composer
+
+test "a new draft has a local route an unrestricted mode and a saved model" {
+    let src = source()?
+    let state = Composer.new()
+    let effects = state.create(src, project(), "new", .Push)
+    assert state.route == .Draft("new") && state.face.title == "New thread"
+    assert state.face.heading == "Harbor" && state.face.mark.is_empty()
+    assert state.face.position == .Draft && state.face.action == .Disabled
+    let saved = state.book.drafts[0]
+    assert saved.draft_id == "new" && saved.project == project() && saved.created_at == 100
+    assert saved.permission_mode == .Unrestricted && saved.phase is .Saved && saved.choice == .Some(choice())
+    assert has_intent(effects, .Persist(.SaveDraft(saved.clone())))
+    assert has_intent(effects, .Navigate { route: .Draft("new"), change: .Push })
+    assert effects.len() == 2
+}
+
+test "a restart restores the draft and an unknown draft replaces history with home" {
+    let src = source()?
+    let state = editing(src, "go", "east")
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Model("one"))
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AskFirst))
+    let next = Composer.new(state.book)
+    assert next.open(src, .Draft("d")).is_empty()
+    assert next.text() == "go" && next.face.choice() == .Some(choice("one"))
+    assert next.face.mode == .AskFirst && next.face.mark == "Machine east"
+    assert has_intent(next.open(src, .Draft("gone")), raktar_view.return_home())
+    assert next.route is .Home && next.text().is_empty()
+}
+
+test "new thread reuses an empty draft and inherits the open model before the last choice" {
+    let src = source()?
+    let state = started(src)
+    state.book.last_choice = .Some(choice())
+    state.book.drafts = [draft("keep", "other"), draft("  ", "empty")]
+    state.book.drafts[1].permission_mode = .AcceptEdits
+    let _ = state.create(src, project(), "unused", .Push)
+    assert state.book.drafts.len() == 2 && state.route == .Draft("empty")
+    assert state.face.choice() == .Some(choice("one")) && state.face.mode == .AcceptEdits
+    assert state.book.drafts[0].text == "keep"
+    let _ = state.open(src, .Home)
+    let _ = state.create(src, project(), "unused", .Replace)
+    assert state.face.choice() == .Some(choice())
+}
+
+test "the open empty draft keeps its own choice and a new project can inherit it" {
+    let src = source()?
+    let state = editing(src, "")
+    let _ = act(mut state, src, .Models)
+    let effects = act(mut state, src, .Model("one"))
+    assert has_intent(effects, .Persist(.LastChoice(choice("one"))))
+    state.book.last_choice = .Some(choice())
+    assert state.create(src, project(), "unused", .Push).is_empty()
+    assert state.face.choice() == .Some(choice("one"))
+    let _ = state.create(src, project("east"), "other", .Push)
+    assert state.book.drafts.len() == 2 && state.face.choice() == .Some(choice("one"))
+    assert state.face.mark == "Machine east"
+}
+
+test "a missing project hides the name and blocks a send without losing the text" {
+    let src = source()?
+    let state = editing(src, "keep", "east")
+    src.catalogs[1].projects = []
+    state.refresh(src)
+    assert state.face.heading == "Choose project" && state.face.mark.is_empty()
+    assert state.face.title == "New thread" && state.face.action == .Disabled
+    assert has_notice(send_now(mut state, src), "project")
+    assert state.text() == "keep" && state.book.drafts.len() == 1
+    src.catalogs[0].projects = []
+    state.refresh(src)
+    assert state.face.heading == "Add project"
+    assert act(mut state, src, .Projects)[0] is .AddProject(step) && step.asked
+}
+
+test "removal deletes only the matching records and sends the open draft home" {
+    let src = source()?
+    let state = editing(src, "remote", "east")
+    state.book.drafts.push(draft("local", "other"))
+    state.book.texts = [raktar_view.ThreadText { key: thread("east"), text: "gone" },
+        raktar_view.ThreadText { key: thread(), text: "kept" }]
+    let effects = state.removed(src, "east")
+    assert has_intent(effects, raktar_view.return_home())
+    assert has_intent(effects, .Persist(.RemoveDraft("d")))
+    assert state.book.drafts == [draft("local", "other")] && state.route == .Home
+    assert state.book.texts.len() == 1 && state.book.texts[0].text == "kept"
+    assert state.removed(src, "east").is_empty()
+}
+
+test "an off environment keeps the draft and its choices with a switch on action" {
+    let src = source()?
+    let state = editing(src, "waiting", "east")
+    src.catalogs[1].environment.connection = .Off
+    state.refresh(src)
+    assert state.text() == "waiting" && state.face.mark.is_empty() && state.face.action == .Disabled
+    assert state.face.banner is .Some(b) && b.retry == .SwitchOn
+    assert has_notice(send_now(mut state, src), "not sent")
+    let effects = act(mut state, src, .Retry)
+    assert has_intent(effects, .Environment { environment_id: "east", action: .Switch(true) })
+    assert state.book.drafts[0].phase is .Saved
+}

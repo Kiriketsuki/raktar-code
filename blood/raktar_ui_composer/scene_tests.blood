@@ -1,0 +1,226 @@
+namespace raktar_ui_composer
+
+priv const CAPACITY: u64 = 1024
+priv const STEPS: u64 = 16
+priv const BAR: u64 = 48
+
+priv struct Example {
+    pub state: Composer,
+    pub src: ComposerSource,
+    pub effects: Vec<ComposerEffect> = [],
+    pub palette: raktar_ui_base.Palette = raktar_ui_base.light(),
+    pub width: u64 = 800,
+    pub height: u64 = 600,
+}
+
+priv fn example(text: str = "", live: bool = false, env: str = "local") -> Example fails { std.json.Bad } {
+    let src = source()?
+    let state = if live { started(src, text, env) } else { editing(src, text, env) }
+    Example { state: move state, src: move src }
+}
+
+priv fn root() -> ui.Id { ui.key("window").child("main") }
+priv fn body() -> ui.Id { root().child("body") }
+priv fn form() -> ui.Id { body().child("form") }
+priv fn field() -> ui.Id { composer_field(root()) }
+priv fn button(name: str) -> ui.Id { form().child("tools").child(name) }
+priv fn list() -> ui.Id { root().child("layer").child("popup").child("list") }
+priv fn option_at(i: u64) -> ui.Id { list().child("viewport").child("content").child("item-$i").child("pick") }
+priv fn search() -> ui.Id { root().child("layer").child("popup").child("search").child("field") }
+priv fn wrap(event: ComposerEvent) -> ComposerEvent { event.clone() }
+
+priv fn draw(app: Example, mut v: ui.View<ComposerEvent>) {
+    let size = Space { width: app.width, height: app.height - BAR, window_width: app.width, window_height: app.height }
+    v.col("window", ui.Box.fill()) { mut v =>
+        v.spacer("bar", .Fill, .Fixed(BAR.to_f32()))
+        composer(mut v, "main", app.state, size, app.palette, wrap, |mut v| {
+            v.spacer("timeline", .Fill, .Fill)
+            queue_slot(mut v, "queue", app.state.face, app.palette, |mut v, item| {
+                label(mut v, item.message_id, item.text, app.palette.text)
+            })
+        })
+    }
+}
+
+priv fn update(mut app: Example, move event: ComposerEvent, move cmds: ui.Cmds<ComposerEvent>) -> ui.Cmds<ComposerEvent> {
+    let effects = app.state.handle(app.src, move event)
+    for effect in move effects { app.effects.push(move effect) }
+    move cmds
+}
+
+priv fn settle(mut scene: ui.Scene<ComposerEvent>, mut app: Example) {
+    let shell = ui.FakeShell {}
+    for _ in 0..STEPS {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
+        if app.state.sync_scroll(mut scene, root()) { continue }
+        let .Some(next) = app.state.next_input(scene, root()) else { return }
+        scene.input_with(mut app, next, draw, update)
+    }
+    assert false
+}
+
+priv fn paint(mut scene: ui.Scene<ComposerEvent>, mut app: Example) {
+    scene.prefer(.Instant)
+    app.state.refresh(app.src)
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+priv fn deliver(mut scene: ui.Scene<ComposerEvent>, mut app: Example, move event: ui.Input) {
+    scene.input_with(mut app, event, draw, update)
+    settle(mut scene, mut app)
+}
+
+priv fn press(mut scene: ui.Scene<ComposerEvent>, mut app: Example, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    deliver(mut scene, mut app, .Key { key, mods })
+}
+
+priv fn bounds(scene: ui.Scene<ComposerEvent>, id: ui.Id) -> ui.Rect {
+    let rect = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    assert rect.w > 0.0 && rect.h > 0.0
+    rect
+}
+
+// The speech helper replaces each non-ASCII byte. The accessibility tree keeps the full label.
+priv fn accessible_label(scene: ui.Scene<ComposerEvent>, id: ui.Id, expected: str) -> bool {
+    let .Some(node) = scene.a11y.node(id) else { return false }
+    let start = node.label_at.to_u64()
+    let bytes = scene.a11y.curr.name_bytes()
+    if node.label_len.to_u64() != expected.len() || start + expected.len() > bytes.len() {
+        return false
+    }
+    for i in 0..expected.len() {
+        if bytes[start + i] != expected.byte(i) { return false }
+    }
+    true
+}
+
+priv fn click(mut scene: ui.Scene<ComposerEvent>, mut app: Example, id: ui.Id) {
+    let r = bounds(scene, id)
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    deliver(mut scene, mut app, .Down { x, y })
+    deliver(mut scene, mut app, .Up { x, y })
+}
+
+test "draft placement changes at 544 and the empty field has two visible lines" {
+    for h in [544u64, 545u64] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, h.to_f32())
+        defer scene.close()
+        let app = example()?
+        app.height = h
+        paint(mut scene, mut app)
+        let editor = bounds(scene, form())
+        let expected = if h == 544 { h - 192 } else { BAR + (h - BAR) / 2 - 80 }
+        assert editor.y == expected.to_f32() && editor.w == 704.0 && editor.x == 48.0
+        assert bounds(scene, body().child("heading")).bottom() == editor.y
+        assert bounds(scene, field()).h >= 40.0 && scene.focused() == field()
+        assert scene.a11y.speak(field()).contains("Message")
+        assert scene.a11y.speak(body().child("strip").child("mode")).contains("Unrestricted")
+    }
+}
+
+test "the thread composer shares a centered column and keeps its controls in order at narrow widths" {
+    for width in [320u64, 390u64, 640u64, 1100u64] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, width.to_f32(), 600.0)
+        defer scene.close()
+        let app = example("send", true)?
+        app.palette = raktar_ui_base.dark()
+        app.width = width
+        let _ = act(mut app.state, app.src, .Models)
+        let _ = act(mut app.state, app.src, .Modes)
+        let _ = act(mut app.state, app.src, .Mode(.AskFirst))
+        paint(mut scene, mut app)
+        let box = bounds(scene, form())
+        let timeline = raktar_view.timeline_layout(width, width)
+        assert box.y > 0.0 && box.bottom() == 600.0 && box.x == timeline.left.to_f32()
+        assert box.w == timeline.width.to_f32() && scene.focused() == field()
+        let first = bounds(scene, button("mode"))
+        let middle = bounds(scene, button("models"))
+        let last = bounds(scene, button("primary"))
+        assert first.x >= box.x && first.right() <= middle.x && middle.right() <= last.x
+        assert last.right() <= box.right() && bounds(scene, field()).bottom() <= last.y
+        assert scene.a11y.speak(button("primary")).contains("Send")
+        assert scene.rect_of(body().child("heading")) is .None
+    }
+}
+
+test "a long draft scrolls within 208 pixels and moves to the bottom during promotion" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 544.0)
+    defer scene.close()
+    let app = example()?
+    app.height = 544
+    paint(mut scene, mut app)
+    deliver(mut scene, mut app, .Commit { text: std.text.repeat("line\n", 40) })
+    let viewport = form().child("text").child("scroll").child("viewport")
+    assert bounds(scene, viewport).h == 208.0 && scene.scroll_of(viewport) > 0.0
+    assert bounds(scene, body().child("strip").child("mode")).bottom() <= 544.0
+    let ticket = first_call(mut app.state, app.src)
+    paint(mut scene, mut app)
+    assert bounds(scene, form()).bottom() == 544.0 && scene.rect_of(body().child("heading")) is .None
+    assert scene.focused() == field()
+    deliver(mut scene, mut app, .Commit { text: "after" })
+    let _ = app.state.reply(app.src, ticket, .Failed("Not accepted"))
+    paint(mut scene, mut app)
+    assert bounds(scene, form()).y == 352.0 && app.state.text() == "after" && scene.focused() == field()
+}
+
+test "a picker filters by composed accents and hides add while searching" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("move")?
+    app.src.catalogs[1].projects[0].title = "Café"
+    paint(mut scene, mut app)
+    click(mut scene, mut app, body().child("heading"))
+    assert scene.focused() == search() && app.state.menu.highlight == 0
+    press(mut scene, mut app, .Down)
+    assert app.state.menu.highlight == 1
+    press(mut scene, mut app, .Up)
+    assert app.state.menu.highlight == 0
+    deliver(mut scene, mut app, .Commit { text: "  CAFÉ " })
+    assert app.state.menu.rows.len() == 1 && app.state.menu.rows[0].mark == "Machine east"
+    assert accessible_label(scene, option_at(0), "Café")
+    press(mut scene, mut app, .Enter)
+    assert app.state.book.drafts[0].project == project("east") && scene.focused() == field()
+    click(mut scene, mut app, body().child("heading"))
+    assert app.state.menu.search.value.is_empty()
+    deliver(mut scene, mut app, .Commit { text: "zzz" })
+    assert app.state.menu.rows.is_empty() && scene.rect_of(root().child("layer").child("popup").child("empty")) is .Some(_)
+    press(mut scene, mut app, .Escape)
+    assert app.state.menu.kind == .Closed && app.state.menu.search.value.is_empty()
+}
+
+test "keyboard choices and escape return focus to the editable field" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("send")?
+    paint(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == button("models")
+    press(mut scene, mut app, .Enter)
+    assert app.state.menu.kind == .Models && scene.focused() == option_at(1)
+    press(mut scene, mut app, .Escape)
+    assert scene.focused() == field() && app.state.menu.kind == .Closed
+    click(mut scene, mut app, body().child("strip").child("mode"))
+    press(mut scene, mut app, .Home)
+    press(mut scene, mut app, .Enter)
+    assert app.state.face.mode == .AskFirst && scene.focused() == field()
+}
+
+test "the scene applies send preferences and keeps line breaks and composition" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example()?
+    app.src.shortcut = .Multiline
+    paint(mut scene, mut app)
+    deliver(mut scene, mut app, .Commit { text: "a" })
+    press(mut scene, mut app, .Enter, ui.Mods { shift: true })
+    press(mut scene, mut app, .Enter)
+    press(mut scene, mut app, .Enter, ui.Mods { opt: true })
+    deliver(mut scene, mut app, .Preedit { text: "東" })
+    press(mut scene, mut app, .Enter, ui.Mods { cmd: true })
+    assert app.state.text() == "a\n\n\n" && !app.effects.any({ item => item is .Send(_) })
+    deliver(mut scene, mut app, .Commit { text: "東", composed: true })
+    press(mut scene, mut app, .Enter, ui.Mods { cmd: true })
+    assert app.effects.any({ item => item is .Send(_) }) && app.state.text() == "a\n\n\n東"
+}

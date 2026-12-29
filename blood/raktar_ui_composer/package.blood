@@ -1,0 +1,11 @@
+Package {
+    name: "raktar_ui_composer"
+    version: "0.2.0"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "raktar_view", caps: [] },
+        Dep { name: "raktar_ui_base", caps: [] },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+    ]
+}

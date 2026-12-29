@@ -1,0 +1,130 @@
+namespace raktar_ui_composer
+
+test "a pending send cannot undo a mode change after navigation" {
+    let src = source()?
+    let state = started(src, "hold")
+    let ticket = released(mut state, src)
+    let _ = state.open(src, thread("east").route())
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let effects = state.reply(src, ticket, .Saved)
+    assert !effects.any({ e => e is .Command { .. } }) && has_notice(effects, "changed")
+    assert has_intent(effects, .Persist(.RemovePendingText { key: thread(), message_id: "m" }))
+    let _ = state.open(src, thread().route())
+    assert state.text() == "hold" && state.face.mode == .AskFirst
+}
+
+test "an intervening server change cannot be hidden by a pending mode choice" {
+    let src = source()?
+    let state = started(src, "hold")
+    ask_first(mut state, src)
+    let ticket = released(mut state, src)
+    let _ = state.open(src, thread("east").route())
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    state.refresh(src)
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    let effects = state.reply(src, ticket, .Saved)
+    assert !effects.any({ e => e is .Command { .. } }) && has_notice(effects, "changed")
+    let _ = state.open(src, thread().route())
+    assert state.text() == "hold" && state.face.mode == .AskFirst
+}
+
+test "a mode selection belongs to its thread across visits and retries" {
+    let src = source()?
+    let state = started(src, "local work")
+    ask_first(mut state, src)
+    let _ = state.open(src, thread("east").route())
+    assert state.face.mode == .Unrestricted
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AcceptEdits))
+    let _ = state.open(src, thread().route())
+    assert state.face.mode == .AskFirst && state.text() == "local work"
+    let first = next_call(mut state, src)
+    assert first[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "local" &&
+        cmd.body is .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst }
+    let _ = state.open(src, thread("east").route())
+    let failed = state.reply(src, dispatched(first), .Failed("Rejected"))
+    assert has_notice(failed, "Rejected") && state.face.mode == .AcceptEdits
+    let _ = state.open(src, thread().route())
+    assert state.face.mode == .AskFirst && state.text() == "local work"
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    state.refresh(src)
+    src.catalogs[0].threads[0].record.permission_mode = .Unrestricted
+    state.refresh(src)
+    assert state.face.mode == .Unrestricted
+}
+
+test "two threads of one environment keep separate mode choices" {
+    let src = source()?
+    let another = src.catalogs[0].threads[0].clone()
+    another.record.thread_id = "other"
+    src.catalogs[0].threads.push(move another)
+    let state = started(src)
+    ask_first(mut state, src)
+    let _ = state.open(src, thread("local", "other").route())
+    assert state.face.mode == .Unrestricted
+    let _ = act(mut state, src, .Models)
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AcceptEdits))
+    let _ = state.open(src, thread().route())
+    assert state.face.mode == .AskFirst
+    let _ = state.open(src, thread("local", "other").route())
+    assert state.face.mode == .AcceptEdits
+}
+
+test "a remote steer keeps Stop available while its reply waits" {
+    let src = source()?
+    src.runs = [run(), run("east")]
+    let state = started(src, "steer", "east")
+    let ticket = dispatched(next_call(mut state, src))
+    assert state.text().is_empty() && state.face.action == .Stop
+    let result = act(mut state, src, .Primary)
+    assert result[0] is .Stop { command, pending } && command.environment_id == "east" &&
+        command.body is .StopThread("t") && pending is .Pending { target, .. } && target == run("east")
+    assert act(mut state, src, .Primary).is_empty()
+    let _ = state.replace_text(src, "wait")
+    assert state.face.action == .Disabled && send_now(mut state, src, "again").is_empty()
+    let _ = state.reply(src, ticket, .Accepted)
+    assert state.text() == "wait" && state.face.action == .Steer
+}
+
+test "a second send during approval declines gives a notice and starts no work" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("keep", true)?
+    paint(mut scene, mut app)
+    let request = send_now(mut app.state, app.src)
+    let .Approvals { ticket, .. } = request[0] else {
+        assert false
+        return
+    }
+    paint(mut scene, mut app)
+    press(mut scene, mut app, .Enter)
+    assert app.effects.len() == 1 && has_notice(app.effects, "previous message")
+    app.effects = []
+    click(mut scene, mut app, button("primary"))
+    assert app.effects.len() == 1 && has_notice(app.effects, "previous message")
+    assert app.state.text() == "keep"
+    let effects = app.state.reply(app.src, ticket, .Released)
+    assert effects.len() == 1 && effects[0] is .Store { .. }
+    assert act(mut app.state, app.src, .Primary).is_empty()
+}
+
+test "a permission choice in another thread cannot affect a send that awaits storage" {
+    let src = source()?
+    let state = started(src, "local work")
+    ask_first(mut state, src)
+    let ticket = released(mut state, src)
+    let _ = state.open(src, thread("east").route())
+    let sent = state.reply(src, ticket, .Saved)
+    assert sent[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "local" &&
+        cmd.body is .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst }
+    src.catalogs[0].threads[0].record.permission_mode = .AskFirst
+    let message = state.reply(src, dispatched(sent), .Accepted)
+    assert message[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "local" &&
+        cmd.body is .SendMessage { text: "local work", .. }
+    assert state.face.mode == .Unrestricted
+    src.catalogs[0].threads[0].record.permission_mode = .AcceptEdits
+    let _ = state.open(src, thread().route())
+    assert state.face.mode == .AcceptEdits
+}

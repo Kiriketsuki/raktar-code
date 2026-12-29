@@ -85,9 +85,8 @@ priv fn consume_echo(mut order: PermissionOrder) {
 }
 
 priv fn accept_permission(mut order: PermissionOrder, request: PermissionRequest) {
-    // Neither the reply nor the catalog supplies a commit cursor to the composer.
-    let reselected = order.choice is .Some(mode) && order.catalog == .Some(mode)
-    if request.observation == .Conflict || (request.observation == .Reversed && reselected) {
+    // Without a commit cursor, both snapshots can precede the accepted change.
+    if request.observation is .Conflict | .Reversed {
         order.uncertain = .Some(request.mode)
         return
     }

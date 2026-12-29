@@ -78,16 +78,16 @@ The composer uses the last accepted mode while it matches earlier updates in ord
 A live replacement snapshot resets this history for its environment.
 The composer keeps the ticket for a pending permission change until the reply arrives.
 Title changes do not confirm a permission change.
-A delayed thread update can match a request before the server processes it.
-If a second update conflicts, the composer checks the mode again before the next send.
 
 Before Send or Steer, the composer compares the choice with the server mode.
 If they differ, it requests the change first.
-A snapshot or thread update can arrive before the server applies the change.
-If the order is uncertain or the reply never arrives, the composer asks the server to set the chosen mode before sending.
+A delayed thread update can match a request before the server processes it.
+Two live snapshots can show a change and its reversal before the server accepts the original request.
+After a reversal, the composer stops the send and keeps the text.
+Before the next send, it asks the server to confirm the displayed mode, even without another click.
+The same check applies after a lost reply or conflicting thread updates.
 A rejection keeps the text and the choice for a retry.
 A later click takes priority over a reply to an earlier request.
-A new server change that reverses a pending request stops the send and keeps the text.
 
 Stop stays available for an active run with an empty editor while a message awaits its reply.
 
@@ -121,5 +121,5 @@ Keep the original text until the server accepts it or the person can recover it.
 ## Native checks
 
 Use Blood 0.0.23 with the [native desktop setup](../../docs/architecture.md#native-desktop-gates).
-From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 258 }`.
+From `blood/`, run `blood pkg fetch` and `./test-ui.ps1 -Expected @{ raktar_ui_composer = 293 }`.
 The tests use a headless scene and a fake shell.

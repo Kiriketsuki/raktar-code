@@ -56,10 +56,15 @@ priv fn confirm_remote_mode(mut scene: ui.Scene<ComposerEvent>, mut app: Example
     if working { app.src.runs = [run("east")] }
     app.state.refresh(app.src, .None)
     let retry = submit_remote(mut scene, mut app, "retry", working)
+    assert saved_text(app.state.book, thread("east")) == "third"
+    assert retry[0] is .Command { command_id: "permission-retry", .. }
     let ticket = apply_change(mut server, retry)
     assert server.mode == desired && app.state.text() == "third"
     let sent = app.state.reply(app.src, ticket, .Accepted)
+    assert sent[0] is .Command { command_id: "create-retry", intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SendMessage { message_id: "retry", .. }
     receive_remote(mut server, mut app, sent, desired, "third", working)
+    assert saved_text(app.state.book, thread("east")).is_empty()
 }
 
 priv fn change_in_flight(timing: BeforeCommit, working: bool, reverse: bool = false,
@@ -355,28 +360,54 @@ test "a lost raise and a second rejection cannot discard a newer third mode" {
 
 priv fn earlier_reversal(first: CatalogObservation, second: CatalogObservation,
     repeat: bool, reverse: bool) fails { std.json.Bad } {
+    let desired: Mode = if reverse { .Unrestricted } else { .AskFirst }
+    exercise_reversal(first, second, ReversalCase { desired, repeat, steer: reverse })?
+}
+
+priv struct ReversalCase {
+    priv desired: Mode,
+    priv steer: bool = false,
+    priv visit: bool = false,
+    priv repeat: bool = false,
+    priv committed: bool = false,
+}
+
+priv fn exercise_reversal(first: CatalogObservation, second: CatalogObservation,
+    trial: ReversalCase) fails { std.json.Bad } {
     let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
     defer scene.close()
     let app = example("third", true, "east")?
-    let desired: Mode = if reverse { .Unrestricted } else { .AskFirst }
+    let desired = trial.desired
+    let reverse = desired == .Unrestricted
     let change: Mode = if reverse { .AskFirst } else { .Unrestricted }
     let server = PermissionServer { mode: desired }
     app.src.catalogs[1].threads[0].record.permission_mode = if reverse { .Unrestricted } else { .AskFirst }
     paint(mut scene, mut app)
     select_remote_mode(mut scene, mut app, change)
     let request = submit_remote(mut scene, mut app, "change")
-    // Both observations belong to a different client. The original command has not arrived.
-    server.mode = change
+    let ticket = dispatched(request)
+    if trial.visit { visit_local(mut app) }
+    // The same snapshots can precede or follow the original commit.
+    if trial.committed {
+        let applied = apply_change(mut server, request)
+        assert applied == ticket && server.mode == change
+    } else { server.mode = change }
     app.src.catalogs[1].threads[0].record.permission_mode = if reverse { .AskFirst } else { .Unrestricted }
     app.state.refresh(app.src, first)
     server.mode = desired
     app.src.catalogs[1].threads[0].record.permission_mode = if reverse { .Unrestricted } else { .AskFirst }
     app.state.refresh(app.src, second)
-    if repeat { select_remote_mode(mut scene, mut app, desired) }
-    let ticket = apply_change(mut server, request)
+    if trial.repeat { select_remote_mode(mut scene, mut app, desired) }
+    if !trial.committed {
+        let applied = apply_change(mut server, request)
+        assert applied == ticket && server.mode == change
+    }
     finish_change(mut app, ticket, false)
-    assert server.mode == change
-    confirm_remote_mode(mut scene, mut app, mut server, desired, reverse)
+    if trial.visit { return_remote(mut app) }
+    assert server.delivered.is_empty() && saved_text(app.state.book, thread("east")) == "third"
+    confirm_remote_mode(mut scene, mut app, mut server, desired, trial.steer)
+    assert server.delivered == [desired]
+    if trial.visit { assert saved_text(app.state.book, thread()) == "local" }
 }
 
 test "a click after the earlier row and snapshot still requires confirmation on Enter" {

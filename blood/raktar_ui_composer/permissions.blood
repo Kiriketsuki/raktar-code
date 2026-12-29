@@ -1,7 +1,7 @@
 namespace raktar_ui_composer
 
 @derive(Copy, Eq)
-priv enum PermissionObservation { Waiting, Conflict, Confirmed, Reversed }
+priv enum PermissionObservation { Waiting, Conflict, MatchingRow, Confirmed, Reversed }
 
 @derive(Copy)
 priv struct PermissionRequest {
@@ -86,7 +86,8 @@ priv fn consume_echo(mut order: PermissionOrder) {
 
 priv fn accept_permission(mut order: PermissionOrder, request: PermissionRequest) {
     // Neither the reply nor the catalog supplies a commit cursor to the composer.
-    if request.observation == .Conflict {
+    let reselected = order.choice is .Some(mode) && order.catalog == .Some(mode)
+    if request.observation == .Conflict || (request.observation == .Reversed && reselected) {
         order.uncertain = .Some(request.mode)
         return
     }
@@ -113,17 +114,19 @@ priv fn permission_reply(mut state: Composer, item: Delivery, reply: Reply) {
     }
 }
 
-priv fn observe_request(mut order: PermissionOrder, mode: Option<Mode>) {
+priv fn observe_request(mut order: PermissionOrder, mode: Option<Mode>, snapshot: bool) {
     if order.uncertain is .Some(previous) && mode == .Some(previous) {
         order.uncertain = .None
         if order.request is .Some(next) && next.mode != previous { return }
     }
     if order.request is .Some(request) {
         let seen = request.observation
-        // A row that matches a later click can predate the pending command.
-        let observation: PermissionObservation = if mode == .Some(request.mode) { .Confirmed }
-            else if (seen is .Confirmed | .Reversed) && order.choice is .None { .Reversed }
-            else { .Conflict }
+        // A delayed row can match the request before the server processes it.
+        let observation: PermissionObservation = if mode == .Some(request.mode) {
+            if snapshot { .Confirmed } else { .MatchingRow }
+        } else if snapshot && (seen is .Confirmed | .Reversed) && order.choice is .None {
+            .Reversed
+        } else { .Conflict }
         order.request = .Some(PermissionRequest { observation, ..request })
     } else if order.uncertain is .None && order.choice == mode {
         order.choice = .None
@@ -153,7 +156,7 @@ priv fn observe_order(mut order: PermissionOrder, src: ComposerSource, observati
         }
         return
     }
-    observe_request(mut order, mode)
+    observe_request(mut order, mode, replaces)
 }
 
 priv fn observe_permissions(mut state: Composer, src: ComposerSource, observation: CatalogObservation) {

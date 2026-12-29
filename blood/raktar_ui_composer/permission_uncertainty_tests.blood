@@ -6,7 +6,16 @@ priv enum BeforeCommit { Environment, All, EarlierRow, WithReply, Lost }
 priv fn select_remote_mode(mut scene: ui.Scene<ComposerEvent>, mut app: Example, mode: Mode) {
     scene.invalidate()
     settle(mut scene, mut app)
-    if mode == .AskFirst { click_ask(mut scene, mut app) } else { click_open_mode(mut scene, mut app) }
+    if mode == .AskFirst {
+        click_ask(mut scene, mut app)
+    } else if app.state.face.extra_mode() {
+        click_open_mode(mut scene, mut app)
+    } else {
+        click(mut scene, mut app, button("models"))
+        click(mut scene, mut app, option_at(2))
+        assert app.state.menu.rows[2].control == .Mode(.Unrestricted)
+        click(mut scene, mut app, option_at(2))
+    }
     assert app.state.face.mode == mode
 }
 
@@ -342,4 +351,47 @@ test "a lost raise and a second rejection cannot discard a newer third mode" {
     let failed = app.state.reply(app.src, ticket, .Failed("Denied"))
     assert !failed.any({ effect => effect is .Command { .. } })
     confirm_remote_mode(mut scene, mut app, mut server, .AcceptEdits, true)
+}
+
+priv fn earlier_reversal(first: CatalogObservation, second: CatalogObservation,
+    repeat: bool, reverse: bool) fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    let desired: Mode = if reverse { .Unrestricted } else { .AskFirst }
+    let change: Mode = if reverse { .AskFirst } else { .Unrestricted }
+    let server = PermissionServer { mode: desired }
+    app.src.catalogs[1].threads[0].record.permission_mode = if reverse { .Unrestricted } else { .AskFirst }
+    paint(mut scene, mut app)
+    select_remote_mode(mut scene, mut app, change)
+    let request = submit_remote(mut scene, mut app, "change")
+    // Both observations belong to a different client. The original command has not arrived.
+    server.mode = change
+    app.src.catalogs[1].threads[0].record.permission_mode = if reverse { .AskFirst } else { .Unrestricted }
+    app.state.refresh(app.src, first)
+    server.mode = desired
+    app.src.catalogs[1].threads[0].record.permission_mode = if reverse { .Unrestricted } else { .AskFirst }
+    app.state.refresh(app.src, second)
+    if repeat { select_remote_mode(mut scene, mut app, desired) }
+    let ticket = apply_change(mut server, request)
+    finish_change(mut app, ticket, false)
+    assert server.mode == change
+    confirm_remote_mode(mut scene, mut app, mut server, desired, reverse)
+}
+
+test "a click after the earlier row and snapshot still requires confirmation on Enter" {
+    earlier_reversal(.Thread(thread("east")), .Environment("east"), true, false)?
+}
+
+test "an earlier row cannot prove a reversal before Steer even without a second click" {
+    earlier_reversal(.Thread(thread("east")), .Environment("east"), false, true)?
+    earlier_reversal(.Thread(thread("east")), .Thread(thread("east")), false, true)?
+}
+
+test "a thread update after a matching snapshot can still precede the pending raise" {
+    earlier_reversal(.All, .Thread(thread("east")), false, false)?
+}
+
+test "a click after two live snapshots can precede the pending command in either direction" {
+    for reverse in [false, true] { earlier_reversal(.All, .Environment("east"), true, reverse)? }
 }

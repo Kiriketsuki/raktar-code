@@ -1,9 +1,11 @@
 namespace raktar_server
 
-priv fn projections(service: Service) -> raktar_queries.Projections fails { raktar_wire.ErrorPayload } {
-    let generation = service.engine.generation()
-    defer generation.release()
-    try { raktar_queries.read_snapshot(generation.snapshot)? } catch { _ => fail internal() }
+priv fn projections(mut service: Service) -> raktar_queries.Projections fails { raktar_wire.ErrorPayload } {
+    try {
+        let _ = ensure_projections(mut service)?
+        let .Some(view_) = service.cache.projections else { fail raktar_queries.QueryError.InvalidRecord }
+        view_.clone()
+    } catch { _ => fail internal() }
 }
 
 priv fn card(service: Service, settings: raktar_messages.ServerSettings) -> raktar_streams.EnvironmentProfile
@@ -33,7 +35,7 @@ priv fn card(service: Service, settings: raktar_messages.ServerSettings) -> rakt
     }
 }
 
-priv fn environment_card(service: Service) -> str needs { std.sys.Clock } fails { raktar_wire.ErrorPayload } {
-    let settings = projections(service)?.settings ?? raktar_messages.ServerSettings {}
+priv fn environment_card(mut service: Service) -> str needs { std.sys.Clock } fails { raktar_wire.ErrorPayload } {
+    let settings = projections(mut service)?.settings ?? raktar_messages.ServerSettings {}
     std.json.encode(card(service, settings)?)
 }

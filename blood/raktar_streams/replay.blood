@@ -32,12 +32,12 @@ priv fn catalog_range(batch: raktar_queries.EventBatch, after: u64, head: u64) -
     true
 }
 
-priv fn replay_catalog(mut sub: Subscription, cut: Cut, batch: raktar_queries.EventBatch, after: u64)
-    -> bool fails { raktar_wire.ErrorPayload } {
+priv fn replay_catalog<S: ?Discard + StateSource>(mut sub: Subscription, cut: Cut, batch: raktar_queries.EventBatch,
+    after: u64, mut source: S) -> bool fails { raktar_wire.ErrorPayload } {
     if batch.events.len() + batch.skipped.len() > raktar_wire.CATALOG_REPLAY_MAX_EVENTS ||
         !catalog_range(batch, after, cut.head) { return false }
     if after == cut.head { return true }
-    let index = catalog_index(cut.view)
+    let index = source.catalog_index(cut.view)
     let next = 0u64
     let cursor = after
     while cursor < cut.head {
@@ -68,12 +68,13 @@ priv fn replay_thread(mut sub: Subscription, cut: Cut, batch: raktar_queries.Eve
     last == cut.head && position == cut.position
 }
 
-priv fn first_frames(mut sub: Subscription, cut: Cut, snapshot_id: str) fails { raktar_wire.ErrorPayload } {
+priv fn first_frames<S: ?Discard + StateSource>(mut sub: Subscription, cut: Cut, snapshot_id: str, mut source: S)
+    fails { raktar_wire.ErrorPayload } {
     sub.cursor = cut.head
     sub.position = cut.position
     if cut.batch is .Some(batch) && sub.input.cursor is .Some(cursor) {
         let complete = if sub.stream == .Catalog {
-            replay_catalog(mut sub, cut, batch, cursor.sequence)?
+            replay_catalog(mut sub, cut, batch, cursor.sequence, mut source)?
         } else {
             replay_thread(mut sub, cut, batch, cursor.sequence)?
         }
@@ -98,7 +99,7 @@ priv fn open_state<S: ?Discard + StateSource>(socket: SocketStreams, frame: rakt
     let sub = begin(socket, frame, scopes)?
     if !sub.stream.supports_marker() { fail invalid() }
     let cut = try { committed(mut source, sub, false)? } catch { error => fail query_error(error) }
-    first_frames(mut sub, cut, snapshot_id)?
+    first_frames(mut sub, cut, snapshot_id, mut source)?
     move sub
 }
 

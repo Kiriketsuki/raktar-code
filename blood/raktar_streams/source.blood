@@ -3,6 +3,7 @@ namespace raktar_streams
 // A reader can also serve a pinned view. Keep the store protocol behind the query package.
 pub trait StateSource {
     fn projections(mut s: Self, thread: Option<str>) -> raktar_queries.Projections fails { raktar_queries.QueryError }
+    fn catalog_index(mut s: Self, view: raktar_queries.Projections) -> CatalogIndex
     fn current(mut s: Self, view: raktar_queries.Projections) -> bool fails { raktar_queries.QueryError }
     fn latest(mut s: Self, thread: str) -> i64 fails { raktar_queries.QueryError }
     fn replay(mut s: Self, target: raktar_queries.ReplayTarget, after: i64)
@@ -20,6 +21,10 @@ impl<S: ?Discard + raktar_queries.StoreReader> StateSource for QuerySource<S> {
     fn projections(mut s: Self, thread: Option<str>) -> raktar_queries.Projections fails { raktar_queries.QueryError } {
         if thread is .Some(id) { return raktar_queries.store_thread(mut s.store, id)? }
         raktar_queries.read_store(mut s.store)?
+    }
+
+    fn catalog_index(mut _s: Self, view: raktar_queries.Projections) -> CatalogIndex {
+        CatalogIndex.build(view)
     }
 
     fn current(mut s: Self, view: raktar_queries.Projections) -> bool fails { raktar_queries.QueryError } {

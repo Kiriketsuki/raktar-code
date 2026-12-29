@@ -56,7 +56,7 @@ priv fn commit_tool(mut service: Service, call: raktar_tools.Call, intent: rakta
     }
     let .Some(reply) = outcome.reply else { fail raktar_tools.endpoint_fault() }
     remember(mut service.gateway, intent, .Committed(reply.clone()))
-    raktar_tools.command_reply(intent, reply, tool_snapshot(service, call.intent)?)?
+    raktar_tools.command_reply(intent, reply, tool_snapshot(mut service, call.intent)?)?
 }
 
 priv fn admit_tool(mut service: Service, client: u64, move call: raktar_tools.Call, move intent: raktar_tools.CommandIntent)
@@ -79,9 +79,9 @@ priv fn withdraw_tool(mut service: Service, admission: raktar_engine.Admission) 
     }
 }
 
-priv fn check_write(service: Service, call: raktar_tools.Call, intent: raktar_tools.CommandIntent)
+priv fn check_write(mut service: Service, call: raktar_tools.Call, intent: raktar_tools.CommandIntent)
     -> raktar_tools.Plan fails { raktar_tools.Failure } {
-    let data = tool_snapshot(service, call.intent)?
+    let data = tool_snapshot(mut service, call.intent)?
     raktar_tools.recheck(intent, data, prior_call(service.gateway, intent.key))?
 }
 
@@ -91,7 +91,7 @@ priv fn resolve_write(mut service: Service, move call: raktar_tools.Call, intent
         withdraw_tool(mut service, admission)
         return abandon_tool(mut service.gateway, move call)
     }
-    let check = try check_write(service, call, intent)
+    let check = try check_write(mut service, call, intent)
     if check is .Ok(.Execute(_)) {
         let result = try commit_tool(mut service, call, intent, admission.clone())
         return finish_tool(mut service, move call, move result)

@@ -60,6 +60,30 @@ priv fn commit(mut engine: Engine, move batch: raktar_store.Commit) -> raktar_st
     saved
 }
 
+// Reuse emitted payloads with store-assigned positions instead of re-decoding committed rows.
+priv fn installed_events(
+    rows: Vec<raktar_store.Event>, emitted: Vec<raktar_messages.DomainEvent>,
+) -> Vec<raktar_messages.EventEnvelope> fails { EngineError } {
+    if rows.len() != emitted.len() { return decode_events(rows)? }
+    let events: Vec<raktar_messages.EventEnvelope> = []
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.seq <= 0 || row.stream_position <= 0 || row.schema_version <= 0 { fail .InvalidRecord }
+        let event = raktar_messages.EventEnvelope {
+            event_sequence: row.seq.to_u64(), event_id: row.event_id.clone(), command_id: row.command_id.clone(),
+            stream: row.stream.clone(), stream_position: row.stream_position.to_u64(),
+            schema_version: row.schema_version.to_u64(), occurred_at: row.occurred_at,
+            run_id: row.run_id.clone(), turn_step_id: row.turn_step_id.clone(), payload: emitted[i].clone(),
+        }
+        if event.is_setting() || event.event_type() != row.event_type {
+            events.push(decode_event(row)?)
+        } else {
+            events.push(move event)
+        }
+    }
+    events
+}
+
 priv fn install<O: ?Discard + Observer>(
     mut engine: Engine, move decision: raktar_core.DecisionOutcome, move saved: raktar_store.Outcome, mut observer: O,
 ) -> Outcome fails { EngineError } {
@@ -68,7 +92,7 @@ priv fn install<O: ?Discard + Observer>(
     publish(engine, change, mut observer)
     if decision.dropped_bindings > 0 { observer.warning(.DroppedBindings(decision.dropped_bindings)) }
     let events: Vec<raktar_messages.EventEnvelope> = if saved.record.target_kind == "thread" {
-        decode_events(change.events)?
+        installed_events(change.events, decision.events)?
     } else { [] }
     Outcome {
         outcome_sequence: saved.record.outcome_sequence.to_u64(), reply: decision.reply,

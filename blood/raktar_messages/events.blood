@@ -16,6 +16,20 @@ pub struct EventEnvelope {
     pub payload: DomainEvent,
 }
 
+pub struct EventParts {
+    pub event_sequence: u64,
+    pub event_id: str,
+    pub command_id: Option<str> = .None,
+    pub stream: str,
+    pub stream_position: u64,
+    pub event_type: str,
+    pub schema_version: u64 = CURRENT_SCHEMA,
+    pub occurred_at: i64,
+    pub run_id: Option<str> = .None,
+    pub turn_step_id: Option<str> = .None,
+    pub payload: str,
+}
+
 @derive(Eq)
 pub enum DomainEvent {
     ProjectCreated(ProjectRecord),
@@ -107,4 +121,22 @@ pub fn is_setting_event(event_type: str) -> bool {
 
 pub fn EventEnvelope.is_setting(event: EventEnvelope) -> bool {
     is_setting_event(event.event_type())
+}
+
+priv fn is_known_event_type(name: str) -> bool {
+    match name {
+        "project_created" | "thread_created" | "thread_renamed" |
+        "thread_permission_mode_set" | "thread_status_changed" | "thread_visit_recorded" |
+        "thread_retired" | "thread_reactivated" | "thread_deleted" |
+        "run_created" | "run_status_changed" | "attempt_created" |
+        "attempt_status_changed" | "turn_changed" | "message_queued" |
+        "queued_message_edited" | "queued_message_removed" | "queue_hold_changed" |
+        "message_steered" | "run_recovered" | "activity_item_updated" |
+        "activity_text_appended" | "request_opened" | "request_resolved" |
+        "request_expired" | "request_cancelled" | "stop_requested" |
+        "stop_unanswered" | "emergency_stopped" | "settings.server" |
+        "settings.reset" | "settings.keyboard_bindings" |
+        "settings.keyboard_reset" | "settings.provider_config" => true,
+        _ => false,
+    }
 }

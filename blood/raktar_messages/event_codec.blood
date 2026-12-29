@@ -88,10 +88,7 @@ priv fn decode_payload(name: str, body: str) -> DomainEvent fails { CodecError }
         "stop_unanswered" => .StopUnanswered(read_payload<StopNotice>(body)?),
         "emergency_stopped" => .EmergencyStopped(read_payload<StopNotice>(body)?),
         "settings.server" => .ServerSettingsSaved(read_payload<ServerSettings>(body)?),
-        "settings.reset" => {
-            validate_object(body)?
-            .ServerSettingsReset
-        },
+        "settings.reset" => .ServerSettingsReset,
         "settings.keyboard_bindings" => .KeyboardBindingsSaved(read_payload<SavedBindings>(body)?),
         "settings.keyboard_reset" => .KeyboardBindingReset(read_payload<SavedBindings>(body)?),
         "settings.provider_config" => .ProviderConfigSaved(read_payload<ProviderConfig>(body)?),
@@ -99,27 +96,90 @@ priv fn decode_payload(name: str, body: str) -> DomainEvent fails { CodecError }
     }
 }
 
-pub fn encode_event(event: EventEnvelope) -> str fails { CodecError } {
+priv fn decode_payload_doc(name: str, doc: std.json.Doc, body: str) -> DomainEvent fails { CodecError } {
+    match name {
+        "project_created" => .ProjectCreated(read_json<ProjectRecord>(doc)?),
+        "thread_created" => .ThreadCreated(read_json<ThreadRecord>(doc)?),
+        "thread_renamed" => .ThreadRenamed(read_json<TitleChange>(doc)?),
+        "thread_permission_mode_set" => .ThreadPermissionModeSet(read_json<PermissionChange>(doc)?),
+        "thread_status_changed" => .ThreadStatusChanged(read_json<ThreadState>(doc)?),
+        "thread_visit_recorded" => .ThreadVisitRecorded(read_json<ThreadVisit>(doc)?),
+        "thread_retired" => .ThreadRetired(read_json<ThreadRef>(doc)?),
+        "thread_reactivated" => .ThreadReactivated(read_json<ThreadRef>(doc)?),
+        "thread_deleted" => .ThreadDeleted(read_json<ThreadRef>(doc)?),
+        "run_created" => .RunCreated(read_json<RunRecord>(doc)?),
+        "run_status_changed" => .RunStatusChanged(read_json<RunRecord>(doc)?),
+        "attempt_created" => .AttemptCreated(read_json<AttemptRecord>(doc)?),
+        "attempt_status_changed" => .AttemptStatusChanged(read_json<AttemptRecord>(doc)?),
+        "turn_changed" => .TurnChanged(read_json<TurnState>(doc)?),
+        "message_queued" => .MessageQueued(read_json<RunRecord>(doc)?),
+        "queued_message_edited" => .QueuedMessageEdited(read_json<QueueEdit>(doc)?),
+        "queued_message_removed" => .QueuedMessageRemoved(read_json<QueueRemoval>(doc)?),
+        "queue_hold_changed" => .QueueHoldChanged(read_json<QueueHold>(doc)?),
+        "message_steered" => .MessageSteered(read_json<QueuedMessage>(doc)?),
+        "run_recovered" => .RunRecovered(read_json<RunRecord>(doc)?),
+        "activity_item_updated" => .ActivityItemUpdated(read_json<ActivityItemRecord>(doc)?),
+        "activity_text_appended" => .ActivityTextAppended(read_json<ActivityText>(doc)?),
+        "request_opened" => .RequestOpened(read_json<RequestRecord>(doc)?),
+        "request_resolved" => .RequestResolved(read_json<RequestRecord>(doc)?),
+        "request_expired" => .RequestExpired(read_json<RequestRecord>(doc)?),
+        "request_cancelled" => .RequestCancelled(read_json<RequestRecord>(doc)?),
+        "stop_requested" => .StopRequested(read_json<StopNotice>(doc)?),
+        "stop_unanswered" => .StopUnanswered(read_json<StopNotice>(doc)?),
+        "emergency_stopped" => .EmergencyStopped(read_json<StopNotice>(doc)?),
+        "settings.server" => .ServerSettingsSaved(read_json<ServerSettings>(doc)?),
+        "settings.reset" => .ServerSettingsReset,
+        "settings.keyboard_bindings" => .KeyboardBindingsSaved(read_json<SavedBindings>(doc)?),
+        "settings.keyboard_reset" => .KeyboardBindingReset(read_json<SavedBindings>(doc)?),
+        "settings.provider_config" => .ProviderConfigSaved(read_json<ProviderConfig>(doc)?),
+        _ => .Unknown { event_type: name.clone(), payload: body.clone() },
+    }
+}
+
+pub fn encode_event_payload(event: EventEnvelope) -> str fails { CodecError } {
     validate_event(event)?
     if event.payload is .ActivityItemUpdated(item) { validate_body_data(item.body, EVENT_BODY_DEPTH)? }
+    event_payload_text(event.payload)
+}
+
+pub fn encode_event(event: EventEnvelope) -> str fails { CodecError } {
+    let payload = encode_event_payload(event)?
     std.json.encode(EventText {
         event_sequence: event.event_sequence, event_id: event.event_id.clone(),
         command_id: event.command_id.clone(), stream: event.stream.clone(),
         stream_position: event.stream_position, event_type: event.event_type(),
         schema_version: event.schema_version, occurred_at: event.occurred_at,
         run_id: event.run_id.clone(), turn_step_id: event.turn_step_id.clone(),
-        payload: event_payload_text(event.payload),
+        payload,
     })
 }
 
+pub fn decode_event_parts(move parts: EventParts) -> EventEnvelope fails { CodecError } {
+    let doc = strict_document(parts.payload, std.json.MAX_DEPTH - 1)?
+    check_version(parts.schema_version)?
+    if !doc.root().is_object() { fail .InvalidShape }
+    let payload = decode_payload_doc(parts.event_type, doc, parts.payload)?
+    let event = EventEnvelope {
+        event_sequence: parts.event_sequence, event_id: parts.event_id,
+        command_id: parts.command_id, stream: parts.stream,
+        stream_position: parts.stream_position, schema_version: parts.schema_version,
+        occurred_at: parts.occurred_at, run_id: parts.run_id,
+        turn_step_id: parts.turn_step_id, payload,
+    }
+    validate_decoded_event(event)?
+    event
+}
+
 pub fn decode_event(text: str) -> EventEnvelope fails { CodecError } {
-    let data = read_json<EventText>(versioned_document(text)?)?
+    let doc = versioned_document(text)?
+    let data = read_json<EventText>(doc)?
+    if !(doc.root().get("payload") is .Some(node) && node.is_object()) { fail .InvalidShape }
     let payload = decode_payload(data.event_type, data.payload)?
     let event = EventEnvelope {
         event_sequence: data.event_sequence, event_id: data.event_id, command_id: data.command_id,
         stream: data.stream, stream_position: data.stream_position, schema_version: data.schema_version,
         occurred_at: data.occurred_at, run_id: data.run_id, turn_step_id: data.turn_step_id, payload,
     }
-    validate_event(event)?
+    validate_decoded_event(event)?
     event
 }

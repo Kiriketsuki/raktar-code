@@ -167,3 +167,30 @@ test "the first page defaults and upper bounds apply after counting visible posi
     let bounded = show_thread(view, caller(), options)?.value
     assert bounded.items.len() == 100 && bounded.older_at == .Some(20)
 }
+
+test "hoisted transcript allowance matches full json encoding for every metadata state" {
+    let view = history(20, 1, true)
+    let source = timeline(view, "t")?
+    let page = TranscriptPage {
+        thread: thread_detail(view, "home", view.threads[0], source),
+        runs: run_entries(source, 20),
+    }
+    let fixed = fixed_overhead(page)
+    let lasts: Vec<Option<u64>> = [.None, .Some(0), .Some(9), .Some(10), .Some(1024)]
+    let olders: Vec<Option<u64>> = [.None, .Some(1), .Some(99), .Some(1000)]
+    for last in lasts {
+        for more in [false, true] {
+            for older in olders {
+                for has_note in [false, true] {
+                    page.last_at = last
+                    page.more = more
+                    page.older_at = older
+                    page.note = if has_note { .Some(REST_NOTE.clone()) } else { .None }
+                    let overhead = std.json.encode(page).len() - ARRAY_BYTES
+                    let exact = std.num.max(MIN_ITEM_BYTES, REPLY_BYTES - std.num.min(overhead, REPLY_BYTES))
+                    assert allowance_for(fixed, page) == exact
+                }
+            }
+        }
+    }
+}

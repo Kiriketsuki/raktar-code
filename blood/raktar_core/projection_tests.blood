@@ -179,3 +179,51 @@ test "promotion_moves_every_conversation_notice_ahead_of_the_recovered_message_a
     assert_moved_notices(repeated, notices, activity(repeated)[0].ordinal)?
     assert_projection(later.state, repeated, next)?
 }
+
+test "multi_delta_streaming_tracks_utf16_offsets_and_preserves_open_item_order" {
+    let base = running_state()?
+    let first = pending_row("tool-a", .Command, .Running)
+    let second = pending_row("stream", .Message, .Running)
+    second.body.role = .Some(.Assistant)
+    second.body.message_id = .Some("reply-multi")
+    second.body.streaming = .Some(true)
+    second.body.text = .Some("𝄞")
+    second.body.created_at = .Some(5)
+    let third = pending_row("tool-b", .Command, .Running)
+    let s1 = record_activity(base, first, facts(5))?
+    let s2 = record_activity(s1.state, second, facts(6))?
+    let s3 = record_activity(s2.state, third, facts(7))?
+    assert s3.state.open_items.len() == 3
+    assert s3.state.open_items[0].item_id == "tool-a" && s3.state.open_items[1].item_id == "stream" && s3.state.open_items[2].item_id == "tool-b"
+    let current = activity(s2)[0].clone()
+    let state = s3.state
+    let events: Vec<raktar_messages.EventEnvelope> = []
+    append_events(mut events, s1, 5)
+    append_events(mut events, s2, 6)
+    append_events(mut events, s3, 7)
+    let d1 = raktar_messages.ActivityText { item_id: "stream", offset: 2, text: " mid 🚀", complete: false }
+    let f1 = facts(8)
+    f1.items.push(move current)
+    let r1 = append_activity(state, d1, f1)?
+    assert_projection(state, r1, f1)?
+    let .Upsert { record: .ActivityItem(mid_item), .. } = r1.changes[0] else { fail raktar_messages.CodecError.InvalidShape }
+    assert mid_item.body.text == .Some("𝄞 mid 🚀") && mid_item.status == .Running
+    let bad = raktar_messages.ActivityText { item_id: "stream", offset: 8, text: "x", complete: false }
+    let f_bad = facts(9)
+    f_bad.items.push(mid_item.clone())
+    assert (try append_activity(r1.state, bad, f_bad)) is .Err(_)
+    let d2 = raktar_messages.ActivityText { item_id: "stream", offset: 9, text: " end", complete: true }
+    let f2 = facts(10)
+    f2.items.push(mid_item.clone())
+    let r2 = append_activity(r1.state, d2, f2)?
+    assert_projection(r1.state, r2, f2)?
+    assert r2.state.open_items.len() == 2
+    assert r2.state.open_items[0].item_id == "tool-a" && r2.state.open_items[1].item_id == "tool-b"
+    let .Upsert { record: .ActivityItem(done_item), .. } = r2.changes[0] else { fail raktar_messages.CodecError.InvalidShape }
+    assert done_item.body.text == .Some("𝄞 mid 🚀 end") && done_item.status == .Completed && done_item.body.streaming == .Some(false)
+    append_events(mut events, r1, 8)
+    append_events(mut events, r2, 10)
+    let in_place = base.clone()
+    for ev in events { apply_event_in_place(mut in_place, ev)? }
+    assert in_place == r2.state
+}

@@ -31,20 +31,27 @@ priv fn outlived(state: CoreState, run: raktar_messages.RunRecord) -> bool {
     historical_overlap(state, run, finish)
 }
 
-pub fn presented_run(state: CoreState, thread_id: str) -> Option<raktar_messages.RunRecord> {
-    let best: Option<raktar_messages.RunRecord> = .None
-    for slot in state.runs {
-        let run = slot.record
+priv fn presented_run_index(state: CoreState, thread_id: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..state.runs.len() {
+        let run = state.runs[i].record
         if run.thread_id != thread_id || (run.status == .Queued && run.on_hold) { continue }
-        if best is .Some(previous) && previous.ordinal >= run.ordinal { continue }
-        if !outlived(state, run) { best = .Some(run.clone()) }
+        if best is .Some(previous) && state.runs[previous].record.ordinal >= run.ordinal { continue }
+        if !outlived(state, run) { best = .Some(i) }
     }
     best
 }
 
+pub fn presented_run(state: CoreState, thread_id: str) -> Option<raktar_messages.RunRecord> {
+    match presented_run_index(state, thread_id) {
+        .Some(i) => .Some(state.runs[i].record.clone()),
+        .None => .None,
+    }
+}
+
 pub fn presented_status(state: CoreState, id: str) -> raktar_messages.ThreadStatus {
-    let .Some(run) = presented_run(state, id) else { return .Idle }
-    thread_status(run.status)
+    let .Some(i) = presented_run_index(state, id) else { return .Idle }
+    thread_status(state.runs[i].record.status)
 }
 
 priv fn update_status(mut out: DecisionOutcome, id: str, now: i64) -> () fails { DecisionError } {

@@ -75,7 +75,30 @@ test "a mode restoration acknowledged after stop cannot leave the next plan prom
     }
 }
 
+priv fn verify_outbound_head_queue() needs { std.r#test.Asserts } {
+    let worker = mock_worker()
+    worker.outbound.push(Outbound { line: "done", answer: true })
+    worker.outbound.push(Outbound { line: "pending" })
+    worker.outbound_head = 1
+    assert worker_has_outbound(worker) && !worker_outbound_writing(worker)
+    worker.outbound[1].sent = 2
+    assert worker_outbound_writing(worker)
+    worker_clear_outbound(mut worker)
+    assert !worker_has_outbound(worker) && worker.outbound.is_empty() && worker.outbound_head == 0
+    for i in 0..(OUTBOUND_COMPACT_MIN + 10) {
+        worker.outbound.push(Outbound { line: "line-$i" })
+    }
+    worker.outbound_head = OUTBOUND_COMPACT_MIN
+    worker_compact_outbound(mut worker)
+    assert worker.outbound_head == 0 && worker.outbound.len() == 10
+    assert worker.outbound[0].line == "line-64" && worker.outbound[9].line == "line-73"
+    worker.outbound_head = 10
+    worker_compact_outbound(mut worker)
+    assert worker.outbound.is_empty() && worker.outbound_head == 0
+}
+
 test "a stop during a partial mode write keeps the line intact and repeats plan selection" {
+    verify_outbound_head_queue()
     let worker = mock_worker()
     worker.connected = true
     worker.opened = true
@@ -83,15 +106,17 @@ test "a stop during a partial mode write keeps the line intact and repeats plan 
     option.choices = [choice("ask"), choice("plan")]
     option.current_value = .Some("plan")
     worker.session = Session { id: "s", options: [move option], previous: .Some("ask") }
+    worker.outbound.push(Outbound { line: "sent-answer", answer: true })
+    worker.outbound_head = 1
     worker_setup(mut worker, at(0))?
-    assert worker.phase == .SetMode && worker.outbound.len() == 1
-    worker.outbound[0].sent = 1
+    assert worker.phase == .SetMode && worker.outbound.len() == 2 && worker.outbound_head == 1
+    worker.outbound[1].sent = 1
     worker.stop(at(1))?
     let next = turn_input("/project", 2)
     next.work_style = .PlanOnly
     worker.input = .Some(move next)
     worker_setup(mut worker, at(2))?
-    assert worker.outbound.len() == 2 && worker.outbound[0].sent == 1
+    assert worker.outbound_head == 0 && worker.outbound.len() == 2 && worker.outbound[0].sent == 1
     assert worker.outbound[0].line.contains(r#""ask""#)
     assert worker.phase == .SetMode && worker.outbound[1].line.contains(r#""plan""#)
 }

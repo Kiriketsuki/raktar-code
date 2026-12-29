@@ -30,6 +30,7 @@ priv fn local_file(path: str) -> str fails { PathError } {
 priv fn walk_windows_directory(path: str, create: bool, mut pins: Vec<u64>)
     needs { std.sys.Fs, WindowsPaths, WindowsPrivate } fails { PathError } {
     let walk = std.path.resolve_start_in(.Windows, "", path)
+    let scratch = wide_scratch()
     loop {
         let .Some(next) = std.path.resolve_next(mut walk) else { break }
         if entry_at(next)? is .Some(st) {
@@ -39,7 +40,7 @@ priv fn walk_windows_directory(path: str, create: bool, mut pins: Vec<u64>)
             if !create { fail .Io { kind: .NotFound } }
             create_private_windows_dir(next)?
         }
-        let _ = pin_windows_name(next, .Dir, mut pins)?
+        let _ = pin_windows_name(next, .Dir, mut pins, mut scratch)?
     }
 }
 

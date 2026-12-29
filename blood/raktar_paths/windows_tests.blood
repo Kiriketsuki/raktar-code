@@ -60,8 +60,9 @@ test "reject_remote_drive_mappings_before_following_a_link" {
     assert !local_volume(r"\??\UNC\host\share")
     assert !local_volume(r"\Device\UnknownRedirector")
     provide { NativePaths } {
-        assert (try drive_device("?:")).is_err()
-        assert local_volume(drive_device("C:")?)
+        let scratch = wide_scratch()
+        assert (try drive_device("?:", mut scratch)).is_err()
+        assert local_volume(drive_device("C:", mut scratch)?)
     }
 }
 
@@ -75,7 +76,8 @@ test "inspect_on_disk_case_and_missing_windows_paths" {
         std.sys.write_text(path, "a")?
         let resolved = resolve_path(dir.path(), dir.join("LONG FILE NAME.TXT")?)?
         assert resolved.path.ends_with("Long File Name.txt")
-        assert (try final_name(std.os.WIN_INVALID_HANDLE)).is_err()
+        let scratch = wide_scratch()
+        assert (try final_name(std.os.WIN_INVALID_HANDLE, mut scratch)).is_err()
     }
 }
 
@@ -113,7 +115,8 @@ test "refuse_a_junction_swap_even_when_the_file_did_not_change" {
         assert (try read_verified(file, 8)).is_err()
         assert (try set_windows_owner(alias, .None)) is .Err(.FileChanged)
         let pins: Vec<u64> = []
-        let check = try pin_windows_name(alias, .Dir, mut pins)
+        let scratch = wide_scratch()
+        let check = try pin_windows_name(alias, .Dir, mut pins, mut scratch)
         release_pins(pins)?
         assert check is .Err(.FileChanged)
         assert (try check_handle_kind(std.os.WIN_INVALID_HANDLE, false)).is_err()
@@ -123,13 +126,14 @@ test "refuse_a_junction_swap_even_when_the_file_did_not_change" {
 @target(os: "windows")
 test "reject_network_substitute_names_before_following_the_link" {
     provide { NativePaths } {
+        let scratch = wide_scratch()
         let link = r"C:\work\link"
         for name in [r"\??\UNC\remote.invalid\share", r"\\?\UNC\remote.invalid\share",
             r"\\remote.invalid\share\a", r"\??\GLOBALROOT\Device\Mup\host\share"] {
-            assert (try guard_target(r"C:\work", link, name)) is .Err(.PathResolvesOutsideFolder { .. })
+            assert (try guard_target(r"C:\work", link, name, mut scratch)) is .Err(.PathResolvesOutsideFolder { .. })
         }
-        assert guard_target(r"C:\work", link, r"\??\C:\notes")? == r"C:\notes"
-        assert guard_target(r"C:\work", link, r"\\?\C:\notes")? == r"C:\notes"
+        assert guard_target(r"C:\work", link, r"\??\C:\notes", mut scratch)? == r"C:\notes"
+        assert guard_target(r"C:\work", link, r"\\?\C:\notes", mut scratch)? == r"C:\notes"
     }
 }
 
@@ -184,5 +188,84 @@ test "refuse_a_missing_access_list_or_a_handle_without_permission" {
         defer free_local(owner)?
         assert (try apply_descriptor(handle, owner)) is .Err(.Io { kind: .Denied })
         assert std.sys.Fs.read_text(path)? == "keep"
+    }
+}
+
+priv fn make_long_tree(base: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let part = "segment_0123456789abcdef_0123456789abcdef_0123456789abcdef_Dir"
+    let current = base.clone()
+    for i in 0..9 {
+        current = std.path.join_in(.Windows, current, "${part}_${i}")
+        std.sys.Fs.create_dir(current)?
+    }
+    current
+}
+
+@target(os: "windows")
+test "long_windows_paths_grow_and_reuse_wide_scratch_buffers" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let scratch = wide_scratch()
+        let root_handle = windows_open(dir.path(), READ_ATTRIBUTES, SHARE_READ)?
+        defer close_handle(root_handle)?
+        let short_name = final_name(root_handle, mut scratch)?
+        assert same_path_in(.Windows, short_name, dir.path())
+        assert scratch.heap.is_empty()
+        assert local_volume(drive_device("C:", mut scratch)?)
+        assert scratch.heap.is_empty()
+
+        let deep = make_long_tree(dir.path())?
+        let leaf = std.path.join_in(.Windows, deep, "Mixed Case Long Leaf.txt")
+        assert leaf.len > 550
+        std.sys.write_text(leaf, "long-ok")?
+        let upper_leaf = std.path.join_in(.Windows, deep, "MIXED CASE LONG LEAF.TXT")
+        let resolved = resolve_path(dir.path(), upper_leaf)?
+        assert resolved.entry.is_some()
+        assert resolved.path.ends_with("Mixed Case Long Leaf.txt")
+        assert !resolved.path.starts_with(r"\\?\")
+
+        let deep_handle = windows_open(leaf, READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE)?
+        defer close_handle(deep_handle)?
+        let first = final_name(deep_handle, mut scratch)?
+        assert same_path_in(.Windows, first, leaf)
+        let grown = scratch.heap.len()
+        assert grown > STACK_WIDE_CAP
+        let second = final_name(deep_handle, mut scratch)?
+        assert second == first && scratch.heap.len() == grown
+
+        let confined = resolve_confined(dir.path(), dir.path(), upper_leaf, [dir.path()])?
+        assert confined.path == resolved.path
+        let inspected = inspect_file(dir.path(), dir.path(), upper_leaf, .Local, server_files(dir.path()))?
+        assert inspected.path() == resolved.path
+    }
+}
+
+@target(os: "windows")
+test "long_windows_junction_path_resolves_without_truncation" {
+    provide { NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let real = dir.join("real")?
+        std.sys.Fs.create_dir(real)?
+        make_junctions(root)?
+        let deep = make_long_tree(real)?
+        let leaf = std.path.join_in(.Windows, deep, "Target Leaf.txt")
+        assert leaf.len > 550
+        std.sys.write_text(leaf, "ok")?
+        let rel = deep[(real.len + 1)..deep.len].clone()
+        let alias = dir.join("alias")?
+        let through_alias = std.path.join_in(.Windows, std.path.join_in(.Windows, alias, rel), "TARGET LEAF.TXT")
+        let resolved = resolve_path(root, through_alias)?
+        assert resolved.entry.is_some()
+        assert same_path_in(.Windows, resolved.path, leaf)
+        assert resolved.path.ends_with("Target Leaf.txt")
+        let missing = std.path.join_in(.Windows, std.path.join_in(.Windows, alias, rel), "missing_tail")
+        let absent = resolve_path(root, missing)?
+        assert absent.entry.is_none()
+        assert absent.path.ends_with("missing_tail")
+        let confined = resolve_confined(alias, root, through_alias, [real.clone()])?
+        assert confined.path == resolved.path
     }
 }

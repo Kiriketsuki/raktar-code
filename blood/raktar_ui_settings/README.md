@@ -64,11 +64,14 @@ After each reply, the screen checks access and builds the next request from the 
 Other environments can still save changes.
 
 The screen assigns each row a local ID and tracks the server revision for each save.
-It trims variable names with the same Unicode rules as the server.
 It matches arguments by value and launch position. A removal keeps the identity of each remaining argument.
 An earlier save can update an unchanged row. It cannot replace a later change to that row.
 New rows stay visible while the user edits another row.
 The screen keeps refused changes and their notes until the user saves the changes or leaves Providers.
+
+The screen trims variable names with the same Unicode rules as the server.
+If a pending rename conflicts with a newer server variable, the newer variable keeps its value and sensitive flag.
+This applies in either row order. A later save keeps the stored reference without sending a value.
 
 If a private value fails to save, enter a replacement to retry.
 Edits to other rows never resend that value.
@@ -102,7 +105,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 393 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 431 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

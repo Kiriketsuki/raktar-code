@@ -50,6 +50,8 @@ priv fn provider_snapshot(s: Settings, index: u64, through: u64) -> ProviderSnap
     if vars is .Some(at) && s.pending[at].kind is .Provider(save) {
         apply_variables(mut view.agent.lists, mut view.profile, save.variables.ticket, save, true)
         view.variables = pending_variables(view.profile.variables, save)
+        // When the newer target wins, later saves still carry the removal of the old name.
+        retire_missing(mut view.variables.removed, profile.variables, view.profile.variables)
         view.held = save.held.clone()
         for id in save.private_rows { view.held.push(id) }
     }

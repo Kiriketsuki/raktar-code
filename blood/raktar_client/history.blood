@@ -102,6 +102,7 @@ priv fn newer_row(page: ThreadPage, row: raktar_messages.ActivityItemRecord)
 }
 
 priv fn merge_older(mut page: ThreadPage, older: HistoryPage, order: Map<str, u64>, incoming: Set<str>) {
+    invalidate_stream(mut page)
     let items: Vec<raktar_messages.ActivityItemRecord> = []
     let moved = false
     for row in older.items {
@@ -196,6 +197,7 @@ priv fn prior_response(page: ThreadPage, row: raktar_messages.ActivityItemRecord
 }
 
 priv fn update_activity(mut page: ThreadPage, row: raktar_messages.ActivityItemRecord) -> Applied {
+    invalidate_stream(mut page)
     if omitted_activity(row, page.projection.runs) { return .Applied }
     let visible: Option<u64> = for i in 0..page.projection.items.len() {
         if page.projection.items[i].item_id == row.item_id { break .Some(i) }

@@ -1,0 +1,212 @@
+namespace raktar_client
+
+priv fn streaming_chunk_text(i: u64) -> str {
+    if i % 10 == 0 { "chunk-$i-a𐐷-streaming text " } else { "chunk-$i-plain-streaming " }
+}
+
+priv fn chunk_update(sequence: u64, offset: u64, text: str, target: str = "m-item",
+    kind: raktar_wire.TextTargetKind = .Message, is_final: Option<bool> = .Some(false),
+    updated_at: Option<str> = .None) -> str {
+    std.json.encode(raktar_wire.TextUpdate {
+        cursor: raktar_wire.Cursor { sequence },
+        text_chunk: raktar_wire.TextChunk {
+            target_kind: kind, target_id: target.clone(), offset, chunk: text.clone(),
+            recorded_at: "2026-01-01T00:00:00Z", is_final, updated_at: updated_at.clone(),
+        },
+    })
+}
+
+test "single pass socket frame decoding preserves version, shape, and split snapshot rules" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    let id = book.status(.Catalog).id ?? fail Failure.NotConnected
+    let base = wire_frame(id, "catalog", .Update, r#"{"cursor":4}"#)?
+    assert (try receive_frame(mut book, base.replace("\"version\":1", "\"version\":2"), 1)) is .Err(.Version)
+    assert (try receive_frame(mut book, base.replace("\"version\":1", "\"version\":1.0"), 1)) is .Err(.InvalidReply)
+    assert (try receive_frame(mut book, base.replace("\"version\":1", "\"version\":1e0"), 1)) is .Err(.InvalidReply)
+    assert (try receive_frame(mut book, base.replace("\"version\":1,", ""), 1)) is .Err(.InvalidReply)
+    assert (try receive_frame(mut book, base.replace("\"$id\"", "null"), 1)) is .Err(.InvalidReply)
+    assert (try receive_frame(mut book, base.replace("\"update\"", "\"bogus\""), 1)) is .Err(.InvalidReply)
+    assert (try receive_frame(mut book, base.replace("\"catalog\"", "\"Bad_Name\""), 1)) is .Err(.InvalidReply)
+    assert (try receive_frame(mut book, base.replace(r#"{"cursor":4}"#, "[]"), 1)) is .Err(.InvalidReply)
+    assert (try receive_frame(mut book, base.replace(r#"{"cursor":4}"#, "null"), 1)) is .Err(.InvalidReply)
+    let stale = wire_frame("sub-999", "catalog", .Update, r#"{"cursor":4}"#)?
+    assert receive_frame(mut book, stale, 1)? is .Ignored
+    let padding = "x".repeat(1024)
+    let payload = LIST.replace("{", "{\"extra\":\"$padding\",")
+    let split = raktar_wire.Envelope { kind: .Snapshot, name: "catalog", id: .Some(id.clone()), payload }
+    let frames = raktar_wire.SnapshotFrames.with_limit(split, "parted", 256)?
+    assert frames.count() > 1
+    assert receive_frame(mut book, frames.frame(0)?, 2)? is .Ignored
+    assert (try receive_frame(mut book, base, 3)) is .Err(.InvalidReply)
+    let snap = wire_frame(id, "catalog", .Snapshot, LIST)?
+    assert (try receive_frame(mut book, snap.replace("\"version\":1", "\"version\":2"), 3)) is .Err(.Version)
+    assert (try receive_frame(mut book, snap, 3)) is .Err(.InvalidReply)
+    let _ = receive_frame(mut book, snap, 4)?
+    assert book.catalog is .Some(rows) && rows.cursor.sequence == 3
+}
+
+test "single pass text chunk parsing enforces strict cursor, field types, and timestamps" {
+    let page = sample_page()
+    let valid = r#"{"cursor":10,"text_chunk":{"target_kind":"message","target_id":" m-item ","offset":3,"chunk":"!","recorded_at":"2026-01-01T00:00:00Z","future":true},"extra":{}}"#
+    for bad in [
+        valid.replace("\"extra\":{}", "\"event\":null"),
+        valid.replace("\"extra\":{}", "\"event\":{}"),
+        valid.replace("\"cursor\":10", "\"cursor\":10.0"),
+        valid.replace("\"cursor\":10", "\"cursor\":1e1"),
+        valid.replace("\"cursor\":10", "\"cursor\":-1"),
+        valid.replace("\"message\"", "\"unknown\""),
+        valid.replace("\" m-item \"", "\" \""),
+        valid.replace("\"offset\":3", "\"offset\":-1"),
+        valid.replace("2026-01-01T00:00:00Z", " \t\\uFEFF "),
+        valid.replace("\"future\":true", "\"final\":null"),
+        valid.replace("\"future\":true", "\"final\":\"true\""),
+        valid.replace("\"future\":true", "\"updated_at\":null"),
+        valid.replace("\"future\":true", "\"updated_at\":\"   \""),
+        valid.replace("\"future\":true", "\"pair_updated_at\":false"),
+        valid.replace("\"future\":true", "\"pair_updated_at\":\"\\uFEFF\""),
+    ] {
+        assert (try thread_change(mut page, bad)) is .Err(.InvalidReply)
+    }
+    assert page.cursor.sequence == 9
+    assert thread_change(mut page, valid)? == .Applied
+    assert page.cursor.sequence == 10 && page.projection.items[0].body.text == .Some("a𐐷!")
+}
+
+test "cached stream offsets invalidate cleanly across updates, prepends, reorders, and mismatches" {
+    let page = sample_page()
+    let r1 = raktar_messages.RunRecord {
+        run_id: "r1", thread_id: "t", ordinal: 1, user_message_id: "u1", status: .Running,
+        provider_id: "local", model: "default", requested_at: 1,
+    }
+    let r2 = raktar_messages.RunRecord {
+        run_id: "r2", thread_id: "t", ordinal: 2, user_message_id: "u2", status: .Running,
+        provider_id: "local", model: "default", requested_at: 2,
+    }
+    page.projection.runs = [r1, r2]
+    let first = item("first", 10, "a")
+    first.run_id = .Some("r1")
+    let second = item("second", 11, "x𐐷")
+    second.run_id = .Some("r2")
+    page.projection.items = [first, second]
+    assert thread_change(mut page, chunk_update(10, 3, "y", "m-second"))? == .Applied
+    assert page.active_stream is .Some(c) && c.index == 1 && c.utf16_len == 4
+    // History prepend shifts indices and invalidates the cached stream index.
+    let old = item("old", 1, "before")
+    old.run_id = .Some("r1")
+    let older = HistoryPage { items: [old], next_cursor: .None, has_older_items: false }
+    assert prepend(mut page, "previous", older)?
+    assert page.active_stream.is_none()
+    assert thread_change(mut page, chunk_update(11, 4, "𐐷", "m-second"))? == .Applied
+    assert page.active_stream is .Some(c) && c.index == 2 && c.utf16_len == 6
+    // Run reordering moves second to index 0 before r1 items and invalidates the cached index.
+    let moved_r2 = raktar_messages.RunRecord {
+        run_id: "r2", thread_id: "t", ordinal: 0, user_message_id: "u2", status: .Running,
+        provider_id: "local", model: "default", requested_at: 2,
+    }
+    assert thread_change(mut page, event_text(12, .RunStatusChanged(moved_r2))?)? == .Applied
+    assert page.active_stream.is_none()
+    assert thread_change(mut page, chunk_update(13, 6, "z", "m-second"))? == .Applied
+    assert page.active_stream is .Some(c) && c.index == 0 && c.utf16_len == 7
+    assert page.projection.items[0].body.text == .Some("x𐐷y𐐷z")
+    // Non-delta ActivityItemUpdated invalidates the cache and replaces text.
+    let replaced = page.projection.items[0].clone()
+    replaced.body.text = .Some("fresh")
+    assert thread_change(mut page, event_text(14, .ActivityItemUpdated(replaced))?)? == .Applied
+    assert page.active_stream.is_none()
+    assert thread_change(mut page, chunk_update(15, 7, "bad", "m-second"))? == .Mismatch
+    assert thread_change(mut page, chunk_update(15, 5, "!", "m-second"))? == .Applied
+    assert page.projection.items[0].body.text == .Some("fresh!")
+    // Switching target to first message refreshes cache to first without corruption.
+    assert thread_change(mut page, chunk_update(16, 1, "b", "m-first"))? == .Applied
+    assert page.projection.items[2].body.text == .Some("ab")
+}
+
+test "two thousand streamed socket chunks produce exact text and UTF16 offsets" {
+    let book = online()?
+    let topic = Topic.Thread("t")
+    book.watch(topic, 0)?
+    let page = sample_page(9)
+    for k in 11..30 { page.projection.items.push(item("pad-$k", k, "prior row $k")) }
+    page.projection.items.push(item("stream", 50, ""))
+    let _ = incoming(mut book, topic, .Snapshot, std.json.encode(page))?
+    let _ = incoming(mut book, topic, .Marker, "{}")?
+    let sub_id = book.status(topic).id ?? fail Failure.NotConnected
+    let offset = 0u64
+    let expected = ""
+    for i in 0..2000u64 {
+        let part = streaming_chunk_text(i)
+        let is_last = i + 1 == 2000
+        let payload = chunk_update(10 + i, offset, part, "m-stream", .Message, .Some(is_last), .Some("${100 + i}"))
+        let frame = wire_frame(sub_id, "thread", .Update, payload) ?? fail Failure.InvalidReply
+        let _ = receive_frame(mut book, frame, 10)?
+        expected.push(part)
+        offset += raktar_wire.utf16_units(part)
+    }
+    let final_page = book.thread("t") ?? fail Failure.InvalidReply
+    let last = final_page.projection.items[final_page.projection.items.len() - 1]
+    assert last.body.text == .Some(expected.clone())
+    assert raktar_wire.utf16_units(expected) == offset
+    assert last.body.streaming == .Some(false) && last.status == .Completed
+    assert final_page.cursor.sequence == 2009
+}
+
+test "thread update decoding rejects duplicate keys and ignores stale chunk before cursor" {
+    let page = sample_page()
+    let valid_chunk = r#"{"target_kind":"message","target_id":"m-item","offset":3,"chunk":"!","recorded_at":"2026-01-01T00:00:00Z"}"#
+    let valid_event = r#"{"event_sequence":10,"event_id":"e10","stream":"t","stream_position":10,"event_type":"future","schema_version":2,"occurred_at":10,"payload":{}}"#
+    for bad in [
+        "{\"cursor\":9,\"event\":{\"broken\":true},\"cursor\":10}",
+        "{\"cursor\":10,\"cursor\":10,\"text_chunk\":$valid_chunk}",
+        "{\"cursor\":8,\"cursor\":8,\"text_chunk\":$valid_chunk}",
+        "{\"cursor\":10,\"event\":$valid_event,\"event\":$valid_event}",
+        "{\"cursor\":10,\"text_chunk\":$valid_chunk,\"text_chunk\":$valid_chunk}",
+    ] {
+        assert (try thread_change(mut page, bad)) is .Err(.InvalidReply)
+    }
+    assert page.cursor.sequence == 9 && page.projection.items[0].body.text == .Some("a𐐷")
+    // Stale update with non-chunk text_chunk before cursor is ignored instead of failing.
+    assert thread_change(mut page, r#"{"text_chunk":{"future":1},"cursor":9}"#)? == .Ignored
+    assert thread_change(mut page, r#"{"text_chunk":null,"cursor":8}"#)? == .Ignored
+    // Live update with valid text_chunk before cursor still applies cleanly.
+    assert thread_change(mut page, "{\"text_chunk\":$valid_chunk,\"cursor\":10}")? == .Applied
+    assert page.cursor.sequence == 10 && page.projection.items[0].body.text == .Some("a𐐷!")
+}
+
+test "off-page plan and deferred run deltas mark live_run_change when older history exists" {
+    let run = raktar_messages.RunRecord {
+        run_id: "r1", thread_id: "t", ordinal: 1, user_message_id: "u1", status: .Running,
+        provider_id: "local", model: "default", requested_at: 1,
+    }
+    // Visible run delta with unchanged response kind keeps live_run_change false.
+    let visible_page = sample_page()
+    visible_page.projection.runs = [run.clone()]
+    visible_page.projection.items[0].run_id = .Some("r1")
+    assert thread_change(mut visible_page, chunk_update(10, 3, "x", "m-item"))? == .Applied
+    assert !visible_page.live_run_change
+    // Off-page plan belonging to a run sets live_run_change so notice history prepends refresh.
+    let plan_page = sample_page()
+    plan_page.projection.runs = [run.clone()]
+    plan_page.projection.items[0].run_id = .Some("r1")
+    let hidden_plan = plan_row("plan-old", 2, "p")
+    hidden_plan.run_id = .Some("r1")
+    plan_page.projection.plans = [hidden_plan]
+    assert thread_change(mut plan_page, chunk_update(10, 1, "q", "plan-old", .Plan))? == .Applied
+    assert plan_page.live_run_change
+    let notice = item("notice", 1, "restart")
+    notice.item_type = .Notice
+    notice.body.role = .None
+    notice.body.message_id = .None
+    let older = HistoryPage { items: [notice.clone()], next_cursor: .None, has_older_items: false }
+    assert !prepend(mut plan_page, "previous", older)?
+    // Deferred run row delta also sets live_run_change and blocks notice prepend.
+    let deferred_page = sample_page()
+    deferred_page.projection.runs = [run]
+    deferred_page.projection.items[0].run_id = .Some("r1")
+    let hidden_row = item("hidden-msg", 2, "hi")
+    hidden_row.run_id = .Some("r1")
+    deferred_page.deferred = [hidden_row]
+    assert thread_change(mut deferred_page, chunk_update(10, 2, "!", "m-hidden-msg"))? == .Applied
+    assert deferred_page.live_run_change
+    assert !prepend(mut deferred_page, "previous", HistoryPage { items: [notice], next_cursor: .None, has_older_items: false })?
+}

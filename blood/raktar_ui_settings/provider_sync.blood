@@ -51,13 +51,6 @@ priv fn reconcile_form(mut s: Settings, index: u64) {
     }
 }
 
-priv fn held_refusal(form: ProviderForm, save: ProviderSave) -> bool {
-    for row in form.variables {
-        if save.held.contains(row.id) && has_field_tickets(row.failed_fields) { return true }
-    }
-    false
-}
-
 priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Option<str>) {
     let args = save.arguments.ticket
     let vars = save.variables.ticket
@@ -66,9 +59,7 @@ priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Optio
         if error is .None { form.removed_arguments.clear() }
     }
     if vars != NO_WRITE && form.variable_ticket == vars && (error is .None || save.part == .Variables) {
-        if error is .Some(_) || !held_refusal(form, save) {
-            form.lists = form.lists.saved(.Variables, error)
-        }
+        form.lists = form.lists.saved(.Variables, error)
         if error is .None {
             // A later removal can still await a valid name when this reply arrives.
             let remaining: Vec<u64> = []
@@ -78,16 +69,6 @@ priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Optio
             form.removed_variables = move remaining
         }
     }
-}
-
-priv fn awaiting_reply(s: Settings, ticket: u64) -> bool {
-    for call in s.pending {
-        if call.ticket == ticket { return true }
-    }
-    for item in s.deferred {
-        if item.ticket == ticket { return true }
-    }
-    false
 }
 
 priv fn stale_private(profile: ProfileRevision, ticket: u64, save: ProviderSave) -> bool {

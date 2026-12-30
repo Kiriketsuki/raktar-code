@@ -9,6 +9,9 @@ priv struct SubmittedVariable {
     replacement: u64 = NO_WRITE,
 }
 
+// A pending removal overrides an older private row even when the public preview still holds its ID.
+priv enum VariableSource { Missing, Removed, Present(SubmittedVariable) }
+
 priv fn current_submission(profile: ProfileRevision, id: u64, revision: u64, ticket: u64) -> bool {
     if revision < profile.since || profile.retired.contains(id) { return false }
     let .Some(at) = row_at(profile.variables, id) else { return true }
@@ -17,7 +20,7 @@ priv fn current_submission(profile: ProfileRevision, id: u64, revision: u64, tic
 }
 
 // A queued change can undo a pending save. Match row identity even when the list moves.
-priv fn submitted_variable(s: Settings, index: u64, view: ProviderSnapshot, id: u64) -> Option<SubmittedVariable> {
+priv fn submitted_variable(s: Settings, index: u64, view: ProviderSnapshot, id: u64) -> VariableSource {
     let profile = s.profiles[index]
     let at = s.deferred.len()
     while at > 0 {
@@ -27,14 +30,15 @@ priv fn submitted_variable(s: Settings, index: u64, view: ProviderSnapshot, id: 
         if queued.target != s.form.target || edit.provider_id != view.agent.provider_id ||
             edit.part != .Variables || edit.held.contains(id) { continue }
         if !current_submission(profile, id, edit.sent_rev, queued.ticket) { continue }
-        if edit.variables.removed.contains(id) { return .None }
+        if edit.variables.removed.contains(id) { return .Removed }
         let .Some(j) = submitted_index(edit.variables.ids, id) else { continue }
         let item = edit.lists.variables[j]
-        if !edit.private_rows.contains(id) { return .Some(SubmittedVariable { item: item.clone() }) }
+        if !edit.private_rows.contains(id) { return .Present(SubmittedVariable { item: item.clone() }) }
         if queued.visit != s.visit { break }
         let hidden = raktar_view.VariableField { name: item.name.clone(), sensitive: true, redacted: true }
-        return .Some(SubmittedVariable { item: move hidden, replacement: queued.ticket })
+        return .Present(SubmittedVariable { item: move hidden, replacement: queued.ticket })
     }
+    if view.variables.removed.contains(id) { return .Removed }
     // The public preview omits private writes. Only the current visit can compare their local text.
     for call in s.pending {
         if !same_visit(s, call) || call.ticket <= profile.latest_seq { continue }
@@ -42,10 +46,10 @@ priv fn submitted_variable(s: Settings, index: u64, view: ProviderSnapshot, id: 
         if save.provider_id != view.agent.provider_id || !save.private_rows.contains(id) { continue }
         if !current_submission(profile, id, save.sent_rev, call.ticket) { continue }
         let .Some(j) = submitted_index(save.variables.ids, id) else { continue }
-        return .Some(SubmittedVariable { item: save.lists.variables[j].clone(), replacement: call.ticket })
+        return .Present(SubmittedVariable { item: save.lists.variables[j].clone(), replacement: call.ticket })
     }
-    let .Some(j) = row_at(view.profile.variables, id) else { return .None }
-    .Some(SubmittedVariable { item: view.agent.lists.variables[j].clone() })
+    let .Some(j) = row_at(view.profile.variables, id) else { return .Missing }
+    .Present(SubmittedVariable { item: view.agent.lists.variables[j].clone() })
 }
 
 priv fn submitted_text(s: Settings, view: ProviderSnapshot, field: Field) -> str {
@@ -74,7 +78,7 @@ priv fn compare_input(mut form: ProviderForm, i: u64, source: raktar_view.Variab
     let item = form.lists.variables[i]
     let row = form.variables[i]
     if !item.sensitive {
-        return source.redacted || item.value != source.value || (source.sensitive && row.origin == .Converted)
+        return source.redacted || item.value != source.value || (source.sensitive && row.origin == .Replacement)
     }
     let text = form.text.value
     let chosen = row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
@@ -116,17 +120,17 @@ priv fn differs_from_submission(mut s: Settings, field: Field) -> bool {
     let view = provider_snapshot(s, index, s.next, s.next, .Comparison)
     if field is .Name(i) {
         let source = submitted_variable(s, index, view, s.form.variables[i].id)
-        let name = if source is .Some(prior) { prior.item.name.clone() } else { "" }
+        let name = if source is .Present(prior) { prior.item.name.clone() } else { "" }
         return s.form.lists.variables[i].name != name
     }
     if field is .Value(i) {
         let row = s.form.variables[i]
         let source = submitted_variable(s, index, view, row.id)
-        if source is .Some(prior) && row.replacement.ticket != NO_WRITE &&
+        if source is .Present(prior) && row.replacement.ticket != NO_WRITE &&
             prior.replacement == row.replacement.ticket && s.variable_sensitive(i) {
             return differs_from_private(mut s.form, i)
         }
-        let item = if source is .Some(value) { value.item.clone() } else { raktar_view.VariableField {} }
+        let item = if source is .Present(value) { value.item.clone() } else { raktar_view.VariableField {} }
         return compare_input(mut s.form, i, item)
     }
     field_value(s.form, field) != submitted_text(s, view, field)

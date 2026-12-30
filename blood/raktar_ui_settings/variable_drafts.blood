@@ -38,8 +38,9 @@ priv fn track_carried_variables(mut rows: Vec<RowDraft>, sent: SentRows, after: 
 priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_view.VariableField, active: bool) {
     let row = form.variables[i]
     let name = row.name_changed || row.failed_fields.name != NO_WRITE || (active && form.editing == .Some(.Name(i)))
-    let flag = row.origin == .Converted || row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
-    let value = row.origin == .Converted || row.value_changed || row.failed_fields.value != NO_WRITE ||
+    let converted = row.origin == .Replacement && !form.lists.variables[i].sensitive
+    let flag = converted || row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
+    let value = converted || row.value_changed || row.failed_fields.value != NO_WRITE ||
         (active && form.editing == .Some(.Value(i)))
     if !name { form.lists.variables[i].name = incoming.name.clone() }
     if !value {
@@ -54,10 +55,10 @@ priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_vi
 }
 
 // An echo can acknowledge any private request. It cannot grant permission to switch the value to plain.
-priv fn local_private_echo(row: RowDraft, confirmed: RowVersion) -> bool {
+priv fn local_private_echo(row: RowDraft, confirmed: RowVersion, sensitive: bool) -> bool {
     let ticket = confirmed.accepted_seq
     if row.id != confirmed.id || ticket == NO_WRITE { return false }
-    row.replacement.ticket == ticket || row.origin == .Converted
+    row.replacement.ticket == ticket || (!sensitive && row.origin == .Replacement)
 }
 
 priv fn keeps_private_input(form: ProviderForm, i: u64, active: bool, pending: bool) -> bool {
@@ -65,10 +66,10 @@ priv fn keeps_private_input(form: ProviderForm, i: u64, active: bool, pending: b
     let row = form.variables[i]
     if !item.sensitive { return false }
     if active && form.editing == .Some(.Value(i)) { return !form.text.value.is_empty() }
-    if row.origin != .Typed || item.redacted { return false }
+    if row.origin != .Replacement || item.redacted { return false }
     if pending && locked_ticket(row) != NO_WRITE { return true }
-    if item.value.is_empty() { return false }
     if row.dirty { return true }
+    if item.value.is_empty() { return false }
     form.relabel == .Some(i) && form.relabel_saved
 }
 
@@ -86,7 +87,7 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     let adjacent = form.relabel == .Some(i)
     let editing = form.editing == .Some(.Value(i))
     let sensitive = form.lists.variables[i].sensitive
-    let echo = value.redacted && local_private_echo(row, confirmed)
+    let echo = value.redacted && local_private_echo(row, confirmed, sensitive)
     // Draft values and write tickets belong to an identity, even when another field blocks submission.
     let retain = same && (active || row.dirty || retry || pending || preview || echo || (adjacent && !stale))
     let newly_stored = value.redacted && !row.reference && !echo && !keeps_private_input(form, i, active, pending)
@@ -120,15 +121,16 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
         if used.contains(slot.id) { continue }
         let state = form.variables[i]
         let value = incoming[at]
+        let sensitive = form.lists.variables[i].sensitive
         // An unlocked name is not permission to delete a secret that arrived during the edit.
         if value.redacted && !state.reference && locked_ticket(state) == NO_WRITE &&
-            form.relabel != .Some(i) && !local_private_echo(state, slot) &&
+            form.relabel != .Some(i) && !local_private_echo(state, slot, sensitive) &&
             provider_text(form.lists.variables[i].name) != provider_text(value.name) {
-            let typed = form.lists.variables[i].sensitive &&
-                (state.origin == .Typed || (changed && form.editing == .Some(.Value(i))))
-            if form.lists.variables[i].sensitive && !typed { form.lists.variables[i].value = "" }
+            let active = changed && form.editing == .Some(.Value(i)) && !form.text.value.is_empty()
+            let typed = sensitive && (state.origin == .Replacement || active)
+            if sensitive && !typed { form.lists.variables[i].value = "" }
             next_row += 1
-            let origin: ValueOrigin = if typed { .Typed } else { .Inherited }
+            let origin: ValueOrigin = if typed { .Replacement } else { .Inherited }
             form.variables[i] = RowDraft { id: next_row, dirty: true, origin }
             continue
         }

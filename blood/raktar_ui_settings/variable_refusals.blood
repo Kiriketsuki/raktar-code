@@ -22,9 +22,8 @@ priv fn submitted_edit(save: ProviderSave, id: u64) -> VariableEdit {
 }
 
 priv fn may_replace_stored(item: raktar_view.VariableField, origin: ValueOrigin) -> bool {
-    if item.redacted { return false }
-    if item.sensitive { return origin == .Typed && !item.value.is_empty() }
-    origin == .Converted
+    // The user can explicitly clear a replacement while the switch is off.
+    !item.redacted && origin == .Replacement
 }
 
 priv fn has_field_tickets(fields: FieldTickets) -> bool {
@@ -38,7 +37,7 @@ priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar
     if row.name_changed && fields.name == NO_WRITE { fields.name = ticket }
     let plain = !item.sensitive && !item.redacted
     // A conversion submits the flag and the chosen text together, including an explicit empty string.
-    if plain && (row.value_changed || row.origin == .Converted) && fields.value == NO_WRITE {
+    if plain && (row.value_changed || row.origin == .Replacement) && fields.value == NO_WRITE {
         fields.value = ticket
     }
     if row.sensitivity_changed { fields.sensitive = ticket }
@@ -57,6 +56,31 @@ priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar
 priv fn refused_ticket(matches: bool, submitted: u64, current: u64) -> u64 {
     // A carried confirmation or an explicit reversal can retire a field while this request is in flight.
     if matches && submitted == current { submitted } else { NO_WRITE }
+}
+
+priv fn refusal_reason(row: RowDraft) -> Option<str> {
+    match row.refusal {
+        .Carried(reason) => .Some(reason.clone()),
+        .Held(reason) => .Some(reason.clone()),
+        .None => .None,
+    }
+}
+
+priv fn release_refusal(mut form: ProviderForm, i: u64) {
+    let row = form.variables[i]
+    if has_field_tickets(row.failed_fields) {
+        if row.failed_fields.sensitive == NO_WRITE && !form.lists.variables[i].sensitive &&
+            row.refusal is .Held(reason) {
+            let retained = reason.clone()
+            form.variables[i].refusal = .Carried(move retained)
+        }
+        return
+    }
+    let .Some(reason) = refusal_reason(row) else { return }
+    if form.lists.variable_failure is .Some(last) && last == reason {
+        form.lists = form.lists.saved(.Variables, .None)
+    }
+    form.variables[i].refusal = .None
 }
 
 priv fn failed_variable_fields(mut form: ProviderForm, ticket: u64, save: ProviderSave, message: str) {
@@ -84,7 +108,8 @@ priv fn failed_variable_fields(mut form: ProviderForm, ticket: u64, save: Provid
         form.variables[i].retrying = false
         form.variables[i].field_tickets = failed
         form.variables[i].failed_fields = failed
-        if failed.sensitive != NO_WRITE { form.variables[i].refusal = .Some(message.clone()) }
+        if failed.sensitive != NO_WRITE { form.variables[i].refusal = .Held(message.clone()) }
+        else if has_field_tickets(failed) { form.variables[i].refusal = .Carried(message.clone()) }
     }
 }
 
@@ -103,7 +128,7 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
         let current = form.lists.variables[i]
         let saved = save.lists.variables[j]
         let latest = row.ticket == confirmed
-        let refused_flag = row.failed_fields.sensitive != NO_WRITE
+        let refused = has_field_tickets(row.failed_fields)
         // A live text buffer can differ from its submitted value until the user leaves the field.
         let editing_name = form.editing == .Some(.Name(i))
         let editing_value = form.editing == .Some(.Value(i))
@@ -124,8 +149,8 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
         if active.sensitive <= confirmed && same_flag {
             form.variables[i].field_tickets.sensitive = NO_WRITE
             form.variables[i].failed_fields.sensitive = NO_WRITE
-            if latest || refused_flag { form.variables[i].refusal = .None }
             if accepted_plain { form.variables[i].origin = .Inherited }
         }
+        if latest || refused { release_refusal(mut form, i) }
     }
 }

@@ -67,7 +67,9 @@ The screen assigns each row a local ID and tracks the server revision for each s
 It matches arguments by value and launch position. A removal keeps the identity of each remaining argument.
 An earlier save can update an unchanged row. It cannot replace a later change to that row.
 New rows stay visible while the user edits another row.
-The screen keeps refused changes and their notes until the user saves the changes or leaves Providers.
+Each row keeps its refusal reason when another row saves first.
+If you undo a refused edit, only its warning clears.
+Leaving Providers clears the draft and its warnings.
 
 An invalid variable name blocks changes to the variable list. You can still save other agent fields.
 When you correct the last invalid name, the form saves the waiting changes together.
@@ -75,6 +77,7 @@ While you correct a name, the form keeps the latest server value unless you edit
 If the server locks or removes the corrected name, press Enter or Tab to save the waiting changes.
 Clicking another field also saves them.
 If you undo all waiting changes, the form sends no request.
+Restoring a name does not repeat a removal that already awaits a reply.
 
 If the server refuses a name, plain value or Sensitive change, the form keeps that edit for retry.
 The other fields still receive server updates.
@@ -127,6 +130,7 @@ If the server confirms your replacement while you type the name, the form keeps 
 To make the replacement plain, move directly to the Sensitive switch and turn it off.
 Only a replacement you entered during this visit allows that switch on a stored row.
 Correcting an invalid name keeps this choice, even if you cleared the plain text.
+If you turn Sensitive on again, the form saves your replacement as a sensitive value.
 If both saves fail, the form keeps your plain text and the reason for the second refusal.
 
 The first private reply preserves this switch and your next plain edit.
@@ -156,7 +160,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 633 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 647 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

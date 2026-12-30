@@ -1,0 +1,234 @@
+namespace raktar_ui_settings
+
+priv fn held_edit_request(app: Fixture, at: u64, field: RefusedEdit, changed: bool) {
+    assert app.sent.len() == at + 1
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 2 && config.variables[0].name == "FIRST"
+    let item = config.variables[1]
+    let name = if field == .Name && changed { "RENAMED" } else { "SECOND" }
+    let text = if field == .Flag { "" } else if field == .Value && changed { "new" } else { "old" }
+    assert item.name == name && !item.redacted && item.value == .Some(text.clone())
+    assert item.sensitive == (field == .Flag && !changed)
+}
+
+priv fn check_held_failure(scene: ui.Scene<SettingsEvent>, app: Fixture, field: RefusedEdit) {
+    let name = if field == .Name { "RENAMED" } else { "SECOND" }
+    assert speaks(scene, app, "name-1", name) && !app.screen.variable_sensitive(1)
+    if field == .Value { assert speaks(scene, app, "value-1", "new") }
+    assert speaks(scene, app, "variable-error", "Second edit refused.")
+    assert !speaks(scene, app, "variable-error", "next-private")
+    let failed = app.screen.form.variables[1].failed_fields
+    let ticket = app.sent[1].ticket
+    match field {
+        .Name => { assert failed.name == ticket },
+        .Value => { assert failed.value == ticket },
+        .Flag => { assert failed.sensitive == ticket },
+    }
+    masked_first(scene, app)
+}
+
+priv fn refuse_held_edit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, field: RefusedEdit) {
+    let local = variable_pair()
+    if field == .Flag { local.agent.lists.variables[1] = .{ name: "SECOND", sensitive: true } }
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    private_first_request(app, 0, "first-private")
+    match field {
+        .Name => submit_field(mut scene, mut app, "name-1", "RENAMED"),
+        .Value => submit_field(mut scene, mut app, "value-1", "new"),
+        .Flag => set_maple_flag(mut scene, mut app, 1),
+    }
+    submit_field(mut scene, mut app, "value-0", "next-private")
+    assert app.sent.len() == 1 && app.screen.deferred.len() == 2
+    finish(mut scene, mut app, 0, .Saved)
+    held_edit_request(app, 1, field, true)
+    finish(mut scene, mut app, 1, .Failed("Second edit refused."))
+    private_first_request(app, 2, "next-private")
+    held_edit_request(app, 2, field, false)
+    assert app.screen.form.variable_ticket == app.sent[2].ticket && app.screen.deferred.is_empty()
+    check_held_failure(scene, app, field)
+    let notices = app.screen.notices()
+    assert notices.len() == 1 && notices[0].message == "Second edit refused."
+    dispatch(mut app, .Notice(.Dismiss(notices[0].id.clone())))
+    redraw(mut scene, mut app)
+    assert app.screen.notices().is_empty()
+    check_held_failure(scene, app, field)
+}
+
+priv fn later_private_reply(field: RefusedEdit, saved: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    refuse_held_edit(mut scene, mut app, field)
+    if saved { finish(mut scene, mut app, 2, .Saved) }
+    else {
+        finish(mut scene, mut app, 2, .Failed("Rejected next-private."))
+        let notices = app.screen.notices()
+        assert notices.len() == 1 && !notices[0].message.contains("next-private")
+        dispatch(mut app, .Notice(.Dismiss(notices[0].id.clone())))
+        redraw(mut scene, mut app)
+        assert speaks(scene, app, "variable-error", "sensitive")
+    }
+    assert app.screen.notices().is_empty() && app.sent.len() == 3
+    check_held_failure(scene, app, field)
+    revisit(mut scene, mut app, .Window)
+    assert id_of(app, "variable-error").is_none() && speaks(scene, app, "value-0", "Stored")
+    assert speaks(scene, app, "name-1", "SECOND") && app.screen.variable_sensitive(1) == (field == .Flag)
+    if field != .Flag { assert speaks(scene, app, "value-1", "old") }
+}
+
+priv fn later_private_layouts(field: RefusedEdit) {
+    for compact in [false, true] {
+        later_private_reply(field, true, compact)
+        later_private_reply(field, false, compact)
+    }
+}
+
+test "a refused value keeps its reason when a later private request owns the list" {
+    later_private_layouts(.Value)
+}
+
+test "a refused rename keeps its reason when a later private request owns the list" {
+    later_private_layouts(.Name)
+}
+
+test "a refused flag keeps its reason when a later private request owns the list" {
+    later_private_layouts(.Flag)
+}
+
+priv fn undo_held_edit(rename: bool, early: bool, how: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    let field: RefusedEdit = if rename { .Name } else { .Value }
+    refuse_held_edit(mut scene, mut app, field)
+    if !early { finish(mut scene, mut app, 2, .Saved) }
+    let text = if rename { "SECOND" } else { "old" }
+    edit(mut scene, mut app, maple_text_key(rename), text)
+    leave_variable(mut scene, mut app, how)
+    assert id_of(app, "variable-error").is_none() && app.screen.deferred.is_empty()
+    if early { finish(mut scene, mut app, 2, .Saved) }
+    assert app.sent.len() == 3 && !has_field_tickets(app.screen.form.variables[1].failed_fields)
+    assert id_of(app, "variable-error").is_none() && speaks(scene, app, maple_text_key(rename), text)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    check_reference(app, 3, "old")
+}
+
+test "reverting a refused name or value clears only that warning before or after the private reply" {
+    for rename in [false, true] {
+        for early in [false, true] {
+            undo_held_edit(rename, early, .Enter)
+            undo_held_edit(rename, early, .Tab)
+            undo_held_edit(rename, early, .Pointer)
+        }
+    }
+}
+
+priv fn retry_held_edit(rename: bool, early: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let field: RefusedEdit = if rename { .Name } else { .Value }
+    refuse_held_edit(mut scene, mut app, field)
+    if !early { finish(mut scene, mut app, 2, .Saved) }
+    let key = maple_text_key(rename)
+    let text = if rename { "RENAMED" } else { "new" }
+    edit(mut scene, mut app, key, "TEMP")
+    submit_field(mut scene, mut app, key, text)
+    if early {
+        assert app.sent.len() == 3 && app.screen.deferred.len() == 1
+        finish(mut scene, mut app, 2, .Saved)
+    }
+    held_edit_request(app, 3, field, true)
+    finish(mut scene, mut app, 3, .Saved)
+    assert id_of(app, "variable-error").is_none() && !has_field_tickets(app.screen.form.variables[1].failed_fields)
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, key, text) && id_of(app, "variable-error").is_none()
+}
+
+test "retrying a refused name or value clears its reason when the server accepts it" {
+    for rename in [false, true] {
+        retry_held_edit(rename, true)
+        retry_held_edit(rename, false)
+    }
+}
+
+priv fn undo_direct_failure(rename: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let field: RefusedEdit = if rename { .Name } else { .Value }
+    refuse_maple(mut scene, mut app, field, true)
+    submit_field(mut scene, mut app, maple_text_key(rename), maple_original(rename))
+    assert app.sent.len() == 1 && id_of(app, "variable-error").is_none()
+    assert !has_field_tickets(app.screen.form.variables[1].failed_fields)
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 1, true, "MAPLE", "original-Y")
+}
+
+test "reverting a direct text refusal clears the list reason without another save" {
+    undo_direct_failure(false)
+    undo_direct_failure(true)
+}
+
+test "correcting an invalid rename back to the server name releases its refusal without a save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, .Name, true)
+    submit_field(mut scene, mut app, "name-1", "3bad")
+    assert speaks(scene, app, "invalid-1", "name")
+    submit_field(mut scene, mut app, "name-1", "MAPLE")
+    assert app.sent.len() == 1 && !app.screen.form.variables_blocked
+    assert id_of(app, "variable-error").is_none() && speaks(scene, app, "name-1", "MAPLE")
+}
+
+priv fn two_held_reasons(retry: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = variable_pair()
+    local.agent.lists.variables.push(.{ name: "THIRD", sensitive: false, value: "before" })
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    submit_field(mut scene, mut app, "value-1", "new")
+    submit_field(mut scene, mut app, "name-2", "LAST")
+    submit_field(mut scene, mut app, "value-0", "next-private")
+    assert app.sent.len() == 1 && app.screen.deferred.len() == 3
+    finish(mut scene, mut app, 0, .Saved)
+    finish(mut scene, mut app, 1, .Failed("Value refused."))
+    finish(mut scene, mut app, 2, .Failed("Name refused."))
+    private_first_request(app, 3, "next-private")
+    finish(mut scene, mut app, 3, .Saved)
+    assert speaks(scene, app, "variable-error", "Value refused.") && speaks(scene, app, "value-1", "new")
+    assert speaks(scene, app, "variable-error", "Name refused.") && speaks(scene, app, "name-2", "LAST")
+    submit_field(mut scene, mut app, "value-1", "old")
+    assert app.sent.len() == 4 && !speaks(scene, app, "variable-error", "Value refused.")
+    assert speaks(scene, app, "variable-error", "Name refused.")
+    if retry {
+        submit_field(mut scene, mut app, "value-1", "other")
+        assert provider_config(app, 4).body is .SaveProviderConfig { config } &&
+            config.variables[1].value == .Some("other") && config.variables[2].name == "LAST"
+        finish(mut scene, mut app, 4, .Saved)
+    } else {
+        submit_field(mut scene, mut app, "name-2", "THIRD")
+        assert app.sent.len() == 4
+    }
+    assert id_of(app, "variable-error").is_none()
+    revisit(mut scene, mut app, .Page)
+    let expected = if retry { "LAST" } else { "THIRD" }
+    assert speaks(scene, app, "name-2", expected)
+}
+
+test "a reversal releases only its own warning while another row awaits confirmation" {
+    two_held_reasons(true)
+    two_held_reasons(false)
+}

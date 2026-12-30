@@ -81,7 +81,7 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
             held.push(row.id)
             item = agent.lists.variables[j].clone()
         } else if locked_ticket(row) != NO_WRITE || adjacent ||
-            ((row.refusal is .Some(_) || masked_draft) && !row.dirty) {
+            ((row.refusal is .Held(_) || masked_draft) && !row.dirty) {
             // A sibling can confirm a pending plain edit without confirming the refused flag.
             if pending_plain(save, row.id, mut sent) is .Some(plain) {
                 item = move plain
@@ -143,7 +143,7 @@ priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool,
     for i in 0..form.variables.len() {
         if locked_ticket(form.variables[i]) != ticket { continue }
         form.variables[i].replacement = PrivateSubmission {}
-        form.variables[i].refusal = if saved { .None } else { .Some(PRIVATE_REFUSAL) }
+        form.variables[i].refusal = if saved { .None } else { .Held(PRIVATE_REFUSAL) }
         if form.relabel == .Some(i) {
             let at = row_at(profile.variables, form.variables[i].id)
             form.relabel_saved = saved && at is .Some(j) && agent.lists.variables[j].redacted
@@ -171,8 +171,11 @@ priv fn compare_variable(prior: raktar_view.VariableField, current: raktar_view.
 
 priv fn variable_delta(s: Settings, index: u64, view: ProviderSnapshot, id: u64, draft: Option<u64>) -> VariableDelta {
     let source = submitted_variable(s, index, view, id)
-    let .Some(i) = draft else { return VariableDelta { presence: view.held.contains(id) || source is .Some(_) } }
-    let .Some(prior) = source else { return VariableDelta { presence: true } }
+    let .Some(i) = draft else {
+        let present = source is .Present(_) || (source is .Missing && view.held.contains(id))
+        return VariableDelta { presence: present }
+    }
+    let .Present(prior) = source else { return VariableDelta { presence: true } }
     let item = s.form.lists.variables[i]
     if prior.replacement != NO_WRITE && prior.replacement == locked_ticket(s.form.variables[i]) {
         return VariableDelta { name: prior.item.name != item.name }
@@ -193,11 +196,13 @@ priv fn blocked_changes(mut s: Settings) -> bool {
         let value = delta.value && row.failed_fields.value == NO_WRITE
         let flag = delta.sensitive && row.failed_fields.sensitive == NO_WRITE
         let toggle = row.sensitivity_changed && (delta.presence || delta.sensitive)
+        let canceled = row.refusal is .Carried(_) && !has_field_tickets(row.field_tickets)
         s.form.variables[i].name_changed = delta.presence || name
         s.form.variables[i].value_changed = delta.presence || value
         s.form.variables[i].sensitivity_changed = toggle
         s.form.variables[i].dirty = delta.presence || name || value || flag
         if s.form.variables[i].dirty { changed = true }
+        else if canceled { release_refusal(mut s.form, i) }
     }
     for id in s.form.removed_variables {
         if variable_delta(s, index, view, id, .None).presence { return true }

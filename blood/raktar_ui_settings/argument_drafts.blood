@@ -1,8 +1,11 @@
 namespace raktar_ui_settings
 
-// Only text entered on this visit can become an explicit plain replacement.
+// The switch changes how to save a replacement. Its origin stays with the value for this visit.
 @derive(Copy, Eq)
-priv enum ValueOrigin { Inherited, Typed, Converted }
+priv enum ValueOrigin { Inherited, Replacement }
+
+// Another save can carry a refused plain edit. It must omit a refused switch or private write.
+priv enum RowRefusal { None, Carried(str), Held(str) }
 
 // The local submission owns its private text. Pending server snapshots contain only redacted values.
 priv struct PrivateSubmission {
@@ -22,7 +25,7 @@ priv struct RowDraft {
     reference: bool = false,
     replacement: PrivateSubmission = PrivateSubmission {},
     origin: ValueOrigin = .Inherited,
-    refusal: Option<str> = .None,
+    refusal: RowRefusal = .None,
     field_tickets: FieldTickets = FieldTickets {},
     failed_fields: FieldTickets = FieldTickets {},
     retrying: bool = false,

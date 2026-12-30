@@ -1,0 +1,309 @@
+namespace raktar_server
+
+priv fn legacy_access_records(view_: raktar_sessions.AccessSnapshot)
+    -> raktar_streams.AccessSnapshot fails { raktar_wire.ErrorPayload } {
+    raktar_streams.AccessSnapshot {
+        invitations: decode<Vec<raktar_streams.AccessInvitation>>(std.json.encode(view_.invitations))?,
+        sessions: decode<Vec<raktar_streams.AccessSession>>(std.json.encode(view_.sessions))?,
+    }
+}
+
+priv fn legacy_record_for(owner: str, entry: raktar_sessions.SessionRecord)
+    -> raktar_streams.AccessSession fails { raktar_wire.ErrorPayload } {
+    let session = decode<raktar_streams.AccessSession>(std.json.encode(entry))?
+    session.current = owner == session.access_session_id
+    session
+}
+
+priv fn legacy_access_update(owner: str, change: raktar_sessions.AccessChange)
+    -> raktar_streams.AccessChange fails { raktar_wire.ErrorPayload } {
+    match change {
+        .InvitationAdded(row) => .AddInvitation(decode<raktar_streams.AccessInvitation>(std.json.encode(row))?),
+        .InvitationRemoved(id) => .RemoveInvitation(id.clone()),
+        .SessionAdded(row) => .AddSession(legacy_record_for(owner, row)?),
+        .SessionChanged(row) => .ChangeSession(legacy_record_for(owner, row)?),
+        .SessionRemoved(id) => .RemoveSession(id.clone()),
+    }
+}
+
+priv fn assert_same_error(actual: raktar_wire.ErrorPayload, expected: raktar_wire.ErrorPayload) {
+    assert actual.tag == expected.tag
+    assert actual.message == expected.message
+    assert actual.details.required_scope == expected.details.required_scope
+    assert actual.details.reason == expected.details.reason
+    assert actual.details.supported_version == expected.details.supported_version
+    assert actual.encode() == expected.encode()
+}
+
+priv fn assert_both_invalid<T>(
+    actual: Result<T, raktar_wire.ErrorPayload>, expected: Result<T, raktar_wire.ErrorPayload>,
+) {
+    let .Err(a) = actual else { assert false; return }
+    let .Err(b) = expected else { assert false; return }
+    assert a.tag == .InvalidRequest
+    assert_same_error(a, b)
+}
+
+priv fn assert_same_invitation(actual: raktar_streams.AccessInvitation, expected: raktar_streams.AccessInvitation) {
+    assert actual.invitation_id == expected.invitation_id
+    assert actual.label == expected.label
+    assert actual.scopes == expected.scopes
+    assert actual.created_at == expected.created_at
+    assert actual.expires_at == expected.expires_at
+    assert std.json.encode(actual) == std.json.encode(expected)
+}
+
+priv fn assert_same_session(actual: raktar_streams.AccessSession, expected: raktar_streams.AccessSession) {
+    assert actual.access_session_id == expected.access_session_id
+    assert actual.kind == expected.kind
+    assert actual.label == expected.label
+    assert actual.device_kind == expected.device_kind
+    assert actual.operating_system == expected.operating_system
+    assert actual.ip_address == expected.ip_address
+    assert actual.scopes == expected.scopes
+    assert actual.connected == expected.connected
+    assert actual.last_connected_at == expected.last_connected_at
+    assert actual.current == expected.current
+    assert actual.issued_at == expected.issued_at
+    assert actual.expires_at == expected.expires_at
+    assert std.json.encode(actual) == std.json.encode(expected)
+}
+
+priv fn assert_same_snapshot(actual: raktar_streams.AccessSnapshot, expected: raktar_streams.AccessSnapshot) {
+    assert actual.invitations.len() == expected.invitations.len()
+    for i in 0..actual.invitations.len() {
+        assert_same_invitation(actual.invitations[i], expected.invitations[i])
+    }
+    assert actual.sessions.len() == expected.sessions.len()
+    for i in 0..actual.sessions.len() {
+        assert_same_session(actual.sessions[i], expected.sessions[i])
+    }
+}
+
+priv fn assert_same_change(actual: raktar_streams.AccessChange, expected: raktar_streams.AccessChange) {
+    match actual {
+        .AddInvitation(a) => {
+            let .AddInvitation(b) = expected else { assert false; return }
+            assert_same_invitation(a, b)
+        },
+        .RemoveInvitation(a) => assert expected is .RemoveInvitation(b) && a == b,
+        .AddSession(a) => {
+            let .AddSession(b) = expected else { assert false; return }
+            assert_same_session(a, b)
+        },
+        .ChangeSession(a) => {
+            let .ChangeSession(b) = expected else { assert false; return }
+            assert_same_session(a, b)
+        },
+        .RemoveSession(a) => assert expected is .RemoveSession(b) && a == b,
+    }
+}
+
+priv fn full_scopes() -> Vec<raktar_wire.Scope> {
+    [.StateRead, .StateOperate, .SettingsUpdate, .ProvidersConfigure, .FilesRead, .SessionsRead, .SessionsManage]
+}
+
+priv fn sample_invitations() -> Vec<raktar_sessions.InvitationRecord> {
+    [
+        raktar_sessions.InvitationRecord {
+            invitation_id: "inv-min", label: .None, scopes: [], created_at: 0, expires_at: 0,
+        },
+        raktar_sessions.InvitationRecord {
+            invitation_id: "inv-empty-label", label: .Some(""), scopes: [.StateRead], created_at: -5, expires_at: 300,
+        },
+        raktar_sessions.InvitationRecord {
+            invitation_id: "inv-full", label: .Some("Desk \"A\" \\ \u{200d}"), scopes: full_scopes(),
+            created_at: 1_700_000_000, expires_at: 1_700_000_300,
+        },
+    ]
+}
+
+priv fn sample_sessions() -> Vec<raktar_sessions.SessionRecord> {
+    [
+        raktar_sessions.SessionRecord {
+            access_session_id: "local-1", kind: "local desktop session", label: .None, device_kind: .Desktop,
+            operating_system: .None, ip_address: .None, scopes: full_scopes(), connected: true,
+            last_connected_at: .None, current: true, issued_at: 1_700_000_000, expires_at: 1_700_086_400,
+        },
+        raktar_sessions.SessionRecord {
+            access_session_id: "remote-mobile", kind: "remote session", label: .Some("Phone \"1\" \\ \u{200d}"),
+            device_kind: .Mobile, operating_system: .Some("Android 15"), ip_address: .Some("192.0.2.10"),
+            scopes: [.StateRead, .SessionsRead], connected: false, last_connected_at: .Some(1_700_000_005),
+            current: false, issued_at: 1_700_000_001, expires_at: 1_702_592_001,
+        },
+        raktar_sessions.SessionRecord {
+            access_session_id: "remote-tablet", kind: "remote session", label: .Some(""), device_kind: .Tablet,
+            operating_system: .Some(""), ip_address: .Some(""), scopes: [], connected: true,
+            last_connected_at: .Some(0), current: true, issued_at: 0, expires_at: 1,
+        },
+        raktar_sessions.SessionRecord {
+            access_session_id: "remote-bot", kind: "remote session", label: .Some("CI Bot"), device_kind: .Bot,
+            operating_system: .Some("Linux"), ip_address: .Some("2001:db8::1"), scopes: [.StateOperate],
+            connected: false, last_connected_at: .Some(-1), current: false, issued_at: -10, expires_at: 9_000_000_000,
+        },
+        raktar_sessions.SessionRecord {
+            access_session_id: "local-other", kind: "local desktop session", label: .None, device_kind: .Unknown,
+            operating_system: .None, ip_address: .None, scopes: [.SessionsRead], connected: false,
+            last_connected_at: .None, current: false, issued_at: 50, expires_at: 100,
+        },
+    ]
+}
+
+priv fn assert_public_wire_frame(frame: str) {
+    for forbidden in [
+        "invitation_code", "session_token", "pass", "proof_token",
+        "possession_key", "digest", "jkt", "open_socket_count",
+    ] {
+        assert !frame.contains(forbidden)
+    }
+}
+
+priv fn access_frame() -> raktar_wire.Envelope {
+    raktar_wire.Envelope { kind: .Subscribe, name: "access", id: .Some("a"), payload: "{}" }
+}
+
+priv fn drain_socket(mut socket: raktar_streams.SocketStreams) -> Vec<str> fails { raktar_wire.ErrorPayload } {
+    let frames: Vec<str> = []
+    loop {
+        let .Some(frame) = socket.take()? else { break }
+        frames.push(frame)
+    }
+    frames
+}
+
+priv fn subscriptions_source() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if (try std.sys.Fs.stat("raktar_server/subscriptions.blood")).is_ok() {
+        return std.sys.Fs.read_text("raktar_server/subscriptions.blood")?
+    }
+    std.sys.Fs.read_text("subscriptions.blood")?
+}
+
+test "access records match legacy JSON mapping across empty populated and edge states" {
+    let empty = raktar_sessions.AccessSnapshot { revision: 1, invitations: [], sessions: [] }
+    let empty_direct = access_records(empty)?
+    let empty_legacy = legacy_access_records(empty)?
+    assert_same_snapshot(empty_direct, empty_legacy)
+
+    let populated = raktar_sessions.AccessSnapshot {
+        revision: 7, invitations: sample_invitations(), sessions: sample_sessions(),
+    }
+    let direct = access_records(populated)?
+    let legacy = legacy_access_records(populated)?
+    assert_same_snapshot(direct, legacy)
+
+    let direct_socket = raktar_streams.SocketStreams.new()
+    let legacy_socket = raktar_streams.SocketStreams.new()
+    direct_socket.subscribe_access(access_frame(), [.SessionsRead], "snap-1", direct)?
+    legacy_socket.subscribe_access(access_frame(), [.SessionsRead], "snap-1", legacy)?
+    let direct_frames = drain_socket(mut direct_socket)?
+    let legacy_frames = drain_socket(mut legacy_socket)?
+    assert direct_frames == legacy_frames && direct_frames.len() == 1
+    assert_public_wire_frame(direct_frames[0])
+}
+
+test "access updates and owner current flags match legacy JSON mapping for all variants" {
+    let invitations = sample_invitations()
+    let sessions = sample_sessions()
+    let remote = sessions[1]
+    assert !remote.current
+    assert_same_session(record_for("remote-mobile", remote)?, legacy_record_for("remote-mobile", remote)?)
+    assert record_for("remote-mobile", remote)?.current
+    assert record_for("local-1", sessions[0])?.current
+    assert !record_for("other-owner", sessions[0])?.current
+
+    let changes: Vec<raktar_sessions.AccessChange> = [
+        .InvitationAdded(invitations[0].clone()),
+        .InvitationAdded(invitations[2].clone()),
+        .InvitationRemoved("inv-min"),
+        .InvitationRemoved(""),
+        .SessionAdded(sessions[0].clone()),
+        .SessionAdded(sessions[1].clone()),
+        .SessionChanged(sessions[2].clone()),
+        .SessionChanged(sessions[3].clone()),
+        .SessionRemoved("remote-bot"),
+        .SessionRemoved(""),
+    ]
+    let direct_socket = raktar_streams.SocketStreams.new()
+    let legacy_socket = raktar_streams.SocketStreams.new()
+    let initial = raktar_sessions.AccessSnapshot { revision: 1, invitations: [], sessions: [] }
+    direct_socket.subscribe_access(access_frame(), [.SessionsRead], "snap-2", access_records(initial)?)?
+    legacy_socket.subscribe_access(access_frame(), [.SessionsRead], "snap-2", legacy_access_records(initial)?)?
+    for owner in ["local-1", "remote-mobile", "remote-tablet", "absent"] {
+        for change in changes {
+            let direct = access_update(owner, change)?
+            let legacy = legacy_access_update(owner, change)?
+            assert_same_change(direct, legacy)
+            direct_socket.update_access("a", direct)?
+            legacy_socket.update_access("a", legacy)?
+        }
+    }
+    let direct_frames = drain_socket(mut direct_socket)?
+    let legacy_frames = drain_socket(mut legacy_socket)?
+    assert direct_frames == legacy_frames && direct_frames.len() == 41
+    for frame in direct_frames { assert_public_wire_frame(frame) }
+}
+
+test "invalid session kinds produce the same InvalidRequest error as legacy JSON decoding" {
+    let base = sample_sessions()[0]
+    for bad_kind in [
+        "", "desktop", "local", "LocalDesktop", "remote", "Remote",
+        "LOCAL DESKTOP SESSION", "local desktop session ", " remote session", "unknown",
+    ] {
+        let bad = raktar_sessions.SessionRecord { kind: bad_kind.clone(), ..base.clone() }
+        assert_both_invalid(try record_for("local-1", bad), try legacy_record_for("local-1", bad))
+        assert_both_invalid(
+            try access_update("local-1", .SessionAdded(bad.clone())),
+            try legacy_access_update("local-1", .SessionAdded(bad.clone())),
+        )
+        assert_both_invalid(
+            try access_update("local-1", .SessionChanged(bad.clone())),
+            try legacy_access_update("local-1", .SessionChanged(bad.clone())),
+        )
+        let mixed = raktar_sessions.AccessSnapshot {
+            revision: 3, invitations: sample_invitations(), sessions: [base.clone(), bad],
+        }
+        assert_both_invalid(try access_records(mixed), try legacy_access_records(mixed))
+    }
+}
+
+test "access mapping paths perform zero intermediate JSON round-trips" {
+    provide { std.sys.SystemFs } {
+        let source = subscriptions_source()?
+        assert source.contains("priv fn access_invitation(")
+        assert source.contains("priv fn session_kind(")
+        assert source.contains("priv fn access_session(")
+        assert source.contains("priv fn access_records(")
+        assert source.contains("priv fn record_for(")
+        assert source.contains("priv fn access_update(")
+        assert !source.contains("std.json")
+        assert !source.contains("decode<")
+    }
+    let invitations: Vec<raktar_sessions.InvitationRecord> = []
+    let sessions: Vec<raktar_sessions.SessionRecord> = []
+    for i in 0u64..64 {
+        invitations.push(raktar_sessions.InvitationRecord {
+            invitation_id: "inv-$i", label: if i % 2 == 0 { .Some("Label $i") } else { .None },
+            scopes: [.StateRead, .SessionsRead], created_at: i.to_i64(), expires_at: i.to_i64() + 300,
+        })
+        sessions.push(raktar_sessions.SessionRecord {
+            access_session_id: "sess-$i",
+            kind: if i % 2 == 0 { "local desktop session" } else { "remote session" },
+            label: if i % 3 == 0 { .Some("Client $i") } else { .None },
+            device_kind: if i % 2 == 0 { .Desktop } else { .Mobile },
+            operating_system: .Some("Linux"), ip_address: .Some("127.0.0.1"),
+            scopes: [.SessionsRead], connected: i % 2 == 0,
+            last_connected_at: if i % 2 == 0 { .None } else { .Some(i.to_i64()) },
+            current: i == 0, issued_at: i.to_i64(), expires_at: i.to_i64() + 3_600,
+        })
+    }
+    let bulk = raktar_sessions.AccessSnapshot { revision: 64, invitations, sessions }
+    let mapped = access_records(bulk)?
+    assert_same_snapshot(mapped, legacy_access_records(bulk)?)
+    for i in 0u64..64 {
+        assert mapped.invitations[i].invitation_id == "inv-$i"
+        assert mapped.sessions[i].access_session_id == "sess-$i"
+        assert mapped.sessions[i].current == (i == 0)
+        let added = access_update("sess-7", .SessionChanged(bulk.sessions[i].clone()))?
+        assert_same_change(added, legacy_access_update("sess-7", .SessionChanged(bulk.sessions[i].clone()))?)
+    }
+}

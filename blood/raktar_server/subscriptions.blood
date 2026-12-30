@@ -63,25 +63,61 @@ priv fn handle_frame(mut service: Service, client_id: u64, text: str) -> Reply n
     Reply { close: true }
 }
 
+priv const LOCAL_SESSION_KIND: str = "local desktop session"
+priv const REMOTE_SESSION_KIND: str = "remote session"
+
+priv fn access_invitation(row: raktar_sessions.InvitationRecord) -> raktar_streams.AccessInvitation {
+    raktar_streams.AccessInvitation {
+        invitation_id: row.invitation_id.clone(),
+        label: row.label.clone(),
+        scopes: row.scopes.clone(),
+        created_at: row.created_at,
+        expires_at: row.expires_at,
+    }
+}
+
+priv fn session_kind(kind: str) -> raktar_streams.SessionKind fails { raktar_wire.ErrorPayload } {
+    if kind == LOCAL_SESSION_KIND { .LocalDesktop }
+    else if kind == REMOTE_SESSION_KIND { .Remote }
+    else { fail invalid() }
+}
+
+priv fn access_session(entry: raktar_sessions.SessionRecord, current: bool)
+    -> raktar_streams.AccessSession fails { raktar_wire.ErrorPayload } {
+    raktar_streams.AccessSession {
+        access_session_id: entry.access_session_id.clone(),
+        kind: session_kind(entry.kind)?,
+        label: entry.label.clone(),
+        device_kind: .Some(entry.device_kind),
+        operating_system: entry.operating_system.clone(),
+        ip_address: entry.ip_address.clone(),
+        scopes: entry.scopes.clone(),
+        connected: entry.connected,
+        last_connected_at: entry.last_connected_at,
+        current,
+        issued_at: entry.issued_at,
+        expires_at: entry.expires_at,
+    }
+}
+
 priv fn access_records(view_: raktar_sessions.AccessSnapshot)
     -> raktar_streams.AccessSnapshot fails { raktar_wire.ErrorPayload } {
-    raktar_streams.AccessSnapshot {
-        invitations: decode<Vec<raktar_streams.AccessInvitation>>(std.json.encode(view_.invitations))?,
-        sessions: decode<Vec<raktar_streams.AccessSession>>(std.json.encode(view_.sessions))?,
-    }
+    let invitations: Vec<raktar_streams.AccessInvitation> = Vec.with_capacity(view_.invitations.len())
+    for row in view_.invitations { invitations.push(access_invitation(row)) }
+    let sessions: Vec<raktar_streams.AccessSession> = Vec.with_capacity(view_.sessions.len())
+    for entry in view_.sessions { sessions.push(access_session(entry, entry.current)?) }
+    raktar_streams.AccessSnapshot { invitations, sessions }
 }
 
 priv fn record_for(owner: str, entry: raktar_sessions.SessionRecord)
     -> raktar_streams.AccessSession fails { raktar_wire.ErrorPayload } {
-    let session = decode<raktar_streams.AccessSession>(std.json.encode(entry))?
-    session.current = owner == session.access_session_id
-    session
+    access_session(entry, owner == entry.access_session_id)?
 }
 
 priv fn access_update(owner: str, change: raktar_sessions.AccessChange)
     -> raktar_streams.AccessChange fails { raktar_wire.ErrorPayload } {
     match change {
-        .InvitationAdded(row) => .AddInvitation(decode<raktar_streams.AccessInvitation>(std.json.encode(row))?),
+        .InvitationAdded(row) => .AddInvitation(access_invitation(row)),
         .InvitationRemoved(id) => .RemoveInvitation(id.clone()),
         .SessionAdded(row) => .AddSession(record_for(owner, row)?),
         .SessionChanged(row) => .ChangeSession(record_for(owner, row)?),

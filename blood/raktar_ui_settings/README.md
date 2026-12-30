@@ -56,6 +56,8 @@ The form keeps one ordered draft for the selected environment.
 Enter, a change of focus or Close submits changed text.
 A switch, addition or removal also submits its change.
 A new argument holds an empty string until the user enters text.
+After a save, the form uses the trimmed executable and display name.
+The provider heading shows the confirmed display name or the default name.
 
 Each environment, provider and profile generation can have one save in progress.
 While it runs, the form keeps later changes together.
@@ -69,6 +71,8 @@ The screen keeps the remaining changes with that request until the reply.
 This also applies when the user changes pages or environments.
 A new visit starts without the earlier draft and its warnings.
 A late failure still gives a notice.
+A newer server value keeps its place without an earlier list warning.
+The screen checks the final variable names together so two rows can exchange names.
 
 A refusal restores the confirmed switch, display name or executable.
 During the visit, the form keeps unsaved list edits and marks each affected list with a reason.
@@ -112,7 +116,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 725 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 745 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

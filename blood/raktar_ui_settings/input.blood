@@ -69,7 +69,7 @@ priv fn over_notice<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id, x: f32,
 }
 
 priv fn Settings.outside<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id, x: f32, y: f32) -> bool {
-    if y < WINDOW_STRIP || !s.modal.open { return false }
+    if !s.modal.open || x < 0.0 || x >= scene.vp().w || y < WINDOW_STRIP || y >= scene.vp().h { return false }
     let .Some(panel) = scene.rect_of(panel_id(root)) else { return false }
     !contains_point(panel, x, y) && !over_notice(s, scene, root, x, y)
 }
@@ -181,6 +181,10 @@ pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.I
         s.pointer = Pointer { down: true, outside, revision: s.revision }
         if outside { return .Some(.Ignore) }
         pressed_control(mut s, scene, root, x, y)
+    }
+    if input is .Move { x, y } && s.pointer.down && s.pointer.outside {
+        if !s.outside(scene, root, x, y) { s.pointer.moved = true }
+        return .Some(.Ignore)
     }
     if input is .Up { x, y } && s.pointer.down {
         let outside = s.pointer.outside

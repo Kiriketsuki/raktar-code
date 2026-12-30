@@ -13,16 +13,18 @@ priv fn Settings.check_title(s: Settings, server: Server) -> str {
     "Check again · $minutes min ago"
 }
 
+priv fn agent_heading(name: str) -> str {
+    if name.is_empty() { "Local agent" } else { name.clone() }
+}
+
 priv fn record_rows(mut rows: Vec<Row>, agent: Agent) {
     let .Some(record) = agent.record else {
-        let name = if agent.display_name.is_empty() { "Local agent" } else { agent.display_name.clone() }
-        rows.push(heading("agent-name", name))
+        rows.push(heading("agent-name", agent_heading(agent.display_name)))
         let state = if !agent.enabled { "Disabled" } else if agent.checking { "Checking" } else { "No check result" }
         rows.push(note("status", state))
         return
     }
-    let name = if record.name.is_empty() { "Local agent" } else { record.name.clone() }
-    rows.push(heading("agent-name", name))
+    rows.push(heading("agent-name", agent_heading(record.name)))
     let (status, tone): (str, raktar_ui_base.Tone) = match record.status {
         .Disabled => ("Disabled", .Neutral),
         .Ready => ("Ready", .Success),

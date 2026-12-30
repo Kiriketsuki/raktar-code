@@ -97,12 +97,21 @@ priv fn replace_profiles(mut s: Settings, move next: Vec<Server>) {
     s.servers = move next
 }
 
+priv fn confirm_display_name(mut agent: Agent, name: str) {
+    agent.display_name = provider_text(name)
+    if agent.record is .Some(current) {
+        let record = current.clone()
+        record.name = agent_heading(agent.display_name)
+        agent.record = .Some(move record)
+    }
+}
+
 priv fn accept_config(mut s: Settings, index: u64, call: Pending, save: ProviderSave) {
     let profile = s.profiles[index].clone()
     let agent = s.servers[index].agent.clone()
     if save.parts.enabled && profile.enabled <= save.sent_rev { agent.enabled = save.enabled }
-    if save.parts.name && profile.name <= save.sent_rev { agent.display_name = save.display_name.clone() }
-    if save.parts.path && profile.path <= save.sent_rev { agent.executable = save.executable.clone() }
+    if save.parts.name && profile.name <= save.sent_rev { confirm_display_name(mut agent, save.display_name) }
+    if save.parts.path && profile.path <= save.sent_rev { agent.executable = provider_text(save.executable) }
     if save.parts.arguments { apply_arguments(mut agent.lists, mut profile, save) }
     if save.parts.variables {
         apply_variables(mut agent.lists, mut profile, save)

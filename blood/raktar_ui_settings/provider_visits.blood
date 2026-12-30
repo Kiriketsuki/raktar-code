@@ -159,6 +159,39 @@ priv fn close_removals(mut form: ProviderForm, changes: ClosingChanges) {
     }
 }
 
+// Reserve names together so a swap never collides with a name that another row vacates.
+priv fn close_variable_names(mut form: ProviderForm, changes: ClosingChanges) {
+    if changes.variables.is_empty() { return }
+    let names: Vec<str> = []
+    let held: Vec<str> = []
+    for i in 0..form.variables.len() {
+        let stored = form.lists.variables[i]
+        let name = stored.name.clone()
+        for edit in changes.variables {
+            if edit.id != form.variables[i].id || !edit.name { continue }
+            if !stored.redacted || edit.replacement { name = edit.item.name.clone() }
+            break
+        }
+        if name == stored.name || names.contains(name) {
+            name = stored.name.clone()
+            held.push(name.clone())
+        }
+        names.push(move name)
+    }
+    // A competing server row can prevent an entire chain from moving.
+    let at: u64 = 0
+    while at < held.len() {
+        for i in 0..names.len() {
+            let original = form.lists.variables[i].name
+            if names[i] == original || names[i] != held[at] { continue }
+            names[i] = original.clone()
+            held.push(original.clone())
+        }
+        at += 1
+    }
+    for i in 0..names.len() { form.lists.variables[i].name = names[i].clone() }
+}
+
 priv fn close_variable(mut form: ProviderForm, edit: ClosingVariable, mut next_row: u64) {
     let at = draft_index(form.variables, edit.id)
     let item = edit.item.clone()
@@ -237,6 +270,7 @@ priv fn close_changes(mut form: ProviderForm, changes: ClosingChanges, profile: 
     }
     close_removals(mut form, changes)
     close_arguments(mut form, changes, profile)
+    close_variable_names(mut form, changes)
     for edit in changes.variables {
         if changes.removed.contains(edit.id) || profile.retired.contains(edit.id) { continue }
         close_variable(mut form, edit, mut next_row)

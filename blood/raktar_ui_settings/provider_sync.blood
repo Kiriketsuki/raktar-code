@@ -91,22 +91,13 @@ priv fn settle_lists(mut form: ProviderForm, save: ProviderSave, error: Option<s
     }
 }
 
-priv fn reportable_change(save: ProviderSave, profile: ProfileRevision) -> bool {
-    if save.private_rows.is_empty() || !save.variables.removed.is_empty() { return true }
-    if save.parts.enabled || save.parts.name || save.parts.path || save.parts.arguments { return true }
-    for id in save.variables.edited {
-        if row_is_current(profile.variables, profile.retired, id, save.sent_rev) { return true }
-    }
-    false
-}
-
 priv fn provider_reply(mut s: Settings, mut out: Vec<Request>, call: Pending, save: ProviderSave, result: Outcome) {
     let .Some(i) = index_of(s, call.target) else { return }
     if !same_destination(s, i, save) { return }
-    let closed = call.ticket <= s.closed_through || call.visit != s.visit
     let error: Option<str> = .None
     if result is .Saved { accept_config(mut s, i, call, save) }
-    else if result is .Failed(reason) && (closed || reportable_change(save, s.profiles[i])) {
+    else if result is .Failed(reason) {
+        // A newer row can retire the list warning. The failed request still needs a notice.
         error = .Some(report_refusal(mut s, i, call, save, reason))
     }
     let current = s.modal.open && s.modal.page == .Providers && s.form.target == call.target

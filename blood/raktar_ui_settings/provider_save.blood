@@ -195,7 +195,7 @@ priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move s
         show_error(mut s, "Check the environment variable names.")
         return
     }
-    let name: Option<str> = if save.display_name.is_empty() { .None } else { .Some(save.display_name.clone()) }
+    let name: Option<str> = if provider_text(save.display_name).is_empty() { .None } else { .Some(save.display_name.clone()) }
     let command = raktar_view.ServerCommand {
         environment_id: server_id(server),
         body: .SaveProviderConfig { config: .{

@@ -69,7 +69,7 @@ pub fn Settings.sync_scroll<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root
         let nav = raktar_ui_base.measure_scroll(scene, list_area(nav_area(root)))
         let page = raktar_ui_base.measure_scroll(scene, list_area(page_area(root)))
         let scrolled = nav.offset != s.scroll.nav.offset || page.offset != s.scroll.page.offset
-        if s.pointer.down && s.pointer.control.is_none() && scrolled {
+        if s.pointer.down && !s.pointer.outside && s.pointer.control.is_none() && scrolled {
             s.pointer.moved = true
         }
         changed = changed || nav != s.scroll.nav || page != s.scroll.page
@@ -78,7 +78,7 @@ pub fn Settings.sync_scroll<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root
     }
     if s.confirming() {
         let dialog = raktar_ui_base.measure_scroll(scene, list_area(dialog_id(root)))
-        if s.pointer.down && s.pointer.control.is_none() && dialog.offset != s.scroll.dialog.offset {
+        if s.pointer.down && !s.pointer.outside && s.pointer.control.is_none() && dialog.offset != s.scroll.dialog.offset {
             s.pointer.moved = true
         }
         changed = changed || dialog != s.scroll.dialog

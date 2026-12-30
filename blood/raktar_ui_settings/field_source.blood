@@ -68,6 +68,8 @@ priv fn refresh_edit(mut s: Settings) {
             return
         }
         let current = row.value_changed && text == s.form.lists.variables[i].value
+        // A draft value can still be waiting for a valid name. Erasing it is a change.
+        if text.is_empty() && row.value_changed && row.replacement.ticket == NO_WRITE && !current { return }
         if text.is_empty() || current || (locked_ticket(row) != NO_WRITE && text == row.replacement.text) {
             s.form.input = .Restored
             if text.is_empty() { restore_plain_input(mut s, i) }

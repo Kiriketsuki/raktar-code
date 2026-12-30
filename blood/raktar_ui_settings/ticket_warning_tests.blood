@@ -214,7 +214,46 @@ test "two refusals keep separate reasons and never replay the masked text on a s
     masked_plain_result(false, false, true)
 }
 
+priv fn late_warning_after_close(queued: bool, quoted: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "rose-73")
+    if queued { set_maple_flag(mut scene, mut app, 1) }
+    set_maple_flag(mut scene, mut app, 0)
+    assert app.sent.len() == 2 && app.screen.deferred.is_empty() == !queued
+    hidden_orchid(scene, app)
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.open && app.sent.len() == 3
+    let message = if quoted { "Rejected rose-73." } else { "Plain refused." }
+    finish(mut scene, mut app, 0, .Failed(move message))
+    let notices = app.screen.notices()
+    assert notices.len() == 1 && !notices[0].message.contains("rose-73")
+    if quoted { assert notices[0].message == PRIVATE_REFUSAL && notices[0].copy is .None }
+    else { assert notices[0].message == "Plain refused." }
+    let id = notices[0].id.clone()
+    let announcements = app.screen.announcements()
+    assert !announcements.is_empty()
+    for line in announcements { assert !line.contains("rose-73") }
+    dispatch(mut app, .Notice(.Dismiss(move id)))
+    finish(mut scene, mut app, 1, .Saved)
+    if queued {
+        assert app.sent.len() == 4 && app.screen.deferred.is_empty()
+        finish(mut scene, mut app, 3, .Saved)
+    }
+    app.screen.open(opener(), composer(), .Some("local"))
+    redraw(mut scene, mut app)
+    hidden_orchid(scene, app)
+    assert speaks(scene, app, "value-0", "Stored") && id_of(app, "variable-error").is_none()
+}
+
 test "a refusal that quotes a value now marked sensitive cannot expose it in a warning" {
+    for queued in [false, true] {
+        late_warning_after_close(queued, false)
+        late_warning_after_close(queued, true)
+    }
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()

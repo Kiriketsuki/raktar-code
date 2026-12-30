@@ -324,8 +324,9 @@ priv fn restore_plain_value(mut s: Settings, i: u64) {
     let .Some(at) = position else { return }
     let item = base.lists.variables[at]
     if item.sensitive || item.redacted { return }
+    let refused = row.failed_fields.value != NO_WRITE
     s.form.lists.variables[i].value = item.value.clone()
-    if row.failed_fields.value != NO_WRITE {
+    if refused {
         release_value_ticket(mut s.form, i)
         release_refusal(mut s.form, i)
     }

@@ -283,6 +283,10 @@ priv fn contains_hidden_value(s: Settings, index: u64, save: ProviderSave, reaso
         for call in s.pending {
             if call.kind is .Provider(later) && later.private_rows.contains(id) { return true }
         }
+        // Closing the form releases its draft, but a queued private write still owns the value.
+        for queued in s.deferred {
+            if queued.edit.private_rows.contains(id) { return true }
+        }
     }
     false
 }

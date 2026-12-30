@@ -74,6 +74,7 @@ priv fn release_finished_replacements(mut s: Settings) {
         if ticket == NO_WRITE || owns_replacement(s, ticket, row.id) { continue }
         let latest = row.ticket == ticket && locked_ticket(row) == ticket
         let failed = row.failed_fields
+        let retain = retains_refused_value(row)
         s.form.variables[i].replacement = PrivateSubmission {}
         if !latest { continue }
         if s.form.relabel == .Some(i) {
@@ -84,7 +85,7 @@ priv fn release_finished_replacements(mut s: Settings) {
         s.form.variables[i].origin = .Inherited
         s.form.variables[i].field_tickets = failed
         s.form.variables[i].retrying = false
-        if !retains_refused_value(row) { s.form.lists.variables[i].value = "" }
+        if !retain { s.form.lists.variables[i].value = "" }
         changed = true
     }
     if changed && index_of(s, s.form.target) is .Some(index) { reconcile_form(mut s, index) }

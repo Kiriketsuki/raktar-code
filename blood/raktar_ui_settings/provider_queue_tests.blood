@@ -34,7 +34,7 @@ priv fn queued_sibling(flag: bool, enabled: bool, saved: bool) {
     assert provider_config(app, 2).body is .SaveProviderConfig { config: after } &&
         after.enabled != enabled && after.arguments == [""] &&
         provider_config(app, 1).body is .SaveProviderConfig { config: prior } && prior.variables == after.variables
-    if !saved { assert speaks(scene, app, "variable-error", "sensitive") }
+    if !saved { assert speaks(scene, app, "variable-error", "Refused.") }
 }
 
 test "saving the first private value blocks a sibling edit until the server confirms storage" {

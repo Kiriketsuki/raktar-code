@@ -31,6 +31,10 @@ priv fn empty_echo(saved: bool, echo_after_reply: bool) {
         assert speaks(scene, app, "variable-error", "sensitive")
     }
     if echo_after_reply { finish(mut scene, mut app, 0, .Saved) }
+    check_empty_echo(mut scene, mut app, saved)
+}
+
+priv fn check_empty_echo(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, saved: bool) {
     assert app.sent.len() == 3
     check_single_name(app, 2, "FIRST")
     let .SaveProviderConfig { config } = provider_config(app, 2).body else {

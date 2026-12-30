@@ -29,12 +29,13 @@ priv fn restore_after_refusal(how: LeaveVariable, before: bool, compact: bool) {
     if !before { finish(mut scene, mut app, 0, .Saved) }
     submit_field(mut scene, mut app, "name-0", "9BAD")
     if before { finish(mut scene, mut app, 0, .Saved) }
-    assert app.screen.form.variables_blocked && app.sent.len() == 2
+    assert app.screen.form.variables_blocked && speaks(scene, app, "invalid-0", "name")
     surviving_row(scene, app, "9BAD", "old", false)
-    refuse_first_removal(mut scene, mut app, "9BAD", "old")
-    assert speaks(scene, app, "invalid-0", "name") && app.screen.form.variables_blocked
+    if before { assert app.sent.len() == 1 }
+    else { refuse_first_removal(mut scene, mut app, "9BAD", "old") }
     edit(mut scene, mut app, "name-0", "SECOND")
     leave_variable(mut scene, mut app, how)
+    if before { refuse_first_removal(mut scene, mut app, "SECOND", "old") }
     assert !app.screen.form.variables_blocked && !waiting_save(app)
     assert app.sent.len() == 2 && app.screen.notices().is_empty()
     surviving_row(scene, app, "SECOND", "old", true)

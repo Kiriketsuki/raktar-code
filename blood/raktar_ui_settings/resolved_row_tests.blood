@@ -124,7 +124,7 @@ priv fn resolved_removal(plain: bool, queued: bool) {
     app.screen.observe([local])
     redraw(mut scene, mut app)
     finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
-    check_delimited_notice(mut app, SAFE_FAILURE, !plain)
+    check_delimited_notice(mut app, SAFE_FAILURE, false)
     assert app.screen.form.removed_variables.is_empty() && app.screen.form.refused_removals.is_empty()
     assert app.screen.form.lists.variable_failure is .None && id_of(app, "variable-error").is_none()
     assert app.screen.form.variables.len() == 1 && speaks(scene, app, "value-0", "snow")

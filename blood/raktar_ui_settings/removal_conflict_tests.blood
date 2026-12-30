@@ -183,11 +183,17 @@ priv fn stale_removal_reply(early: bool, saved: bool) {
     let app = fixture()
     let id = remove_orchid(mut scene, mut app)
     edit_flower(mut scene, mut app, "LILY", "snow")
-    check_remaining_variable(app, 1, "LILY", "snow")
-    if !early { refuse_orchid_removal(mut scene, mut app) }
+    assert app.sent.len() == 1 && waiting_save(app)
+    if !early {
+        refuse_orchid_removal(mut scene, mut app)
+        check_remaining_variable(app, 1, "LILY", "snow")
+    }
     app.screen.observe([carry_pair("outside")])
     redraw(mut scene, mut app)
-    if early { refuse_orchid_removal(mut scene, mut app) }
+    if early {
+        refuse_orchid_removal(mut scene, mut app)
+        saved_with_orchid(app, 1, "outside", false, "snow")
+    }
     orchid_conflict(scene, app, id, "outside", false)
     if saved { finish(mut scene, mut app, 1, .Saved) }
     else {

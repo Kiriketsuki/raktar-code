@@ -25,6 +25,10 @@ priv fn enter_path_press(key: str, reply_held: bool, earlier: bool = false) {
     let index = app.sent.len()
     let pad = if reply_held { std.text.from_scalar(0xFEFF) } else { " " }
     submit_field(mut scene, mut app, "executable", "${pad}path$pad")
+    if earlier {
+        assert app.sent.len() == 1 && waiting_save(app)
+        finish(mut scene, mut app, 0, .Saved)
+    }
     assert app.sent.len() == index + 1
     let id = id_of(app, key)
     let (x, y) = center(scene, id)
@@ -37,8 +41,11 @@ priv fn enter_path_press(key: str, reply_held: bool, earlier: bool = false) {
     let (after_x, after_y) = center(scene, id)
     assert after_x == x && after_y == y
     deliver(mut scene, mut app, .Up { x, y })
+    if !reply_held {
+        if key != "close" && key != "check" { assert app.sent.len() == index + 1 && waiting_save(app) }
+        finish(mut scene, mut app, index, .Saved)
+    }
     check_path_action(app, key, index + 1)
-    if !reply_held { finish(mut scene, mut app, index, .Saved) }
     if earlier { finish(mut scene, mut app, 0, .Saved) }
     assert app.sent.len() == index + 2
 }

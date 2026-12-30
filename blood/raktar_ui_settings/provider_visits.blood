@@ -52,7 +52,7 @@ priv fn keep_argument(mut changes: ClosingChanges, id: u64, text: str) {
 priv fn keep_variable(mut changes: ClosingChanges, form: ProviderForm, i: u64) {
     let row = form.variables[i]
     let next = ClosingVariable {
-        id: row.id, item: form.lists.variables[i].clone(), name: row.name_changed, value: row.value_changed,
+        id: row.id, item: form.lists.variables[i].clone(), name: row.name_changed, value: row.value_changed || (row.sensitivity_changed && row.field_tickets.value != NO_WRITE),
         flag: row.sensitivity_changed, replacement: row.origin == .Replacement, masked: masked_draft(row),
     }
     for j in 0..changes.variables.len() {
@@ -168,7 +168,7 @@ priv fn close_variable(mut form: ProviderForm, edit: ClosingVariable) {
     let row = RowDraft { id: edit.id, dirty: true, name_changed: edit.name,
         value_changed: edit.value, sensitivity_changed: edit.flag }
     if edit.replacement { row.origin = .Replacement }
-    if edit.masked { row.origin = .ReturnedPlain }
+    if edit.masked && !edit.replacement { row.origin = .ReturnedPlain }
     if at is .Some(i) {
         form.variables[i] = move row
         form.lists.variables[i] = move item
@@ -217,5 +217,6 @@ priv fn flush_closed(mut s: Settings, mut out: Vec<Request>, index: u64, changes
     close_changes(mut form, changes, profile)
     if form.changes == (Changes {}) { return }
     let save = save_from_form(form, s.servers[index].agent, profile, form.changes, s.next + 1)
-    send_provider(mut s, mut out, index, move save, changes.visit)
+    let masks = inherited_masks(s, index, save, form)
+    send_provider(mut s, mut out, index, move save, changes.visit, move masks)
 }

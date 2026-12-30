@@ -74,7 +74,23 @@ priv fn taken_name(source: Vec<RowSource>, current: Vec<raktar_view.VariableFiel
     false
 }
 
+priv fn submitted_variables(current: Vec<RowVersion>, sent: SentRows, revision: u64) -> Vec<RowVersion> {
+    let result: Vec<RowVersion> = []
+    for id in sent.ids {
+        let row = RowVersion { id, confirmed_rev: revision, accepted_seq: sent.ticket }
+        if row_at(current, id) is .Some(i) { row.edited_seq = current[i].edited_seq }
+        if sent.edited.contains(id) { row.edited_seq = sent.ticket }
+        result.push(row)
+    }
+    result
+}
+
 priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: ProfileRevision, save: ProviderSave) {
+    if profile.confirmed_rev == save.sent_rev {
+        profile.variables = submitted_variables(profile.variables, save.variables, save.sent_rev)
+        lists.variables = save.lists.variables.clone()
+        return
+    }
     let source = resolved_rows(profile.variables, profile.retired, save.variables, save.sent_rev)
     let rows: Vec<RowVersion> = []
     let items: Vec<raktar_view.VariableField> = []

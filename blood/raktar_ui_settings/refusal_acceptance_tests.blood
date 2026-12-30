@@ -19,7 +19,6 @@ priv fn carry_maple(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, fields
     } else {
         focus(mut scene, mut app, "add-argument")
         press(mut scene, mut app, .Enter)
-
     }
     if fields == .Name {
         submit_field(mut scene, mut app, "name-1", "TEMP")

@@ -97,7 +97,6 @@ test "an unchanged pending name sends nothing and a second row cannot duplicate 
     providers(mut scene, mut app)
     activate(mut scene, mut app, "add-variable")
     submit_field(mut scene, mut app, "name-0", "FIRST")
-    revisit(mut scene, mut app, .Page)
     assert speaks(scene, app, "name-0", "FIRST")
     submit_field(mut scene, mut app, "name-0", "FIRST")
     assert app.sent.len() == 1

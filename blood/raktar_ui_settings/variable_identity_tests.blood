@@ -37,6 +37,8 @@ priv fn source_collision(order: Vec<u64>, stored: bool, compact: bool, key: ui.K
     assert app.sent.len() == 1
     let plum = orchard_row(mut scene, mut app, "PLUM")
     submit_field(mut scene, mut app, "value-$plum", "chosen")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     check_fig_request(app, 1, stored, "chosen", "server-fig", "new-a")
     accept_visits(mut scene, mut app, 0, 1, first)
     check_fig_after_reopen(mut scene, mut app, stored, "chosen", "new-a")

@@ -273,7 +273,7 @@ priv fn conflicting_argument_removal(early: bool, action: ArgumentFollowup) {
     }
     let expected: Vec<str> = ["external", "last"]
     match action {
-        .Enable => { let _ = next_enable(mut scene, mut app) },
+        .Enable => { activate(mut scene, mut app, "enabled") },
         .Sibling => {
             submit_field(mut scene, mut app, "arg-1", "other")
             expected[1] = "other"
@@ -287,13 +287,14 @@ priv fn conflicting_argument_removal(early: bool, action: ArgumentFollowup) {
             expected = ["last"]
         },
     }
-    argument_snapshot(app, 1, expected)
-    finish(mut scene, mut app, 1, .Saved)
     if !early {
+        assert app.sent.len() == 1 && waiting_save(app)
         finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
         check_delimited_notice(mut app, SAFE_FAILURE, false)
         dismiss_one(mut scene, mut app)
     }
+    argument_snapshot(app, 1, expected)
+    finish(mut scene, mut app, 1, .Saved)
     let unresolved = action == .Enable || action == .Sibling
     argument_note(scene, app, unresolved)
     let check = next_enable(mut scene, mut app)

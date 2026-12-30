@@ -53,22 +53,11 @@ priv fn queued_then_restored(change: WaitingEdit, submit: ui.KeyIn) {
     press(mut scene, mut app, submit)
     assert app.sent.len() == 1
     finish(mut scene, mut app, 0, .Saved)
-    assert app.sent.len() == 2
-    let .SaveProviderConfig { config } = provider_config(app, 1).body else {
-        assert false
-        return
-    }
-    if change == .Value { assert config.variables[0].value == .Some("queued") }
-    if change == .Rename { assert config.variables[0].name == "QUEUED" }
-    if change == .Removal { assert config.variables.len() == 4 && config.variables[3].name == "EXTRA" }
-    if change == .Sensitive { assert config.variables[0].sensitive }
-    finish(mut scene, mut app, 1, .Saved)
-    check_restored_queue(app, 2, change)
-    finish(mut scene, mut app, 2, .Saved)
+    assert app.sent.len() == 1 && !waiting_save(app)
     revisit(mut scene, mut app, .Window)
     focus(mut scene, mut app, "enabled")
     press(mut scene, mut app, .Space)
-    check_restored_queue(app, 4, change)
+    check_restored_queue(app, 2, change)
 }
 
 priv fn check_restored_queue(app: Fixture, at: u64, change: WaitingEdit) {

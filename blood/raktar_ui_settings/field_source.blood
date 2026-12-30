@@ -34,21 +34,48 @@ priv fn retry_field(form: ProviderForm, field: Field) -> bool {
     }
 }
 
+priv fn submitting_field(form: ProviderForm, field: Field) -> bool {
+    match field {
+        .Argument(i) => form.arguments[i].ticket != NO_WRITE,
+        .Name(i) | .Value(i) => form.variables[i].ticket != NO_WRITE,
+        _ => false,
+    }
+}
+
+priv fn restore_plain_input(mut s: Settings, i: u64) {
+    let row = s.form.variables[i]
+    if row.dirty || row.ticket != NO_WRITE || has_field_tickets(row.failed_fields) { return }
+    let .Some(index) = index_of(s, s.form.target) else { return }
+    let .Some(j) = row_at(s.profiles[index].variables, row.id) else { return }
+    let incoming = s.servers[index].agent.lists.variables[j]
+    if incoming.sensitive { return }
+    s.form.lists.variables[i] = incoming.clone()
+    end_edit(mut s.form)
+}
+
 priv fn refresh_edit(mut s: Settings) {
     let .Some(field) = s.form.editing else { return }
     if s.form.input != .Changed { return }
     let text = if field is .Name(_) { provider_text(s.form.text.value) } else { s.form.text.value.clone() }
     if field is .Value(i) && s.variable_sensitive(i) {
         let row = s.form.variables[i]
-        if text.is_empty() || (locked_ticket(row) != NO_WRITE && text == row.replacement.text) {
+        let current = row.value_changed && text == s.form.lists.variables[i].value
+        if text.is_empty() || current || (locked_ticket(row) != NO_WRITE && text == row.replacement.text) {
             s.form.input = .Restored
+            if text.is_empty() { restore_plain_input(mut s, i) }
         }
         return
     }
     if retry_field(s.form, field) {
         // An absent argument is different from a present argument with empty text.
-        if confirmed_text(s, field) == .Some(text.clone()) { s.form.input = .Restored }
-    } else if text == field_value(s.form, field) { s.form.input = .Restored }
+        if confirmed_text(s, field) == .Some(text.clone()) {
+            s.form.input = .Restored
+            s.form.undo = true
+            return
+        }
+        if !submitting_field(s.form, field) { return }
+    }
+    if text == field_value(s.form, field) { s.form.input = .Restored }
 }
 
 priv fn undo_refused_field(mut s: Settings, field: Field) {
@@ -78,7 +105,7 @@ priv fn commit_variable(mut form: ProviderForm, i: u64, text: str, name: bool) {
         use_replacement(mut form, i)
         form.lists.variables[i].name = provider_text(text)
         form.variables[i].name_changed = true
-        form.variables[i].field_tickets.name = NO_WRITE
+        if form.variables[i].ticket == NO_WRITE { form.variables[i].field_tickets.name = NO_WRITE }
         form.variables[i].failed_fields.name = NO_WRITE
     } else {
         let item = form.lists.variables[i]
@@ -91,7 +118,9 @@ priv fn commit_variable(mut form: ProviderForm, i: u64, text: str, name: bool) {
         else if previous != .Replacement {
             form.variables[i].origin = if retry { .ReturnedPlain } else { .Inherited }
         }
+        let sent = form.variables[i].field_tickets.value
         release_value_ticket(mut form, i)
+        if form.variables[i].ticket == sent { form.variables[i].field_tickets.value = sent }
         form.variables[i].value_changed = true
     }
     form.variables[i].dirty = true
@@ -132,6 +161,15 @@ priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
     }
 }
 
+priv fn pending_value(s: Settings, index: u64, id: u64) -> Option<raktar_view.VariableField> {
+    let .Some(at) = active_save(s, index) else { return .None }
+    let call = s.pending[at]
+    let .Provider(save) = call.kind else { return .None }
+    if !same_visit(s, call) || !save.variables.edited.contains(id) { return .None }
+    let .Some(j) = submitted_index(save.variables.ids, id) else { return .None }
+    .Some(save.lists.variables[j].clone())
+}
+
 // A corrected name releases the other changes. An undo of every blocked field sends nothing.
 priv fn blocked_changes(mut s: Settings) -> bool {
     let .Some(index) = index_of(s, s.form.target) else { return false }
@@ -145,11 +183,11 @@ priv fn blocked_changes(mut s: Settings) -> bool {
             changed = true
             continue
         }
-        let prior = agent.lists.variables[at]
+        let prior = pending_value(s, index, row.id).unwrap_or(agent.lists.variables[at].clone())
         let item = s.form.lists.variables[i]
         let name = row.name_changed && item.name != prior.name
         let value = row.value_changed && (item.value != prior.value || item.redacted != prior.redacted)
-        let flag = row.sensitivity_changed && item.sensitive != prior.sensitive
+        let flag = row.sensitivity_changed && (item.sensitive != prior.sensitive || row.origin == .Replacement)
         s.form.variables[i].name_changed = name
         s.form.variables[i].value_changed = value
         s.form.variables[i].sensitivity_changed = flag
@@ -158,7 +196,12 @@ priv fn blocked_changes(mut s: Settings) -> bool {
         else { release_refusal(mut s.form, i) }
     }
     for id in s.form.removed_variables {
-        if !refused_removal(s.form, id) && row_at(profile.variables, id) is .Some(_) { return true }
+        if refused_removal(s.form, id) { continue }
+        if active_save(s, index) is .Some(at) && s.pending[at].kind is .Provider(save) &&
+            save.variables.removed.contains(id) && owns_removal(s.form.removal_actions, id, save.variables.ticket) {
+            continue
+        }
+        if row_at(profile.variables, id) is .Some(_) { return true }
     }
     changed
 }
@@ -167,11 +210,7 @@ priv fn write_variables(mut s: Settings, mut out: Vec<Request>) {
     let waiting = s.form.variables_blocked
     s.form.variables_blocked = !invalid_names(s).is_empty()
     if waiting || s.form.variables_blocked {
-        if active_change(s, .Variables) {
-            s.form.changes.variables = true
-        } else {
-            s.form.changes.variables = blocked_changes(mut s)
-        }
+        s.form.changes.variables = blocked_changes(mut s)
         if !s.form.changes.variables || s.form.variables_blocked { return }
     }
     write_agent(mut s, mut out, .Variables)

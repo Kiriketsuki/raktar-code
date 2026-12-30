@@ -53,7 +53,7 @@ priv fn protect_changed_row(stored: bool, early: bool, accepted: bool, settle: b
     let app = fixture()
     let id = start_queued_removal(mut scene, mut app, early)
     if !early && !settle { submit_field(mut scene, mut app, "name-0", "DAISY") }
-    app.screen.observe([changed_orchid("outside", stored)])
+    app.screen.observe([changed_orchid("outside", stored, "")])
     redraw(mut scene, mut app)
     if !early && settle { submit_field(mut scene, mut app, "name-0", "DAISY") }
     orchid_conflict(scene, app, id, "outside", stored)
@@ -169,7 +169,9 @@ priv fn deliberate_resolution(remove: bool, early: bool) {
     }
     if !early {
         assert app.sent.len() == 1
-        refuse_orchid_removal(mut scene, mut app)
+        finish(mut scene, mut app, 0, .Failed("Removal refused."))
+        assert app.screen.notices()[0].message == "Removal refused."
+        dismiss_one(mut scene, mut app)
     }
     if remove { check_remaining_variable(app, 1, "LILY", "cloud") }
     else { saved_with_orchid(app, 1, "choice", false, "cloud") }

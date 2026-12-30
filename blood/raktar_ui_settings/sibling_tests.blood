@@ -91,6 +91,8 @@ test "a newer profile wins a direct conflict with the same argument and variable
     press(mut scene, mut app, .Enter)
     edit(mut scene, mut app, "value-1", "submitted")
     press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     local.agent.lists.arguments = ["current"]
     local.agent.lists.variables[1].value = "current"
     app.screen.observe([local])

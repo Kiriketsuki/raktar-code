@@ -40,7 +40,7 @@ priv fn match_warning(value: str, reason: str, quoted: bool, early: bool, queued
     }
     if queued { set_maple_flag(mut scene, mut app, 1) }
     set_maple_flag(mut scene, mut app, 0)
-    assert !waiting_save(app) != queued
+    assert waiting_save(app) == (!early || queued)
     if !early { finish(mut scene, mut app, 0, .Failed(reason.clone())) }
     check_delimited_notice(mut app, reason, quoted)
     let expected = if quoted { PRIVATE_REFUSAL } else { reason.clone() }

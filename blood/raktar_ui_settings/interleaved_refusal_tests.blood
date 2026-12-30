@@ -30,7 +30,7 @@ priv fn check_held_failure(scene: ui.Scene<SettingsEvent>, app: Fixture, field: 
     masked_first(scene, app)
 }
 
-priv fn refuse_held_edit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, field: RefusedEdit) {
+priv fn refuse_held_edit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, field: RefusedEdit, private: bool = true) {
     let local = variable_pair()
     if field == .Flag { local.agent.lists.variables[1] = .{ name: "SECOND", sensitive: true } }
     app.screen.observe([local])
@@ -45,12 +45,16 @@ priv fn refuse_held_edit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, f
     assert app.sent.len() == 1 && waiting_save(app)
     finish(mut scene, mut app, 0, .Saved)
     held_edit_request(app, 1, field, true)
-    submit_field(mut scene, mut app, "value-0", "next-private")
+    if private { submit_field(mut scene, mut app, "value-0", "next-private") }
+    else { activate(mut scene, mut app, "enabled") }
     assert app.sent.len() == 2 && waiting_save(app)
     finish(mut scene, mut app, 1, .Failed("Second edit refused."))
-    private_first_request(app, 2, "next-private")
-    held_edit_request(app, 2, field, field != .Flag)
-    assert app.screen.form.variable_ticket == app.sent[2].ticket && !waiting_save(app)
+    if private {
+        private_first_request(app, 2, "next-private")
+        held_edit_request(app, 2, field, field != .Flag)
+        assert app.screen.form.variable_ticket == app.sent[2].ticket
+    } else { held_edit_request(app, 2, field, false) }
+    assert !waiting_save(app)
     check_held_failure(scene, app, field)
     let notices = app.screen.notices()
     assert notices.len() == 1 && notices[0].message == "Second edit refused."
@@ -77,11 +81,15 @@ priv fn later_private_reply(field: RefusedEdit, saved: bool, compact: bool) {
         assert speaks(scene, app, "variable-error", "sensitive")
     }
     assert app.screen.notices().is_empty() && app.sent.len() == 3
-    check_held_failure(scene, app, field)
+    let confirmed = saved && field != .Flag
+    if confirmed { assert id_of(app, "variable-error").is_none() }
+    else { check_held_failure(scene, app, field) }
     revisit(mut scene, mut app, .Window)
     assert id_of(app, "variable-error").is_none() && speaks(scene, app, "value-0", "Stored")
-    assert speaks(scene, app, "name-1", "SECOND") && app.screen.variable_sensitive(1) == (field == .Flag)
-    if field != .Flag { assert speaks(scene, app, "value-1", "old") }
+    let name = if confirmed && field == .Name { "RENAMED" } else { "SECOND" }
+    let text = if confirmed && field == .Value { "new" } else { "old" }
+    assert speaks(scene, app, "name-1", name) && app.screen.variable_sensitive(1) == (field == .Flag)
+    if field != .Flag { assert speaks(scene, app, "value-1", text) }
 }
 
 priv fn later_private_layouts(field: RefusedEdit) {
@@ -108,7 +116,7 @@ priv fn undo_held_edit(rename: bool, early: bool, how: LeaveVariable) {
     defer scene.close()
     let app = fixture()
     let field: RefusedEdit = if rename { .Name } else { .Value }
-    refuse_held_edit(mut scene, mut app, field)
+    refuse_held_edit(mut scene, mut app, field, false)
     if !early { finish(mut scene, mut app, 2, .Saved) }
     let text = if rename { "SECOND" } else { "old" }
     edit(mut scene, mut app, maple_text_key(rename), text)
@@ -137,7 +145,7 @@ priv fn retry_held_edit(rename: bool, early: bool) {
     defer scene.close()
     let app = fixture()
     let field: RefusedEdit = if rename { .Name } else { .Value }
-    refuse_held_edit(mut scene, mut app, field)
+    refuse_held_edit(mut scene, mut app, field, false)
     if !early { finish(mut scene, mut app, 2, .Saved) }
     let key = maple_text_key(rename)
     let text = if rename { "RENAMED" } else { "new" }
@@ -201,13 +209,14 @@ priv fn two_held_reasons(retry: bool) {
     providers(mut scene, mut app)
     submit_field(mut scene, mut app, "value-0", "first-private")
     submit_field(mut scene, mut app, "value-1", "new")
-    submit_field(mut scene, mut app, "name-2", "LAST")
-    submit_field(mut scene, mut app, "value-0", "next-private")
     assert app.sent.len() == 1 && waiting_save(app)
     finish(mut scene, mut app, 0, .Saved)
+    submit_field(mut scene, mut app, "name-2", "LAST")
+    assert app.sent.len() == 2 && waiting_save(app)
     finish(mut scene, mut app, 1, .Failed("Value refused."))
+    activate(mut scene, mut app, "enabled")
     finish(mut scene, mut app, 2, .Failed("Name refused."))
-    private_first_request(app, 3, "next-private")
+    assert app.sent.len() == 4 && !waiting_save(app)
     finish(mut scene, mut app, 3, .Saved)
     assert speaks(scene, app, "variable-error", "Value refused.") && speaks(scene, app, "value-1", "new")
     assert speaks(scene, app, "variable-error", "Name refused.") && speaks(scene, app, "name-2", "LAST")

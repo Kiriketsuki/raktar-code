@@ -56,22 +56,41 @@ priv fn position_map(count: u64) -> Vec<Option<u64>> {
     positions
 }
 
+// Server updates can move existing arguments. Local additions stay at the end in launch order.
+priv fn argument_order(form: ProviderForm, profile: ProfileRevision) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for slot in profile.arguments {
+        if form.removed_arguments.contains(slot.id) { continue }
+        if draft_index(form.arguments, slot.id) is .Some(i) && !form.arguments[i].stored { continue }
+        order.push(slot.id)
+    }
+    for row in form.arguments {
+        if !row.stored && !profile.retired.contains(row.id) { order.push(row.id) }
+    }
+    order
+}
+
 priv fn sync_arguments(mut form: ProviderForm, incoming: Vec<str>, profile: ProfileRevision) -> Vec<Option<u64>> {
     let rows: Vec<str> = []
     let states: Vec<RowDraft> = []
     let positions = position_map(form.arguments.len())
-    // Keep additions in draft order even if an earlier addition failed and a later one succeeded.
-    for i in 0..form.arguments.len() {
-        let draft = form.arguments[i]
-        let at = row_at(profile.arguments, draft.id)
-        if at is .None && (draft.stored || profile.retired.contains(draft.id)) { continue }
+    for id in argument_order(form, profile) {
+        let at = row_at(profile.arguments, id)
+        let .Some(i) = draft_index(form.arguments, id) else {
+            if at is .Some(j) {
+                rows.push(incoming[j].clone())
+                states.push(RowDraft { id, stored: true })
+            }
+            continue
+        }
         positions[i] = .Some(rows.len())
+        let draft = form.arguments[i]
         if at is .Some(j) {
             let confirmed = profile.arguments[j]
             let refused = draft.refusal_ticket != NO_WRITE && draft.sent_rev >= confirmed.confirmed_rev
             if !draft.dirty && !refused && !waiting(draft, confirmed) {
                 rows.push(incoming[j].clone())
-                states.push(RowDraft { id: draft.id, stored: true })
+                states.push(RowDraft { id, stored: true })
                 continue
             }
         }
@@ -79,12 +98,6 @@ priv fn sync_arguments(mut form: ProviderForm, incoming: Vec<str>, profile: Prof
         let state = draft.clone()
         state.stored = at is .Some(_)
         states.push(move state)
-    }
-    for i in 0..profile.arguments.len() {
-        let id = profile.arguments[i].id
-        if form.removed_arguments.contains(id) || draft_index(states, id) is .Some(_) { continue }
-        rows.push(incoming[i].clone())
-        states.push(RowDraft { id, stored: true })
     }
     form.lists.arguments = move rows
     form.arguments = move states

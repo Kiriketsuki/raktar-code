@@ -41,13 +41,14 @@ priv fn inherited_mask(s: Settings, index: u64, id: u64, value: str) -> bool {
     false
 }
 
-priv fn inherited_masks(s: Settings, index: u64, save: ProviderSave) -> Vec<u64> {
+priv fn inherited_masks(s: Settings, index: u64, save: ProviderSave, form: ProviderForm) -> Vec<u64> {
     let marked: Vec<u64> = []
     for i in 0..save.variables.ids.len() {
         let id = save.variables.ids[i]
         let value = save.lists.variables[i].value
         if value.is_empty() { continue }
-        let returned = draft_index(s.form.variables, id) is .Some(j) && s.form.variables[j].origin == .ReturnedPlain
+        let returned = draft_index(form.variables, id) is .Some(j) &&
+            form.lists.variables[j].value == value && form.variables[j].origin != .Inherited
         if returned || inherited_mask(s, index, id, value) { marked.push(id) }
     }
     marked

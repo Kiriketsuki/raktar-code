@@ -1,0 +1,86 @@
+namespace raktar_ui_settings
+
+priv fn argument_reorder(accept: bool, change: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["one", "two", "three"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    activate(mut scene, mut app, "add-argument")
+    submit_field(mut scene, mut app, "arg-3", "extra")
+    if change { submit_field(mut scene, mut app, "arg-0", "changed") }
+    assert app.sent.len() == 1
+    local.agent.lists.arguments = ["three", "two", "one"]
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    let third = if change { "changed" } else { "one" }
+    let expected: Vec<str> = ["three", "two", third, "extra"]
+    assert app.screen.form.lists.arguments == expected
+    assert speaks(scene, app, "arg-2", third) && speaks(scene, app, "arg-3", "extra")
+    resolve_first_choice(mut scene, mut app, 0, accept)
+    argument_snapshot(app, 1, expected)
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Page)
+    assert app.screen.form.lists.arguments == expected
+}
+
+test "the confirmed launch order precedes the new argument during a switch save" {
+    argument_reorder(true, false)
+    argument_reorder(false, false)
+}
+
+test "a changed argument keeps its identity when the server moves a sibling" {
+    argument_reorder(true, true)
+    argument_reorder(false, true)
+}
+
+test "a pending edit follows its argument past a new leading argument" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["one", "two"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "arg-1", "edited")
+    local.agent.lists.arguments = ["new", "one", "two"]
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert scene.focused() == id_of(app, "arg-2") && speaks(scene, app, "arg-2", "edited")
+    press(mut scene, mut app, .Enter)
+    argument_snapshot(app, 0, ["new", "one", "edited"])
+}
+
+test "a variable made plain and closed before dispatch still protects its private replacement" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    switch_first_plain(mut scene, mut app, true, false)
+    press(mut scene, mut app, .Escape)
+    assert app.sent.len() == 2 && app.sent[1].intent == .CloseSettings
+    finish(mut scene, mut app, 0, .Saved)
+    first_plain_request(app, 2, "first-private")
+    finish(mut scene, mut app, 2, .Failed("Rejected first-private."))
+    check_delimited_notice(mut app, "Rejected first-private.", true)
+    assert !app.screen.modal.open
+}
+
+test "a closed flag edit preserves the submitted plain value when its earlier save fails" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_flag(mut scene, mut app)
+    press(mut scene, mut app, .Escape)
+    assert app.sent.len() == 2 && app.sent[1].intent == .CloseSettings
+    finish(mut scene, mut app, 0, .Failed("Plain refused."))
+    assert app.screen.notices().len() == 1 && app.screen.notices()[0].message == "Plain refused."
+    dismiss_one(mut scene, mut app)
+    assert app.sent.len() == 3
+    check_first_choice(app, 2, "ORCHID", "rose-73", true)
+    finish(mut scene, mut app, 2, .Failed("Rejected rose-73."))
+    assert app.screen.notices()[0].message == PRIVATE_REFUSAL && app.screen.notices()[0].copy is .None
+    for line in app.screen.announcements() { assert !line.contains("rose-73") }
+}

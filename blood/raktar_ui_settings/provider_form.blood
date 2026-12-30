@@ -31,6 +31,7 @@ priv struct ProviderForm {
     relabel_saved: bool = false,
     editing: Option<Field> = .None,
     input: EditStatus = .Selection,
+    undo: bool = false,
     text: ui.TextField = ui.TextField {},
     pristine: Option<u64> = .None,
 }
@@ -156,6 +157,7 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
     if field is .Name(i) && s.form.pristine == .Some(i) { s.form.pristine = .None }
     if field is .Value(i) && s.form.pristine == .Some(i) { s.form.pristine = .None }
     s.form.input = .Changed
+    s.form.undo = false
     refresh_edit(mut s)
 }
 
@@ -167,6 +169,7 @@ priv fn end_edit(mut form: ProviderForm) {
     form.editing = .None
     form.text = ui.TextField {}
     form.input = .Selection
+    form.undo = false
 }
 
 priv fn selection_matches(form: ProviderForm) -> bool {
@@ -255,7 +258,7 @@ priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: 
         let id = s.form.variables[index].id
         mask_variable(mut s, id)
     }
-    s.form.variables[index].field_tickets.sensitive = NO_WRITE
+    if s.form.variables[index].ticket == NO_WRITE { s.form.variables[index].field_tickets.sensitive = NO_WRITE }
     if s.form.variables[index].failed_fields.sensitive != NO_WRITE {
         s.form.variables[index].failed_fields.sensitive = NO_WRITE
         release_refusal(mut s.form, index)

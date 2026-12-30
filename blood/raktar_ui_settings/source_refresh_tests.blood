@@ -54,6 +54,8 @@ priv fn supersede_pear(stored: bool, first: bool) {
     redraw(mut scene, mut app)
     let plum = orchard_row(mut scene, mut app, "PLUM")
     submit_field(mut scene, mut app, "value-$plum", "chosen")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     check_fig_request(app, 1, stored, "chosen", "server-fig", "server-pear")
     accept_visits(mut scene, mut app, 0, 1, first)
     check_fig_after_reopen(mut scene, mut app, stored, "chosen", "server-pear")

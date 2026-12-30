@@ -161,7 +161,7 @@ test "an unrelated edit uses the confirmed plain value after a Sensitive refusal
     submit_field(mut scene, mut app, "value-1", "updated")
     check_plain_pair(app, 1, "updated")
     finish(mut scene, mut app, 1, .Saved)
-    assert speaks(scene, app, "variable-error", "sensitive")
+    assert speaks(scene, app, "variable-error", "Refused.")
     click(mut scene, mut app, "basic")
     click(mut scene, mut app, "providers")
     assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", "plain")
@@ -185,7 +185,7 @@ priv fn refused_flag_overlap(refuse_first: bool) {
     finish(mut scene, mut app, 0, .Failed("Duplicate refusal."))
     submit_field(mut scene, mut app, "value-1", "after")
     check_plain_pair(app, 2, "after")
-    assert speaks(scene, app, "variable-error", "sensitive")
+    assert speaks(scene, app, "variable-error", "Refused.")
     check_plain_pair(app, 1, "before")
 }
 
@@ -207,7 +207,7 @@ test "accepting a plain replacement clears the refused private blur note" {
     press(mut scene, mut app, .Tab)
     assert scene.focused() == id_of(app, "sensitive-0")
     finish(mut scene, mut app, 0, .Failed("Refused."))
-    assert speaks(scene, app, "variable-error", "sensitive")
+    assert speaks(scene, app, "variable-error", "Refused.")
     press(mut scene, mut app, .Space)
     assert app.sent.len() == 2
     assert provider_config(app, 1).body is .SaveProviderConfig { config } &&

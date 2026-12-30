@@ -133,14 +133,16 @@ priv fn probe_rename(sample: RenameCase, probe: RenameProbe, refuse: bool) {
     } else {
         focus(mut scene, mut app, "add-argument")
         press(mut scene, mut app, .Enter)
-        argument_snapshot(app, next, [""])
     }
-    let plum = if probe == .Sibling { "chosen" } else { "old-b" }
-    check_fig_request(app, next, sample.stored, plum)
-    finish(mut scene, mut app, next, .Saved)
+    assert app.sent.len() == next && waiting_save(app)
     if refuse { finish(mut scene, mut app, 0, .Failed("Rename refused.")) }
     else { finish(mut scene, mut app, 0, .Saved) }
-    check_fig_after_reopen(mut scene, mut app, sample.stored, plum)
+    if probe == .Argument { argument_snapshot(app, next, [""]) }
+    let plum = if probe == .Sibling { "chosen" } else { "old-b" }
+    let pear = if refuse { "old-a" } else { "" }
+    check_fig_request(app, next, sample.stored, plum, "server-fig", pear)
+    finish(mut scene, mut app, next, .Saved)
+    check_fig_after_reopen(mut scene, mut app, sample.stored, plum, pear)
 }
 
 priv fn rename_orders(path: ReturnPath, stored: bool, probe: RenameProbe, first: bool = false) {

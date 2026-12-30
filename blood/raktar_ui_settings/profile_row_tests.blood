@@ -193,5 +193,7 @@ test "retyping a refused executable sends a new path request on Tab" {
     assert app.sent.len() == 2
     assert provider_config(app, 1).body is .SaveProviderConfig { config } && config.executable == "retry-path"
     activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Saved)
     assert provider_config(app, 2).body is .SaveProviderConfig { config } && config.executable == "retry-path"
 }

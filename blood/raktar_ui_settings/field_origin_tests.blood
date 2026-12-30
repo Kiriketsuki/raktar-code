@@ -74,7 +74,8 @@ priv fn switched_comparison(early: bool, how: LeaveVariable, different: bool, sa
     assert !speaks(scene, app, "value-0", "plain")
     leave_variable(mut scene, mut app, how)
     assert app.sent.len() == 1 && !waiting_save(app) != different
-    late_first_reply(mut scene, mut app, saved)
+    if saved { finish(mut scene, mut app, 0, .Saved) }
+    else { finish(mut scene, mut app, 0, .Failed("Rejected plain.")) }
     if different {
         private_first_request(app, 1, "next-private")
         finish(mut scene, mut app, 1, .Saved)

@@ -193,9 +193,10 @@ priv fn retype_queued(different: bool, release: bool) {
     let text = if different { "different-private" } else { "next-private" }
     submit_field(mut scene, mut app, "value-0", text)
     if !release { finish(mut scene, mut app, 0, .Saved) }
-    private_first_request(app, 1, "next-private")
+    let expected = if release { "next-private" } else { text.clone() }
+    private_first_request(app, 1, expected)
     finish(mut scene, mut app, 1, .Saved)
-    if different {
+    if different && release {
         private_first_request(app, 2, text)
         finish(mut scene, mut app, 2, .Saved)
     } else { assert app.sent.len() == 2 }

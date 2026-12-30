@@ -8,3 +8,108 @@ priv fn dismiss_save_reason(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture
     redraw(mut scene, mut app)
     assert app.screen.notices().is_empty() && speaks(scene, app, "variable-error", reason)
 }
+
+priv fn sensitive_empty(scene: ui.Scene<SettingsEvent>, app: Fixture) {
+    masked_first(scene, app)
+    let item = app.screen.form.lists.variables[0]
+    assert item.sensitive && !item.redacted && item.value.is_empty()
+    assert display_field(app.screen, .Value(0)).value.is_empty()
+    assert speaks(scene, app, "value-0", "Sensitive value 1") && !speaks(scene, app, "value-0", "Stored")
+    assert speaks(scene, app, "sensitive-0", "Sensitive") && !speaks(scene, app, "sensitive-0", "dimmed")
+    assert !speaks(scene, app, "name-0", "first-private")
+    if !id_of(app, "variable-error").is_none() { assert !speaks(scene, app, "variable-error", "first-private") }
+}
+
+priv fn begin_empty_choice(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, stored: bool) -> u64 {
+    switch_first_plain(mut scene, mut app, stored, false)
+    let id = app.screen.form.variables[0].id
+    submit_field(mut scene, mut app, "value-0", "")
+    set_maple_flag(mut scene, mut app, 0)
+    assert app.sent.len() == 1 && app.screen.form.changes.variables
+    sensitive_empty(scene, app)
+    id
+}
+
+priv fn check_cleared_input(app: Fixture, name: str) {
+    assert app.sent.len() == 2 && !waiting_save(app)
+    let .SaveProviderConfig { config } = provider_config(app, 1).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 1
+    let row = config.variables[0]
+    assert row.name == name && row.sensitive && !row.redacted && row.value == .Some("")
+}
+
+priv fn submit_cleared_choice(stored: bool, rename: bool, accept: bool, how: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let id = begin_empty_choice(mut scene, mut app, stored)
+    edit(mut scene, mut app, "value-0", "temporary-private")
+    edit(mut scene, mut app, "value-0", "")
+    leave_variable(mut scene, mut app, how)
+    if rename { submit_field(mut scene, mut app, "name-0", "LILY") }
+    assert app.sent.len() == 1 && app.screen.form.variables.len() == 1
+    assert app.screen.form.variables[0].id == id
+    sensitive_empty(scene, app)
+    finish(mut scene, mut app, 0, .Saved)
+    let name = if rename { "LILY" } else { "FIRST" }
+    check_cleared_input(app, name)
+    sensitive_empty(scene, app)
+    if accept {
+        finish(mut scene, mut app, 1, .Saved)
+        sensitive_empty(scene, app)
+    } else {
+        finish(mut scene, mut app, 1, .Failed("Clear refused."))
+        dismiss_save_reason(mut scene, mut app, "Clear refused.")
+        assert speaks(scene, app, "variable-error", "Clear refused.")
+        masked_first(scene, app)
+    }
+    assert app.screen.form.variables.len() == 1 && app.screen.form.variables[0].id == id
+    assert speaks(scene, app, "name-0", name) && app.sent.len() == 2
+    revisit(mut scene, mut app, .Window)
+    let confirmed = if accept { name } else { "FIRST" }
+    assert speaks(scene, app, "name-0", confirmed) && app.screen.form.variables.len() == 1
+    assert speaks(scene, app, "value-0", "Stored") != accept
+    masked_first(scene, app)
+}
+
+priv fn cleared_choice_orders(stored: bool, rename: bool, accepted: bool) {
+    let exits: Vec<LeaveVariable> = [.Enter, .Tab, .Pointer]
+    for how in exits {
+        submit_cleared_choice(stored, rename, accepted, how)
+    }
+}
+
+test "a first private reply keeps the empty sensitive choice after temporary input" {
+    cleared_choice_orders(false, false, true)
+}
+
+test "a stored replacement stays masked after a refused clear" {
+    cleared_choice_orders(true, false, false)
+}
+
+test "a refused clear of the first sensitive value cannot reveal the selected plain text" {
+    cleared_choice_orders(false, false, false)
+}
+
+test "a stored replacement can save one empty sensitive value" {
+    cleared_choice_orders(true, false, true)
+}
+
+test "a rename and an empty sensitive choice use one row and one request" {
+    cleared_choice_orders(false, true, true)
+}
+
+test "a refused rename and clear keep the original stored value on return" {
+    cleared_choice_orders(false, true, false)
+}
+
+test "a rename keeps the identity of a cleared stored replacement" {
+    cleared_choice_orders(true, true, true)
+}
+
+test "a refused rename keeps a cleared stored replacement on one row" {
+    cleared_choice_orders(true, true, false)
+}

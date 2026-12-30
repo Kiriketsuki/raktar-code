@@ -31,6 +31,7 @@ priv fn revisit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, path: Retu
 }
 
 priv fn accept_visits(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, early: u64, late: u64, first: bool) {
+    assert app.sent.len() > late
     if first { finish(mut scene, mut app, early, .Saved) }
     finish(mut scene, mut app, late, .Saved)
     if !first { finish(mut scene, mut app, early, .Saved) }

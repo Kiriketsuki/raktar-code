@@ -63,7 +63,20 @@ priv fn forget_removal_ticket(mut failures: Vec<RefusedRemoval>, id: u64) -> u64
 }
 
 priv fn refuse_removals(mut form: ProviderForm, sent: SentRows, rows: Vec<RowVersion>, reason: str) -> bool {
+    let kept: Vec<u64> = []
+    for id in form.removed_variables {
+        // A name collision omits the original only for the rename. A refusal restores its server row.
+        if !sent.removed.contains(id) || explicit_removal(form.removal_actions, id) { kept.push(id) }
+    }
+    form.removed_variables = move kept
     record_removals(mut form.refused_removals, form.removed_variables, form.removal_actions, sent, rows, reason)
+}
+
+priv fn explicit_removal(actions: Vec<RemovalAction>, id: u64) -> bool {
+    for action in actions {
+        if action.id == id { return true }
+    }
+    false
 }
 
 priv fn record_removals(mut failures: Vec<RefusedRemoval>, removed: Vec<u64>, actions: Vec<RemovalAction>,

@@ -64,8 +64,12 @@ priv fn reconcile_form(mut s: Settings, index: u64) {
     let vars = sync_variables(mut s.form, agent.lists.variables, profile, mut s.next_row)
     follow_rows(mut s, .Variables, vars)
     recheck_variable_warning(mut s.form)
-    if s.form.editing is .Some(_) && !field_changed(s.form) && !selection_matches(s.form) {
-        end_edit(mut s.form)
+    if s.form.editing is .Some(field) && !field_changed(s.form) && !selection_matches(s.form) {
+        if !s.form.undo { end_edit(mut s.form) }
+        else if !retry_field(s.form, field) {
+            s.form.input = .Changed
+            s.form.undo = false
+        }
     }
     refresh_edit(mut s)
 }

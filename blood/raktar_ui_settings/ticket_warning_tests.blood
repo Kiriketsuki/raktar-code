@@ -1,8 +1,265 @@
 namespace raktar_ui_settings
 
+priv fn warning_during_input(scene: ui.Scene<SettingsEvent>, app: Fixture, rename: bool, refused: bool) {
+    let key = maple_text_key(rename)
+    assert app.screen.form.text.value == "TEMP" && field_changed(app.screen.form)
+    assert scene.focused() == id_of(app, key) && speaks(scene, app, key, "TEMP")
+    let row = app.screen.form.variables[1]
+    if refused {
+        assert owns_field(row.field_tickets, app.sent[0].ticket)
+        assert owns_field(row.failed_fields, app.sent[0].ticket)
+        assert speaks(scene, app, "variable-error", "Second refused.")
+    } else {
+        assert !has_field_tickets(row.failed_fields) && id_of(app, "variable-error").is_none()
+    }
+    masked_first(scene, app)
+    assert app.sent.len() == 2 && !waiting_save(app)
+}
+
+// The top notice can cover a field that scrolls up to the edge of a compact page.
+priv fn leave_transient(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, how: LeaveVariable,
+    rename: bool) {
+    if how != .Pointer {
+        leave_variable(mut scene, mut app, how)
+        return
+    }
+    let key = maple_text_key(!rename)
+    let id = id_of(app, key)
+    if raktar_ui_base.reveal_input(scene, viewport(page_area(root())), id) is .Some(wheel) {
+        deliver(mut scene, mut app, move wheel)
+    }
+    let (x, y) = center(scene, id)
+    for notice in app.screen.notices() {
+        if scene.rect_of(notice_area(root()).child(notice.id)) is .Some(box) {
+            assert !contains_point(box, x, y)
+        }
+    }
+    click(mut scene, mut app, key)
+    assert scene.focused() == id
+}
+
+priv fn transient_direct(rename: bool, early: bool, saved: bool, how: LeaveVariable, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    start_direct_overlap(mut scene, mut app, rename)
+    let key = maple_text_key(rename)
+    let draft = if rename { "RENAMED" } else { "new" }
+    edit(mut scene, mut app, key, "TEMP")
+    finish(mut scene, mut app, 0, .Failed("Second refused."))
+    warning_during_input(scene, app, rename, true)
+    if early {
+        dismiss_save_reason(mut scene, mut app, "Second refused.")
+        warning_during_input(scene, app, rename, true)
+    }
+    edit(mut scene, mut app, key, draft)
+    leave_transient(mut scene, mut app, how, rename)
+    direct_second_draft(scene, app, rename, true)
+    if !early { dismiss_save_reason(mut scene, mut app, "Second refused.") }
+    direct_second_draft(scene, app, rename, true)
+    assert app.sent.len() == 2 && !waiting_save(app)
+    assert owns_field(app.screen.form.variables[1].field_tickets, app.sent[0].ticket)
+    if saved { finish(mut scene, mut app, 1, .Saved) }
+    else { private_direct_refusal(mut scene, mut app) }
+    direct_second_draft(scene, app, rename, !saved)
+    assert app.sent.len() == 2 && app.screen.notices().is_empty()
+    if !saved {
+        let original = if rename { "SECOND" } else { "old" }
+        submit_field(mut scene, mut app, key, original)
+        assert !speaks(scene, app, "variable-error", "Second refused.")
+        assert speaks(scene, app, "variable-error", "sensitive") && app.sent.len() == 2
+    }
+}
+
+priv fn transient_orders(rename: bool, how: LeaveVariable) {
+    for early in [false, true] {
+        for saved in [false, true] {
+            transient_direct(rename, early, saved, how, false)
+            transient_direct(rename, early, saved, how, true)
+        }
+    }
+}
+
+test "a transient value cannot hide a direct refusal before or after Enter" {
+    transient_orders(false, .Enter)
+}
+
+test "a transient rename cannot hide a direct refusal before or after Enter" {
+    transient_orders(true, .Enter)
+}
+
+test "Tab preserves a refused field when the user restores its pending text" {
+    transient_orders(false, .Tab)
+    transient_orders(true, .Tab)
+}
+
+test "a click preserves a refused field after the user undoes temporary typing" {
+    transient_orders(false, .Pointer)
+    transient_orders(true, .Pointer)
+}
+
+priv fn accept_during_edit(rename: bool, later_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    start_direct_overlap(mut scene, mut app, rename)
+    let key = maple_text_key(rename)
+    edit(mut scene, mut app, key, "TEMP")
+    if later_first { finish(mut scene, mut app, 0, .Saved) }
+    else {
+        finish(mut scene, mut app, 0, .Failed("Second refused."))
+        dismiss_save_reason(mut scene, mut app, "Second refused.")
+        warning_during_input(scene, app, rename, true)
+    }
+    finish(mut scene, mut app, 1, .Saved)
+    warning_during_input(scene, app, rename, false)
+    if later_first {
+        finish(mut scene, mut app, 0, .Failed("Second refused."))
+        warning_during_input(scene, app, rename, false)
+    }
+    let draft = if rename { "RENAMED" } else { "new" }
+    submit_field(mut scene, mut app, key, draft)
+    direct_second_draft(scene, app, rename, false)
+    assert app.sent.len() == 2 && !waiting_save(app)
+}
+
+test "a pending request can confirm a field while the user types" {
+    for rename in [false, true] {
+        accept_during_edit(rename, true)
+        accept_during_edit(rename, false)
+    }
+}
+
 priv fn hidden_orchid(scene: ui.Scene<SettingsEvent>, app: Fixture) {
     assert app.screen.variable_sensitive(0) && !speaks(scene, app, "value-0", "rose-73")
     assert !display_field(app.screen, .Value(0)).value.contains("rose-73")
     for notice in app.screen.notices() { assert !notice.message.contains("rose-73") }
     if !id_of(app, "variable-error").is_none() { assert !speaks(scene, app, "variable-error", "rose-73") }
+}
+
+priv fn masked_refusal(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    finish(mut scene, mut app, 0, .Failed("Plain refused."))
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables[0].sensitive && config.variables[0].value == .Some("rose-73")
+    hidden_orchid(scene, app)
+    dismiss_save_reason(mut scene, mut app, "Plain refused.")
+    hidden_orchid(scene, app)
+    assert app.screen.form.variables[0].failed_fields.value == app.sent[0].ticket
+}
+
+priv fn masked_flag_result(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, saved: bool) {
+    if saved { finish(mut scene, mut app, 1, .Saved) }
+    else {
+        finish(mut scene, mut app, 1, .Failed("Rejected rose-73."))
+        hidden_orchid(scene, app)
+        dismiss_save_reason(mut scene, mut app, PRIVATE_REFUSAL)
+    }
+    hidden_orchid(scene, app)
+}
+
+priv fn undo_mask_after_refusals(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    set_maple_flag(mut scene, mut app, 0)
+    assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", "dawn")
+    assert !speaks(scene, app, "value-0", "rose-73") && app.sent.len() == 4
+    check_carried_pair(app, 3, "dawn", "snow")
+    finish(mut scene, mut app, 3, .Saved)
+    assert id_of(app, "variable-error").is_none() && speaks(scene, app, "value-0", "dawn")
+    press(mut scene, mut app, .Escape)
+    reopen_pair(mut scene, mut app, "dawn", "snow")
+}
+
+priv fn masked_plain_result(saved: bool, later_first: bool, queued: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_flag(mut scene, mut app)
+    masked_refusal(mut scene, mut app)
+    if queued { submit_field(mut scene, mut app, "value-1", "snow") }
+    assert app.sent.len() == 2
+    masked_flag_result(mut scene, mut app, saved)
+    if later_first { finish(mut scene, mut app, 0, .Saved) }
+    hidden_orchid(scene, app)
+    if saved {
+        assert id_of(app, "variable-error").is_none() && speaks(scene, app, "value-0", "Stored")
+        assert !has_field_tickets(app.screen.form.variables[0].failed_fields)
+    } else {
+        assert speaks(scene, app, "variable-error", "Plain refused.")
+        assert speaks(scene, app, "variable-error", "sensitive")
+    }
+    if !queued { submit_field(mut scene, mut app, "value-1", "snow") }
+    assert app.sent.len() == 3 && !waiting_save(app)
+    if saved { check_stored_orchid(app, 2) }
+    else { check_carried_pair(app, 2, "dawn", "snow") }
+    finish(mut scene, mut app, 2, .Saved)
+    hidden_orchid(scene, app)
+    if saved { assert id_of(app, "variable-error").is_none() }
+    else {
+        assert speaks(scene, app, "variable-error", "Plain refused.")
+        assert speaks(scene, app, "variable-error", "sensitive")
+        undo_mask_after_refusals(mut scene, mut app)
+    }
+}
+
+test "the plain refusal remains visible until the masked submission confirms the same value" {
+    masked_plain_result(true, false, false)
+    masked_plain_result(true, true, false)
+    masked_plain_result(true, false, true)
+}
+
+test "two refusals keep separate reasons and never replay the masked text on a sibling" {
+    masked_plain_result(false, false, false)
+    masked_plain_result(false, true, false)
+    masked_plain_result(false, false, true)
+}
+
+priv fn late_warning_after_close(queued: bool, quoted: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "rose-73")
+    if queued { set_maple_flag(mut scene, mut app, 1) }
+    set_maple_flag(mut scene, mut app, 0)
+    assert app.sent.len() == 1 && waiting_save(app)
+    hidden_orchid(scene, app)
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.open && app.sent.len() == 2
+    let message = if quoted { "Rejected rose-73." } else { "Plain refused." }
+    finish(mut scene, mut app, 0, .Failed(move message))
+    let notices = app.screen.notices()
+    assert notices.len() == 1 && !notices[0].message.contains("rose-73")
+    if quoted { assert notices[0].message == PRIVATE_REFUSAL && notices[0].copy is .None }
+    else { assert notices[0].message == "Plain refused." }
+    let id = notices[0].id.clone()
+    let announcements = app.screen.announcements()
+    assert !announcements.is_empty()
+    for line in announcements { assert !line.contains("rose-73") }
+    dispatch(mut app, .Notice(.Dismiss(move id)))
+    assert app.sent.len() == 3 && !waiting_save(app)
+    finish(mut scene, mut app, 2, .Saved)
+    app.screen.open(opener(), composer(), .Some("local"))
+    redraw(mut scene, mut app)
+    hidden_orchid(scene, app)
+    assert speaks(scene, app, "value-0", "Stored") && id_of(app, "variable-error").is_none()
+}
+
+test "a refusal that quotes a value now marked sensitive cannot expose it in a warning" {
+    for queued in [false, true] {
+        late_warning_after_close(queued, false)
+        late_warning_after_close(queued, true)
+    }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_flag(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Failed("Rejected rose-73."))
+    hidden_orchid(scene, app)
+    dismiss_save_reason(mut scene, mut app, PRIVATE_REFUSAL)
+    hidden_orchid(scene, app)
+    finish(mut scene, mut app, 1, .Saved)
+    hidden_orchid(scene, app)
+    assert id_of(app, "variable-error").is_none()
 }

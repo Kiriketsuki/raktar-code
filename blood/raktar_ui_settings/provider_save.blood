@@ -158,10 +158,12 @@ priv fn flush_form(mut s: Settings, mut out: Vec<Request>) {
     let parts = form_changes(s)
     if parts == (Changes {}) { return }
     let save = save_from_form(s.form, s.servers[i].agent, s.profiles[i], parts, s.next + 1)
-    send_provider(mut s, mut out, i, move save, s.visit)
+    let masks = inherited_masks(s, i, save, s.form)
+    send_provider(mut s, mut out, i, move save, s.visit, move masks)
 }
 
-priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move save: ProviderSave, visit: u64) {
+priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move save: ProviderSave,
+    visit: u64, move masks: Vec<u64>) {
     let server = s.servers[index]
     if !same_destination(s, index, save) || !can_save_provider(server) || active_save(s, index) is .Some(_) { return }
     if duplicate_variable(save.lists) {
@@ -185,7 +187,6 @@ priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move s
         return
     }
     s.next += 1
-    let masks = inherited_masks(s, index, save)
     if visit == s.visit && s.form.target == command.environment_id {
         track_submission(mut s.form, save, s.next)
         remember_draft_masks(mut s.form, save, masks)

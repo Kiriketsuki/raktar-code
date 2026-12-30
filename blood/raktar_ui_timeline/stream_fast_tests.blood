@@ -1,0 +1,400 @@
+namespace raktar_ui_timeline
+
+priv fn assert_rows_parity(state: Timeline, src: TimelineSource) {
+    let reference = Timeline.new()
+    reference.key = .Some(src.timeline.key.clone())
+    reference.generation = src.generation
+    reference.memory = state.memory.clone()
+    reference.senders = state.senders.clone()
+    reference.refresh(src)
+    assert state.rows.len() == reference.rows.len()
+    for i in 0..state.rows.len() {
+        let actual = state.rows[i].clone()
+        let expected = reference.rows[i].clone()
+        actual.revision = 0
+        expected.revision = 0
+        assert actual == expected
+    }
+}
+
+priv fn utf16_units(text: str) -> u64 {
+    let units: u64 = 0
+    for c in text.chars() { units += if c > 0xffff { 2 } else { 1 } }
+    units
+}
+
+priv fn stream_text(mut state: Timeline, mut src: TimelineSource, item_index: u64,
+    item_id: str, delta: str) {
+    let existing = src.timeline.items[item_index].body.text.clone() ?? ""
+    let offset = utf16_units(existing)
+    let chunk = raktar_view.TextChunk {
+        thread_id: src.timeline.key.thread_id.clone(),
+        item_id: item_id.clone(),
+        offset,
+        text: delta.clone(),
+    }
+    assert state.stream(mut src, chunk) is .None
+}
+
+priv fn build_sized_timeline(count: u64) -> TimelineSource fails { std.json.Bad } {
+    let src = running()?
+    let code = "let total = compute_step(first_arg, second_arg, third_arg)"
+    for i in 2..count {
+        let role = if i % 2 == 0 { "assistant" } else { "user" }
+        let body = if i % 8 == 0 {
+            "Item $i with [site](https://real.example)\n\n```rust\n$code\n```"
+        } else {
+            "Message $i with **emphasis** and `inline_code` across several words."
+        }
+        add_item(mut src, i, role, body)?
+    }
+    add_item(mut src, count, "assistant", "Start")?
+    let last = src.timeline.items.len() - 1
+    src.timeline.items[last].status = .Running
+    src.timeline.items[last].body.streaming = .Some(true)
+    src
+}
+
+test "single-row streaming fast path matches full projection and preserves unaffected caches" {
+    let scene = ui.Scene.open<Message>(LARGE_CAPACITY, 500.0, 460.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    add_target(mut app.src)?
+    add_item(mut app.src, 2, "assistant", "See [docs](https://real.example)")?
+    add_item(mut app.src, 3, "assistant", "Path `src/app.rs:4`")?
+    add_item(mut app.src, 4, "assistant", "Chunk")?
+    app.src.timeline.items[3].status = .Running
+    app.src.timeline.items[3].body.streaming = .Some(true)
+    let init = DrawLayoutStats {}
+    refresh_measured(mut scene, mut app, mut init)
+    assert_cache_parity(mut scene, app.state)
+    let r0 = app.state.rows[0].revision
+    let r2 = app.state.rows[2].revision
+    let r3 = app.state.rows[3].revision
+    let r4_before = app.state.rows[4].revision
+    let fp0 = app.state.full_projections
+    let rp0 = app.state.rows_projected
+    let mp0 = app.state.markdown_parses
+    let lc0 = app.state.layout_computes
+    stream_text(mut app.state, mut app.src, 3, "i4", " plus 🚀")
+    assert app.state.stream_fast_hits == 1 && app.state.full_projections == fp0
+    assert app.state.rows_projected == rp0 + 1 && app.state.markdown_parses == mp0 + 1
+    assert app.state.rows[0].revision == r0 && app.state.rows[2].revision == r2 && app.state.rows[3].revision == r3
+    assert app.state.rows[4].revision != r4_before
+    assert_rows_parity(app.state, app.src)
+    let s1 = DrawLayoutStats {}
+    let gs0 = app.state.guard_skips
+    refresh_measured(mut scene, mut app, mut s1)
+    assert app.state.guard_skips == gs0 + 1 && app.state.full_projections == fp0
+    assert app.state.layout_computes == lc0 + 1 && s1.misses == 1 && s1.hits >= 3
+    assert_cache_parity(mut scene, app.state)
+    let r4_mid = app.state.rows[4].revision
+    stream_text(mut app.state, mut app.src, 3, "i4", "")
+    assert app.state.stream_fast_hits == 2 && app.state.rows[4].revision == r4_mid
+    assert app.state.markdown_parses == mp0 + 1
+    stream_text(mut app.state, mut app.src, 3, "i4", " see [ref](raktar://thread/local/other)")
+    assert app.state.stream_fast_hits == 3 && app.state.rows[4].document.has_thread_link
+    assert app.state.rows[4].document.links[0].words == "Research"
+    assert_rows_parity(app.state, app.src)
+    app.src.timeline.catalogs[0].threads[0].record.title = "Updated Thread"
+    let s2 = DrawLayoutStats {}
+    refresh_measured(mut scene, mut app, mut s2)
+    assert app.state.full_projections == fp0 + 1
+    assert app.state.rows[4].document.links[0].words == "Updated Thread"
+    assert_cache_parity(mut scene, app.state)
+}
+
+test "reasoning streaming fast path handles open closed heading change and group fallbacks" {
+    let src = running()?
+    add_item(mut src, 2, "reasoning", "First sentence. Body")?
+    src.timeline.items[1].status = .Running
+    add_item(mut src, 3, "user", "Next")?
+    let state = project(src)
+    let fp0 = state.full_projections
+    let mp0 = state.markdown_parses
+    let rev0 = state.rows[2].revision
+    stream_text(mut state, mut src, 1, "i2", " more text")
+    assert state.stream_fast_hits == 1 && state.full_projections == fp0
+    assert state.markdown_parses == mp0 && state.rows[2].revision == rev0
+    assert_rows_parity(state, src)
+    state.toggle(src, .Item("i2"))
+    let fp1 = state.full_projections
+    let mp1 = state.markdown_parses
+    stream_text(mut state, mut src, 1, "i2", " and **bold**")
+    assert state.stream_fast_hits == 2 && state.full_projections == fp1
+    assert state.markdown_parses == mp1 + 1 && state.rows[2].document.plain().contains("bold")
+    assert_rows_parity(state, src)
+    let empty_src = running()?
+    add_item(mut empty_src, 2, "reasoning", "")?
+    empty_src.timeline.items[1].status = .Running
+    let empty_state = project(empty_src)
+    assert empty_state.rows.len() == 4
+    let efp = empty_state.full_projections
+    stream_text(mut empty_state, mut empty_src, 1, "i2", "Now active")
+    assert empty_state.full_projections == efp + 1 && empty_state.rows.len() == 3
+    assert_rows_parity(empty_state, empty_src)
+}
+
+test "grouped reasoning falls back when hidden or heading changes and fast paths when heading stays" {
+    let src = running()?
+    add_item(mut src, 2, "command", "ls")?
+    add_item(mut src, 3, "reasoning", "First sentence. Detail")?
+    src.timeline.items[2].status = .Running
+    let state = project(src)
+    let fp0 = state.full_projections
+    stream_text(mut state, mut src, 2, "i3", " hidden chunk")
+    assert state.full_projections == fp0 + 1
+    assert_rows_parity(state, src)
+    state.toggle(src, .Group("i2"))
+    state.toggle(src, .Item("i3"))
+    let fp1 = state.full_projections
+    let hits1 = state.stream_fast_hits
+    stream_text(mut state, mut src, 2, "i3", " same heading")
+    assert state.stream_fast_hits == hits1 + 1 && state.full_projections == fp1
+    assert_rows_parity(state, src)
+    let gsrc = running()?
+    add_item(mut gsrc, 2, "command", "ls")?
+    add_item(mut gsrc, 3, "reasoning", "Growing")?
+    gsrc.timeline.items[2].status = .Running
+    let gstate = project(gsrc)
+    gstate.toggle(gsrc, .Group("i2"))
+    let gfp = gstate.full_projections
+    stream_text(mut gstate, mut gsrc, 2, "i3", " heading")
+    assert gstate.full_projections == gfp + 1
+    assert gstate.rows[2].label.contains("Growing heading")
+    assert_rows_parity(gstate, gsrc)
+}
+
+test "streaming fast path updates selection unwrapped and pan state on target row only" {
+    let scene = ui.Scene.open<Message>(LARGE_CAPACITY, 330.0, 760.0)
+    defer scene.close()
+    let code = "let counter = compute_value(first_parameter, second_parameter, third_parameter)"
+    let app = Window { src: running()? }
+    add_item(mut app.src, 2, "assistant", "```rust\n$code\n```")?
+    add_item(mut app.src, 3, "assistant", "```rust\n$code\n```")?
+    app.src.timeline.items[2].status = .Running
+    app.src.timeline.items[2].body.streaming = .Some(true)
+    let stats = DrawLayoutStats {}
+    refresh_measured(mut scene, mut app, mut stats)
+    let b_fixed = row(app, 2).child("body").child("text").child("block-0")
+    let b_stream = row(app, 3).child("body").child("text").child("block-0")
+    click_one_row(mut scene, mut app, b_fixed.child("tools").child("wrap"), mut stats)
+    click_one_row(mut scene, mut app, b_fixed.child("pan").child("right"), mut stats)
+    click_one_row(mut scene, mut app, b_stream.child("tools").child("wrap"), mut stats)
+    let k_fixed = BlockKey { row: app.state.rows[2].id.clone(), block: 0 }
+    let k_stream = BlockKey { row: app.state.rows[3].id.clone(), block: 0 }
+    let _ = app.state.handle(app.src, .Activate { revision: app.state.rows[3].revision, action: .Select })
+    assert app.state.selection.is_some()
+    let fp0 = app.state.full_projections
+    stream_text(mut app.state, mut app.src, 2, "i3", "\n\nTail")
+    assert app.state.stream_fast_hits == 1 && app.state.full_projections == fp0
+    assert app.state.selection is .None
+    assert app.state.unwrapped.contains(k_fixed) && app.state.pans.contains(k_fixed)
+    assert app.state.unwrapped.contains(k_stream)
+    assert !app.state.layouts.contains_str(app.state.rows[3].id)
+    assert app.state.layouts.contains_str(app.state.rows[2].id)
+    let _ = app.state.handle(app.src, .Activate { revision: app.state.rows[2].revision, action: .Select })
+    let fixed_rev = app.state.rows[2].revision
+    stream_text(mut app.state, mut app.src, 2, "i3", " more")
+    assert app.state.selection is .Some(active) && active.revision == fixed_rev
+    let _ = app.state.handle(app.src, .Activate { revision: fixed_rev, action: .Select })
+    assert app.state.selection is .None
+    refresh_measured(mut scene, mut app, mut stats)
+    assert_cache_parity(mut scene, app.state)
+}
+
+test "change guard skips redundant rebuilds on unchanged snapshots idle ticks and active clock ticks" {
+    let src = running()?
+    add_target(mut src)?
+    add_item(mut src, 2, "assistant", "Link [t](raktar://thread/local/other)")?
+    let state = project(src)
+    let fp0 = state.full_projections
+    let rp0 = state.rows_projected
+    let mp0 = state.markdown_parses
+    let work_rev0 = state.rows[1].revision
+    state.refresh(src)
+    assert state.guard_skips == 1 && state.full_projections == fp0 && state.rows_projected == rp0
+    assert state.rows[1].revision == work_rev0
+    for _ in 0..5 {
+        src.timeline.now += 5_000
+        state.refresh(src)
+    }
+    assert state.guard_skips == 6 && state.full_projections == fp0
+    assert state.rows_projected == rp0 && state.markdown_parses == mp0
+    assert state.rows[1].label == "Working · 1m 30s" && state.rows[1].revision != work_rev0
+    assert_rows_parity(state, src)
+    src.timeline.catalogs[0].threads[0].run_started = .Some(9_000)
+    state.refresh(src)
+    assert state.guard_skips == 7 && state.full_projections == fp0
+    end_run(mut src)
+    state.refresh(src)
+    let fp_idle = state.full_projections
+    let rp_idle = state.rows_projected
+    let gs_idle = state.guard_skips
+    for _ in 0..10 {
+        src.timeline.now += 1_000
+        state.refresh(src)
+    }
+    assert state.guard_skips == gs_idle + 10 && state.full_projections == fp_idle
+    assert state.rows_projected == rp_idle
+    assert_rows_parity(state, src)
+}
+
+test "stream falls back on structural reorder and non-streaming item changes" {
+    let src = running()?
+    add_item(mut src, 2, "assistant", "Stable one")?
+    add_item(mut src, 3, "assistant", "Stable two")?
+    add_item(mut src, 4, "assistant", "Stream")?
+    src.timeline.items[3].status = .Running
+    src.timeline.items[3].body.streaming = .Some(true)
+    let state = project(src)
+    let fp = state.full_projections
+    add_item(mut src, 5, "user", "Added before stream")?
+    stream_text(mut state, mut src, 3, "i4", " a")
+    fp += 1
+    assert state.full_projections == fp && state.rows.len() == 6
+    assert_rows_parity(state, src)
+    let _ = src.timeline.items.pop()?
+    stream_text(mut state, mut src, 3, "i4", " b")
+    fp += 1
+    assert state.full_projections == fp && state.rows.len() == 5
+    assert_rows_parity(state, src)
+    let swapped = src.timeline.items[1].clone()
+    src.timeline.items[1] = src.timeline.items[2].clone()
+    src.timeline.items[2] = move swapped
+    stream_text(mut state, mut src, 3, "i4", " c")
+    fp += 1
+    assert state.full_projections == fp
+    assert_rows_parity(state, src)
+    src.timeline.items[1].body.text = .Some("Edited non-streaming row")
+    stream_text(mut state, mut src, 3, "i4", " d")
+    fp += 1
+    assert state.full_projections == fp && state.rows[3].document.plain() == "Edited non-streaming row"
+    assert_rows_parity(state, src)
+    src.timeline.items[1].status = .Failed
+    stream_text(mut state, mut src, 3, "i4", " e")
+    fp += 1
+    assert state.full_projections == fp && state.rows[3].mark == "Failed"
+    assert_rows_parity(state, src)
+}
+
+test "stream falls back on windows catalog read and label changes" {
+    let src = running()?
+    add_target(mut src)?
+    add_item(mut src, 2, "assistant", "Ref [t](raktar://thread/local/other)")?
+    add_item(mut src, 3, "assistant", "Stream")?
+    src.timeline.items[2].status = .Running
+    src.timeline.items[2].body.streaming = .Some(true)
+    let state = project(src)
+    let fp = state.full_projections
+    src.machine.windows = true
+    stream_text(mut state, mut src, 2, "i3", " f")
+    fp += 1
+    assert state.full_projections == fp && state.windows
+    assert_rows_parity(state, src)
+    src.timeline.catalogs[0].threads[0].record.title = "Renamed"
+    stream_text(mut state, mut src, 2, "i3", " g")
+    fp += 1
+    assert state.full_projections == fp && state.rows[2].document.links[0].words == "Renamed"
+    assert_rows_parity(state, src)
+    src.reads = [ThreadRead { item_id: "i2", key: raktar_view.ThreadKey { environment_id: "local", thread_id: "other" } }]
+    stream_text(mut state, mut src, 2, "i3", " h")
+    fp += 1
+    assert state.full_projections == fp
+    assert_rows_parity(state, src)
+    src.timeline.items[2].body.label = "New label"
+    stream_text(mut state, mut src, 2, "i3", " i")
+    fp += 1
+    assert state.full_projections == fp
+    assert_rows_parity(state, src)
+}
+
+test "refresh falls back on kind status disclosure sender and snapshot reset changes" {
+    let src = running()?
+    add_target(mut src)?
+    src.timeline.items[0].body.maker = .Agent
+    src.timeline.items[0].body.sending_thread_id = .Some("other")
+    add_item(mut src, 2, "command", "echo hi")?
+    let state = project(src)
+    let fp = state.full_projections
+    state.toggle(src, .Item("i2"))
+    fp += 1
+    assert state.full_projections == fp && state.rows[2].open
+    state.toggle_sender(src, state.rows[0].id.clone())
+    fp += 1
+    assert state.full_projections == fp && state.rows[0].open
+    src.timeline.items[1].item_type = .Notice
+    state.refresh(src)
+    fp += 1
+    assert state.full_projections == fp && state.rows[2].record.kind is .Notice(_)
+    src.generation += 1
+    src.timeline.items[1].body.text = .Some("Reset notice")
+    state.refresh(src)
+    fp += 1
+    assert state.full_projections == fp && state.rows[2].label == "Reset notice"
+    assert_rows_parity(state, src)
+}
+
+test "duplicate item identifiers fall back cleanly during streaming" {
+    let src = running()?
+    add_item(mut src, 2, "assistant", "Dup")?
+    src.timeline.items[1].status = .Running
+    src.timeline.items[1].body.streaming = .Some(true)
+    let copy = src.timeline.items[1].clone()
+    copy.ordinal = 3
+    src.timeline.items.push(move copy)
+    let state = project(src)
+    let fp0 = state.full_projections
+    stream_text(mut state, mut src, 1, "i2", " more")
+    assert state.full_projections == fp0 + 1
+    assert_rows_parity(state, src)
+}
+
+test "constant work per streaming delta and tick across small and large timelines" {
+    for size in [20u64, 200u64] {
+        let src = build_sized_timeline(size)?
+        let item_index = src.timeline.items.len() - 1
+        let item_id = "i$size"
+        let state = project(src)
+        assert state.rows.len() == size + 1
+        let fp0 = state.full_projections
+        let rp0 = state.rows_projected
+        let mp0 = state.markdown_parses
+        for step in 0..25 {
+            stream_text(mut state, mut src, item_index, item_id, " w$step")
+            src.timeline.now += 1_000
+            state.refresh(src)
+        }
+        assert state.full_projections == fp0
+        assert state.rows_projected == rp0 + 25
+        assert state.stream_fast_hits == 25
+        assert state.guard_skips == 25
+        assert state.markdown_parses == mp0 + 25
+        assert_rows_parity(state, src)
+    }
+}
+
+test "large scene streaming deltas perform constant row projections and layout computes" {
+    let scene = ui.Scene.open<Message>(BENCH_CAPACITY, 520.0, 460.0)
+    defer scene.close()
+    let app = Window { src: build_sized_timeline(60)? }
+    let init = DrawLayoutStats {}
+    refresh_measured(mut scene, mut app, mut init)
+    assert app.state.rows.len() == 61 && app.state.layouts.len() == 60
+    let fp0 = app.state.full_projections
+    let rp0 = app.state.rows_projected
+    let lc0 = app.state.layout_computes
+    let gs0 = app.state.guard_skips
+    let stats = DrawLayoutStats {}
+    for step in 0..10 {
+        stream_text(mut app.state, mut app.src, 59, "i60", " token$step")
+        refresh_measured(mut scene, mut app, mut stats)
+    }
+    assert app.state.full_projections == fp0
+    assert app.state.rows_projected == rp0 + 10
+    assert app.state.stream_fast_hits == 10
+    assert app.state.guard_skips == gs0 + 10
+    assert app.state.layout_computes == lc0 + 10
+    assert stats.misses == 10 && stats.hits >= 590
+    assert_cache_parity(mut scene, app.state)
+}

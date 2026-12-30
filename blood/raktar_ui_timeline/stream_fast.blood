@@ -1,0 +1,310 @@
+namespace raktar_ui_timeline
+
+priv struct ProjectionGuard {
+    timeline: raktar_view.TimelineInput,
+    windows: bool = false,
+    reads: Vec<ThreadRead> = [],
+    open_folds: Vec<raktar_view.FoldKey> = [],
+    senders_rev: u64 = 0,
+    catalog_titles: Option<Vec<CatalogTitle>> = .None,
+    uses_catalogs: bool = false,
+    rows_len: u64 = 0,
+    work_time_rows: Vec<u64> = [],
+}
+
+priv struct StreamRowUpdate {
+    row: Row,
+    parses: u64 = 0,
+}
+
+priv fn catalog_titles_match(expected: Option<Vec<CatalogTitle>>, catalogs: Vec<raktar_view.Catalog>) -> bool {
+    let .Some(titles) = expected else { return false }
+    let at: u64 = 0
+    for catalog in catalogs {
+        let env = catalog.environment.environment_id
+        for row in catalog.threads {
+            if !row.available() { continue }
+            if at >= titles.len() { return false }
+            let want = titles[at]
+            if want.environment_id != env || want.thread_id != row.record.thread_id ||
+                want.title != row.record.title { return false }
+            at += 1
+        }
+    }
+    at == titles.len()
+}
+
+priv fn guard_matches(state: Timeline, src: TimelineSource) -> bool {
+    let .Some(guard) = state.guard else { return false }
+    let saved = guard.timeline
+    let live = src.timeline
+    if state.rows.len() != guard.rows_len || guard.senders_rev != state.senders_rev ||
+        guard.windows != src.machine.windows || saved.turn_ended != live.turn_ended ||
+        saved.agent_running != live.agent_running || saved.key != live.key ||
+        guard.open_folds != state.memory.open_folds || saved.optimistic != live.optimistic ||
+        guard.reads != src.reads || saved.hidden_runs != live.hidden_runs ||
+        saved.declined != live.declined { return false }
+    if saved.runs != live.runs || saved.attempts != live.attempts ||
+        saved.requests != live.requests || saved.items != live.items { return false }
+    if guard.uses_catalogs && !catalog_titles_match(guard.catalog_titles, live.catalogs) { return false }
+    true
+}
+
+priv fn work_time_at(state: Timeline, i: u64) -> Option<u64> {
+    let .Some(guard) = state.guard else { return .None }
+    if i >= guard.work_time_rows.len() { return .None }
+    .Some(guard.work_time_rows[i])
+}
+
+priv fn work_time_unchanged(state: Timeline, now: i64) -> bool {
+    let i: u64 = 0
+    while work_time_at(state, i) is .Some(idx) {
+        if idx >= state.rows.len() { return false }
+        let .WorkTime(old_ms) = state.rows[idx].record.kind else { return false }
+        if std.num.max(0i64, now.saturating_sub(state.rows[idx].record.at)) != old_ms { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn update_work_time_rows(mut state: Timeline, now: i64) -> bool {
+    let i: u64 = 0
+    while work_time_at(state, i) is .Some(idx) {
+        if idx >= state.rows.len() { return false }
+        let .WorkTime(old_ms) = state.rows[idx].record.kind else { return false }
+        let elapsed = std.num.max(0i64, now.saturating_sub(state.rows[idx].record.at))
+        if elapsed != old_ms {
+            let old_rev = state.rows[idx].revision
+            let label = "Working · ${duration(elapsed)}"
+            state.rows[idx].record.kind = .WorkTime(elapsed)
+            state.rows[idx].label = label.clone()
+            state.rows[idx].speech = move label
+            state.rows[idx].revision = serial(mut state)
+            if state.selection is .Some(active) && active.revision == old_rev { state.selection = .None }
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn try_guard_skip(mut state: Timeline, src: TimelineSource, snapshot_reset: bool) -> bool {
+    if !guard_matches(state, src) { return false }
+    if snapshot_reset && !work_time_unchanged(state, src.timeline.now) { return false }
+    if !update_work_time_rows(mut state, src.timeline.now) { return false }
+    state.guard_skips = state.guard_skips.wrapping_add(1)
+    true
+}
+
+priv fn index_unique_items(src: TimelineSource, mut duplicates: Set<str>) -> Map<str, u64> {
+    let by_id = Map.new<str, u64>()
+    for i in 0..src.timeline.items.len() {
+        let id = src.timeline.items[i].item_id
+        if id.is_empty() { continue }
+        if by_id.contains_str(id) || duplicates.contains_str(id) {
+            let _ = by_id.remove(id)
+            let _ = duplicates.insert(id.clone())
+        } else {
+            by_id.insert(id.clone(), i)
+        }
+    }
+    by_id
+}
+
+priv fn index_unique_rows(rows: Vec<Row>, duplicates: Set<str>) -> Map<str, u64> {
+    let by_item = Map.new<str, u64>()
+    let seen = Set.new<str>()
+    for i in 0..rows.len() {
+        let id = rows[i].record.item_id
+        if id.is_empty() || duplicates.contains_str(id) { continue }
+        if seen.contains_str(id) {
+            let _ = by_item.remove(id)
+        } else {
+            let _ = seen.insert(id.clone())
+            by_item.insert(id.clone(), i)
+        }
+    }
+    by_item
+}
+
+priv fn save_projection_guard(mut state: Timeline, src: TimelineSource,
+    has_thread_link: bool, has_agent: bool) {
+    let duplicates = Set.new<str>()
+    state.item_by_id = index_unique_items(src, mut duplicates)
+    state.row_by_item = index_unique_rows(state.rows, duplicates)
+    let work_time_rows: Vec<u64> = []
+    for i in 0..state.rows.len() {
+        if state.rows[i].record.kind is .WorkTime(_) { work_time_rows.push(i) }
+    }
+    let uses_catalogs = has_thread_link || has_agent || !src.reads.is_empty()
+    let titles: Option<Vec<CatalogTitle>> = if uses_catalogs {
+        if state.catalog_titles is .Some(_) { state.catalog_titles.clone() }
+        else { .Some(catalog_titles(src.timeline.catalogs)) }
+    } else { .None }
+    let saved = raktar_view.TimelineInput {
+        key: src.timeline.key.clone(),
+        runs: src.timeline.runs.clone(),
+        attempts: src.timeline.attempts.clone(),
+        items: src.timeline.items.clone(),
+        requests: src.timeline.requests.clone(),
+        hidden_runs: src.timeline.hidden_runs.clone(),
+        declined: src.timeline.declined.clone(),
+        optimistic: src.timeline.optimistic.clone(),
+        turn_ended: src.timeline.turn_ended,
+        agent_running: src.timeline.agent_running,
+        now: 0,
+    }
+    state.guard = .Some(ProjectionGuard {
+        timeline: move saved,
+        windows: src.machine.windows,
+        reads: src.reads.clone(),
+        open_folds: state.memory.open_folds.clone(),
+        senders_rev: state.senders_rev,
+        catalog_titles: move titles,
+        uses_catalogs,
+        rows_len: state.rows.len(),
+        work_time_rows: move work_time_rows,
+    })
+}
+
+priv fn has_group_parent(parents: Vec<raktar_view.FoldKey>) -> bool {
+    for key in parents {
+        if key is .Group(_) { return true }
+    }
+    false
+}
+
+priv fn stream_message_row(state: Timeline, src: TimelineSource, row_index: u64,
+    new_text: str) -> Option<StreamRowUpdate> {
+    let current = state.rows[row_index]
+    let .Message(old_msg) = current.record.kind else { return .None }
+    if !(old_msg.role is .Assistant) || !old_msg.streaming || old_msg.agent.is_some() ||
+        old_msg.empty_response || old_msg.can_copy { return .None }
+    let next = current.clone()
+    let msg = old_msg.clone()
+    msg.text = new_text.clone()
+    next.record.kind = .Message(move msg)
+    let parses: u64 = 0
+    if !(next.document_source is .Some(cached) && cached.text == new_text && !cached.user) {
+        parses = 1
+        next.document = markdown(new_text, src, false)
+        next.document_source = .Some(DocumentSource { text: new_text.clone(), user: false })
+    }
+    .Some(StreamRowUpdate { row: move next, parses })
+}
+
+priv fn stream_reasoning_row(state: Timeline, src: TimelineSource, item_index: u64,
+    row_index: u64, new_text: str) -> Option<StreamRowUpdate> {
+    let current = state.rows[row_index]
+    let .Tool(old_tool) = current.record.kind else { return .None }
+    if !(old_tool.kind is .Reasoning) { return .None }
+    let new_thought = raktar_view.thought_heading(new_text)
+    let thought_changed = new_thought != old_tool.thought
+    if thought_changed {
+        if old_tool.thought.is_empty() || new_thought.is_empty() { return .None }
+        if has_group_parent(current.record.parents) { return .None }
+    }
+    let next = current.clone()
+    if thought_changed {
+        let tool = old_tool.clone()
+        tool.thought = new_thought.clone()
+        next.record.kind = .Tool(tool.clone())
+        next.label = ""
+        next.mark = ""
+        next.icon = ""
+        next.jump = .None
+        tool_summary(mut next, tool, src, .Some(item_index))
+        next.speech = next.label.clone()
+    }
+    let parses: u64 = 0
+    if next.open && !(next.document_source is .Some(cached) && cached.text == new_text && !cached.user) {
+        parses = 1
+        next.document = markdown(new_text, src, false)
+        next.document_source = .Some(DocumentSource { text: new_text.clone(), user: false })
+    }
+    .Some(StreamRowUpdate { row: move next, parses })
+}
+
+priv fn prune_single_row_state(mut state: Timeline, row_id: str, next: Row) {
+    let blocks_len = next.document.blocks.len()
+    if !state.unwrapped.is_empty() {
+        state.unwrapped.retain(|key| {
+            if key.row != row_id { return true }
+            key.block < blocks_len && next.document.blocks[key.block].kind is .Code
+        })
+    }
+    if !state.pans.is_empty() {
+        state.pans.retain(|key, _| key.row != row_id || key.block < blocks_len)
+    }
+    if !state.layouts.is_empty() { let _ = state.layouts.remove(row_id) }
+}
+
+priv fn append_guard_text(mut state: Timeline, item_index: u64, delta: str) {
+    let held = move state.guard
+    state.guard = .None
+    if move held is .Some(guard) {
+        if item_index < guard.timeline.items.len() {
+            let existing = std.mem.replace(mut guard.timeline.items[item_index].body.text, .None)
+            let text = match move existing {
+                .Some(value) => value,
+                .None => "",
+            }
+            text.push(delta)
+            guard.timeline.items[item_index].body.text = .Some(move text)
+        }
+        state.guard = .Some(move guard)
+    }
+}
+
+priv fn sync_stream_catalogs(mut state: Timeline, src: TimelineSource, old_has_link: bool, new_has_link: bool) {
+    if old_has_link == new_has_link { return }
+    let held = move state.guard
+    state.guard = .None
+    if move held is .Some(guard) {
+        if new_has_link {
+            if state.catalog_titles is .None {
+                state.catalog_titles = .Some(catalog_titles(src.timeline.catalogs))
+            }
+            guard.uses_catalogs = true
+            guard.catalog_titles = state.catalog_titles.clone()
+        } else if !state.rows.any({ row => row.document.has_thread_link }) {
+            state.catalog_titles = .None
+            let any_agent = state.rows.any({ row => row.record.kind is .Message(m) && m.agent.is_some() })
+            guard.uses_catalogs = any_agent || !src.reads.is_empty()
+            if !guard.uses_catalogs { guard.catalog_titles = .None }
+        }
+        state.guard = .Some(move guard)
+    }
+}
+
+priv fn try_stream_fast_path(mut state: Timeline, src: TimelineSource, item_index: u64, delta: str) -> bool {
+    if item_index >= src.timeline.items.len() { return false }
+    let item = src.timeline.items[item_index]
+    let .Some(row_index) = state.row_by_item.lookup_str(item.item_id) else { return false }
+    if row_index >= state.rows.len() || state.rows[row_index].record.item_id != item.item_id { return false }
+    let new_text = item.body.text.clone() ?? ""
+    let update: Option<StreamRowUpdate> = match item.item_type {
+        .Message => stream_message_row(state, src, row_index, new_text),
+        .Reasoning => stream_reasoning_row(state, src, item_index, row_index, new_text),
+        _ => .None,
+    }
+    let .Some(result) = move update else { return false }
+    if !update_work_time_rows(mut state, src.timeline.now) { return false }
+    apply_header_and_clock(mut state, src, false)
+    let old_has_link = state.rows[row_index].document.has_thread_link
+    let next = move result.row
+    let new_has_link = next.document.has_thread_link
+    if state.rows[row_index] != next {
+        let old_rev = state.rows[row_index].revision
+        let row_id = next.id.clone()
+        next.revision = serial(mut state)
+        if state.selection is .Some(active) && active.revision == old_rev { state.selection = .None }
+        prune_single_row_state(mut state, row_id, next)
+        state.rows[row_index] = move next
+    }
+    state.markdown_parses = state.markdown_parses.wrapping_add(result.parses)
+    append_guard_text(mut state, item_index, delta)
+    sync_stream_catalogs(mut state, src, old_has_link, new_has_link)
+    state.stream_fast_hits = state.stream_fast_hits.wrapping_add(1)
+    state.rows_projected = state.rows_projected.wrapping_add(1)
+    true
+}

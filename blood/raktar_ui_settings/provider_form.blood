@@ -18,6 +18,7 @@ priv struct ProviderForm {
     lists: raktar_view.ProviderLists = raktar_view.ProviderLists {},
     arguments: Vec<RowDraft> = [],
     variables: Vec<RowDraft> = [],
+    removal_actions: Vec<RemovalAction> = [],
     removed_arguments: Vec<u64> = [],
     refused_argument_removals: Vec<RefusedRemoval> = [],
     removed_variables: Vec<u64> = [],
@@ -293,6 +294,7 @@ priv fn form_action(mut s: Settings, mut out: Vec<Request>, action: FormAction) 
         },
         .RemoveArgument(index) => {
             let .Some(row) = take_at(mut s.form.arguments, index) else { return }
+            begin_removal(mut s.form, row.id, s.next)
             let _ = forget_removal_ticket(mut s.form.refused_argument_removals, row.id)
             refresh_argument_warning(mut s.form)
             s.form.removed_arguments.push(row.id)
@@ -330,6 +332,7 @@ priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: 
         s.form.pristine = .None
         return
     }
+    begin_removal(mut s.form, row.id, s.next)
     forget_removal(mut s.form, row.id)
     recheck_variable_warning(mut s.form)
     s.form.removed_variables.push(row.id)

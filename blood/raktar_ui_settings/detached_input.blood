@@ -42,13 +42,8 @@ priv fn restore_clicked_field(mut s: Settings, field: Field, id: u64) {
 
 // A canceled row can change the form during pointer down. The new layout must still pass the bounds check.
 priv fn follow_pressed_control(mut s: Settings) {
-    if !tracking_control(s) { return }
-    let .Some(at) = focus_index(s.focus.stops, s.pointer.control) else { return }
-    let key = s.focus.stops[at].key.clone()
-    let .Some(row) = active_row(s, key) else { return }
-    if action_identity(s.form, row.action) != s.pointer.row_id { return }
-    s.pointer.revision += 1
-    s.pointer.retired_on_blur = true
+    if !tracking_control(s) || !same_target(s) { return }
+    let key = s.pointer.target.key.clone()
     s.request_focus(key)
 }
 

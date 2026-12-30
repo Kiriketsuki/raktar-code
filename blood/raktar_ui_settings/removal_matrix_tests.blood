@@ -60,12 +60,17 @@ priv fn newer_sibling(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, argu
     redraw(mut scene, mut app)
 }
 
+priv fn matrix_remove(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str) {
+    focus(mut scene, mut app, key)
+    press(mut scene, mut app, .Enter)
+}
+
 priv fn remove_changed_pair(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, argument: bool) -> u64 {
     app.screen.observe([pair_server()])
     providers(mut scene, mut app)
     let id = if argument { app.screen.form.arguments[0].id } else { app.screen.form.variables[0].id }
     let prefix = if argument { "remove-arg" } else { "remove-var" }
-    activate(mut scene, mut app, "$prefix-0")
+    matrix_remove(mut scene, mut app, "$prefix-0")
     changed_pair(mut scene, mut app, argument)
     let form = app.screen.form
     let position = if argument { draft_index(form.arguments, id) } else { draft_index(form.variables, id) }
@@ -73,7 +78,7 @@ priv fn remove_changed_pair(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture
         assert false
         return NO_WRITE
     }
-    activate(mut scene, mut app, "$prefix-$index")
+    matrix_remove(mut scene, mut app, "$prefix-$index")
     assert app.sent.len() == 2
     for request in 0..2 {
         if argument { argument_snapshot(app, request, ["last"]) }
@@ -164,7 +169,7 @@ priv fn repeated_removal(argument: bool, pair: ReplyPair) {
     providers(mut scene, mut app)
     let remove = if argument { "remove-arg-0" } else { "remove-var-0" }
     let edit_key = if argument { "arg-0" } else { "value-0" }
-    activate(mut scene, mut app, remove)
+    matrix_remove(mut scene, mut app, remove)
     submit_field(mut scene, mut app, edit_key, "other")
     if argument { argument_snapshot(app, 1, ["other"]) }
     else { check_remaining_variable(app, 1, "LILY", "other") }

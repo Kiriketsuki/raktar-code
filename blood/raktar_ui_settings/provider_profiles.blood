@@ -101,7 +101,6 @@ priv fn next_revision(mut s: Settings, server: Server) -> ProfileRevision {
 
 priv fn replace_profiles(mut s: Settings, move next: Vec<Server>) {
     let profiles: Vec<ProfileRevision> = []
-    if matching_profile(s, next) { s.pointer.revision += 1 }
     s.revision += 1
     for server in next {
         let profile = next_revision(mut s, server)

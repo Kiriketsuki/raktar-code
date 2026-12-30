@@ -176,7 +176,6 @@ pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) -> 
     let .Some(call) = s.take_pending(ticket) else { return out }
     if !current_provider_call(s, call) { return out }
     defer refresh_rows(mut s)
-    if stationary_reply(s, call, result) { s.pointer.revision += 1 }
     s.revision += 1
     match call.kind {
         .Device(mode) => theme_reply(mut s, ticket, mode, result),

@@ -7,6 +7,57 @@ priv struct RefusedRemoval {
     reason: str,
 }
 
+// A restored row can keep its ID. Only requests after the latest deliberate Remove can settle that action.
+priv struct RemovalAction {
+    id: u64,
+    after: u64,
+}
+
+priv fn begin_removal(mut form: ProviderForm, id: u64, after: u64) {
+    for action in mut form.removal_actions {
+        if action.id != id { continue }
+        action.after = after
+        return
+    }
+    form.removal_actions.push(RemovalAction { id, after })
+}
+
+priv fn owns_removal(actions: Vec<RemovalAction>, id: u64, ticket: u64) -> bool {
+    for action in actions {
+        if action.id == id { return ticket > action.after }
+    }
+    true
+}
+
+priv fn submitted_removals(removed: Vec<u64>, failures: Vec<RefusedRemoval>, queued: bool) -> Vec<u64> {
+    if !queued { return removed.clone() }
+    let result: Vec<u64> = []
+    for id in removed {
+        let refused = false
+        for failure in failures {
+            if failure.id == id { refused = true }
+        }
+        if !refused { result.push(id) }
+    }
+    result
+}
+
+priv fn track_removals(mut removed: Vec<u64>, sent: SentRows) {
+    for id in sent.removed {
+        if !removed.contains(id) { removed.push(id) }
+    }
+}
+
+priv fn unconfirmed_removals(actions: Vec<RemovalAction>, removed: Vec<u64>, sent: SentRows,
+    rows: Vec<RowVersion>) -> Vec<u64> {
+    let remaining: Vec<u64> = []
+    for id in removed {
+        let confirmed = sent.removed.contains(id) && owns_removal(actions, id, sent.ticket)
+        if !confirmed || row_at(rows, id) is .Some(_) { remaining.push(id) }
+    }
+    remaining
+}
+
 priv fn refused_removal(form: ProviderForm, id: u64) -> bool {
     for failure in form.refused_removals {
         if failure.id == id { return true }
@@ -30,13 +81,14 @@ priv fn forget_removal_ticket(mut failures: Vec<RefusedRemoval>, id: u64) -> u64
 }
 
 priv fn refuse_removals(mut form: ProviderForm, sent: SentRows, rows: Vec<RowVersion>, reason: str) -> bool {
-    record_removals(mut form.refused_removals, form.removed_variables, sent, rows, reason)
+    record_removals(mut form.refused_removals, form.removed_variables, form.removal_actions, sent, rows, reason)
 }
 
-priv fn record_removals(mut failures: Vec<RefusedRemoval>, removed: Vec<u64>, sent: SentRows,
-    rows: Vec<RowVersion>, reason: str) -> bool {
+priv fn record_removals(mut failures: Vec<RefusedRemoval>, removed: Vec<u64>, actions: Vec<RemovalAction>,
+    sent: SentRows, rows: Vec<RowVersion>, reason: str) -> bool {
     let unresolved = false
     for id in sent.removed {
+        if !owns_removal(actions, id, sent.ticket) { continue }
         if !removal_unresolved(rows, removed, id, sent.ticket) { continue }
         unresolved = true
         let known = false
@@ -130,14 +182,6 @@ priv fn observe_removals(mut form: ProviderForm, rows: Vec<RowVersion>, revision
 }
 
 priv fn confirm_removals(mut form: ProviderForm, save: ProviderSave, rows: Vec<RowVersion>) {
-    let sent = save.variables
-    if !sent.removed.is_empty() {
-        // A newer removal can still await a valid name when this reply arrives.
-        let remaining: Vec<u64> = []
-        for id in form.removed_variables {
-            if !sent.removed.contains(id) { remaining.push(id) }
-        }
-        form.removed_variables = move remaining
-    }
+    form.removed_variables = unconfirmed_removals(form.removal_actions, form.removed_variables, save.variables, rows)
     retain_removal_errors(mut form, rows)
 }

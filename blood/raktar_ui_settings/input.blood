@@ -7,25 +7,26 @@ priv struct Pointer {
     suppress: bool = false,
     moved: bool = false,
     control: ui.Id = ui.Id.none(),
-    row_id: u64 = NO_WRITE,
-    retired_on_blur: bool = false,
+    target: PressTarget = PressTarget {},
     field: Option<Field> = .None,
     bounds: ui.Rect = ui.Rect.zero(),
-    blur: u64 = NO_WRITE,
+    path_revision: u64 = NO_WRITE,
+    submitted_path: Option<str> = .None,
 }
 
 priv fn pressed_control<Msg>(mut s: Settings, scene: ui.Scene<Msg>, x: f32, y: f32) {
     for stop in s.focus.stops {
         let .Some(rect) = scene.rect_of(stop.id) else { continue }
         if !contains_point(rect, x, y) || !in_view(scene, stop) { continue }
-        let .Some(row) = active_row(s, stop.key) else { continue }
+        let .Some(row) = press_row(s, stop.key) else { continue }
         if row.kind is .Field(field) {
             s.pointer.field = .Some(field)
             return
         }
         s.pointer.control = stop.id
-        s.pointer.row_id = action_identity(s.form, row.action)
+        s.pointer.target = press_target(s, row)
         s.pointer.bounds = rect
+        if row.action is .Provider(.Switch) | .Check { remember_path(mut s) }
         return
     }
 }
@@ -34,9 +35,9 @@ priv fn press_moved<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool
     let held = s.pointer
     if held.control.is_none() { return false }
     let .Some(index) = focus_index(s.focus.stops, held.control) else { return true }
-    let key = s.focus.stops[index].key
-    let .Some(row) = active_row(s, key) else { return true }
-    if control_id(s, root, key) != held.control || action_identity(s.form, row.action) != held.row_id { return true }
+    let stop = s.focus.stops[index]
+    if stop.key != held.target.key || !in_view(scene, stop) { return true }
+    if control_id(s, root, stop.key) != held.control || !same_target(s) { return true }
     let .Some(now) = scene.rect_of(held.control) else { return true }
     let old = held.bounds
     now.x != old.x || now.y != old.y || now.w != old.w || now.h != old.h
@@ -44,73 +45,6 @@ priv fn press_moved<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool
 
 priv fn same_visit(s: Settings, call: Pending) -> bool {
     call.visit == s.visit && call.target == s.form.target
-}
-
-priv fn same_pressed_row(s: Settings, save: ProviderSave, agent: Agent) -> bool {
-    let .Some(i) = focus_index(s.focus.stops, s.pointer.control) else { return false }
-    let .Some(row) = active_row(s, s.focus.stops[i].key) else { return false }
-    match row.action {
-        .Provider(.RemoveArgument(j)) => j < save.lists.arguments.len() && j < agent.lists.arguments.len() &&
-            save.lists.arguments[j] == agent.lists.arguments[j],
-        .Provider(.Sensitive(j)) | .Provider(.RemoveVariable(j)) =>
-            j < save.lists.variables.len() && j < agent.lists.variables.len() &&
-            save.lists.variables[j] == agent.lists.variables[j],
-        .Provider(.Switch) => agent.enabled == save.enabled,
-        _ => true,
-    }
-}
-
-priv fn echoes_change(save: ProviderSave, agent: Agent) -> bool {
-    match save.part {
-        .Enabled => agent.enabled == save.enabled,
-        .Name => agent.display_name == provider_text(save.display_name),
-        .Executable => agent.executable == provider_text(save.executable),
-        .Arguments => agent.lists.arguments == save.lists.arguments,
-        .Variables => agent.lists.variables == save.lists.variables,
-    }
-}
-
-priv fn tracking_control(s: Settings) -> bool {
-    let held = s.pointer
-    held.down && !held.moved && !held.control.is_none() && held.revision == s.revision
-}
-
-priv fn stationary_reply(s: Settings, call: Pending, result: Outcome) -> bool {
-    if !tracking_control(s) || !same_visit(s, call) { return false }
-    if call.kind is .Check(_) { return true }
-    let .Provider(save) = call.kind else { return false }
-    if call.ticket == s.pointer.blur { return true }
-    let .Some(i) = selected_server(s) else { return false }
-    let agent = s.servers[i].agent
-    result is .Saved && save.provider_id == agent.provider_id && same_pressed_row(s, save, agent)
-}
-
-priv fn same_config(before: Agent, after: Agent) -> bool {
-    before.enabled == after.enabled && before.lists == after.lists &&
-        provider_text(before.display_name) == provider_text(after.display_name) &&
-        provider_text(before.executable) == provider_text(after.executable)
-}
-
-priv fn matching_profile(s: Settings, incoming: Vec<Server>) -> bool {
-    if !tracking_control(s) || s.modal.page != .Providers { return false }
-    let .Some(i) = selected_server(s) else { return false }
-    let previous = s.servers[i]
-    for server in incoming {
-        if server_id(server) != s.form.target { continue }
-        if server.catalog.environment != previous.catalog.environment || server.rejected != previous.rejected ||
-            server.agent.provider_id != previous.agent.provider_id { return false }
-        if same_config(previous.agent, server.agent) { return true }
-        for call in s.pending {
-            if !same_visit(s, call) { continue }
-            let .Provider(save) = call.kind else { continue }
-            if save.provider_id != server.agent.provider_id { continue }
-            // Enter can submit a path before the press. The pressed row must still match on both sides.
-            if call.ticket != s.pointer.blur &&
-                (save.part != .Executable || !same_pressed_row(s, save, previous.agent)) { continue }
-            if echoes_change(save, server.agent) && same_pressed_row(s, save, server.agent) { return true }
-        }
-    }
-    false
 }
 
 priv fn contains_point(rect: ui.Rect, x: f32, y: f32) -> bool {
@@ -234,7 +168,8 @@ pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.I
     }
     if input is .Up { x, y } && s.pointer.down {
         let outside = s.pointer.outside
-        let stale = s.pointer.moved || s.pointer.revision != s.revision || press_moved(s, scene, root)
+        let raw = s.pointer.control.is_none() && s.pointer.revision != s.revision
+        let stale = s.pointer.moved || raw || press_moved(s, scene, root)
         s.pointer = Pointer { suppress: stale }
         if outside {
             if !s.pointer.suppress && s.outside(scene, root, x, y) && !s.confirming() {

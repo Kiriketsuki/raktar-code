@@ -1,0 +1,83 @@
+namespace raktar_ui_settings
+
+// Screen revisions also change for unrelated replies. A press belongs to the visible action and its destination.
+@derive(Eq)
+priv struct PressTarget {
+    key: str = "",
+    visit: u64 = NO_WRITE,
+    row_id: u64 = NO_WRITE,
+    version: u64 = NO_WRITE,
+    selected: bool = false,
+    detail: str = "",
+}
+
+priv fn tracking_control(s: Settings) -> bool {
+    s.pointer.down && !s.pointer.moved && !s.pointer.control.is_none()
+}
+
+priv fn press_row(s: Settings, key: str) -> Option<Row> {
+    if key == "reset-notice" && !s.confirming() && reset_allowed(s, s.alerts.rejected) {
+        for item in s.notices() {
+            if item.id == REJECTION_ID { return .Some(button(key, "Reset settings file", .Reset)) }
+        }
+    }
+    active_row(s, key)
+}
+
+priv fn pressed_version(s: Settings, id: u64) -> u64 {
+    if id == NO_WRITE { return NO_WRITE }
+    let .Some(i) = selected_server(s) else { return NO_WRITE }
+    let profile = s.profiles[i]
+    if row_at(profile.arguments, id) is .Some(j) { return profile.arguments[j].confirmed_rev }
+    if row_at(profile.variables, id) is .Some(j) { return profile.variables[j].confirmed_rev }
+    NO_WRITE
+}
+
+priv fn press_target(s: Settings, row: Row) -> PressTarget {
+    let id = action_identity(s.form, row.action)
+    let target = PressTarget { key: row.key.clone(), row_id: id, version: pressed_version(s, id) }
+    if row.kind is .Toggle(selected) { target.selected = selected }
+    match row.action {
+        .Provider(_) | .Check | .Record(_) | .DefaultBinding(_) | .Choose(_) | .Menu => { target.visit = s.visit },
+        .SaveBinding => {
+            target.visit = s.visit
+            target.row_id = s.binding.index
+            if s.binding.edit is .Some(edit) { target.detail = edit.rule.chord.clone() }
+        },
+        .Result(item) => {
+            target.detail = item.anchor.clone()
+            target.visit = s.visit
+        },
+        .Reset => { target.detail = local_id(s) },
+        .Confirm => {
+            if s.question.action is .Reset(server) { target.detail = server.clone() }
+            else { target.detail = s.question.opener.clone() }
+        },
+        _ => {},
+    }
+    target
+}
+
+// A current path submission can receive a normalized echo while Enable or Check is held.
+priv fn remember_path(mut s: Settings) {
+    let .Some(i) = selected_server(s) else { return }
+    s.pointer.path_revision = s.profiles[i].path
+    if s.form.editing == .Some(.Executable) && field_changed(s.form) {
+        s.pointer.submitted_path = .Some(provider_text(s.form.text.value))
+    } else if pending_write(s, .Executable) {
+        s.pointer.submitted_path = .Some(provider_text(s.form.executable))
+    }
+}
+
+priv fn same_target(s: Settings) -> bool {
+    let held = s.pointer
+    let .Some(row) = press_row(s, held.target.key) else { return false }
+    let current = press_target(s, row)
+    // A pending addition can acquire a confirmed version without changing its identity.
+    if held.target.version == NO_WRITE { current.version = NO_WRITE }
+    if current != held.target { return false }
+    if held.path_revision == NO_WRITE { return true }
+    let .Some(i) = selected_server(s) else { return false }
+    if held.path_revision == s.profiles[i].path { return true }
+    held.submitted_path == .Some(provider_text(s.servers[i].agent.executable))
+}

@@ -48,12 +48,21 @@ priv fn queued_change_current(profile: ProfileRevision, edit: ProviderSave) -> b
 }
 
 // A sibling still in the queue cannot renew a removal against a different revision.
-priv fn queued_removals(profile: ProfileRevision, edit: ProviderSave) -> Vec<u64> {
+priv fn queued_removals(profile: ProfileRevision, rows: Vec<RowVersion>, sent: SentRows, rev: u64) -> Vec<u64> {
     let ids: Vec<u64> = []
-    for id in edit.variables.removed {
-        if row_is_current(profile.variables, profile.retired, edit.variables, edit.sent_rev, id) { ids.push(id) }
+    for id in sent.removed {
+        if row_is_current(rows, profile.retired, sent, rev, id) { ids.push(id) }
     }
     ids
+}
+
+priv fn filter_queued_removals(mut edit: ProviderSave, profile: ProfileRevision) {
+    if !edit.variables.removed.is_empty() {
+        edit.variables.removed = queued_removals(profile, profile.variables, edit.variables, edit.sent_rev)
+    }
+    if !edit.arguments.removed.is_empty() {
+        edit.arguments.removed = queued_removals(profile, profile.arguments, edit.arguments, edit.sent_rev)
+    }
 }
 
 priv fn discard_unavailable(mut s: Settings) {
@@ -61,10 +70,7 @@ priv fn discard_unavailable(mut s: Settings) {
     while at < s.deferred.len() {
         let reason = "This connection can no longer change the local agent."
         if write_destination(s, s.deferred[at]) is .Some(i) {
-            if !s.deferred[at].edit.variables.removed.is_empty() {
-                let removed = queued_removals(s.profiles[i], s.deferred[at].edit)
-                s.deferred[at].edit.variables.removed = move removed
-            }
+            filter_queued_removals(mut s.deferred[at].edit, s.profiles[i])
             if queued_change_current(s.profiles[i], s.deferred[at].edit) {
                 at += 1
                 continue
@@ -84,6 +90,7 @@ priv fn rebase_arguments(mut save: ProviderSave, edit: ProviderSave, current: Ag
     }
     apply_arguments(mut lists, mut profile, edit.arguments.ticket, edit)
     let next = carried_rows(profile.arguments, edit.arguments)
+    carry_argument_edits(mut next, profile.arguments, save.arguments)
     keep_removals(mut next, save.arguments)
     save.arguments = move next
     save.lists.arguments = move lists.arguments
@@ -160,8 +167,11 @@ priv fn track_returned_value(mut form: ProviderForm, save: ProviderSave, at: u64
     let returned = edit.follow_switch != NO_WRITE && edit.choice == .Replacement
     if !inherited && !returned && locked_ticket(row) != ticket { return }
     let item = save.lists.variables[at].clone()
-    // An active name must not freeze the flag or the value. A second input can still need its mask.
-    if active && form.editing == .Some(.Value(i)) && form.plain_input == id { item.sensitive = true }
+    // A second rename can release after typing starts, even when the switch settled before typing.
+    if active && form.editing == .Some(.Value(i)) && form.lists.variables[i].sensitive {
+        form.plain_input = id
+        item.sensitive = true
+    }
     if row.name_changed || (active && form.editing == .Some(.Name(i))) {
         item.name = form.lists.variables[i].name.clone()
     }
@@ -223,22 +233,21 @@ priv fn settle_switches(mut s: Settings, index: u64, ticket: u64) {
 }
 
 // A first value can become private while another visit edits the previously unlocked row.
-priv fn protect_references(mut s: Settings, at: u64, mut edit: ProviderSave) -> bool {
-    if edit.part != .Variables { return true }
-    let guarded = guarded_variables(s.servers[at].agent, s.profiles[at], edit)
+priv fn protect_references(mut s: Settings, at: u64, mut item: DeferredWrite) -> bool {
+    if item.edit.part != .Variables { return true }
+    let guarded = guarded_variables(s.servers[at].agent, s.profiles[at], item.edit)
     for id in guarded {
-        let .Some(i) = submitted_index(edit.variables.ids, id) else { continue }
+        let .Some(i) = submitted_index(item.edit.variables.ids, id) else { continue }
         let .Some(j) = row_at(s.profiles[at].variables, id) else { continue }
-        let name = edit.lists.variables[i].name.clone()
+        let name = item.edit.lists.variables[i].name.clone()
         if name == s.servers[at].agent.lists.variables[j].name {
-            edit.held.push(id)
+            item.edit.held.push(id)
             show_error(mut s, "Enter a replacement before changing a stored value.")
             continue
         }
-        edit.variables.ids[i] = allocate_row(mut s)
-        edit.lists.variables[i] = .{ name: move name, sensitive: true }
+        split_write(mut s, mut item, id)
     }
-    !edit.variables.removed.is_empty() || edit.held.len() < edit.variables.ids.len()
+    !item.edit.variables.removed.is_empty() || item.edit.held.len() < item.edit.variables.ids.len()
 }
 
 priv fn release_write(mut s: Settings, mut out: Vec<Request>, target: str, completed: ProviderSave) {
@@ -255,7 +264,7 @@ priv fn release_write(mut s: Settings, mut out: Vec<Request>, target: str, compl
         let .Some(i) = write_destination(s, s.deferred[at]) else { return }
         let .Some(item) = take_at(mut s.deferred, at) else { return }
         inherit_plain_text(s, i, mut item.edit)
-        if !protect_references(mut s, i, mut item.edit) { continue }
+        if !protect_references(mut s, i, mut item) { continue }
         item.edit = rebase_write(s, i, item.edit)
         let previous = item.visit != s.visit && s.form.target == item.target
         send_provider(mut s, mut out, i, move item, true)

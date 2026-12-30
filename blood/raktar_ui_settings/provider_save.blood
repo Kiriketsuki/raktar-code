@@ -37,7 +37,8 @@ priv fn provider_save(s: Settings, index: u64, part: Part, defer_write: bool) ->
         .Name => { save.display_name = s.form.name.clone() },
         .Executable => { save.executable = s.form.executable.clone() },
         .Arguments => {
-            let sent = SentRows { ticket, removed: s.form.removed_arguments.clone() }
+            let sent = SentRows { ticket }
+            sent.removed = submitted_removals(s.form.removed_arguments, s.form.refused_argument_removals, defer_write)
             save.lists.arguments.clear()
             for i in 0..s.form.arguments.len() {
                 let row = s.form.arguments[i]
@@ -66,9 +67,7 @@ priv fn pending_plain(save: ProviderSave, id: u64, mut sent: SentRows) -> Option
 priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agent,
     profile: ProfileRevision, ticket: u64, defer_write: bool) {
     let sent = SentRows { ticket }
-    for id in form.removed_variables {
-        if !defer_write || !refused_removal(form, id) { sent.removed.push(id) }
-    }
+    sent.removed = submitted_removals(form.removed_variables, form.refused_removals, defer_write)
     let items: Vec<raktar_view.VariableField> = []
     let held: Vec<u64> = []
     for i in 0..form.variables.len() {
@@ -111,7 +110,7 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
 
 priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64) {
     if save.part == .Arguments {
-        form.removed_arguments = save.arguments.removed.clone()
+        track_removals(mut form.removed_arguments, save.arguments)
         for row in mut form.arguments {
             if !save.arguments.ids.contains(row.id) { continue }
             if row.dirty { row.field_tickets.value = ticket }
@@ -122,9 +121,7 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
     }
     if save.part != .Variables { return }
     form.variable_ticket = ticket
-    for id in save.variables.removed {
-        if !form.removed_variables.contains(id) { form.removed_variables.push(id) }
-    }
+    track_removals(mut form.removed_variables, save.variables)
     for i in 0..form.variables.len() {
         let id = form.variables[i].id
         if !save.variables.ids.contains(id) || save.held.contains(id) { continue }

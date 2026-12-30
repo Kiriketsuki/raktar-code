@@ -170,10 +170,21 @@ priv fn outstanding_variable(s: Settings, ticket: u64) -> bool {
     false
 }
 
+priv fn refusal_target(form: ProviderForm, save: ProviderSave, id: u64, edit: VariableEdit, ticket: u64) -> Option<u64> {
+    if !save.variables.ids.contains(id) { return .None }
+    if edit.fields.name == ticket {
+        for i in 0..form.variables.len() {
+            let row = form.variables[i]
+            if row.name_source == id && row.field_tickets.name == ticket { return .Some(i) }
+        }
+    }
+    if save.held.contains(id) { return .None }
+    draft_index(form.variables, id)
+}
+
 priv fn failed_variable_fields(mut s: Settings, ticket: u64, save: ProviderSave, message: str) {
     for (id, edit) in save.variable_edits {
-        if save.held.contains(id) || !save.variables.ids.contains(id) { continue }
-        let .Some(i) = draft_index(s.form.variables, id) else { continue }
+        let .Some(i) = refusal_target(s.form, save, id, edit, ticket) else { continue }
         let row = s.form.variables[i]
         let failed = refused_fields(row, edit.fields, ticket)
         let latest = row.ticket == ticket

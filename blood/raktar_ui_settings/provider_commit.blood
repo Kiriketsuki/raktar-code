@@ -77,6 +77,12 @@ priv fn resolved_rows(current: Vec<RowVersion>, retired: Vec<u64>, sent: SentRow
     result
 }
 
+priv fn argument_owner(sent: SentRows, id: u64) -> u64 {
+    if !sent.argument_edits.contains(id) { return NO_WRITE }
+    if row_at(sent.carried, id) is .Some(at) { return sent.carried[at].edited_seq }
+    sent.ticket
+}
+
 priv fn apply_arguments(mut lists: raktar_view.ProviderLists, mut profile: ProfileRevision,
     ticket: u64, save: ProviderSave) {
     let source = resolved_rows(profile.arguments, profile.retired, save.arguments, save.sent_rev, ticket, [])
@@ -84,7 +90,8 @@ priv fn apply_arguments(mut lists: raktar_view.ProviderLists, mut profile: Profi
     let items: Vec<str> = []
     for entry in source {
         let row = entry.row
-        if entry.submitted && save.arguments.argument_edits.contains(row.id) { row.edited_seq = save.arguments.ticket }
+        let owner = argument_owner(save.arguments, row.id)
+        if entry.submitted && owner != NO_WRITE { row.edited_seq = owner }
         rows.push(row)
         if entry.submitted { items.push(save.lists.arguments[entry.index].clone()) }
         else { items.push(lists.arguments[entry.index].clone()) }
@@ -176,12 +183,22 @@ priv fn keep_removals(mut sent: SentRows, previous: SentRows) {
 
 priv fn carried_rows(rows: Vec<RowVersion>, sent: SentRows) -> SentRows {
     let next = SentRows { ticket: sent.ticket }
-    for row in rows {
-        next.ids.push(row.id)
-        if row.accepted_seq == sent.ticket && sent.argument_edits.contains(row.id) { next.argument_edits.push(row.id) }
-    }
+    for row in rows { next.ids.push(row.id) }
+    carry_argument_edits(mut next, rows, sent)
     keep_removals(mut next, sent)
     next
+}
+
+// An untouched row from a pending save can confirm its original edit through several later requests.
+priv fn carry_argument_edits(mut next: SentRows, rows: Vec<RowVersion>, previous: SentRows) {
+    if previous.argument_edits.is_empty() { return }
+    for row in rows {
+        let owner = argument_owner(previous, row.id)
+        if owner == NO_WRITE || row.edited_seq != owner || row.accepted_seq < owner { continue }
+        if next.argument_edits.contains(row.id) { continue }
+        next.argument_edits.push(row.id)
+        if owner != next.ticket { next.carried.push(row) }
+    }
 }
 
 // Keep the source version that lost a name collision. It must never become a new removal in the form.

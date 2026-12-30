@@ -45,18 +45,17 @@ priv fn refuse_arguments(mut form: ProviderForm, save: ProviderSave, profile: Pr
 }
 
 priv fn refuse_argument_removals(mut form: ProviderForm, sent: SentRows, rows: Vec<RowVersion>, reason: str) {
-    let _ = record_removals(mut form.refused_argument_removals, form.removed_arguments, sent, rows, reason)
+    let _ = record_removals(mut form.refused_argument_removals, form.removed_arguments,
+        form.removal_actions, sent, rows, reason)
     refresh_argument_warning(mut form)
 }
 
 priv fn confirm_arguments(mut form: ProviderForm, sent: SentRows, rows: Vec<RowVersion>) {
-    let remaining: Vec<u64> = []
-    for id in form.removed_arguments {
-        if !sent.removed.contains(id) { remaining.push(id) }
-    }
-    form.removed_arguments = move remaining
+    form.removed_arguments = unconfirmed_removals(form.removal_actions, form.removed_arguments, sent, rows)
     for row in mut form.arguments {
-        if !sent.ids.contains(row.id) || row.field_tickets.value > sent.ticket { continue }
+        if !sent.argument_edits.contains(row.id) || row.field_tickets.value > sent.ticket { continue }
+        let .Some(i) = row_at(rows, row.id) else { continue }
+        if rows[i].edited_seq < row.field_tickets.value { continue }
         clear_argument_refusal(mut row)
     }
     retain_argument_removals(mut form, rows)

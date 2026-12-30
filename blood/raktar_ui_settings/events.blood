@@ -102,13 +102,7 @@ pub fn Settings.handle(mut s: Settings, move event: SettingsEvent) -> Vec<Reques
         .Sidebar if !s.confirming() => { s.sidebar = !s.sidebar },
         .Submit if !s.confirming() => save_field(mut s, mut out),
         .Blur { key, revision } if !s.confirming() && revision == s.revision => {
-            if leaving_field(s, key) {
-                let before = s.next
-                save_field(mut s, mut out)
-                if s.next != before && s.pointer.down && !s.pointer.control.is_none() {
-                    s.pointer.blur = s.next
-                }
-            }
+            if leaving_field(s, key) { save_field(mut s, mut out) }
         },
         .Capture(chord) if !s.confirming() => capture_key(mut s, chord),
         .Change { key, revision, change } if !s.confirming() && revision == s.revision => {

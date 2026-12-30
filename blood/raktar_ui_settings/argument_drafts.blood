@@ -15,6 +15,7 @@ priv struct PrivateSubmission {
 
 priv struct RowDraft {
     id: u64,
+    name_source: u64 = NO_WRITE,
     stored: bool = false,
     dirty: bool = false,
     name_changed: bool = false,
@@ -71,7 +72,10 @@ priv fn sync_arguments(mut form: ProviderForm, incoming: Vec<str>, profile: Prof
             positions[j] = .Some(rows.len())
             let draft = form.arguments[j]
             let active = changed && form.editing == .Some(.Argument(j))
-            if active || draft.dirty || waiting(draft, confirmed) {
+            // Repeating server text in a queued save cannot confirm a refused draft.
+            let refused = draft.refusal_ticket != NO_WRITE && draft.sent_rev >= confirmed.confirmed_rev &&
+                confirmed.edited_seq < draft.refusal_ticket
+            if active || draft.dirty || refused || waiting(draft, confirmed) {
                 value = form.lists.arguments[j].clone()
                 state = draft.clone()
                 state.stored = true

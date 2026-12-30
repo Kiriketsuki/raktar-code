@@ -79,7 +79,7 @@ priv fn refused_before_queue(argument: bool, remove: bool, switch_saved: bool, s
     visit_queued_pair(mut scene, mut app, argument)
     let id = if argument { app.screen.form.arguments[0].id } else { app.screen.form.variables[0].id }
     let key = first_row_key(app, argument, remove)
-    if remove { activate(mut scene, mut app, key) }
+    if remove { matrix_remove(mut scene, mut app, key) }
     else { submit_field(mut scene, mut app, key, "draft") }
     matrix_answer(mut scene, mut app, 0, false, SAFE_FAILURE)
     queue_other(mut scene, mut app, argument, remove)
@@ -137,7 +137,7 @@ priv fn queued_resolution(argument: bool, pair: ReplyPair, point: UpdatePoint) {
     let app = fixture()
     visit_queued_pair(mut scene, mut app, argument)
     let key = first_row_key(app, argument, true)
-    activate(mut scene, mut app, key)
+    matrix_remove(mut scene, mut app, key)
     matrix_answer(mut scene, mut app, 0, false, SAFE_FAILURE)
     changed_pair(mut scene, mut app, argument)
     let edit_key = first_row_key(app, argument, false)

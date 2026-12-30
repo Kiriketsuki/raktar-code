@@ -131,6 +131,7 @@ priv fn device_memory_binding(name: str, file: Source, open: u64, op: u64, symbo
 priv fn check_export(file: Source, at: u64, symbols: Vec<str>) fails { Violation } {
     let code = file.code
     if !at_word(code, at + 2, "(") { return }
+    if !(code.tokens[at + 1].text is "export" | "c_symbol" | "c_fn") { return }
     for i in at + 3..code.end[at + 2] {
         let item = code.tokens[i]
         if !string_literal(item.text) { continue }

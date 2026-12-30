@@ -135,6 +135,27 @@ test "only one root shell service may copy X11 replies" {
     }
 }
 
+test "shell callbacks cannot export reserved symbols alongside the reviewed copy service" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_shell"])?
+        write_package("raktar_shell", r#"ffi: Ffi { symbols: ["memcpy", "raktar_shell_monitor"] }"#)?
+        let path = "$FIXTURE/raktar_shell/callback.blood"
+        let callback = r#"
+            namespace raktar_shell
+            @target(os: "windows")
+            @c_fn("raktar_shell_monitor")
+            pub fn display_callback() -> i32 { 1 }
+        "#
+        std.sys.write_text(path, callback)?
+        inspect(FIXTURE)?
+        for symbol in ["memcpy", "memchr", "getifaddrs", "freeifaddrs", "strnlen", "GetAdaptersAddresses",
+            r#"mem\x63py"#] {
+            std.sys.write_text(path, callback.replace("raktar_shell_monitor", symbol))?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { path: rejected, .. }) && rejected == path
+        }
+    }
+}
+
 test "device memory operations cannot move to a subnamespace or repeat in another file" {
     provide { std.sys.MemFs } {
         fixture(["raktar_device"])?

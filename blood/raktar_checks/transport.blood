@@ -143,9 +143,7 @@ priv fn check_transport_declarations(files: Vec<Source>) fails { Violation } {
 priv fn check_other_bindings(name: str, file: Source, symbols: Vec<str>, mut shared: Set<str>) fails { Violation } {
     let code = file.code
     for i in 0..code.tokens.len() {
-        if at_word(code, i, "@") && (at_word(code, i + 1, "export") || at_word(code, i + 1, "c_symbol")) {
-            check_export(file, i, symbols)?
-        }
+        if at_word(code, i, "@") { check_export(file, i, symbols)? }
         if !at_word(code, i, "extern") || !at_word(code, i + 1, "service") { continue }
         let open = seek(code, i + 2, code.tokens.len(), "{")
         if open == code.tokens.len() { fail foreign_binding(file, i) }

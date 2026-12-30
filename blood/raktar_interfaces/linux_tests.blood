@@ -124,8 +124,10 @@ test "18 B19 only a confirmed absence of bridge metadata identifies an ordinary 
         std.sys.write_text("$net/malformed/brif", "")?
         std.sys.Fs.symlink("cycle", "$net/cycle")?
         assert bridge_port("ordinary").is_none()
-        assert missing_ports("$net/ordinary", .Denied) == .Some(false)
-        assert missing_ports("$net/ordinary", .NotDir) == .Some(false)
+        let ordinary = "$net/ordinary"
+        let .Some(root) = interface_root(ordinary) else { fail DiscoveryError.InvalidRecord }
+        assert missing_ports(ordinary, root, .Denied) == .Some(false)
+        assert missing_ports(ordinary, root, .NotDir) == .Some(false)
         for name in ["missing", "broken", "malformed", "cycle", "removed"] {
             let state = bridge_port(name)
             assert state == .Some(false)
@@ -134,6 +136,31 @@ test "18 B19 only a confirmed absence of bridge metadata identifies an ordinary 
             }
             assert raktar_addresses.reported_addresses(.Network, 81, .Linux, [row]).is_empty()
         }
+    }
+}
+
+test "18 B19 missing bridge files cannot admit a vanished or replaced interface" {
+    provide { std.sys.MemFs } {
+        let entry = "/sys/class/net/lan0"
+        let root = "/sys/devices/pci0/net/lan0"
+        let replacement = "/sys/devices/pci1/net/lan0"
+        std.sys.Fs.make_dir_all("/sys/class/net")?
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.symlink(root, entry)?
+        let .Some(first) = interface_root(entry) else { fail DiscoveryError.InvalidRecord }
+        assert first.path == root
+        assert missing_ports(entry, first, .NotFound).is_none()
+        std.sys.Fs.remove_tree(root)?
+        assert missing_ports(entry, first, .NotFound) == .Some(false)
+        std.sys.Fs.make_dir_all(root)?
+        let .Some(restored) = interface_root(entry) else { fail DiscoveryError.InvalidRecord }
+        if restored.id != first.id { assert missing_ports(entry, first, .NotFound) == .Some(false) }
+        std.sys.Fs.remove(entry)?
+        assert missing_ports(entry, restored, .NotFound) == .Some(false)
+        std.sys.Fs.make_dir_all(replacement)?
+        std.sys.Fs.symlink(replacement, entry)?
+        assert missing_ports(entry, restored, .NotFound) == .Some(false)
+        assert bridge_port("lan0").is_none()
     }
 }
 

@@ -343,8 +343,9 @@ IPv6 addresses can identify a tailnet. The server never reports them.
 If discovery fails, the server logs a warning and reports an empty list for that read.
 
 Linux link records establish interface order before the reader groups IP addresses by name.
-The [bridge check](../blood/raktar_interfaces/bridges.blood) treats an interface as ordinary only when both `brif` and `bridge` are absent.
-It omits interfaces with unreadable bridge metadata.
+The [bridge check](../blood/raktar_interfaces/bridges.blood) looks for `brif` and `bridge` in the interface directory.
+If both are absent, it resolves the interface again and compares the directory path and the file ID when available.
+It omits interfaces that disappear, change directories or have unreadable bridge metadata.
 Each `brif` link must reach the `brport` directory of the named port.
 Each `lower_` link must reach the named interface under `/sys/class/net`.
 The reader requires a path to a `device` directory. It ignores missing targets, cycles and links that leave sysfs.
@@ -356,6 +357,7 @@ The [interface checks](../blood/raktar_checks/interfaces.blood) verify each targ
 Each interface service must appear once in the package namespace. Only direct dependencies can grant file and native access to the reader.
 The device adapter also uses `memchr` and `memcpy` on Windows. The shell uses `memcpy` for Linux window data.
 The checks require one `raktar_shell.AdapterLinux` declaration and reject duplicate memory operations in `raktar_device.Dpapi`.
+Callbacks marked with `@c_fn` cannot export reserved symbols.
 
 | Interface symbol | Target | Purpose | Failure test |
 | --- | --- | --- | --- |

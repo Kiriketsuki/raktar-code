@@ -75,7 +75,8 @@ priv fn route_buttons(state: AccessPages, row: raktar_view.EnvironmentRow, i: u6
     items
 }
 
-priv fn route_lines(mut panel: Panel, state: AccessPages, row: raktar_view.EnvironmentRow, known: Set<str>) {
+priv fn route_lines(mut panel: Panel, state: AccessPages, row: raktar_view.EnvironmentRow, known: Set<str>)
+    needs { Crypto } {
     let id = row.environment_id
     if state.routes != id { return }
     for i in 0..row.routes.len() {
@@ -94,7 +95,7 @@ priv fn route_lines(mut panel: Panel, state: AccessPages, row: raktar_view.Envir
 }
 
 priv fn saved_panel(state: AccessPages, row: raktar_view.EnvironmentRow,
-    machine: raktar_view.Environment, known: Set<str>) -> Panel {
+    machine: raktar_view.Environment, known: Set<str>) -> Panel needs { Crypto } {
     let id = row.environment_id
     let section = match row.group { .Pinned => "Pinned", .Remaining => "Other environments", .None => "" }
     let panel = Panel { key: "saved-$id", section, title: row.title.clone(), icon: true, dimmed: row.dimmed }
@@ -109,7 +110,7 @@ priv fn saved_panel(state: AccessPages, row: raktar_view.EnvironmentRow,
     panel
 }
 
-priv fn environments(state: AccessPages, src: AccessSource) -> Vec<Panel> {
+priv fn environments(state: AccessPages, src: AccessSource) -> Vec<Panel> needs { Crypto } {
     let header = Panel { key: "machines", title: "Environments" }
     button(mut header, "add", control(.Add, "Add environment", false, .Primary))
     let rows = saved_rows(state, src)
@@ -122,7 +123,8 @@ priv fn environments(state: AccessPages, src: AccessSource) -> Vec<Panel> {
     panels
 }
 
-priv fn route_for(state: AccessPages, src: AccessSource, id: str, address: str) -> Option<raktar_view.RouteRow> {
+priv fn route_for(state: AccessPages, src: AccessSource, id: str, address: str) -> Option<raktar_view.RouteRow>
+    needs { Crypto } {
     for row in saved_rows(state, src) {
         if row.environment_id != id { continue }
         for route in row.routes {

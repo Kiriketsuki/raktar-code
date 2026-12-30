@@ -83,7 +83,7 @@ priv fn enabled(state: AccessPages, action: Action) -> bool {
     find_control(state, action) is .Some(Control { disabled: false, .. })
 }
 
-priv fn rebuild(mut state: AccessPages, src: AccessSource) {
+priv fn rebuild(mut state: AccessPages, src: AccessSource) needs { Crypto } {
     state.panels = []
     if state.modal() {
         state.panels = form_panels(state, src)
@@ -94,7 +94,7 @@ priv fn rebuild(mut state: AccessPages, src: AccessSource) {
     }
 }
 
-priv fn changed(mut state: AccessPages, src: AccessSource) {
+priv fn changed(mut state: AccessPages, src: AccessSource) needs { Crypto } {
     state.revision = state.revision.wrapping_add(1)
     rebuild(mut state, src)
 }

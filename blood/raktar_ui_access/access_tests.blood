@@ -1,217 +1,247 @@
 namespace raktar_ui_access
 
 test "a supplied local clock label takes precedence over a UTC fallback" {
-    let src = fixture()
-    src.times = [TimeLabel { at: 0, text: "8:00 AM" }]
-    assert time_text(src, 0) == "8:00 AM"
-    assert time_text(src, 1_000) == "1970-01-01T00:00:01Z"
-    assert time_text(src, 12_000_000_000_000) == "Time unavailable"
+    provide { Crypto } {
+        let src = fixture()
+        src.times = [TimeLabel { at: 0, text: "8:00 AM" }]
+        assert time_text(src, 0) == "8:00 AM"
+        assert time_text(src, 1_000) == "1970-01-01T00:00:01Z"
+        assert time_text(src, 12_000_000_000_000) == "Time unavailable"
+    }
 }
 
 test "a live session status gives the duration and an idle session gives its last connection" {
-    let src = fixture()
-    src.times = [TimeLabel { at: 100, text: "Monday 12:00" }]
-    let (_, live) = session_status(src, .Connected(.Some(61_000)))
-    let (_, idle) = session_status(src, .LastConnected(100))
-    assert live == "Connected for 1 min 1 s"
-    assert idle == "Last connected Monday 12:00"
+    provide { Crypto } {
+        let src = fixture()
+        src.times = [TimeLabel { at: 100, text: "Monday 12:00" }]
+        let (_, live) = session_status(src, .Connected(.Some(61_000)))
+        let (_, idle) = session_status(src, .LastConnected(100))
+        assert live == "Connected for 1 min 1 s"
+        assert idle == "Last connected Monday 12:00"
+    }
 }
 
 test "the picker includes offline entries and returns to the local machine when a choice disappears" {
-    let src = fixture()
-    src.entries[0].machine.connection = .Failed
-    let state = opened(src)
-    assert available(state, .Pick("lab")) && displayed(state, "Offline")
-    local_action(mut state, src, .Pick("lab"))
-    assert state.selected() == "lab" && missing(state, .Exposure)
-    assert !available(state, .Create)
-    src.entries[0].machine.connection = .Off
-    state.refresh(src)
-    assert state.selected() == "here" && missing(state, .Pick("here")) && available(state, .Exposure)
+    provide { Crypto } {
+        let src = fixture()
+        src.entries[0].machine.connection = .Failed
+        let state = opened(src)
+        assert available(state, .Pick("lab")) && displayed(state, "Offline")
+        local_action(mut state, src, .Pick("lab"))
+        assert state.selected() == "lab" && missing(state, .Exposure)
+        assert !available(state, .Create)
+        src.entries[0].machine.connection = .Off
+        state.refresh(src)
+        assert state.selected() == "here" && missing(state, .Pick("here")) && available(state, .Exposure)
+    }
 }
 
 test "access supports local pin and rename without entry removal or pause" {
-    let src = fixture()
-    let state = opened(src)
-    local_action(mut state, src, .Menu("here"))
-    assert available(state, .Rename("here")) && missing(state, .Remove("here"))
-    assert missing(state, .Switch("here"))
-    let pin = start(mut state, src, .Pin("here"))
-    assert pin.intent is .Environment { environment_id: "here", action: .Pin(true) }
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        local_action(mut state, src, .Menu("here"))
+        assert available(state, .Rename("here")) && missing(state, .Remove("here"))
+        assert missing(state, .Switch("here"))
+        let pin = start(mut state, src, .Pin("here"))
+        assert pin.intent is .Environment { environment_id: "here", action: .Pin(true) }
+    }
 }
 
 test "unknown scopes hide the list and read access alone disables revoke controls" {
-    let src = fixture()
-    src.local.scopes = .None
-    src.stream.invitations = [invitation("a")]
-    src.stream.sessions = [session("b")]
-    let state = opened(src)
-    assert missing(state, .Lists) && missing(state, .Create)
-    src.local.scopes = .Some(["sessions-read"])
-    state.refresh(src)
-    assert available(state, .Lists) && missing(state, .Create) && missing(state, .Others)
-    local_action(mut state, src, .Lists)
-    for action in [Action.RevokeInvite("a"), .RevokeSession("b")] {
-        assert !missing(state, action) && !available(state, action)
-        local_action(mut state, src, action)
+    provide { Crypto } {
+        let src = fixture()
+        src.local.scopes = .None
+        src.stream.invitations = [invitation("a")]
+        src.stream.sessions = [session("b")]
+        let state = opened(src)
+        assert missing(state, .Lists) && missing(state, .Create)
+        src.local.scopes = .Some(["sessions-read"])
+        state.refresh(src)
+        assert available(state, .Lists) && missing(state, .Create) && missing(state, .Others)
+        local_action(mut state, src, .Lists)
+        for action in [Action.RevokeInvite("a"), .RevokeSession("b")] {
+            assert !missing(state, action) && !available(state, action)
+            local_action(mut state, src, action)
+        }
     }
 }
 
 test "manage without read offers actions but shows no records and keeps no invitation code" {
-    let src = fixture()
-    src.local.scopes = .Some(["sessions-manage"])
-    src.stream.invitations = [invitation("a")]
-    let state = opened(src)
-    local_action(mut state, src, .Lists)
-    assert displayed(state, "cannot view") && !displayed(state, "Tablet")
-    assert available(state, .Create) && available(state, .Others)
-    local_action(mut state, src, .Create)
-    let request = start(mut state, src, .Submit)
-    let _ = state.reply(src, request.ticket, .Created { record: invitation("new"), code: EXAMPLE_CODE })
-    src.local.scopes = .Some(rights())
-    src.stream.invitations.push(invitation("new"))
-    state.refresh(src)
-    assert !displayed(state, EXAMPLE_CODE) && missing(state, .Share("new"))
+    provide { Crypto } {
+        let src = fixture()
+        src.local.scopes = .Some(["sessions-manage"])
+        src.stream.invitations = [invitation("a")]
+        let state = opened(src)
+        local_action(mut state, src, .Lists)
+        assert displayed(state, "cannot view") && !displayed(state, "Tablet")
+        assert available(state, .Create) && available(state, .Others)
+        local_action(mut state, src, .Create)
+        let request = start(mut state, src, .Submit)
+        let _ = state.reply(src, request.ticket, .Created { record: invitation("new"), code: EXAMPLE_CODE })
+        src.local.scopes = .Some(rights())
+        src.stream.invitations.push(invitation("new"))
+        state.refresh(src)
+        assert !displayed(state, EXAMPLE_CODE) && missing(state, .Share("new"))
+    }
 }
 
 test "loading empty failed and stale streams have distinct displays" {
-    let src = fixture()
-    src.stream.loaded = false
-    let state = opened(src)
-    assert missing(state, .RevokeSession("a"))
-    local_action(mut state, src, .Lists)
-    assert displayed(state, "Loading") && !displayed(state, "No invitations")
-    src.stream.failed = true
-    state.refresh(src)
-    assert displayed(state, "Could not load") && displayed(state, "No invitations")
-    src.stream.loaded = true
-    src.stream.failed = false
-    state.refresh(src)
-    assert displayed(state, "No invitations") && !available(state, .Others)
-    src.stream.invitations = [invitation("a")]
-    state.refresh(src)
-    assert displayed(state, "Tablet")
-    local_action(mut state, src, .Pick("lab"))
-    local_action(mut state, src, .Lists)
-    assert !displayed(state, "Tablet") && displayed(state, "Loading")
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.loaded = false
+        let state = opened(src)
+        assert missing(state, .RevokeSession("a"))
+        local_action(mut state, src, .Lists)
+        assert displayed(state, "Loading") && !displayed(state, "No invitations")
+        src.stream.failed = true
+        state.refresh(src)
+        assert displayed(state, "Could not load") && displayed(state, "No invitations")
+        src.stream.loaded = true
+        src.stream.failed = false
+        state.refresh(src)
+        assert displayed(state, "No invitations") && !available(state, .Others)
+        src.stream.invitations = [invitation("a")]
+        state.refresh(src)
+        assert displayed(state, "Tablet")
+        local_action(mut state, src, .Pick("lab"))
+        local_action(mut state, src, .Lists)
+        assert !displayed(state, "Tablet") && displayed(state, "Loading")
+    }
 }
 
 test "network mode uses the running state and the selected default address class" {
-    let src = fixture()
-    let state = opened(src)
-    assert displayed(state, LAN) && !displayed(state, TAIL)
-    assert displayed(state, raktar_view.NETWORK_NOTE)
-    local_action(mut state, src, .Addresses)
-    assert displayed(state, LOOP) && displayed(state, TAIL) && displayed(state, "Default")
-    let save = start(mut state, src, .Default(TAIL))
-    assert save.intent == .Persist(.DefaultLinkAddress(.Tailnet))
-    src.exposure.preferred = .Some(.Tailnet)
-    let _ = state.reply(src, save.ticket, .Done)
-    assert missing(state, .Default(TAIL)) && available(state, .Default(LAN))
-    src.exposure.running = .Some(.Loopback)
-    state.refresh(src)
-    assert displayed(state, "Only this machine") && !displayed(state, LAN)
-    assert displayed(state, raktar_view.NETWORK_NOTE) && missing(state, .Addresses)
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        assert displayed(state, LAN) && !displayed(state, TAIL)
+        assert displayed(state, raktar_view.NETWORK_NOTE)
+        local_action(mut state, src, .Addresses)
+        assert displayed(state, LOOP) && displayed(state, TAIL) && displayed(state, "Default")
+        let save = start(mut state, src, .Default(TAIL))
+        assert save.intent == .Persist(.DefaultLinkAddress(.Tailnet))
+        src.exposure.preferred = .Some(.Tailnet)
+        let _ = state.reply(src, save.ticket, .Done)
+        assert missing(state, .Default(TAIL)) && available(state, .Default(LAN))
+        src.exposure.running = .Some(.Loopback)
+        state.refresh(src)
+        assert displayed(state, "Only this machine") && !displayed(state, LAN)
+        assert displayed(state, raktar_view.NETWORK_NOTE) && missing(state, .Addresses)
+    }
 }
 
 test "exposure is unavailable outside the host desktop and while loading" {
-    let src = fixture()
-    src.host = false
-    let state = opened(src)
-    assert missing(state, .Exposure) && !displayed(state, LAN)
-    src.host = true
-    src.exposure.loading = true
-    state.refresh(src)
-    assert !available(state, .Exposure) && displayed(state, "Loading")
-    src.exposure.loading = false
-    src.exposure.running = .None
-    state.refresh(src)
-    assert !available(state, .Exposure) && displayed(state, "Could not load")
+    provide { Crypto } {
+        let src = fixture()
+        src.host = false
+        let state = opened(src)
+        assert missing(state, .Exposure) && !displayed(state, LAN)
+        src.host = true
+        src.exposure.loading = true
+        state.refresh(src)
+        assert !available(state, .Exposure) && displayed(state, "Loading")
+        src.exposure.loading = false
+        src.exposure.running = .None
+        state.refresh(src)
+        assert !available(state, .Exposure) && displayed(state, "Could not load")
+    }
 }
 
 test "enabling network warns before the request and a failed change keeps loopback" {
-    let src = fixture()
-    src.exposure.running = .Some(.Loopback)
-    let state = opened(src)
-    local_action(mut state, src, .Exposure)
-    assert displayed(state, "invitation grants access") && displayed(state, "restart")
-    assert displayed(state, raktar_view.PLAIN_WARNING)
-    local_action(mut state, src, .Cancel)
-    assert displayed(state, "Only this machine")
-    local_action(mut state, src, .Exposure)
-    let change = start(mut state, src, .Submit)
-    assert change.intent == .ChangeExposure(.Network)
-    assert !available(state, .Cancel) && !available(state, .Submit)
-    expect_notice(state.reply(src, change.ticket, .Failed(.NoAddress)), "usable network address")
-    assert displayed(state, "usable network address") && displayed(state, "Only this machine")
-    assert available(state, .Exposure)
+    provide { Crypto } {
+        let src = fixture()
+        src.exposure.running = .Some(.Loopback)
+        let state = opened(src)
+        local_action(mut state, src, .Exposure)
+        assert displayed(state, "invitation grants access") && displayed(state, "restart")
+        assert displayed(state, raktar_view.PLAIN_WARNING)
+        local_action(mut state, src, .Cancel)
+        assert displayed(state, "Only this machine")
+        local_action(mut state, src, .Exposure)
+        let change = start(mut state, src, .Submit)
+        assert change.intent == .ChangeExposure(.Network)
+        assert !available(state, .Cancel) && !available(state, .Submit)
+        expect_notice(state.reply(src, change.ticket, .Failed(.NoAddress)), "usable network address")
+        assert displayed(state, "usable network address") && displayed(state, "Only this machine")
+        assert available(state, .Exposure)
+    }
 }
 
 test "loopback confirmation names disconnection and restart without an encryption warning" {
-    let src = fixture()
-    let state = opened(src)
-    local_action(mut state, src, .Exposure)
-    assert displayed(state, "disconnect") && displayed(state, "restart")
-    assert !displayed(state, raktar_view.PLAIN_WARNING)
-    let call = start(mut state, src, .Submit)
-    assert call.intent == .ChangeExposure(.Loopback)
-    let _ = state.reply(src, call.ticket, .Done)
-    assert state.restarting()
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        local_action(mut state, src, .Exposure)
+        assert displayed(state, "disconnect") && displayed(state, "restart")
+        assert !displayed(state, raktar_view.PLAIN_WARNING)
+        let call = start(mut state, src, .Submit)
+        assert call.intent == .ChangeExposure(.Loopback)
+        let _ = state.reply(src, call.ticket, .Done)
+        assert state.restarting()
+    }
 }
 
 test "a changed running mode invalidates a pending confirmation" {
-    let src = fixture()
-    let state = opened(src)
-    local_action(mut state, src, .Exposure)
-    src.exposure.running = .Some(.Loopback)
-    state.refresh(src)
-    local_action(mut state, src, .Submit)
-    assert !state.modal() && displayed(state, "Only this machine")
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        local_action(mut state, src, .Exposure)
+        src.exposure.running = .Some(.Loopback)
+        state.refresh(src)
+        local_action(mut state, src, .Submit)
+        assert !state.modal() && displayed(state, "Only this machine")
+    }
 }
 
 test "the session list offers no self revoke and disables a pending revoke" {
-    let src = fixture()
-    src.stream.sessions = [session("other"), session("me", true)]
-    let state = opened(src)
-    local_action(mut state, src, .Lists)
-    assert missing(state, .RevokeSession("me")) && displayed(state, "This session")
-    assert displayed(state, "Linux") && displayed(state, "10.0.0.4") && displayed(state, "Laptop")
-    assert displayed(state, "Expires") && displayed(state, "Never connected")
-    let call = start(mut state, src, .RevokeSession("other"))
-    assert call.intent is .Access { environment_id: "here", action: .RevokeSession("other") }
-    assert !state.modal() && !available(state, .RevokeSession("other"))
-    expect_notice(state.reply(src, call.ticket, .Failed(.Denied)), "permission")
-    assert displayed(state, "permission") && available(state, .RevokeSession("other"))
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.sessions = [session("other"), session("me", true)]
+        let state = opened(src)
+        local_action(mut state, src, .Lists)
+        assert missing(state, .RevokeSession("me")) && displayed(state, "This session")
+        assert displayed(state, "Linux") && displayed(state, "10.0.0.4") && displayed(state, "Laptop")
+        assert displayed(state, "Expires") && displayed(state, "Never connected")
+        let call = start(mut state, src, .RevokeSession("other"))
+        assert call.intent is .Access { environment_id: "here", action: .RevokeSession("other") }
+        assert !state.modal() && !available(state, .RevokeSession("other"))
+        expect_notice(state.reply(src, call.ticket, .Failed(.Denied)), "permission")
+        assert displayed(state, "permission") && available(state, .RevokeSession("other"))
+    }
 }
 
 test "revoking other sessions reports the count and advice and does not retry" {
-    let src = fixture()
-    src.stream.sessions = [session("me", true), session("them")]
-    let state = opened(src)
-    let call = start(mut state, src, .Others)
-    assert call.intent is .Access { action: .RevokeOthers, .. } && !available(state, .Others)
-    local_action(mut state, src, .Others)
-    let result = state.reply(src, call.ticket, .Ended(3))
-    expect_notice(result, "3")
-    expect_notice(result, "new invitation link")
-    assert state.reply(src, call.ticket, .Ended(3)) is .None
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.sessions = [session("me", true), session("them")]
+        let state = opened(src)
+        let call = start(mut state, src, .Others)
+        assert call.intent is .Access { action: .RevokeOthers, .. } && !available(state, .Others)
+        local_action(mut state, src, .Others)
+        let result = state.reply(src, call.ticket, .Ended(3))
+        expect_notice(result, "3")
+        expect_notice(result, "new invitation link")
+        assert state.reply(src, call.ticket, .Ended(3)) is .None
+    }
 }
 
 test "invitations hide at expiry and sessions remain until a stream removal" {
-    let src = fixture()
-    src.stream.invitations = [invitation("open"), invitation("spent"), invitation("revoked")]
-    src.stream.invitations[1].spent = true
-    src.stream.invitations[2].revoked = true
-    src.stream.sessions = [session("device")]
-    let state = opened(src)
-    local_action(mut state, src, .Lists)
-    assert available(state, .RevokeInvite("open"))
-    assert missing(state, .RevokeInvite("spent")) && missing(state, .RevokeInvite("revoked"))
-    assert displayed(state, raktar_view.CODE_UNAVAILABLE) && missing(state, .CopyCode("open"))
-    src.now = LATER
-    state.refresh(src)
-    assert missing(state, .RevokeInvite("open")) && available(state, .RevokeSession("device"))
-    src.stream.sessions = []
-    state.refresh(src)
-    assert displayed(state, "No invitations")
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.invitations = [invitation("open"), invitation("spent"), invitation("revoked")]
+        src.stream.invitations[1].spent = true
+        src.stream.invitations[2].revoked = true
+        src.stream.sessions = [session("device")]
+        let state = opened(src)
+        local_action(mut state, src, .Lists)
+        assert available(state, .RevokeInvite("open"))
+        assert missing(state, .RevokeInvite("spent")) && missing(state, .RevokeInvite("revoked"))
+        assert displayed(state, raktar_view.CODE_UNAVAILABLE) && missing(state, .CopyCode("open"))
+        src.now = LATER
+        state.refresh(src)
+        assert missing(state, .RevokeInvite("open")) && available(state, .RevokeSession("device"))
+        src.stream.sessions = []
+        state.refresh(src)
+        assert displayed(state, "No invitations")
+    }
 }

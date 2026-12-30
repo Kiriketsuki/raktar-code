@@ -4,7 +4,7 @@ priv fn toggle_id(current: str, id: str) -> str {
     if current == id { "" } else { id.clone() }
 }
 
-priv fn toggle_share(mut state: AccessPages, src: AccessSource, id: str) {
+priv fn toggle_share(mut state: AccessPages, src: AccessSource, id: str) needs { Crypto } {
     if state.page.sharing == .Some(id.clone()) {
         state.page.sharing = .None
         state.page.selected = .None
@@ -17,7 +17,7 @@ priv fn toggle_share(mut state: AccessPages, src: AccessSource, id: str) {
     state.page.selected = .Some(address.clone())
 }
 
-priv fn choose(mut state: AccessPages, src: AccessSource, address: str) {
+priv fn choose(mut state: AccessPages, src: AccessSource, address: str) needs { Crypto } {
     let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
     let network = exposure(state, src, machine)
     for item in network.addresses {
@@ -35,7 +35,7 @@ priv fn grant_action(mut state: AccessPages, src: AccessSource, action: Action) 
     if action is .Scope(scope) { state.form.grant = grant.toggle(scope, machine) }
 }
 
-priv fn local_control(mut state: AccessPages, src: AccessSource, action: Action) {
+priv fn local_control(mut state: AccessPages, src: AccessSource, action: Action) needs { Crypto } {
     match action {
         .Cancel => close_form(mut state),
         .Add | .Rename(_) | .Remove(_) | .AddRoute(_) | .RemoveRoute { .. } | .Create | .Exposure =>
@@ -69,7 +69,7 @@ priv fn local_control(mut state: AccessPages, src: AccessSource, action: Action)
     }
 }
 
-priv fn activate(mut state: AccessPages, src: AccessSource, action: Action) -> Option<AccessEffect> {
+priv fn activate(mut state: AccessPages, src: AccessSource, action: Action) -> Option<AccessEffect> needs { Crypto } {
     if !enabled(state, action) { return .None }
     match action {
         .Submit => submit_form(mut state, src),
@@ -104,7 +104,8 @@ priv fn field_event(mut state: AccessPages, field: InputField, change: ui.FieldC
     }
 }
 
-pub fn AccessPages.handle(mut state: AccessPages, src: AccessSource, move event: AccessEvent) -> Option<AccessEffect> {
+pub fn AccessPages.handle(mut state: AccessPages, src: AccessSource, move event: AccessEvent) -> Option<AccessEffect>
+    needs { Crypto } {
     state.refresh(src)
     let result: Option<AccessEffect> = .None
     match move event {

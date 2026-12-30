@@ -27,7 +27,7 @@ priv struct StateHome {
     files: Vec<HomeEntry>,
 }
 
-priv fn home_file_digest(path: str, journal: bool) -> str needs { std.sys.Fs } fails { HomeError } {
+priv fn home_file_digest(path: str, journal: bool) -> str needs { raktar_crypto.Crypto, std.sys.Fs } fails { HomeError } {
     let info = std.sys.Fs.lstat(path) catch {
         error => {
             if journal && error.kind is .NotFound { fail HomeError.MissingWal }
@@ -37,10 +37,10 @@ priv fn home_file_digest(path: str, journal: bool) -> str needs { std.sys.Fs } f
     if !(info.kind is .File) { fail HomeError.UnsafePath }
     if journal && info.len == 0 { fail HomeError.MissingWal }
     let bytes = std.sys.Fs.read(path) catch { error => fail HomeError.Io(error) }
-    sha256_hex(bytes.view_of())
+    raktar_crypto.sha256_hex(bytes.view_of())
 }
 
-priv fn copy_digest(root: str, database: str) -> CopyDigest needs { std.sys.Fs } fails { HomeError } {
+priv fn copy_digest(root: str, database: str) -> CopyDigest needs { raktar_crypto.Crypto, std.sys.Fs } fails { HomeError } {
     if database.is_empty() || database == "." || database == ".." || database.contains("/")
         || database.contains("\\") || database.contains(":") || database.contains("\0") {
         fail HomeError.UnsafePath
@@ -53,7 +53,7 @@ priv fn copy_digest(root: str, database: str) -> CopyDigest needs { std.sys.Fs }
 
 // Drafts and preferences can live below device folders. Include the whole tree without following links.
 priv fn collect_files(root: str, folder: str, database: str, mut files: Vec<HomeEntry>)
-    needs { std.sys.Fs } fails { HomeError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { HomeError } {
     let dir = if folder.is_empty() { root.clone() } else { "$root/$folder" }
     let items = std.sys.Fs.list(dir) catch { error => fail HomeError.Io(error) }
     for item in items {
@@ -72,14 +72,15 @@ priv fn collect_files(root: str, folder: str, database: str, mut files: Vec<Home
     }
 }
 
-priv fn home_files(root: str, database: str) -> Vec<HomeEntry> needs { std.sys.Fs } fails { HomeError } {
+priv fn home_files(root: str, database: str) -> Vec<HomeEntry>
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { HomeError } {
     let files: Vec<HomeEntry> = []
     collect_files(root, "", database, mut files)?
     files.sort_by { a, b => a.relative.cmp(b.relative) }
     files
 }
 
-priv fn verify_copy(home: StateHome) needs { std.sys.Fs } fails { HomeError } {
+priv fn verify_copy(home: StateHome) needs { raktar_crypto.Crypto, std.sys.Fs } fails { HomeError } {
     let actual = copy_digest(home.path, home.database)?
     if actual.database != home.protected.database { fail HomeError.DatabaseChanged }
     if actual.wal != home.protected.wal { fail HomeError.WalChanged }
@@ -130,7 +131,7 @@ priv fn with_writer(home: StateHome, run: () -> () fails E) needs { std.sys.Fs }
 }
 
 priv fn with_protected_home<T>(source: str, database: str, run: StateHome -> T fails E)
-    -> T needs { std.sys.Fs } fails { HomeError, E } {
+    -> T needs { raktar_crypto.Crypto, std.sys.Fs } fails { HomeError, E } {
     let info = std.sys.Fs.lstat(source) catch { error => fail HomeError.Io(error) }
     if !(info.kind is .Dir) { fail HomeError.UnsafePath }
     let path = std.sys.Fs.resolve(source) catch { error => fail HomeError.Io(error) }
@@ -147,7 +148,8 @@ priv fn with_protected_home<T>(source: str, database: str, run: StateHome -> T f
     result
 }
 
-priv fn prepare_copy(source: str, database: str, base: str) -> StateHome needs { std.sys.Fs } fails { HomeError } {
+priv fn prepare_copy(source: str, database: str, base: str) -> StateHome
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { HomeError } {
     with_protected_home(source, database) { original =>
         let destination = std.sys.Fs.resolve(base) catch { error => fail HomeError.Io(error) }
         if std.path.is_under_in(std.path.host_flavor(), destination, original.path) { fail HomeError.UnsafePath }
@@ -165,7 +167,7 @@ priv fn prepare_copy(source: str, database: str, base: str) -> StateHome needs {
 
 // Start from an offline, protected snapshot. Each candidate gets its own working tree and claim.
 priv fn with_state_copy(source: str, database: str, run: StateHome -> () fails E)
-    needs { std.sys.Fs, std.sys.Env } fails { HomeError, std.sys.IoError, E } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Env } fails { HomeError, std.sys.IoError, E } {
     with_scratch("parity") { base =>
         let home = prepare_copy(source, database, base)?
         with_writer(home) { run(home)? }?

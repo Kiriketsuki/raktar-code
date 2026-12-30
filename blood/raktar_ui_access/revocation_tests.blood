@@ -6,130 +6,148 @@ priv fn unshared(state: AccessPages, src: AccessSource, id: str) {
 }
 
 test "a successful revoke clears the code before the first snapshot and after it arrives" {
-    let src = fixture()
-    src.stream.loaded = false
-    let state = opened(src)
-    create(mut state, src)
-    assert available(state, .CopyCode("new"))
-    let call = start(mut state, src, .RevokeInvite("new"))
-    expect_notice(state.reply(src, call.ticket, .Done), "revoked")
-    unshared(state, src, "new")
-    src.stream.sessions = [session("me", true)]
-    publish(mut state, mut src, [])
-    local_action(mut state, src, .Lists)
-    unshared(state, src, "new")
-    assert missing(state, .RevokeInvite("new")) && !displayed(state, EXAMPLE_CODE)
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.loaded = false
+        let state = opened(src)
+        create(mut state, src)
+        assert available(state, .CopyCode("new"))
+        let call = start(mut state, src, .RevokeInvite("new"))
+        expect_notice(state.reply(src, call.ticket, .Done), "revoked")
+        unshared(state, src, "new")
+        src.stream.sessions = [session("me", true)]
+        publish(mut state, mut src, [])
+        local_action(mut state, src, .Lists)
+        unshared(state, src, "new")
+        assert missing(state, .RevokeInvite("new")) && !displayed(state, EXAMPLE_CODE)
+    }
 }
 
 test "revoking other sessions clears every provisional invitation across resubscription" {
-    let src = fixture()
-    src.stream.loaded = false
-    let state = opened(src)
-    create(mut state, src, "first")
-    create(mut state, src, "second")
-    let others = start(mut state, src, .Others)
-    expect_notice(state.reply(src, others.ticket, .Ended(1)), "Ended 1")
-    unshared(state, src, "first")
-    unshared(state, src, "second")
-    src.stream = AccessStream {}
-    state.refresh(src)
-    src.stream = AccessStream { environment_id: "here", sessions: [session("me", true)] }
-    publish(mut state, mut src, [])
-    local_action(mut state, src, .Lists)
-    assert !displayed(state, EXAMPLE_CODE) && invitation_records(state, src).is_empty()
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.loaded = false
+        let state = opened(src)
+        create(mut state, src, "first")
+        create(mut state, src, "second")
+        let others = start(mut state, src, .Others)
+        expect_notice(state.reply(src, others.ticket, .Ended(1)), "Ended 1")
+        unshared(state, src, "first")
+        unshared(state, src, "second")
+        src.stream = AccessStream {}
+        state.refresh(src)
+        src.stream = AccessStream { environment_id: "here", sessions: [session("me", true)] }
+        publish(mut state, mut src, [])
+        local_action(mut state, src, .Lists)
+        assert !displayed(state, EXAMPLE_CODE) && invitation_records(state, src).is_empty()
+    }
 }
 
 test "a successful revoke of other sessions clears invitations even when the ended count is zero" {
-    let src = fixture()
-    src.stream.loaded = false
-    let state = opened(src)
-    create(mut state, src)
-    let others = start(mut state, src, .Others)
-    expect_notice(state.reply(src, others.ticket, .Ended(0)), "Ended 0")
-    unshared(state, src, "new")
-    create(mut state, src, "later")
-    assert available(state, .CopyCode("later"))
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.loaded = false
+        let state = opened(src)
+        create(mut state, src)
+        let others = start(mut state, src, .Others)
+        expect_notice(state.reply(src, others.ticket, .Ended(0)), "Ended 0")
+        unshared(state, src, "new")
+        create(mut state, src, "later")
+        assert available(state, .CopyCode("later"))
+    }
 }
 
 test "an individual revoke leaves a different invitation and its selected link available" {
-    let src = fixture()
-    let state = opened(src)
-    create(mut state, src, "first")
-    create(mut state, src, "second")
-    local_action(mut state, src, .Choose(TAIL))
-    local_action(mut state, src, .Lists)
-    let call = start(mut state, src, .RevokeInvite("first"))
-    expect_notice(state.reply(src, call.ticket, .Done), "revoked")
-    unshared(state, src, "first")
-    assert available(state, .CopyLink("second")) && displayed(state, "$TAIL/join#code=$EXAMPLE_CODE")
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        create(mut state, src, "first")
+        create(mut state, src, "second")
+        local_action(mut state, src, .Choose(TAIL))
+        local_action(mut state, src, .Lists)
+        let call = start(mut state, src, .RevokeInvite("first"))
+        expect_notice(state.reply(src, call.ticket, .Done), "revoked")
+        unshared(state, src, "first")
+        assert available(state, .CopyLink("second")) && displayed(state, "$TAIL/join#code=$EXAMPLE_CODE")
+    }
 }
 
 test "a failed invitation or bulk revoke preserves sharing through a session update" {
-    for action in [Action.RevokeInvite("new"), .Others] {
-        let src = fixture()
-        src.stream.sessions = [session("me", true), session("other")]
-        let state = opened(src)
-        create(mut state, src)
-        let call = start(mut state, src, action)
-        src.stream.sessions[1].record.connected = true
-        publish(mut state, mut src, [])
-        expect_notice(state.reply(src, call.ticket, .Failed(.Timeout)), "reply")
-        assert available(state, .CopyLink("new")) && available(state, action)
-        publish(mut state, mut src, [invitation("new")])
-        assert available(state, .CopyCode("new"))
+    provide { Crypto } {
+        for action in [Action.RevokeInvite("new"), .Others] {
+            let src = fixture()
+            src.stream.sessions = [session("me", true), session("other")]
+            let state = opened(src)
+            create(mut state, src)
+            let call = start(mut state, src, action)
+            src.stream.sessions[1].record.connected = true
+            publish(mut state, mut src, [])
+            expect_notice(state.reply(src, call.ticket, .Failed(.Timeout)), "reply")
+            assert available(state, .CopyLink("new")) && available(state, action)
+            publish(mut state, mut src, [invitation("new")])
+            assert available(state, .CopyCode("new"))
+        }
     }
 }
 
 test "revoking one session does not revoke an invitation" {
-    let src = fixture()
-    src.stream.sessions = [session("me", true), session("other")]
-    let state = opened(src)
-    create(mut state, src)
-    local_action(mut state, src, .Lists)
-    let call = start(mut state, src, .RevokeSession("other"))
-    expect_notice(state.reply(src, call.ticket, .Done), "Session revoked")
-    src.stream.sessions = [session("me", true)]
-    publish(mut state, mut src, [])
-    assert available(state, .CopyCode("new")) && displayed(state, EXAMPLE_CODE)
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.sessions = [session("me", true), session("other")]
+        let state = opened(src)
+        create(mut state, src)
+        local_action(mut state, src, .Lists)
+        let call = start(mut state, src, .RevokeSession("other"))
+        expect_notice(state.reply(src, call.ticket, .Done), "Session revoked")
+        src.stream.sessions = [session("me", true)]
+        publish(mut state, mut src, [])
+        assert available(state, .CopyCode("new")) && displayed(state, EXAMPLE_CODE)
+    }
 }
 
 test "a stale snapshot and a failed copy cannot reveal a confirmed code after revoke" {
-    let src = fixture()
-    let state = opened(src)
-    create(mut state, src)
-    publish(mut state, mut src, [invitation("new")])
-    local_action(mut state, src, .Lists)
-    let copy = start(mut state, src, .CopyLink("new"))
-    let call = start(mut state, src, .RevokeInvite("new"))
-    expect_notice(state.reply(src, call.ticket, .Done), "revoked")
-    unshared(state, src, "new")
-    let _ = state.reply(src, copy.ticket, .Failed(.Clipboard))
-    assert !state.modal() && !displayed(state, EXAMPLE_CODE)
-    publish(mut state, mut src, [])
-    assert missing(state, .RevokeInvite("new"))
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        create(mut state, src)
+        publish(mut state, mut src, [invitation("new")])
+        local_action(mut state, src, .Lists)
+        let copy = start(mut state, src, .CopyLink("new"))
+        let call = start(mut state, src, .RevokeInvite("new"))
+        expect_notice(state.reply(src, call.ticket, .Done), "revoked")
+        unshared(state, src, "new")
+        let _ = state.reply(src, copy.ticket, .Failed(.Clipboard))
+        assert !state.modal() && !displayed(state, EXAMPLE_CODE)
+        publish(mut state, mut src, [])
+        assert missing(state, .RevokeInvite("new"))
+    }
 }
 
 test "an old bulk reply cannot clear codes from a different visit" {
-    let src = fixture()
-    src.stream.sessions = [session("me", true), session("other")]
-    let state = opened(src)
-    let call = start(mut state, src, .Others)
-    local_action(mut state, src, .Pick("lab"))
-    local_action(mut state, src, .Pick("here"))
-    create(mut state, src)
-    assert state.reply(src, call.ticket, .Ended(1)) is .None
-    assert available(state, .CopyLink("new"))
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.sessions = [session("me", true), session("other")]
+        let state = opened(src)
+        let call = start(mut state, src, .Others)
+        local_action(mut state, src, .Pick("lab"))
+        local_action(mut state, src, .Pick("here"))
+        create(mut state, src)
+        assert state.reply(src, call.ticket, .Ended(1)) is .None
+        assert available(state, .CopyLink("new"))
+    }
 }
 
 test "a revoke closes a manual copy dialog that still holds the invitation code" {
-    let src = fixture()
-    let state = opened(src)
-    create(mut state, src)
-    let copy = start(mut state, src, .CopyCode("new"))
-    let call = start(mut state, src, .RevokeInvite("new"))
-    expect_notice(state.reply(src, copy.ticket, .Failed(.Clipboard)), "copy")
-    assert state.modal() && state.form.primary.value == EXAMPLE_CODE
-    expect_notice(state.reply(src, call.ticket, .Done), "revoked")
-    assert !state.modal() && state.form.primary.value.is_empty()
-    unshared(state, src, "new")
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        create(mut state, src)
+        let copy = start(mut state, src, .CopyCode("new"))
+        let call = start(mut state, src, .RevokeInvite("new"))
+        expect_notice(state.reply(src, copy.ticket, .Failed(.Clipboard)), "copy")
+        assert state.modal() && state.form.primary.value == EXAMPLE_CODE
+        expect_notice(state.reply(src, call.ticket, .Done), "revoked")
+        assert !state.modal() && state.form.primary.value.is_empty()
+        unshared(state, src, "new")
+    }
 }

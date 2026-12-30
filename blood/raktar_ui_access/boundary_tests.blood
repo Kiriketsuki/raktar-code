@@ -1,31 +1,35 @@
 namespace raktar_ui_access
 
 test "connection details drop invitation material from incoming diagnostic facts" {
-    let src = fixture(.Environments)
-    src.entries[0].machine.connection = .Failed
-    src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
-        reason: .Rejected, safe_message: .Some("Read $LAN/join#code=$EXAMPLE_CODE"),
-        server_version: .Some(EXAMPLE_CODE), app_version: .Some("0.2.0"),
-    })
-    let state = opened(src)
-    local_action(mut state, src, .Details("lab"))
-    assert !displayed(state, EXAMPLE_CODE) && displayed(state, "0.2.0")
-    let copy = start(mut state, src, .CopyDetails("lab"))
-    let .Copy { text, .. } = copy.intent else {
-        assert false
-        return
+    provide { Crypto } {
+        let src = fixture(.Environments)
+        src.entries[0].machine.connection = .Failed
+        src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+            reason: .Rejected, safe_message: .Some("Read $LAN/join#code=$EXAMPLE_CODE"),
+            server_version: .Some(EXAMPLE_CODE), app_version: .Some("0.2.0"),
+        })
+        let state = opened(src)
+        local_action(mut state, src, .Details("lab"))
+        assert !displayed(state, EXAMPLE_CODE) && displayed(state, "0.2.0")
+        let copy = start(mut state, src, .CopyDetails("lab"))
+        let .Copy { text, .. } = copy.intent else {
+            assert false
+            return
+        }
+        assert !text.contains(EXAMPLE_CODE) && !text.contains("/join#")
     }
-    assert !text.contains(EXAMPLE_CODE) && !text.contains("/join#")
 }
 
 test "the saved list has no invitation link or query even if the input route does" {
-    let src = fixture(.Environments)
-    src.entries[0].routes = [raktar_view.RouteEntry {
-        address: "$LAN/join?token=private#code=$EXAMPLE_CODE", kind: .LocalNetwork,
-    }]
-    let state = opened(src)
-    local_action(mut state, src, .Routes("lab"))
-    assert displayed(state, LAN) && !displayed(state, EXAMPLE_CODE) && !displayed(state, "private")
+    provide { Crypto } {
+        let src = fixture(.Environments)
+        src.entries[0].routes = [raktar_view.RouteEntry {
+            address: "$LAN/join?token=private#code=$EXAMPLE_CODE", kind: .LocalNetwork,
+        }]
+        let state = opened(src)
+        local_action(mut state, src, .Routes("lab"))
+        assert displayed(state, LAN) && !displayed(state, EXAMPLE_CODE) && !displayed(state, "private")
+    }
 }
 
 test "the join warning classifies local public and tailnet addresses including mapped hosts" {
@@ -47,142 +51,162 @@ test "the join warning classifies local public and tailnet addresses including m
 }
 
 test "public origins cannot enter the reachable list with a misleading trusted class" {
-    let src = fixture()
-    src.exposure.addresses = [
-        raktar_view.ReachableAddress { kind: .Tailnet, address: "http://198.51.100.20" },
-        raktar_view.ReachableAddress { kind: .LocalNetwork, address: "http://example.org" },
-    ]
-    let state = opened(src)
-    assert !displayed(state, "198.51.100.20") && !displayed(state, "example.org")
-    create(mut state, src)
-    assert missing(state, .CopyLink("new")) && available(state, .CopyCode("new"))
+    provide { Crypto } {
+        let src = fixture()
+        src.exposure.addresses = [
+            raktar_view.ReachableAddress { kind: .Tailnet, address: "http://198.51.100.20" },
+            raktar_view.ReachableAddress { kind: .LocalNetwork, address: "http://example.org" },
+        ]
+        let state = opened(src)
+        assert !displayed(state, "198.51.100.20") && !displayed(state, "example.org")
+        create(mut state, src)
+        assert missing(state, .CopyLink("new")) && available(state, .CopyCode("new"))
+    }
 }
 
 test "an optional invitation label rejects forged line or direction marks and counts UTF-16 units" {
-    let src = fixture()
-    let state = opened(src)
-    local_action(mut state, src, .Create)
-    for mark in [0x85u32, 0x2028, 0x2029, 0x061c, 0x202a, 0x2069] {
-        assert !valid_label("ab${std.text.from_scalar(mark)}cd")
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        local_action(mut state, src, .Create)
+        for mark in [0x85u32, 0x2028, 0x2029, 0x061c, 0x202a, 0x2069] {
+            assert !valid_label("ab${std.text.from_scalar(mark)}cd")
+        }
+        for bad in ["ab${std.text.from_scalar(0x202e)}cd", std.text.repeat("𝄞", 129)] {
+            state.edit(src, .Primary, bad)
+            assert !available(state, .Submit)
+        }
+        state.edit(src, .Primary, std.text.repeat("𝄞", 128))
+        assert available(state, .Submit)
     }
-    for bad in ["ab${std.text.from_scalar(0x202e)}cd", std.text.repeat("𝄞", 129)] {
-        state.edit(src, .Primary, bad)
-        assert !available(state, .Submit)
-    }
-    state.edit(src, .Primary, std.text.repeat("𝄞", 128))
-    assert available(state, .Submit)
 }
 
 test "stale actions are rejected even before the host redraws disabled rows" {
-    let src = fixture()
-    src.stream.sessions = [session("other")]
-    let state = opened(src)
-    local_action(mut state, src, .Lists)
-    let stale = AccessEvent.Activate { revision: state.revision, action: .RevokeSession("other") }
-    src.stream.sessions[0].record.current = true
-    assert state.handle(src, move stale) is .None
-    assert missing(state, .RevokeSession("other"))
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.sessions = [session("other")]
+        let state = opened(src)
+        local_action(mut state, src, .Lists)
+        let stale = AccessEvent.Activate { revision: state.revision, action: .RevokeSession("other") }
+        src.stream.sessions[0].record.current = true
+        assert state.handle(src, move stale) is .None
+        assert missing(state, .RevokeSession("other"))
+    }
 }
 
 test "an old create reply cannot restore a code after leaving and reopening access" {
-    let src = fixture()
-    let state = opened(src)
-    local_action(mut state, src, .Create)
-    let call = start(mut state, src, .Submit)
-    src.page = .Environments
-    state.refresh(src)
-    src.page = .Access
-    src.stream.invitations = [invitation("x")]
-    state.refresh(src)
-    let result = state.reply(src, call.ticket, .Created { record: invitation("x"), code: EXAMPLE_CODE })
-    assert result is .None
-    local_action(mut state, src, .Lists)
-    assert missing(state, .CopyCode("x")) && !displayed(state, EXAMPLE_CODE)
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        local_action(mut state, src, .Create)
+        let call = start(mut state, src, .Submit)
+        src.page = .Environments
+        state.refresh(src)
+        src.page = .Access
+        src.stream.invitations = [invitation("x")]
+        state.refresh(src)
+        let result = state.reply(src, call.ticket, .Created { record: invitation("x"), code: EXAMPLE_CODE })
+        assert result is .None
+        local_action(mut state, src, .Lists)
+        assert missing(state, .CopyCode("x")) && !displayed(state, EXAMPLE_CODE)
+    }
 }
 
 test "a public reported route cannot claim a tailnet label in a saved row" {
-    let src = fixture(.Environments)
-    src.entries[0].routes[1].address = "https://edge.example.org:8080"
-    let state = opened(src)
-    assert displayed(state, "edge.example.org") && !displayed(state, "Tailnet")
-    local_action(mut state, src, .Routes("lab"))
-    assert displayed(state, "Public / In use / Found automatically")
+    provide { Crypto } {
+        let src = fixture(.Environments)
+        src.entries[0].routes[1].address = "https://edge.example.org:8080"
+        let state = opened(src)
+        assert displayed(state, "edge.example.org") && !displayed(state, "Tailnet")
+        local_action(mut state, src, .Routes("lab"))
+        assert displayed(state, "Public / In use / Found automatically")
+    }
 }
 
 test "diagnostic text drops quoted codes as well as raw invitation fragments" {
-    for text in ["Failed ($EXAMPLE_CODE).", "Bad value [abcd-2345-efgh]", "See code=$EXAMPLE_CODE"] {
-        assert public_fact(.Some(text.clone())) is .None
+    provide { Crypto } {
+        for text in ["Failed ($EXAMPLE_CODE).", "Bad value [abcd-2345-efgh]", "See code=$EXAMPLE_CODE"] {
+            assert public_fact(.Some(text.clone())) is .None
+        }
+        assert public_fact(.Some("The connection closed.")) == .Some("The connection closed.")
     }
-    assert public_fact(.Some("The connection closed.")) == .Some("The connection closed.")
 }
 
 test "the route notice never repeats an invitation link from a remote name" {
-    let src = fixture(.Environments)
-    src.entries[0].machine.display_name = "$LAN/join#code=$EXAMPLE_CODE"
-    let state = opened(src)
-    local_action(mut state, src, .Routes("lab"))
-    local_action(mut state, src, .AddRoute("lab"))
-    state.edit(src, .Primary, "work.ts.net/join#code=$EXAMPLE_CODE")
-    let card = start(mut state, src, .Submit)
-    let .Some(call) = state.reply(src, card.ticket, .Card("lab")) else {
-        assert false
-        return
+    provide { Crypto } {
+        let src = fixture(.Environments)
+        src.entries[0].machine.display_name = "$LAN/join#code=$EXAMPLE_CODE"
+        let state = opened(src)
+        local_action(mut state, src, .Routes("lab"))
+        local_action(mut state, src, .AddRoute("lab"))
+        state.edit(src, .Primary, "work.ts.net/join#code=$EXAMPLE_CODE")
+        let card = start(mut state, src, .Submit)
+        let .Some(call) = state.reply(src, card.ticket, .Card("lab")) else {
+            assert false
+            return
+        }
+        expect_notice(state.reply(src, call.ticket, .Done), "one more way")
     }
-    expect_notice(state.reply(src, call.ticket, .Done), "one more way")
 }
 
 test "a route notice omits a remote display name that contains a spaced invitation code" {
-    let src = fixture(.Environments)
-    src.entries[0].machine.display_name = "ABCD 2345 EFGH"
-    let state = opened(src)
-    local_action(mut state, src, .Routes("lab"))
-    local_action(mut state, src, .AddRoute("lab"))
-    state.edit(src, .Primary, "work.ts.net/join#code=$EXAMPLE_CODE")
-    let card = start(mut state, src, .Submit)
-    let .Some(call) = state.reply(src, card.ticket, .Card("lab")) else {
-        assert false
-        return
+    provide { Crypto } {
+        let src = fixture(.Environments)
+        src.entries[0].machine.display_name = "ABCD 2345 EFGH"
+        let state = opened(src)
+        local_action(mut state, src, .Routes("lab"))
+        local_action(mut state, src, .AddRoute("lab"))
+        state.edit(src, .Primary, "work.ts.net/join#code=$EXAMPLE_CODE")
+        let card = start(mut state, src, .Submit)
+        let .Some(call) = state.reply(src, card.ticket, .Card("lab")) else {
+            assert false
+            return
+        }
+        let result = state.reply(src, call.ticket, .Done)
+        expect_notice(result, "one more way")
+        let .Some(AccessEffect { intent: .Notify(note), .. }) = result else {
+            assert false
+            return
+        }
+        assert !note.message.contains("2345") && note.copy is .None
     }
-    let result = state.reply(src, call.ticket, .Done)
-    expect_notice(result, "one more way")
-    let .Some(AccessEffect { intent: .Notify(note), .. }) = result else {
-        assert false
-        return
-    }
-    assert !note.message.contains("2345") && note.copy is .None
 }
 
 test "failure details and their copy omit a lower case code with spaces in punctuation" {
-    let src = fixture(.Environments)
-    src.entries[0].machine.connection = .Failed
-    src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
-        reason: .Rejected, safe_message: .Some("Bad value (abcd 2345 efgh)."), app_version: .Some("0.2.0"),
-    })
-    let state = opened(src)
-    local_action(mut state, src, .Details("lab"))
-    let effect = start(mut state, src, .CopyDetails("lab"))
-    let .Copy { text, .. } = effect.intent else {
-        assert false
-        return
+    provide { Crypto } {
+        let src = fixture(.Environments)
+        src.entries[0].machine.connection = .Failed
+        src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+            reason: .Rejected, safe_message: .Some("Bad value (abcd 2345 efgh)."), app_version: .Some("0.2.0"),
+        })
+        let state = opened(src)
+        local_action(mut state, src, .Details("lab"))
+        let effect = start(mut state, src, .CopyDetails("lab"))
+        let .Copy { text, .. } = effect.intent else {
+            assert false
+            return
+        }
+        assert text.contains("0.2.0") && !text.contains("2345")
+        assert !displayed(state, "2345")
     }
-    assert text.contains("0.2.0") && !text.contains("2345")
-    assert !displayed(state, "2345")
 }
 
 test "the code filter accepts the same separators and case as the join form" {
-    let state = AccessPages.new()
-    remember_code(mut state, EXAMPLE_CODE)
-    let space = std.text.from_scalar(0x00a0)
-    for code in ["aBcD 2345 eFgH", "a B-Cd 2 34 5-E F gh", "Abcd\t23-45${space}eFgh", "abcd 2345 efgh"] {
-        assert normalized_code(code) == EXAMPLE_CODE
-        assert public_fact(.Some("Bad ($code).")) is .None
-        assert public_text(state, "Value $code here").is_empty()
+    provide { Crypto } {
+        let state = AccessPages.new()
+        remember_code(mut state, EXAMPLE_CODE)
+        let space = std.text.from_scalar(0x00a0)
+        for code in ["aBcD 2345 eFgH", "a B-Cd 2 34 5-E F gh", "Abcd\t23-45${space}eFgh", "abcd 2345 efgh"] {
+            assert normalized_code(code) == EXAMPLE_CODE
+            assert public_fact(.Some("Bad ($code).")) is .None
+            assert public_text(state, "Value $code here").is_empty()
+        }
+        assert public_text(state, "Value read 2345 keys here") == "Value read 2345 keys here"
+        assert public_fact(.Some("Retry in 2345 seconds.")) == .Some("Retry in 2345 seconds.")
     }
-    assert public_text(state, "Value read 2345 keys here") == "Value read 2345 keys here"
-    assert public_fact(.Some("Retry in 2345 seconds.")) == .Some("Retry in 2345 seconds.")
 }
 
-priv fn route_notice(name: str, code: str, type_link: bool = false) -> str {
+priv fn route_notice(name: str, code: str, type_link: bool = false) -> str needs { Crypto } {
     let src = fixture(.Environments)
     src.entries[0].machine.display_name = name.clone()
     let state = opened(src)
@@ -215,58 +239,70 @@ priv fn route_notice(name: str, code: str, type_link: bool = false) -> str {
 }
 
 test "ordinary diagnostic words survive in failure details and the copy" {
-    let src = fixture(.Environments)
-    src.entries[0].machine.connection = .Failed
-    src.entries[0].machine.display_name = "Shared Server East"
-    src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
-        reason: .Rejected, safe_message: .Some("TLS handshake failed."),
-    })
-    let state = opened(src)
-    local_action(mut state, src, .Details("lab"))
-    let effect = start(mut state, src, .CopyDetails("lab"))
-    let .Copy { text, .. } = effect.intent else {
-        assert false
-        return
+    provide { Crypto } {
+        let src = fixture(.Environments)
+        src.entries[0].machine.connection = .Failed
+        src.entries[0].machine.display_name = "Shared Server East"
+        src.entries[0].failure = .Some(raktar_view.ConnectionFailure {
+            reason: .Rejected, safe_message: .Some("TLS handshake failed."),
+        })
+        let state = opened(src)
+        local_action(mut state, src, .Details("lab"))
+        let effect = start(mut state, src, .CopyDetails("lab"))
+        let .Copy { text, .. } = effect.intent else {
+            assert false
+            return
+        }
+        assert text.contains("TLS handshake failed.") && displayed(state, "TLS handshake failed.")
+        assert text.contains("Shared Server East") && displayed(state, "Shared Server East")
     }
-    assert text.contains("TLS handshake failed.") && displayed(state, "TLS handshake failed.")
-    assert text.contains("Shared Server East") && displayed(state, "Shared Server East")
 }
 
 test "a route notice keeps a normal environment name that spans twelve code letters" {
-    let message = route_notice("Shared Server East", EXAMPLE_CODE)
-    assert message.contains("Shared Server East")
+    provide { Crypto } {
+        let message = route_notice("Shared Server East", EXAMPLE_CODE)
+        assert message.contains("Shared Server East")
+    }
 }
 
 test "an actual typed code stays private even if its letters look like two words" {
-    let message = route_notice("Shared Server East", "sHarEd-sERver")
-    assert !message.contains("Shared Server")
-    assert !route_notice("Lab (AbCd 23-45 eFgh)", EXAMPLE_CODE).contains("23-45")
-    assert !route_notice("LabAbCd 23-45 eFghOffice", EXAMPLE_CODE).contains("23-45")
+    provide { Crypto } {
+        let message = route_notice("Shared Server East", "sHarEd-sERver")
+        assert !message.contains("Shared Server")
+        assert !route_notice("Lab (AbCd 23-45 eFgh)", EXAMPLE_CODE).contains("23-45")
+        assert !route_notice("LabAbCd 23-45 eFghOffice", EXAMPLE_CODE).contains("23-45")
+    }
 }
 
 test "a link typed one character at a time still hides a code that looks like ordinary words" {
-    let message = route_notice("Shared Server East", "SHAREDSERVER", true)
-    assert !message.contains("Shared Server")
+    provide { Crypto } {
+        let message = route_notice("Shared Server East", "SHAREDSERVER", true)
+        assert !message.contains("Shared Server")
+    }
 }
 
 test "the public text filter distinguishes words from known all letter codes" {
-    let state = AccessPages.new()
-    remember_code(mut state, "ABCDEFGHJKLM")
-    for value in ["TLS handshake failed.", "Shared Server East", "The server has a new address.",
-        "Value (Headquarters).", "Value (West Data Desk)."] {
-        assert public_text(state, value) == value
-    }
-    for code in ["ABCD EFGH JKLM", "abcd efgh jklm", "AbCd-EfGh-JkLm", "aBcDeF gHjKlM",
-        "ABcdef ghjklm", "Abcdefghjklm"] {
-        assert valid_code(normalized_code(code))
-        assert public_text(state, "Value ($code).").is_empty()
+    provide { Crypto } {
+        let state = AccessPages.new()
+        remember_code(mut state, "ABCDEFGHJKLM")
+        for value in ["TLS handshake failed.", "Shared Server East", "The server has a new address.",
+            "Value (Headquarters).", "Value (West Data Desk)."] {
+            assert public_text(state, value) == value
+        }
+        for code in ["ABCD EFGH JKLM", "abcd efgh jklm", "AbCd-EfGh-JkLm", "aBcDeF gHjKlM",
+            "ABcdef ghjklm", "Abcdefghjklm"] {
+            assert valid_code(normalized_code(code))
+            assert public_text(state, "Value ($code).").is_empty()
+        }
     }
 }
 
 test "clear numeric and mixed code tokens need no prior digest" {
-    for code in ["ABCD2345EFGH", "abcd-2345-efgh", "abcd 2345 efgh", "2345 6789 2345",
-        "2Abc defg hjkm", "ABCD EFGH JKL2", "Abcd 23-45 eFgh"] {
-        assert valid_code(normalized_code(code))
-        assert public_fact(.Some("Value ($code).")) is .None
+    provide { Crypto } {
+        for code in ["ABCD2345EFGH", "abcd-2345-efgh", "abcd 2345 efgh", "2345 6789 2345",
+            "2Abc defg hjkm", "ABCD EFGH JKL2", "Abcd 23-45 eFgh"] {
+            assert valid_code(normalized_code(code))
+            assert public_fact(.Some("Value ($code).")) is .None
+        }
     }
 }

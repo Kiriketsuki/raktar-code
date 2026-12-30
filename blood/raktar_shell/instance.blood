@@ -1,6 +1,7 @@
 namespace raktar_shell
 
 pub bundle ActivationHost = {
+    raktar_crypto.Crypto,
     std.sys.SystemFs, std.sys.Clock.Live,
     std.sys.Net.Live, std.os.Libc, ActivationWin,
 }
@@ -31,7 +32,7 @@ priv fn endpoint_for(home: str) -> str needs { ActivationHost, std.sys.Env } fai
     let .Ok(dir) = try std.sys.Fs.stat_follow_os(native) else { fail .InvalidPath }
     if !(dir.kind is .Dir) || dir.file_id() is .None { fail .InvalidPath }
     let key = "${dir.dev}.${dir.inode_hi}.${dir.inode}"
-    let digest = provide { raktar_crypto.Crypto } { raktar_crypto.sha256(key) }
+    let digest = raktar_crypto.sha256(key)
     let id = std.enc.hex_str(digest[0..NAME_BYTES])
     if std.os.target() is .Windows { return "\\\\.\\pipe\\raktar-$id" }
     unix_endpoint(id)?

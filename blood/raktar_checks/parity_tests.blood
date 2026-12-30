@@ -162,7 +162,7 @@ priv fn seed_committed(root: str) needs { std.sys.Fs }
 }
 
 test "parity stages separate homes with committed WAL and removes both copies" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { raktar_crypto.Crypto, std.sys.SystemFs, std.sys.SystemEnv } {
         with_scratch("parity-source") { source =>
             seed_committed(source)?
             let before = copy_digest(source, DB_FILE)?
@@ -192,7 +192,7 @@ test "parity stages separate homes with committed WAL and removes both copies" {
 }
 
 test "parity refuses a second writer and refuses to stage an active source" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { raktar_crypto.Crypto, std.sys.SystemFs, std.sys.SystemEnv } {
         with_scratch("parity-source") { source =>
             seed_committed(source)?
             with_state_copy(source, DB_FILE) { home =>
@@ -210,7 +210,7 @@ test "parity refuses a second writer and refuses to stage an active source" {
 }
 
 test "parity holds the source lease until staging and verification finish" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { raktar_crypto.Crypto, std.sys.SystemFs, std.sys.SystemEnv } {
         with_scratch("parity-source") { source =>
             seed_committed(source)?
             with_scratch("parity-target") { base =>
@@ -233,7 +233,7 @@ test "parity holds the source lease until staging and verification finish" {
 }
 
 test "parity detects a same length source draft change and releases the failed lease" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { raktar_crypto.Crypto, std.sys.SystemFs, std.sys.SystemEnv } {
         with_scratch("parity-source") { source =>
             seed_committed(source)?
             let before = copy_digest(source, DB_FILE)?
@@ -252,7 +252,7 @@ test "parity detects a same length source draft change and releases the failed l
 }
 
 test "parity verifies nested drafts and detects additions and removals in the copy" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { raktar_crypto.Crypto, std.sys.SystemFs, std.sys.SystemEnv } {
         with_scratch("parity-source") { source =>
             seed_committed(source)?
             with_state_copy(source, DB_FILE) { home =>
@@ -271,7 +271,7 @@ test "parity verifies nested drafts and detects additions and removals in the co
 }
 
 test "parity keeps sibling leases independent and removes a claim after a missing journal" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { raktar_crypto.Crypto, std.sys.SystemFs, std.sys.SystemEnv } {
         with_scratch("parity-source") { root =>
             let one = "$root/one"
             let two = "$root/two"
@@ -295,7 +295,7 @@ test "parity keeps sibling leases independent and removes a claim after a missin
 }
 
 test "parity releases a claim after a failed writer" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { raktar_crypto.Crypto, std.sys.SystemFs, std.sys.SystemEnv } {
         with_scratch("parity-source") { source =>
             seed_committed(source)?
             with_scratch("parity-target") { base =>
@@ -309,7 +309,7 @@ test "parity releases a claim after a failed writer" {
 }
 
 test "parity rejects a missing journal and an unsafe database path" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/closed")?
         std.sys.write_text("/closed/$DB_FILE", "db")?
         assert (try copy_digest("/closed", DB_FILE)) is .Err(.MissingWal)

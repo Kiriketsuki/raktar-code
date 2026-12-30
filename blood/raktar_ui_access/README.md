@@ -8,6 +8,9 @@ The host owns storage, network requests, time and restart.
 ## Supply a snapshot
 
 Keep one `AccessPages.new()` per window.
+Provide `raktar_ui_access.Crypto` at the entry point if the shell does not already provide it.
+The `refresh`, `edit`, `handle` and `reply` methods use it to filter invitation codes.
+The draw function reads only the prepared panels.
 Pass the current `raktar_view.SettingsPage` in `AccessSource.page`.
 When the settings screen closes, pass a page outside Environments and Access.
 This clears the current selection, form and invitation codes.

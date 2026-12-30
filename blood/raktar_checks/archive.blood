@@ -43,10 +43,6 @@ const SUM_SEPARATOR: str = "  "
 // Bound decompression even when a corrupt entry claims a much larger size.
 const MAX_RELEASE_BYTES: u64 = 1_073_741_824
 
-priv fn sha256_hex(bytes: [u8]) -> str {
-    provide { raktar_crypto.Crypto } { raktar_crypto.sha256_hex(bytes) }
-}
-
 priv fn zero_block(bytes: [u8]) -> bool {
     for byte in bytes {
         if byte != 0 { return false }
@@ -105,7 +101,7 @@ priv fn verify_release(text: str, tag: str, name: str, target: ReleaseTarget) fa
     if name != expected { fail ArchiveError.ArchiveName }
 }
 
-priv fn verify_sidecar(text: str, name: str, bytes: [u8]) fails { ArchiveError } {
+priv fn verify_sidecar(text: str, name: str, bytes: [u8]) needs { raktar_crypto.Crypto } fails { ArchiveError } {
     let line = single_line(text)
     let start = SHA256_DIGITS + SUM_SEPARATOR.len()
     if !line.is_ascii() || line.len() <= start || line[SHA256_DIGITS..start] != SUM_SEPARATOR {
@@ -119,7 +115,7 @@ priv fn verify_sidecar(text: str, name: str, bytes: [u8]) fails { ArchiveError }
         if !std.text.is_ascii_alnum(byte) && byte != '-' && byte != '.' && byte != '_' { fail ArchiveError.Sidecar }
     }
     if file != name { fail ArchiveError.SidecarName }
-    if sha256_hex(bytes) != digest { fail ArchiveError.Digest }
+    if raktar_crypto.sha256_hex(bytes) != digest { fail ArchiveError.Digest }
 }
 
 priv fn release_files(target: ReleaseTarget, slice: ReleaseSlice) -> Vec<str> {
@@ -162,7 +158,7 @@ priv fn archive_text(path: str, move invalid: ArchiveError) -> str needs { std.s
 }
 
 priv fn inspect_release(version_file: str, tag: str, path: str, target: ReleaseTarget, slice: ReleaseSlice)
-    needs { std.sys.Fs } fails { ArchiveError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { ArchiveError } {
     let name = std.path.file_name_in(std.path.host_flavor(), path) catch {
         NotFound { .. } => fail ArchiveError.ArchiveName,
     }

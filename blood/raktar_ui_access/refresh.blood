@@ -34,7 +34,7 @@ priv fn environment_target(opener: Action) -> Option<str> {
     }
 }
 
-priv fn valid_form(state: AccessPages, src: AccessSource) -> bool {
+priv fn valid_form(state: AccessPages, src: AccessSource) -> bool needs { Crypto } {
     let form = state.form
     if environment_target(form.opener) is .Some(id) {
         if find_machine(src, id) is .None || removing(state, src, id) { return false }
@@ -57,7 +57,7 @@ priv fn valid_form(state: AccessPages, src: AccessSource) -> bool {
     true
 }
 
-priv fn reconcile_forms(mut state: AccessPages, src: AccessSource) {
+priv fn reconcile_forms(mut state: AccessPages, src: AccessSource) needs { Crypto } {
     if !state.modal() { return }
     if !valid_form(state, src) {
         close_form(mut state)
@@ -154,7 +154,7 @@ priv fn update_invitations(mut state: AccessPages, src: AccessSource, machine: r
     if state.page.code(state.featured, machine) is .None { state.featured = "" }
 }
 
-priv fn reconcile_access(mut state: AccessPages, src: AccessSource) {
+priv fn reconcile_access(mut state: AccessPages, src: AccessSource) needs { Crypto } {
     let .Some(machine) = find_machine(src, state.page.environment_id) else { return }
     update_invitations(mut state, src, machine)
     let network = exposure(state, src, machine)
@@ -196,7 +196,7 @@ priv fn expiry_changed(state: AccessPages, src: AccessSource) -> bool {
     false
 }
 
-pub fn AccessPages.refresh(mut state: AccessPages, src: AccessSource) {
+pub fn AccessPages.refresh(mut state: AccessPages, src: AccessSource) needs { Crypto } {
     let changed = if state.prior is .Some(old) { !same_context(old, src) } else { true }
     let invalidate = changed || expiry_changed(state, src)
     update_visit(mut state, src)

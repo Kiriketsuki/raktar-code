@@ -39,25 +39,29 @@ test "archive version limits all three numeric fields to the Windows resource ra
 }
 
 test "archive SHA256 sidecars bind exact bytes and file name" {
-    verify_sidecar("$KNOWN_SHA  $ZIP_NAME\n", ZIP_NAME, b"abc")?
-    verify_sidecar("$KNOWN_SHA  $ZIP_NAME\r\n", ZIP_NAME, b"abc")?
-    assert (try verify_sidecar("$KNOWN_SHA  $TAR_NAME", ZIP_NAME, b"abc")) is .Err(.SidecarName)
-    assert (try verify_sidecar("$KNOWN_SHA  $ZIP_NAME", ZIP_NAME, b"abd")) is .Err(.Digest)
-    let archive = zip_sample(windows_files(), true, "")
-    let digest = sha256_hex(archive)
-    verify_sidecar("$digest  $ZIP_NAME", ZIP_NAME, archive)?
-    archive[0] = 0
-    assert (try verify_sidecar("$digest  $ZIP_NAME", ZIP_NAME, archive)) is .Err(.Digest)
+    provide { raktar_crypto.Crypto } {
+        verify_sidecar("$KNOWN_SHA  $ZIP_NAME\n", ZIP_NAME, b"abc")?
+        verify_sidecar("$KNOWN_SHA  $ZIP_NAME\r\n", ZIP_NAME, b"abc")?
+        assert (try verify_sidecar("$KNOWN_SHA  $TAR_NAME", ZIP_NAME, b"abc")) is .Err(.SidecarName)
+        assert (try verify_sidecar("$KNOWN_SHA  $ZIP_NAME", ZIP_NAME, b"abd")) is .Err(.Digest)
+        let archive = zip_sample(windows_files(), true, "")
+        let digest = raktar_crypto.sha256_hex(archive)
+        verify_sidecar("$digest  $ZIP_NAME", ZIP_NAME, archive)?
+        archive[0] = 0
+        assert (try verify_sidecar("$digest  $ZIP_NAME", ZIP_NAME, archive)) is .Err(.Digest)
+    }
 }
 
 test "archive SHA256 sidecars reject bad lengths separators hex case and extra lines" {
-    for text in [
-        "", "abc  $ZIP_NAME", "$KNOWN_SHA $ZIP_NAME", "$KNOWN_SHA   $ZIP_NAME", "$KNOWN_SHA  ",
-        "$KNOWN_SHA *$ZIP_NAME", "$KNOWN_SHA  $ZIP_NAME\nanother", "$KNOWN_SHA  $ZIP_NAME\n\n",
-        "${KNOWN_SHA.replace("a", "A")}  $ZIP_NAME", "${KNOWN_SHA.replace("a", "q")}  $ZIP_NAME",
-        "$KNOWN_SHA  ../$ZIP_NAME", "$KNOWN_SHA  $ZIP_NAME ", "${KNOWN_SHA}0  $ZIP_NAME",
-    ] {
-        assert (try verify_sidecar(text, ZIP_NAME, b"abc")) is .Err(.Sidecar)
+    provide { raktar_crypto.Crypto } {
+        for text in [
+            "", "abc  $ZIP_NAME", "$KNOWN_SHA $ZIP_NAME", "$KNOWN_SHA   $ZIP_NAME", "$KNOWN_SHA  ",
+            "$KNOWN_SHA *$ZIP_NAME", "$KNOWN_SHA  $ZIP_NAME\nanother", "$KNOWN_SHA  $ZIP_NAME\n\n",
+            "${KNOWN_SHA.replace("a", "A")}  $ZIP_NAME", "${KNOWN_SHA.replace("a", "q")}  $ZIP_NAME",
+            "$KNOWN_SHA  ../$ZIP_NAME", "$KNOWN_SHA  $ZIP_NAME ", "${KNOWN_SHA}0  $ZIP_NAME",
+        ] {
+            assert (try verify_sidecar(text, ZIP_NAME, b"abc")) is .Err(.Sidecar)
+        }
     }
 }
 
@@ -377,11 +381,11 @@ test "archive unpacked Windows directory requires nonempty binaries and rejects 
 }
 
 test "archive release check reads VERSION archive and sidecar from disk" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/release")?
         std.sys.write_text("/release/VERSION", "0.2.0\n")?
         let bytes = zip_sample(windows_files(), true, "")
-        let sum = sha256_hex(bytes)
+        let sum = raktar_crypto.sha256_hex(bytes)
         std.sys.Fs.write("/release/$ZIP_NAME", bytes)?
         std.sys.write_text("/release/$ZIP_NAME.sha256", "$sum  $ZIP_NAME\n")?
         inspect_release("/release/VERSION", "v0.2.0", "/release/$ZIP_NAME", .Windows, .First)?
@@ -392,13 +396,13 @@ test "archive release check reads VERSION archive and sidecar from disk" {
 }
 
 test "archive Linux release checks the digest before decoding the payload" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/release")?
         std.sys.write_text("/release/VERSION", "0.3.0-rc.1\n")?
         let names = linux_files()
         names.push("raktar-tool-helper")
         let bytes = packed_sample(names)
-        let sum = sha256_hex(bytes)
+        let sum = raktar_crypto.sha256_hex(bytes)
         let path = "/release/$TAR_NAME"
         std.sys.Fs.write(path, bytes)?
         std.sys.write_text("$path.sha256", "$sum  $TAR_NAME\n")?

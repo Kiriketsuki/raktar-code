@@ -2,6 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../../../../packaging/linux-package-ldd.sh
+source "$SCRIPT_DIR/../../../../packaging/linux-package-ldd.sh"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
 # shellcheck source=run_x11.sh

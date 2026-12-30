@@ -73,6 +73,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test the Linux package and compiler checks
+        run: bash .github/scripts/test-linux-checks.sh
       - name: Install Linux system libraries
         uses: ./.github/actions/linux-build-deps
       - name: Install the Rust toolchain
@@ -120,7 +122,8 @@ jobs:
           curl -fsSL --retry "$CURL_RETRIES" --retry-delay "$CURL_RETRY_DELAY" --proto '=https' -o "$path" "$url"
           printf '%s  %s\n' "$CARGO_ABOUT_SHA256" "$path" | sha256sum -c -
           tar -xzf "$path" -C "$folder"
-          exe=$(find "$folder" -type f -name 'cargo-about' | head -n 1)
+          matches=$(find "$folder" -type f -name 'cargo-about')
+          exe="${matches%%$'\n'*}"
           if [ -z "$exe" ]; then
             echo "cargo-about missing after unpack" >&2
             exit 1
@@ -133,28 +136,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for bin in target/release/raktar target/release/raktar-server; do
-            versions=$(readelf --version-info --wide "$bin" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -uV || true)
-            max_ver=$(printf '%s\n' "$versions" | tail -n 1)
-            echo "$bin glibc versions:"
-            printf '%s\n' "$versions"
-            echo "$bin highest required glibc: ${max_ver:-none}"
-          done
-          overall=$(readelf --version-info --wide target/release/raktar target/release/raktar-server \
-            | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -uV | tail -n 1 || true)
-          if [ -z "$overall" ]; then
-            echo "Could not detect glibc version from release binaries" >&2
-            exit 1
-          fi
-          detected_ver="${overall#GLIBC_}"
-          highest=$(printf '%s\n%s\n' "$MAX_GLIBC_VERSION" "$detected_ver" | sort -V | tail -n 1)
-          if [ "$highest" != "$MAX_GLIBC_VERSION" ]; then
-            echo "Detected glibc ${detected_ver} exceeds ceiling ${MAX_GLIBC_VERSION}" >&2
-            exit 1
-          fi
-          echo "Lowest glibc version needed: $overall (ceiling GLIBC_${MAX_GLIBC_VERSION})"
+          report=$(bash packaging/check-linux-elf.sh --max-glibc "GLIBC_$MAX_GLIBC_VERSION" \
+            target/release/raktar target/release/raktar-server)
+          printf '%s\n' "$report"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            printf 'Lowest glibc version needed: %s (ceiling GLIBC_%s)\n' "$overall" "$MAX_GLIBC_VERSION" >> "$GITHUB_STEP_SUMMARY"
+            grep -F ' requires GLIBC_' <<< "$report" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Make the package files
         shell: bash
@@ -201,7 +187,9 @@ jobs:
           fi
           cp target/release/examples/window_picture_check "${helpers_dir}/window_picture_check"
           cp target/release/examples/linux_package_proof "${helpers_dir}/linux_package_proof"
+          cp packaging/linux-package-ldd.sh "${helpers_dir}/linux-package-ldd.sh"
           chmod 755 "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
+          chmod 644 "${helpers_dir}/linux-package-ldd.sh"
       - name: Upload the package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -218,6 +206,7 @@ jobs:
           path: |
             ${{ runner.temp }}/package/dist/proof-helpers/window_picture_check
             ${{ runner.temp }}/package/dist/proof-helpers/linux_package_proof
+            ${{ runner.temp }}/package/dist/proof-helpers/linux-package-ldd.sh
           if-no-files-found: error
           retention-days: 7
 
@@ -287,17 +276,13 @@ jobs:
           mkdir -p "$app_dir"
           tar -xzf "${pkg_dir}/${archive}" -C "$app_dir"
           chmod 755 "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
-          echo "=== ldd raktar ==="
-          ldd "${app_dir}/raktar"
-          echo "=== ldd raktar-server ==="
-          ldd "${app_dir}/raktar-server"
-          echo "=== ldd proof helpers ==="
-          ldd "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
-          if ldd "${app_dir}/raktar" "${app_dir}/raktar-server" \
-            "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof" | grep -q 'not found'; then
-            echo "Missing shared library after installing only the README runtime libraries" >&2
-            exit 1
-          fi
+          # shellcheck source=/dev/null
+          source "${helpers_dir}/linux-package-ldd.sh"
+          ldd_check_binaries ldd \
+            "${app_dir}/raktar" \
+            "${app_dir}/raktar-server" \
+            "${helpers_dir}/window_picture_check" \
+            "${helpers_dir}/linux_package_proof"
           "${helpers_dir}/linux_package_proof" verify-package "${pkg_dir}/${archive}" "$app_dir"
       - name: Install Xvfb and screenshot capture tools
         shell: bash
@@ -350,7 +335,6 @@ jobs:
             echo "Rust toolchain must not be installed in the proof runner" >&2
             exit 1
           fi
-          ldd --version | head -n 1
           echo "Confirmed: no cargo or rustc on PATH"
       - name: Download the package
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -397,17 +381,14 @@ jobs:
           mkdir -p "$app_dir"
           tar -xzf "${pkg_dir}/${archive}" -C "$app_dir"
           chmod 755 "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
-          echo "=== ldd raktar ==="
-          ldd "${app_dir}/raktar"
-          echo "=== ldd raktar-server ==="
-          ldd "${app_dir}/raktar-server"
-          echo "=== ldd proof helpers ==="
-          ldd "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof"
-          if ldd "${app_dir}/raktar" "${app_dir}/raktar-server" \
-            "${helpers_dir}/window_picture_check" "${helpers_dir}/linux_package_proof" | grep -q 'not found'; then
-            echo "Missing shared library after installing only the README runtime libraries" >&2
-            exit 1
-          fi
+          # shellcheck source=/dev/null
+          source "${helpers_dir}/linux-package-ldd.sh"
+          ldd_check_version "$MAX_GLIBC_VERSION"
+          ldd_check_binaries ldd \
+            "${app_dir}/raktar" \
+            "${app_dir}/raktar-server" \
+            "${helpers_dir}/window_picture_check" \
+            "${helpers_dir}/linux_package_proof"
           "${helpers_dir}/linux_package_proof" verify-package "${pkg_dir}/${archive}" "$app_dir"
       - name: Install Xvfb and window tools
         shell: bash

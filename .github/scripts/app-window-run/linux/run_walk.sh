@@ -71,8 +71,8 @@ run_wayland_walk_session() {
     mkdir -p "$wl_runtime"
     chmod 700 "$wl_runtime"
     write_labwc_config "$wl_cfg"
-    summary_add "- labwc version: $(labwc --version 2>&1 | head -n 1 || printf 'unknown')"
-    summary_add "- fuzzel version: $(fuzzel --version 2>&1 | head -n 1 || printf 'unknown')"
+    summary_add "- labwc version: $(first_line_of_cmd labwc --version)"
+    summary_add "- fuzzel version: $(first_line_of_cmd fuzzel --version)"
     summary_add '- labwc settings: decoration=client placement=center serverDecoration=no'
 
     (
@@ -123,7 +123,7 @@ run_sway_second_start_session() {
     mkdir -p "$wl_runtime"
     chmod 700 "$wl_runtime"
     printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\nfocus_on_window_activation focus\nfor_window [app_id="raktar-code"] floating enable\n' > "$sway_conf"
-    summary_add "- sway version: $(sway --version 2>&1 | head -n 1 || printf 'unknown')"
+    summary_add "- sway version: $(first_line_of_cmd sway --version)"
     summary_add '- sway settings: focus_on_window_activation=focus floating=enable default_border=none'
 
     (

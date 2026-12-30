@@ -185,29 +185,18 @@ Keep the unpacked programs directory as the only source of the app and server.
 
 Build on Ubuntu 22.04.
 Check each shipped executable, including the Slice 2 helper.
-Set `bin` to the path of each executable in turn.
-Use version order to check the highest GLIBC requirement against the ceiling.
-
-```bash
-set -eo pipefail
-highest=$(readelf --version-info --wide "$bin" |
-  grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' |
-  sort -uV |
-  tail -n 1)
-printf '%s\n' "$highest" GLIBC_2.35 | sort -VC
-```
-
-Stop if inspection fails, returns no version or reports a requirement above `GLIBC_2.35`.
 Run `bash packaging/check-linux-elf.sh build/linux/raktar build/linux/raktar-server` for Slice 1.
 Append `build/linux/raktar-tool-helper` for Slice 2.
-The command checks the ceiling and runs `ldd` on every program.
+The command stops if `readelf` fails, returns no valid version or reports a requirement above `GLIBC_2.35`.
+It checks the full `ldd` output for each program and rejects missing libraries and shared crypto libraries.
+Any output on stderr from `readelf` or `ldd` stops the check, even when the command returns zero.
 Use `--max-glibc GLIBC_X.Y`, `--readelf <command>` and `--ldd <command>` to test other limits and tools.
 Run two clean containers with the same archive and separate proof helpers.
 Keep compilers and build libraries out of both containers.
 
 1. Install only the documented runtime libraries before the dependency check.
 2. Verify the checksum and unpack into an empty directory.
-3. Run `ldd` on each program and both helpers. Stop on any missing library.
+3. Run `ldd` on each program and both helpers. Stop if the command fails or reports a missing or shared crypto library.
 4. Prove the app can find [its graphics libraries](architecture.md#native-desktop-gates), including `libwgpu_native.so`, without build host paths.
 5. Run `linux_package_proof verify-package` with the archive and unpacked directory.
 6. Install Xvfb, Openbox, `x11-utils` and `xdotool`. Add `scrot` for the picture proof.

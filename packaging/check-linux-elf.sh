@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+script_dir=$(dirname "${BASH_SOURCE[0]}")
+source "$script_dir/linux-package-ldd.sh"
+
 max_glibc=GLIBC_2.35
 readelf=readelf
 ldd=ldd
@@ -18,21 +21,24 @@ fail() {
 }
 
 check_binary() {
-    local bin=$1 highest links
+    local bin=$1 info versions name highest
     [[ $bin != -* ]] || bin="./$bin"
     [[ -f $bin && -r $bin ]] || fail "Cannot read $bin."
-    if ! highest=$("$readelf" --version-info --wide "$bin" |
-        grep -oE "$version" | sort -uV | tail -n 1); then
+    if ! info=$(linux_tool_stdout "$readelf" --version-info --wide "$bin"); then
         fail "Cannot determine the GLIBC requirement for $bin."
     fi
-    [[ -n $highest ]] || fail "Missing GLIBC requirement for $bin."
-    if ! printf '%s\n' "$highest" "$max_glibc" | sort -VC; then
+    # Check whole names so a malformed requirement cannot pass as its numeric prefix.
+    if ! versions=$(grep -oE 'GLIBC_[^()[:space:]]*' <<< "$info" | sort -uV); then
+        fail "Missing GLIBC requirement for $bin."
+    fi
+    while IFS= read -r name; do
+        [[ $name =~ ^$version$ ]] || fail "Invalid GLIBC requirement for $bin: $name."
+    done <<< "$versions"
+    highest=${versions##*$'\n'}
+    if ! sort -VC <<< "$highest"$'\n'"$max_glibc"; then
         fail "$bin requires $highest, above $max_glibc."
     fi
-    if ! links=$("$ldd" "$bin" 2>&1); then
-        fail "ldd failed for $bin. $links"
-    fi
-    [[ ! $links =~ not[[:space:]]+found ]] || fail "Missing dependency for $bin. $links"
+    ldd_check_binaries "$ldd" "$bin" || exit 1
     printf '%s requires %s. All dependencies resolved.\n' "$bin" "$highest"
 }
 

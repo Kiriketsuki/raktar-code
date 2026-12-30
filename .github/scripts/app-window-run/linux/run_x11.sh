@@ -2,9 +2,15 @@
 set -euo pipefail
 
 x11_read_prop() {
-    local wid="$1"
-    local prop="$2"
-    DISPLAY="$X11_DISPLAY" xprop -id "$wid" "$prop" 2>/dev/null || true
+    local wid="$1" prop="$2" output
+    output=$(DISPLAY="$X11_DISPLAY" xprop -id "$wid" "$prop" 2>/dev/null) || return 0
+    printf '%s\n' "$output"
+}
+
+x11_root_has() {
+    local output
+    output=$(DISPLAY="$X11_DISPLAY" xprop -root "$1" 2>/dev/null) || return 1
+    [[ $output == *"$2"* ]]
 }
 
 x11_window_matches() {
@@ -36,9 +42,14 @@ x11_window_matches() {
     return 0
 }
 
+x11_visible_windows() {
+    DISPLAY="$X11_DISPLAY" xdotool search --onlyvisible --pid "$1" 2>/dev/null
+}
+
 x11_find_window_id() {
     local app_pid="$1"
-    local dec_id='' hex_id=''
+    local dec_id='' hex_id='' ids
+    ids=$(x11_visible_windows "$app_pid") || return 1
     while IFS= read -r dec_id; do
         [ -n "$dec_id" ] || continue
         hex_id="$(printf '0x%x' "$dec_id")"
@@ -46,7 +57,7 @@ x11_find_window_id() {
             printf '%s' "$hex_id"
             return 0
         fi
-    done < <(DISPLAY="$X11_DISPLAY" xdotool search --onlyvisible --pid "$app_pid" 2>/dev/null || true)
+    done <<< "$ids"
     return 1
 }
 
@@ -65,7 +76,7 @@ x11_wait_for_display() {
 x11_wait_for_wm() {
     local tries=0
     while [ "$tries" -lt 40 ]; do
-        if DISPLAY="$X11_DISPLAY" xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id # 0x'; then
+        if x11_root_has _NET_SUPPORTING_WM_CHECK 'window id # 0x'; then
             return 0
         fi
         sleep "$POLL_INTERVAL"
@@ -181,7 +192,9 @@ x11_drag_pointer() {
 
 x11_window_is_maximized() {
     local win_id="$1"
-    x11_read_prop "$win_id" _NET_WM_STATE | grep -q '_NET_WM_STATE_MAXIMIZED'
+    local state=''
+    state="$(x11_read_prop "$win_id" _NET_WM_STATE)"
+    [[ "$state" == *'_NET_WM_STATE_MAXIMIZED'* ]]
 }
 
 x11_wait_for_welcome_view() {

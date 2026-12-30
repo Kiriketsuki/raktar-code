@@ -77,7 +77,16 @@ priv fn check_grants(doc: Document, record: Map<str, u64>, source: str) fails { 
         if !ffi && grant.contains("allow_callbacks") && !empty_list(doc, grant, "allow_callbacks")? {
             fail invalid(doc, "allow_callbacks")
         }
-        if !targets.insert(grant_target(doc, grant, source)?) { fail invalid(doc, "grants") }
+        let target = grant_target(doc, grant, source)?
+        if target is "tls" | "tls.io" {
+            let expected: Vec<str> = if target == "tls" { ["Fs"] } else { ["Fs", "Net"] }
+            let via = elements(doc, required(doc, grant, "via")?)?
+            if !source.is_empty() || grant.len() != 2 || via.len() != 2 || string_at(doc, via[0])? != "http" ||
+                !reviewed_caps(doc, grant, "caps", expected)? {
+                fail Violation.Grant { name: source.clone(), target }
+            }
+        }
+        if !targets.insert(move target) { fail invalid(doc, "grants") }
     }
 }
 

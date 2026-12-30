@@ -12,6 +12,15 @@ test "workspace grants cannot give a pure package access through another depende
         let clock = r#"Grant { via: ["http", "schedule"], caps: [.Clock] }"#
         write_grants(clock)?
         inspect(FIXTURE)?
+        let roots = r#"Grant { via: ["http", "tls"], caps: [.Fs] }"#
+        let io = r#"Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }"#
+        write_grants("$clock, $roots, $io")?
+        inspect(FIXTURE)?
+        for changed in [roots.replace(".Fs", ".Net"), io.replace(".Net", ".Process"),
+            roots.replace("http", "other"), io.replace("caps:", "allow_ffi: true, caps:")] {
+            write_grants(changed)?
+            assert (try inspect(FIXTURE)) is .Err(.Grant { .. })
+        }
         write_grants(r#"Grant { via: ["adapter", "native"], allow_ffi: true, allow_callbacks: ["report"] }"#)?
         inspect(FIXTURE)?
         for name in ["raktar_messages", "raktar_core"] {

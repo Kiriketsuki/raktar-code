@@ -269,7 +269,8 @@ The workflow keeps the proof helpers in a separate artifact.
 Two clean proof jobs run in parallel after `package`, each with no Rust toolchain.
 Each job downloads the archive and helpers, installs only the runtime libraries in `README.md`, checks SHA-256 and unpacks the archive.
 Each job reads the full `ldd` output for each program and both helper programs.
-A failed command, empty output, missing library or shared crypto library stops the proof.
+The proof rejects a failed command, empty stdout or any output on stderr.
+It also rejects missing libraries and shared crypto libraries, with or without the `lib` prefix.
 Each job runs `linux_package_proof verify-package` to check the exact six archive entries, file permissions and desktop keys.
 
 The `prove` job runs in `ubuntu:26.04` and runs `linux_package_proof run --mode picture`.

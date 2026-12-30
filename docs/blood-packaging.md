@@ -189,6 +189,7 @@ Run `bash packaging/check-linux-elf.sh build/linux/raktar build/linux/raktar-ser
 Append `build/linux/raktar-tool-helper` for Slice 2.
 The command stops if `readelf` fails, returns no valid version or reports a requirement above `GLIBC_2.35`.
 It checks the full `ldd` output for each program and rejects missing libraries and shared crypto libraries.
+Any output on stderr from `readelf` or `ldd` stops the check, even when the command returns zero.
 Use `--max-glibc GLIBC_X.Y`, `--readelf <command>` and `--ldd <command>` to test other limits and tools.
 Run two clean containers with the same archive and separate proof helpers.
 Keep compilers and build libraries out of both containers.

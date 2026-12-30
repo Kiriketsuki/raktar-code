@@ -24,7 +24,7 @@ check_binary() {
     local bin=$1 info versions name highest
     [[ $bin != -* ]] || bin="./$bin"
     [[ -f $bin && -r $bin ]] || fail "Cannot read $bin."
-    if ! info=$("$readelf" --version-info --wide "$bin"); then
+    if ! info=$(linux_tool_stdout "$readelf" --version-info --wide "$bin"); then
         fail "Cannot determine the GLIBC requirement for $bin."
     fi
     # Check whole names so a malformed requirement cannot pass as its numeric prefix.

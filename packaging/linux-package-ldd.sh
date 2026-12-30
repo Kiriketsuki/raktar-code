@@ -1,9 +1,23 @@
 #!/usr/bin/env bash
 
+# Command substitution strips trailing newlines. Check the file for any stderr byte.
+# A subshell protects the cleanup trap in the window runner.
+linux_tool_stdout() (
+    local diagnostics status=0
+    diagnostics=$(mktemp) || exit 1
+    trap 'rm -f -- "$diagnostics" || exit 1' EXIT
+    LC_ALL=C "$@" 2>"$diagnostics" || status=$?
+    if [[ -s $diagnostics ]]; then
+        cat -- "$diagnostics" >&2
+        exit 1
+    fi
+    exit "$status"
+)
+
 # The proof containers have ldd but no build tools.
 ldd_check_version() {
     local expected=$1 output line
-    if ! output=$(LC_ALL=C ldd --version); then
+    if ! output=$(linux_tool_stdout ldd --version); then
         printf 'Cannot read the ldd version.\n' >&2
         return 1
     fi
@@ -21,10 +35,11 @@ ldd_check_binaries() {
         return 1
     fi
     local cmd=$1 bin links
-    local shared='(libcrypto|libssl|aws[-_]?lc|raktar_aws_)[^[:space:]]*\.so'
+    # Match the library names and word boundaries in raktar_crypto/bootstrap.py.
+    local shared='(^|[^[:alnum:]_])(lib)?(crypto|ssl|aws[-_]?lc|raktar_aws_)[^[:space:]]*\.(so|dll)([^[:alnum:]_]|$)'
     shift
     for bin in "$@"; do
-        if ! links=$(LC_ALL=C "$cmd" "$bin" 2>&1); then
+        if ! links=$(linux_tool_stdout "$cmd" "$bin"); then
             printf 'ldd failed for %s.\n%s\n' "$bin" "$links" >&2
             return 1
         fi

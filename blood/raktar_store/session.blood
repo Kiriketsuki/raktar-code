@@ -60,22 +60,37 @@ pub enum Reply {
 }
 
 priv fn dispatch(request: Request) -> Reply needs { sql.Db } fails { StoreError } {
+    let cache = empty_cache()
+    dispatch_cached(request, mut cache)?
+}
+
+priv fn dispatch_cached(request: Request, mut cache: WriteCache) -> Reply needs { sql.Db } fails { StoreError } {
     match request {
-        .Commit(input) => return .Outcome(commit(input)?),
-        .Reject { command, error_text, repeat } => return .Outcome(reject_once(command, error_text, repeat)?),
+        .Commit(input) => return .Outcome(submit_with_cache(input, .None, mut cache)?),
+        .Reject { command, error_text, repeat } => {
+            return .Outcome(reject_once_with_cache(command, error_text, repeat, mut cache)?)
+        },
         .ReadCommand(id) => return .Command(read_command(id)?),
         .SettingsReplies => return .Commands(settings_replies()?),
         .RedactEvent { event_id, replacement } => stage_redaction(.Payload, event_id, replacement)?,
         .RedactReply { command_id, replacement } => stage_redaction(.Reply, command_id, replacement)?,
-        .Events(filter) => return .Events(read_events(filter)?),
-        .LatestSequence => return .Number(try { latest_sequence()? } catch { e => fail database_error(e) }),
+        .Events(filter) => return .Events(read_events_with_cache(filter, mut cache)?),
+        .LatestSequence => {
+            return .Number(try { resolve_cached_latest(mut cache)? } catch { e => fail database_error(e) })
+        },
         .LatestStreamSequence(stream) => {
             if blank(stream) { fail .InvalidRequest }
-            return .Number(try { latest_stream_sequence(stream)? } catch { e => fail database_error(e) })
+            return .Number(try {
+                resolve_cached_stream_seq(mut cache, stream)?
+            } catch { e => fail database_error(e) })
         },
         .ProjectionPosition => return .Number(try { projection_position()? } catch { e => fail database_error(e) }),
         .ReplayBoundary => return .Number(try { replay_boundary()? } catch { e => fail database_error(e) }),
-        .Cursor => return .Cursor(try { cursor()? } catch { e => fail database_error(e) }),
+        .Cursor => {
+            let value = try { cursor_with_latest(cache.latest_sequence)? } catch { e => fail database_error(e) }
+            cache.latest_sequence = .Some(value.latest_sequence)
+            return .Cursor(value)
+        },
         .ReadModel { kind, key } => return .Model(read_model(kind, key)?),
         .Models(kind) => return .Models(list_models(kind)?),
         .ThreadModels { kind, thread } => return .Models(thread_models(kind, thread)?),
@@ -102,11 +117,12 @@ priv fn serve<S: ?Discard + Session>(mut session: S, settings: Settings, now_ms:
     let recovery = recover_checked(now_ms, issues)?
     let current = load_snapshot()?
     defer Snapshot.release(move current)
+    let cache = cache_from_latest(current.cursor.latest_sequence)
     session.publish(current)
     session.ready(settings, recovery)
     loop {
         let .Some(request) = session.next() else { break }
-        let result = try dispatch(request)
+        let result = try dispatch_cached(request, mut cache)
         if request is .Commit(input) && result is .Ok(.Outcome(saved)) && !saved.repeated {
             let next = updated(current, input.changes, saved.cursor)
             let previous = std.mem.replace(mut current, move next)

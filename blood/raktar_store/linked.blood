@@ -89,13 +89,16 @@ priv fn apply_linked(write: LinkedWrite) needs { sql.Db } fails { sql.Error, Ref
     }
 }
 
-priv fn reject_once(cmd: Command, error_text: str, repeat: Option<RepeatReservation>)
-    -> Outcome needs { sql.Db } fails { StoreError } {
-    let .Some(r) = repeat else { return commit_rejection(cmd, error_text)? }
+priv fn reject_once_with_cache(
+    cmd: Command, error_text: str, repeat: Option<RepeatReservation>, mut cache: WriteCache,
+) -> Outcome needs { sql.Db } fails { StoreError } {
     if blank(error_text) { fail .InvalidRequest }
+    let .Some(r) = repeat else {
+        return submit_with_cache(Commit { command: cmd.clone() }, .Some(error_text.clone()), mut cache)?
+    }
     let batch = Commit { command: cmd.clone() }
     batch.link(.Remember { key: r.key.clone(), target: r.target.clone(), reply: r.reply.clone() })?
-    submit(batch, .Some(error_text.clone()))?
+    submit_with_cache(batch, .Some(error_text.clone()), mut cache)?
 }
 
 priv fn read_repeat(key: RepeatKey) -> Option<RepeatRecord> needs { sql.Db } fails { StoreError } {

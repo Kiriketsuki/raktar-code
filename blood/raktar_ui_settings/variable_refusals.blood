@@ -93,13 +93,15 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
         let confirmed = version.accepted_seq
         let current = form.lists.variables[i]
         let saved = save.lists.variables[j]
-        if row.ticket == confirmed { form.variables[i].retrying = false }
+        let latest = row.ticket == confirmed
+        let refused_flag = row.failed_fields.sensitive != NO_WRITE
+        let stored_private = saved.sensitive && current.sensitive && row.replacement == confirmed
+        if latest { form.variables[i].retrying = false }
         if active.name <= confirmed && current.name == saved.name {
             form.variables[i].field_tickets.name = NO_WRITE
             form.variables[i].failed_fields.name = NO_WRITE
         }
         let same_value = !saved.redacted && current.value == saved.value
-        let stored_private = saved.sensitive && current.sensitive && row.replacement == confirmed
         if active.value <= confirmed && (same_value || stored_private) {
             form.variables[i].field_tickets.value = NO_WRITE
             form.variables[i].failed_fields.value = NO_WRITE
@@ -107,7 +109,7 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
         if active.sensitive <= confirmed && current.sensitive == saved.sensitive {
             form.variables[i].field_tickets.sensitive = NO_WRITE
             form.variables[i].failed_fields.sensitive = NO_WRITE
-            if row.ticket == confirmed || row.failed_fields.sensitive != NO_WRITE { form.variables[i].refused = false }
+            if latest || refused_flag { form.variables[i].refused = false }
         }
     }
 }

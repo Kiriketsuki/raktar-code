@@ -167,8 +167,13 @@ priv fn begin_maple_overlap(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture
     let value = if rename { "original-Y" } else { "manual-Y" }
     maple_request(app, 0, true, name, value, "original-X")
     enabled_request(app, 0, true)
-    if toggle { activate(mut scene, mut app, "enabled") }
-    else { activate(mut scene, mut app, "add-argument") }
+    if toggle {
+        focus(mut scene, mut app, "enabled")
+        press(mut scene, mut app, .Space)
+    } else {
+        focus(mut scene, mut app, "add-argument")
+        press(mut scene, mut app, .Enter)
+    }
     maple_request(app, 1, true, name, value, "original-X")
     enabled_request(app, 1, !toggle)
     if rename { submit_field(mut scene, mut app, "value-1", "manual-Y") }

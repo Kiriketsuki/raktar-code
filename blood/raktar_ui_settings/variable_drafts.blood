@@ -125,7 +125,7 @@ priv fn sync_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
         if !used.contains(state.id) && (state.stored || profile.retired.contains(state.id)) { continue }
         positions[i] = .Some(rows.len())
         rows.push(form.lists.variables[i].clone())
-        states.push(state)
+        states.push(state.clone())
     }
     for i in 0..incoming.len() {
         let id = profile.variables[i].id

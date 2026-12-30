@@ -1,6 +1,5 @@
 namespace raktar_ui_settings
 
-@derive(Copy)
 priv struct RowDraft {
     id: u64,
     stored: bool = false,
@@ -51,13 +50,13 @@ priv fn sync_arguments(mut form: ProviderForm, incoming: Vec<str>, profile: Prof
             let active = changed && form.editing == .Some(.Argument(j))
             if active || draft.dirty || waiting(draft, confirmed) {
                 value = form.lists.arguments[j].clone()
-                state = draft
+                state = draft.clone()
                 state.stored = true
             }
             if active && !waiting(draft, confirmed) { form.before = incoming[i].clone() }
         }
         rows.push(move value)
-        states.push(state)
+        states.push(move state)
     }
     for i in 0..form.arguments.len() {
         if positions[i] is .Some(_) { continue }
@@ -65,7 +64,7 @@ priv fn sync_arguments(mut form: ProviderForm, incoming: Vec<str>, profile: Prof
         if state.stored || profile.retired.contains(state.id) { continue }
         positions[i] = .Some(rows.len())
         rows.push(form.lists.arguments[i].clone())
-        states.push(state)
+        states.push(state.clone())
     }
     form.lists.arguments = move rows
     form.arguments = move states

@@ -275,7 +275,8 @@ priv fn superseded_maple(saved: bool, queued: bool, compact: bool) {
     maple_request(app, 2, true)
     finish(mut scene, mut app, 2, .Saved)
     check_superseded_maple(scene, app)
-    activate(mut scene, mut app, "enabled")
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
     maple_request(app, 3, true)
     enabled_request(app, 3, false)
     finish(mut scene, mut app, 3, .Saved)
@@ -350,4 +351,37 @@ test "discarding a queued private change releases its ticket and keeps an earlie
     assert speaks(scene, app, "name-1", "LARCH") && speaks(scene, app, "value-1", "external-Y")
     submit_field(mut scene, mut app, "value-0", "local-X")
     maple_request(app, 2, true, "LARCH")
+}
+
+priv fn remove_beside_replacement(reverse: bool, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "first-private")
+    press(mut scene, mut app, .Tab, ui.Mods { shift: reverse })
+    assert app.sent.len() == 1
+    if saved { finish(mut scene, mut app, 0, .Saved) }
+    else { finish(mut scene, mut app, 0, .Failed("Rejected first-private.")) }
+    let key = if reverse { "name-0" } else { "sensitive-0" }
+    assert scene.focused() == id_of(app, key) && app.screen.form.relabel == .Some(0)
+    assert app.screen.form.variables[0].replacement == NO_WRITE
+    let remove = id_of(app, "remove-var-1")
+    if raktar_ui_base.reveal_input(scene, viewport(page_area(root())), remove) is .Some(wheel) {
+        deliver(mut scene, mut app, move wheel)
+    }
+    activate(mut scene, mut app, "remove-var-1")
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 1 && config.variables[0].name == "FIRST" &&
+        config.variables[0].redacted && config.variables[0].value is .None
+    assert app.screen.form.variables[0].replacement == NO_WRITE
+    assert !speaks(scene, app, "value-0", "first-private")
+}
+
+test "removing a sibling while the adjacent control has focus never resends a private value" {
+    for reverse in [false, true] {
+        remove_beside_replacement(reverse, true)
+        remove_beside_replacement(reverse, false)
+    }
 }

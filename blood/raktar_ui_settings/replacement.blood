@@ -78,16 +78,18 @@ priv fn release_finished_replacements(mut s: Settings) {
     for i in 0..s.form.variables.len() {
         let row = s.form.variables[i]
         if row.replacement == NO_WRITE || owns_replacement(s, row.replacement, row.id) { continue }
+        let latest = row.ticket == row.replacement
+        let failed = row.failed_fields
         s.form.variables[i].replacement = NO_WRITE
         if s.form.relabel == .Some(i) {
             s.form.relabel = .None
             s.form.relabel_saved = false
         }
-        if row.ticket != row.replacement { continue }
+        if !latest { continue }
         s.form.variables[i].ticket = NO_WRITE
-        s.form.variables[i].field_tickets = row.failed_fields
+        s.form.variables[i].field_tickets = failed
         s.form.variables[i].retrying = false
-        if row.failed_fields.value == NO_WRITE { s.form.lists.variables[i].value = "" }
+        if failed.value == NO_WRITE { s.form.lists.variables[i].value = "" }
         changed = true
     }
     if changed && index_of(s, s.form.target) is .Some(index) { reconcile_form(mut s, index) }

@@ -75,7 +75,9 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         let item = form.lists.variables[i].clone()
         item.name = provider_text(item.name)
         let masked_draft = item.sensitive && row.failed_fields.value != NO_WRITE
-        if row.replacement != NO_WRITE || ((row.refused || masked_draft) && !row.dirty) {
+        // An adjacent name or flag can still use a saved replacement until focus leaves it.
+        let adjacent = form.relabel_saved && form.relabel == .Some(i)
+        if row.replacement != NO_WRITE || adjacent || ((row.refused || masked_draft) && !row.dirty) {
             // A sibling can confirm a pending plain edit without confirming the refused flag.
             if pending_plain(save, row.id, mut sent) is .Some(plain) {
                 item = move plain
@@ -188,9 +190,10 @@ priv fn blocked_changes(mut s: Settings) -> bool {
         let name = delta.name && row.failed_fields.name == NO_WRITE
         let value = delta.value && row.failed_fields.value == NO_WRITE
         let flag = delta.sensitive && row.failed_fields.sensitive == NO_WRITE
+        let toggle = row.sensitivity_changed && (delta.presence || delta.sensitive)
         s.form.variables[i].name_changed = delta.presence || name
         s.form.variables[i].value_changed = delta.presence || value
-        s.form.variables[i].sensitivity_changed = row.sensitivity_changed && (delta.presence || delta.sensitive)
+        s.form.variables[i].sensitivity_changed = toggle
         s.form.variables[i].dirty = delta.presence || name || value || flag
         if s.form.variables[i].dirty { changed = true }
     }

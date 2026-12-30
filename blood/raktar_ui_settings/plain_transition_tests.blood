@@ -187,7 +187,7 @@ priv fn refuse_plain_switch(early: bool, editing: bool, text: str) {
     first_plain_request(app, 1, "first-private")
     finish(mut scene, mut app, 1, .Failed("Switch refused."))
     let row = app.screen.form.variables[0]
-    assert row.refused && row.failed_fields.sensitive == app.sent[1].ticket
+    assert row.refusal == .Some("Switch refused.") && row.failed_fields.sensitive == app.sent[1].ticket
     assert !id_of(app, "variable-error").is_none()
     plain_first_field(scene, app, text)
     if editing {

@@ -183,6 +183,8 @@ test "refusing both plain requests leaves the confirmed pair unchanged" {
     reject_direct_flag(mut scene, mut app)
     submit_field(mut scene, mut app, "value-1", "snow")
     finish(mut scene, mut app, 2, .Failed("Sibling refused."))
+    assert speaks(scene, app, "variable-error", "Sibling refused.")
+    assert speaks(scene, app, "variable-error", "sensitive") && !speaks(scene, app, "variable-error", "rose-73")
     finish(mut scene, mut app, 0, .Failed("Original refused."))
     check_refused_draft(scene, app)
     press(mut scene, mut app, .Escape)

@@ -22,7 +22,7 @@ priv struct RowDraft {
     reference: bool = false,
     replacement: PrivateSubmission = PrivateSubmission {},
     origin: ValueOrigin = .Inherited,
-    refused: bool = false,
+    refusal: Option<str> = .None,
     field_tickets: FieldTickets = FieldTickets {},
     failed_fields: FieldTickets = FieldTickets {},
     retrying: bool = false,

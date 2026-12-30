@@ -36,7 +36,7 @@ priv fn reserved_names(s: Settings) -> Vec<str> {
     let .Some(at) = index_of(s, s.form.target) else { return names }
     for i in 0..s.form.variables.len() {
         let row = s.form.variables[i]
-        if !row.refused || row.dirty { continue }
+        if row.refusal is .None || row.dirty { continue }
         let .Some(j) = row_at(s.profiles[at].variables, row.id) else { continue }
         let name = s.servers[at].agent.lists.variables[j].name
         if name != provider_text(s.form.lists.variables[i].name) { names.push(name.clone()) }
@@ -306,7 +306,8 @@ priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: 
 
 priv fn restore_plain_value(mut s: Settings, i: u64) {
     let row = s.form.variables[i]
-    if !row.refused || row.dirty || row.reference || !s.variable_sensitive(i) || s.form.relabel == .Some(i) { return }
+    if row.refusal is .None || row.dirty || row.reference { return }
+    if !s.variable_sensitive(i) || s.form.relabel == .Some(i) { return }
     if row.failed_fields.value != NO_WRITE { return }
     let .Some(index) = index_of(s, s.form.target) else { return }
     // The original edit or a sibling can confirm a new value while the refused flag stays on.
@@ -328,7 +329,7 @@ priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: 
     s.form.variables[index].origin = if conversion { .Converted } else { .Inherited }
     s.form.variables[index].field_tickets.sensitive = NO_WRITE
     if s.form.variables[index].failed_fields.sensitive != NO_WRITE {
-        s.form.variables[index].refused = false
+        s.form.variables[index].refusal = .None
         s.form.variables[index].failed_fields.sensitive = NO_WRITE
     }
     let variable = s.form.lists.variables[index].clone()

@@ -80,7 +80,8 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
             agent.lists.variables[j] != item && !may_replace_stored(item, row.origin) {
             held.push(row.id)
             item = agent.lists.variables[j].clone()
-        } else if locked_ticket(row) != NO_WRITE || adjacent || ((row.refused || masked_draft) && !row.dirty) {
+        } else if locked_ticket(row) != NO_WRITE || adjacent ||
+            ((row.refusal is .Some(_) || masked_draft) && !row.dirty) {
             // A sibling can confirm a pending plain edit without confirming the refused flag.
             if pending_plain(save, row.id, mut sent) is .Some(plain) {
                 item = move plain
@@ -142,7 +143,7 @@ priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool,
     for i in 0..form.variables.len() {
         if locked_ticket(form.variables[i]) != ticket { continue }
         form.variables[i].replacement = PrivateSubmission {}
-        form.variables[i].refused = !saved
+        form.variables[i].refusal = if saved { .None } else { .Some(PRIVATE_REFUSAL) }
         if form.relabel == .Some(i) {
             let at = row_at(profile.variables, form.variables[i].id)
             form.relabel_saved = saved && at is .Some(j) && agent.lists.variables[j].redacted

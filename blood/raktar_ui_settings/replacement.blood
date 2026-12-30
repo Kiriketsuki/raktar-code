@@ -101,7 +101,7 @@ priv fn finish_relabel<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) 
         s.form.variables[i].origin = .Inherited
         s.form.lists.variables[i].value = ""
         s.form.lists.variables[i].redacted = true
-    } else if i < s.form.variables.len() && s.form.variables[i].refused &&
+    } else if i < s.form.variables.len() && s.form.variables[i].refusal is .Some(_) &&
         locked_ticket(s.form.variables[i]) == NO_WRITE && index_of(s, s.form.target) is .Some(index) {
         s.form.variables[i].origin = .Inherited
         restore_refused_value(mut s.form, i, s.servers[index].agent, s.profiles[index])

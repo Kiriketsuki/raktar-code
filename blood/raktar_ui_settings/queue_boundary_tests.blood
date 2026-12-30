@@ -51,9 +51,14 @@ test "a refused empty Sensitive switch stays out of later variable saves" {
         config.variables[0].sensitive && !config.variables[0].redacted
     finish(mut scene, mut app, 1, .Saved)
     assert !app.screen.variable_sensitive(0) && scene.rect_of(id_of(app, "variable-error")) is .Some(_)
+    assert speaks(scene, app, "variable-error", "Flag refused.")
     submit_field(mut scene, mut app, "value-1", "next")
     assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config: next } &&
         next.variables[0].sensitive && !next.variables[0].redacted && next.variables[1].value == .Some("next")
+    finish(mut scene, mut app, 2, .Saved)
+    assert speaks(scene, app, "variable-error", "Flag refused.") && !app.screen.variable_sensitive(0)
+    revisit(mut scene, mut app, .Page)
+    assert id_of(app, "variable-error").is_none() && app.screen.variable_sensitive(0)
 }
 
 test "closing with a queued field still sends the edit and reports a late failure" {

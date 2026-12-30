@@ -59,7 +59,7 @@ priv fn refused_ticket(matches: bool, submitted: u64, current: u64) -> u64 {
     if matches && submitted == current { submitted } else { NO_WRITE }
 }
 
-priv fn failed_variable_fields(mut form: ProviderForm, ticket: u64, save: ProviderSave) {
+priv fn failed_variable_fields(mut form: ProviderForm, ticket: u64, save: ProviderSave, message: str) {
     for (id, edit) in save.variable_edits {
         if save.held.contains(id) { continue }
         let .Some(i) = draft_index(form.variables, id) else { continue }
@@ -84,7 +84,7 @@ priv fn failed_variable_fields(mut form: ProviderForm, ticket: u64, save: Provid
         form.variables[i].retrying = false
         form.variables[i].field_tickets = failed
         form.variables[i].failed_fields = failed
-        if failed.sensitive != NO_WRITE { form.variables[i].refused = true }
+        if failed.sensitive != NO_WRITE { form.variables[i].refusal = .Some(message.clone()) }
     }
 }
 
@@ -97,7 +97,7 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
         let .Some(i) = draft_index(form.variables, id) else { continue }
         let row = form.variables[i]
         let active = row.field_tickets
-        if !has_field_tickets(active) && !row.refused && !row.retrying { continue }
+        if !has_field_tickets(active) && row.refusal is .None && !row.retrying { continue }
         let version = sent_version(sent, id, save.sent_rev, sent.ticket)
         let confirmed = version.accepted_seq
         let current = form.lists.variables[i]
@@ -124,7 +124,7 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
         if active.sensitive <= confirmed && same_flag {
             form.variables[i].field_tickets.sensitive = NO_WRITE
             form.variables[i].failed_fields.sensitive = NO_WRITE
-            if latest || refused_flag { form.variables[i].refused = false }
+            if latest || refused_flag { form.variables[i].refusal = .None }
             if accepted_plain { form.variables[i].origin = .Inherited }
         }
     }

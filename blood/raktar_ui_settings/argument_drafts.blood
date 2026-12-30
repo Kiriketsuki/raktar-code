@@ -11,6 +11,7 @@ priv struct RowDraft {
     sent_rev: u64 = 0,
     reference: bool = false,
     replacement: u64 = NO_WRITE,
+    plain_source: u64 = NO_WRITE,
     private_input: bool = false,
     refused: bool = false,
     field_tickets: FieldTickets = FieldTickets {},

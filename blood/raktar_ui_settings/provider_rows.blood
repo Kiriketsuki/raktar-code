@@ -103,7 +103,9 @@ priv fn variable_rows(s: Settings, mut rows: Vec<Row>, edit: bool) {
         if form.pristine != .Some(i) && invalid.contains(i) {
             rows.push(note("invalid-$i", "Enter a valid variable name.", .Danger))
         }
-        let label = if item.redacted { "Stored value · Enter a new value" }
+        let draft = form.variables[i]
+        let locked = draft.reference && draft.replacement != NO_WRITE && form.relabel != .Some(i)
+        let label = if item.redacted || locked { "Stored value · Enter a new value" }
             else if item.sensitive { "Sensitive value $n" } else { "Value $n" }
         rows.push(field_row(label, .Value(i), edit))
         rows.push(Row { key: "sensitive-$i", label: "Sensitive", kind: .Toggle(item.sensitive),

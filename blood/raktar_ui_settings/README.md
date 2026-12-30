@@ -110,6 +110,9 @@ If a value becomes private during a rename, the form keeps the stored variable a
 
 You can type another replacement while the first save awaits a reply.
 The form keeps your new input when the server reports the stored value.
+If you erase a temporary edit and leave, the form still tracks the pending save.
+If you type the same replacement again before the reply, the form sends no duplicate.
+If the server changes the row to plain text, the field cannot show a private draft.
 If a newer server update replaces a pending save, the form releases its lock.
 If the server then reports a stored value, the form discards the earlier masked draft.
 The name and Sensitive controls stay locked until you type a replacement.
@@ -117,6 +120,8 @@ The name and Sensitive controls stay locked until you type a replacement.
 To rename a sensitive variable, enter a replacement and move directly to its name.
 If the server confirms your replacement while you type the name, the form keeps your edit.
 To make the replacement plain, move directly to the Sensitive switch and turn it off.
+The first private reply preserves this switch and your next plain edit.
+If you clear the plain field, the form saves an empty string even when the switch awaits a reply.
 The screen never reveals the old stored value.
 
 When the catalog or profile changes, call `observe` with a complete list of server snapshots.
@@ -142,7 +147,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 600 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 620 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

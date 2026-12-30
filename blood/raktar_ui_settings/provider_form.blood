@@ -113,6 +113,26 @@ priv fn display_field(s: Settings, field: Field) -> ui.TextField {
     ui.TextField { value: s.form.field_value(field) }
 }
 
+priv fn edit_variable_value(mut form: ProviderForm, i: u64, text: str) {
+    let item = form.lists.variables[i]
+    let pending = form.before_replacement
+    // An empty private editor cancels temporary typing. The pending request still owns its comparison text.
+    if item.sensitive && pending != NO_WRITE && (text.is_empty() || text == form.before) {
+        form.variables[i].replacement = pending
+        form.lists.variables[i] = item.replace_value(form.before)
+        return
+    }
+    form.variables[i].replacement = NO_WRITE
+    // The server can still hold a reference while the user edits a plain value.
+    if item.sensitive && text.is_empty() && (form.before_reference || form.variables[i].reference) {
+        form.lists.variables[i].redacted = true
+        form.lists.variables[i].value = ""
+        return
+    }
+    form.lists.variables[i] = item.replace_value(text)
+    if form.pristine == .Some(i) { form.pristine = .None }
+}
+
 priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str) {
     match field {
         .DisplayName => { form.name = text.clone() },
@@ -123,20 +143,7 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
             form.lists.variables[i].name = provider_text(text)
             if form.pristine == .Some(i) { form.pristine = .None }
         },
-        .Value(i) => {
-            let item = form.lists.variables[i]
-            let stored = form.variables[i].reference
-            if text.is_empty() && (form.before_reference || stored) {
-                form.lists.variables[i].sensitive = true
-                form.lists.variables[i].redacted = true
-                form.lists.variables[i].value = ""
-                form.variables[i].replacement = form.before_replacement
-                return
-            }
-            form.variables[i].replacement = if text == form.before { form.before_replacement } else { NO_WRITE }
-            form.lists.variables[i] = item.replace_value(text)
-            if form.pristine == .Some(i) { form.pristine = .None }
-        },
+        .Value(i) => edit_variable_value(mut form, i, text),
         .Search => {},
     }
 }
@@ -189,6 +196,8 @@ priv fn field_changed(form: ProviderForm) -> bool {
     if form.before_replacement != NO_WRITE {
         return !form.text.value.is_empty() && form.text.value != form.before
     }
+    // Even an empty plain string differs from a stored reference after a refused switch.
+    if field is .Value(i) && form.before_reference && !form.lists.variables[i].sensitive { return true }
     form.before != form.field_value(field)
 }
 
@@ -335,7 +344,12 @@ priv fn restore_plain_value(mut s: Settings, i: u64) {
 priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: u64) {
     if !can_relabel(s.form, index) { return }
     restore_plain_value(mut s, index)
+    // The adjacent switch consumes the draft but still needs to recognize its private reply.
+    let row = s.form.variables[index]
+    let adjacent = s.form.relabel == .Some(index) && row.private_input && !row.dirty
+    let source = if adjacent { row.ticket } else { NO_WRITE }
     use_replacement(mut s.form, index)
+    s.form.variables[index].plain_source = source
     s.form.variables[index].private_input = false
     s.form.variables[index].field_tickets.sensitive = NO_WRITE
     if s.form.variables[index].failed_fields.sensitive != NO_WRITE {

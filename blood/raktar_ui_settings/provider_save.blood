@@ -13,7 +13,7 @@ priv struct ProviderSave {
     arguments: SentRows = SentRows {},
     variables: SentRows = SentRows {},
     private_rows: Vec<u64> = [],
-    changed_flags: Vec<u64> = [],
+    plain_replacements: Vec<u64> = [],
     variable_edits: Vec<VariableEdit> = [],
     held: Vec<u64> = [],
 }

@@ -126,6 +126,7 @@ priv fn retry_baseline(mut form: ProviderForm, ticket: u64, agent: Agent, profil
         }
         let value = agent.lists.variables[at]
         form.before = if field is .Name(_) { value.name.clone() } else { value.value.clone() }
+        if field is .Value(_) && !form.lists.variables[i].sensitive { form.before_reference = value.redacted }
         return
     }
 }

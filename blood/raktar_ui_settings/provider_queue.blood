@@ -91,7 +91,7 @@ priv fn rebase_variables(mut save: ProviderSave, edit: ProviderSave, current: Ag
     keep_removals(mut next, save.variables)
     save.lists.variables = move lists.variables
     let held: Vec<u64> = []
-    save.changed_flags = edit.changed_flags.clone()
+    save.plain_replacements = edit.plain_replacements.clone()
     save.variable_edits = edit.variable_edits.clone()
     for row in profile.variables {
         if edit.held.contains(row.id) { held.push(row.id) }
@@ -145,14 +145,6 @@ priv fn track_released(mut form: ProviderForm, save: ProviderSave) {
     }
 }
 
-priv fn replacement_allowed(edit: ProviderSave, i: u64) -> bool {
-    let id = edit.variables.ids[i]
-    let value = edit.lists.variables[i]
-    if edit.private_rows.contains(id) { return true }
-    // Only an explicit replacement can become plain through the adjacent Sensitive control.
-    edit.changed_flags.contains(id) && !value.sensitive && !value.value.is_empty()
-}
-
 // A first value can become private while another visit edits the previously unlocked row.
 priv fn protect_references(mut s: Settings, at: u64, mut edit: ProviderSave) -> bool {
     if edit.part != .Variables { return true }
@@ -160,7 +152,7 @@ priv fn protect_references(mut s: Settings, at: u64, mut edit: ProviderSave) -> 
         let id = edit.variables.ids[i]
         let .Some(j) = row_at(s.profiles[at].variables, id) else { continue }
         let confirmed = s.servers[at].agent.lists.variables[j]
-        if !confirmed.redacted || replacement_allowed(edit, i) { continue }
+        if !confirmed.redacted || edit.private_rows.contains(id) || edit.plain_replacements.contains(id) { continue }
         let name = edit.lists.variables[i].name.clone()
         if name == confirmed.name {
             edit.held.push(id)

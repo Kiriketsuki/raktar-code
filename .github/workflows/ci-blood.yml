@@ -327,7 +327,7 @@ jobs:
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105
             raktar_ui_operations = 101
-            raktar_ui_settings = 600
+            raktar_ui_settings = 620
             raktar_ui_timeline = 126
             raktar_ui_files = 85
             raktar_ui_access = 256
@@ -699,7 +699,7 @@ jobs:
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105
             raktar_ui_operations = 101
-            raktar_ui_settings = 600
+            raktar_ui_settings = 620
             raktar_ui_timeline = 126
             raktar_ui_files = 85
             raktar_ui_access = 256

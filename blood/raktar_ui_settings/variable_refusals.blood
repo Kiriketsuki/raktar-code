@@ -24,9 +24,11 @@ priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar
     let fields = row.field_tickets
     if row.name_changed && fields.name == NO_WRITE { fields.name = ticket }
     if row.value_changed && fields.value == NO_WRITE && !item.sensitive && !item.redacted { fields.value = ticket }
-    if row.sensitivity_changed {
-        fields.sensitive = ticket
-        save.changed_flags.push(row.id)
+    if row.sensitivity_changed { fields.sensitive = ticket }
+    // A later edit can carry the switch that used an explicit replacement, even if the user cleared the text.
+    let converted = row.plain_source != NO_WRITE && fields.sensitive > row.plain_source
+    if !item.sensitive && !item.redacted && (converted || (row.sensitivity_changed && !item.value.is_empty())) {
+        save.plain_replacements.push(row.id)
     }
     if has_field_tickets(fields) { save.variable_edits.push(VariableEdit { id: row.id, fields }) }
     // A new plain variable has no stored flag to change when the user retries its first value.

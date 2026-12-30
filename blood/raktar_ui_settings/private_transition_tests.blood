@@ -1,0 +1,210 @@
+namespace raktar_ui_settings
+
+priv fn private_first_request(app: Fixture, at: u64, text: str) {
+    assert app.sent.len() == at + 1 && provider_config(app, at).body is .SaveProviderConfig { config } &&
+        !config.variables.is_empty() && config.variables[0].name == "FIRST" &&
+        config.variables[0].sensitive && !config.variables[0].redacted &&
+        config.variables[0].value == .Some(text.clone())
+}
+
+priv fn masked_first(scene: ui.Scene<SettingsEvent>, app: Fixture) {
+    assert app.screen.variable_sensitive(0)
+    let field = display_field(app.screen, .Value(0))
+    for text in [SAMPLE, "first-private", "temporary-private", "next-private"] {
+        assert !field.value.contains(text) && !speaks(scene, app, "value-0", text)
+        for notice in app.screen.notices() { assert !notice.message.contains(text) }
+    }
+}
+
+priv fn check_plain_refresh(scene: ui.Scene<SettingsEvent>, app: Fixture) {
+    assert scene.focused() == id_of(app, "value-0") && !app.screen.variable_sensitive(0)
+    assert display_field(app.screen, .Value(0)).value == "plain" && speaks(scene, app, "value-0", "plain")
+    assert app.screen.form.before_replacement == NO_WRITE
+    for text in [SAMPLE, "first-private", "temporary-private"] {
+        assert !speaks(scene, app, "value-0", text) && !app.screen.form.before.contains(text)
+        assert !app.screen.form.text.value.contains(text)
+    }
+    assert app.screen.deferred.is_empty() && app.sent.len() == 1
+}
+
+priv fn plain_after_undo(saved: bool, erase: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    private_first_request(app, 0, "first-private")
+    edit(mut scene, mut app, "value-0", "temporary-private")
+    let restored = if erase { "" } else { "first-private" }
+    edit(mut scene, mut app, "value-0", restored)
+    assert app.screen.form.editing == .Some(.Value(0)) && !field_changed(app.screen.form)
+    masked_first(scene, app)
+    app.screen.observe([plain_pair()])
+    redraw(mut scene, mut app)
+    check_plain_refresh(scene, app)
+    if saved { finish(mut scene, mut app, 0, .Saved) }
+    else { finish(mut scene, mut app, 0, .Failed("Rejected first-private.")) }
+    check_plain_refresh(scene, app)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    submit_field(mut scene, mut app, "value-1", "updated")
+    check_plain_pair(app, 1, "updated")
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Window)
+    assert speaks(scene, app, "value-0", "plain") && !speaks(scene, app, "value-0", "first-private")
+}
+
+test "a plain refresh discards a restored private buffer before either late reply" {
+    for saved in [false, true] {
+        for compact in [false, true] { plain_after_undo(saved, false, compact) }
+    }
+}
+
+test "a plain refresh clears the comparison for an erased private draft" {
+    for saved in [false, true] {
+        for compact in [false, true] { plain_after_undo(saved, true, compact) }
+    }
+}
+
+priv fn plain_during_typing(saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    edit(mut scene, mut app, "value-0", "next-private")
+    app.screen.observe([plain_pair()])
+    redraw(mut scene, mut app)
+    masked_first(scene, app)
+    if saved { finish(mut scene, mut app, 0, .Saved) }
+    else { finish(mut scene, mut app, 0, .Failed("Rejected first-private.")) }
+    masked_first(scene, app)
+    assert scene.focused() == id_of(app, "value-0") && field_changed(app.screen.form)
+    press(mut scene, mut app, .Enter)
+    private_first_request(app, 1, "next-private")
+    finish(mut scene, mut app, 1, .Saved)
+    assert speaks(scene, app, "value-0", "Stored")
+    masked_first(scene, app)
+}
+
+test "a plain refresh keeps a different active private draft masked through either late reply" {
+    plain_during_typing(false)
+    plain_during_typing(true)
+}
+
+priv fn erase_temporary(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, how: LeaveVariable) {
+    edit(mut scene, mut app, "value-0", "temporary-private")
+    assert field_changed(app.screen.form)
+    edit(mut scene, mut app, "value-0", "")
+    assert !field_changed(app.screen.form)
+    leave_variable(mut scene, mut app, how)
+    assert app.screen.form.editing != .Some(.Value(0)) && !can_relabel(app.screen.form, 0)
+    masked_first(scene, app)
+}
+
+priv fn retype_pending(how: LeaveVariable, saved: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    private_first_request(app, 0, "first-private")
+    erase_temporary(mut scene, mut app, how)
+    assert app.screen.form.variables[0].replacement == app.sent[0].ticket
+    edit(mut scene, mut app, "value-0", "first-private")
+    assert !field_changed(app.screen.form) && !can_relabel(app.screen.form, 0)
+    leave_variable(mut scene, mut app, how)
+    assert app.sent.len() == 1 && app.screen.deferred.is_empty()
+    if saved { finish(mut scene, mut app, 0, .Saved) }
+    else { finish(mut scene, mut app, 0, .Failed("Rejected first-private.")) }
+    assert app.sent.len() == 1 && app.screen.form.variables[0].replacement == NO_WRITE
+    assert speaks(scene, app, "value-0", "Stored") && !can_relabel(app.screen.form, 0)
+    masked_first(scene, app)
+    submit_field(mut scene, mut app, "value-1", "later")
+    check_reference(app, 1, "later")
+}
+
+priv fn retype_layouts(how: LeaveVariable) {
+    for compact in [false, true] {
+        for saved in [false, true] { retype_pending(how, saved, compact) }
+    }
+}
+
+test "Enter after erasing temporary input keeps the pending private comparison across visits to the field" {
+    retype_layouts(.Enter)
+}
+
+test "Tab after erasing temporary input keeps the pending private comparison across visits to the field" {
+    retype_layouts(.Tab)
+}
+
+test "a click after erasing temporary input keeps the pending private comparison across visits to the field" {
+    retype_layouts(.Pointer)
+}
+
+priv fn retype_after_echo(early: bool, how: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    if early { observe_first(mut scene, mut app) }
+    erase_temporary(mut scene, mut app, how)
+    if !early { observe_first(mut scene, mut app) }
+    assert speaks(scene, app, "value-0", "Stored") && !can_relabel(app.screen.form, 0)
+    edit(mut scene, mut app, "value-0", "first-private")
+    leave_variable(mut scene, mut app, how)
+    assert app.sent.len() == 1 && app.screen.deferred.is_empty()
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 1 && app.screen.form.lists.variables[0].value.is_empty()
+    masked_first(scene, app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    private_first_request(app, 1, "first-private")
+}
+
+test "a matching echo retains the comparison only until the private reply" {
+    for early in [false, true] {
+        retype_after_echo(early, .Enter)
+        retype_after_echo(early, .Tab)
+        retype_after_echo(early, .Pointer)
+    }
+}
+
+priv fn retype_queued(different: bool, release: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    submit_field(mut scene, mut app, "value-0", "next-private")
+    assert app.sent.len() == 1 && app.screen.deferred.len() == 1
+    erase_temporary(mut scene, mut app, .Tab)
+    if release { finish(mut scene, mut app, 0, .Saved) }
+    let text = if different { "different-private" } else { "next-private" }
+    submit_field(mut scene, mut app, "value-0", text)
+    if !release { finish(mut scene, mut app, 0, .Saved) }
+    private_first_request(app, 1, "next-private")
+    finish(mut scene, mut app, 1, .Saved)
+    if different {
+        private_first_request(app, 2, text)
+        finish(mut scene, mut app, 2, .Saved)
+    } else { assert app.sent.len() == 2 }
+    assert app.screen.deferred.is_empty() && speaks(scene, app, "value-0", "Stored")
+    assert !speaks(scene, app, "value-0", text)
+}
+
+test "a queued private comparison follows the same request through dispatch" {
+    for release in [false, true] {
+        retype_queued(false, release)
+        retype_queued(true, release)
+    }
+}

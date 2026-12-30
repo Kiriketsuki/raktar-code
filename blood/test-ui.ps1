@@ -27,6 +27,8 @@ try {
     try {
         blood pkg fetch
         if ($LASTEXITCODE -ne 0) { throw 'Staged dependency verification failed' }
+        blood check
+        if ($LASTEXITCODE -ne 0) { throw 'Staged workspace check failed' }
         foreach ($name in $names) {
             Write-Host "Testing $name (expected >= $($Expected[$name]))"
             blood test $name --engine native --frozen 2>&1 | Tee-Object -Variable lines

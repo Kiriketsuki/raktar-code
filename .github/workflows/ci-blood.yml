@@ -313,7 +313,8 @@ jobs:
           test -f "${icds[0]}"
           export VK_DRIVER_FILES="${icds[0]}"
           unset WAYLAND_DISPLAY
-          xvfb-run -a pwsh -NoProfile -NonInteractive -Command - <<'PWSH'
+          cat > "$RUNNER_TEMP/run-ui.ps1" <<'PWSH'
+          $ErrorActionPreference = 'Stop'
           $expected = @{
             raktar_ui_base = 114
             raktar_shell = 125
@@ -331,6 +332,7 @@ jobs:
           if ($declared -cne $listed) { throw "UI_PACKAGES mismatch: $declared vs $listed" }
           ./test-ui.ps1 -Expected $expected
           PWSH
+          xvfb-run -a pwsh -NoProfile -NonInteractive -File "$RUNNER_TEMP/run-ui.ps1"
 
   blood-linux-filter:
     if: inputs.test_filter != ''

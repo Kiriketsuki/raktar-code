@@ -6,6 +6,7 @@ priv fn crypto_symbols() -> Vec<str> {
     [
         "rk_sha256", "rk_hmac_sha256", "rk_ct_equal", "rk_p256_scalar",
         "rk_p256_derive", "rk_p256_point", "rk_es256_sign", "rk_es256_verify",
+        "rk_aes_256_gcm_seal", "rk_aes_256_gcm_open",
     ]
 }
 
@@ -113,38 +114,35 @@ priv fn foreign_binding(file: Source, i: u64) -> Violation {
     Violation.Foreign { path: file.path.clone(), at: item.at, word: item.text.clone() }
 }
 
-// An unused extern operation can pass the compiler without a manifest grant.
-priv fn check_crypto_service(file: Source, start: u64) fails { Violation } {
-    let code = file.code
-    let open = seek(code, start + 2, code.tokens.len(), "{")
-    if open == code.tokens.len() { fail foreign_binding(file, start) }
-    let close = code.end[open]
-    let symbols = crypto_symbols()
-    let op = open + 1
-    while op < close {
-        if !at_word(code, op, "fn") { fail foreign_binding(file, op) }
-        let next = seek(code, op + 1, close, "fn")
-        let literal = seek(code, op + 1, next, "=") + 1
-        if literal >= next || !string_literal(code.tokens[literal].text) {
-            fail foreign_binding(file, op)
-        }
-        let after = if at_word(code, literal + 1, ";") { literal + 2 } else { literal + 1 }
-        if after != next { fail foreign_binding(file, op) }
-        let doc = Document { path: file.path.clone(), tokens: [code.tokens[literal].clone()] }
-        if !symbols.contains(string_at(doc, 0)?) { fail foreign_binding(file, literal) }
-        op = next
-    }
+// Symbol ownership alone cannot check the order, sizes and mutability of native buffers.
+priv const CRYPTO_SERVICE: str = r#"
+priv shareable extern service AwsLc {
+    fn sha256(data: [u8], mut digest: [u8]) -> i32 = "rk_sha256";
+    fn hmac(key: [u8], data: [u8], mut tag: [u8]) -> i32 = "rk_hmac_sha256";
+    fn equal(a: [u8], b: [u8]) -> i32 = "rk_ct_equal";
+    fn scalar(key: [u8]) -> i32 = "rk_p256_scalar";
+    fn derive(key: [u8], mut point: [u8]) -> i32 = "rk_p256_derive";
+    fn point(bytes: [u8]) -> i32 = "rk_p256_point";
+    fn sign(key: [u8], digest: [u8], mut signature: [u8]) -> i32 = "rk_es256_sign";
+    fn verify(point: [u8], digest: [u8], signature: [u8]) -> i32 = "rk_es256_verify";
+    fn seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8], mut out: [u8]) -> i32 = "rk_aes_256_gcm_seal";
+    fn open(key: [u8], nonce: [u8], aad: [u8], cipher: [u8], mut out: [u8]) -> i32 = "rk_aes_256_gcm_open";
 }
+"#
 
-priv fn check_crypto_declarations(file: Source) fails { Violation } {
-    let code = file.code
-    for i in 0..code.tokens.len() {
-        if at_word(code, i, "extern") && at_word(code, i + 1, "service") {
-            check_crypto_service(file, i)?
-        }
-        if at_word(code, i, "@") && i + 1 < code.tokens.len() {
-            let attribute = code.tokens[i + 1].text
-            if native_attribute(attribute) || attribute == "c_symbol" { fail foreign_binding(file, i + 1) }
+priv fn check_crypto_declarations(files: Vec<Source>) fails { Violation } {
+    let found = false
+    for file in files {
+        let code = file.code
+        for i in 0..code.tokens.len() {
+            if at_word(code, i, "@") && i + 1 < code.tokens.len() {
+                let attribute = code.tokens[i + 1].text
+                if native_attribute(attribute) || attribute == "c_symbol" { fail foreign_binding(file, i + 1) }
+            }
+            if !at_word(code, i, "extern") { continue }
+            if found || !same_service(file, i, CRYPTO_SERVICE)? { fail foreign_binding(file, i) }
+            found = true
         }
     }
+    if !found { fail Violation.ForeignInterface { name: CRYPTO_PACKAGE } }
 }

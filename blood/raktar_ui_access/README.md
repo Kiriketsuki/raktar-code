@@ -8,6 +8,9 @@ The host owns storage, network requests, time and restart.
 ## Supply a snapshot
 
 Keep one `AccessPages.new()` per window.
+Provide `raktar_ui_access.Crypto` at the entry point if the shell does not already provide it.
+The `refresh`, `edit`, `handle` and `reply` methods use it to filter invitation codes.
+The draw function reads only the prepared panels.
 Pass the current `raktar_view.SettingsPage` in `AccessSource.page`.
 When the settings screen closes, pass a page outside Environments and Access.
 This clears the current selection, form and invitation codes.
@@ -96,6 +99,7 @@ A late failure still shows a notice. A late success leaves a newer form alone.
 ## Checks
 
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
+Prepare [static AWS-LC](../raktar_crypto/README.md) for the invitation code digests.
 The tests use a headless scene and a fake shell.
 Run `blood pkg fetch`, `blood check` and `blood lint --frozen` in the Blood workspace.
 Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 256 }` with fresh stores outside the checkout.

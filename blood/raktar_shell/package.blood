@@ -29,6 +29,7 @@ Package {
     }
     deps: [
         Dep { name: "raktar_addresses" }
+        Dep { name: "raktar_crypto", allow_ffi: true }
         Dep { name: "raktar_device", caps: [.Fs, .Random, .Process], allow_ffi: true }
         Dep { name: "raktar_launch", allow_ffi: true }
         Dep { name: "raktar_host", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler], allow_ffi: true }

@@ -2,7 +2,6 @@ namespace raktar_shell
 
 // The app wires one desktop bundle without importing the host or native services.
 pub bundle ShellHost = {
-    raktar_launch.Crypto,
     ActivationHost, std.sys.SystemEnv, std.sys.Random.Live, raktar_host.ProcessHost,
     InterfaceHost, PreferenceHost, DesktopHost, WindowWin, Xcb, ui.WindowHost,
 }

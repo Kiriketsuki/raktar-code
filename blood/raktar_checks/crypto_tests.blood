@@ -8,6 +8,7 @@ priv const CRYPTO_FIELDS: str = r#"
         symbols: [
             "rk_sha256", "rk_hmac_sha256", "rk_ct_equal", "rk_p256_scalar",
             "rk_p256_derive", "rk_p256_point", "rk_es256_sign", "rk_es256_verify",
+            "rk_aes_256_gcm_seal", "rk_aes_256_gcm_open",
         ]
         common: Link {
             c_sources: ["native/crypto.c"]
@@ -19,13 +20,19 @@ priv const CRYPTO_FIELDS: str = r#"
     }
 "#
 
+priv fn crypto_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_package("raktar_crypto", CRYPTO_FIELDS)?
+    source("raktar_crypto", CRYPTO_SERVICE)?
+}
+
 test "crypto grants only the reviewed native symbols and static library" {
     provide { std.sys.MemFs } {
         fixture(["raktar_crypto"])?
-        write_package("raktar_crypto", CRYPTO_FIELDS)?
+        crypto_fixture()?
         inspect(FIXTURE)?
         for (old, changed) in [
             ("rk_sha256", "rk_*"), ("rk_ct_equal", "rk_sha256"), ("rk_p256_point", "other"),
+            ("rk_aes_256_gcm_seal", "rk_aes_256_gcm_open"), ("rk_aes_256_gcm_open", "rk_aes_*"),
             ("rk_es256_sign", "rk_es256_sign\", \"extra"), ("native/crypto.c", "other.c"),
             ("aws-lc/lib", "system"), ("aws-lc/include", "include"), ("raktar_aws_crypto", "crypto"),
             ("ws2_32", "other"), ("common:", "linux: Link { libs: [\"extra\"] }, common:"),
@@ -48,8 +55,8 @@ test "crypto accepts only JWT framing and test entropy" {
             write_package("raktar_crypto", CRYPTO_FIELDS.replace(old, changed))?
             assert (try inspect(FIXTURE)) is .Err(_)
         }
-        write_package("raktar_crypto", CRYPTO_FIELDS)?
-        source("raktar_crypto", "pub fn hash(data: [u8]) -> [u8; 32] { std.crypto.sha256(data) }")?
+        crypto_fixture()?
+        source("raktar_crypto", "$CRYPTO_SERVICE\npub fn hash(data: [u8]) -> [u8; 32] { std.crypto.sha256(data) }")?
         assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { module: "std.crypto", .. })
     }
 }
@@ -57,7 +64,7 @@ test "crypto accepts only JWT framing and test entropy" {
 test "crypto callers need an explicit native grant without extra capabilities" {
     provide { std.sys.MemFs } {
         fixture(["raktar_crypto", "raktar_launch"])?
-        write_package("raktar_crypto", CRYPTO_FIELDS)?
+        crypto_fixture()?
         let caller = r#"caps: [], test_caps: [.Random], ffi: Ffi {}, deps: [Dep { name: "raktar_crypto", allow_ffi: true }]"#
         write_package("raktar_launch", caller)?
         inspect(FIXTURE)?
@@ -83,6 +90,7 @@ test "platform packages cannot claim crypto symbols or matching prefixes" {
             for claim in [
                 "rk_sha256", "rk_hmac_sha256", "rk_ct_equal", "rk_p256_scalar",
                 "rk_p256_derive", "rk_p256_point", "rk_es256_sign", "rk_es256_verify",
+                "rk_aes_256_gcm_seal", "rk_aes_256_gcm_open", "rk_aes_256_gcm_*",
                 "*", "r*", "rk*", "rk_*", "rk_es256_v*", "rk_sha256*", r#"r\x6b_*"#,
             ] {
                 write_package(name, platform.replace("rk_other*", claim))?
@@ -105,18 +113,24 @@ test "crypto checks every foreign binding even when no code calls it" {
     provide { std.sys.MemFs } {
         fixture(["raktar_crypto"])?
         write_package("raktar_crypto", CRYPTO_FIELDS)?
-        let service = r#"
-            priv shareable extern service Digests {
-                fn hash(data: [u8], mut out: [u8]) -> i32 = "rk_sha256";
-                fn equal(a: [u8], b: [u8]) -> i32 = "rk_ct_equal"
-            }
-        "#
+        let service = CRYPTO_SERVICE
         source("raktar_crypto", service)?
         inspect(FIXTURE)?
         for symbol in ["unlisted", "rk_other", "rk_*", r#"\x6fther"#] {
             source("raktar_crypto", service.replace("rk_ct_equal", symbol))?
             assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
         }
+        for (old, changed) in [
+            ("priv shareable", "pub shareable"), ("rk_aes_256_gcm_open", "rk_aes_256_gcm_seal"),
+            ("mut out: [u8]", "out: [u8]"), ("nonce: [u8]", "nonce: u64"), ("fn seal", "@indirect fn seal"),
+        ] {
+            source("raktar_crypto", service.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
+        source("raktar_crypto", "")?
+        assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { name: "raktar_crypto" })
+        source("raktar_crypto", "$service\n$service")?
+        assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
         let unused = r#"extern service Other { fn unused() = "elsewhere"; }"#
         source("raktar_crypto", "$service\n// $unused")?
         inspect(FIXTURE)?
@@ -126,5 +140,77 @@ test "crypto checks every foreign binding even when no code calls it" {
         assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
         source("raktar_crypto", "extern service Other { @indirect fn unused() }")?
         assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+    }
+}
+
+test "only the crypto adapter can bind AES operations even without a manifest grant" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_device", "raktar_shell", "group_signal"])?
+        for name in ["raktar_device", "raktar_shell", "group_signal"] {
+            for binding in [
+                r#"fn unused() = "rk_aes_256_gcm_seal";"#,
+                r#"fn unused() = "rk_aes_256_gcm_open";"#,
+                "fn rk_aes_256_gcm_open()",
+            ] {
+                source(name, "extern service Other { $binding }")?
+                assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+            }
+            source(name, "")?
+        }
+    }
+}
+
+test "workspace packages reject direct and grouped standard crypto references in production files" {
+    provide { std.sys.MemFs } {
+        let packages: Vec<str> = [
+            "raktar_device", "raktar_shell", "raktar_ui_access", "raktar_tool_keys", "raktar_checks", "group_signal",
+        ]
+        fixture(packages)?
+        write_package("raktar_tool_keys", "caps: [], test_caps: [.Random], ffi: Ffi {}")?
+        inspect(FIXTURE)?
+        for name in packages {
+            let path = "$FIXTURE/$name/sample.blood"
+            for body in [
+                "use std.crypto", "import std.crypto.sha256", "priv fn hash() { std.crypto.sha256(data) }",
+                "priv fn wipe() { ((std)).crypto.Wipe.wipe_in_place(mut key) }",
+                "priv fn seal() { r#std . r#crypto . aes_gcm_seal }",
+                "priv fn read() { std // a newline\n . crypto.aes_gcm_open }",
+                r#"priv fn message() -> str { "${std.crypto.sha256(data)}" }"#,
+            ] {
+                std.sys.write_text(path, "namespace $name\n$body")?
+                let result = try inspect(FIXTURE)
+                assert result is .Err(.ForbiddenModule { path: file, module: "std.crypto", .. }) && file == path
+            }
+            std.sys.write_text(path, "namespace $name")?
+        }
+    }
+}
+
+test "the standard crypto guard ignores comments, text and local fields" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_host"])?
+        source("raktar_host", r##"
+            // std.crypto.sha256(data)
+            const EXAMPLE: str = r#"std.crypto.aes_gcm_open"#
+            priv struct Local { crypto: str }
+            priv fn field(std: Local) -> str { std.crypto.clone() }
+            priv fn member(data: Local) -> str { data.crypto.clone() }
+            priv fn text() -> str { "std.crypto" }
+        "##)?
+        inspect(FIXTURE)?
+        source("raktar_host", r#"test "bad" { std.crypto.sha256(data) }"#)?
+        assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { module: "std.crypto", .. })
+    }
+}
+
+test "standard crypto dependencies cannot enter through a package manifest" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_host"])?
+        for field in ["deps", "test_deps"] {
+            for name in ["std.crypto", "std.crypto.sha256"] {
+                write_package("raktar_host", "$field: [Dep { name: \"$name\", source: .Blood }]")?
+                assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { module: "std.crypto", .. })
+            }
+        }
     }
 }

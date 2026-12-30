@@ -102,7 +102,8 @@ Linux uses Secret Service through `/usr/bin/secret-tool`.
 Each child has two seconds to finish.
 A private pipe carries the wrapping key.
 Only its random lookup ID goes into `keyring-id`.
-AES-GCM protects each record with a fresh nonce and its record purpose.
+`raktar_crypto` protects each record with AES-256-GCM and authenticates its record purpose.
+Each record starts with a fresh 12-byte nonce, followed by the ciphertext and a 16-byte tag.
 Without the service, remote storage returns `SecureStorageUnavailable`.
 
 The tests use a memory keyring by default.

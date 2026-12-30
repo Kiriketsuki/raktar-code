@@ -1,6 +1,6 @@
 namespace raktar_ui_access
 
-priv fn picker(state: AccessPages, src: AccessSource, selected: str) -> Option<Panel> {
+priv fn picker(state: AccessPages, src: AccessSource, selected: str) -> Option<Panel> needs { Crypto } {
     let choices = raktar_view.settings_environments(.Access, machines(src))
     if choices.len() < 2 { return .None }
     let panel = Panel { key: "picker", title: "Choose an environment" }
@@ -13,7 +13,8 @@ priv fn picker(state: AccessPages, src: AccessSource, selected: str) -> Option<P
     .Some(panel)
 }
 
-priv fn environment_header(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel {
+priv fn environment_header(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel
+    needs { Crypto } {
     let id = machine.environment_id
     let panel = Panel { key: "environment", title: entry_name(state, src, id, machine.display_name), icon: true }
     let blocked = removing(state, src, id)
@@ -44,7 +45,8 @@ priv fn list_addresses(mut panel: Panel, state: AccessPages, network: raktar_vie
     }
 }
 
-priv fn network_panel(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel {
+priv fn network_panel(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel
+    needs { Crypto } {
     let panel = Panel { key: "network", title: "Network exposure" }
     let network = exposure(state, src, machine)
     let mode = if network.checked() { "Network mode" } else { "Loopback mode" }
@@ -69,7 +71,8 @@ priv fn network_panel(state: AccessPages, src: AccessSource, machine: raktar_vie
     panel
 }
 
-priv fn access_panels(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Vec<Panel> {
+priv fn access_panels(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Vec<Panel>
+    needs { Crypto } {
     if state.restart { return [Panel { key: "restart", title: "Restarting the app" }] }
     let panels: Vec<Panel> = []
     if picker(state, src, machine.environment_id) is .Some(selection) { panels.push(selection.clone()) }

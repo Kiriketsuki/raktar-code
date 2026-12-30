@@ -61,22 +61,22 @@ priv fn session(id: str, current: bool = false, at: i64 = 1) -> AccessSession {
     }
 }
 
-priv fn opened(src: AccessSource) -> AccessPages {
+priv fn opened(src: AccessSource) -> AccessPages needs { Crypto } {
     let state = AccessPages.new()
     state.refresh(src)
     state
 }
 
-priv fn act(mut state: AccessPages, src: AccessSource, action: Action) -> Option<AccessEffect> {
+priv fn act(mut state: AccessPages, src: AccessSource, action: Action) -> Option<AccessEffect> needs { Crypto } {
     let revision = state.revision
     state.handle(src, .Activate { revision, action: action.clone() })
 }
 
-priv fn local_action(mut state: AccessPages, src: AccessSource, action: Action) {
+priv fn local_action(mut state: AccessPages, src: AccessSource, action: Action) needs { Crypto } {
     assert act(mut state, src, action) is .None
 }
 
-priv fn start(mut state: AccessPages, src: AccessSource, action: Action) -> AccessEffect {
+priv fn start(mut state: AccessPages, src: AccessSource, action: Action) -> AccessEffect needs { Crypto } {
     let intent = act(mut state, src, action)
     assert intent is .Some(_)
     intent.unwrap_or(AccessEffect { ticket: 0, intent: .CloseSettings })

@@ -29,7 +29,8 @@ priv fn identity_problem(identity: raktar_view.JoinIdentity) -> str {
     }
 }
 
-priv fn card_reply(mut state: AccessPages, src: AccessSource, call: Pending, identity: str) -> Option<AccessEffect> {
+priv fn card_reply(mut state: AccessPages, src: AccessSource, call: Pending, identity: str) -> Option<AccessEffect>
+    needs { Crypto } {
     let .Some(dialog) = call.join else { return .None }
     if !src.secure_storage { return join_failure(mut state, call, join_error(.NoStorage)) }
     // A delayed creation can identify a code in the origin while the card read is pending.
@@ -55,7 +56,8 @@ priv fn card_reply(mut state: AccessPages, src: AccessSource, call: Pending, ide
     request(mut state, next, intent)
 }
 
-priv fn joined(mut state: AccessPages, src: AccessSource, call: Pending, result: AccessReply) -> Option<AccessEffect> {
+priv fn joined(mut state: AccessPages, src: AccessSource, call: Pending, result: AccessReply) -> Option<AccessEffect>
+    needs { Crypto } {
     if result is .Failed(reason) {
         let message = problem(reason)
         if (reason == .NoAnswer || (reason == .Timeout && call.join is .Some(_))) {
@@ -80,7 +82,8 @@ priv fn joined(mut state: AccessPages, src: AccessSource, call: Pending, result:
     notice(mut state, "The app saved the environment and connects to it at each start.", false)
 }
 
-priv fn copy_reply(mut state: AccessPages, src: AccessSource, call: Pending, result: AccessReply) -> Option<AccessEffect> {
+priv fn copy_reply(mut state: AccessPages, src: AccessSource, call: Pending, result: AccessReply) -> Option<AccessEffect>
+    needs { Crypto } {
     if call.action is .CopyLink(_) && call.address != chosen_address(state) { return .None }
     let text = copy_value(state, src, call.action)?
     if !(result is .Done) {
@@ -103,7 +106,7 @@ priv fn copy_reply(mut state: AccessPages, src: AccessSource, call: Pending, res
 }
 
 priv fn created(mut state: AccessPages, src: AccessSource, call: Pending,
-    record: raktar_view.InvitationRecord, code: str) -> Option<AccessEffect> {
+    record: raktar_view.InvitationRecord, code: str) -> Option<AccessEffect> needs { Crypto } {
     if state.form.serial != call.form { return .None }
     close_form(mut state)
     let machine = find_machine(src, call.target)?
@@ -135,7 +138,8 @@ priv fn failed_request(mut state: AccessPages, call: Pending, reason: AccessFail
     notice(mut state, message)
 }
 
-priv fn finish_request(mut state: AccessPages, src: AccessSource, call: Pending, reply: AccessReply) -> Option<AccessEffect> {
+priv fn finish_request(mut state: AccessPages, src: AccessSource, call: Pending, reply: AccessReply) -> Option<AccessEffect>
+    needs { Crypto } {
     if call.action is .Add | .AddRoute(_) { return joined(mut state, src, call, reply) }
     if call.action == .Create && reply is .Created { code, .. } { remember_code(mut state, code) }
     if call.visit != state.visit { return .None }
@@ -179,7 +183,7 @@ priv fn finish_request(mut state: AccessPages, src: AccessSource, call: Pending,
 }
 
 pub fn AccessPages.reply(mut state: AccessPages, src: AccessSource, ticket: u64,
-    result: AccessReply) -> Option<AccessEffect> {
+    result: AccessReply) -> Option<AccessEffect> needs { Crypto } {
     state.refresh(src)
     let index = for i in 0..state.pending.len() {
         if state.pending[i].ticket == ticket { break i }

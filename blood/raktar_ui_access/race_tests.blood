@@ -1,124 +1,144 @@
 namespace raktar_ui_access
 
 test "a held removal cannot act after its route becomes the last saved route" {
-    let src = fixture(.Environments)
-    let state = opened(src)
-    local_action(mut state, src, .Routes("lab"))
-    local_action(mut state, src, .RemoveRoute { id: "lab", address: LAN })
-    let event = AccessEvent.Activate { action: .Submit, revision: state.revision }
-    src.entries[0].routes = src.entries[0].routes.slice(0, 2)
-    assert state.handle(src, move event) is .None
-    assert !state.modal() && missing(state, .RemoveRoute { id: "lab", address: LAN })
+    provide { Crypto } {
+        let src = fixture(.Environments)
+        let state = opened(src)
+        local_action(mut state, src, .Routes("lab"))
+        local_action(mut state, src, .RemoveRoute { id: "lab", address: LAN })
+        let event = AccessEvent.Activate { action: .Submit, revision: state.revision }
+        src.entries[0].routes = src.entries[0].routes.slice(0, 2)
+        assert state.handle(src, move event) is .None
+        assert !state.modal() && missing(state, .RemoveRoute { id: "lab", address: LAN })
+    }
 }
 
 test "no code leaves a pending add route after removal of its target" {
-    let src = fixture(.Environments)
-    let state = opened(src)
-    local_action(mut state, src, .Routes("lab"))
-    local_action(mut state, src, .AddRoute("lab"))
-    state.edit(src, .Primary, "lab.ts.net/join#code=$EXAMPLE_CODE")
-    let read = start(mut state, src, .Submit)
-    src.entries = []
-    expect_notice(state.reply(src, read.ticket, .Card("lab")), "no longer available")
-    assert !state.modal()
+    provide { Crypto } {
+        let src = fixture(.Environments)
+        let state = opened(src)
+        local_action(mut state, src, .Routes("lab"))
+        local_action(mut state, src, .AddRoute("lab"))
+        state.edit(src, .Primary, "lab.ts.net/join#code=$EXAMPLE_CODE")
+        let read = start(mut state, src, .Submit)
+        src.entries = []
+        expect_notice(state.reply(src, read.ticket, .Card("lab")), "no longer available")
+        assert !state.modal()
+    }
 }
 
 test "a session replacement on the same machine forgets the code and resets the list" {
-    let src = fixture()
-    let state = opened(src)
-    create(mut state, src)
-    src.stream.invitations = [invitation("new", src.now)]
-    state.refresh(src)
-    assert available(state, .CopyLink("new"))
-    src.generation += 1
-    state.refresh(src)
-    assert missing(state, .CopyLink("new"))
-    local_action(mut state, src, .Lists)
-    assert displayed(state, raktar_view.CODE_UNAVAILABLE)
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        create(mut state, src)
+        src.stream.invitations = [invitation("new", src.now)]
+        state.refresh(src)
+        assert available(state, .CopyLink("new"))
+        src.generation += 1
+        state.refresh(src)
+        assert missing(state, .CopyLink("new"))
+        local_action(mut state, src, .Lists)
+        assert displayed(state, raktar_view.CODE_UNAVAILABLE)
+    }
 }
 
 test "an old grant loses removed permissions and a lost manage scope closes the dialog" {
-    let src = fixture()
-    let state = opened(src)
-    local_action(mut state, src, .Create)
-    src.local.scopes = .Some(["sessions-manage"])
-    state.refresh(src)
-    assert state.form.grant.selected == ["sessions-manage"]
-    assert !displayed(state, raktar_view.OPERATE_WARNING)
-    src.local.scopes = .Some(["sessions-read"])
-    state.refresh(src)
-    assert !state.modal() && missing(state, .Create)
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        local_action(mut state, src, .Create)
+        src.local.scopes = .Some(["sessions-manage"])
+        state.refresh(src)
+        assert state.form.grant.selected == ["sessions-manage"]
+        assert !displayed(state, raktar_view.OPERATE_WARNING)
+        src.local.scopes = .Some(["sessions-read"])
+        state.refresh(src)
+        assert !state.modal() && missing(state, .Create)
+    }
 }
 
 test "failed stream refresh keeps the last snapshot and a revoke result cannot recreate a row" {
-    let src = fixture()
-    src.stream.sessions = [session("a")]
-    let state = opened(src)
-    local_action(mut state, src, .Lists)
-    src.stream.failed = true
-    state.refresh(src)
-    assert displayed(state, "Could not load") && available(state, .RevokeSession("a"))
-    let call = start(mut state, src, .RevokeSession("a"))
-    src.stream.sessions = []
-    expect_notice(state.reply(src, call.ticket, .Failed(.Timeout)), "reply")
-    assert missing(state, .RevokeSession("a"))
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.sessions = [session("a")]
+        let state = opened(src)
+        local_action(mut state, src, .Lists)
+        src.stream.failed = true
+        state.refresh(src)
+        assert displayed(state, "Could not load") && available(state, .RevokeSession("a"))
+        let call = start(mut state, src, .RevokeSession("a"))
+        src.stream.sessions = []
+        expect_notice(state.reply(src, call.ticket, .Failed(.Timeout)), "reply")
+        assert missing(state, .RevokeSession("a"))
+    }
 }
 
 test "changing the link origin before copy failure prevents a stale reveal" {
-    let src = fixture()
-    let state = opened(src)
-    create(mut state, src)
-    let call = start(mut state, src, .CopyLink("new"))
-    local_action(mut state, src, .Choose(LOOP))
-    let _ = state.reply(src, call.ticket, .Failed(.Clipboard))
-    assert !state.modal() && displayed(state, "$LOOP/join#code=$EXAMPLE_CODE")
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        create(mut state, src)
+        let call = start(mut state, src, .CopyLink("new"))
+        local_action(mut state, src, .Choose(LOOP))
+        let _ = state.reply(src, call.ticket, .Failed(.Clipboard))
+        assert !state.modal() && displayed(state, "$LOOP/join#code=$EXAMPLE_CODE")
+    }
 }
 
 test "a clock tick does not discard a current session action" {
-    let src = fixture()
-    src.stream.sessions = [session("a")]
-    let state = opened(src)
-    local_action(mut state, src, .Lists)
-    let press = AccessEvent.Activate { revision: state.revision, action: .RevokeSession("a") }
-    src.now += 1_000
-    let call = state.handle(src, move press)
-    assert call is .Some(AccessEffect { intent: .Access { action: .RevokeSession("a"), .. }, .. })
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.sessions = [session("a")]
+        let state = opened(src)
+        local_action(mut state, src, .Lists)
+        let press = AccessEvent.Activate { revision: state.revision, action: .RevokeSession("a") }
+        src.now += 1_000
+        let call = state.handle(src, move press)
+        assert call is .Some(AccessEffect { intent: .Access { action: .RevokeSession("a"), .. }, .. })
+    }
 }
 
 test "a new session keeps the chosen environment but cannot recover the old invitation code" {
-    let src = fixture()
-    let state = opened(src)
-    local_action(mut state, src, .Pick("lab"))
-    src.stream = AccessStream { environment_id: "lab", loaded: true }
-    state.refresh(src)
-    create(mut state, src)
-    assert available(state, .CopyCode("new"))
-    src.generation += 1
-    src.stream.invitations = [invitation("new", src.now)]
-    state.refresh(src)
-    assert state.selected() == "lab" && missing(state, .Exposure)
-    local_action(mut state, src, .Lists)
-    assert displayed(state, raktar_view.CODE_UNAVAILABLE) && !displayed(state, EXAMPLE_CODE)
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        local_action(mut state, src, .Pick("lab"))
+        src.stream = AccessStream { environment_id: "lab", loaded: true }
+        state.refresh(src)
+        create(mut state, src)
+        assert available(state, .CopyCode("new"))
+        src.generation += 1
+        src.stream.invitations = [invitation("new", src.now)]
+        state.refresh(src)
+        assert state.selected() == "lab" && missing(state, .Exposure)
+        local_action(mut state, src, .Lists)
+        assert displayed(state, raktar_view.CODE_UNAVAILABLE) && !displayed(state, EXAMPLE_CODE)
+    }
 }
 
 test "a public card reply cannot release a code after the desktop identity changes" {
-    let src = fixture(.Environments)
-    let state = opened(src)
-    add(mut state, src, "second")
-    let call = start(mut state, src, .Submit)
-    src.local = machine("replacement", "New desktop", true)
-    let result = state.reply(src, call.ticket, .Card("third"))
-    assert result is .None
-    assert state.pending.is_empty() && !state.modal()
+    provide { Crypto } {
+        let src = fixture(.Environments)
+        let state = opened(src)
+        add(mut state, src, "second")
+        let call = start(mut state, src, .Submit)
+        src.local = machine("replacement", "New desktop", true)
+        let result = state.reply(src, call.ticket, .Card("third"))
+        assert result is .None
+        assert state.pending.is_empty() && !state.modal()
+    }
 }
 
 test "an invitation spent before its create reply never displays the code" {
-    let src = fixture()
-    let state = opened(src)
-    local_action(mut state, src, .Create)
-    let call = start(mut state, src, .Submit)
-    src.stream.invitations = [invitation("new", src.now)]
-    src.stream.invitations[0].spent = true
-    let _ = state.reply(src, call.ticket, .Created { record: invitation("new", src.now), code: EXAMPLE_CODE })
-    assert !state.modal() && !displayed(state, EXAMPLE_CODE) && missing(state, .CopyCode("new"))
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        local_action(mut state, src, .Create)
+        let call = start(mut state, src, .Submit)
+        src.stream.invitations = [invitation("new", src.now)]
+        src.stream.invitations[0].spent = true
+        let _ = state.reply(src, call.ticket, .Created { record: invitation("new", src.now), code: EXAMPLE_CODE })
+        assert !state.modal() && !displayed(state, EXAMPLE_CODE) && missing(state, .CopyCode("new"))
+    }
 }

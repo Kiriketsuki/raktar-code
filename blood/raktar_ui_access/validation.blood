@@ -71,19 +71,17 @@ priv fn valid_code(value: str) -> bool {
 }
 
 // Digests let public text stay safe after the page releases the shareable code.
-priv fn code_digest(code: str) -> str {
-    let bytes = std.bytes.of_str(code)
-    let digest = std.crypto.sha256(bytes)
-    std.enc.hex_str(digest)
+priv fn code_digest(code: str) -> str needs { Crypto } {
+    raktar_crypto.sha256_hex(code)
 }
 
-priv fn remember_code(mut state: AccessPages, value: str) {
+priv fn remember_code(mut state: AccessPages, value: str) needs { Crypto } {
     let code = normalized_code(value)
     if valid_code(code) { let _ = state.known_secrets.insert(code_digest(code)) }
 }
 
 // Names and failure text can contain a code with no word boundary on either side.
-priv fn contains_known(known: Set<str>, text: str) -> bool {
+priv fn contains_known(known: Set<str>, text: str) -> bool needs { Crypto } {
     if known.is_empty() || text.len() < CODE_LENGTH { return false }
     let value = normalized_code(text)
     let count = 0u64
@@ -339,7 +337,7 @@ priv fn field_marker(value: str, start: u64, end: u64, previous: FieldMarker) ->
 }
 
 // Scan the whole field. One diagnostic can identify several codes in other fields.
-priv fn scan_field(mut found: Set<str>, text: str) -> bool {
+priv fn scan_field(mut found: Set<str>, text: str) -> bool needs { Crypto } {
     let value = std.text.lower(text)
     let hidden = false
     let previous: FieldMarker = .Plain
@@ -383,19 +381,19 @@ priv fn scan_field(mut found: Set<str>, text: str) -> bool {
     hidden
 }
 
-priv fn public_fact(fact: Option<str>, known: Set<str> = Set.new<str>()) -> Option<str> {
+priv fn public_fact(fact: Option<str>, known: Set<str> = Set.new<str>()) -> Option<str> needs { Crypto } {
     let value = fact?
     let found = Set.new<str>()
     if scan_field(mut found, value) || contains_known(known, value) { return .None }
     .Some(value.clone())
 }
 
-priv fn public_text(state: AccessPages, value: str, fallback: str = "") -> str {
+priv fn public_text(state: AccessPages, value: str, fallback: str = "") -> str needs { Crypto } {
     public_fact(.Some(value.clone()), state.known_secrets) ?? fallback.clone()
 }
 
 // A diagnostic must never register a code for another environment or a later join.
-priv fn entry_codes(state: AccessPages, entry: raktar_view.EnvironmentEntry) -> Set<str> {
+priv fn entry_codes(state: AccessPages, entry: raktar_view.EnvironmentEntry) -> Set<str> needs { Crypto } {
     let local = state.known_secrets.clone()
     let _ = scan_field(mut local, entry.machine.display_name)
     for route in entry.routes { let _ = scan_field(mut local, route.address) }
@@ -407,7 +405,7 @@ priv fn entry_codes(state: AccessPages, entry: raktar_view.EnvironmentEntry) -> 
     local
 }
 
-priv fn display_codes(state: AccessPages, src: AccessSource, id: str) -> Set<str> {
+priv fn display_codes(state: AccessPages, src: AccessSource, id: str) -> Set<str> needs { Crypto } {
     for entry in src.entries {
         if !entry.machine.local && entry.machine.environment_id == id && id != src.local.environment_id {
             return entry_codes(state, entry)
@@ -416,16 +414,18 @@ priv fn display_codes(state: AccessPages, src: AccessSource, id: str) -> Set<str
     state.known_secrets.clone()
 }
 
-priv fn entry_name(state: AccessPages, src: AccessSource, id: str, value: str, fallback: str = "Environment") -> str {
+priv fn entry_name(state: AccessPages, src: AccessSource, id: str, value: str, fallback: str = "Environment") -> str
+    needs { Crypto } {
     public_fact(.Some(value.clone()), display_codes(state, src, id)) ?? fallback.clone()
 }
 
 // Keep the address as the action target even when its text must stay private.
-priv fn visible_address(known: Set<str>, address: str) -> str {
+priv fn visible_address(known: Set<str>, address: str) -> str needs { Crypto } {
     public_fact(.Some(address.clone()), known) ?? "Address hidden"
 }
 
-priv fn public_failure(failure: raktar_view.ConnectionFailure, known: Set<str>) -> raktar_view.ConnectionFailure {
+priv fn public_failure(failure: raktar_view.ConnectionFailure, known: Set<str>) -> raktar_view.ConnectionFailure
+    needs { Crypto } {
     raktar_view.ConnectionFailure {
         safe_message: public_fact(failure.safe_message, known),
         app_version: public_fact(failure.app_version, known),
@@ -433,7 +433,8 @@ priv fn public_failure(failure: raktar_view.ConnectionFailure, known: Set<str>) 
     }
 }
 
-priv fn public_entry(state: AccessPages, entry: raktar_view.EnvironmentEntry) -> raktar_view.EnvironmentEntry {
+priv fn public_entry(state: AccessPages, entry: raktar_view.EnvironmentEntry) -> raktar_view.EnvironmentEntry
+    needs { Crypto } {
     let known = entry_codes(state, entry)
     let clean = entry.clone()
     clean.machine.display_name = public_fact(.Some(entry.machine.display_name.clone()), known) ?? "Environment"

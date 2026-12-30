@@ -11,7 +11,7 @@ priv fn duration(ms: i64) -> str {
     "${seconds / MINUTE} min ${seconds % MINUTE} s"
 }
 
-priv fn time_text(src: AccessSource, at: i64, known: Set<str> = Set.new<str>()) -> str {
+priv fn time_text(src: AccessSource, at: i64, known: Set<str> = Set.new<str>()) -> str needs { Crypto } {
     for stamp in src.times {
         if stamp.at == at && !stamp.text.is_empty() && public_fact(.Some(stamp.text.clone()), known) is .Some(text) {
             return text.clone()
@@ -22,7 +22,7 @@ priv fn time_text(src: AccessSource, at: i64, known: Set<str> = Set.new<str>()) 
     std.time.format_datetime_utc(std.time.utc(stamp))
 }
 
-priv fn scope_count(mut panel: Panel, state: AccessPages, action: Action, scopes: Vec<str>) {
+priv fn scope_count(mut panel: Panel, state: AccessPages, action: Action, scopes: Vec<str>) needs { Crypto } {
     let count = scopes.len()
     let label = if count == 1 { "1 scope" } else { "$count scopes" }
     button(mut panel, "scopes", control(action, label))
@@ -36,7 +36,8 @@ priv fn revoke(mut panel: Panel, state: AccessPages, action: Action, status: rak
     button(mut panel, "revoke", control(action, if pending { "Revoking" } else { "Revoke" }, disabled, .Danger))
 }
 
-priv fn session_status(src: AccessSource, status: raktar_view.SessionStatus, known: Set<str> = Set.new<str>()) -> (str, str) {
+priv fn session_status(src: AccessSource, status: raktar_view.SessionStatus, known: Set<str> = Set.new<str>()) -> (str, str)
+    needs { Crypto } {
     match status {
         .Connected(.Some(ms)) => ("Connected", "Connected for ${duration(ms)}"),
         .Connected(.None) => ("Connected", "Connected"),
@@ -45,7 +46,8 @@ priv fn session_status(src: AccessSource, status: raktar_view.SessionStatus, kno
     }
 }
 
-priv fn session_panel(state: AccessPages, src: AccessSource, row: raktar_view.SessionRow, data: AccessSession) -> Panel {
+priv fn session_panel(state: AccessPages, src: AccessSource, row: raktar_view.SessionRow, data: AccessSession) -> Panel
+    needs { Crypto } {
     let id = row.id
     let panel = Panel { key: "session-$id", title: public_text(state, row.title, "Session") }
     let (label, text) = session_status(src, row.status, state.known_secrets)
@@ -72,7 +74,7 @@ priv fn copy_label(state: AccessPages, src: AccessSource, id: str, link: bool) -
 }
 
 priv fn sharing(mut panel: Panel, state: AccessPages, src: AccessSource, machine: raktar_view.Environment,
-    id: str, code: str) {
+    id: str, code: str) needs { Crypto } {
     let network = exposure(state, src, machine)
     let can_link = network.share_address(machine) is .Some(_)
     if can_link {
@@ -99,7 +101,7 @@ priv fn sharing(mut panel: Panel, state: AccessPages, src: AccessSource, machine
 }
 
 priv fn invitation_panel(state: AccessPages, src: AccessSource, machine: raktar_view.Environment,
-    row: raktar_view.InvitationRow) -> Panel {
+    row: raktar_view.InvitationRow) -> Panel needs { Crypto } {
     let id = row.id
     let panel = Panel { key: "invite-$id", title: public_text(state, row.title, "Invitation") }
     buttons(mut panel, "status", [
@@ -151,7 +153,7 @@ priv fn list_message(mut panel: Panel, state: AccessPages, stream: AccessStream,
 }
 
 priv fn access_lists(mut panels: Vec<Panel>, state: AccessPages, src: AccessSource,
-    machine: raktar_view.Environment) {
+    machine: raktar_view.Environment) needs { Crypto } {
     let stream = current_stream(state, src)
     let records: Vec<raktar_view.SessionRecord> = []
     for item in stream.sessions { records.push(item.record.clone()) }

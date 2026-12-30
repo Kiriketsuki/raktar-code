@@ -1,16 +1,17 @@
 namespace raktar_ui_access
 
-priv fn start_create(mut state: AccessPages, src: AccessSource) -> u64 {
+priv fn start_create(mut state: AccessPages, src: AccessSource) -> u64 needs { Crypto } {
     local_action(mut state, src, .Create)
     start(mut state, src, .Submit).ticket
 }
 
-priv fn finish_create(mut state: AccessPages, src: AccessSource, ticket: u64, id: str) {
+priv fn finish_create(mut state: AccessPages, src: AccessSource, ticket: u64, id: str) needs { Crypto } {
     let result = state.reply(src, ticket, .Created { record: invitation(id), code: EXAMPLE_CODE })
     assert result is .None && !state.modal()
 }
 
-priv fn publish(mut state: AccessPages, mut src: AccessSource, records: Vec<raktar_view.InvitationRecord>) {
+priv fn publish(mut state: AccessPages, mut src: AccessSource, records: Vec<raktar_view.InvitationRecord>)
+    needs { Crypto } {
     src.stream.loaded = true
     src.stream.revision += 1
     src.stream.invitations = records.clone()
@@ -18,160 +19,184 @@ priv fn publish(mut state: AccessPages, mut src: AccessSource, records: Vec<rakt
 }
 
 test "a late create reply cannot restore an invitation removed by id" {
-    let src = fixture()
-    let state = opened(src)
-    let ticket = start_create(mut state, src)
-    publish(mut state, mut src, [invitation("new")])
-    publish(mut state, mut src, [])
-    finish_create(mut state, src, ticket, "new")
-    assert !displayed(state, EXAMPLE_CODE) && missing(state, .CopyCode("new"))
-    local_action(mut state, src, .Lists)
-    assert displayed(state, "No invitations") && missing(state, .RevokeInvite("new"))
-    assert state.page.code("new", src.local) is .None
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        let ticket = start_create(mut state, src)
+        publish(mut state, mut src, [invitation("new")])
+        publish(mut state, mut src, [])
+        finish_create(mut state, src, ticket, "new")
+        assert !displayed(state, EXAMPLE_CODE) && missing(state, .CopyCode("new"))
+        local_action(mut state, src, .Lists)
+        assert displayed(state, "No invitations") && missing(state, .RevokeInvite("new"))
+        assert state.page.code("new", src.local) is .None
+    }
 }
 
 test "a load gap cannot hide the removal of an observed invitation during create" {
-    let src = fixture()
-    let state = opened(src)
-    let ticket = start_create(mut state, src)
-    publish(mut state, mut src, [invitation("new")])
-    src.stream = AccessStream {}
-    state.refresh(src)
-    src.stream = AccessStream { environment_id: "here", loaded: true, revision: 2 }
-    finish_create(mut state, src, ticket, "new")
-    assert state.page.code("new", src.local) is .None && missing(state, .CopyLink("new"))
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        let ticket = start_create(mut state, src)
+        publish(mut state, mut src, [invitation("new")])
+        src.stream = AccessStream {}
+        state.refresh(src)
+        src.stream = AccessStream { environment_id: "here", loaded: true, revision: 2 }
+        finish_create(mut state, src, ticket, "new")
+        assert state.page.code("new", src.local) is .None && missing(state, .CopyLink("new"))
+    }
 }
 
 test "a different invitation removal during create cannot suppress a valid reply" {
-    let src = fixture()
-    let state = opened(src)
-    let ticket = start_create(mut state, src)
-    publish(mut state, mut src, [invitation("unrelated")])
-    publish(mut state, mut src, [])
-    finish_create(mut state, src, ticket, "new")
-    assert available(state, .CopyCode("new")) && displayed(state, EXAMPLE_CODE)
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        let ticket = start_create(mut state, src)
+        publish(mut state, mut src, [invitation("unrelated")])
+        publish(mut state, mut src, [])
+        finish_create(mut state, src, ticket, "new")
+        assert available(state, .CopyCode("new")) && displayed(state, EXAMPLE_CODE)
+    }
 }
 
 test "a missing stream at reply time cannot undo a confirmed removal" {
-    let src = fixture()
-    let state = opened(src)
-    let ticket = start_create(mut state, src)
-    publish(mut state, mut src, [invitation("new")])
-    publish(mut state, mut src, [])
-    src.stream = AccessStream {}
-    finish_create(mut state, src, ticket, "new")
-    assert state.page.code("new", src.local) is .None && !displayed(state, EXAMPLE_CODE)
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        let ticket = start_create(mut state, src)
+        publish(mut state, mut src, [invitation("new")])
+        publish(mut state, mut src, [])
+        src.stream = AccessStream {}
+        finish_create(mut state, src, ticket, "new")
+        assert state.page.code("new", src.local) is .None && !displayed(state, EXAMPLE_CODE)
+    }
 }
 
 test "a create reply in a load gap remembers that the invitation has appeared" {
-    let src = fixture()
-    let state = opened(src)
-    let ticket = start_create(mut state, src)
-    publish(mut state, mut src, [invitation("new")])
-    src.stream.loaded = false
-    finish_create(mut state, src, ticket, "new")
-    assert available(state, .CopyLink("new"))
-    publish(mut state, mut src, [])
-    assert state.page.code("new", src.local) is .None && missing(state, .CopyCode("new"))
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        let ticket = start_create(mut state, src)
+        publish(mut state, mut src, [invitation("new")])
+        src.stream.loaded = false
+        finish_create(mut state, src, ticket, "new")
+        assert available(state, .CopyLink("new"))
+        publish(mut state, mut src, [])
+        assert state.page.code("new", src.local) is .None && missing(state, .CopyCode("new"))
+    }
 }
 
 test "a session update before the invitation addition keeps the code and share choice" {
-    let src = fixture()
-    let state = opened(src)
-    create(mut state, src)
-    local_action(mut state, src, .Choose(TAIL))
-    src.stream.sessions = [session("me", true)]
-    publish(mut state, mut src, [])
-    assert displayed(state, "$TAIL/join#code=$EXAMPLE_CODE")
-    publish(mut state, mut src, [invitation("new")])
-    local_action(mut state, src, .Lists)
-    assert available(state, .CopyCode("new")) && displayed(state, "$TAIL/join#code=$EXAMPLE_CODE")
-    assert invitation_records(state, src).len() == 1
-    publish(mut state, mut src, [])
-    assert !displayed(state, EXAMPLE_CODE) && missing(state, .CopyCode("new"))
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        create(mut state, src)
+        local_action(mut state, src, .Choose(TAIL))
+        src.stream.sessions = [session("me", true)]
+        publish(mut state, mut src, [])
+        assert displayed(state, "$TAIL/join#code=$EXAMPLE_CODE")
+        publish(mut state, mut src, [invitation("new")])
+        local_action(mut state, src, .Lists)
+        assert available(state, .CopyCode("new")) && displayed(state, "$TAIL/join#code=$EXAMPLE_CODE")
+        assert invitation_records(state, src).len() == 1
+        publish(mut state, mut src, [])
+        assert !displayed(state, EXAMPLE_CODE) && missing(state, .CopyCode("new"))
+    }
 }
 
 test "a confirmed invitation retains its share panel across an unloaded stream" {
-    let src = fixture()
-    let state = opened(src)
-    create(mut state, src)
-    publish(mut state, mut src, [invitation("new")])
-    local_action(mut state, src, .Lists)
-    local_action(mut state, src, .Choose(LOOP))
-    src.stream.loaded = false
-    src.stream.invitations = []
-    state.refresh(src)
-    assert displayed(state, "Loading") && missing(state, .CopyCode("new"))
-    assert !displayed(state, "No invitations")
-    publish(mut state, mut src, [invitation("new")])
-    assert available(state, .CopyLink("new")) && displayed(state, "$LOOP/join#code=$EXAMPLE_CODE")
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        create(mut state, src)
+        publish(mut state, mut src, [invitation("new")])
+        local_action(mut state, src, .Lists)
+        local_action(mut state, src, .Choose(LOOP))
+        src.stream.loaded = false
+        src.stream.invitations = []
+        state.refresh(src)
+        assert displayed(state, "Loading") && missing(state, .CopyCode("new"))
+        assert !displayed(state, "No invitations")
+        publish(mut state, mut src, [invitation("new")])
+        assert available(state, .CopyLink("new")) && displayed(state, "$LOOP/join#code=$EXAMPLE_CODE")
+    }
 }
 
 test "a confirmed code expires while its stream is unavailable" {
-    let src = fixture()
-    let state = opened(src)
-    create(mut state, src)
-    publish(mut state, mut src, [invitation("new")])
-    src.stream.loaded = false
-    state.refresh(src)
-    src.now += LATER
-    state.refresh(src)
-    assert state.page.code("new", src.local) is .None && !displayed(state, EXAMPLE_CODE)
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        create(mut state, src)
+        publish(mut state, mut src, [invitation("new")])
+        src.stream.loaded = false
+        state.refresh(src)
+        src.now += LATER
+        state.refresh(src)
+        assert state.page.code("new", src.local) is .None && !displayed(state, EXAMPLE_CODE)
+    }
 }
 
 test "a create during loading survives an unrelated update on the same subscription" {
-    let src = fixture()
-    let state = opened(src)
-    create(mut state, src, "first")
-    publish(mut state, mut src, [invitation("first")])
-    src.stream.loaded = false
-    state.refresh(src)
-    create(mut state, src, "second")
-    publish(mut state, mut src, [invitation("third")])
-    local_action(mut state, src, .Lists)
-    assert state.page.code("first", src.local) is .None
-    assert available(state, .CopyCode("second")) && missing(state, .CopyCode("third"))
-    publish(mut state, mut src, [invitation("second"), invitation("third")])
-    assert invitation_records(state, src).len() == 2 && available(state, .CopyCode("second"))
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        create(mut state, src, "first")
+        publish(mut state, mut src, [invitation("first")])
+        src.stream.loaded = false
+        state.refresh(src)
+        create(mut state, src, "second")
+        publish(mut state, mut src, [invitation("third")])
+        local_action(mut state, src, .Lists)
+        assert state.page.code("first", src.local) is .None
+        assert available(state, .CopyCode("second")) && missing(state, .CopyCode("third"))
+        publish(mut state, mut src, [invitation("second"), invitation("third")])
+        assert invitation_records(state, src).len() == 2 && available(state, .CopyCode("second"))
+    }
 }
 
 test "an unloaded stream cannot retain a code after read permission disappears" {
-    let src = fixture()
-    let state = opened(src)
-    create(mut state, src)
-    publish(mut state, mut src, [invitation("new")])
-    src.stream.loaded = false
-    src.local.scopes = .Some(["sessions-manage"])
-    state.refresh(src)
-    src.local.scopes = .Some(rights())
-    publish(mut state, mut src, [invitation("new")])
-    local_action(mut state, src, .Lists)
-    assert displayed(state, raktar_view.CODE_UNAVAILABLE) && missing(state, .CopyCode("new"))
+    provide { Crypto } {
+        let src = fixture()
+        let state = opened(src)
+        create(mut state, src)
+        publish(mut state, mut src, [invitation("new")])
+        src.stream.loaded = false
+        src.local.scopes = .Some(["sessions-manage"])
+        state.refresh(src)
+        src.local.scopes = .Some(rights())
+        publish(mut state, mut src, [invitation("new")])
+        local_action(mut state, src, .Lists)
+        assert displayed(state, raktar_view.CODE_UNAVAILABLE) && missing(state, .CopyCode("new"))
+    }
 }
 
 test "the closed header counts zero before its snapshot and still shows the new share panel" {
-    let src = fixture()
-    src.stream.loaded = false
-    let state = opened(src)
-    create(mut state, src)
-    let .Some(header) = find_control(state, .Lists) else {
-        assert false
-        return
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.loaded = false
+        let state = opened(src)
+        create(mut state, src)
+        let .Some(header) = find_control(state, .Lists) else {
+            assert false
+            return
+        }
+        assert header.label == "Show 0 sessions"
+        assert available(state, .CopyCode("new")) && displayed(state, EXAMPLE_CODE)
+        publish(mut state, mut src, [invitation("new")])
+        assert displayed(state, "1 invitation") && available(state, .CopyCode("new"))
     }
-    assert header.label == "Show 0 sessions"
-    assert available(state, .CopyCode("new")) && displayed(state, EXAMPLE_CODE)
-    publish(mut state, mut src, [invitation("new")])
-    assert displayed(state, "1 invitation") && available(state, .CopyCode("new"))
 }
 
 test "expanding before the first snapshot hides provisional rows without losing the code" {
-    let src = fixture()
-    src.stream.loaded = false
-    let state = opened(src)
-    create(mut state, src)
-    local_action(mut state, src, .Lists)
-    assert displayed(state, "Loading") && !displayed(state, "Tablet") && !displayed(state, EXAMPLE_CODE)
-    assert !displayed(state, "No invitations")
-    publish(mut state, mut src, [invitation("new")])
-    assert available(state, .CopyCode("new")) && displayed(state, EXAMPLE_CODE)
+    provide { Crypto } {
+        let src = fixture()
+        src.stream.loaded = false
+        let state = opened(src)
+        create(mut state, src)
+        local_action(mut state, src, .Lists)
+        assert displayed(state, "Loading") && !displayed(state, "Tablet") && !displayed(state, EXAMPLE_CODE)
+        assert !displayed(state, "No invitations")
+        publish(mut state, mut src, [invitation("new")])
+        assert available(state, .CopyCode("new")) && displayed(state, EXAMPLE_CODE)
+    }
 }

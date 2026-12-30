@@ -20,9 +20,9 @@ priv fn fresh_token(seed: u8) -> raktar_sessions.FreshToken fails { EngineError 
     }
 }
 
-priv fn local_request(seed: u8) -> AccessRequest fails { EngineError } {
-    let tag = std.crypto.hmac_sha256("fixture", "raktar/startup/v1/0")
-    AccessRequest.Local("fixture", std.enc.base64_str(tag, .UrlNoPad), fresh_session(seed)?)
+priv fn local_request(seed: u8) -> AccessRequest needs { raktar_sessions.Crypto } fails { EngineError } {
+    let .Ok(token) = try raktar_sessions.fixture_startup_token("fixture", 0) else { fail EngineError.InvalidRequest }
+    AccessRequest.Local("fixture", token, fresh_session(seed)?)
 }
 
 priv fn local(mut writer: Engine, mut log: Trace, seed: u8 = 1)

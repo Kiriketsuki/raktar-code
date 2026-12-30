@@ -1,3 +1,4 @@
+#include <openssl/aead.h>
 #include <openssl/bn.h>
 #include <openssl/ec.h>
 #include <openssl/ecdsa.h>
@@ -6,17 +7,71 @@
 #include <openssl/mem.h>
 #include <openssl/nid.h>
 #include <openssl/sha.h>
+#include <stdbool.h>
+#include <stdint.h>
 
 #ifndef OPENSSL_IS_AWSLC
 #error "Use the pinned AWS-LC headers."
 #endif
 
 enum {
+    GCM_KEY_BYTES = 32,
+    GCM_NONCE_BYTES = 12,
+    GCM_TAG_BYTES = 16,
     SCALAR_BYTES = 32,
     SIGNATURE_BYTES = 2 * SCALAR_BYTES,
     POINT_BYTES = 1 + SIGNATURE_BYTES,
     BACKEND_ERROR = -1
 };
+
+// SP 800-38D section 5.2.1.1 limits plaintext and associated data in bits.
+static const uint64_t GCM_MAX_PLAIN = (UINT64_C(1) << 36) - 32;
+static const uint64_t GCM_MAX_AAD = UINT64_MAX / 8;
+
+static int aes_gcm(bool seal, const uint8_t *key, size_t key_len, const uint8_t *nonce,
+                   size_t nonce_len, const uint8_t *aad, size_t aad_len, const uint8_t *in,
+                   size_t size, uint8_t *out, size_t capacity) {
+    if (!key || key_len != GCM_KEY_BYTES || !nonce || nonce_len != GCM_NONCE_BYTES ||
+        (!aad && aad_len) || aad_len > GCM_MAX_AAD || (!in && size) || (!out && capacity)) return 0;
+    size_t plain_len = seal ? size : capacity;
+    size_t cipher_len = seal ? capacity : size;
+    if (plain_len > GCM_MAX_PLAIN || cipher_len < GCM_TAG_BYTES ||
+        cipher_len - GCM_TAG_BYTES != plain_len) return 0;
+
+    // A zero-length Blood slice can have a null address. A tag alone still needs authentication.
+    uint8_t empty = 0;
+    if (!out) out = &empty;
+    if (!in) in = &empty;
+    if (!aad) aad = &empty;
+    EVP_AEAD_CTX ctx;
+    EVP_AEAD_CTX_zero(&ctx);
+    size_t written = 0;
+    int ok = EVP_AEAD_CTX_init(&ctx, EVP_aead_aes_256_gcm(), key, key_len, GCM_TAG_BYTES, NULL);
+    if (ok) {
+        ok = seal ? EVP_AEAD_CTX_seal(&ctx, out, &written, capacity, nonce, nonce_len, in, size, aad, aad_len)
+                  : EVP_AEAD_CTX_open(&ctx, out, &written, capacity, nonce, nonce_len, in, size, aad, aad_len);
+    }
+    EVP_AEAD_CTX_cleanup(&ctx);
+    OPENSSL_cleanse(&ctx, sizeof(ctx));
+    if (!ok || written != capacity) {
+        OPENSSL_cleanse(out, capacity);
+        ERR_clear_error();
+        return 0;
+    }
+    return 1;
+}
+
+int rk_aes_256_gcm_seal(const uint8_t *key, size_t key_len, const uint8_t *nonce, size_t nonce_len,
+                        const uint8_t *aad, size_t aad_len, const uint8_t *in, size_t size,
+                        uint8_t *out, size_t capacity) {
+    return aes_gcm(true, key, key_len, nonce, nonce_len, aad, aad_len, in, size, out, capacity);
+}
+
+int rk_aes_256_gcm_open(const uint8_t *key, size_t key_len, const uint8_t *nonce, size_t nonce_len,
+                        const uint8_t *aad, size_t aad_len, const uint8_t *in, size_t size,
+                        uint8_t *out, size_t capacity) {
+    return aes_gcm(false, key, key_len, nonce, nonce_len, aad, aad_len, in, size, out, capacity);
+}
 
 int rk_sha256(const uint8_t *data, size_t size, uint8_t *out, size_t capacity) {
     if ((!data && size) || !out || capacity != SHA256_DIGEST_LENGTH) return 0;

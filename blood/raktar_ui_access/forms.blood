@@ -23,13 +23,13 @@ priv fn add_form(form: Form) -> Panel {
     panel
 }
 
-priv fn safe_name(mut panel: Panel, state: AccessPages) -> bool {
+priv fn safe_name(mut panel: Panel, state: AccessPages) -> bool needs { Crypto } {
     if !contains_known(state.known_secrets, state.form.primary.value) { return true }
     note(mut panel, "private", "Remove the invitation code before you continue.", .Error)
     false
 }
 
-priv fn rename_form(state: AccessPages, machine: raktar_view.Environment) -> Panel {
+priv fn rename_form(state: AccessPages, machine: raktar_view.Environment) -> Panel needs { Crypto } {
     let form = state.form
     let panel = Panel { key: "rename", title: "Rename environment" }
     form_field(mut panel, .Primary, "Display name", form.busy)
@@ -93,7 +93,7 @@ priv fn permissions(mut panel: Panel, form: Form, machine: raktar_view.Environme
     }
 }
 
-priv fn create_form(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel {
+priv fn create_form(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> Panel needs { Crypto } {
     let form = state.form
     let panel = Panel { key: "create", title: "Create invitation" }
     note(mut panel, "lifetime", "The code works once and expires in five minutes.", .Muted)
@@ -110,7 +110,7 @@ priv fn create_form(state: AccessPages, src: AccessSource, machine: raktar_view.
     panel
 }
 
-priv fn form_panels(state: AccessPages, src: AccessSource) -> Vec<Panel> {
+priv fn form_panels(state: AccessPages, src: AccessSource) -> Vec<Panel> needs { Crypto } {
     let form = state.form
     match form.opener {
         .Add | .AddRoute(_) => return [add_form(form)],
@@ -161,7 +161,7 @@ priv fn prefill_name(mut form: Form, name: str) {
     form.primary.select_all()
 }
 
-priv fn open_form(mut state: AccessPages, src: AccessSource, action: Action) {
+priv fn open_form(mut state: AccessPages, src: AccessSource, action: Action) needs { Crypto } {
     let id = serial(mut state)
     let form = Form { opener: action.clone(), serial: id }
     match action {
@@ -192,7 +192,7 @@ priv fn normalize_paste(mut form: Form) {
     form.code.set(link.code)
 }
 
-pub fn AccessPages.edit(mut state: AccessPages, src: AccessSource, field: InputField, text: str) {
+pub fn AccessPages.edit(mut state: AccessPages, src: AccessSource, field: InputField, text: str) needs { Crypto } {
     state.refresh(src)
     if !enabled(state, .Field(field)) { return }
     if field == .Code {

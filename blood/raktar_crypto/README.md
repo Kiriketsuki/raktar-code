@@ -47,9 +47,9 @@ CI also checks the server for shared crypto libraries.
 
 ## Native boundary
 
-Only `raktar_crypto` binds the eight C symbols.
+Only `raktar_crypto` binds these ten C symbols.
 The workspace checks reject exact names and wildcard prefixes that grant these symbols to another package.
-They also check unused foreign declarations against the same list.
+They check the private service signatures and reject direct `std.crypto` references across the workspace.
 Callers request the `Crypto` bundle.
 The application and test entry points provide it.
 The message and core packages keep empty capabilities and no native calls.
@@ -57,6 +57,7 @@ The message and core packages keep empty capabilities and no native calls.
 | Operations | Symbols |
 | --- | --- |
 | SHA-256, HMAC-SHA256 and byte comparison | `rk_sha256`, `rk_hmac_sha256`, `rk_ct_equal` |
+| AES-256-GCM encryption and authentication | `rk_aes_256_gcm_seal`, `rk_aes_256_gcm_open` |
 | P-256 scalar validation, public key derivation and point validation | `rk_p256_scalar`, `rk_p256_derive`, `rk_p256_point` |
 | ES256 signing and verification | `rk_es256_sign`, `rk_es256_verify` |
 
@@ -66,8 +67,15 @@ It compares equal-length inputs with `CRYPTO_memcmp`.
 Lengths are public.
 Callers must clear their private keys after use.
 
+Use a 32-byte key and a unique 12-byte nonce for each call to `aes_gcm_seal` under that key.
+The result contains the ciphertext followed by a 16-byte tag.
+Pass the same nonce and associated data to `aes_gcm_open`.
+If authentication fails, the adapter clears the output and returns `OpenFailed`.
+Clear the plaintext after use.
+The [AES tests](aes_gcm_tests.blood) include [NIST GCM-AES256 example five](https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/AES_GCM.pdf).
+
 If AWS-LC cannot compute an HMAC, issuance returns a typed error and verification fails.
 The shell reports the signing failure before it starts the local server or sends a launch message.
 
 The product links libcrypto under a distinct name to prevent a fallback to system OpenSSL.
-The transport migration will use libssl in a separate change.
+The transport links libssl and the same static libcrypto archive.

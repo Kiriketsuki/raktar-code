@@ -1,5 +1,7 @@
 namespace raktar_ui_access
 
+pub bundle Crypto = { raktar_crypto.Crypto }
+
 @derive(Eq)
 pub struct AccessSession {
     pub record: raktar_view.SessionRecord,
@@ -181,7 +183,7 @@ priv fn removing(state: AccessPages, src: AccessSource, id: str) -> bool {
     src.entries.any({ entry => entry.machine.environment_id == id && entry.removing })
 }
 
-priv fn saved_rows(state: AccessPages, src: AccessSource) -> Vec<raktar_view.EnvironmentRow> {
+priv fn saved_rows(state: AccessPages, src: AccessSource) -> Vec<raktar_view.EnvironmentRow> needs { Crypto } {
     let entries: Vec<raktar_view.EnvironmentEntry> = []
     for entry in src.entries {
         let id = entry.machine.environment_id

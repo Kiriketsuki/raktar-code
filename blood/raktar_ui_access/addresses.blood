@@ -73,7 +73,8 @@ priv fn can_expose(src: AccessSource, machine: raktar_view.Environment) -> bool 
     src.host && machine.local && machine.environment_id == src.local.environment_id
 }
 
-priv fn exposure(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> raktar_view.ExposureState {
+priv fn exposure(state: AccessPages, src: AccessSource, machine: raktar_view.Environment) -> raktar_view.ExposureState
+    needs { Crypto } {
     if !can_expose(src, machine) { return raktar_view.ExposureState {} }
     let clean = src.exposure.clone()
     clean.addresses = []
@@ -93,7 +94,7 @@ priv fn exposure(state: AccessPages, src: AccessSource, machine: raktar_view.Env
 }
 
 priv fn share_address(state: AccessPages, src: AccessSource,
-    machine: raktar_view.Environment) -> Option<raktar_view.ReachableAddress> {
+    machine: raktar_view.Environment) -> Option<raktar_view.ReachableAddress> needs { Crypto } {
     exposure(state, src, machine).share_address(machine)
 }
 

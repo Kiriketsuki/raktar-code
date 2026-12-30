@@ -1,0 +1,45 @@
+namespace raktar_crypto
+
+priv const GCM_KEY_BYTES: u64 = 32
+priv const GCM_NONCE_BYTES: u64 = 12
+priv const GCM_TAG_BYTES: u64 = 16
+// SP 800-38D section 5.2.1.1 gives both limits in bits. Check before allocation.
+priv const GCM_MAX_PLAIN: u64 = 68_719_476_704
+priv const GCM_MAX_AAD: u64 = std.u64.MAX / 8
+
+@derive(Copy, Eq)
+pub enum AesGcmError { InvalidLength, SealFailed, OpenFailed }
+
+priv fn check_gcm_lengths(key: [u8], nonce: [u8], aad: [u8], plain_size: u64) fails { AesGcmError } {
+    if key.len != GCM_KEY_BYTES || nonce.len != GCM_NONCE_BYTES ||
+        aad.len > GCM_MAX_AAD || plain_size > GCM_MAX_PLAIN { fail .InvalidLength }
+}
+
+/// Use a fresh 12 byte nonce for each message under the same key. The 16 byte tag follows the ciphertext.
+pub fn aes_gcm_seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8]) -> std.bytes.Bytes
+    needs { Crypto } fails { AesGcmError } {
+    check_gcm_lengths(key, nonce, aad, plain.len)?
+    let size = plain.len + GCM_TAG_BYTES
+    let out: Vec<u8> = []
+    out.resize_u8(size, 0)
+    if AwsLc.seal(key, nonce, aad, plain, mut out[0..size]) != NATIVE_OK {
+        std.mem.volatile_zero(mut out[0..size])
+        fail .SealFailed
+    }
+    std.bytes.Bytes.from_vec(move out)
+}
+
+/// Clear the returned plaintext after use. No caller can read it before authentication succeeds.
+pub fn aes_gcm_open(key: [u8], nonce: [u8], aad: [u8], cipher: [u8]) -> std.bytes.Bytes
+    needs { Crypto } fails { AesGcmError } {
+    if cipher.len < GCM_TAG_BYTES { fail .InvalidLength }
+    let size = cipher.len - GCM_TAG_BYTES
+    check_gcm_lengths(key, nonce, aad, size)?
+    let out: Vec<u8> = []
+    out.resize_u8(size, 0)
+    if AwsLc.open(key, nonce, aad, cipher, mut out[0..size]) != NATIVE_OK {
+        std.mem.volatile_zero(mut out[0..size])
+        fail .OpenFailed
+    }
+    std.bytes.Bytes.from_vec(move out)
+}

@@ -10,6 +10,8 @@ priv shareable extern service AwsLc {
     fn point(bytes: [u8]) -> i32 = "rk_p256_point";
     fn sign(key: [u8], digest: [u8], mut signature: [u8]) -> i32 = "rk_es256_sign";
     fn verify(point: [u8], digest: [u8], signature: [u8]) -> i32 = "rk_es256_verify";
+    fn seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8], mut out: [u8]) -> i32 = "rk_aes_256_gcm_seal";
+    fn open(key: [u8], nonce: [u8], aad: [u8], cipher: [u8], mut out: [u8]) -> i32 = "rk_aes_256_gcm_open";
 }
 
 // Blood binds extern services directly. A layer lets tests exercise a rejected native call.

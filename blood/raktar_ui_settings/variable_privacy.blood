@@ -63,19 +63,17 @@ priv fn hidden_reply(s: Settings, index: u64, call: Pending, rows: Vec<u64>) -> 
         if draft_index(s.form.variables, id) is .Some(j) && s.variable_sensitive(j) { return true }
         if row_at(s.profiles[index].variables, id) is .Some(k) &&
             s.servers[index].agent.lists.variables[k].sensitive { return true }
-        for pending in s.pending {
-            if pending.kind is .Provider(later) && later.private_rows.contains(id) { return true }
-        }
-        for queued in s.deferred {
-            if queued.edit.private_rows.contains(id) { return true }
-        }
     }
     false
 }
 
 priv fn report_refusal(mut s: Settings, index: u64, call: Pending, save: ProviderSave, reason: str) -> str {
     let rows = quoted_rows(save, reason)
-    if !save.private_rows.is_empty() || hidden_reply(s, index, call, rows) {
+    let hidden = hidden_reply(s, index, call, rows)
+    for text in save.protected {
+        if quotes_value(reason, text) { hidden = true }
+    }
+    if hidden {
         post_notice(mut s, PRIVATE_REFUSAL, .Danger)
         return PRIVATE_REFUSAL
     }
@@ -197,10 +195,6 @@ priv fn mask_variable(mut s: Settings, id: u64) {
     }
     for i in 0..s.pending.len() {
         if needs_mask(s.pending[i], id) { s.pending[i].masked_rows.push(id) }
-    }
-    for i in 0..s.deferred.len() {
-        if !s.deferred[i].edit.variables.ids.contains(id) || s.deferred[i].masked_rows.contains(id) { continue }
-        s.deferred[i].masked_rows.push(id)
     }
     let quotes = std.mem.take(mut s.alerts.quotes)
     for quote in quotes {

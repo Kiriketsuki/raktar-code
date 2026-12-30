@@ -1,0 +1,147 @@
+namespace raktar_ui_settings
+
+@derive(Copy)
+priv enum FormExit { Escape, Close, Margin }
+
+priv fn close_waiting_form(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, how: FormExit) {
+    match how {
+        .Escape => press(mut scene, mut app, .Escape),
+        .Close => click(mut scene, mut app, "close"),
+        .Margin => {
+            deliver(mut scene, mut app, .Down { x: 10.0, y: 200.0 })
+            deliver(mut scene, mut app, .Up { x: 10.0, y: 200.0 })
+        },
+    }
+    assert !app.screen.modal.open && app.sent.len() == 2 && app.sent[1].intent == .CloseSettings
+    assert scene.rect_of(panel_id(root())) is .None
+}
+
+priv fn close_waiting_path(how: FormExit, reopen: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_path(mut scene, mut app, "previous")
+    edit(mut scene, mut app, "executable", "last-path")
+    close_waiting_form(mut scene, mut app, how)
+    if reopen {
+        back_to_local(mut scene, mut app, .Window)
+        assert display_field(app.screen, .Executable).value == "agent"
+    }
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        config.executable == "last-path"
+    finish(mut scene, mut app, 2, .Failed("Path refused."))
+    check_delimited_notice(mut app, "Path refused.", false)
+    assert app.screen.modal.open == reopen && app.screen.pending.is_empty()
+    if !reopen { back_to_local(mut scene, mut app, .Window) }
+    assert display_field(app.screen, .Executable).value == "previous"
+}
+
+test "Escape closes immediately and flushes the last path after the first reply" {
+    close_waiting_path(.Escape, false)
+    close_waiting_path(.Escape, true)
+}
+
+test "Close flushes the last path after the first reply" {
+    close_waiting_path(.Close, false)
+    close_waiting_path(.Close, true)
+}
+
+test "the dim margin flushes the last path after the first reply" {
+    close_waiting_path(.Margin, false)
+    close_waiting_path(.Margin, true)
+}
+
+priv fn close_waiting_private(how: FormExit, hidden: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([stored_agent()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    edit(mut scene, mut app, "value-0", SAMPLE)
+    close_waiting_form(mut scene, mut app, how)
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 3
+    check_first_choice(app, 2, "API_KEY", SAMPLE, true)
+    let reason = if hidden { "Cannot store ❝$SAMPLE❞." } else { "settings-file-rejected" }
+    finish(mut scene, mut app, 2, .Failed(reason.clone()))
+    check_delimited_notice(mut app, reason, hidden)
+    assert !app.screen.modal.open && app.screen.pending.is_empty()
+    back_to_local(mut scene, mut app, .Window)
+    assert !speaks(scene, app, "value-0", SAMPLE) && speaks(scene, app, "name-0", "dimmed")
+}
+
+test "a private field saved on close keeps a safe refusal and hides quoted text" {
+    let exits: Vec<FormExit> = [.Escape, .Close, .Margin]
+    for how in exits {
+        close_waiting_private(how, false)
+        close_waiting_private(how, true)
+    }
+}
+
+priv fn fresh_lists(path: ReturnPath, accept: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let local = plain_pair()
+    local.agent.lists.arguments = ["one"]
+    app.screen.observe([local, server("second")])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "arg-0", "before")
+    submit_field(mut scene, mut app, "value-1", "after")
+    assert app.sent.len() == 1
+    revisit(mut scene, mut app, path)
+    assert speaks(scene, app, "arg-0", "one") && speaks(scene, app, "value-1", "old")
+    let next = app.sent.len()
+    if accept { finish(mut scene, mut app, 0, .Saved) }
+    else { finish(mut scene, mut app, 0, .Failed("Argument refused.")) }
+    assert app.sent.len() == next + 1 && id_of(app, "argument-error").is_none()
+    check_plain_pair(app, next, "after")
+    assert speaks(scene, app, "value-1", "old")
+    let stored = if accept { "before" } else { "one" }
+    argument_snapshot(app, next, [stored.clone()])
+    assert speaks(scene, app, "arg-0", stored)
+    finish(mut scene, mut app, next, .Failed("Variable refused."))
+    assert id_of(app, "variable-error").is_none() && speaks(scene, app, "value-1", "old")
+    assert app.screen.pending.is_empty()
+}
+
+test "a new page visit starts with confirmed rows and receives no old list note" {
+    fresh_lists(.Page, true)
+    fresh_lists(.Page, false)
+}
+
+test "a new window visit starts with confirmed rows and receives no old list note" {
+    fresh_lists(.Window, true)
+    fresh_lists(.Window, false)
+}
+
+test "a return to an environment starts with confirmed rows and receives no old list note" {
+    fresh_lists(.Environment, true)
+    fresh_lists(.Environment, false)
+}
+
+test "an invalid name blocks variable changes without blocking the next path" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    submit_field(mut scene, mut app, "value-0", "edited")
+    submit_field(mut scene, mut app, "name-1", "9BAD")
+    submit_path(mut scene, mut app, "new-path")
+    assert app.sent.len() == 1 && speaks(scene, app, "invalid-1", "valid")
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.executable == "new-path"
+    check_carried_pair(app, 1, "dawn", "cloud")
+    submit_field(mut scene, mut app, "name-1", "LILY")
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Saved)
+    check_carried_pair(app, 2, "edited", "cloud")
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.sent.len() == 3 && id_of(app, "invalid-1").is_none()
+}

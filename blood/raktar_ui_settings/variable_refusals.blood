@@ -13,50 +13,6 @@ priv struct FieldReason {
     reason: str,
 }
 
-@derive(Copy, Eq)
-priv enum ValueChoice { Inherited, Empty, Text, Replacement, Stored }
-
-priv fn value_choice(row: RowDraft, item: raktar_view.VariableField) -> ValueChoice {
-    if item.redacted { return .Stored }
-    if !row.value_changed && row.field_tickets.value == NO_WRITE && row.origin != .Replacement { return .Inherited }
-    if item.value.is_empty() { return .Empty }
-    if item.sensitive { .Replacement } else { .Text }
-}
-
-@derive(Copy)
-priv struct VariableEdit {
-    fields: FieldTickets = FieldTickets {},
-    origin: ValueOrigin = .Inherited,
-    choice: ValueChoice = .Inherited,
-    follow_switch: u64 = NO_WRITE,
-}
-
-priv fn submitted_edit(save: ProviderSave, id: u64) -> VariableEdit {
-    for (key, edit) in save.variable_edits {
-        if key == id { return edit }
-    }
-    VariableEdit {}
-}
-
-priv fn needs_replacement(confirmed: raktar_view.VariableField, item: raktar_view.VariableField,
-    origin: ValueOrigin) -> bool {
-    // Users can explicitly clear a replacement while the switch is off.
-    if !confirmed.redacted || confirmed == item { return false }
-    item.redacted || origin != .Replacement
-}
-
-priv fn guarded_variables(agent: Agent, profile: ProfileRevision, edit: ProviderSave) -> Vec<u64> {
-    let guarded: Vec<u64> = []
-    for i in 0..edit.variables.ids.len() {
-        let id = edit.variables.ids[i]
-        if edit.held.contains(id) { continue }
-        let .Some(j) = row_at(profile.variables, id) else { continue }
-        let origin = submitted_edit(edit, id).origin
-        if needs_replacement(agent.lists.variables[j], edit.lists.variables[i], origin) { guarded.push(id) }
-    }
-    guarded
-}
-
 priv fn retains_refused_value(row: RowDraft) -> bool {
     row.plain_draft != NO_WRITE && row.plain_draft == row.failed_fields.value
 }
@@ -70,30 +26,6 @@ priv fn release_value_ticket(mut form: ProviderForm, i: u64) {
 
 priv fn has_field_tickets(fields: FieldTickets) -> bool {
     fields.name != NO_WRITE || fields.value != NO_WRITE || fields.sensitive != NO_WRITE
-}
-
-// A full request can repeat fields whose original replies have not arrived.
-priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar_view.VariableField,
-    profile: ProfileRevision, ticket: u64, follow: u64) {
-    let fields = row.field_tickets
-    if row.name_changed && fields.name == NO_WRITE { fields.name = ticket }
-    let plain = !item.sensitive && !item.redacted
-    // A conversion submits the flag and the chosen text together, including an explicit empty string.
-    if plain && (row.value_changed || row.origin == .Replacement) && fields.value == NO_WRITE {
-        fields.value = ticket
-    }
-    if row.sensitivity_changed { fields.sensitive = ticket }
-    if has_field_tickets(fields) || row.origin != .Inherited || follow != NO_WRITE {
-        let choice = value_choice(row, item)
-        save.variable_edits.push((row.id, VariableEdit { fields, origin: row.origin, choice, follow_switch: follow }))
-    }
-    // A new plain variable has no stored flag to change when the user retries its first value.
-    let new_plain = !item.sensitive && row_at(profile.variables, row.id) is .None
-    if row.sensitivity_changed || (fields.sensitive != NO_WRITE && !new_plain) { save.barrier = true }
-    if item.sensitive && !item.redacted && !item.value.is_empty() {
-        save.private_rows.push(row.id)
-        save.barrier = true
-    }
 }
 
 priv fn refusal_reason(row: RowDraft) -> Option<str> {
@@ -144,114 +76,63 @@ priv fn release_refusal(mut form: ProviderForm, i: u64) {
         return
     }
     if row.refusal is .None { return }
-    let ticket = row.ticket
+    let ticket = row.refusal_ticket
     form.variables[i].refusal = .None
     form.variables[i].refusal_ticket = NO_WRITE
     clear_variable_error(mut form, ticket)
 }
 
-// A temporary edit or a mask can change the displayed text while the original request still owns the field.
-priv fn refused_fields(row: RowDraft, fields: FieldTickets, ticket: u64) -> FieldTickets {
+// A refused replacement must never become the input to a later, unrelated save.
+priv fn settle_private(mut form: ProviderForm, i: u64, ticket: u64, saved: bool,
+    agent: Agent, profile: ProfileRevision) {
+    if form.variables[i].replacement.ticket != ticket { return }
+    form.variables[i].replacement = PrivateSubmission {}
+    if form.variables[i].value_changed || form.variables[i].sensitivity_changed { return }
+    if form.relabel == .Some(i) {
+        form.relabel_saved = saved
+        return
+    }
+    form.variables[i].origin = .Inherited
+    restore_refused_value(mut form, i, agent, profile)
+}
+
+priv fn fail_variable(mut form: ProviderForm, i: u64, ticket: u64, reason: str, private: bool) {
+    let row = form.variables[i]
+    let fields = row.field_tickets
     let failed = row.failed_fields
-    let active = row.field_tickets
-    if fields.name == ticket && active.name == ticket { failed.name = ticket }
-    if fields.value == ticket && active.value == ticket { failed.value = ticket }
-    if fields.sensitive == ticket && active.sensitive == ticket { failed.sensitive = ticket }
-    failed
+    if fields.name == ticket { failed.name = ticket }
+    if fields.value == ticket { failed.value = ticket }
+    if fields.sensitive == ticket { failed.sensitive = ticket }
+    if !owns_field(failed, ticket) { return }
+    form.variables[i].failed_fields = failed
+    retain_field_reasons(mut form, i)
+    form.variables[i].reasons.push(FieldReason { ticket, reason: reason.clone() })
+    let held = private || failed.sensitive != NO_WRITE
+    form.variables[i].refusal = if held { .Held(reason.clone()) } else { .Carried(reason.clone()) }
+    form.variables[i].refusal_ticket = ticket
 }
 
-priv fn outstanding_variable(s: Settings, ticket: u64) -> bool {
-    for call in s.pending {
-        if call.ticket == ticket && same_visit(s, call) { return true }
-    }
-    for item in s.deferred {
-        if item.ticket == ticket && item.visit == s.visit && item.target == s.form.target { return true }
-    }
-    false
+priv fn accept_variable(mut form: ProviderForm, i: u64) {
+    let row = form.variables[i]
+    if !row.name_changed { form.variables[i].failed_fields.name = NO_WRITE }
+    if !row.value_changed { release_value_ticket(mut form, i) }
+    if !row.sensitivity_changed { form.variables[i].failed_fields.sensitive = NO_WRITE }
+    if !row.dirty && form.relabel != .Some(i) { form.variables[i].origin = .Inherited }
+    form.variables[i].field_tickets = FieldTickets {}
+    release_refusal(mut form, i)
 }
 
-priv fn refusal_target(form: ProviderForm, save: ProviderSave, id: u64, edit: VariableEdit, ticket: u64) -> Option<u64> {
-    if !save.variables.ids.contains(id) { return .None }
-    if edit.fields.name == ticket {
-        for i in 0..form.variables.len() {
-            let row = form.variables[i]
-            if row.name_source == id && row.field_tickets.name == ticket { return .Some(i) }
-        }
-    }
-    if save.held.contains(id) { return .None }
-    draft_index(form.variables, id)
-}
-
-priv fn failed_variable_fields(mut s: Settings, ticket: u64, save: ProviderSave, message: str, current: bool) {
-    for (id, edit) in save.variable_edits {
-        let .Some(i) = refusal_target(s.form, save, id, edit, ticket) else { continue }
-        let row = s.form.variables[i]
-        // A newer save of the stored source cannot confirm the name on its separate draft.
-        if !current && row.name_source != id { continue }
-        let failed = refused_fields(row, edit.fields, ticket)
-        let latest = row.ticket == ticket
-        let owns = owns_field(failed, ticket)
-        if !latest && !owns { continue }
-        let retrying = !latest && outstanding_variable(s, row.ticket)
-        let unreported = row.refusal is .None
-        let held = row.refusal is .Held(_)
-        s.form.variables[i].failed_fields = failed
-        s.form.variables[i].retrying = retrying
-        retain_field_reasons(mut s.form, i)
-        // Carrying a previous edit does not give this reply ownership of the earlier reason.
-        if !owns { continue }
-        s.form.variables[i].reasons.push(FieldReason { ticket, reason: message.clone() })
-        if !latest && held { continue }
-        if s.form.variables[i].failed_fields.sensitive != NO_WRITE {
-            s.form.variables[i].refusal = .Held(message.clone())
-            s.form.variables[i].refusal_ticket = ticket
-        } else if (latest || unreported) && has_field_tickets(failed) {
-            s.form.variables[i].refusal = .Carried(message.clone())
-            s.form.variables[i].refusal_ticket = ticket
-        }
-    }
-}
-
-// A carried row keeps the version of its original request. It can only confirm fields through that version.
-priv fn confirms_field(active: u64, submitted: u64, confirmed: u64) -> bool {
-    active != NO_WRITE && active <= confirmed && (submitted == NO_WRITE || active == submitted)
-}
-
-priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
+priv fn settle_variables(mut form: ProviderForm, save: ProviderSave, error: Option<str>,
+    agent: Agent, profile: ProfileRevision) {
     let sent = save.variables
-    if sent.ticket == NO_WRITE { return }
-    for j in 0..sent.ids.len() {
-        let id = sent.ids[j]
-        if save.held.contains(id) { continue }
+    for id in sent.edited {
         let .Some(i) = draft_index(form.variables, id) else { continue }
-        let row = form.variables[i]
-        let active = row.field_tickets
-        if !has_field_tickets(active) && row.refusal is .None && !row.retrying { continue }
-        let version = sent_version(sent, id, save.sent_rev, sent.ticket)
-        let confirmed = version.accepted_seq
-        let current = form.lists.variables[i]
-        let saved = save.lists.variables[j]
-        let latest = row.ticket == confirmed
-        let carried = row.refusal is .Carried(_) && has_field_tickets(row.failed_fields)
-        let refused_flag = row.failed_fields.sensitive != NO_WRITE
-        let fields = submitted_edit(save, id).fields
-        let confirmed_flag = active.sensitive <= confirmed && current.sensitive == saved.sensitive
-        let accepted_plain = !current.sensitive && !row.sensitivity_changed
-        if latest { form.variables[i].retrying = false }
-        if confirms_field(active.name, fields.name, confirmed) {
-            form.variables[i].field_tickets.name = NO_WRITE
-            form.variables[i].failed_fields.name = NO_WRITE
-        }
-        if confirms_field(active.value, fields.value, confirmed) {
-            release_value_ticket(mut form, i)
-        }
-        if confirmed_flag {
-            form.variables[i].field_tickets.sensitive = NO_WRITE
-            form.variables[i].failed_fields.sensitive = NO_WRITE
-            if accepted_plain { form.variables[i].origin = .Inherited }
-        }
-        // An older name confirmation cannot resolve a later private refusal.
-        if carried || (confirmed_flag && (latest || refused_flag)) { release_refusal(mut form, i) }
-        else { retain_field_reasons(mut form, i) }
+        if form.variables[i].ticket != sent.ticket { continue }
+        form.variables[i].ticket = NO_WRITE
+        let current = row_is_current(profile.variables, profile.retired, id, save.sent_rev)
+        if current && error is .Some(reason) {
+            fail_variable(mut form, i, sent.ticket, reason, save.private_rows.contains(id))
+        } else if error is .None { accept_variable(mut form, i) }
+        settle_private(mut form, i, sent.ticket, error is .None && current, agent, profile)
     }
 }

@@ -13,58 +13,6 @@ priv fn editing_part(form: ProviderForm) -> Option<Part> {
     }
 }
 
-priv fn pending_write(s: Settings, part: Part, after: u64 = NO_WRITE) -> bool {
-    let .Some(i) = index_of(s, s.form.target) else { return false }
-    let profile = s.profiles[i]
-    for item in s.deferred {
-        if item.target == s.form.target && item.visit == s.visit && item.ticket > after && item.edit.part == part {
-            return true
-        }
-    }
-    for call in s.pending {
-        if call.ticket <= profile.latest_seq || call.ticket <= after { continue }
-        if call.visit != s.visit || call.target != s.form.target { continue }
-        if call.kind is .Provider(save) && save.part == part && current_part(profile, save) { return true }
-    }
-    false
-}
-
-priv fn update_text(mut form: ProviderForm, agent: Agent, part: Part) {
-    let active = editing_part(form) == .Some(part)
-    if active && field_changed(form) { return }
-    if part == .Executable { form.executable = agent.executable.clone() }
-    if part == .Name { form.name = agent.display_name.clone() }
-    if active && !selection_matches(form) { end_edit(mut form) }
-}
-
-// A private replacement can authorize a later edit in this visit. A projection cannot clear its stored mark.
-priv fn keep_references(mut form: ProviderForm, agent: Agent, profile: ProfileRevision) {
-    for row in mut form.variables {
-        if row.origin != .Replacement { continue }
-        let .Some(i) = row_at(profile.variables, row.id) else { continue }
-        row.reference = agent.lists.variables[i].redacted
-    }
-}
-
-priv fn reconcile_form(mut s: Settings, index: u64) {
-    let view = visit_snapshot(s, index, s.form.prior_ticket)
-    s.form.prior_switches = prior_switches(s, index, view, s.form.prior_ticket)
-    let agent = view.agent
-    if !pending_write(s, .Enabled) { s.form.enabled = agent.enabled }
-    if !pending_write(s, .Executable) { update_text(mut s.form, agent, .Executable) }
-    if !pending_write(s, .Name) { update_text(mut s.form, agent, .Name) }
-    let editing = editing_part(s.form)
-    // An undo can match the saved field while the draft still owns a refused value until blur.
-    let restored = s.form.input == .Restored && matches_saved_field(s)
-    let changed = field_changed(s.form) || restored
-    refresh_lists(mut s, view)
-    keep_references(mut s.form, s.servers[index].agent, s.profiles[index])
-    if editing is .Some(.Arguments) | .Some(.Variables) && !changed && !selection_matches(s.form) {
-        end_edit(mut s.form)
-    }
-}
-
-// A later request can own the list before the reply that resolves this error arrives.
 priv fn clear_variable_error(mut form: ProviderForm, ticket: u64) {
     if ticket == NO_WRITE || form.variable_failure_ticket != ticket { return }
     form.variable_failure_ticket = NO_WRITE
@@ -88,98 +36,85 @@ priv fn recheck_variable_warning(mut form: ProviderForm) {
     clear_variable_error(mut form, ticket)
 }
 
-priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Option<str>, profile: ProfileRevision,
-    latest: bool) {
-    // A later request can save a sibling without resolving this deletion.
-    if !latest {
-        let .Some(reason) = error else { return }
-        if save.part == .Variables {
-            let _ = refuse_removals(mut form, save.variables, profile.variables, reason)
-        } else if save.part == .Arguments {
-            refuse_argument_removals(mut form, save.arguments, profile.arguments, reason)
-        }
-        return
+priv fn active_change(s: Settings, part: Part) -> bool {
+    let .Some(i) = index_of(s, s.form.target) else { return false }
+    let .Some(at) = active_save(s, i) else { return false }
+    let call = s.pending[at]
+    if !same_visit(s, call) { return false }
+    let .Provider(save) = call.kind else { return false }
+    let profile = s.profiles[i]
+    match part {
+        .Enabled => save.parts.enabled && profile.enabled <= save.sent_rev,
+        .Name => save.parts.name && profile.name <= save.sent_rev,
+        .Executable => save.parts.path && profile.path <= save.sent_rev,
+        .Arguments => save.parts.arguments,
+        .Variables => save.parts.variables,
     }
-    reconcile_arguments(mut form, save, error, profile)
-    let rows = profile.variables
-    let vars = save.variables.ticket
-    if vars == NO_WRITE { return }
+}
+
+priv fn reconcile_form(mut s: Settings, index: u64) {
+    let agent = s.servers[index].agent
+    let profile = s.profiles[index]
+    if !s.form.changes.enabled && !active_change(s, .Enabled) { s.form.enabled = agent.enabled }
+    if !s.form.changes.path && !active_change(s, .Executable) { s.form.executable = agent.executable.clone() }
+    if !s.form.changes.name && !active_change(s, .Name) { s.form.name = agent.display_name.clone() }
+    let args = sync_arguments(mut s.form, agent.lists.arguments, profile)
+    follow_rows(mut s, .Arguments, args)
+    refresh_argument_warning(mut s.form)
+    let vars = sync_variables(mut s.form, agent.lists.variables, profile, mut s.next_row)
+    follow_rows(mut s, .Variables, vars)
+    recheck_variable_warning(mut s.form)
+    if s.form.editing is .Some(_) && !field_changed(s.form) && !selection_matches(s.form) {
+        end_edit(mut s.form)
+    }
+    refresh_edit(mut s)
+}
+
+priv fn settle_lists(mut form: ProviderForm, save: ProviderSave, error: Option<str>,
+    agent: Agent, profile: ProfileRevision) {
+    if save.parts.arguments { reconcile_arguments(mut form, save, error, profile) }
+    if !save.parts.variables { return }
+    let ticket = save.variables.ticket
+    settle_variables(mut form, save, error, agent, profile)
     if error is .Some(reason) {
-        if save.part != .Variables { return }
-        let unresolved = refuse_removals(mut form, save.variables, rows, reason)
-        if !unresolved && !unresolved_field(form, vars) { return }
-    } else { confirm_removals(mut form, save, rows) }
-    if form.variable_ticket == vars {
-        form.variable_failure_ticket = if error is .Some(_) { vars } else { NO_WRITE }
-        form.lists = form.lists.saved(.Variables, error)
+        let unresolved = refuse_removals(mut form, save.variables, profile.variables, reason)
+        if !unresolved && !unresolved_field(form, ticket) { return }
+        form.variable_failure_ticket = ticket
+        form.lists.variable_failure = .Some(reason.clone())
+    } else {
+        confirm_removals(mut form, save, profile.variables)
+        recheck_variable_warning(mut form)
     }
 }
 
-// A full save can include a newer server row. Keep it out of all field and replacement updates.
-priv fn reply_rows(profile: ProfileRevision, submitted: ProviderSave) -> ProviderSave {
-    let save = submitted.clone()
-    if save.variables.ticket == NO_WRITE { return save }
-    for id in save.variables.ids {
-        // A carried field can settle an earlier warning even when the server now holds newer text.
-        if save.held.contains(id) || row_at(save.variables.carried, id) is .Some(_) { continue }
-        if !row_is_current(profile.variables, profile.retired, save.variables, save.sent_rev, id) {
-            save.held.push(id)
-        }
-    }
-    save
-}
-
-// A refused removal still needs a notice even if an observation has already settled the list.
 priv fn reportable_change(save: ProviderSave, profile: ProfileRevision) -> bool {
     if save.private_rows.is_empty() || !save.variables.removed.is_empty() { return true }
-    for id in save.variables.ids {
-        if save.held.contains(id) { continue }
-        if save.private_rows.contains(id) || has_field_tickets(submitted_edit(save, id).fields) { return true }
-        if row_at(profile.variables, id) is .None { return true }
+    if save.parts.enabled || save.parts.name || save.parts.path || save.parts.arguments { return true }
+    for id in save.variables.edited {
+        if row_is_current(profile.variables, profile.retired, id, save.sent_rev) { return true }
     }
     false
 }
 
-priv fn provider_reply(mut s: Settings, call: Pending, submitted: ProviderSave, result: Outcome) {
+priv fn provider_reply(mut s: Settings, mut out: Vec<Request>, call: Pending, save: ProviderSave, result: Outcome) {
     let .Some(i) = index_of(s, call.target) else { return }
-    let profile = s.profiles[i].clone()
-    if !same_destination(s, i, submitted) { return }
-    let save = reply_rows(profile, submitted)
-    let closed = call.ticket <= s.closed_through
-    let error: Option<str> = if result is .Failed(reason) && (closed || reportable_change(save, profile)) {
-        .Some(report_refusal(mut s, i, call, submitted, reason))
-    } else { .None }
+    if !same_destination(s, i, save) { return }
+    let closed = call.ticket <= s.closed_through || call.visit != s.visit
+    let error: Option<str> = .None
+    if result is .Saved { accept_config(mut s, i, call, save) }
+    else if result is .Failed(reason) && (closed || reportable_change(save, s.profiles[i])) {
+        error = .Some(report_refusal(mut s, i, call, save, reason))
+    }
     let current = s.modal.open && s.modal.page == .Providers && s.form.target == call.target
-    let same = current && s.visit == call.visit
-    let latest = call.ticket > profile.latest_seq
-    if same { remember_draft_masks(mut s.form, submitted, call.masked_rows) }
-    if latest && result is .Saved {
-        accept_config(mut s, i, call, save)
-        if same { confirm_variable_fields(mut s.form, save) }
-    }
-    if submitted.barrier { settle_switches(mut s, i, call.ticket) }
-    if same && error is .Some(message) && save.part == .Variables {
-        failed_variable_fields(mut s, call.ticket, save, message, latest)
-    }
-    if same && !save.private_rows.is_empty() {
-        finish_replacements(mut s.form, save, result is .Saved, s.servers[i].agent, s.profiles[i])
-    }
-    if !current { return }
-    settle_absent_removals(mut s, i)
-    if same && (error is .Some(_) || result is .Saved) {
-        reconcile_lists(mut s.form, save, error, s.profiles[i], latest)
-    }
-    // A refusal must remove the same projected changes that a refresh can display.
-    let previewed = within_visit_limit(save.arguments, s.form.prior_ticket) || save.variables.ticket != NO_WRITE
-    if latest && previewed && error is .Some(_) {
-        keep_later_edits(mut s.form, save, profile)
+    if current {
+        if same_visit(s, call) && (error is .Some(_) || result is .Saved) {
+            remember_draft_masks(mut s.form, save, call.masked_rows)
+            settle_lists(mut s.form, save, error, s.servers[i].agent, s.profiles[i])
+        }
+        settle_absent_removals(mut s, i)
         reconcile_form(mut s, i)
-    } else if result is .Saved {
-        reconcile_form(mut s, i)
-    } else if latest && !pending_write(s, save.part, call.ticket) {
-        let view = visit_snapshot(s, i, s.form.prior_ticket)
-        let agent = view.agent
-        if save.part == .Enabled { s.form.enabled = agent.enabled }
-        if save.part is .Name | .Executable { update_text(mut s.form, agent, save.part) }
     }
+    flush_closed(mut s, mut out, i, call.closing)
+    s.profiles[i].retired.clear()
+    if current { flush_form(mut s, mut out) }
 }

@@ -6,41 +6,9 @@ priv fn retire_missing(mut retired: Vec<u64>, previous: Vec<RowVersion>, current
     }
 }
 
-// Keep a removed ID until neither a pending request nor a queued edit can restore the row.
-priv fn prune_retired(mut profile: ProfileRevision, s: Settings, target: str) {
-    let retained: Vec<u64> = []
-    for id in profile.retired {
-        if references_row(s, target, profile.latest_seq, id) { retained.push(id) }
-    }
-    profile.retired = move retained
-}
-
-priv fn references_row(s: Settings, target: str, last: u64, id: u64) -> bool {
-    for call in s.pending {
-        if call.target != target || call.ticket <= last { continue }
-        let .Provider(save) = call.kind else { continue }
-        if save.arguments.ids.contains(id) || save.variables.ids.contains(id) ||
-            save.arguments.removed.contains(id) || save.variables.removed.contains(id) ||
-            row_at(save.variables.omitted, id) is .Some(_) { return true }
-    }
-    for item in s.deferred {
-        if item.target != target { continue }
-        let edit = item.edit
-        if edit.arguments.ids.contains(id) || edit.variables.ids.contains(id) ||
-            edit.arguments.removed.contains(id) || edit.variables.removed.contains(id) { return true }
-    }
-    false
-}
-
-priv fn may_apply(row: RowVersion, sent_rev: u64, req_seq: u64) -> bool {
-    // A queued edit can predate the reply that created its row. A new server value clears accepted_seq.
-    if row.accepted_seq != NO_WRITE && row.accepted_seq < req_seq { return true }
-    row.confirmed_rev <= sent_rev && row.accepted_seq <= req_seq
-}
-
 priv fn echoed_row(rows: Vec<RowVersion>, id: u64, sent_rev: u64, seq: u64) -> Option<RowVersion> {
     if row_at(rows, id) is .Some(at) {
-        if !may_apply(rows[at], sent_rev, seq) { return .None }
+        if rows[at].confirmed_rev > sent_rev { return .None }
         return .Some(RowVersion { id, confirmed_rev: rows[at].confirmed_rev, accepted_seq: seq })
     }
     .Some(RowVersion { id, confirmed_rev: sent_rev, accepted_seq: seq })
@@ -50,9 +18,9 @@ priv fn argument_echo(s: Settings, target: str, profile: ProfileRevision, text: 
     used: Vec<u64>) -> Option<RowVersion> {
     let found: Option<RowVersion> = .None
     for call in s.pending {
-        if call.target != target || call.ticket <= profile.latest_seq { continue }
+        if call.target != target { continue }
         let .Provider(save) = call.kind else { continue }
-        if save.sent_rev < profile.since || save.arguments.ticket == NO_WRITE { continue }
+        if save.generation != profile.since || save.arguments.ticket == NO_WRITE { continue }
         for i in 0..save.arguments.ids.len() {
             let id = save.arguments.ids[i]
             if save.lists.arguments[i] != text || used.contains(id) || profile.retired.contains(id) { continue }
@@ -70,20 +38,18 @@ priv fn variable_echo(s: Settings, target: str, profile: ProfileRevision,
     let exact: Option<RowVersion> = .None
     let named: Option<RowVersion> = .None
     for call in s.pending {
-        if call.target != target || call.ticket <= profile.latest_seq { continue }
+        if call.target != target { continue }
         let .Provider(save) = call.kind else { continue }
-        if save.sent_rev < profile.since || save.variables.ticket == NO_WRITE { continue }
+        if save.generation != profile.since || save.variables.ticket == NO_WRITE { continue }
         for i in 0..save.variables.ids.len() {
             let id = save.variables.ids[i]
             if previous != NO_WRITE && id != previous { continue }
-            if save.lists.variables[i].name != value.name || profile.retired.contains(id) || save.held.contains(id) {
+            if save.lists.variables[i].name != value.name || profile.retired.contains(id) || !save.variables.edited.contains(id) {
                 continue
             }
-            let version = sent_version(save.variables, id, save.sent_rev, save.variables.ticket)
-            let .Some(row) = echoed_row(profile.variables, id, version.confirmed_rev, version.accepted_seq) else {
+            let .Some(row) = echoed_row(profile.variables, id, save.sent_rev, save.variables.ticket) else {
                 continue
             }
-            // A later edit can share the name without matching the fields the server just confirmed.
             if save.lists.variables[i] == value { exact = .Some(row) }
             else { named = .Some(RowVersion { id, confirmed_rev: profile.confirmed_rev }) }
             break
@@ -97,10 +63,10 @@ priv fn removal_echo(s: Settings, target: str, profile: ProfileRevision,
     incoming: Vec<str>) -> Option<Vec<RowVersion>> {
     let match_rows: Option<Vec<RowVersion>> = .None
     for call in s.pending {
-        if call.target != target || call.ticket <= profile.latest_seq { continue }
+        if call.target != target { continue }
         let .Provider(save) = call.kind else { continue }
         let sent = save.arguments
-        if save.sent_rev < profile.since || sent.removed.is_empty() || save.lists.arguments != incoming { continue }
+        if save.generation != profile.since || sent.removed.is_empty() || save.lists.arguments != incoming { continue }
         let rows: Vec<RowVersion> = []
         for id in sent.ids {
             if profile.retired.contains(id) { break }

@@ -1,6 +1,6 @@
 namespace raktar_ui_settings
 
-priv fn equal_removal(index: u64, latest_first: bool) {
+priv fn equal_removal(index: u64, reply_before_echo: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
@@ -11,14 +11,15 @@ priv fn equal_removal(index: u64, latest_first: bool) {
     activate(mut scene, mut app, "remove-arg-$index")
     submit_field(mut scene, mut app, "arg-0", "last")
     check_single_argument(app, 0, "same")
-    check_single_argument(app, 1, "last")
+    assert app.sent.len() == 1 && waiting_save(app)
+    if reply_before_echo { finish(mut scene, mut app, 0, .Saved) }
     local.agent.lists.arguments = ["same"]
     app.screen.observe([local])
     redraw(mut scene, mut app)
     assert speaks(scene, app, "arg-0", "last")
-    if latest_first { finish(mut scene, mut app, 1, .Saved) }
-    finish(mut scene, mut app, 0, .Saved)
-    if !latest_first { finish(mut scene, mut app, 1, .Saved) }
+    if !reply_before_echo { finish(mut scene, mut app, 0, .Saved) }
+    check_single_argument(app, 1, "last")
+    finish(mut scene, mut app, 1, .Saved)
     activate(mut scene, mut app, "enabled")
     check_single_argument(app, 2, "last")
     assert scene.control(id_of(app, "arg-1")) is .None && speaks(scene, app, "arg-0", "last")
@@ -74,22 +75,18 @@ test "two visits that submit the same name produce one row after both successes"
     submit_field(mut scene, mut app, "name-0", "FIRST")
     click(mut scene, mut app, "basic")
     click(mut scene, mut app, "providers")
-    assert speaks(scene, app, "name-0", "FIRST")
-    // Give the second submission its own row ID even though the pending addition is visible.
-    activate(mut scene, mut app, "remove-var-0")
-    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
-        config.variables.is_empty()
+    assert id_of(app, "name-0").is_none()
     activate(mut scene, mut app, "add-variable")
     submit_field(mut scene, mut app, "name-0", "FIRST")
-    assert app.sent.len() == 3
+    assert app.sent.len() == 1 && waiting_save(app)
     check_single_name(app, 0, "FIRST")
-    check_single_name(app, 2, "FIRST")
     app.screen.observe([unlocked_first()])
     finish(mut scene, mut app, 0, .Saved)
-    finish(mut scene, mut app, 1, .Failed("Removal refused."))
-    finish(mut scene, mut app, 2, .Saved)
+    assert app.sent.len() == 2
+    check_single_name(app, 1, "FIRST")
+    finish(mut scene, mut app, 1, .Saved)
     activate(mut scene, mut app, "enabled")
-    check_single_name(app, 3, "FIRST")
+    check_single_name(app, 2, "FIRST")
     assert scene.control(id_of(app, "name-1")) is .None
 }
 

@@ -27,7 +27,7 @@ priv fn refused_after_restore(rename: bool, compact: bool, how: LeaveVariable, p
         assert scene.focused() == id_of(app, key)
         leave_variable(mut scene, mut app, how)
     }
-    assert app.sent.len() == 1 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 1 && !waiting_save(app)
     assert speaks(scene, app, key, draft) && speaks(scene, app, "variable-error", "Change refused.")
     let first = app.screen.form.variables[1]
     assert owns_field(first.field_tickets, app.sent[0].ticket)
@@ -68,13 +68,13 @@ priv fn refused_twice_after_restore(rename: bool, first: bool, how: LeaveVariabl
     start_direct_overlap(mut scene, mut app, rename)
     let draft = if rename { "RENAMED" } else { "new" }
     restore_before_reply(mut scene, mut app, rename, draft)
-    if !first { private_direct_refusal(mut scene, mut app) }
     first_direct_refusal(mut scene, mut app, rename)
-    if first { private_direct_refusal(mut scene, mut app) }
+    if first { finish(mut scene, mut app, 0, .Saved) }
+    private_direct_refusal(mut scene, mut app)
     assert scene.focused() == id_of(app, maple_text_key(rename))
     leave_variable(mut scene, mut app, how)
     direct_second_draft(scene, app, rename, true)
-    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 2 && !waiting_save(app)
     assert speaks(scene, app, "variable-error", "sensitive")
     let original = if rename { "SECOND" } else { "old" }
     submit_field(mut scene, mut app, maple_text_key(rename), original)

@@ -37,7 +37,8 @@ priv fn refuse_arguments(mut form: ProviderForm, save: ProviderSave, profile: Pr
     let sent = save.arguments
     for row in mut form.arguments {
         if row.field_tickets.value != sent.ticket || !sent.ids.contains(row.id) { continue }
-        if !row_is_current(profile.arguments, profile.retired, sent, save.sent_rev, row.id) { continue }
+        if !row_is_current(profile.arguments, profile.retired, row.id, save.sent_rev) { continue }
+        row.ticket = NO_WRITE
         row.refusal_ticket = sent.ticket
         row.refusal = .Carried(reason.clone())
     }
@@ -53,7 +54,7 @@ priv fn refuse_argument_removals(mut form: ProviderForm, sent: SentRows, rows: V
 priv fn confirm_arguments(mut form: ProviderForm, sent: SentRows, rows: Vec<RowVersion>) {
     form.removed_arguments = unconfirmed_removals(form.removal_actions, form.removed_arguments, sent, rows)
     for row in mut form.arguments {
-        if !sent.argument_edits.contains(row.id) || row.field_tickets.value > sent.ticket { continue }
+        if !sent.edited.contains(row.id) || row.field_tickets.value > sent.ticket { continue }
         let .Some(i) = row_at(rows, row.id) else { continue }
         if rows[i].edited_seq < row.field_tickets.value { continue }
         clear_argument_refusal(mut row)
@@ -64,7 +65,6 @@ priv fn confirm_arguments(mut form: ProviderForm, sent: SentRows, rows: Vec<RowV
 priv fn reconcile_arguments(mut form: ProviderForm, save: ProviderSave, error: Option<str>, profile: ProfileRevision) {
     if save.arguments.ticket == NO_WRITE { return }
     if error is .Some(reason) {
-        if save.part != .Arguments { return }
         refuse_arguments(mut form, save, profile, reason)
     } else { confirm_arguments(mut form, save.arguments, profile.arguments) }
 }

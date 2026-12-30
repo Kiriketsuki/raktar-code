@@ -10,8 +10,8 @@ priv enum FormAction { Switch, AddArgument, RemoveArgument(u64), AddVariable, Re
 
 priv struct ProviderForm {
     target: str = "",
-    prior_ticket: u64 = NO_WRITE,
-    prior_switches: Vec<SwitchOwner> = [],
+    generation: u64 = NO_WRITE,
+    changes: Changes = Changes {},
     name: str = "",
     executable: str = "",
     enabled: bool = false,
@@ -30,8 +30,6 @@ priv struct ProviderForm {
     relabel: Option<u64> = .None,
     relabel_saved: bool = false,
     editing: Option<Field> = .None,
-    detached: Option<DetachedInput> = .None,
-    plain_input: u64 = NO_WRITE,
     input: EditStatus = .Selection,
     text: ui.TextField = ui.TextField {},
     pristine: Option<u64> = .None,
@@ -55,7 +53,7 @@ priv fn invalid_names(s: Settings) -> Vec<u64> {
     let form = s.form
     let reserved = reserved_names(s)
     let input = raktar_view.ProviderLists {}
-    for row in form.lists.variables { input.variables.push(.{ name: provider_text(row.name) }) }
+    for i in 0..form.variables.len() { input.variables.push(.{ name: visible_name(form, i) }) }
     let invalid = input.invalid_names()
     for i in 0..form.lists.variables.len() {
         if form.pristine == .Some(i) || invalid.contains(i) { continue }
@@ -119,28 +117,6 @@ priv fn display_field(s: Settings, field: Field) -> ui.TextField {
     ui.TextField { value: field_value(s.form, field) }
 }
 
-priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str) {
-    match field {
-        .DisplayName => { form.name = text.clone() },
-        .Executable => { form.executable = text.clone() },
-        .Argument(i) => { form.lists.arguments[i] = text.clone() },
-        .Name(i) => {
-            // Keep the cursor in the raw text buffer and compare names as the server does.
-            form.lists.variables[i].name = provider_text(text)
-            if form.pristine == .Some(i) { form.pristine = .None }
-        },
-        .Value(i) => {
-            // The editor owns temporary text. Keep a protected draft in place to compare a retry at commit.
-            let item = form.lists.variables[i]
-            if !item.sensitive && !masked_draft(form.variables[i]) {
-                form.lists.variables[i] = item.replace_value(text)
-            }
-            if form.pristine == .Some(i) { form.pristine = .None }
-        },
-        .Search => {},
-    }
-}
-
 priv fn begin_field(mut s: Settings, field: Field) {
     let value = field_value(s.form, field)
     s.form.text = ui.TextField { value: move value }
@@ -177,7 +153,8 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
     if s.form.text.apply_change(input) is .Pass { return }
     let text = s.form.text.value.clone()
     if text == previous { return }
-    s.form.apply_value(field, text)
+    if field is .Name(i) && s.form.pristine == .Some(i) { s.form.pristine = .None }
+    if field is .Value(i) && s.form.pristine == .Some(i) { s.form.pristine = .None }
     s.form.input = .Changed
     refresh_edit(mut s)
 }
@@ -188,8 +165,6 @@ priv fn field_changed(form: ProviderForm) -> bool {
 
 priv fn end_edit(mut form: ProviderForm) {
     form.editing = .None
-    form.detached = .None
-    form.plain_input = NO_WRITE
     form.text = ui.TextField {}
     form.input = .Selection
 }
@@ -202,77 +177,6 @@ priv fn selection_matches(form: ProviderForm) -> bool {
     if field is .Value(i) && locked_ticket(form.variables[i]) != NO_WRITE { return !field_changed(form) }
     if field is .Name(_) { return provider_text(form.text.value) == field_value(form, field) }
     form.text.value == field_value(form, field)
-}
-
-// A selection or an undo while a submission is pending keeps its field ticket.
-priv fn commit_list_text(mut form: ProviderForm, changed: bool) {
-    if !changed && form.editing is .Some(.Argument(i)) { undo_argument(mut form, i) }
-    if form.editing is .Some(.Name(i)) {
-        if !changed && (form.variables[i].retrying || form.variables[i].failed_fields.name == NO_WRITE) { return }
-        form.variables[i].field_tickets.name = NO_WRITE
-        form.variables[i].failed_fields.name = NO_WRITE
-        if !changed { release_refusal(mut form, i) }
-    }
-    if form.editing is .Some(.Value(i)) {
-        let item = form.lists.variables[i]
-        let row = form.variables[i]
-        let keep = !changed && (row.retrying || row.failed_fields.value == NO_WRITE)
-        let sensitive = item.sensitive
-        let retry = changed && masked_draft(row) && item.value == form.text.value
-        let replacement = row.origin == .Replacement
-        let returned = form.plain_input == row.id && !row.reference
-        if !sensitive || changed { form.lists.variables[i] = item.replace_value(form.text.value) }
-        if keep { return }
-        if !sensitive && !replacement {
-            form.variables[i].origin = if retry { .ReturnedPlain } else { .Inherited }
-        } else if sensitive && changed {
-            form.variables[i].origin = if form.text.value.is_empty() { .Inherited } else { .Replacement }
-            if returned {
-                form.lists.variables[i].sensitive = false
-                form.variables[i].origin = .ReturnedPlain
-            }
-        }
-        release_value_ticket(mut form, i)
-        if !changed { release_refusal(mut form, i) }
-    }
-}
-
-priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
-    if !s.form.text.marked_line.is_empty() { return }
-    refresh_edit(mut s)
-    let changed = field_changed(s.form)
-    if s.form.detached is .Some(_) { finish_detached(mut s, changed) }
-    if changed || (s.form.input == .Restored && matches_saved_field(s)) {
-        commit_list_text(mut s.form, changed)
-    }
-    if !changed {
-        if s.form.editing is .Some(_) { end_edit(mut s.form) }
-        // A refresh can close the editor that blocked other changes to the list.
-        if s.form.variables_blocked { write_variables(mut s, mut out) }
-        return
-    }
-    let .Some(field) = s.form.editing else { return }
-    end_edit(mut s.form)
-    match field {
-        .DisplayName => write_agent(mut s, mut out, .Name),
-        .Executable => write_agent(mut s, mut out, .Executable),
-        .Argument(i) => {
-            s.form.arguments[i].dirty = true
-            write_agent(mut s, mut out, .Arguments)
-        },
-        .Name(i) => {
-            use_replacement(mut s.form, i)
-            s.form.variables[i].name_changed = true
-            s.form.variables[i].dirty = true
-            write_variables(mut s, mut out)
-        },
-        .Value(i) => {
-            s.form.variables[i].value_changed = true
-            s.form.variables[i].dirty = true
-            write_variables(mut s, mut out)
-        },
-        .Search => {},
-    }
 }
 
 priv fn form_action(mut s: Settings, mut out: Vec<Request>, action: FormAction) {
@@ -340,46 +244,8 @@ priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: 
     write_variables(mut s, mut out)
 }
 
-priv fn plain_source(s: Settings, index: u64, id: u64) -> Option<str> {
-    let base = provider_base(s, index, .Variables)
-    let position = if base.variables.ticket == NO_WRITE { row_at(s.profiles[index].variables, id) }
-        else { submitted_index(base.variables.ids, id) }
-    let .Some(at) = position else { return .None }
-    let item = base.lists.variables[at]
-    if item.sensitive || item.redacted { return .None }
-    .Some(item.value.clone())
-}
-
-// A name or flag ticket does not own the text. Resolve untouched text from the last eligible plain save.
-priv fn inherit_plain_text(s: Settings, index: u64, mut save: ProviderSave) {
-    for (id, edit) in save.variable_edits {
-        if edit.choice != .Inherited { continue }
-        let .Some(i) = submitted_index(save.variables.ids, id) else { continue }
-        if save.lists.variables[i].sensitive || save.lists.variables[i].redacted { continue }
-        if plain_source(s, index, id) is .Some(text) { save.lists.variables[i].value = text.clone() }
-    }
-}
-
-priv fn restore_plain_value(mut s: Settings, i: u64) {
-    let row = s.form.variables[i]
-    if (!(row.refusal is .Held(_)) || row.dirty) && prior_switch(s.form, row.id) == NO_WRITE { return }
-    if row.value_changed || row.origin == .Replacement || row.reference { return }
-    if !s.variable_sensitive(i) || s.form.relabel == .Some(i) { return }
-    if retains_refused_value(row) { return }
-    let .Some(index) = index_of(s, s.form.target) else { return }
-    // The original edit or a sibling can confirm a new value while the refused flag stays on.
-    let .Some(text) = plain_source(s, index, row.id) else { return }
-    let refused = row.failed_fields.value != NO_WRITE
-    s.form.lists.variables[i].value = move text
-    if refused {
-        release_value_ticket(mut s.form, i)
-        release_refusal(mut s.form, i)
-    }
-}
-
 priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: u64) {
     if !can_relabel(s.form, index) { return }
-    restore_plain_value(mut s, index)
     use_replacement(mut s.form, index)
     s.form.variables[index].replacement = PrivateSubmission {}
     let sensitive = s.variable_sensitive(index)

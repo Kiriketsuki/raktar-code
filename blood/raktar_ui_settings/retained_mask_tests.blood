@@ -1,17 +1,21 @@
 namespace raktar_ui_settings
 
 priv fn refuse_returned_text(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, path: ReturnPath) {
-    let _ = start_projection(mut scene, mut app, .Direct)
+    visit_two_servers(mut scene, mut app)
     revisit(mut scene, mut app, path)
+    let sent = app.sent.len()
     submit_field(mut scene, mut app, "value-0", "FRESH")
-    let sent = release_returned(mut scene, mut app, 0, false)
+    submit_field(mut scene, mut app, "name-1", "9BAD")
+    set_maple_flag(mut scene, mut app, 0)
+    set_maple_flag(mut scene, mut app, 0)
     check_carried_pair(app, sent, "FRESH", "cloud")
     let _ = app.screen.announcements()
     finish(mut scene, mut app, sent, .Failed("Rejected FRESH."))
     check_delimited_notice(mut app, "Rejected FRESH.", true)
     exact_list_warning(scene, app, PRIVATE_REFUSAL)
     dismiss_one(mut scene, mut app)
-    assert speaks(scene, app, "value-0", "FRESH")
+    submit_field(mut scene, mut app, "name-1", "LILY")
+    assert app.sent.len() == sent + 1 && speaks(scene, app, "value-0", "FRESH")
 }
 
 priv fn carry_refused_text(path: ReturnPath, closed: bool, quoted: bool, commit: bool) {

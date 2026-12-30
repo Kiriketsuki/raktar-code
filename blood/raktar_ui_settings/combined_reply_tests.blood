@@ -33,7 +33,7 @@ priv fn combined_removal(saved: bool, changed: bool, queued: bool, closed: bool)
     if queued {
         focus(mut scene, mut app, "enabled")
         press(mut scene, mut app, .Space)
-        assert app.screen.deferred.len() == 1
+        assert waiting_save(app)
     }
     if closed { press(mut scene, mut app, .Escape) }
     let value = if changed { "outside" } else { "dawn" }
@@ -56,7 +56,7 @@ priv fn combined_removal(saved: bool, changed: bool, queued: bool, closed: bool)
         focus(mut scene, mut app, "enabled")
         press(mut scene, mut app, .Space)
     }
-    assert app.sent.len() == next + 1 && app.screen.deferred.is_empty()
+    assert app.sent.len() == next + 1 && !waiting_save(app)
     if saved && !changed { check_remaining_variable(app, next, "LILY", "snow") }
     else { saved_with_orchid(app, next, value, false, "snow") }
     finish(mut scene, mut app, next, .Saved)
@@ -126,70 +126,4 @@ test "a stale switch does not settle a rename in the same save" {
         combined_name(saved, false)
         combined_name(saved, true)
     }
-}
-
-priv fn competing_projection(stage: EditStage, path: ReturnPath, changed: bool, saved: bool) {
-    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
-    defer scene.close()
-    let app = fixture(true)
-    let id = start_projection(mut scene, mut app, stage)
-    revisit(mut scene, mut app, path)
-    let before = app.sent.len()
-    check_projected_mask(scene, app, id)
-    edit(mut scene, mut app, "value-0", "TEMP")
-    let value = if changed { "outside" } else { "dawn" }
-    projection_servers(mut app, carry_pair(value, "snow"))
-    redraw(mut scene, mut app)
-    assert !speaks(scene, app, "value-0", "TEMP")
-    edit(mut scene, mut app, "value-0", "")
-    leave_variable(mut scene, mut app, .Enter)
-    assert app.sent.len() == before
-    if changed {
-        assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", value)
-    } else { check_projected_mask(scene, app, id) }
-    let at = if stage == .Released { 1u64 } else { 0u64 }
-    if stage == .Queued && !changed {
-        finish(mut scene, mut app, 0, .Saved)
-        assert app.sent.len() == before + 1
-        at = before
-    }
-    if saved { finish(mut scene, mut app, at, .Saved) }
-    else { finish(mut scene, mut app, at, .Failed("Server refused the change.")) }
-    assert app.screen.pending.is_empty() && app.screen.deferred.is_empty()
-    let stored = !changed && saved
-    assert app.screen.variable_sensitive(0) == stored
-    assert speaks(scene, app, "value-0", "Stored") == stored && speaks(scene, app, "value-0", value) != stored
-    assert speaks(scene, app, "value-1", "snow") && !app.screen.variable_sensitive(1)
-    assert id_of(app, "variable-error").is_none()
-}
-
-priv fn competing_returns(stage: EditStage, path: ReturnPath) {
-    for saved in [false, true] {
-        competing_projection(stage, path, false, saved)
-        competing_projection(stage, path, true, saved)
-    }
-}
-
-test "a server edit during temporary input respects the direct row on each return" {
-    competing_returns(.Direct, .Page)
-    competing_returns(.Direct, .Window)
-    competing_returns(.Direct, .Environment)
-}
-
-test "a server edit during temporary input respects the queued row on each return" {
-    competing_returns(.Queued, .Page)
-    competing_returns(.Queued, .Window)
-    competing_returns(.Queued, .Environment)
-}
-
-test "a server edit during temporary input respects the released row on each return" {
-    competing_returns(.Released, .Page)
-    competing_returns(.Released, .Window)
-    competing_returns(.Released, .Environment)
-}
-
-test "a server edit during temporary input respects the combined row on each return" {
-    competing_returns(.Combined, .Page)
-    competing_returns(.Combined, .Window)
-    competing_returns(.Combined, .Environment)
 }

@@ -43,7 +43,7 @@ priv fn follow_rows(mut s: Settings, part: Part, positions: Vec<Option<u64>>) {
         return
     }
     // A stored name can lock during typing. Enter must not press a nearby button.
-    if field is .Name(_) && s.form.lists.variables[at].redacted {
+    if field is .Name(_) && !can_relabel(s.form, at) {
         if key == "name-$index" { s.request_focus("value-$at") }
         end_edit(mut s.form)
         return
@@ -56,16 +56,18 @@ priv fn follow_rows(mut s: Settings, part: Part, positions: Vec<Option<u64>>) {
     }
 }
 
-priv fn refresh_lists(mut s: Settings, view: ProviderSnapshot) {
-    if s.form.detached is .Some(input) && (row_at(view.profile.arguments, input.id) is .Some(_) ||
-        row_at(view.profile.variables, input.id) is .Some(_)) {
-        s.form.detached = .None
+priv fn field_identity(form: ProviderForm, field: Field) -> u64 {
+    match field {
+        .Argument(i) if i < form.arguments.len() => form.arguments[i].id,
+        .Name(i) | .Value(i) => if i < form.variables.len() { form.variables[i].id } else { NO_WRITE },
+        _ => NO_WRITE,
     }
-    let args = sync_arguments(mut s.form, view.agent.lists.arguments, view.profile)
-    follow_rows(mut s, .Arguments, args)
-    refresh_argument_warning(mut s.form)
-    let vars = sync_variables(mut s.form, view.agent.lists.variables, view.profile, mut s.next_row)
-    track_carried_variables(mut s.form.variables, view.variables, s.form.prior_ticket)
-    follow_rows(mut s, .Variables, vars)
-    recheck_variable_warning(mut s.form)
+}
+
+priv fn action_identity(form: ProviderForm, action: Action) -> u64 {
+    match action {
+        .Provider(.RemoveArgument(i)) => field_identity(form, .Argument(i)),
+        .Provider(.Sensitive(i)) | .Provider(.RemoveVariable(i)) => field_identity(form, .Value(i)),
+        _ => NO_WRITE,
+    }
 }

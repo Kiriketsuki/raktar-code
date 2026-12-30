@@ -93,7 +93,7 @@ priv fn undo_during_reply(field: UndoField, other: OtherReply, leave: LeaveVaria
     assert scene.focused() == id_of(app, key) && speaks(scene, app, key, text)
     assert app.screen.form.input == .Restored
     leave_variable(mut scene, mut app, leave)
-    assert app.sent.len() == request + 1 && app.screen.deferred.is_empty()
+    assert app.sent.len() == request + 1 && !waiting_save(app)
     let warning = if field == .Argument { "argument-error" } else { "variable-error" }
     assert id_of(app, warning).is_none() && speaks(scene, app, key, text)
     next_sibling(mut scene, mut app, field)

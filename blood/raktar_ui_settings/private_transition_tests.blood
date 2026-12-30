@@ -25,7 +25,7 @@ priv fn check_plain_refresh(scene: ui.Scene<SettingsEvent>, app: Fixture) {
         assert !speaks(scene, app, "value-0", text) && !app.screen.form.lists.variables[0].value.contains(text)
         assert !app.screen.form.text.value.contains(text)
     }
-    assert app.screen.deferred.is_empty() && app.sent.len() == 1
+    assert !waiting_save(app) && app.sent.len() == 1
 }
 
 priv fn plain_after_undo(saved: bool, erase: bool, compact: bool) {
@@ -122,7 +122,7 @@ priv fn retype_pending(how: LeaveVariable, saved: bool, compact: bool) {
     edit(mut scene, mut app, "value-0", "first-private")
     assert !field_changed(app.screen.form) && !can_relabel(app.screen.form, 0)
     leave_variable(mut scene, mut app, how)
-    assert app.sent.len() == 1 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 1 && !waiting_save(app)
     if saved { finish(mut scene, mut app, 0, .Saved) }
     else { finish(mut scene, mut app, 0, .Failed("Rejected first-private.")) }
     assert app.sent.len() == 1 && app.screen.form.variables[0].replacement.ticket == NO_WRITE
@@ -163,7 +163,7 @@ priv fn retype_after_echo(early: bool, how: LeaveVariable) {
     assert speaks(scene, app, "value-0", "Stored") && !can_relabel(app.screen.form, 0)
     edit(mut scene, mut app, "value-0", "first-private")
     leave_variable(mut scene, mut app, how)
-    assert app.sent.len() == 1 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 1 && !waiting_save(app)
     finish(mut scene, mut app, 0, .Saved)
     assert app.sent.len() == 1 && app.screen.form.lists.variables[0].value.is_empty()
     masked_first(scene, app)
@@ -187,7 +187,7 @@ priv fn retype_queued(different: bool, release: bool) {
     providers(mut scene, mut app)
     submit_field(mut scene, mut app, "value-0", "first-private")
     submit_field(mut scene, mut app, "value-0", "next-private")
-    assert app.sent.len() == 1 && app.screen.deferred.len() == 1
+    assert app.sent.len() == 1 && waiting_save(app)
     erase_temporary(mut scene, mut app, .Tab)
     if release { finish(mut scene, mut app, 0, .Saved) }
     let text = if different { "different-private" } else { "next-private" }
@@ -199,7 +199,7 @@ priv fn retype_queued(different: bool, release: bool) {
         private_first_request(app, 2, text)
         finish(mut scene, mut app, 2, .Saved)
     } else { assert app.sent.len() == 2 }
-    assert app.screen.deferred.is_empty() && speaks(scene, app, "value-0", "Stored")
+    assert !waiting_save(app) && speaks(scene, app, "value-0", "Stored")
     assert !speaks(scene, app, "value-0", text)
 }
 

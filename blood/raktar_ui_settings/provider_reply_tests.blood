@@ -70,18 +70,19 @@ test "accepting an entire provider request confirms its arguments and plain vari
     edit(mut scene, mut app, "value-0", "west")
     press(mut scene, mut app, .Enter)
     submit_path(mut scene, mut app, "new-path")
-    assert provider_config(app, 2).body is .SaveProviderConfig { config } &&
-        config.arguments == ["after"] && config.variables[0].value == .Some("west")
-    finish(mut scene, mut app, 1, .Failed("First variable request."))
-    finish(mut scene, mut app, 2, .Saved)
-    finish(mut scene, mut app, 0, .Failed("First argument request."))
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.executable == "new-path" && config.arguments == ["after"] && config.variables[0].value == .Some("west")
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Failed("Duplicate argument reply."))
     assert scene.rect_of(id_of(app, "variable-error")) is .None
     assert scene.rect_of(id_of(app, "argument-error")) is .None
     click(mut scene, mut app, "basic")
     click(mut scene, mut app, "providers")
     assert speaks(scene, app, "arg-0", "after") && speaks(scene, app, "value-0", "west")
     activate(mut scene, mut app, "enabled")
-    assert provider_config(app, 3).body is .SaveProviderConfig { config } &&
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } &&
         config.arguments == ["after"] && config.variables[0].value == .Some("west")
 }
 
@@ -145,12 +146,13 @@ test "a save from an earlier visit joins a blank variable row without replacing 
     press(mut scene, mut app, .Enter)
     edit(mut scene, mut app, "value-0", "private-replacement")
     press(mut scene, mut app, .Enter)
-    assert app.sent.len() == 2
+    assert app.sent.len() == 1
     click(mut scene, mut app, "basic")
     click(mut scene, mut app, "providers")
     activate(mut scene, mut app, "add-variable")
-    finish(mut scene, mut app, 1, .Saved)
     finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Saved)
     deliver(mut scene, mut app, .Commit { text: "SECOND" })
     press(mut scene, mut app, .Enter)
     assert app.sent.len() == 3
@@ -164,23 +166,25 @@ priv fn check_accepted_switch(first_reply: bool) {
     providers(mut scene, mut app)
     submit_path(mut scene, mut app, "winner")
     click(mut scene, mut app, "enabled")
+    assert app.sent.len() == 1 && app.screen.form.changes.enabled
+    if first_reply { finish(mut scene, mut app, 0, .Failed("Refused earlier path.")) }
+    else { finish(mut scene, mut app, 0, .Saved) }
+    let expected = if first_reply { "agent" } else { "winner" }
     assert app.sent.len() == 2
     assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
-        !config.enabled && config.executable == "winner"
-    if first_reply { finish(mut scene, mut app, 0, .Failed("Refused earlier path.")) }
+        !config.enabled && config.executable == expected
     finish(mut scene, mut app, 1, .Saved)
-    if !first_reply { finish(mut scene, mut app, 0, .Failed("Refused earlier path.")) }
     activate(mut scene, mut app, "add-argument")
     assert provider_config(app, 2).body is .SaveProviderConfig { config } &&
-        !config.enabled && config.executable == "winner"
-    assert speaks(scene, app, "executable", "winner")
+        !config.enabled && config.executable == expected
+    assert speaks(scene, app, "executable", expected)
 }
 
-test "a full provider save confirms an executable before its own refusal" {
+test "a switch uses the confirmed executable after success" {
     check_accepted_switch(false)
 }
 
-test "a full provider save confirms an executable after its own refusal" {
+test "a switch uses the restored executable after a refusal" {
     check_accepted_switch(true)
 }
 

@@ -12,6 +12,8 @@ test "the first of two equal argument occurrences keeps its launch position acro
     submit_field(mut scene, mut app, "arg-0", "changed")
     local.agent.lists.arguments = ["same", "same"]
     app.screen.observe([local])
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     finish(mut scene, mut app, 1, .Saved)
     finish(mut scene, mut app, 0, .Saved)
     activate(mut scene, mut app, "enabled")

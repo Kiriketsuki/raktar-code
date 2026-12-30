@@ -126,14 +126,12 @@ test "a queued argument removal follows its queued addition even before that row
     activate(mut scene, mut app, "remove-arg-0")
     assert app.sent.len() == 1
     finish(mut scene, mut app, 0, .Saved)
-    check_single_argument(app, 1, "")
-    finish(mut scene, mut app, 1, .Saved)
-    assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config } &&
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
         config.arguments.is_empty()
-    finish(mut scene, mut app, 2, .Saved)
+    finish(mut scene, mut app, 1, .Saved)
     activate(mut scene, mut app, "enabled")
-    assert provider_config(app, 3).body is .SaveProviderConfig { config: later } && later.arguments.is_empty()
-    check_reference(app, 3, "old")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config: later } && later.arguments.is_empty()
+    check_reference(app, 2, "old")
 }
 
 test "a queued variable removal follows its queued addition across a profile echo" {
@@ -150,11 +148,9 @@ test "a queued variable removal follows its queued addition across a profile ech
     assert app.sent.len() == 1
     observe_first(mut scene, mut app)
     finish(mut scene, mut app, 0, .Saved)
-    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
-        config.variables.len() == 2 && config.variables[1].name == "TEMP"
+    assert app.sent.len() == 2
+    check_single_name(app, 1, "FIRST")
     finish(mut scene, mut app, 1, .Saved)
-    check_single_name(app, 2, "FIRST")
-    finish(mut scene, mut app, 2, .Saved)
     assert scene.control(id_of(app, "name-1")) is .None && speaks(scene, app, "value-0", "Stored")
 }
 
@@ -168,14 +164,15 @@ test "an echo of a deferred switch does not swallow a second queued switch" {
     activate(mut scene, mut app, "enabled")
     activate(mut scene, mut app, "enabled")
     assert app.sent.len() == 1
-    finish(mut scene, mut app, 0, .Saved)
-    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } && !config.enabled
     let local = variable_pair()
     local.agent.enabled = false
     app.screen.observe([local])
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } && config.enabled
+    check_reference(app, 1, "old")
     finish(mut scene, mut app, 1, .Saved)
-    assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config: next } && next.enabled
-    check_reference(app, 2, "old")
+    assert app.sent.len() == 2
 }
 
 test "another server cannot release the local queue before the matching reply" {

@@ -29,7 +29,7 @@ priv fn adjacent_maple_name(early: bool, queued: bool, how: LeaveVariable, compa
     active_maple_name(scene, app)
     if queued {
         leave_variable(mut scene, mut app, how)
-        assert app.sent.len() == 2 && app.screen.deferred.len() == 1
+        assert app.sent.len() == 2 && waiting_save(app)
     }
     if early { finish(mut scene, mut app, 1, .Saved) }
     if !queued {
@@ -169,7 +169,7 @@ priv fn second_private_edit(order: PrivateExit, how: LeaveVariable, compact: boo
     if order == .ReplyFirst { finish(mut scene, mut app, 1, .Saved) }
     echo_private_maple(mut scene, mut app)
     if order == .AfterEcho { leave_variable(mut scene, mut app, how) }
-    if queued { assert app.sent.len() == 2 && app.screen.deferred.len() == 1 }
+    if queued { assert app.sent.len() == 2 && waiting_save(app) }
     if order != .ReplyFirst { finish(mut scene, mut app, 1, .Saved) }
     if !queued {
         assert app.sent.len() == 2 && scene.focused() == id_of(app, "value-1")
@@ -177,7 +177,7 @@ priv fn second_private_edit(order: PrivateExit, how: LeaveVariable, compact: boo
         leave_variable(mut scene, mut app, how)
     }
     private_maple_request(app, 2, next)
-    assert app.screen.deferred.is_empty() && !speaks(scene, app, "value-1", next)
+    assert !waiting_save(app) && !speaks(scene, app, "value-1", next)
     finish(mut scene, mut app, 2, .Saved)
     focus(mut scene, mut app, "value-0")
     assert app.sent.len() == 3 && speaks(scene, app, "value-1", "Stored")
@@ -217,7 +217,7 @@ priv fn unchanged_private_maple(how: LeaveVariable) {
     edit(mut scene, mut app, "value-1", "second-private")
     edit(mut scene, mut app, "value-1", "first-private")
     leave_variable(mut scene, mut app, how)
-    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 2 && !waiting_save(app)
     assert app.screen.form.variables[1].replacement.ticket == app.sent[1].ticket
     masked_maple(scene, app)
     finish(mut scene, mut app, 1, .Saved)

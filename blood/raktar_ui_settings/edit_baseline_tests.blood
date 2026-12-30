@@ -35,10 +35,11 @@ priv fn reverted_maple(rename: bool, newest: bool, compact: bool, how: LeaveVari
     if rename { assert first.name == ticket }
     else { assert first.value == ticket }
     submit_field(mut scene, mut app, maple_text_key(!rename), maple_draft(!rename))
-    maple_request(app, 1, true, "LARCH", "manual-Y", "original-X")
-    if newest { finish(mut scene, mut app, 1, .Failed("Second refused.")) }
+    assert app.sent.len() == 1 && app.screen.form.changes.variables
     finish(mut scene, mut app, 0, .Failed("First refused."))
-    if !newest { finish(mut scene, mut app, 1, .Failed("Second refused.")) }
+    maple_request(app, 1, true, "LARCH", "manual-Y", "original-X")
+    if newest { finish(mut scene, mut app, 0, .Saved) }
+    finish(mut scene, mut app, 1, .Failed("Second refused."))
     let failed = app.screen.form.variables[1].failed_fields
     if rename { assert failed.name == ticket && failed.value == app.sent[1].ticket }
     else { assert failed.value == ticket && failed.name == app.sent[1].ticket }
@@ -135,8 +136,8 @@ priv fn reverse_retry(rename: bool, before_exit: bool, echo: bool, how: LeaveVar
     assert app.sent.len() == 2 && scene.focused() == id_of(app, key)
     assert speaks(scene, app, key, maple_original(rename))
     leave_variable(mut scene, mut app, how)
-    maple_request(app, 2, true, "MAPLE", "original-Y", "original-X")
     if !before_exit { finish(mut scene, mut app, 1, .Saved) }
+    maple_request(app, 2, true, "MAPLE", "original-Y", "original-X")
     finish(mut scene, mut app, 2, .Saved)
     assert app.sent.len() == 3 && id_of(app, "variable-error").is_none()
     submit_field(mut scene, mut app, "value-0", "local-X")
@@ -174,21 +175,18 @@ priv fn reverse_queued_retry(rename: bool, how: LeaveVariable) {
     let key = maple_text_key(rename)
     let queued = if rename { "CEDAR" } else { "queued-Y" }
     submit_field(mut scene, mut app, key, queued)
-    assert app.sent.len() == 2 && app.screen.deferred.len() == 1
+    assert app.sent.len() == 2 && waiting_save(app)
     edit(mut scene, mut app, key, "TEMP")
     edit(mut scene, mut app, key, queued)
     leave_variable(mut scene, mut app, how)
-    assert app.screen.deferred.len() == 1
+    assert waiting_save(app)
     edit(mut scene, mut app, key, maple_original(rename))
     leave_variable(mut scene, mut app, how)
-    assert app.sent.len() == 2 && app.screen.deferred.len() == 2
+    assert app.sent.len() == 2 && waiting_save(app)
     finish(mut scene, mut app, 1, .Failed("Switch refused."))
-    if rename { maple_request(app, 2, true, "CEDAR", "original-Y", "original-X") }
-    else { maple_request(app, 2, true, "MAPLE", "queued-Y", "original-X") }
+    maple_request(app, 2, true, "MAPLE", "original-Y", "original-X")
     finish(mut scene, mut app, 2, .Saved)
-    maple_request(app, 3, true, "MAPLE", "original-Y", "original-X")
-    finish(mut scene, mut app, 3, .Saved)
-    assert app.sent.len() == 4 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 3 && app.screen.pending.is_empty()
 }
 
 test "a second queued plain edit compares with the retry ahead of it" {
@@ -211,10 +209,11 @@ priv fn confirmed_while_typing(rename: bool, carried: bool) {
         focus(mut scene, mut app, "enabled")
         press(mut scene, mut app, .Space)
     }
-    let count = app.sent.len()
+    assert app.sent.len() == 1
     edit(mut scene, mut app, key, "TEMP")
-    finish(mut scene, mut app, count - 1, .Saved)
-    if carried { finish(mut scene, mut app, 0, .Failed("Earlier refusal.")) }
+    finish(mut scene, mut app, 0, .Saved)
+    if carried { finish(mut scene, mut app, 1, .Saved) }
+    let count = app.sent.len()
     assert scene.focused() == id_of(app, key) && speaks(scene, app, key, "TEMP")
     edit(mut scene, mut app, key, maple_draft(rename))
     press(mut scene, mut app, .Enter)

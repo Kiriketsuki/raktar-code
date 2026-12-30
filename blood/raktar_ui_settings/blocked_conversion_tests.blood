@@ -12,7 +12,7 @@ priv fn block_second(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
 
 priv fn restore_second(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, order: StoredUpdate) {
     let count = app.sent.len()
-    assert app.screen.deferred.is_empty() && app.screen.form.variables_blocked
+    assert !waiting_save(app) && app.screen.form.variables_blocked
     if order == .BeforeCorrection { finish(mut scene, mut app, 0, .Saved) }
     submit_field(mut scene, mut app, "name-1", "SECOND")
     assert !app.screen.form.variables_blocked
@@ -24,7 +24,7 @@ priv fn restore_second(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, ord
         assert app.sent.len() == count
         finish(mut scene, mut app, 0, .Saved)
     }
-    assert app.screen.deferred.is_empty()
+    assert !waiting_save(app)
 }
 
 priv fn block_after_revisit(order: StoredUpdate, sibling: bool, path: ReturnPath) {
@@ -108,7 +108,7 @@ priv fn convert_blocked(order: StoredUpdate, stored: bool, text: str) {
     converted_pair(app, 1, text)
     plain_first_field(scene, app, text)
     finish(mut scene, mut app, 1, .Saved)
-    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 2 && !waiting_save(app)
     revisit(mut scene, mut app, .Window)
     plain_first_field(scene, app, text)
     focus(mut scene, mut app, "enabled")
@@ -173,10 +173,10 @@ priv fn cancel_blocked_input(stored: bool, text: str, early: bool) {
     assert app.screen.form.variables_blocked && app.sent.len() == 1
     if early { echo_stored_pair(mut scene, mut app) }
     submit_field(mut scene, mut app, "value-0", text)
-    assert app.screen.deferred.is_empty() && !can_relabel(app.screen.form, 0)
+    assert !waiting_save(app) && !can_relabel(app.screen.form, 0)
     masked_first(scene, app)
     submit_field(mut scene, mut app, "name-1", "SECOND")
-    assert app.screen.deferred.is_empty() && app.sent.len() == 1
+    assert !waiting_save(app) && app.sent.len() == 1
     finish(mut scene, mut app, 0, .Saved)
     assert app.sent.len() == 1 && speaks(scene, app, "value-0", "Stored")
     submit_field(mut scene, mut app, "value-1", "later")

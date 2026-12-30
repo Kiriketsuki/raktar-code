@@ -4,7 +4,6 @@ namespace raktar_ui_settings
 priv fn replacement(form: ProviderForm) -> Option<u64> {
     let .Some(.Value(i)) = form.editing else { return .None }
     if i >= form.lists.variables.len() || !field_changed(form) { return .None }
-    if form.plain_input == form.variables[i].id { return .None }
     if !form.lists.variables[i].sensitive || form.text.value.is_empty() { return .None }
     .Some(i)
 }
@@ -53,45 +52,6 @@ priv fn restore_refused_value(mut form: ProviderForm, i: u64, agent: Agent, prof
     form.lists.variables[i].value = stored.value.clone()
     form.lists.variables[i].redacted = stored.redacted
     if stored.redacted { form.lists.variables[i].sensitive = true }
-}
-
-priv fn owns_replacement(s: Settings, ticket: u64, id: u64) -> bool {
-    for call in s.pending {
-        if call.ticket == ticket && call.kind is .Provider(save) { return save.private_rows.contains(id) }
-    }
-    for item in s.deferred {
-        if item.ticket == ticket {
-            return item.edit.private_rows.contains(id) || submitted_edit(item.edit, id).choice == .Replacement
-        }
-    }
-    false
-}
-
-// A newer observation can discard a queued write or supersede its reply without applying it.
-priv fn release_finished_replacements(mut s: Settings) {
-    defer refresh_edit(mut s)
-    let changed = false
-    for i in 0..s.form.variables.len() {
-        let row = s.form.variables[i]
-        let ticket = row.replacement.ticket
-        if ticket == NO_WRITE || owns_replacement(s, ticket, row.id) { continue }
-        let latest = row.ticket == ticket && locked_ticket(row) == ticket
-        let failed = row.failed_fields
-        let retain = retains_refused_value(row)
-        s.form.variables[i].replacement = PrivateSubmission {}
-        if !latest { continue }
-        if s.form.relabel == .Some(i) {
-            s.form.relabel = .None
-            s.form.relabel_saved = false
-        }
-        s.form.variables[i].ticket = NO_WRITE
-        s.form.variables[i].origin = .Inherited
-        s.form.variables[i].field_tickets = failed
-        s.form.variables[i].retrying = false
-        if !retain { s.form.lists.variables[i].value = "" }
-        changed = true
-    }
-    if changed && index_of(s, s.form.target) is .Some(index) { reconcile_form(mut s, index) }
 }
 
 priv fn finish_relabel<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool {

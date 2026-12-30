@@ -157,7 +157,6 @@ pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
     if next == s.servers { return }
     let before = binding_targets(s)
     let editing = selected_server(s)
-    let known = known_removal_ids(s, editing)
     let previous = s.servers.clone()
     replace_profiles(mut s, move next)
     mask_observed(mut s)
@@ -173,10 +172,9 @@ pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
             previous[old].agent.provider_id == server.agent.provider_id {
             let profile = s.profiles[now]
             s.form.removed_arguments = current_removals(s.form.removed_arguments, profile.arguments, s.revision)
-            observe_removals(mut s.form, profile.variables, s.revision, known)
+            s.form.removed_variables = current_removals(s.form.removed_variables, profile.variables, s.revision)
             settle_absent_removals(mut s, now)
             reconcile_form(mut s, now)
-            release_finished_replacements(mut s)
             return
         }
     }

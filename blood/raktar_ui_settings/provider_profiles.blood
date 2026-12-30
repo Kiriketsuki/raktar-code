@@ -8,15 +8,12 @@ priv struct RowVersion {
     accepted_seq: u64 = NO_WRITE,
     // A full save can carry this row without a deliberate edit to it.
     edited_seq: u64 = NO_WRITE,
-    // Only a projected row can depend on an earlier switch.
-    switch_ticket: u64 = NO_WRITE,
 }
 
 priv struct ProfileRevision {
     since: u64,
     bindings_rev: u64,
     confirmed_rev: u64,
-    latest_seq: u64 = NO_WRITE,
     enabled: u64 = 0,
     name: u64 = 0,
     path: u64 = 0,
@@ -36,16 +33,6 @@ priv fn row_at(rows: Vec<RowVersion>, id: u64) -> Option<u64> {
         if rows[i].id == id { return .Some(i) }
     }
     .None
-}
-
-priv fn current_part(profile: ProfileRevision, save: ProviderSave) -> bool {
-    if save.sent_rev < profile.since { return false }
-    match save.part {
-        .Enabled => profile.enabled <= save.sent_rev,
-        .Name => profile.name <= save.sent_rev,
-        .Executable => profile.path <= save.sent_rev,
-        .Arguments | .Variables => true,
-    }
 }
 
 priv fn fresh_profile(mut s: Settings, agent: Agent) -> ProfileRevision {
@@ -95,7 +82,7 @@ priv fn next_revision(mut s: Settings, server: Server) -> ProfileRevision {
         retire_missing(mut profile.retired, profile.variables, rows)
         profile.variables = move rows
     }
-    prune_retired(mut profile, s, target)
+    if active_save(s, i) is .None { profile.retired.clear() }
     profile
 }
 
@@ -113,22 +100,16 @@ priv fn replace_profiles(mut s: Settings, move next: Vec<Server>) {
 priv fn accept_config(mut s: Settings, index: u64, call: Pending, save: ProviderSave) {
     let profile = s.profiles[index].clone()
     let agent = s.servers[index].agent.clone()
-    let ticket = call.ticket
-    profile.latest_seq = ticket
-    if profile.enabled <= save.sent_rev { agent.enabled = save.enabled }
-    if profile.name <= save.sent_rev { agent.display_name = save.display_name.clone() }
-    if profile.path <= save.sent_rev { agent.executable = save.executable.clone() }
-    if save.arguments.ticket != NO_WRITE {
-        apply_arguments(mut agent.lists, mut profile, ticket, save)
-    }
-    if save.variables.ticket != NO_WRITE {
-        // A later switch can carry an earlier variable edit without confirming a refused flag change.
-        apply_variables(mut agent.lists, mut profile, save.variables.ticket, save, .Apply)
+    if save.parts.enabled && profile.enabled <= save.sent_rev { agent.enabled = save.enabled }
+    if save.parts.name && profile.name <= save.sent_rev { agent.display_name = save.display_name.clone() }
+    if save.parts.path && profile.path <= save.sent_rev { agent.executable = save.executable.clone() }
+    if save.parts.arguments { apply_arguments(mut agent.lists, mut profile, save) }
+    if save.parts.variables {
+        apply_variables(mut agent.lists, mut profile, save)
         profile.masked_rows = confirmed_masks(s, index, profile.variables, agent.lists.variables)
         accept_masks(mut profile, agent, save, call.masked_rows)
     }
     profile.confirmed_rev = s.revision
-    prune_retired(mut profile, s, server_id(s.servers[index]))
     s.servers[index].agent = move agent
     s.profiles[index] = move profile
 }

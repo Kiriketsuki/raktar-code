@@ -1,0 +1,198 @@
+namespace raktar_ui_settings
+
+priv fn margin_reply(x: f32, y: f32, closes: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    let check = begin_provider_check(mut scene, mut app, "acp")
+    deliver(mut scene, mut app, .Down { x: 10.0, y: 200.0 })
+    finish(mut scene, mut app, check, .Saved)
+    assert app.screen.modal.open
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.screen.modal.open != closes && app.background_hits == 0
+    if closes { assert app.sent.len() == 2 && app.sent[1].intent == .CloseSettings }
+    else { assert app.sent.len() == 1 }
+}
+
+test "a stationary press on the dim margin closes Settings after Check completes" {
+    margin_reply(10.0, 200.0, true)
+}
+
+test "a release inside Settings or on the window strip cancels a margin press after Check completes" {
+    margin_reply(800.0, 600.0, false)
+    margin_reply(10.0, 10.0, false)
+}
+
+priv fn refuse_first_argument(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-argument")
+    argument_snapshot(app, 0, [""])
+    finish(mut scene, mut app, 0, .Failed("Cannot add."))
+    dismiss_one(mut scene, mut app)
+    submit_field(mut scene, mut app, "arg-0", "first")
+    argument_snapshot(app, 1, ["first"])
+    finish(mut scene, mut app, 1, .Failed("Cannot save first."))
+    dismiss_one(mut scene, mut app)
+    assert speaks(scene, app, "argument-error", "Cannot save first.")
+}
+
+test "clearing a refused new argument submits one empty argument" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    refuse_first_argument(mut scene, mut app)
+    submit_field(mut scene, mut app, "arg-0", "")
+    assert app.sent.len() == 3
+    argument_snapshot(app, 2, [""])
+    finish(mut scene, mut app, 2, .Saved)
+    assert id_of(app, "argument-error").is_none()
+    revisit(mut scene, mut app, .Page)
+    assert scene.control(id_of(app, "arg-0")) is .Some(_)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 3
+}
+
+test "a later argument cannot pass a refused addition while a switch waits" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    refuse_first_argument(mut scene, mut app)
+    activate(mut scene, mut app, "sensitive-0")
+    activate(mut scene, mut app, "add-argument")
+    submit_field(mut scene, mut app, "arg-1", "second")
+    assert app.sent.len() == 3 && app.screen.form.lists.arguments == ["first", "second"]
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.sent.len() == 4
+    argument_snapshot(app, 3, ["first", "second"])
+    finish(mut scene, mut app, 3, .Saved)
+    assert app.screen.form.lists.arguments == ["first", "second"]
+    submit_field(mut scene, mut app, "arg-0", "first-again")
+    argument_snapshot(app, 4, ["first-again", "second"])
+    finish(mut scene, mut app, 4, .Saved)
+    revisit(mut scene, mut app, .Page)
+    assert app.screen.form.lists.arguments == ["first-again", "second"]
+}
+
+priv fn direct_private_reason(reason: str, hidden: bool, stored: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = if stored { stored_agent() } else { unlocked_first() }
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "rose-73")
+    assert app.sent.len() == 1 && !speaks(scene, app, "value-0", "rose-73")
+    finish(mut scene, mut app, 0, .Failed(reason.clone()))
+    check_delimited_notice(mut app, reason, hidden)
+    let expected = if hidden { PRIVATE_REFUSAL } else { reason.clone() }
+    exact_list_warning(scene, app, expected)
+    dismiss_one(mut scene, mut app)
+    exact_list_warning(scene, app, expected)
+    assert !speaks(scene, app, "value-0", "rose-73")
+    assert speaks(scene, app, "name-0", "dimmed") == stored
+    revisit(mut scene, mut app, .Page)
+    assert id_of(app, "variable-error").is_none()
+}
+
+test "a direct masked refusal keeps a safe reason on both surfaces" {
+    for stored in [false, true] {
+        direct_private_reason("settings-file-rejected", false, stored)
+        direct_private_reason("Rejected primrose-73.", false, stored)
+        direct_private_reason("Rejected rose-73Ω.", false, stored)
+    }
+}
+
+test "a direct masked refusal hides a quoted whole value on every surface" {
+    for stored in [false, true] {
+        direct_private_reason("Rejected ❝rose-73❞.", true, stored)
+        direct_private_reason("rose-73", true, stored)
+    }
+}
+
+test "many edits during one save produce a single follow up with the last submitted values" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    for i in 0..12 {
+        submit_path(mut scene, mut app, "path-$i")
+        submit_field(mut scene, mut app, "display-name", "name-$i")
+        submit_field(mut scene, mut app, "value-0", "text-$i")
+        assert app.sent.len() == 1 && app.screen.pending.len() == 1
+    }
+    edit(mut scene, mut app, "executable", "still typing")
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && app.screen.pending.len() == 1
+    check_carried_pair(app, 1, "text-11", "cloud")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        !config.enabled && config.executable == "path-11" && config.display_name == .Some("name-11")
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 2 && speaks(scene, app, "executable", "still typing")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config: last } &&
+        last.executable == "still typing"
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.pending.is_empty()
+}
+
+test "the last name survives a return to the original name while a save waits" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "sensitive-0")
+    revisit(mut scene, mut app, .Page)
+    assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", "dawn")
+    for name in ["IRIS", "ORCHID", "ROSE"] {
+        submit_field(mut scene, mut app, "name-0", name)
+        assert app.sent.len() == 1
+    }
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && app.screen.notices().is_empty()
+    let .SaveProviderConfig { config } = provider_config(app, 1).body else {
+        assert false
+        return
+    }
+    let original = false
+    let renamed = false
+    for item in config.variables {
+        if item.name == "ORCHID" { original = item.redacted && item.value is .None }
+        if item.name == "ROSE" { renamed = true }
+        assert item.name != "IRIS"
+    }
+    assert original && renamed && config.variables.len() == 3
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.screen.pending.is_empty()
+}
+
+test "a refused masked value after a pending rename leaves a list note after dismissal" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "name-0", "IRIS")
+    submit_field(mut scene, mut app, "value-0", "chosen")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    check_first_choice(app, 1, "IRIS", "chosen", true)
+    finish(mut scene, mut app, 1, .Failed("Refused chosen."))
+    check_delimited_notice(mut app, "Refused chosen.", true)
+    dismiss_one(mut scene, mut app)
+    exact_list_warning(scene, app, PRIVATE_REFUSAL)
+    assert !speaks(scene, app, "value-0", "chosen")
+}
+
+priv fn waiting_save(app: Fixture) -> bool {
+    if form_changes(app.screen) != (Changes {}) { return true }
+    for call in app.screen.pending {
+        if call.closing.visit != NO_WRITE { return true }
+    }
+    false
+}

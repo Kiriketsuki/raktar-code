@@ -22,6 +22,10 @@ priv fn path_blur(key: str) {
     providers(mut scene, mut app)
     edit(mut scene, mut app, "executable", "new-path")
     held_blur(mut scene, mut app, key)
+    if key != "close" && key != "check" {
+        assert app.sent.len() == 1 && waiting_save(app)
+        finish(mut scene, mut app, 0, .Saved)
+    }
     assert app.sent.len() == 2
     assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.executable == "new-path"
     if key == "close" {
@@ -72,6 +76,8 @@ test "a plain value save on blur preserves a stationary Sensitive press" {
     providers(mut scene, mut app)
     edit(mut scene, mut app, "value-0", "new")
     held_blur(mut scene, mut app, "sensitive-0")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     assert app.sent.len() == 2
     assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
         config.variables[0].sensitive && config.variables[0].value == .Some("new")

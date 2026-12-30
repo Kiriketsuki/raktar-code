@@ -197,6 +197,8 @@ test "a pointer move between inputs saves the old field and routes typing to the
     press(mut scene, mut app, .Char { ch: 'a' }, ui.Mods { cmd: true })
     deliver(mut scene, mut app, .Commit { text: "updated" })
     press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     assert app.sent.len() == 2
     assert provider_config(app, 1).body is .SaveProviderConfig { config } && config.executable == "updated"
 }

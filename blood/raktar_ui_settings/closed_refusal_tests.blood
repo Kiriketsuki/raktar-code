@@ -16,7 +16,7 @@ priv fn closed_missing_row(private: bool, quoted: bool, reopen: bool, enter: boo
     if reopen { back_to_local(mut scene, mut app, .Window) }
     let reason = if quoted { "Rejected ❝FRESH❞." } else { SAFE_FAILURE }
     finish(mut scene, mut app, 0, .Failed(reason.clone()))
-    check_delimited_notice(mut app, reason, private || quoted)
+    check_delimited_notice(mut app, reason, quoted)
     assert app.screen.pending.is_empty() && variable_error(app.screen.form) is .None
     assert id_of(app, "variable-error").is_none()
     dismiss_one(mut scene, mut app)

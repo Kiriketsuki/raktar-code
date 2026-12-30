@@ -76,7 +76,7 @@ test "a Sensitive switch on an empty value blocks other writes until its reply" 
         !config.enabled && !config.variables[0].sensitive && config.variables[0].value == .Some("")
 }
 
-test "a second private write delays the switch until both writes finish" {
+test "the next private value and switch share a single save" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
@@ -89,9 +89,10 @@ test "a second private write delays the switch until both writes finish" {
     finish(mut scene, mut app, 0, .Saved)
     assert app.sent.len() == 2
     assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
-        config.enabled && config.variables[0].value == .Some("next-private")
+        !config.enabled && config.variables[0].value == .Some("next-private")
     finish(mut scene, mut app, 1, .Failed("Refused next-private."))
-    assert app.sent.len() == 3 && !speaks(scene, app, "variable-error", "next-private")
+    assert app.sent.len() == 2 && !speaks(scene, app, "variable-error", "next-private")
+    activate(mut scene, mut app, "enabled")
     check_reference(app, 2, "old")
     assert provider_config(app, 2).body is .SaveProviderConfig { config: after } && !after.enabled
 }
@@ -162,12 +163,10 @@ test "a queued switch carries the latest sibling edit when both wait for a priva
     finish(mut scene, mut app, 0, .Saved)
     assert app.sent.len() == 2
     check_reference(app, 1, "edited")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } && !config.enabled
     finish(mut scene, mut app, 1, .Saved)
-    assert app.sent.len() == 3
-    check_reference(app, 2, "edited")
-    assert provider_config(app, 2).body is .SaveProviderConfig { config } && !config.enabled
     finish(mut scene, mut app, 0, .Saved)
-    assert app.sent.len() == 3
+    assert app.sent.len() == 2 && !waiting_save(app)
 }
 
 test "a queued path keeps its submitted text while another draft remains in the field" {

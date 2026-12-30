@@ -21,7 +21,7 @@ priv fn cancel_after_plain(saved: bool, early: bool, how: LeaveVariable) {
     edit(mut scene, mut app, "value-0", "")
     leave_variable(mut scene, mut app, how)
     plain_first_field(scene, app, "plain")
-    assert app.sent.len() == 1 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 1 && !waiting_save(app)
     if !early { late_first_reply(mut scene, mut app, saved) }
     plain_first_field(scene, app, "plain")
     submit_field(mut scene, mut app, "value-1", "later")
@@ -73,7 +73,7 @@ priv fn switched_comparison(early: bool, how: LeaveVariable, different: bool, sa
     masked_first(scene, app)
     assert !speaks(scene, app, "value-0", "plain")
     leave_variable(mut scene, mut app, how)
-    assert app.sent.len() == 1 && app.screen.deferred.is_empty() != different
+    assert app.sent.len() == 1 && !waiting_save(app) != different
     late_first_reply(mut scene, mut app, saved)
     if different {
         private_first_request(app, 1, "next-private")
@@ -83,7 +83,7 @@ priv fn switched_comparison(early: bool, how: LeaveVariable, different: bool, sa
         assert scene.focused() == id_of(app, "sensitive-0") && can_relabel(app.screen.form, 0)
         focus(mut scene, mut app, "value-1")
     }
-    assert app.screen.deferred.is_empty() && !can_relabel(app.screen.form, 0)
+    assert !waiting_save(app) && !can_relabel(app.screen.form, 0)
     assert app.screen.form.variables[0].replacement.text.is_empty()
     masked_first(scene, app)
     revisit(mut scene, mut app, .Window)

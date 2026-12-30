@@ -1,255 +1,168 @@
 namespace raktar_ui_settings
 
-// Pending.ticket is the request sequence. This payload keeps the revision seen at dispatch.
+@derive(Copy, Eq)
+priv struct Changes {
+    enabled: bool = false,
+    name: bool = false,
+    path: bool = false,
+    arguments: bool = false,
+    variables: bool = false,
+}
+
 priv struct ProviderSave {
     provider_id: str,
+    generation: u64,
     sent_rev: u64,
-    part: Part,
-    enabled: bool = false,
-    display_name: str = "",
-    executable: str = "",
+    parts: Changes,
+    enabled: bool,
+    display_name: str,
+    executable: str,
     lists: raktar_view.ProviderLists = raktar_view.ProviderLists {},
-    barrier: bool = false,
     arguments: SentRows = SentRows {},
     variables: SentRows = SentRows {},
+    // Keep only a temporary comparison for the refusal. The confirmed snapshot never contains private text.
+    protected: Vec<str> = [],
     private_rows: Vec<u64> = [],
-    variable_edits: Vec<(u64, VariableEdit)> = [],
-    held: Vec<u64> = [],
 }
 
-priv fn provider_base(s: Settings, index: u64, part: Part) -> ProviderSave {
-    let view = provider_snapshot(s, index, s.next, .Dispatch)
-    let agent = move view.agent
-    ProviderSave { provider_id: move agent.provider_id, part, sent_rev: view.profile.confirmed_rev,
-        enabled: agent.enabled, display_name: move agent.display_name, executable: move agent.executable,
-        lists: move agent.lists, arguments: move view.arguments, variables: move view.variables, held: move view.held }
+priv fn same_destination(s: Settings, index: u64, save: ProviderSave) -> bool {
+    s.servers[index].agent.provider_id == save.provider_id && s.profiles[index].since == save.generation
 }
 
-priv fn provider_save(s: Settings, index: u64, part: Part, defer_write: bool) -> ProviderSave {
-    let agent = s.servers[index].agent
-    let profile = s.profiles[index]
-    let ticket = s.next + 1
-    let save = if defer_write {
-        ProviderSave { provider_id: agent.provider_id.clone(), part, sent_rev: profile.confirmed_rev }
-    } else { provider_base(s, index, part) }
-    match part {
-        .Enabled => { save.enabled = s.form.enabled },
-        .Name => { save.display_name = s.form.name.clone() },
-        .Executable => { save.executable = s.form.executable.clone() },
-        .Arguments => {
-            let sent = SentRows { ticket }
-            sent.removed = submitted_removals(s.form.removed_arguments, s.form.refused_argument_removals, defer_write)
-            save.lists.arguments.clear()
-            for i in 0..s.form.arguments.len() {
-                let row = s.form.arguments[i]
-                if defer_write && !row.dirty { continue }
-                sent.ids.push(row.id)
-                if row.dirty || row.field_tickets.value != NO_WRITE { sent.argument_edits.push(row.id) }
-                save.lists.arguments.push(s.form.lists.arguments[i].clone())
-            }
-            keep_removals(mut sent, save.arguments)
-            save.arguments = move sent
-        },
-        .Variables => submit_variables(mut save, s.form, agent, profile, ticket, defer_write),
+priv fn active_save(s: Settings, index: u64) -> Option<u64> {
+    let target = server_id(s.servers[index])
+    for i in 0..s.pending.len() {
+        let call = s.pending[i]
+        if call.target == target && call.kind is .Provider(save) && same_destination(s, index, save) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn form_changes(s: Settings) -> Changes {
+    let parts = s.form.changes
+    if s.form.variables_blocked || !invalid_names(s).is_empty() { parts.variables = false }
+    parts
+}
+
+priv fn save_from_form(form: ProviderForm, agent: Agent, profile: ProfileRevision,
+    parts: Changes, ticket: u64) -> ProviderSave {
+    let save = ProviderSave {
+        provider_id: agent.provider_id.clone(), generation: profile.since, sent_rev: profile.confirmed_rev, parts,
+        enabled: if parts.enabled { form.enabled } else { agent.enabled },
+        display_name: if parts.name { form.name.clone() } else { agent.display_name.clone() },
+        executable: if parts.path { form.executable.clone() } else { agent.executable.clone() },
+    }
+    if parts.arguments {
+        save.arguments.ticket = ticket
+        save.arguments.removed = form.removed_arguments.clone()
+        for i in 0..form.arguments.len() {
+            let row = form.arguments[i]
+            save.arguments.ids.push(row.id)
+            if row.dirty || row.refusal_ticket != NO_WRITE { save.arguments.edited.push(row.id) }
+            save.lists.arguments.push(form.lists.arguments[i].clone())
+        }
+    } else { save.lists.arguments = agent.lists.arguments.clone() }
+    if parts.variables { submit_variables(mut save, form, agent, profile, ticket) }
+    else {
+        save.lists.variables = agent.lists.variables.clone()
+        for row in profile.variables { save.variables.ids.push(row.id) }
     }
     save
 }
 
-priv fn pending_plain(save: ProviderSave, id: u64, mut sent: SentRows) -> Option<raktar_view.VariableField> {
-    let .Some(i) = row_at(save.variables.carried, id) else { return .None }
-    let .Some(at) = submitted_index(save.variables.ids, id) else { return .None }
-    let item = save.lists.variables[at]
-    if item.sensitive || item.redacted { return .None }
-    sent.carried.push(save.variables.carried[i])
-    .Some(item.clone())
-}
-
 priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agent,
-    profile: ProfileRevision, ticket: u64, defer_write: bool) {
-    let sent = SentRows { ticket }
-    sent.removed = submitted_removals(form.removed_variables, form.refused_removals, defer_write)
-    let items: Vec<raktar_view.VariableField> = []
-    let held: Vec<u64> = []
+    profile: ProfileRevision, ticket: u64) {
+    save.variables.ticket = ticket
+    save.variables.removed = form.removed_variables.clone()
     for i in 0..form.variables.len() {
         if form.pristine == .Some(i) { continue }
         let row = form.variables[i]
-        if defer_write && !row.dirty { continue }
         let item = form.lists.variables[i].clone()
-        item.name = provider_text(item.name)
-        let masked_draft = item.sensitive && row.failed_fields.value != NO_WRITE
-        // An adjacent name or flag can still use a saved replacement until focus leaves it.
-        let adjacent = form.relabel_saved && form.relabel == .Some(i)
-        // A queued edit follows earlier changes to the stored mark. Check its reference at dispatch.
-        if !defer_write && row_at(profile.variables, row.id) is .Some(j) &&
-            needs_replacement(agent.lists.variables[j], item, row.origin) {
-            held.push(row.id)
+        let at = row_at(profile.variables, row.id)
+        // A failed private change needs a fresh choice. A sibling save uses the confirmed reference.
+        let held = !row.dirty && (row.refusal is .Held(_) || form.relabel == .Some(i))
+        if held {
+            let .Some(j) = at else { continue }
             item = agent.lists.variables[j].clone()
-        } else if !defer_write && (locked_ticket(row) != NO_WRITE || adjacent ||
-            ((row.refusal is .Held(_) || masked_draft) && !row.dirty)) {
-            // A sibling can confirm a pending plain edit without confirming the refused flag.
-            if pending_plain(save, row.id, mut sent) is .Some(plain) {
-                item = move plain
-            } else {
-                held.push(row.id)
-                let .Some(at) = row_at(profile.variables, row.id) else { continue }
-                item = agent.lists.variables[at].clone()
-            }
-        } else {
-            let own = row.field_tickets.sensitive != NO_WRITE || (row.sensitivity_changed && item.sensitive)
-            let follow = if defer_write && !own { prior_switch(form, row.id) } else { NO_WRITE }
-            record_variable_edit(mut save, row, item, profile, ticket, follow)
+        } else if at is .Some(j) && agent.lists.variables[j].redacted && row.origin != .Replacement {
+            item = agent.lists.variables[j].clone()
+        } else if row.dirty || has_field_tickets(row.failed_fields) {
+            save.variables.edited.push(row.id)
         }
-        sent.ids.push(row.id)
-        items.push(move item)
+        if item.sensitive && !item.redacted && !item.value.is_empty() {
+            save.private_rows.push(row.id)
+            save.protected.push(item.value.clone())
+        }
+        save.variables.ids.push(row.id)
+        save.lists.variables.push(move item)
     }
-    keep_removals(mut sent, save.variables)
-    save.variables = move sent
-    save.lists.variables = move items
-    save.held = move held
+}
+
+priv fn track_variable(mut form: ProviderForm, i: u64, save: ProviderSave, ticket: u64) {
+    let row = form.variables[i]
+    if !save.variables.edited.contains(row.id) { return }
+    let fields = row.failed_fields
+    if row.name_changed { fields.name = ticket }
+    if row.value_changed || row.origin == .Replacement { fields.value = ticket }
+    if row.sensitivity_changed { fields.sensitive = ticket }
+    form.variables[i].field_tickets = fields
+    if fields.value == ticket && !save.private_rows.contains(row.id) { form.variables[i].plain_draft = ticket }
+    form.variables[i].name_changed = false
+    form.variables[i].value_changed = false
+    form.variables[i].sensitivity_changed = false
+    form.variables[i].ticket = ticket
+    form.variables[i].sent_rev = save.sent_rev
+    form.variables[i].dirty = false
+    if save.private_rows.contains(row.id) {
+        let input = form.lists.variables[i].value.clone()
+        form.variables[i].replacement = PrivateSubmission { ticket, text: move input }
+        if form.relabel != .Some(i) && !retains_refused_value(form.variables[i]) {
+            form.lists.variables[i].value = ""
+        }
+    } else { form.variables[i].replacement = PrivateSubmission {} }
 }
 
 priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64) {
-    if save.part == .Arguments {
-        track_removals(mut form.removed_arguments, save.arguments)
+    form.changes = Changes { variables: form.changes.variables && !save.parts.variables }
+    if save.parts.arguments {
         for row in mut form.arguments {
-            if !save.arguments.ids.contains(row.id) { continue }
+            if !save.arguments.edited.contains(row.id) { continue }
             if row.dirty { row.field_tickets.value = ticket }
             row.ticket = ticket
             row.sent_rev = save.sent_rev
             row.dirty = false
         }
     }
-    if save.part != .Variables { return }
+    if !save.parts.variables { return }
     form.variable_ticket = ticket
-    track_removals(mut form.removed_variables, save.variables)
-    for i in 0..form.variables.len() {
-        let id = form.variables[i].id
-        if !save.variables.ids.contains(id) || save.held.contains(id) { continue }
-        if row_at(save.variables.carried, id) is .Some(_) { continue }
-        let fields = submitted_edit(save, id).fields
-        form.variables[i].field_tickets = fields
-        if fields.value == ticket { form.variables[i].plain_draft = ticket }
-        if form.variables[i].origin == .ReturnedPlain { form.variables[i].origin = .Inherited }
-        form.variables[i].retrying = has_field_tickets(form.variables[i].failed_fields)
-        form.variables[i].name_changed = false
-        form.variables[i].value_changed = false
-        form.variables[i].sensitivity_changed = false
-        form.variables[i].ticket = ticket
-        form.variables[i].sent_rev = save.sent_rev
-        form.variables[i].dirty = false
-        if save.private_rows.contains(id) {
-            let input = form.lists.variables[i].value.clone()
-            form.variables[i].replacement = PrivateSubmission { ticket, text: move input }
-            if form.relabel != .Some(i) && !retains_refused_value(form.variables[i]) {
-                form.variables[i].plain_draft = NO_WRITE
-                form.lists.variables[i].value = ""
-            }
-        } else { form.variables[i].replacement = PrivateSubmission {} }
-    }
-}
-
-priv fn finish_replacements(mut form: ProviderForm, save: ProviderSave, saved: bool,
-    agent: Agent, profile: ProfileRevision) {
-    for i in 0..form.variables.len() {
-        if locked_ticket(form.variables[i]) != save.variables.ticket || save.held.contains(form.variables[i].id) {
-            continue
-        }
-        form.variables[i].replacement = PrivateSubmission {}
-        form.variables[i].refusal = if saved { .None } else { .Held(PRIVATE_REFUSAL) }
-        form.variables[i].refusal_ticket = if saved { NO_WRITE } else { save.variables.ticket }
-        if form.relabel == .Some(i) {
-            let at = row_at(profile.variables, form.variables[i].id)
-            form.relabel_saved = saved && at is .Some(j) && agent.lists.variables[j].redacted
-            continue
-        }
-        form.variables[i].origin = .Inherited
-        if saved { form.variables[i].ticket = NO_WRITE }
-        restore_refused_value(mut form, i, agent, profile)
-    }
-}
-
-@derive(Copy)
-priv struct VariableDelta {
-    presence: bool = false,
-    name: bool = false,
-    value: bool = false,
-    sensitive: bool = false,
-}
-
-priv fn compare_variable(prior: raktar_view.VariableField, current: raktar_view.VariableField,
-    private: bool = false) -> VariableDelta {
-    VariableDelta { name: prior.name != current.name, sensitive: prior.sensitive != current.sensitive,
-        value: private || prior.redacted != current.redacted || prior.value != current.value }
-}
-
-priv fn variable_delta(s: Settings, view: ProviderSnapshot, id: u64, draft: Option<u64>) -> VariableDelta {
-    let source = submitted_variable(s, view, id)
-    let .Some(i) = draft else { return VariableDelta { presence: source is .Some(_) } }
-    let .Some(prior) = source else { return VariableDelta { presence: true } }
-    let item = s.form.lists.variables[i]
-    if prior.replacement != NO_WRITE && prior.replacement == locked_ticket(s.form.variables[i]) {
-        return VariableDelta { name: prior.item.name != item.name }
-    }
-    compare_variable(prior.item, item, prior.replacement != NO_WRITE)
-}
-
-// Restoring a valid name can undo the only edit or release changes to other rows.
-priv fn blocked_changes(mut s: Settings) -> bool {
-    let .Some(index) = selected_server(s) else { return false }
-    let view = provider_snapshot(s, index, s.next, .Editor)
-    let changed = false
-    for i in 0..s.form.variables.len() {
-        let row = s.form.variables[i]
-        if !row.dirty { continue }
-        let delta = variable_delta(s, view, row.id, .Some(i))
-        let name = delta.name && row.failed_fields.name == NO_WRITE
-        let value = delta.value && row.failed_fields.value == NO_WRITE
-        let flag = delta.sensitive && row.failed_fields.sensitive == NO_WRITE
-        let toggle = row.sensitivity_changed && (delta.presence || delta.sensitive)
-        let canceled = row.refusal is .Carried(_) && !has_field_tickets(row.field_tickets)
-        s.form.variables[i].name_changed = delta.presence || name
-        s.form.variables[i].value_changed = delta.presence || value
-        s.form.variables[i].sensitivity_changed = toggle
-        s.form.variables[i].dirty = delta.presence || name || value || flag
-        if s.form.variables[i].dirty { changed = true }
-        else if canceled { release_refusal(mut s.form, i) }
-    }
-    for id in s.form.removed_variables {
-        if refused_removal(s.form, id) { continue }
-        if variable_delta(s, view, id, .None).presence { return true }
-    }
-    changed
-}
-
-priv fn write_variables(mut s: Settings, mut out: Vec<Request>) {
-    let waiting = s.form.variables_blocked
-    s.form.variables_blocked = !invalid_names(s).is_empty()
-    if (waiting || s.form.variables_blocked) && !blocked_changes(mut s) { return }
-    if !s.form.variables_blocked { write_agent(mut s, mut out, .Variables) }
+    for i in 0..form.variables.len() { track_variable(mut form, i, save, ticket) }
 }
 
 priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {
-    let .Some(i) = selected_server(s) else { return }
-    let server = s.servers[i]
-    if !can_edit(s, server) || s.form.target != server_id(server) { return }
-    let target = server_id(server)
-    let blocked = write_blocked(s, i)
-    let save = provider_save(s, i, part, blocked)
-    s.next += 1
-    let item = DeferredWrite { target, visit: s.visit, ticket: s.next, edit: move save }
-    if blocked {
-        inherit_masks(s, i, item.edit, mut item.masked_rows)
-        track_submission(mut s.form, item.edit, item.ticket)
-        remember_draft_masks(mut s.form, item.edit, item.masked_rows)
-        s.deferred.push(move item)
-        return
+    match part {
+        .Enabled => { s.form.changes.enabled = true },
+        .Name => { s.form.changes.name = true },
+        .Executable => { s.form.changes.path = true },
+        .Arguments => { s.form.changes.arguments = true },
+        .Variables => { s.form.changes.variables = true },
     }
-    send_provider(mut s, mut out, i, move item, false)
+    flush_form(mut s, mut out)
 }
 
-priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move item: DeferredWrite, queued: bool) {
+priv fn flush_form(mut s: Settings, mut out: Vec<Request>) {
+    let .Some(i) = index_of(s, s.form.target) else { return }
+    if !can_edit(s, s.servers[i]) || active_save(s, i) is .Some(_) { return }
+    let parts = form_changes(s)
+    if parts == (Changes {}) { return }
+    let save = save_from_form(s.form, s.servers[i].agent, s.profiles[i], parts, s.next + 1)
+    send_provider(mut s, mut out, i, move save, s.visit)
+}
+
+priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move save: ProviderSave, visit: u64) {
     let server = s.servers[index]
-    let save = move item.edit
+    if !same_destination(s, index, save) || !can_save_provider(server) || active_save(s, index) is .Some(_) { return }
     if duplicate_variable(save.lists) {
         show_error(mut s, "Use a different name for each environment variable.")
         return
@@ -270,17 +183,14 @@ priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move i
         show_error(mut s, "This connection cannot change the local agent.")
         return
     }
-    // Even a switch sends the current variables. Keep their IDs for a reply that quotes a value.
-    if save.variables.ticket == NO_WRITE {
-        for row in s.profiles[index].variables { save.variables.ids.push(row.id) }
+    s.next += 1
+    let masks = inherited_masks(s, index, save)
+    if visit == s.visit && s.form.target == command.environment_id {
+        track_submission(mut s.form, save, s.next)
+        remember_draft_masks(mut s.form, save, masks)
     }
-    // Only the outgoing intent receives a private value. Pending state keeps a sanitized copy.
     save.lists = stored_lists(save.lists)
-    inherit_masks(s, index, save, mut item.masked_rows)
-    if !queued { track_submission(mut s.form, save, item.ticket) }
-    else if item.visit == s.visit && item.target == s.form.target { track_released(mut s.form, save) }
-    remember_draft_masks(mut s.form, save, item.masked_rows)
-    s.pending.push(Pending { ticket: item.ticket, target: command.environment_id.clone(), visit: item.visit,
-        kind: .Provider(move save), masked_rows: move item.masked_rows })
-    out.push(Request { ticket: item.ticket, intent: move intent })
+    s.pending.push(Pending { ticket: s.next, target: command.environment_id.clone(), visit,
+        kind: .Provider(move save), masked_rows: move masks })
+    out.push(Request { ticket: s.next, intent: move intent })
 }

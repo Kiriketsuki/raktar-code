@@ -13,10 +13,10 @@ priv fn switch_first_plain(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture,
     press(mut scene, mut app, .Space)
     assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", "first-private")
     if accepted {
-        assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+        assert app.sent.len() == 2 && !waiting_save(app)
     } else {
-        assert app.sent.len() == 1 && app.screen.deferred.len() == 1
-        assert app.screen.form.variables[0].field_tickets.sensitive == app.screen.deferred[0].ticket
+        assert app.sent.len() == 1 && waiting_save(app)
+        assert app.screen.form.variables[0].sensitivity_changed
     }
 }
 
@@ -36,7 +36,8 @@ priv fn first_plain_request(app: Fixture, at: u64, text: str) {
 
 priv fn plain_first_field(scene: ui.Scene<SettingsEvent>, app: Fixture, text: str) {
     let item = app.screen.form.lists.variables[0]
-    assert !item.sensitive && !item.redacted && item.value == text && can_relabel(app.screen.form, 0)
+    assert !item.sensitive && !item.redacted && can_relabel(app.screen.form, 0)
+    if app.screen.form.editing != .Some(.Value(0)) { assert item.value == text }
     assert display_field(app.screen, .Value(0)).value == text
     assert !speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", SAMPLE)
     if !text.is_empty() { assert speaks(scene, app, "value-0", text) }
@@ -51,7 +52,7 @@ priv fn active_first_plain(scene: ui.Scene<SettingsEvent>, app: Fixture, text: s
 priv fn confirm_first_plain(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, text: str) {
     first_plain_request(app, 2, text)
     finish(mut scene, mut app, 2, .Saved)
-    assert app.screen.deferred.is_empty() && app.sent.len() == 3
+    assert !waiting_save(app) && app.sent.len() == 3
     plain_first_field(scene, app, text)
     revisit(mut scene, mut app, .Window)
     plain_first_field(scene, app, text)
@@ -68,24 +69,23 @@ priv fn editing_after_switch(early: bool, late: bool, how: LeaveVariable, compac
     defer scene.close()
     let app = fixture()
     switch_first_plain(mut scene, mut app, false, false)
-    let ticket = app.screen.deferred[0].ticket
     edit(mut scene, mut app, "value-0", text)
     active_first_plain(scene, app, text)
     if early {
         echo_first_private(mut scene, mut app)
         active_first_plain(scene, app, text)
-        assert app.screen.form.variables[0].field_tickets.sensitive == ticket
+        assert app.screen.form.variables[0].sensitivity_changed
     }
     finish(mut scene, mut app, 0, .Saved)
     first_plain_request(app, 1, "first-private")
     active_first_plain(scene, app, text)
     if !early { echo_first_private(mut scene, mut app) }
-    assert app.sent[1].ticket == ticket && app.screen.form.variables[0].field_tickets.sensitive == ticket
+    assert app.screen.form.variables[0].field_tickets.sensitive == app.sent[1].ticket
     if late { finish(mut scene, mut app, 1, .Saved) }
     active_first_plain(scene, app, text)
     leave_variable(mut scene, mut app, how)
     if !late {
-        assert app.sent.len() == 2 && app.screen.deferred.len() == 1
+        assert app.sent.len() == 2 && waiting_save(app)
         finish(mut scene, mut app, 1, .Saved)
     }
     confirm_first_plain(mut scene, mut app, text)
@@ -124,18 +124,18 @@ priv fn queued_after_switch(early: bool, how: LeaveVariable, text: str) {
     switch_first_plain(mut scene, mut app, false, false)
     edit(mut scene, mut app, "value-0", text)
     leave_variable(mut scene, mut app, how)
-    assert app.sent.len() == 1 && app.screen.deferred.len() == 2
-    let ticket = app.screen.deferred[1].ticket
+    assert app.sent.len() == 1 && waiting_save(app)
     if early { echo_first_private(mut scene, mut app) }
     plain_first_field(scene, app, text)
     finish(mut scene, mut app, 0, .Saved)
-    first_plain_request(app, 1, "first-private")
+    first_plain_request(app, 1, text)
     if !early { echo_first_private(mut scene, mut app) }
-    assert app.screen.form.variables[0].field_tickets.value == ticket
+    assert app.screen.form.variables[0].field_tickets.value == app.sent[1].ticket
     plain_first_field(scene, app, text)
     finish(mut scene, mut app, 1, .Saved)
-    assert app.sent.len() == 3 && app.sent[2].ticket == ticket
-    confirm_first_plain(mut scene, mut app, text)
+    assert app.sent.len() == 2 && app.screen.pending.is_empty()
+    revisit(mut scene, mut app, .Page)
+    plain_first_field(scene, app, text)
 }
 
 test "two queued plain changes survive the first private reply and echo in either order" {
@@ -160,8 +160,8 @@ priv fn empty_during_switch(how: LeaveVariable, compact: bool) {
     edit(mut scene, mut app, "value-0", "")
     active_first_plain(scene, app, "")
     leave_variable(mut scene, mut app, how)
-    assert app.sent.len() == 2 && app.screen.deferred.len() == 1
-    let item = app.screen.deferred[0].edit.lists.variables[0]
+    assert app.sent.len() == 2 && waiting_save(app)
+    let item = app.screen.form.lists.variables[0]
     assert !item.sensitive && !item.redacted && item.value.is_empty()
     finish(mut scene, mut app, 1, .Saved)
     confirm_first_plain(mut scene, mut app, "")
@@ -218,11 +218,11 @@ priv fn refused_before_plain_edit(stored: bool, accepted: bool, text: str) {
     defer scene.close()
     let app = fixture()
     switch_first_plain(mut scene, mut app, stored, stored)
-    submit_field(mut scene, mut app, "value-0", text)
     if !stored { finish(mut scene, mut app, 0, .Saved) }
+    submit_field(mut scene, mut app, "value-0", text)
     first_plain_request(app, 1, "first-private")
     echo_first_private(mut scene, mut app)
-    assert app.screen.deferred.len() == 1
+    assert waiting_save(app)
     finish(mut scene, mut app, 1, .Failed("Switch refused."))
     first_plain_request(app, 2, text)
     if accepted {
@@ -258,10 +258,10 @@ priv fn unauthorized_plain_edit(early: bool, text: str) {
     revisit(mut scene, mut app, .Page)
     activate(mut scene, mut app, "sensitive-0")
     submit_field(mut scene, mut app, "value-0", text)
-    assert app.sent.len() == 1 && app.screen.deferred.len() == 2
+    assert app.sent.len() == 1 && waiting_save(app)
     if early { echo_first_private(mut scene, mut app) }
     finish(mut scene, mut app, 0, .Saved)
-    assert app.sent.len() == 1 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 1 && !waiting_save(app)
     assert speaks(scene, app, "value-0", "Stored") && !can_relabel(app.screen.form, 0)
     masked_first(scene, app)
     activate(mut scene, mut app, "enabled")
@@ -309,20 +309,15 @@ test "a switch after two pending replacements uses the latest text and keeps the
     edit(mut scene, mut app, "value-0", "next-private")
     press(mut scene, mut app, .Tab)
     press(mut scene, mut app, .Space)
-    assert app.sent.len() == 1 && app.screen.deferred.len() == 2
+    assert app.sent.len() == 1 && waiting_save(app)
     edit(mut scene, mut app, "value-0", "new-plain")
     echo_first_private(mut scene, mut app)
     active_first_plain(scene, app, "new-plain")
     finish(mut scene, mut app, 0, .Saved)
-    private_first_request(app, 1, "next-private")
-    active_first_plain(scene, app, "new-plain")
-    finish(mut scene, mut app, 1, .Saved)
-    first_plain_request(app, 2, "next-private")
+    first_plain_request(app, 1, "next-private")
     active_first_plain(scene, app, "new-plain")
     press(mut scene, mut app, .Enter)
-    finish(mut scene, mut app, 2, .Saved)
-    first_plain_request(app, 3, "new-plain")
-    finish(mut scene, mut app, 3, .Saved)
-    revisit(mut scene, mut app, .Window)
-    plain_first_field(scene, app, "new-plain")
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Saved)
+    confirm_first_plain(mut scene, mut app, "new-plain")
 }

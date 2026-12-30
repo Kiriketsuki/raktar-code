@@ -7,8 +7,8 @@ priv fn remove_pending_first(mut scene: ui.Scene<SettingsEvent>, mut app: Fixtur
     private_first_request(app, 0, "first-private")
     focus(mut scene, mut app, "remove-var-0")
     press(mut scene, mut app, .Enter)
-    assert app.sent.len() == 1 && app.screen.deferred.len() == 1
-    assert app.screen.deferred[0].edit.variables.removed.len() == 1
+    assert app.sent.len() == 1 && waiting_save(app)
+    assert app.screen.form.removed_variables.len() == 1
     assert speaks(scene, app, "name-0", "SECOND") && id_of(app, "name-1").is_none()
 }
 
@@ -23,10 +23,10 @@ priv fn correct_remaining_name(mut scene: ui.Scene<SettingsEvent>, mut app: Fixt
 
 priv fn finish_private_removal(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, saved: bool) {
     check_remaining_variable(app, 1, "SECOND", "old")
-    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 2 && !waiting_save(app)
     if saved { finish(mut scene, mut app, 1, .Saved) }
     else { finish(mut scene, mut app, 1, .Failed("Removal refused.")) }
-    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 2 && !waiting_save(app)
     assert speaks(scene, app, "name-0", "SECOND") && id_of(app, "name-1").is_none()
     let notices = app.screen.notices()
     if saved {
@@ -55,14 +55,13 @@ priv fn restore_after_removal(saved: bool, released: bool, how: LeaveVariable) {
     defer scene.close()
     let app = fixture()
     remove_pending_first(mut scene, mut app)
-    let ticket = app.screen.deferred[0].ticket
     if released { finish(mut scene, mut app, 0, .Saved) }
     correct_remaining_name(mut scene, mut app, how)
     if !released {
-        assert app.sent.len() == 1 && app.screen.deferred.len() == 1
+        assert app.sent.len() == 1 && waiting_save(app)
         finish(mut scene, mut app, 0, .Saved)
     }
-    assert app.sent[1].ticket == ticket && app.screen.form.variable_ticket == ticket
+    assert app.sent[1].ticket > app.sent[0].ticket && app.screen.form.variable_ticket == app.sent[1].ticket
     finish_private_removal(mut scene, mut app, saved)
 }
 

@@ -15,7 +15,6 @@ priv struct PrivateSubmission {
 
 priv struct RowDraft {
     id: u64,
-    name_source: u64 = NO_WRITE,
     stored: bool = false,
     dirty: bool = false,
     name_changed: bool = false,
@@ -34,7 +33,6 @@ priv struct RowDraft {
     masked_value: u64 = NO_WRITE,
     failed_fields: FieldTickets = FieldTickets {},
     reasons: Vec<FieldReason> = [],
-    retrying: bool = false,
 }
 
 priv fn locked_ticket(row: RowDraft) -> u64 {
@@ -62,35 +60,31 @@ priv fn sync_arguments(mut form: ProviderForm, incoming: Vec<str>, profile: Prof
     let rows: Vec<str> = []
     let states: Vec<RowDraft> = []
     let positions = position_map(form.arguments.len())
-    let changed = field_changed(form)
-    for i in 0..profile.arguments.len() {
-        let confirmed = profile.arguments[i]
-        if form.removed_arguments.contains(confirmed.id) { continue }
-        let value = incoming[i].clone()
-        let state = RowDraft { id: confirmed.id, stored: true }
-        if draft_index(form.arguments, confirmed.id) is .Some(j) {
-            positions[j] = .Some(rows.len())
-            let draft = form.arguments[j]
-            let active = changed && form.editing == .Some(.Argument(j))
-            // Repeating server text in a queued save cannot confirm a refused draft.
-            let refused = draft.refusal_ticket != NO_WRITE && draft.sent_rev >= confirmed.confirmed_rev &&
-                confirmed.edited_seq < draft.refusal_ticket
-            if active || draft.dirty || refused || waiting(draft, confirmed) {
-                value = form.lists.arguments[j].clone()
-                state = draft.clone()
-                state.stored = true
+    // Keep additions in draft order even if an earlier addition failed and a later one succeeded.
+    for i in 0..form.arguments.len() {
+        let draft = form.arguments[i]
+        let at = row_at(profile.arguments, draft.id)
+        if at is .None && (draft.stored || profile.retired.contains(draft.id)) { continue }
+        positions[i] = .Some(rows.len())
+        if at is .Some(j) {
+            let confirmed = profile.arguments[j]
+            let refused = draft.refusal_ticket != NO_WRITE && draft.sent_rev >= confirmed.confirmed_rev
+            if !draft.dirty && !refused && !waiting(draft, confirmed) {
+                rows.push(incoming[j].clone())
+                states.push(RowDraft { id: draft.id, stored: true })
+                continue
             }
         }
-        rows.push(move value)
+        rows.push(form.lists.arguments[i].clone())
+        let state = draft.clone()
+        state.stored = at is .Some(_)
         states.push(move state)
     }
-    for i in 0..form.arguments.len() {
-        if positions[i] is .Some(_) { continue }
-        let state = form.arguments[i]
-        if (state.stored && !detached_row(form, state.id)) || profile.retired.contains(state.id) { continue }
-        positions[i] = .Some(rows.len())
-        rows.push(form.lists.arguments[i].clone())
-        states.push(state.clone())
+    for i in 0..profile.arguments.len() {
+        let id = profile.arguments[i].id
+        if form.removed_arguments.contains(id) || draft_index(states, id) is .Some(_) { continue }
+        rows.push(incoming[i].clone())
+        states.push(RowDraft { id, stored: true })
     }
     form.lists.arguments = move rows
     form.arguments = move states

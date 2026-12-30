@@ -63,8 +63,9 @@ test "an older variable request cannot remove a later profile entry from a switc
     app.screen.observe([local])
     redraw(mut scene, mut app)
     activate(mut scene, mut app, "enabled")
-    check_variable_pair(app, 1)
+    assert app.sent.len() == 1
     finish(mut scene, mut app, 0, .Saved)
+    check_variable_pair(app, 1)
     finish(mut scene, mut app, 1, .Saved)
     activate(mut scene, mut app, "add-argument")
     check_variable_pair(app, 2)

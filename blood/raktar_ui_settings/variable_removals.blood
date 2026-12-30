@@ -30,25 +30,6 @@ priv fn owns_removal(actions: Vec<RemovalAction>, id: u64, ticket: u64) -> bool 
     true
 }
 
-priv fn submitted_removals(removed: Vec<u64>, failures: Vec<RefusedRemoval>, queued: bool) -> Vec<u64> {
-    if !queued { return removed.clone() }
-    let result: Vec<u64> = []
-    for id in removed {
-        let refused = false
-        for failure in failures {
-            if failure.id == id { refused = true }
-        }
-        if !refused { result.push(id) }
-    }
-    result
-}
-
-priv fn track_removals(mut removed: Vec<u64>, sent: SentRows) {
-    for id in sent.removed {
-        if !removed.contains(id) { removed.push(id) }
-    }
-}
-
 priv fn unconfirmed_removals(actions: Vec<RemovalAction>, removed: Vec<u64>, sent: SentRows,
     rows: Vec<RowVersion>) -> Vec<u64> {
     let remaining: Vec<u64> = []
@@ -126,39 +107,27 @@ priv fn retain_removal_errors(mut form: ProviderForm, rows: Vec<RowVersion>) {
     clear_variable_error(mut form, resolved)
 }
 
-// A missing ID can also belong to an addition that the server has yet to see.
-priv fn known_removal_ids(s: Settings, editing: Option<u64>) -> Vec<u64> {
-    let known: Vec<u64> = []
-    let .Some(i) = editing else { return known }
-    for id in s.form.removed_variables {
-        if row_at(s.profiles[i].variables, id) is .Some(_) { known.push(id) }
+priv fn current_removals(removed: Vec<u64>, rows: Vec<RowVersion>, revision: u64) -> Vec<u64> {
+    let current: Vec<u64> = []
+    for id in removed {
+        if row_at(rows, id) is .Some(i) && rows[i].confirmed_rev == revision && rows[i].accepted_seq == NO_WRITE {
+            continue
+        }
+        current.push(id)
     }
-    known
-}
-
-// A removal can fail before the addition that it cancels. Keep the conflict only while that addition can arrive.
-priv fn may_add_row(s: Settings, index: u64, id: u64) -> bool {
-    let profile = s.profiles[index]
-    if profile.retired.contains(id) { return false }
-    for call in s.pending {
-        if call.target != s.form.target || call.ticket <= profile.latest_seq { continue }
-        let .Provider(save) = call.kind else { continue }
-        if !same_destination(s, index, save) { continue }
-        if save.arguments.ids.contains(id) { return true }
-        if save.variables.ticket != NO_WRITE && save.variables.ids.contains(id) && !save.held.contains(id) { return true }
-    }
-    for item in s.deferred {
-        if item.target != s.form.target || item.ticket <= profile.latest_seq { continue }
-        if !same_destination(s, index, item.edit) { continue }
-        if item.edit.arguments.ids.contains(id) || item.edit.variables.ids.contains(id) { return true }
-    }
-    false
+    current
 }
 
 priv fn live_removals(s: Settings, index: u64, ids: Vec<u64>, rows: Vec<RowVersion>) -> Vec<u64> {
     let remaining: Vec<u64> = []
+    let active = active_save(s, index)
     for id in ids {
-        if row_at(rows, id) is .Some(_) || may_add_row(s, index, id) { remaining.push(id) }
+        if row_at(rows, id) is .Some(_) {
+            remaining.push(id)
+        } else if active is .Some(at) && s.pending[at].kind is .Provider(save) {
+            if s.profiles[index].retired.contains(id) { continue }
+            if save.arguments.ids.contains(id) || save.variables.ids.contains(id) { remaining.push(id) }
+        }
     }
     remaining
 }
@@ -170,16 +139,6 @@ priv fn settle_absent_removals(mut s: Settings, index: u64) {
     s.form.removed_variables = move vars
     retain_argument_removals(mut s.form, s.profiles[index].arguments)
     retain_removal_errors(mut s.form, s.profiles[index].variables)
-}
-
-priv fn observe_removals(mut form: ProviderForm, rows: Vec<RowVersion>, revision: u64, known: Vec<u64>) {
-    let remaining: Vec<u64> = []
-    for id in current_removals(form.removed_variables, rows, revision) {
-        if known.contains(id) && row_at(rows, id) is .None { continue }
-        remaining.push(id)
-    }
-    form.removed_variables = move remaining
-    retain_removal_errors(mut form, rows)
 }
 
 priv fn confirm_removals(mut form: ProviderForm, save: ProviderSave, rows: Vec<RowVersion>) {

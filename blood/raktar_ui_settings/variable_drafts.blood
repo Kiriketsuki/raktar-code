@@ -9,91 +9,51 @@ priv fn named_row(rows: Vec<raktar_view.VariableField>, name: str) -> Option<u64
     .None
 }
 
+priv fn editing_variable(form: ProviderForm, i: u64) -> bool {
+    form.editing == .Some(.Name(i)) || form.editing == .Some(.Value(i))
+}
+
 priv fn variable_source(form: ProviderForm, i: u64, profile: ProfileRevision,
     incoming: Vec<raktar_view.VariableField>) -> Option<u64> {
     let draft = form.variables[i]
     let source = row_at(profile.variables, draft.id)
     if source is .None && (draft.stored || profile.retired.contains(draft.id)) { return .None }
-    let .Some(named) = named_row(incoming, form.lists.variables[i].name) else { return source }
+    let .Some(named) = named_row(incoming, visible_name(form, i)) else { return source }
     if draft_index(form.variables, profile.variables[named].id) is .Some(_) { return source }
     .Some(named)
 }
 
-priv fn editing_variable(form: ProviderForm, i: u64) -> bool {
-    form.editing == .Some(.Name(i)) || form.editing == .Some(.Value(i))
-}
-
-// A preview includes submitted values before the server has accepted them. A refusal still needs the original ticket.
-priv fn track_carried_variables(mut rows: Vec<RowDraft>, sent: SentRows, after: u64) {
-    for version in sent.carried {
-        if version.accepted_seq <= after { continue }
-        let .Some(i) = draft_index(rows, version.id) else { continue }
-        if rows[i].dirty || rows[i].ticket != NO_WRITE { continue }
-        rows[i].ticket = version.accepted_seq
-        rows[i].sent_rev = version.confirmed_rev
-    }
-}
-
-// A blocked name does not make the old value or flag part of the edit.
-priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_view.VariableField, active: bool) {
+priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_view.VariableField) {
     let row = form.variables[i]
-    let name = row.name_changed || row.failed_fields.name != NO_WRITE || (active && form.editing == .Some(.Name(i)))
     let converted = row.origin == .Replacement && !form.lists.variables[i].sensitive
     let flag = converted || row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
-    let value = converted || row.value_changed || retains_refused_value(row) ||
-        (active && form.editing == .Some(.Value(i)))
-    if !name { form.lists.variables[i].name = incoming.name.clone() }
+    let value = converted || row.value_changed || retains_refused_value(row)
+    if !row.name_changed && row.failed_fields.name == NO_WRITE { form.lists.variables[i].name = incoming.name.clone() }
     if !value {
         form.lists.variables[i].value = incoming.value.clone()
         form.lists.variables[i].redacted = incoming.redacted
         form.variables[i].origin = .Inherited
     }
-    // A server refresh must never expose a private draft as plain text.
-    if !flag && !(value && form.lists.variables[i].sensitive) {
+    let typing = field_changed(form) && form.editing == .Some(.Value(i))
+    if !flag && !((typing || value) && form.lists.variables[i].sensitive) {
         form.lists.variables[i].sensitive = incoming.sensitive
     }
 }
 
-// A later edit can release the text lock. Its replacement still belongs to the same row in this visit.
-priv fn local_private_echo(row: RowDraft, confirmed: RowVersion, prior_ticket: u64) -> bool {
-    let ticket = confirmed.accepted_seq
-    if row.id != confirmed.id || ticket <= prior_ticket { return false }
-    row.replacement.ticket == ticket || row.origin == .Replacement
-}
-
-priv fn keeps_private_input(form: ProviderForm, i: u64, active: bool, pending: bool) -> bool {
-    let item = form.lists.variables[i]
+priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion, value: raktar_view.VariableField) {
     let row = form.variables[i]
-    if !item.sensitive { return false }
-    if active && form.editing == .Some(.Value(i)) { return !form.text.value.is_empty() }
-    if row.origin != .Replacement || item.redacted { return false }
-    // An explicit clear has no private text or lock. Its later submission still owns the switch.
-    if pending || row.dirty { return true }
-    if item.value.is_empty() { return false }
-    form.relabel == .Some(i) && form.relabel_saved
-}
-
-priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
-    value: raktar_view.VariableField, changed: bool, echo: bool) {
-    let row = form.variables[i]
-    let active = changed && editing_variable(form, i)
     let same = row.id == confirmed.id
-    let failed = row.failed_fields
-    let retry = has_field_tickets(failed)
-    // Keep the draft and its field tickets until the server replies to the projected save.
-    let preview = row.ticket != NO_WRITE && row.ticket == confirmed.accepted_seq &&
-        (has_field_tickets(row.field_tickets) || locked_ticket(row) != NO_WRITE)
-    let pending = same && (!retry || row.retrying) && (waiting(row, confirmed) || preview)
-    let stale = row.ticket != NO_WRITE && row.sent_rev < confirmed.confirmed_rev
+    let active = field_changed(form) && editing_variable(form, i)
+    let pending = same && row.ticket != NO_WRITE && row.sent_rev >= confirmed.confirmed_rev
     let adjacent = form.relabel == .Some(i)
-    let editing = form.editing == .Some(.Value(i))
     let sensitive = form.lists.variables[i].sensitive
-    // Draft values and write tickets belong to an identity, even when another field blocks submission.
-    let retain = same && (active || row.dirty || retry || pending || echo || (adjacent && !stale))
-    let newly_stored = value.redacted && !row.reference && !echo && !keeps_private_input(form, i, active, pending)
-    let reset = !retain || newly_stored
-    let locked = locked_ticket(row) != NO_WRITE
-    let replaced = reset && (active || !same || locked)
+    let stale = row.ticket != NO_WRITE && row.sent_rev < confirmed.confirmed_rev
+    let typed = active && form.editing == .Some(.Value(i)) && sensitive && !form.text.value.is_empty()
+    let local = row.origin == .Replacement && (row.dirty || pending || adjacent)
+    let lock = value.redacted && !row.reference && !local && !typed && !pending
+    let obsolete = stale && (row.replacement.ticket != NO_WRITE || row.origin == .Replacement)
+    let keep = same && (active || row.dirty || pending || has_field_tickets(row.failed_fields) || adjacent)
+    let reset = !keep || lock || obsolete
     if reset {
         form.lists.variables[i] = value.clone()
         form.variables[i] = RowDraft { id: confirmed.id }
@@ -101,61 +61,62 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
             form.relabel = .None
             form.relabel_saved = false
         }
-    } else if !pending && !adjacent && !locked {
-        refresh_clean_fields(mut form, i, value, active)
+    } else if !pending && !adjacent {
+        refresh_clean_fields(mut form, i, value)
     }
-    // Even unchanged text can be private. A new display mode needs a new editor.
-    if editing && (replaced || sensitive != form.lists.variables[i].sensitive) { end_edit(mut form) }
-    form.variables[i].id = confirmed.id
+    if form.editing == .Some(.Value(i)) {
+        if typed && !value.sensitive && same {
+            form.lists.variables[i].sensitive = true
+        } else if !same || sensitive != form.lists.variables[i].sensitive || (reset && !active) {
+            end_edit(mut form)
+        }
+    }
     form.variables[i].stored = true
     form.variables[i].reference = value.redacted
 }
 
-// Only the name and its outstanding reply belong to the separate draft.
-priv fn separate_name(state: RowDraft, id: u64, origin: ValueOrigin) -> RowDraft {
-    let dirty = state.dirty || state.field_tickets.name == NO_WRITE
-    let draft = RowDraft { id, dirty, origin, name_source: state.id }
-    draft.field_tickets.name = state.field_tickets.name
-    draft.ticket = state.field_tickets.name
-    draft.sent_rev = state.sent_rev
-    let owner = state.failed_fields.name
-    if owner == NO_WRITE { return draft }
-    for note in state.reasons {
-        if note.ticket != owner { continue }
-        draft.failed_fields.name = owner
-        draft.refusal_ticket = owner
-        draft.refusal = .Carried(note.reason.clone())
-        draft.reasons.push(note.clone())
-        break
+// A newly stored original must keep its name and reference. A different typed name is an ordinary new row.
+priv fn new_named_variable(mut form: ProviderForm, i: u64, id: u64) {
+    let previous = form.variables[i]
+    let name = if form.editing == .Some(.Name(i)) { "" } else { form.lists.variables[i].name.clone() }
+    let row = RowDraft { id, name_changed: previous.name_changed, dirty: previous.dirty }
+    let item = raktar_view.VariableField { name }
+    if previous.value_changed && previous.origin == .Replacement {
+        item.value = form.lists.variables[i].value.clone()
+        row.value_changed = true
+        row.origin = .Replacement
     }
-    draft
+    if previous.failed_fields.name != NO_WRITE {
+        row.failed_fields.name = previous.failed_fields.name
+        row.refusal_ticket = previous.failed_fields.name
+        for note in previous.reasons {
+            if note.ticket == row.refusal_ticket {
+                row.refusal = .Carried(note.reason.clone())
+                row.reasons.push(note.clone())
+            }
+        }
+    }
+    form.variables[i] = move row
+    form.lists.variables[i] = move item
 }
 
 priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.VariableField>,
     profile: ProfileRevision, mut next_row: u64) -> Vec<u64> {
     let used: Vec<u64> = []
-    let changed = field_changed(form)
     for i in 0..form.variables.len() {
         let .Some(at) = variable_source(form, i, profile, incoming) else { continue }
         let slot = profile.variables[at]
         if used.contains(slot.id) { continue }
         let state = form.variables[i]
         let value = incoming[at]
-        let sensitive = form.lists.variables[i].sensitive
-        let echo = value.redacted && local_private_echo(state, slot, form.prior_ticket)
-        // A new stored value from another visit must keep its original name.
-        if value.redacted && !state.reference && locked_ticket(state) == NO_WRITE &&
-            form.relabel != .Some(i) && !echo &&
-            provider_text(form.lists.variables[i].name) != provider_text(value.name) {
-            let active = changed && form.editing == .Some(.Value(i)) && !form.text.value.is_empty()
-            let typed = sensitive && (state.origin == .Replacement || active)
-            if sensitive && !typed { form.lists.variables[i].value = "" }
+        if value.redacted && !state.reference && state.id == slot.id &&
+            state.origin != .Replacement && form.relabel != .Some(i) && visible_name(form, i) != value.name {
             next_row += 1
-            let origin: ValueOrigin = if typed { .Replacement } else { .Inherited }
-            form.variables[i] = separate_name(state, next_row, origin)
+            new_named_variable(mut form, i, next_row)
             continue
         }
-        bind_variable(mut form, i, slot, value, changed, echo)
+        if state.id != slot.id && form.editing == .Some(.Name(i)) { end_edit(mut form) }
+        bind_variable(mut form, i, slot, value)
         used.push(slot.id)
     }
     used
@@ -169,8 +130,7 @@ priv fn sync_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
     let positions = position_map(form.variables.len())
     for i in 0..form.variables.len() {
         let state = form.variables[i]
-        let absent = state.stored && !detached_row(form, state.id)
-        if !used.contains(state.id) && (absent || profile.retired.contains(state.id)) { continue }
+        if !used.contains(state.id) && (state.stored || profile.retired.contains(state.id)) { continue }
         positions[i] = .Some(rows.len())
         rows.push(form.lists.variables[i].clone())
         states.push(state.clone())

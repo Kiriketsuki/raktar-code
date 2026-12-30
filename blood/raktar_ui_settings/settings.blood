@@ -49,6 +49,7 @@ priv struct Pending {
     visit: u64,
     kind: PendingKind,
     masked_rows: Vec<u64> = [],
+    closing: ClosingChanges = ClosingChanges {},
 }
 
 pub struct Settings {
@@ -68,7 +69,6 @@ pub struct Settings {
     priv visit: u64 = 1,
     priv theme: ThemeWrites = ThemeWrites {},
     priv pending: Vec<Pending> = [],
-    priv deferred: Vec<DeferredWrite> = [],
     priv search: ui.TextField = ui.TextField {},
     priv composing: ui.Id = ui.Id.none(),
     priv compact: bool = false,
@@ -128,6 +128,7 @@ pub fn Settings.take_sidebar_toggle(mut s: Settings) -> bool {
 }
 
 priv fn new_visit(mut s: Settings) {
+    leave_provider(mut s)
     s.visit += 1
     s.revision += 1
     s.composing = ui.Id.none()
@@ -182,9 +183,7 @@ pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) -> 
         .Reset(generation) => reset_reply(mut s, call.target, ticket, generation, result),
         .Binding(save) => binding_reply(mut s, call.target, save, result),
         .Provider(save) => {
-            provider_reply(mut s, call, save, result)
-            release_write(mut s, mut out, call.target, save)
-            release_finished_replacements(mut s)
+            provider_reply(mut s, mut out, call, save, result)
         },
         .Check(_) => {
             if result is .Failed(reason) { show_error(mut s, reason) }

@@ -105,7 +105,7 @@ priv fn competing_removal(early: bool, stored: bool, remove: bool, compact: bool
     redraw(mut scene, mut app)
     if early { refuse_orchid_removal(mut scene, mut app) }
     orchid_conflict(scene, app, id, "outside", stored)
-    assert app.sent.len() == 1 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 1 && !waiting_save(app)
     let next = changed_orchid("again", stored)
     next.agent.version = "later"
     app.screen.observe([next])

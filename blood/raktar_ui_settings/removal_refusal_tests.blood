@@ -35,11 +35,11 @@ priv fn restore_after_refusal(how: LeaveVariable, before: bool, compact: bool) {
     assert speaks(scene, app, "invalid-0", "name") && app.screen.form.variables_blocked
     edit(mut scene, mut app, "name-0", "SECOND")
     leave_variable(mut scene, mut app, how)
-    assert !app.screen.form.variables_blocked && app.screen.deferred.is_empty()
+    assert !app.screen.form.variables_blocked && !waiting_save(app)
     assert app.sent.len() == 2 && app.screen.notices().is_empty()
     surviving_row(scene, app, "SECOND", "old", true)
     correct_remaining_name(mut scene, mut app, how)
-    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 2 && !waiting_save(app)
     surviving_row(scene, app, "SECOND", "old", true)
     submit_field(mut scene, mut app, "value-0", "retry")
     check_remaining_variable(app, 2, "SECOND", "retry")
@@ -72,21 +72,19 @@ test "a click cannot retry a failed removal when the surviving name returns to i
 
 priv fn change_survivor(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, rename: bool, queued: bool) {
     remove_pending_first(mut scene, mut app)
-    if !queued { finish(mut scene, mut app, 0, .Saved) }
+    if queued { assert app.sent.len() == 1 && app.screen.form.changes.variables }
+    finish(mut scene, mut app, 0, .Saved)
     if rename { submit_field(mut scene, mut app, "name-0", "LAST") }
     else { submit_field(mut scene, mut app, "value-0", "new") }
-    if queued {
-        assert app.sent.len() == 1 && app.screen.deferred.len() == 2
-        finish(mut scene, mut app, 0, .Saved)
-    }
-    assert app.sent.len() == 2 && app.screen.deferred.len() == 1
+    if !queued { assert app.sent.len() == 2 }
+    assert app.sent.len() == 2 && waiting_save(app)
     let name = if rename { "LAST" } else { "SECOND" }
     let value = if rename { "old" } else { "new" }
     surviving_row(scene, app, name, value, false)
-    let ticket = app.screen.deferred[0].ticket
-    assert app.screen.form.variable_ticket == ticket && app.sent[1].ticket != ticket
+    let ticket = app.sent[1].ticket
+    assert app.screen.form.variable_ticket == ticket
     refuse_first_removal(mut scene, mut app, name, value)
-    assert app.sent.len() == 3 && app.sent[2].ticket == ticket && app.screen.deferred.is_empty()
+    assert app.sent.len() == 3 && app.sent[2].ticket > ticket && !waiting_save(app)
     check_remaining_variable(app, 2, name, value)
 }
 
@@ -161,7 +159,7 @@ priv fn overlapping_removal(earlier_saved: bool, later_first: bool) {
     focus(mut scene, mut app, "remove-var-0")
     press(mut scene, mut app, .Enter)
     submit_field(mut scene, mut app, "value-0", "new")
-    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 2 && !waiting_save(app)
     check_remaining_variable(app, 0, "SECOND", "old")
     check_remaining_variable(app, 1, "SECOND", "new")
     let first = if later_first { 1u64 } else { 0u64 }

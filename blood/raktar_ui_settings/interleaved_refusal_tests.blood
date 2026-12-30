@@ -43,13 +43,13 @@ priv fn refuse_held_edit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, f
         .Flag => set_maple_flag(mut scene, mut app, 1),
     }
     submit_field(mut scene, mut app, "value-0", "next-private")
-    assert app.sent.len() == 1 && app.screen.deferred.len() == 2
+    assert app.sent.len() == 1 && waiting_save(app)
     finish(mut scene, mut app, 0, .Saved)
     held_edit_request(app, 1, field, true)
     finish(mut scene, mut app, 1, .Failed("Second edit refused."))
     private_first_request(app, 2, "next-private")
     held_edit_request(app, 2, field, false)
-    assert app.screen.form.variable_ticket == app.sent[2].ticket && app.screen.deferred.is_empty()
+    assert app.screen.form.variable_ticket == app.sent[2].ticket && !waiting_save(app)
     check_held_failure(scene, app, field)
     let notices = app.screen.notices()
     assert notices.len() == 1 && notices[0].message == "Second edit refused."
@@ -112,7 +112,7 @@ priv fn undo_held_edit(rename: bool, early: bool, how: LeaveVariable) {
     let text = if rename { "SECOND" } else { "old" }
     edit(mut scene, mut app, maple_text_key(rename), text)
     leave_variable(mut scene, mut app, how)
-    assert id_of(app, "variable-error").is_none() && app.screen.deferred.is_empty()
+    assert id_of(app, "variable-error").is_none() && !waiting_save(app)
     if early { finish(mut scene, mut app, 2, .Saved) }
     assert app.sent.len() == 3 && !has_field_tickets(app.screen.form.variables[1].failed_fields)
     assert id_of(app, "variable-error").is_none() && speaks(scene, app, maple_text_key(rename), text)
@@ -143,7 +143,7 @@ priv fn retry_held_edit(rename: bool, early: bool) {
     edit(mut scene, mut app, key, "TEMP")
     submit_field(mut scene, mut app, key, text)
     if early {
-        assert app.sent.len() == 3 && app.screen.deferred.len() == 1
+        assert app.sent.len() == 3 && waiting_save(app)
         finish(mut scene, mut app, 2, .Saved)
     }
     held_edit_request(app, 3, field, true)
@@ -202,7 +202,7 @@ priv fn two_held_reasons(retry: bool) {
     submit_field(mut scene, mut app, "value-1", "new")
     submit_field(mut scene, mut app, "name-2", "LAST")
     submit_field(mut scene, mut app, "value-0", "next-private")
-    assert app.sent.len() == 1 && app.screen.deferred.len() == 3
+    assert app.sent.len() == 1 && waiting_save(app)
     finish(mut scene, mut app, 0, .Saved)
     finish(mut scene, mut app, 1, .Failed("Value refused."))
     finish(mut scene, mut app, 2, .Failed("Name refused."))

@@ -1,12 +1,15 @@
 namespace raktar_ui_settings
 
-priv fn erase_live_addition(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, argument: bool, check: bool) {
-    let _ = add_then_return(mut scene, mut app, .Page, argument)
+priv fn edit_confirmed_sibling(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, argument: bool, check: bool) {
+    let _ = begin_addition(mut scene, mut app, argument)
+    revisit(mut scene, mut app, .Page)
+    assert id_of(app, "arg-1").is_none() && id_of(app, "name-2").is_none()
     if check { let _ = begin_provider_check(mut scene, mut app, "acp") }
-    let key = if argument { "arg-1" } else { "value-2" }
+    let key = if argument { "arg-0" } else { "value-1" }
     edit(mut scene, mut app, key, "TEMP")
-    edit(mut scene, mut app, key, "")
-    assert app.screen.pending.len() == app.sent.len() && app.screen.deferred.is_empty()
+    let original = if argument { "original" } else { "cloud" }
+    edit(mut scene, mut app, key, original)
+    assert app.screen.pending.len() == app.sent.len() && !waiting_save(app)
 }
 
 priv fn press_at_top(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str) -> (f32, f32) {
@@ -31,7 +34,7 @@ priv fn refusal_on_down(argument: bool, key: str, compact: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
     defer scene.close()
     let app = fixture(true)
-    erase_live_addition(mut scene, mut app, argument, false)
+    edit_confirmed_sibling(mut scene, mut app, argument, false)
     let (x, y) = if key == "close" { center(scene, id_of(app, key)) }
         else { press_at_top(mut scene, mut app, key) }
     if key == "close" { deliver(mut scene, mut app, .Down { x, y }) }
@@ -67,7 +70,7 @@ priv fn refusal_on_down(argument: bool, key: str, compact: bool) {
     finish(mut scene, mut app, check, .Saved)
 }
 
-test "Close survives a reply that retires a variable or argument between Down and Up" {
+test "Close survives an earlier list refusal between Down and Up" {
     for argument in [true, false] {
         refusal_on_down(argument, "close", false)
         refusal_on_down(argument, "close", true)
@@ -98,7 +101,7 @@ test "a refusal during a press cannot close settings when the release misses Clo
         let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
         defer scene.close()
         let app = fixture(true)
-        erase_live_addition(mut scene, mut app, argument, false)
+        edit_confirmed_sibling(mut scene, mut app, argument, false)
         let (x, y) = center(scene, id_of(app, "close"))
         deliver(mut scene, mut app, .Down { x, y })
         finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
@@ -111,7 +114,7 @@ test "a refusal during a press cannot close settings when the release misses Clo
     }
 }
 
-test "a stationary control acts once when a refusal retires a temporary addition during a press" {
+test "a stationary control acts once when the server refuses an earlier addition during a press" {
     for argument in [true, false] {
         for key in ["enabled", "check", "remove-arg-0", "look"] { refusal_on_down(argument, key, false) }
     }
@@ -130,7 +133,7 @@ priv fn pressed_orders(argument: bool, pair: ReplyPair, point: UpdatePoint, clos
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture(true)
-    erase_live_addition(mut scene, mut app, argument, true)
+    edit_confirmed_sibling(mut scene, mut app, argument, true)
     let key = if close { "close" } else { "enabled" }
     let (x, y) = press_at_top(mut scene, mut app, key)
     if point == .Before { pointer_update(mut scene, mut app, argument) }
@@ -231,7 +234,7 @@ test "a reply cannot revive a moved target or a later row at the same position" 
         let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
         defer scene.close()
         let app = fixture(true)
-        erase_live_addition(mut scene, mut app, argument, false)
+        edit_confirmed_sibling(mut scene, mut app, argument, false)
         let (x, y) = press_at_top(mut scene, mut app, "remove-arg-0")
         let changed = app.screen.servers[0].clone()
         changed.agent.lists.arguments[0] = "different"
@@ -247,7 +250,7 @@ priv fn hold_new_row(argument: bool, replace: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture(true)
-    let id = add_then_return(mut scene, mut app, .Page, argument)
+    let id = begin_addition(mut scene, mut app, argument)
     let key = if argument { "remove-arg-1" } else { "remove-var-2" }
     reveal_press(mut scene, mut app, key)
     let (x, y) = center(scene, id_of(app, key))

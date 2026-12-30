@@ -33,7 +33,7 @@ priv fn queued_collision(stored: bool, first: bool, saved: bool, changed: bool, 
     providers(mut scene, mut app)
     set_maple_flag(mut scene, mut app, 1)
     submit_field(mut scene, mut app, "name-0", "FIG")
-    assert app.sent.len() == 1 && app.screen.deferred.len() == 1
+    assert app.sent.len() == 1 && waiting_save(app)
     observe_fig(mut scene, mut app, stored, first)
     let rename = release_returned(mut scene, mut app, 0, plum)
     check_orchard_rows(app, rename, stored, "", plum)

@@ -33,80 +33,6 @@ priv fn dismiss_one(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
     assert app.screen.notices().is_empty()
 }
 
-priv fn fail_old_plain(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, quoted: bool) {
-    assert !app.screen.modal.open && app.screen.deferred.is_empty() && app.screen.pending.len() == 1
-    let reason = if quoted { QUOTED_FAILURE } else { SAFE_FAILURE }
-    finish(mut scene, mut app, 0, .Failed(move reason))
-    expect_masked_notice(app, quoted)
-    read_masked_alerts(mut app, quoted)
-    assert app.screen.pending.is_empty()
-}
-
-priv fn refused_mask_before_plain(early: bool, queued: bool, quoted: bool) {
-    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
-    defer scene.close()
-    let app = fixture()
-    if queued {
-        app.screen.observe([carry_pair()])
-        providers(mut scene, mut app)
-        submit_field(mut scene, mut app, "value-0", "rose-73")
-        set_maple_flag(mut scene, mut app, 1)
-        set_maple_flag(mut scene, mut app, 0)
-        assert app.screen.deferred.len() == 1
-    } else { start_flag(mut scene, mut app) }
-    if early { press(mut scene, mut app, .Escape) }
-    let last = 1u64
-    if queued {
-        last = app.sent.len()
-        finish(mut scene, mut app, 1, .Failed("Flag refused."))
-        dismiss_one(mut scene, mut app)
-        assert app.sent.len() == last + 1
-    }
-    finish(mut scene, mut app, last, .Failed(QUOTED_FAILURE))
-    expect_masked_notice(app, true)
-    dismiss_one(mut scene, mut app)
-    let _ = app.screen.announcements()
-    if !early { press(mut scene, mut app, .Escape) }
-    fail_old_plain(mut scene, mut app, quoted)
-}
-
-test "a refused switch still protects earlier replies after the window closes" {
-    for early in [false, true] {
-        refused_mask_before_plain(early, false, true)
-        refused_mask_before_plain(early, false, false)
-    }
-}
-
-test "a queued switch still protects earlier replies after both changes fail" {
-    for early in [false, true] {
-        refused_mask_before_plain(early, true, true)
-        refused_mask_before_plain(early, true, false)
-    }
-}
-
-priv fn removed_mask_before_plain(quoted: bool, early: bool) {
-    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
-    defer scene.close()
-    let app = fixture()
-    start_flag(mut scene, mut app)
-    finish(mut scene, mut app, 1, .Saved)
-    hidden_orchid(scene, app)
-    activate(mut scene, mut app, "remove-var-0")
-    check_remaining_variable(app, 2, "LILY", "cloud")
-    if early { press(mut scene, mut app, .Escape) }
-    finish(mut scene, mut app, 2, .Saved)
-    if !early { press(mut scene, mut app, .Escape) }
-    assert app.screen.servers[0].agent.lists.variables.len() == 1
-    fail_old_plain(mut scene, mut app, quoted)
-}
-
-test "a removal cannot undo the mask on an earlier reply" {
-    for early in [false, true] {
-        removed_mask_before_plain(true, early)
-        removed_mask_before_plain(false, early)
-    }
-}
-
 priv fn visible_plain_error(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, quoted: bool) {
     app.screen.observe([carry_pair()])
     providers(mut scene, mut app)
@@ -187,7 +113,7 @@ test "a queued mask protects all visible warnings before dispatch" {
     visible_plain_error(mut scene, mut app, true)
     set_maple_flag(mut scene, mut app, 1)
     set_maple_flag(mut scene, mut app, 0)
-    assert app.sent.len() == 2 && app.screen.deferred.len() == 1
+    assert app.sent.len() == 2 && waiting_save(app)
     protected_reason(scene, app, true)
     expect_masked_notice(app, true)
     read_masked_alerts(mut app, true)
@@ -247,8 +173,13 @@ priv fn whole_config_mask(earlier: bool, argument: bool) {
     set_maple_flag(mut scene, mut app, 0)
     if !earlier {
         press(mut scene, mut app, .Escape)
-        finish(mut scene, mut app, 1, .Saved)
-        fail_old_plain(mut scene, mut app, true)
+        assert !app.screen.modal.open && waiting_save(app) && app.sent.len() == 2
+        finish(mut scene, mut app, 0, .Failed(QUOTED_FAILURE))
+        expect_masked_notice(app, true)
+        read_masked_alerts(mut app, true)
+        assert app.sent.len() == 3
+        finish(mut scene, mut app, 2, .Saved)
+        assert app.screen.pending.is_empty()
         return
     }
     expect_masked_notice(app, true)

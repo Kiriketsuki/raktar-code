@@ -184,7 +184,7 @@ pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.I
     }
     if input is .Up { x, y } && s.pointer.down {
         let outside = s.pointer.outside
-        let raw = s.pointer.control.is_none() && s.pointer.revision != s.revision
+        let raw = !outside && s.pointer.control.is_none() && s.pointer.revision != s.revision
         let stale = s.pointer.moved || raw || press_moved(s, scene, root)
         if !stale && !s.pointer.control.is_none() {
             if release_inside(s.pointer, s.focus.stops, scene, x, y) {

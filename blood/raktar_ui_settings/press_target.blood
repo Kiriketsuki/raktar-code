@@ -86,7 +86,7 @@ priv fn remember_path(mut s: Settings) {
     s.pointer.path_revision = s.profiles[i].path
     if s.form.editing == .Some(.Executable) && field_changed(s.form) {
         s.pointer.submitted_path = .Some(provider_text(s.form.text.value))
-    } else if pending_write(s, .Executable) {
+    } else if s.form.changes.path || active_change(s, .Executable) {
         s.pointer.submitted_path = .Some(provider_text(s.form.executable))
     }
 }

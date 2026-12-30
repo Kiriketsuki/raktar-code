@@ -19,11 +19,9 @@ priv fn start_direct_overlap(mut scene: ui.Scene<SettingsEvent>, mut app: Fixtur
     assert app.sent.len() == 1
     direct_second(app, 0, rename)
     submit_field(mut scene, mut app, "value-0", "next-private")
-    private_first_request(app, 1, "next-private")
-    direct_second(app, 1, rename)
-    assert app.screen.deferred.is_empty() && app.screen.pending.len() == 2
+    assert app.sent.len() == 1 && app.screen.form.changes.variables && app.screen.pending.len() == 1
     let row = app.screen.form.variables[1]
-    assert row.ticket == app.sent[1].ticket && app.screen.form.variable_ticket == row.ticket
+    assert row.ticket == app.sent[0].ticket && app.screen.form.variable_ticket == row.ticket
     let origin = if rename { row.field_tickets.name } else { row.field_tickets.value }
     assert origin == app.sent[0].ticket && id_of(app, "variable-error").is_none()
 }
@@ -46,10 +44,12 @@ priv fn direct_second_draft(scene: ui.Scene<SettingsEvent>, app: Fixture, rename
 
 priv fn first_direct_refusal(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, rename: bool) {
     finish(mut scene, mut app, 0, .Failed("Second refused."))
+    private_first_request(app, 1, "next-private")
+    direct_second(app, 1, rename)
     direct_second_draft(scene, app, rename, true)
     dismiss_save_reason(mut scene, mut app, "Second refused.")
     direct_second_draft(scene, app, rename, true)
-    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+    assert app.sent.len() == 2 && !waiting_save(app)
 }
 
 priv fn private_direct_refusal(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
@@ -66,7 +66,7 @@ priv fn overlapping_direct_save(rename: bool, saved: bool, later_first: bool, co
     defer scene.close()
     let app = fixture()
     start_direct_overlap(mut scene, mut app, rename)
-    if !later_first { first_direct_refusal(mut scene, mut app, rename) }
+    first_direct_refusal(mut scene, mut app, rename)
     if saved {
         finish(mut scene, mut app, 1, .Saved)
         direct_second_draft(scene, app, rename, false)
@@ -76,7 +76,7 @@ priv fn overlapping_direct_save(rename: bool, saved: bool, later_first: bool, co
         }
     } else {
         private_direct_refusal(mut scene, mut app)
-        if later_first { first_direct_refusal(mut scene, mut app, rename) }
+        if later_first { finish(mut scene, mut app, 0, .Saved) }
         direct_second_draft(scene, app, rename, true)
         assert speaks(scene, app, "variable-error", "sensitive")
     }
@@ -154,10 +154,9 @@ priv fn separate_field_reasons(rename: bool, later_first: bool, undo_later: bool
     providers(mut scene, mut app)
     submit_field(mut scene, mut app, maple_text_key(rename), maple_draft(rename))
     submit_field(mut scene, mut app, maple_text_key(!rename), maple_draft(!rename))
-    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
-    let first = if later_first { 1u64 } else { 0u64 }
-    let last = if later_first { 0u64 } else { 1u64 }
-    for at in [first, last] {
+    assert app.sent.len() == 1 && app.screen.form.changes.variables
+    for at in 0..2 {
+        if later_first && at == 1 { finish(mut scene, mut app, 0, .Saved) }
         let text = if at == 0 { "First refused." } else { "Later refused." }
         finish(mut scene, mut app, at, .Failed(text.clone()))
         dismiss_save_reason(mut scene, mut app, text)

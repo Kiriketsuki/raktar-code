@@ -41,6 +41,8 @@ test "an older accepted executable cannot overwrite the latest accepted one on r
     providers(mut scene, mut app)
     submit_path(mut scene, mut app, "first-path")
     submit_path(mut scene, mut app, "second-path")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     finish(mut scene, mut app, 1, .Saved)
     finish(mut scene, mut app, 0, .Saved)
     click(mut scene, mut app, "basic")
@@ -62,6 +64,8 @@ test "a switch profile preserves an unsent executable and its focus" {
     assert scene.focused() == id_of(app, "executable")
     assert speaks(scene, app, "executable", "edited-path")
     press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     assert app.sent.len() == 2
     assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
         !config.enabled && config.executable == "edited-path"
@@ -132,6 +136,8 @@ test "an older list success cannot erase a newer refusal and its draft" {
     activate(mut scene, mut app, "add-argument")
     edit(mut scene, mut app, "arg-0", "refused-argument")
     press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     finish(mut scene, mut app, 1, .Failed("Second refusal."))
     finish(mut scene, mut app, 0, .Saved)
     assert speaks(scene, app, "argument-error", "Second refusal")

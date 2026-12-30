@@ -24,19 +24,18 @@ priv fn reverse_pending_plain(stored: bool, accepted: bool, saved: bool, path: R
     defer scene.close()
     let app = fixture()
     switch_first_plain(mut scene, mut app, stored, accepted)
-    set_maple_flag(mut scene, mut app, 0)
-    masked_first(scene, app)
     if !accepted {
-        assert app.sent.len() == 1 && app.screen.deferred.len() == 2
+        assert app.sent.len() == 1 && app.screen.form.changes.variables
         finish(mut scene, mut app, 0, .Saved)
     }
     first_plain_request(app, 1, "first-private")
-    assert app.screen.deferred.len() == 1
-    let reversal = app.screen.deferred[0].ticket
+    set_maple_flag(mut scene, mut app, 0)
+    masked_first(scene, app)
+    assert app.screen.form.changes.variables
     if saved { finish(mut scene, mut app, 1, .Saved) }
     else { finish(mut scene, mut app, 1, .Failed("Plain request refused.")) }
     private_first_request(app, 2, "first-private")
-    assert app.sent[2].ticket == reversal && app.screen.deferred.is_empty()
+    assert app.sent[2].ticket > app.sent[1].ticket && !waiting_save(app)
     masked_first(scene, app)
     finish(mut scene, mut app, 2, .Saved)
     assert app.sent.len() == 3 && id_of(app, "variable-error").is_none()
@@ -81,7 +80,7 @@ priv fn reverse_blocked_plain(text: str, how: LeaveVariable, twice: bool) {
         plain_first_field(scene, app, text)
         set_maple_flag(mut scene, mut app, 0)
     }
-    assert app.sent.is_empty() && app.screen.deferred.is_empty()
+    assert app.sent.is_empty() && !waiting_save(app)
     masked_first(scene, app)
     edit(mut scene, mut app, "name-1", "SECOND")
     leave_variable(mut scene, mut app, how)
@@ -89,7 +88,7 @@ priv fn reverse_blocked_plain(text: str, how: LeaveVariable, twice: bool) {
     assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.variables.len() == 2 &&
         config.variables[1].name == "SECOND" && config.variables[1].value == .Some("old")
     finish(mut scene, mut app, 0, .Saved)
-    assert app.sent.len() == 1 && app.screen.deferred.is_empty() && app.screen.notices().is_empty()
+    assert app.sent.len() == 1 && !waiting_save(app) && app.screen.notices().is_empty()
     reopened_reversal(mut scene, mut app, .Window, !text.is_empty())
 }
 

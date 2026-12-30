@@ -13,6 +13,8 @@ test "a pending plain edit and a new redacted sibling both reach the next full s
     app.screen.observe([variable_pair()])
     redraw(mut scene, mut app)
     activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     check_reference(app, 1, "edited")
     finish(mut scene, mut app, 1, .Saved)
     finish(mut scene, mut app, 0, .Saved)

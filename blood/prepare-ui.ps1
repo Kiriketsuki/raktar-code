@@ -1,30 +1,34 @@
 #Requires -Version 7.2
 param(
-    [Parameter(Mandatory)][string]$Destination
+    [Parameter(Mandatory)][string]$Destination,
+    [string[]]$Packages = @()
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 # Native declarations in Blood 0.0.23 need trusted workspace members on stock Clang.
-$revision = 'f3fc22cb0beab5bef698feaf274a7d472deb61af'
-$digest = 'CBBE078B9B1B7C8CBCACFBBCF1DC6728EE8F1DF95D22E5FC0FD6A31898F1C53A'
-$packages = @(
+$REVISION = 'f3fc22cb0beab5bef698feaf274a7d472deb61af'
+$DIGEST = 'CBBE078B9B1B7C8CBCACFBBCF1DC6728EE8F1DF95D22E5FC0FD6A31898F1C53A'
+$HOST_PACKAGES = @(
     'abi', 'image', 'verify', 'ui', 'ui.app', 'ui.authority', 'ui.desktop',
     'ui.doc', 'ui.handoff', 'ui.inbox', 'ui.render_plan', 'ui.tokens'
 )
+$UTF8_NO_BOM = [Text.UTF8Encoding]::new($false)
 
-# Hash both paths and contents so that renames and additional files also fail the check.
+# Hash both paths and contents so renames and extra files fail the check.
 function Get-UiDigest([string]$Root) {
-    [string[]]$paths = Get-ChildItem -LiteralPath "$Root/pkg" -File -Recurse -Force |
-        ForEach-Object { [IO.Path]::GetRelativePath($Root, $_.FullName).Replace('\', '/') }
+    $pkgRoot = Join-Path $Root 'pkg'
+    [string[]]$paths = foreach ($file in [IO.Directory]::EnumerateFiles($pkgRoot, '*', [IO.SearchOption]::AllDirectories)) {
+        [IO.Path]::GetRelativePath($Root, $file).Replace('\', '/')
+    }
     [Array]::Sort($paths, [StringComparer]::Ordinal)
     $entries = foreach ($path in $paths) {
         $bytes = [IO.File]::ReadAllBytes("$Root/$path")
         $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
         "$hash  $path"
     }
-    $data = [Text.Encoding]::UTF8.GetBytes(($entries -join "`n"))
+    $data = $UTF8_NO_BOM.GetBytes(($entries -join "`n"))
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($data))
 }
 
@@ -32,49 +36,91 @@ function Convert-UiDependencies([string]$Manifest) {
     [regex]::Replace($Manifest, '\bDep\s*\{[^{}]*\}', {
         param($match)
         $dep = $match.Value
-        if ($dep -notmatch '\bname:\s*"([^"]+)"' -or $Matches[1] -cnotin $packages) { return $dep }
+        if ($dep -notmatch '\bname:\s*"([^"]+)"' -or $Matches[1] -cnotin $HOST_PACKAGES) { return $dep }
         # Blood permits callback grants only on external dependencies.
         $dep = $dep -replace ',?\s*source:\s*\.Blood\b', ''
         $dep -replace ',?\s*allow_callbacks:\s*\["blood_ui_live_relayout_cb"\]', ''
     })
 }
 
-$lock = Get-Content -LiteralPath "$PSScriptRoot/package.lock" -Raw
+function Get-SelectedMembers([string[]]$AllMembers, [string[]]$Requested) {
+    if (!$Requested.Count) { return $AllMembers }
+    $memberSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($name in $AllMembers) { [void]$memberSet.Add($name) }
+    $needed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $queue = [Collections.Generic.Queue[string]]::new()
+    foreach ($name in $Requested) {
+        if (!$memberSet.Contains($name)) { throw "Unknown workspace member $name" }
+        if ($needed.Add($name)) { $queue.Enqueue($name) }
+    }
+    while ($queue.Count -gt 0) {
+        $current = $queue.Dequeue()
+        $manifest = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "$current/package.blood"))
+        foreach ($depMatch in [regex]::Matches($manifest, '\bDep\s*\{[^{}]*\}')) {
+            if ($depMatch.Value -match '\bsource:\s*\.Blood\b') { continue }
+            if ($depMatch.Value -match '\bname:\s*"([^"]+)"') {
+                $depName = $Matches[1]
+                if ($memberSet.Contains($depName) -and $needed.Add($depName)) {
+                    $queue.Enqueue($depName)
+                }
+            }
+        }
+    }
+    return @($AllMembers | Where-Object { $needed.Contains($_) })
+}
+
+function Copy-DirectoryFast([string]$Source, [string]$Target) {
+    [void][IO.Directory]::CreateDirectory($Target)
+    foreach ($file in [IO.Directory]::EnumerateFiles($Source)) {
+        [IO.File]::Copy($file, (Join-Path $Target ([IO.Path]::GetFileName($file))), $true)
+    }
+    foreach ($dir in [IO.Directory]::EnumerateDirectories($Source)) {
+        Copy-DirectoryFast $dir (Join-Path $Target ([IO.Path]::GetFileName($dir)))
+    }
+}
+
+$lock = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'package.lock'))
 $versions = [regex]::Matches($lock, '\bcommit:\s*"([^"]+)"')
-if (!$versions.Count -or ($versions | Where-Object { $_.Groups[1].Value -cne $revision })) {
+if (!$versions.Count -or ($versions | Where-Object { $_.Groups[1].Value -cne $REVISION })) {
     throw 'Expected the pinned Blood 0.0.23 release commit in package.lock'
 }
 if (!$env:BLOOD_PKG_CACHE) { throw 'Set BLOOD_PKG_CACHE before blood pkg fetch' }
 $repos = @(Get-ChildItem -LiteralPath "$env:BLOOD_PKG_CACHE/git" -Directory -Filter '*.git')
 if ($repos.Count -ne 1) { throw 'Expected one Blood repository after blood pkg fetch' }
+
 $root = (New-Item -ItemType Directory -Path $Destination).FullName
 $archive = Join-Path $root 'host.tar'
-git -c core.autocrlf=false -c core.eol=lf -C $repos[0].FullName archive --format=tar --output=$archive $revision -- pkg/abi pkg/image pkg/ui pkg/verify
+git -c core.autocrlf=false -c core.eol=lf -C $repos[0].FullName archive --format=tar --output=$archive $REVISION -- pkg/abi pkg/image pkg/ui pkg/verify
 if ($LASTEXITCODE -ne 0) { throw 'Could not export the pinned Blood sources' }
 tar -xf $archive -C $root
 if ($LASTEXITCODE -ne 0) { throw 'Could not extract the pinned Blood sources' }
 Remove-Item -LiteralPath $archive
-if ((Get-UiDigest $root) -cne $digest) { throw 'The pinned UI source digest does not match' }
+if ((Get-UiDigest $root) -cne $DIGEST) { throw 'The pinned UI source digest does not match' }
 
-$workspace = Get-Content -LiteralPath "$PSScriptRoot/workspace.blood" -Raw
+$workspace = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'workspace.blood'))
 if ($workspace -notmatch '\bmembers:\s*\[([^\]]*)\]') { throw 'Missing workspace members' }
-$members = $Matches[1]
-foreach ($member in [regex]::Matches($members, '"([a-z_][a-z_0-9]*)"')) {
-    $name = $member.Groups[1].Value
-    Copy-Item -LiteralPath "$PSScriptRoot/$name" -Recurse -Destination $root
-    $path = Join-Path $root "$name/package.blood"
-    $original = Get-Content -LiteralPath $path -Raw
+$membersBlock = $Matches[1]
+$allMembers = @([regex]::Matches($membersBlock, '"([a-z_][a-z_0-9]*)"') | ForEach-Object { $_.Groups[1].Value })
+$selectedMembers = Get-SelectedMembers $allMembers $Packages
+
+foreach ($name in $selectedMembers) {
+    $targetDir = Join-Path $root $name
+    Copy-DirectoryFast (Join-Path $PSScriptRoot $name) $targetDir
+    $manifestPath = Join-Path $targetDir 'package.blood'
+    $original = [IO.File]::ReadAllText($manifestPath)
     $local = Convert-UiDependencies $original
-    if ($local -cne $original) { Set-Content -LiteralPath $path -Value $local -NoNewline -Encoding utf8 }
+    if ($local -cne $original) { [IO.File]::WriteAllText($manifestPath, $local, $UTF8_NO_BOM) }
 }
 
-$paths = $packages | ForEach-Object { '"pkg/' + $_.Replace('.', '/') + '"' }
-$staged = $workspace.Replace($members, $members.TrimEnd().TrimEnd(',') + ', ' + ($paths -join ', '))
-Set-Content -LiteralPath "$root/workspace.blood" -Value $staged -NoNewline -Encoding utf8
+$stagedMembers = @($selectedMembers | ForEach-Object { '"' + $_ + '"' }) +
+    @($HOST_PACKAGES | ForEach-Object { '"pkg/' + $_.Replace('.', '/') + '"' })
+$stagedWorkspace = $workspace.Replace($membersBlock, ($stagedMembers -join ', '))
+[IO.File]::WriteAllText((Join-Path $root 'workspace.blood'), $stagedWorkspace, $UTF8_NO_BOM)
+
 $external = [regex]::Replace($lock, '\s*LockedDep\s*\{[^{}]*\}', {
     param($match)
-    if ($match.Value -match '\bname:\s*"([^"]+)"' -and $Matches[1] -cin $packages) { return '' }
+    if ($match.Value -match '\bname:\s*"([^"]+)"' -and $Matches[1] -cin $HOST_PACKAGES) { return '' }
     $match.Value
 })
-Set-Content -LiteralPath "$root/package.lock" -Value $external -NoNewline -Encoding utf8
-Write-Host "Prepared the native UI workspace from Blood $revision"
+[IO.File]::WriteAllText((Join-Path $root 'package.lock'), $external, $UTF8_NO_BOM)
+Write-Host "Prepared the native UI workspace ($($selectedMembers.Count) local packages) from Blood $REVISION"

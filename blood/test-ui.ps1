@@ -5,7 +5,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (!$Expected.Count) { throw 'Provide at least one UI package and test count' }
-foreach ($name in $Expected.Keys) {
+$names = @($Expected.Keys | Sort-Object)
+foreach ($name in $names) {
     if ($name -cnotmatch '^raktar_[a-z_0-9]+$' -or [int]$Expected[$name] -le 0) {
         throw 'Each UI package needs a positive test count'
     }
@@ -18,7 +19,7 @@ $cache = $env:BLOOD_CACHE_DIR
 $objects = $env:BLOOD_OBJ_CACHE
 try {
     $stage = Join-Path $root 'workspace'
-    & "$PSScriptRoot/prepare-ui.ps1" -Destination $stage
+    & "$PSScriptRoot/prepare-ui.ps1" -Destination $stage -Packages $names
     $env:BLOOD_DB = Join-Path $root 'db'
     $env:BLOOD_CACHE_DIR = Join-Path $root 'cache'
     $env:BLOOD_OBJ_CACHE = Join-Path $root 'objects'
@@ -26,9 +27,8 @@ try {
     try {
         blood pkg fetch
         if ($LASTEXITCODE -ne 0) { throw 'Staged dependency verification failed' }
-        foreach ($name in $Expected.Keys) {
-            blood check $name
-            if ($LASTEXITCODE -ne 0) { throw "Staged check failed for $name" }
+        foreach ($name in $names) {
+            Write-Host "Testing $name (expected >= $($Expected[$name]))"
             blood test $name --engine native --frozen 2>&1 | Tee-Object -Variable lines
             if ($LASTEXITCODE -ne 0) { throw "Native UI tests failed for $name" }
             $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1

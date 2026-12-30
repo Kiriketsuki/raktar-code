@@ -50,48 +50,80 @@ runs:
         }
         Write-Host "Visual Studio at $vsPath"
 
-    - name: Download and unpack LLVM
+    - name: Cache LLVM toolchain
+      id: llvm-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/llvm-${{ inputs.llvm_version }}
+        key: llvm-windows-${{ inputs.llvm_version }}-${{ inputs.llvm_sha256 }}
+
+    - name: Install or verify LLVM
       shell: pwsh
       env:
         LLVM_VERSION: ${{ inputs.llvm_version }}
         LLVM_WINDOWS_ARCHIVE: ${{ inputs.llvm_archive }}
         LLVM_WINDOWS_SHA256: ${{ inputs.llvm_sha256 }}
         LLVM_MEASURE: ${{ inputs.measure }}
+        LLVM_CACHE_HIT: ${{ steps.llvm-cache.outputs.cache-hit }}
       run: |
         $ErrorActionPreference = 'Stop'
-        $download = {
-          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$($env:LLVM_VERSION)/$($env:LLVM_WINDOWS_ARCHIVE)"
-          $archive = Join-Path $env:RUNNER_TEMP $env:LLVM_WINDOWS_ARCHIVE
-          $root = Join-Path $env:RUNNER_TEMP "llvm-$($env:LLVM_VERSION)"
+
+        function Test-LlvmReady([string]$Root, [string]$Version) {
+          $bin = Join-Path $Root 'bin'
+          $clang = Join-Path $bin 'clang.exe'
+          $lldLink = Join-Path $bin 'lld-link.exe'
+          if (-not (Test-Path -LiteralPath $clang -PathType Leaf)) { return $null }
+          if (-not (Test-Path -LiteralPath $lldLink -PathType Leaf)) { return $null }
+          $versionText = (& $clang --version) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or $versionText -notmatch [regex]::Escape($Version)) {
+            return $null
+          }
+          return ($versionText -split "`n" | Select-Object -First 1)
+        }
+
+        function Install-LlvmArchive([string]$Root, [string]$Version, [string]$ArchiveName, [string]$ExpectedSha256) {
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$Version/$ArchiveName"
+          $archive = Join-Path $env:RUNNER_TEMP $ArchiveName
           if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }
-          if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
-          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          if (Test-Path -LiteralPath $Root) { Remove-Item -LiteralPath $Root -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $Root | Out-Null
           & curl.exe -fsSL --retry 3 --retry-delay 5 --proto '=https' -o $archive $url
           if ($LASTEXITCODE -ne 0) { throw "LLVM download failed with exit code $LASTEXITCODE" }
           $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $env:LLVM_WINDOWS_SHA256) {
-            throw "LLVM archive SHA-256 mismatch: expected $($env:LLVM_WINDOWS_SHA256), got $actual"
+          if ($actual -ne $ExpectedSha256) {
+            throw "LLVM archive SHA-256 mismatch: expected $ExpectedSha256, got $actual"
           }
-          & tar.exe -xf $archive --strip-components=1 -C $root
+          & tar.exe -xf $archive --strip-components=1 -C $Root
           if ($LASTEXITCODE -ne 0) { throw "LLVM unpack failed with exit code $LASTEXITCODE" }
           Remove-Item -LiteralPath $archive -Force
+        }
+
+        $setup = {
+          $root = Join-Path $env:RUNNER_TEMP "llvm-$($env:LLVM_VERSION)"
+          $firstLine = $null
+          if ($env:LLVM_CACHE_HIT -eq 'true') {
+            $firstLine = Test-LlvmReady $root $env:LLVM_VERSION
+          }
+          if ($firstLine) {
+            Write-Host "Using cached LLVM $($env:LLVM_VERSION)"
+          } else {
+            Install-LlvmArchive $root $env:LLVM_VERSION $env:LLVM_WINDOWS_ARCHIVE $env:LLVM_WINDOWS_SHA256
+            $firstLine = Test-LlvmReady $root $env:LLVM_VERSION
+            if (-not $firstLine) {
+              throw "LLVM $($env:LLVM_VERSION) binaries are missing or invalid after unpack"
+            }
+          }
           $bin = Join-Path $root 'bin'
           $clang = Join-Path $bin 'clang.exe'
-          $lldLink = Join-Path $bin 'lld-link.exe'
-          if (-not (Test-Path -LiteralPath $clang -PathType Leaf)) { throw 'clang.exe missing after LLVM unpack' }
-          if (-not (Test-Path -LiteralPath $lldLink -PathType Leaf)) { throw 'lld-link.exe missing after LLVM unpack' }
-          $versionText = (& $clang --version) -join "`n"
-          if ($LASTEXITCODE -ne 0 -or $versionText -notmatch [regex]::Escape($env:LLVM_VERSION)) {
-            throw "Unexpected Clang version output: $versionText"
-          }
           $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "CC=$clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "BLOOD_CC=$clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host ($versionText -split "`n" | Select-Object -First 1)
+          Write-Host $firstLine
         }
+
         if ($env:LLVM_MEASURE -eq 'true') {
           . "$env:RUNNER_TEMP\measure.ps1"
-          Measure-Step -Name "Download and unpack LLVM $env:LLVM_VERSION" -Action $download
+          Measure-Step -Name "Download and unpack LLVM $env:LLVM_VERSION" -Action $setup
         } else {
-          & $download
+          & $setup
         }

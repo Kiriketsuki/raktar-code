@@ -1,0 +1,132 @@
+namespace raktar_ui_settings
+
+priv fn queue_first(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, change: WaitingEdit) {
+    match change {
+        .Value => submit_field(mut scene, mut app, "value-0", "queued"),
+        .Rename => submit_field(mut scene, mut app, "name-0", "QUEUED"),
+        .Removal => {
+            focus(mut scene, mut app, "add-variable")
+            press(mut scene, mut app, .Enter)
+            submit_field(mut scene, mut app, "name-3", "EXTRA")
+        },
+        .Sensitive => {
+            focus(mut scene, mut app, "sensitive-0")
+            press(mut scene, mut app, .Space)
+        },
+        _ => { assert false },
+    }
+}
+
+priv fn queue_again(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, change: WaitingEdit) {
+    submit_field(mut scene, mut app, "name-1", "9BAD")
+    match change {
+        .Value => submit_field(mut scene, mut app, "value-0", "old-a"),
+        .Rename => submit_field(mut scene, mut app, "name-0", "PEAR"),
+        .Removal => {
+            focus(mut scene, mut app, "remove-var-3")
+            press(mut scene, mut app, .Enter)
+        },
+        .Sensitive => {
+            focus(mut scene, mut app, "sensitive-0")
+            press(mut scene, mut app, .Space)
+        },
+        _ => { assert false },
+    }
+    edit(mut scene, mut app, "name-1", "PLUM")
+}
+
+priv fn queued_then_restored(change: WaitingEdit, submit: ui.KeyIn) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    let local = orchard()
+    local.agent.lists.variables.push(.{ name: "FIG", sensitive: true })
+    if change == .Sensitive { local.agent.lists.variables[0].value = "" }
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-2", SAMPLE)
+    queue_first(mut scene, mut app, change)
+    queue_again(mut scene, mut app, change)
+    local.agent.version = "2.3"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, submit)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    let .SaveProviderConfig { config } = provider_config(app, 1).body else {
+        assert false
+        return
+    }
+    if change == .Value { assert config.variables[0].value == .Some("queued") }
+    if change == .Rename { assert config.variables[0].name == "QUEUED" }
+    if change == .Removal { assert config.variables.len() == 4 && config.variables[3].name == "EXTRA" }
+    if change == .Sensitive { assert config.variables[0].sensitive }
+    finish(mut scene, mut app, 1, .Saved)
+    check_restored_queue(app, 2, change)
+    finish(mut scene, mut app, 2, .Saved)
+    revisit(mut scene, mut app, .Window)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    check_restored_queue(app, 4, change)
+}
+
+priv fn check_restored_queue(app: Fixture, at: u64, change: WaitingEdit) {
+    assert app.sent.len() == at + 1
+    if change != .Sensitive {
+        check_correction(app, at, .Untouched, true, true)
+        return
+    }
+    assert provider_config(app, at).body is .SaveProviderConfig { config } && config.variables.len() == 3 &&
+        config.variables[0].name == "PEAR" && !config.variables[0].sensitive &&
+        config.variables[2].name == "FIG" && config.variables[2].redacted && config.variables[2].value is .None
+}
+
+test "a waiting value can undo a queued change before the first reply" {
+    queued_then_restored(.Value, .Tab)
+    queued_then_restored(.Value, .Enter)
+}
+
+test "a waiting rename can undo a queued rename before the first reply" {
+    queued_then_restored(.Rename, .Tab)
+    queued_then_restored(.Rename, .Enter)
+}
+
+test "a waiting removal can undo a queued addition before the first reply" {
+    queued_then_restored(.Removal, .Tab)
+    queued_then_restored(.Removal, .Enter)
+}
+
+test "a waiting Sensitive change can undo a queued flag before the first reply" {
+    queued_then_restored(.Sensitive, .Tab)
+    queued_then_restored(.Sensitive, .Enter)
+}
+
+priv fn single_removal(submit: ui.KeyIn) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = orchard()
+    local.agent.lists.variables.push(.{ name: "FIG", sensitive: true })
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-2", SAMPLE)
+    focus(mut scene, mut app, "remove-var-0")
+    press(mut scene, mut app, .Enter)
+    submit_field(mut scene, mut app, "name-0", "9BAD")
+    edit(mut scene, mut app, "name-0", "PLUM")
+    local.agent.version = "2.4"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, submit)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    check_correction(app, 1, .Removal, true, true)
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 2 && app.screen.notices().is_empty()
+}
+
+test "restoring a name alone cannot repeat a previously queued removal" {
+    single_removal(.Enter)
+    single_removal(.Tab)
+}

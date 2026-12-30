@@ -69,6 +69,11 @@ An earlier save can update an unchanged row. It cannot replace a later change to
 New rows stay visible while the user edits another row.
 The screen keeps refused changes and their notes until the user saves the changes or leaves Providers.
 
+An invalid variable name blocks changes to the variable list. You can still save other agent fields.
+When you correct the last invalid name, the form saves the waiting changes together.
+This also works if a server update shows the corrected name before you press Enter or leave the field.
+If you undo all waiting changes, the form sends no request.
+
 The screen trims variable names with the same Unicode rules as the server.
 Spaces at either end of a name do not cause a save or unlock a stored value.
 If the server adds the new name before you submit a rename, the form keeps both variables.
@@ -110,7 +115,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 468 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 501 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

@@ -64,7 +64,14 @@ priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Optio
     }
     if vars != NO_WRITE && form.variable_ticket == vars && (error is .None || save.part == .Variables) {
         form.lists = form.lists.saved(.Variables, error)
-        if error is .None { form.removed_variables.clear() }
+        if error is .None {
+            // A later removal can still await a valid name when this reply arrives.
+            let remaining: Vec<u64> = []
+            for id in form.removed_variables {
+                if !save.variables.removed.contains(id) { remaining.push(id) }
+            }
+            form.removed_variables = move remaining
+        }
     }
 }
 

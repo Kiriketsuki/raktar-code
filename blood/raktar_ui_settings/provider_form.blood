@@ -21,6 +21,7 @@ priv struct ProviderForm {
     removed_variables: Vec<u64> = [],
     argument_ticket: u64 = NO_WRITE,
     variable_ticket: u64 = NO_WRITE,
+    variables_blocked: bool = false,
     relabel: Option<u64> = .None,
     relabel_saved: bool = false,
     editing: Option<Field> = .None,
@@ -201,7 +202,11 @@ priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
     if !s.form.text.marked_line.is_empty() { return }
     let changed = field_changed(s.form)
     end_edit(mut s.form)
-    if !changed { return }
+    if !changed {
+        // A refresh can confirm the corrected name while other edits still wait for it.
+        if field is .Name(_) && s.form.variables_blocked { write_variables(mut s, mut out) }
+        return
+    }
     match field {
         .DisplayName => write_agent(mut s, mut out, .Name),
         .Executable => write_agent(mut s, mut out, .Executable),

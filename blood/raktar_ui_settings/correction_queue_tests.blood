@@ -1,0 +1,107 @@
+namespace raktar_ui_settings
+
+priv fn pending_private(change: WaitingEdit, submit: ui.KeyIn, reply_before: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    let local = orchard()
+    local.agent.lists.variables.push(.{ name: "FIG", sensitive: true })
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-2", SAMPLE)
+    assert app.sent.len() == 1
+    wait_for_name(mut scene, mut app, change)
+    let name = if change == .Removal { "name-0" } else { "name-1" }
+    edit(mut scene, mut app, name, "PLUM")
+    local.agent.version = "2.2"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    if reply_before { finish(mut scene, mut app, 0, .Saved) }
+    assert app.sent.len() == 1 && scene.focused() == id_of(app, name)
+    press(mut scene, mut app, submit)
+    if !reply_before {
+        assert app.sent.len() == 1
+        finish(mut scene, mut app, 0, .Saved)
+    }
+    check_correction(app, 1, change, true, false)
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Window)
+    check_fig_form(mut scene, mut app, true)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    check_correction(app, 3, change, true, true)
+}
+
+priv fn correction_queue(change: WaitingEdit) {
+    for before in [false, true] {
+        pending_private(change, .Enter, before)
+        pending_private(change, .Tab, before)
+    }
+}
+
+test "a waiting value reaches the queue without the pending private value" {
+    correction_queue(.Value)
+}
+
+test "a waiting rename reaches the queue without the pending private value" {
+    correction_queue(.Rename)
+}
+
+test "a waiting Sensitive change reaches the queue without the pending private value" {
+    correction_queue(.Sensitive)
+}
+
+test "a waiting removal reaches the queue without the pending private value" {
+    correction_queue(.Removal)
+}
+
+priv fn last_correction(key: ui.KeyIn) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = orchard_update(false, false)
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    wait_for_name(mut scene, mut app, .Value)
+    submit_field(mut scene, mut app, "name-2", "9BAD")
+    edit(mut scene, mut app, "name-1", "PLUM")
+    local.agent.version = "2.3"
+    app.screen.observe([local.clone()])
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, key)
+    assert app.sent.is_empty() && speaks(scene, app, "invalid-2", "name")
+    edit(mut scene, mut app, "name-2", " FIG ")
+    local.agent.checked_at = .Some(1_000)
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, key)
+    check_fig_request(app, 0, false, "old-b", "server-fig", "changed")
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_after_reopen(mut scene, mut app, false, "old-b", "changed")
+}
+
+test "only the last correction releases a waiting change after two distinct refreshes" {
+    last_correction(.Enter)
+    last_correction(.Tab)
+}
+
+test "scope loss discards a waiting variable edit and blocks the corrected name" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([orchard()])
+    providers(mut scene, mut app)
+    wait_for_name(mut scene, mut app, .Rename)
+    edit(mut scene, mut app, "name-1", "PLUM")
+    let local = orchard()
+    local.catalog.environment.scopes = .Some(["state-read"])
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    assert app.sent.is_empty() && speaks(scene, app, "read-only", "cannot change")
+    app.screen.observe([orchard()])
+    redraw(mut scene, mut app)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    check_correction(app, 0, .Untouched, false, true)
+}

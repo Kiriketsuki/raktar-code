@@ -149,8 +149,56 @@ priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool,
     }
 }
 
+// A change can undo an earlier queued edit even when it matches the server.
+priv fn variable_changed(s: Settings, view: ProviderSnapshot, id: u64, draft: Option<u64>) -> bool {
+    let at = s.deferred.len()
+    while at > 0 {
+        at -= 1
+        let item = s.deferred[at]
+        if item.target != s.form.target || item.edit.provider_id != view.agent.provider_id ||
+            item.edit.part != .Variables || item.edit.held.contains(id) { continue }
+        if item.edit.variables.removed.contains(id) { return draft is .Some(_) }
+        let .Some(prior) = submitted_index(item.edit.variables.ids, id) else { continue }
+        let .Some(i) = draft else { return true }
+        return item.edit.private_rows.contains(id) || item.edit.lists.variables[prior] != s.form.lists.variables[i]
+    }
+    let stored = row_at(view.profile.variables, id)
+    let .Some(i) = draft else { return view.held.contains(id) || stored is .Some(_) }
+    let .Some(j) = stored else { return true }
+    view.agent.lists.variables[j] != s.form.lists.variables[i]
+}
+
+// Restoring a valid name can undo the only edit or release changes to other rows.
+priv fn blocked_changes(mut s: Settings) -> bool {
+    let .Some(index) = selected_server(s) else { return false }
+    let view = provider_snapshot(s, index, s.next, s.next)
+    let changed = false
+    for i in 0..s.form.variables.len() {
+        let row = s.form.variables[i]
+        if !row.dirty { continue }
+        if variable_changed(s, view, row.id, .Some(i)) {
+            changed = true
+            continue
+        }
+        s.form.variables[i].dirty = false
+        s.form.variables[i].sensitivity_changed = false
+    }
+    for id in s.form.removed_variables {
+        if variable_changed(s, view, id, .None) { return true }
+    }
+    changed
+}
+
 priv fn write_variables(mut s: Settings, mut out: Vec<Request>) {
-    if invalid_names(s).is_empty() { write_agent(mut s, mut out, .Variables) }
+    if !invalid_names(s).is_empty() {
+        s.form.variables_blocked = true
+        return
+    }
+    if s.form.variables_blocked {
+        s.form.variables_blocked = false
+        if !blocked_changes(mut s) { return }
+    }
+    write_agent(mut s, mut out, .Variables)
 }
 
 priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {

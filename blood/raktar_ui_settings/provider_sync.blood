@@ -119,6 +119,29 @@ priv fn stale_private(profile: ProfileRevision, ticket: u64, save: ProviderSave)
     true
 }
 
+// A full request contains unchanged siblings. Keep only the failed fields that the user has not edited again.
+priv fn failed_variable_fields(mut form: ProviderForm, ticket: u64, save: ProviderSave,
+    agent: Agent, profile: ProfileRevision) {
+    for i in 0..form.variables.len() {
+        let row = form.variables[i]
+        if row.ticket != ticket || save.held.contains(row.id) { continue }
+        let .Some(sent) = submitted_index(save.variables.ids, row.id) else { continue }
+        let attempt = save.lists.variables[sent]
+        let current = form.lists.variables[i]
+        let flag = save.changed_flags.contains(row.id) && current.sensitive == attempt.sensitive
+        if flag { form.variables[i].refused = true }
+        let .Some(at) = row_at(profile.variables, row.id) else { continue }
+        let stored = agent.lists.variables[at]
+        // The submitted copy of a private value is redacted. It cannot supply a draft for a retry.
+        form.variables[i].failed_fields = VariableDelta {
+            name: attempt.name != stored.name && current.name == attempt.name,
+            value: !attempt.sensitive && !attempt.redacted && attempt.value != stored.value &&
+                current.value == attempt.value,
+            sensitive: flag && attempt.sensitive != stored.sensitive,
+        }
+    }
+}
+
 priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, result: Outcome) {
     let .Some(i) = index_of(s, call.target) else { return }
     let profile = s.profiles[i].clone()
@@ -135,10 +158,8 @@ priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, resul
         finish_replacements(mut s.form, call.ticket, result is .Saved, s.servers[i].agent, s.profiles[i])
     }
     if !current { return }
-    if same && latest && error is .Some(_) {
-        for row in mut s.form.variables {
-            if row.ticket == call.ticket && save.changed_flags.contains(row.id) { row.refused = true }
-        }
+    if same && latest && error is .Some(_) && save.part == .Variables {
+        failed_variable_fields(mut s.form, call.ticket, save, s.servers[i].agent, profile)
     }
     if same && latest { reconcile_lists(mut s.form, save, error) }
     // A refusal must remove the same projected changes that a refresh can display.

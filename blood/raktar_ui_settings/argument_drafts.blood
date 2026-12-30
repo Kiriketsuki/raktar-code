@@ -13,6 +13,7 @@ priv struct RowDraft {
     reference: bool = false,
     replacement: u64 = NO_WRITE,
     refused: bool = false,
+    failed_fields: VariableDelta = VariableDelta {},
 }
 
 priv fn draft_index(rows: Vec<RowDraft>, id: u64) -> Option<u64> {

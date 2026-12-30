@@ -76,6 +76,10 @@ If the server locks or removes the corrected name, press Enter or Tab to save th
 Clicking another field also saves them.
 If you undo all waiting changes, the form sends no request.
 
+If the server refuses a name, plain value or Sensitive change, the form keeps that edit for retry.
+The other fields still receive server updates.
+If you reverse the refused change while a name is invalid, the next correction saves only the remaining edits.
+
 The screen trims variable names with the same Unicode rules as the server.
 Spaces at either end of a name do not cause a save or unlock a stored value.
 If the server adds the new name before you submit a rename, the form keeps both variables.
@@ -120,7 +124,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 517 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 532 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

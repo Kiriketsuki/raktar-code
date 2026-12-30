@@ -119,12 +119,15 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
         .Argument(i) => { form.lists.arguments[i] = text.clone() },
         .Name(i) => {
             // Keep the cursor in the raw text buffer and compare names as the server does.
-            form.lists.variables[i].name = provider_text(text)
+            let name = provider_text(text)
+            if name != form.lists.variables[i].name { form.variables[i].failed_fields.name = false }
+            form.lists.variables[i].name = move name
             if form.pristine == .Some(i) { form.pristine = .None }
         },
         .Value(i) => {
             let item = form.lists.variables[i]
             let stored = form.variables[i].reference
+            form.variables[i].failed_fields.value = false
             if text.is_empty() && (form.before_reference || stored) {
                 form.lists.variables[i].sensitive = true
                 form.lists.variables[i].redacted = true
@@ -303,6 +306,10 @@ priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: 
     if !can_relabel(s.form, index) { return }
     restore_plain_value(mut s, index)
     use_replacement(mut s.form, index)
+    if s.form.variables[index].failed_fields.sensitive {
+        s.form.variables[index].refused = false
+        s.form.variables[index].failed_fields.sensitive = false
+    }
     let variable = s.form.lists.variables[index].clone()
     if s.form.pristine == .Some(index) { s.form.pristine = .None }
     s.form.lists.variables[index].sensitive = !variable.sensitive

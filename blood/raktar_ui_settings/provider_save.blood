@@ -117,6 +117,7 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
         let id = form.variables[i].id
         if !save.variables.ids.contains(id) || save.held.contains(id) { continue }
         if row_at(save.variables.carried, id) is .Some(_) { continue }
+        form.variables[i].failed_fields = VariableDelta {}
         form.variables[i].name_changed = false
         form.variables[i].value_changed = false
         form.variables[i].sensitivity_changed = false
@@ -194,10 +195,13 @@ priv fn blocked_changes(mut s: Settings) -> bool {
         let row = s.form.variables[i]
         if !row.dirty { continue }
         let delta = variable_delta(s, view, row.id, .Some(i))
-        s.form.variables[i].name_changed = delta.presence || delta.name
-        s.form.variables[i].value_changed = delta.presence || delta.value
+        let name = delta.name && !row.failed_fields.name
+        let value = delta.value && !row.failed_fields.value
+        let flag = delta.sensitive && !row.failed_fields.sensitive
+        s.form.variables[i].name_changed = delta.presence || name
+        s.form.variables[i].value_changed = delta.presence || value
         s.form.variables[i].sensitivity_changed = row.sensitivity_changed && (delta.presence || delta.sensitive)
-        s.form.variables[i].dirty = delta.presence || delta.name || delta.value || delta.sensitive
+        s.form.variables[i].dirty = delta.presence || name || value || flag
         if s.form.variables[i].dirty { changed = true }
     }
     for id in s.form.removed_variables {

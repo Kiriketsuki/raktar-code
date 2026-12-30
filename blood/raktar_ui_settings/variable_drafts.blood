@@ -37,15 +37,15 @@ priv fn track_carried_variables(mut rows: Vec<RowDraft>, sent: SentRows, after: 
 // A blocked name does not make the old value or flag part of the edit.
 priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_view.VariableField, active: bool) {
     let row = form.variables[i]
-    let name = row.name_changed || (active && form.editing == .Some(.Name(i)))
-    let value = row.value_changed || (active && form.editing == .Some(.Value(i)))
+    let name = row.name_changed || row.failed_fields.name || (active && form.editing == .Some(.Name(i)))
+    let value = row.value_changed || row.failed_fields.value || (active && form.editing == .Some(.Value(i)))
     if !name { form.lists.variables[i].name = incoming.name.clone() }
     if !value {
         form.lists.variables[i].value = incoming.value.clone()
         form.lists.variables[i].redacted = incoming.redacted
     }
     // A server refresh must never expose a private draft as plain text.
-    if !row.sensitivity_changed && !(value && form.lists.variables[i].sensitive) {
+    if !row.sensitivity_changed && !row.failed_fields.sensitive && !(value && form.lists.variables[i].sensitive) {
         form.lists.variables[i].sensitive = incoming.sensitive
     }
 }
@@ -55,7 +55,9 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     let row = form.variables[i]
     let active = changed && editing_variable(form, i)
     let same = row.id == confirmed.id
-    let pending = same && waiting(row, confirmed)
+    let failed = row.failed_fields
+    let retry = failed.name || failed.value || failed.sensitive
+    let pending = same && !retry && waiting(row, confirmed)
     let stale = row.ticket != NO_WRITE && row.sent_rev < confirmed.confirmed_rev
     let adjacent = form.relabel == .Some(i)
     if active && !pending {
@@ -63,9 +65,9 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
         else { form.before = value.value.clone() }
     }
     // Draft values and write tickets belong to an identity, even when another field blocks submission.
-    let retain = same && (active || row.dirty || pending || (adjacent && !stale))
+    let retain = same && (active || row.dirty || retry || pending || (adjacent && !stale))
     let local = form.lists.variables[i]
-    let replacement = local.sensitive && !local.value.is_empty() && !row.sensitivity_changed
+    let replacement = local.sensitive && !local.value.is_empty() && !row.sensitivity_changed && !failed.sensitive
     let newly_stored = value.redacted && !row.reference && !replacement
     if !retain || newly_stored {
         if active && form.editing == .Some(.Value(i)) { end_edit(mut form) }
@@ -75,7 +77,7 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
             form.relabel = .None
             form.relabel_saved = false
         }
-    } else if !pending && !adjacent && !row.refused && row.replacement == NO_WRITE {
+    } else if !pending && !adjacent && row.replacement == NO_WRITE {
         refresh_clean_fields(mut form, i, value, active)
     }
     form.variables[i].id = confirmed.id

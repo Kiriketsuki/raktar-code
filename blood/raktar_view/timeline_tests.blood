@@ -186,3 +186,147 @@ test "optimistic_messages_leave_when_the_server_queues_or_commits_them" {
     input.items.push(item)
     assert timeline(input).visible([]).len() == 2
 }
+
+priv fn linear_visible(view: Timeline, opened: Vec<FoldKey>) -> Vec<TimelineRow> {
+    let rows: Vec<TimelineRow> = []
+    for row in view.rows {
+        if row.shows(opened) { rows.push(row.clone()) }
+    }
+    rows
+}
+
+priv fn append_run_fixture(mut input: TimelineInput, i: u64, next_ord: u64) -> u64 {
+    let status: raktar_messages.RunStatus = if i > 50 { .Failed } else { .Completed }
+    let run = test_run(i, status)
+    run.started_at = .Some(i.to_i64() * 10)
+    run.completed_at = .Some(i.to_i64() * 10 + 5)
+    input.runs.push(run)
+    if i <= 10 { input.hidden_runs.push("r$i") }
+    for a in 1u64..4 {
+        let a_status: raktar_messages.AttemptStatus = if a < 3 { .Superseded } else { .Completed }
+        input.attempts.push(raktar_messages.AttemptRecord {
+            attempt_id: "r${i}-a${a}", run_id: "r$i", ordinal: a, status: a_status,
+            reason: .Initial, provider_conversation_id: "conv-$i",
+        })
+    }
+    let ord = next_ord
+    let user = test_message(ord, .User, "prompt $i")
+    user.run_id = .Some("r$i")
+    user.attempt_id = .Some("r${i}-a1")
+    input.items.push(user)
+    ord += 1
+    let notice = test_item(ord, .Notice, .Completed, "note $i")
+    notice.run_id = .Some("r$i")
+    notice.attempt_id = .Some("r${i}-a1")
+    input.items.push(notice)
+    ord += 1
+    let cut_cmd = test_item(ord, .Command, .Completed, "cut $i")
+    cut_cmd.run_id = .Some("r$i")
+    cut_cmd.attempt_id = .Some("r${i}-a1")
+    if i <= 20 { input.declined.push(cut_cmd.item_id.clone()) }
+    input.items.push(cut_cmd)
+    ord += 1
+    let second_cut = test_item(ord, .Command, .Completed, "retry $i")
+    second_cut.run_id = .Some("r$i")
+    second_cut.attempt_id = .Some("r${i}-a2")
+    if i <= 40 {
+        second_cut.body.request_id = .Some("req-$i")
+        let req = test_request("req-$i")
+        req.decision = if i % 2 == 0 { .Some(.Decline) } else { .Some(.Approve) }
+        input.requests.push(req)
+    }
+    input.items.push(second_cut)
+    ord += 1
+    let answer = test_message(ord, .Assistant, "reply $i")
+    answer.run_id = .Some("r$i")
+    answer.attempt_id = .Some("r${i}-a3")
+    input.items.push(answer)
+    ord + 1
+}
+
+priv fn large_folded_timeline() -> TimelineInput {
+    let input = TimelineInput { key: test_key("a"), now: 100_000 }
+    let next_ord: u64 = 1
+    for i in 1u64..61 { next_ord = append_run_fixture(mut input, i, next_ord) }
+    input
+}
+
+test "declined_request_index_preserves_first_match_precedence" {
+    let input = test_timeline(.Running)
+    let first_item = test_item(2, .Command, .Cancelled, "first")
+    first_item.body.request_id = .Some("req-allow-first")
+    input.items.push(first_item)
+    let second_item = test_item(3, .Command, .Cancelled, "second")
+    second_item.body.request_id = .Some("req-decline-first")
+    input.items.push(second_item)
+    let r1 = test_request("req-allow-first")
+    r1.decision = .Some(.Approve)
+    let r2 = test_request("req-allow-first")
+    r2.decision = .Some(.Decline)
+    let r3 = test_request("req-decline-first")
+    r3.decision = .Some(.Decline)
+    let r4 = test_request("req-decline-first")
+    r4.decision = .Some(.Approve)
+    input.requests = [r1, r2, r3, r4]
+    let rows = timeline(input).rows
+    let found_first = false
+    let found_second = false
+    for row in rows {
+        if row.item_id == "i2" && row.kind is .Tool(ToolRow { state: .Stopped, .. }) { found_first = true }
+        if row.item_id == "i3" && row.kind is .Tool(ToolRow { state: .Declined, .. }) { found_second = true }
+    }
+    assert found_first && found_second
+}
+
+test "indexed_visible_folds_avoid_segment_key_collisions_and_match_linear_shows" {
+    let view = Timeline {
+        rows: [
+            TimelineRow {
+                item_id: "left", kind: .Notice("a"),
+                parents: [.Segment { run_id: "a:b", message_id: "c" }],
+            },
+            TimelineRow {
+                item_id: "right", kind: .Notice("b"),
+                parents: [.Segment { run_id: "a", message_id: "b:c" }],
+            },
+        ],
+    }
+    let opened: Vec<FoldKey> = [.Segment { run_id: "a:b", message_id: "c" }]
+    let visible = view.visible(opened)
+    assert visible == linear_visible(view, opened)
+    assert visible.len() == 1 && visible[0].item_id == "left"
+}
+
+test "indexed_run_folds_and_visible_lookups_scale_linearly_with_exact_parity" {
+    let input = large_folded_timeline()
+    let work = FoldWork {}
+    let projected = timeline_measured(input, mut work)
+    assert work.attempt_index_scans == 180
+    assert work.hidden_run_scans == 10
+    assert work.declined_index_scans == 60
+    assert work.attempt_set_lookups == 160
+    let closed_work = FoldWork {}
+    let closed = timeline_visible_measured(projected, [], mut closed_work)
+    assert closed_work.visible_index_builds == 0 && closed_work.visible_parent_lookups == 0
+    assert closed == linear_visible(projected, [])
+    let opened: Vec<FoldKey> = []
+    for i in 11u64..51 {
+        opened.push(.Run("r$i"))
+        if i % 2 == 0 { opened.push(.Attempt("r${i}-a1")) }
+    }
+    let open_work = FoldWork {}
+    let shown = timeline_visible_measured(projected, opened, mut open_work)
+    assert open_work.visible_index_builds == 1 && open_work.visible_parent_lookups > 0
+    assert shown == linear_visible(projected, opened)
+    let failed_ids = Set.new<str>()
+    for i in 51u64..61 { let _ = failed_ids.insert("r$i") }
+    let failed_attempt_folds: u64 = 0
+    let completed_attempt_folds: u64 = 0
+    for row in projected.rows {
+        if row.kind is .AttemptFold(_) {
+            if failed_ids.contains(row.run_id) { failed_attempt_folds += 1 }
+            else { completed_attempt_folds += 1 }
+        }
+    }
+    assert failed_attempt_folds == 0 && completed_attempt_folds == 80
+}

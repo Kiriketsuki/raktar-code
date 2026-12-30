@@ -102,31 +102,49 @@ priv fn fold_ended(run: raktar_messages.RunRecord, rows: Vec<TimelineRow>,
     result
 }
 
-priv fn superseded_ids(run: raktar_messages.RunRecord, input: TimelineInput) -> Vec<str> {
-    let ids: Vec<str> = []
-    if run.status is .Failed { return ids }
-    for attempt in input.attempts {
-        if attempt.run_id == run.run_id && attempt.status is .Superseded { ids.push(attempt.attempt_id.clone()) }
-    }
-    ids
+@derive(Copy, Eq)
+priv struct FoldWork {
+    attempt_index_scans: u64 = 0,
+    attempt_set_lookups: u64 = 0,
+    hidden_run_scans: u64 = 0,
+    declined_index_scans: u64 = 0,
+    visible_index_builds: u64 = 0,
+    visible_parent_lookups: u64 = 0,
 }
 
-priv fn fold_attempts(rows: Vec<TimelineRow>, superseded: Vec<str>) -> Vec<TimelineRow> {
+priv fn index_superseded(input: TimelineInput, ordered: Vec<u64>, by_id: Map<str, u64>,
+    mut work: FoldWork) -> Vec<Set<str>> {
+    let sets: Vec<Set<str>> = []
+    for _ in ordered { sets.push(Set.new<str>()) }
+    for attempt in input.attempts {
+        work.attempt_index_scans += 1
+        if !(attempt.status is .Superseded) { continue }
+        let .Some(at) = by_id.lookup(attempt.run_id) else { continue }
+        if input.runs[ordered[at]].status is .Failed { continue }
+        let _ = sets[at].insert(attempt.attempt_id.clone())
+    }
+    sets
+}
+
+priv fn fold_attempts(rows: Vec<TimelineRow>, superseded: Set<str>, mut work: FoldWork) -> Vec<TimelineRow> {
     let result: Vec<TimelineRow> = []
     let seen = Set.new<str>()
     for source in rows {
         let row = source.clone()
-        if superseded.contains(row.attempt_id) && !person_message(row) && !(row.kind is .Notice(_)) {
-            let key = FoldKey.Attempt(row.attempt_id.clone())
-            if seen.insert(row.attempt_id.clone()) {
-                result.push(TimelineRow {
-                    kind: .AttemptFold(row.attempt_id.clone()), toggle: .Some(key.clone()), at: row.at,
-                    run_id: row.run_id.clone(), parents: row.parents.clone(),
-                })
+        if !person_message(row) && !(row.kind is .Notice(_)) {
+            work.attempt_set_lookups += 1
+            if superseded.contains(row.attempt_id) {
+                let key = FoldKey.Attempt(row.attempt_id.clone())
+                if seen.insert(row.attempt_id.clone()) {
+                    result.push(TimelineRow {
+                        kind: .AttemptFold(row.attempt_id.clone()), toggle: .Some(key.clone()), at: row.at,
+                        run_id: row.run_id.clone(), parents: row.parents.clone(),
+                    })
+                }
+                row.parents.push(key)
+                // Opening cut work must expose its commands directly.
+                row.separate = true
             }
-            row.parents.push(key)
-            // Opening cut work must expose its commands directly.
-            row.separate = true
         }
         result.push(row)
     }

@@ -200,3 +200,56 @@ test "code_fences_prefer_the_first_nonempty_named_field_over_a_filename_token" {
     assert fence_info("rust x@2.rs title='first' file=last").title == .Some("first")
     assert code_to_copy("first\nsecond\r\n") == "first\nsecond"
 }
+
+test "reference_extraction_and_labels_match_across_slashes_schemes_and_versions" {
+    assert path_reference("FILE:///home/me/a.txt#L12C5", .Markdown, false) ==
+        .Some(PathReference { path: "/home/me/a.txt", line: .Some(12) })
+    assert path_reference("File:./src/app.rs:9:2", .Markdown, false) ==
+        .Some(PathReference { path: "./src/app.rs", line: .Some(9) })
+    assert path_reference("src/app.rs#L12C5C6", .Inline, false) is .None
+    assert path_reference("doc/1..2", .Inline, false) is .Some(_)
+    assert path_reference("doc/1.", .Inline, false) is .None
+    let posix = PathReference { path: "a/src/main.rs", line: .Some(3) }
+    let windows = PathReference { path: "a\\src\\main.rs", line: .Some(3) }
+    let sibling = PathReference { path: "b\\src\\main.rs" }
+    assert reference_label(posix, [windows.clone()]) == "main.rs:3"
+    assert reference_label(windows, [sibling]) == "a/src/main.rs:3"
+    let rooted = PathReference { path: "/main.rs" }
+    let bare = PathReference { path: "main.rs" }
+    assert reference_label(rooted, [bare.clone()]) == "/main.rs"
+    assert reference_label(PathReference { path: "a/b/main.rs" }, [bare]) == "b/main.rs"
+}
+
+test "reference_labels_hoist_normalization_and_avoid_repeated_path_scans" {
+    let posix_paths: Vec<PathReference> = []
+    let win_paths: Vec<PathReference> = []
+    for i in 0u64..200 {
+        posix_paths.push(PathReference { path: "pkg$i/a/b/c/file$i.rs" })
+        win_paths.push(PathReference { path: "pkg$i\\a\\b\\c\\file$i.rs" })
+    }
+    let left_posix = PathReference { path: "a/b/c/d/e/main.rs", line: .Some(7) }
+    let right_posix = PathReference { path: "x/b/c/d/e/main.rs" }
+    posix_paths.push(left_posix.clone())
+    posix_paths.push(right_posix)
+    let posix_work = ReferenceWork {}
+    assert reference_label_measured(left_posix, posix_paths, mut posix_work) == "a/b/c/d/e/main.rs:7"
+    assert posix_work.slash_replacements == 0
+    assert posix_work.path_scans == 202 && posix_work.collision_checks == 4
+    let left_win = PathReference { path: "a\\b\\c\\d\\e\\main.rs", line: .Some(7) }
+    let right_win = PathReference { path: "x\\b\\c\\d\\e\\main.rs" }
+    win_paths.push(left_win.clone())
+    win_paths.push(right_win)
+    let win_work = ReferenceWork {}
+    assert reference_label_measured(left_win, win_paths, mut win_work) == "a/b/c/d/e/main.rs:7"
+    assert win_work.slash_replacements == 203
+    assert win_work.path_scans == 202 && win_work.collision_checks == 4
+    let bare_work = ReferenceWork {}
+    assert reference_label_measured(PathReference { path: "main.rs" }, posix_paths, mut bare_work) == "main.rs"
+    assert bare_work.path_scans == 0 && bare_work.slash_replacements == 0 && bare_work.collision_checks == 0
+    let extract_posix = ReferenceWork {}
+    assert path_reference_measured("src/main.rs:12", .Inline, false, mut extract_posix) is .Some(_)
+    assert extract_posix.slash_replacements == 0
+    let extract_win = ReferenceWork {}
+    assert path_reference_measured("C:\\src\\main.rs:12", .Inline, true, mut extract_win) is .Some(_)
+    assert extract_win.slash_replacements == 1
+}

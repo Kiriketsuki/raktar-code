@@ -103,10 +103,50 @@ pub struct Timeline {
     pub rows: Vec<TimelineRow> = [],
 }
 
-pub fn Timeline.visible(view: Timeline, opened: Vec<FoldKey>) -> Vec<TimelineRow> {
+priv fn fold_key_token(key: FoldKey) -> str {
+    match key {
+        .Run(id) => "R:$id",
+        .Segment { run_id, message_id } => "S:${run_id.len()}:$run_id:$message_id",
+        .Attempt(id) => "A:$id",
+        .Group(id) => "G:$id",
+        .Item(id) => "I:$id",
+    }
+}
+
+priv fn index_open_folds(opened: Vec<FoldKey>) -> Set<str> {
+    let set = Set.new<str>()
+    for key in opened { let _ = set.insert(fold_key_token(key)) }
+    set
+}
+
+priv fn row_shows_indexed(row: TimelineRow, opened: Set<str>, mut work: FoldWork) -> bool {
+    for key in row.parents {
+        work.visible_parent_lookups += 1
+        if !opened.contains(fold_key_token(key)) { return false }
+    }
+    true
+}
+
+priv fn timeline_visible_measured(view: Timeline, opened: Vec<FoldKey>,
+    mut work: FoldWork) -> Vec<TimelineRow> {
     let rows: Vec<TimelineRow> = []
+    if opened.is_empty() {
+        for row in view.rows {
+            if row.parents.is_empty() { rows.push(row.clone()) }
+        }
+        return rows
+    }
+    work.visible_index_builds += 1
+    let indexed = index_open_folds(opened)
     for row in view.rows {
-        if row.shows(opened) { rows.push(row.clone()) }
+        if row.parents.is_empty() || row_shows_indexed(row, indexed, mut work) {
+            rows.push(row.clone())
+        }
     }
     rows
+}
+
+pub fn Timeline.visible(view: Timeline, opened: Vec<FoldKey>) -> Vec<TimelineRow> {
+    let work = FoldWork {}
+    timeline_visible_measured(view, opened, mut work)
 }

@@ -6,6 +6,7 @@ priv const TEST_PASSES: u64 = 16
 priv struct Demo {
     source: AccessSource,
     state: AccessPages = AccessPages.new(),
+    pending: Vec<AccessEvent> = [],
     effects: Vec<AccessEffect> = [],
     palette: raktar_ui_base.Palette = raktar_ui_base.light(),
 }
@@ -19,11 +20,19 @@ priv fn draw(app: Demo, mut v: ui.View<AccessEvent>) {
     access_page(mut v, "access", app.state, width, app.palette, forward)
 }
 
+// Scene callbacks cannot use the host crypto service.
+priv fn enqueue(mut app: Demo, move event: AccessEvent, move cmds: ui.Cmds<AccessEvent>) -> ui.Cmds<AccessEvent> {
+    app.pending.push(move event)
+    move cmds
+}
+
 priv fn dispatch(mut scene: ui.Scene<AccessEvent>, mut app: Demo, input: ui.Input) needs { Crypto } {
-    scene.input_with(mut app, input, draw) { mut model, move event, move cmds =>
-        let effect = model.state.handle(model.source, move event)
-        if move effect is .Some(item) { model.effects.push(move item) }
-        move cmds
+    scene.input_with(mut app, input, draw, enqueue)
+    let pending = std.mem.take(mut app.pending)
+    for event in move pending {
+        let effect = app.state.handle(app.source, move event)
+        if move effect is .Some(item) { app.effects.push(move item) }
+        scene.invalidate()
     }
 }
 

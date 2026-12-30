@@ -4,6 +4,8 @@ priv const NET_DEVICES: str = "/sys/class/net"
 priv const LOWER_LINK: str = "lower_"
 priv const PORT_LIMIT: u64 = 4096
 
+priv enum PortLink { Bridge, Lower }
+
 priv fn link_name(name: str) -> bool {
     !name.is_empty() && name.len() < IF_NAME_LIMIT && name != "." && name != ".."
         && !name.contains("/") && !name.contains("\0")
@@ -26,32 +28,56 @@ priv fn sysfs_directory(path: str) -> Option<str> needs { std.sys.Fs } {
     if dir.starts_with("/sys/") { .Some(dir) } else { .None }
 }
 
-priv fn add_port(mut pending: Vec<str>, mut seen: Set<str>, move name: str) {
-    if seen.len() < PORT_LIMIT && link_name(name) && seen.insert(name.clone()) {
-        pending.push(move name)
-    }
+// A link can outlive its target while a port disappears or changes its name.
+// Only queue a device when the link and the network class agree on its identity.
+priv fn add_port(mut pending: Vec<str>, mut seen: Set<str>, name: str, link: str, kind: PortLink)
+    needs { std.sys.Fs } {
+    if seen.len() >= PORT_LIMIT || !link_name(name) { return }
+    let .Some(root) = sysfs_directory("$NET_DEVICES/$name") else { return }
+    if seen.contains(root) { return }
+    let .Some(target) = sysfs_directory(link) else { return }
+    if kind is .Bridge {
+        if target != "$root/brport" { return }
+    } else if target != root { return }
+    if seen.insert(root.clone()) { pending.push(move root) }
 }
 
-// A bridge port can be a VLAN or a bond. Resolve names through the network class,
-// never through the brif or lower link targets. The kernel can remove a port mid-read.
-priv fn bridge_port(name: str) -> Option<bool> needs { std.sys.Fs } {
-    if !link_name(name) { return .None }
-    let .Some(path) = sysfs_directory("$NET_DEVICES/$name/brif") else { return .None }
-    let .Ok(ports) = try std.sys.Fs.list(path) else { return .Some(false) }
+// A VLAN or bond can reach hardware through several lower links.
+priv fn reaches_hardware(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(ports) = try std.sys.Fs.list(path) else { return false }
     let pending: Vec<str> = []
     let seen = Set.new<str>()
-    for port in ports { add_port(mut pending, mut seen, port.name.clone()) }
+    for port in ports {
+        if port.kind is .Symlink {
+            add_port(mut pending, mut seen, port.name, "$path/${port.name}", .Bridge)
+        }
+    }
     while !pending.is_empty() {
-        let .Ok(port) = try pending.pop() else { break }
-        let .Some(root) = sysfs_directory("$NET_DEVICES/$port") else { continue }
-        if sysfs_directory("$root/device").is_some() { return .Some(true) }
+        let .Ok(root) = try pending.pop() else { break }
+        if sysfs_directory("$root/device").is_some() { return true }
         let .Ok(entries) = try std.sys.Fs.list(root) else { continue }
         for entry in entries {
             if entry.kind is .Symlink && entry.name.starts_with(LOWER_LINK) {
                 let lower = entry.name[LOWER_LINK.len()..entry.name.len()].clone()
-                add_port(mut pending, mut seen, move lower)
+                add_port(mut pending, mut seen, lower, "$root/${entry.name}", .Lower)
             }
         }
     }
-    .Some(false)
+    false
+}
+
+// Only a missing brif and a missing bridge marker identify an ordinary interface.
+priv fn bridge_port(name: str) -> Option<bool> needs { std.sys.Fs } {
+    if !link_name(name) { return .Some(false) }
+    let .Some(root) = sysfs_directory("$NET_DEVICES/$name") else { return .Some(false) }
+    let path = "$root/brif"
+    match try std.sys.Fs.lstat(path) {
+        .Ok(entry) => .Some(entry.kind is .Dir && reaches_hardware(path)),
+        .Err(error) => {
+            if !(error.kind is .NotFound) { return .Some(false) }
+            let marker = try std.sys.Fs.lstat("$root/bridge")
+            if marker is .Err(other) && other.kind is .NotFound { return .None }
+            .Some(false)
+        },
+    }
 }

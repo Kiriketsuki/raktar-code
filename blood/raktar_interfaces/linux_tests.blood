@@ -29,6 +29,8 @@ priv layer SampleList(fault: bool, status: i32): LinuxList needs { std.sys.Fs } 
 
 test "18 B21 to B23 link order precedes address order and later IPv6 records identify a tailnet" {
     provide { std.sys.MemFs, SampleList(false, 0) } {
+        std.sys.Fs.make_dir_all("/sys/class/net/overlay")?
+        std.sys.Fs.make_dir_all("/sys/class/net/eth0")?
         let rows = linux_interfaces()?
         assert std.sys.Fs.read_text("/released")? == "yes"
         assert rows.len() == 2 && rows[0].name == "overlay" && rows[1].name == "eth0"
@@ -76,18 +78,23 @@ test "18 B19 only a bridge with a port that reaches hardware survives" {
         assert bridge_port("br-home") == .Some(false)
         std.sys.Fs.make_dir_all("/sys/devices/pci0")?
         std.sys.Fs.symlink("/sys/devices/pci0", "/sys/class/net/lan0/device")?
+        assert bridge_port("br-home") == .Some(false)
+        std.sys.Fs.make_dir_all("/sys/class/net/lan0/brport")?
         assert bridge_port("br-home") == .Some(true)
-        std.sys.Fs.make_dir_all("/sys/devices/pci0/net/lan1")?
+        std.sys.Fs.make_dir_all("/sys/devices/pci0/net/lan1/brport")?
         std.sys.Fs.symlink("../../devices/pci0/net/lan1", "/sys/class/net/lan1")?
         std.sys.Fs.symlink("../..", "/sys/devices/pci0/net/lan1/device")?
         assert sysfs_directory("/sys/class/net/lan1/device") == .Some("/sys/devices/pci0")
+        std.sys.Fs.make_dir_all("/sys/class/net/br1/brif")?
+        std.sys.Fs.symlink("/sys/devices/pci0/net/lan1/brport", "/sys/class/net/br1/brif/lan1")?
+        assert bridge_port("br1") == .Some(true)
     }
 }
 
 test "18 B19 a stacked port can reach hardware without a walk through arbitrary links" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/sys/class/net/br0/brif")?
-        std.sys.Fs.make_dir_all("/sys/class/net/vlan0")?
+        std.sys.Fs.make_dir_all("/sys/class/net/vlan0/brport")?
         std.sys.Fs.make_dir_all("/sys/class/net/bond0")?
         std.sys.Fs.symlink("../../vlan0/brport", "/sys/class/net/br0/brif/vlan0")?
         std.sys.Fs.symlink("../bond0", "/sys/class/net/vlan0/lower_bond0")?
@@ -102,6 +109,58 @@ test "18 B19 a stacked port can reach hardware without a walk through arbitrary 
         std.sys.Fs.make_dir_all("/sys/class/net/lan0/device")?
         std.sys.Fs.symlink("../lan0", "/sys/class/net/bond0/lower_lan0")?
         assert bridge_port("br0") == .Some(true)
-        assert bridge_port("../br0").is_none()
+        assert bridge_port("../br0") == .Some(false)
+    }
+}
+
+priv layer DeniedBridge: std.sys.Fs needs { std.sys.Fs } {
+    fn lstat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        if path.ends_with("/brif") { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.lstat(path)?
+    }
+    ..
+}
+
+test "18 B19 only a confirmed absence of bridge metadata identifies an ordinary interface" {
+    provide { std.sys.MemFs } {
+        let net = "/sys/class/net"
+        std.sys.Fs.make_dir_all("$net/ordinary")?
+        std.sys.Fs.make_dir_all("$net/missing/bridge")?
+        std.sys.Fs.make_dir_all("$net/broken")?
+        std.sys.Fs.symlink("gone", "$net/broken/brif")?
+        std.sys.Fs.make_dir_all("$net/malformed")?
+        std.sys.write_text("$net/malformed/brif", "")?
+        std.sys.Fs.symlink("cycle", "$net/cycle")?
+        assert bridge_port("ordinary").is_none()
+        provide { DeniedBridge } { assert bridge_port("ordinary") == .Some(false) }
+        for name in ["missing", "broken", "malformed", "cycle", "removed"] {
+            let state = bridge_port(name)
+            assert state == .Some(false)
+            let row = raktar_addresses.Interface {
+                name: name.clone(), bridge_has_hardware_port: state, ipv4: [.{ address: "10.0.0.1" }],
+            }
+            assert raktar_addresses.reported_addresses(.Network, 81, .Linux, [row]).is_empty()
+        }
+    }
+}
+
+test "18 B19 a same-name device cannot rescue broken or mismatched port links" {
+    provide { std.sys.MemFs } {
+        let net = "/sys/class/net"
+        std.sys.Fs.make_dir_all("$net/br0/brif")?
+        std.sys.Fs.make_dir_all("$net/bond0/brport")?
+        std.sys.Fs.make_dir_all("$net/other/brport")?
+        std.sys.Fs.symlink("../../bond0/brport", "$net/br0/brif/bond0")?
+        for name in ["lan0", "lan1", "lan2", "lan3"] {
+            std.sys.Fs.make_dir_all("$net/$name/device")?
+            std.sys.Fs.make_dir_all("$net/$name/brport")?
+        }
+        std.sys.Fs.symlink("../../other/brport", "$net/br0/brif/lan0")?
+        std.sys.Fs.make_dir_all("$net/br0/brif/lan1")?
+        std.sys.Fs.symlink("../gone", "$net/bond0/lower_lan2")?
+        std.sys.Fs.symlink("../other", "$net/bond0/lower_lan3")?
+        assert bridge_port("br0") == .Some(false)
+        std.sys.Fs.symlink("../lan0", "$net/bond0/lower_lan0")?
+        assert bridge_port("br0") == .Some(true)
     }
 }

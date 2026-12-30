@@ -12,7 +12,7 @@ priv layer DesktopInterfaces(available: bool): raktar_interfaces.Discovery {
 
 test "shared address records keep the interface order and IPv6 tailnet hints" {
     provide { DesktopInterfaces(true) } {
-        let rows = local_interfaces()?
+        let rows = read_interfaces()?
         assert rows.len() == 2 && rows[0].ipv6.len() == 1
         let binding = raktar_addresses.shell_binding(.Network, rows)
         let list = reachable(binding, 28173, rows)?
@@ -24,12 +24,12 @@ test "shared address records keep the interface order and IPv6 tailnet hints" {
 
 test "the shell reports an interface failure from the shared reader" {
     provide { DesktopInterfaces(false) } {
-        assert (try local_interfaces()) is .Err(.Interfaces)
+        assert (try read_interfaces()) is .Err(.Interfaces)
     }
 }
 
 test "native discovery identifies loopback without advertising it as a network interface" {
-    provide { std.sys.SystemFs, InterfaceHost } {
+    provide { InterfaceHost } {
         let rows = local_interfaces()?
         let found = false
         for item in rows {
@@ -42,5 +42,23 @@ test "native discovery identifies loopback without advertising it as a network i
             }
         }
         assert found
+    }
+}
+
+priv fn standalone_addresses(server: LocalServer) -> Vec<raktar_addresses.ReachableAddress> fails { ShellError } {
+    provide { InterfaceHost } { server.discover()? }
+}
+
+test "the standalone interface host serves local server discovery without a listener" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, raktar_host.ProcessHost } {
+        let home = std.test.TempDir.with_prefix("shell-discovery")?
+        defer home.close_quiet()
+        let server = local_server(reporting_peer(home.path()))?
+        defer server.dispose()?
+        assert standalone_addresses(server)?.is_empty()
+        server.port = 28173
+        server.binding = raktar_addresses.Binding { saved: .Network, running: .Network, host: "0.0.0.0" }
+        let addresses = standalone_addresses(server)?
+        assert !addresses.is_empty() && addresses[0].class == .Loopback
     }
 }

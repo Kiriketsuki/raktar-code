@@ -2,12 +2,16 @@ namespace raktar_shell
 
 pub bundle InterfaceHost = { raktar_interfaces.Live }
 
-pub fn local_interfaces() -> Vec<raktar_addresses.Interface> needs { raktar_interfaces.Discovery } fails { ShellError } {
+priv fn read_interfaces() -> Vec<raktar_addresses.Interface> needs { raktar_interfaces.Discovery } fails { ShellError } {
     try { raktar_interfaces.Discovery.read()? } catch { _ => fail ShellError.Interfaces }
 }
 
+pub fn local_interfaces() -> Vec<raktar_addresses.Interface> needs { InterfaceHost } fails { ShellError } {
+    read_interfaces()?
+}
+
 pub fn LocalServer.discover(server: LocalServer) -> Vec<raktar_addresses.ReachableAddress>
-    needs { raktar_interfaces.Discovery } fails { ShellError } {
+    needs { InterfaceHost } fails { ShellError } {
     if server.binding.running == .Loopback { return [] }
     reachable(server.binding, server.port, local_interfaces()?)?
 }

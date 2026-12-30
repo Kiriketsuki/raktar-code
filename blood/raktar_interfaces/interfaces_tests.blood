@@ -1,7 +1,7 @@
 namespace raktar_interfaces
 
 test "18 B14 to B23 the live reader returns local addresses without a network connection" {
-    provide { std.sys.SystemFs, Live } {
+    provide { Live } {
         let rows = Discovery.read()?
         let loopback = false
         for item in rows {

@@ -52,7 +52,9 @@ priv fn retain_removal_errors(mut form: ProviderForm, rows: Vec<RowVersion>) {
     let retained: Vec<RefusedRemoval> = []
     let resolved = NO_WRITE
     for failure in form.refused_removals {
-        if form.removed_variables.contains(failure.id) || row_at(rows, failure.id) is .Some(_) {
+        let at = row_at(rows, failure.id)
+        let present = at is .Some(i) && rows[i].edited_seq <= failure.ticket
+        if present || (at is .None && form.removed_variables.contains(failure.id)) {
             retained.push(failure.clone())
         } else if failure.ticket == form.variable_failure_ticket { resolved = failure.ticket }
     }
@@ -91,7 +93,4 @@ priv fn confirm_removals(mut form: ProviderForm, save: ProviderSave, rows: Vec<R
         form.removed_variables = move remaining
     }
     retain_removal_errors(mut form, rows)
-    for row in rows {
-        if row.edited_seq == sent.ticket { forget_removal(mut form, row.id) }
-    }
 }

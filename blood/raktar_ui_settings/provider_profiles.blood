@@ -117,7 +117,6 @@ priv fn accept_config(mut s: Settings, index: u64, ticket: u64, save: ProviderSa
     if save.variables.ticket != NO_WRITE {
         // A later switch can carry an earlier variable edit without confirming a refused flag change.
         apply_variables(mut agent.lists, mut profile, save.variables.ticket, save, .Apply)
-        confirm_row_edits(mut profile, save)
     }
     profile.confirmed_rev = s.revision
     prune_retired(mut profile, s, server_id(s.servers[index]))

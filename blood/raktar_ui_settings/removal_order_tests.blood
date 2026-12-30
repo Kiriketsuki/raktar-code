@@ -197,3 +197,61 @@ test "a new queued edit cannot borrow a deletion that the server already refused
     finish(mut scene, mut app, 3, .Saved)
     assert speaks(scene, app, "variable-error", "Removal refused.") && refused_removal(app.screen.form, id)
 }
+
+priv fn carried_resolution(argument: bool, before: bool, changed: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let id = remove_orchid(mut scene, mut app)
+    app.screen.observe([carry_pair("outside")])
+    redraw(mut scene, mut app)
+    if before { refuse_orchid_removal(mut scene, mut app) }
+    edit_flower(mut scene, mut app, "ORCHID", "choice")
+    saved_with_orchid(app, 1, "choice", false, "cloud")
+    if argument {
+        focus(mut scene, mut app, "add-argument")
+        press(mut scene, mut app, .Enter)
+    } else {
+        focus(mut scene, mut app, "enabled")
+        press(mut scene, mut app, .Space)
+    }
+    assert app.sent.len() == 3
+    saved_with_orchid(app, 2, "choice", false, "cloud")
+    if changed {
+        app.screen.observe([carry_pair("latest")])
+        redraw(mut scene, mut app)
+    }
+    finish(mut scene, mut app, 2, .Saved)
+    if !before {
+        finish(mut scene, mut app, 0, .Failed("Removal refused."))
+        dismiss_one(mut scene, mut app)
+    }
+    finish(mut scene, mut app, 1, .Failed("Original refused."))
+    dismiss_one(mut scene, mut app)
+    if changed { orchid_conflict(scene, app, id, "latest", false) }
+    else {
+        assert id_of(app, "variable-error").is_none() && app.screen.form.refused_removals.is_empty()
+        let .Some(i) = draft_index(app.screen.form.variables, id) else {
+            assert false
+            return
+        }
+        assert speaks(scene, app, "value-$i", "choice")
+    }
+    edit_flower(mut scene, mut app, "LILY", "fog")
+    let current = if changed { "latest" } else { "choice" }
+    saved_with_orchid(app, 3, current, false, "fog")
+}
+
+test "a full save can confirm a deliberate change even before the original request replies" {
+    for before in [false, true] {
+        carried_resolution(false, before, false)
+        carried_resolution(true, before, false)
+    }
+}
+
+test "a full save cannot resolve the removal if a newer server change wins" {
+    for before in [false, true] {
+        carried_resolution(false, before, true)
+        carried_resolution(true, before, true)
+    }
+}

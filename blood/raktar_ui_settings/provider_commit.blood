@@ -121,7 +121,7 @@ priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: Profi
         let entry = variable_owner(candidate, source, lists.variables, save)
         let value = projected_item(entry, save, lists.variables, profile.variables, purpose)
         if named_row(items, value.name) is .Some(_) { continue }
-        rows.push(entry.row)
+        rows.push(variable_version(entry, save))
         items.push(move value)
     }
     retire_missing(mut profile.retired, profile.variables, rows)
@@ -129,15 +129,17 @@ priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: Profi
     lists.variables = move items
 }
 
-priv fn confirm_row_edits(mut profile: ProfileRevision, save: ProviderSave) {
-    for (id, edit) in save.variable_edits {
-        if save.held.contains(id) { continue }
-        if !has_field_tickets(edit.fields) && !save.private_rows.contains(id) { continue }
-        let .Some(i) = row_at(profile.variables, id) else { continue }
-        if profile.variables[i].accepted_seq == save.variables.ticket {
-            profile.variables[i].edited_seq = save.variables.ticket
-        }
+// A later full save can confirm a deliberate edit or merely repeat a server value.
+priv fn variable_version(entry: RowSource, save: ProviderSave) -> RowVersion {
+    let row = entry.row
+    if !entry.submitted { return row }
+    if row_at(save.variables.carried, row.id) is .Some(i) {
+        let previous = save.variables.carried[i].edited_seq
+        if previous > row.edited_seq { row.edited_seq = previous }
+    } else if has_field_tickets(submitted_edit(save, row.id).fields) || save.private_rows.contains(row.id) {
+        row.edited_seq = row.accepted_seq
     }
+    row
 }
 
 priv fn keep_removals(mut sent: SentRows, previous: SentRows) {

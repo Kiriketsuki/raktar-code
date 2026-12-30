@@ -14,6 +14,23 @@ pub enum TextAction {
     Paste(EditTarget),
 }
 
+@derive(Copy, Eq)
+priv struct WrapKey {
+    doc_rev: u64 = 0,
+    columns: u64 = 0,
+    composing: bool = false,
+    sel_start: u64 = 0,
+    sel_end: u64 = 0,
+}
+
+priv struct WrapCache {
+    valid: bool = false,
+    key: WrapKey = WrapKey {},
+    marked: str = "",
+    rows: Vec<ui.tokens.TextLine> = [],
+    wraps: u64 = 0,
+}
+
 pub struct TextArea {
     priv document: ui.doc.Document,
     priv selection: ui.doc.Selection,
@@ -22,6 +39,7 @@ pub struct TextArea {
     priv marked: str = "",
     priv clause: u64 = 0,
     priv dragging: bool = false,
+    priv wrap: WrapCache = WrapCache {},
     pub focused: bool = false,
     pub read_only: bool = false,
 }
@@ -67,6 +85,10 @@ pub fn TextArea.display(area: TextArea) -> str {
     shown
 }
 
+pub fn TextArea.sync_wrap(mut area: TextArea, spec: AreaSpec) {
+    ensure_wrap(mut area, spec)
+}
+
 pub fn TextArea.select(mut area: TextArea, anchor: u64, caret: u64, upstream: bool = false) {
     let text = area.document.text()
     area.selection = ui.doc.Selection {
@@ -74,13 +96,17 @@ pub fn TextArea.select(mut area: TextArea, anchor: u64, caret: u64, upstream: bo
         caret: ui.doc.boundary(text, caret, .Before),
     }
     area.upstream = upstream
-    area.marked = ""
+    if !area.marked.is_empty() {
+        area.marked = ""
+        area.wrap.valid = false
+    }
 }
 
 priv fn apply_edit(mut area: TextArea, move edit: ui.doc.Edit) -> bool {
     if area.read_only { return false }
     let base = area.document.rev()
     let .Some(delta) = area.document.apply(base, edit) else { return false }
+    area.wrap.valid = false
     let end = ui.doc.boundary(area.document.text(), delta.at + delta.inserted_len, .After)
     area.select(end, end)
     true
@@ -89,7 +115,12 @@ priv fn apply_edit(mut area: TextArea, move edit: ui.doc.Edit) -> bool {
 // A delayed clipboard reply must still refer to the same text and selection.
 pub fn TextArea.replace(mut area: TextArea, target: EditTarget, text: str) -> bool {
     if area.target() != target || area.composing() { return false }
-    apply_edit(mut area, .Replace { selection: target.selection, text: normalized_lines(text) })
+    let columns = if area.wrap.valid { area.wrap.key.columns } else { 0u64 }
+    if !apply_edit(mut area, .Replace { selection: target.selection, text: normalized_lines(text) }) {
+        return false
+    }
+    if columns > 0 { ensure_wrap_columns(mut area, columns) }
+    true
 }
 
 priv fn changed(wrote: bool) -> TextAction {
@@ -97,36 +128,38 @@ priv fn changed(wrote: bool) -> TextAction {
 }
 
 priv fn insert_text(mut area: TextArea, text: str) -> TextAction {
-    area.marked = ""
-    let target = area.target()
-    changed(area.replace(target, text))
+    if !area.marked.is_empty() {
+        area.marked = ""
+        area.wrap.valid = false
+    }
+    let selection = area.selection
+    changed(apply_edit(mut area, .Replace { selection, text: normalized_lines(text) }))
 }
 
 priv fn move_caret(mut area: TextArea, spec: AreaSpec, key: ui.KeyIn, mods: ui.Mods,
     unit: ui.CaretUnit, right: bool, extend: bool) {
     let s = area.selection
-    let text = area.document.text()
     let (lo, hi) = edges(s)
     let to = if unit is .Line && mods.cmd && (key is .Home | .End) {
-        if right { text.len() } else { 0u64 }
+        if right { area.document.len() } else { 0u64 }
     } else if unit is .Line {
-        let line = area_row(spec, text, s.caret, area.upstream)
+        let line = area_row(mut area, spec, s.caret, area.upstream)
         if right { line.end } else { line.start }
     } else if !extend && unit is .Grapheme && lo != hi {
         if right { hi } else { lo }
-    } else { ui.edit_step(text, 0, text.len(), s.caret, right, unit) }
+    } else { ui.edit_step(area.document.text(), 0, area.document.len(), s.caret, right, unit) }
     area.select(if extend { s.anchor } else { to }, to, right)
 }
 
 priv fn erase(mut area: TextArea, unit: ui.CaretUnit, right: bool, spec: AreaSpec) -> TextAction {
     let selection = area.selection
     if selection.caret == selection.anchor {
-        let text = area.document.text()
         let at = selection.caret
         if unit is .Line {
-            let row = area_row(spec, text, at, area.upstream)
+            let row = area_row(mut area, spec, at, area.upstream)
             selection.caret = if right { row.end } else { row.start }
         } else {
+            let text = area.document.text()
             selection.caret = ui.edit_step(text, 0, text.len(), at, right, unit)
         }
     }
@@ -146,10 +179,13 @@ priv fn enter(mut area: TextArea, mods: ui.Mods, spec: AreaSpec, repeat: bool) -
     }
 }
 
-pub fn TextArea.key(mut area: TextArea, key: ui.KeyIn, mods: ui.Mods,
-    spec: AreaSpec, repeat: bool = false) -> TextAction {
+priv fn handle_key(mut area: TextArea, key: ui.KeyIn, mods: ui.Mods,
+    spec: AreaSpec, repeat: bool) -> TextAction {
     if area.composing() {
-        if key is .Escape { area.marked = "" }
+        if key is .Escape {
+            area.marked = ""
+            area.wrap.valid = false
+        }
         return .Handled
     }
     if spec.mode is .Selectable || area.read_only {
@@ -160,7 +196,7 @@ pub fn TextArea.key(mut area: TextArea, key: ui.KeyIn, mods: ui.Mods,
     if key is .Enter { return enter(mut area, mods, spec, repeat) }
     if key is .Space && !mods.cmd && !mods.ctrl { return insert_text(mut area, " ") }
     if key is .Up | .Down {
-        let (to, upstream) = vertical_move(spec, area, key is .Down)
+        let (to, upstream) = vertical_move(mut area, spec, key is .Down)
         area.select(if mods.shift { area.selection.anchor } else { to }, to, upstream)
         return .Handled
     }
@@ -184,30 +220,46 @@ pub fn TextArea.key(mut area: TextArea, key: ui.KeyIn, mods: ui.Mods,
     }
 }
 
+pub fn TextArea.key(mut area: TextArea, key: ui.KeyIn, mods: ui.Mods,
+    spec: AreaSpec, repeat: bool = false) -> TextAction {
+    let action = handle_key(mut area, key, mods, spec, repeat)
+    ensure_wrap(mut area, spec)
+    action
+}
+
 priv fn press_text(mut area: TextArea, event: ui.InputEvent, clicks: u32, spec: AreaSpec) {
-    let text = area.document.text()
-    let (at, upstream) = area_hit(spec, text, event.x, event.y)
+    if !area.marked.is_empty() {
+        area.marked = ""
+        area.wrap.valid = false
+    }
+    let (at, upstream) = area_hit(mut area, spec, event.x, event.y)
     let (start, end) = if clicks >= 3 {
-        let row = area_row(spec, text, at, upstream)
+        let row = area_row(mut area, spec, at, upstream)
         (row.start, row.end)
-    } else if clicks == 2 { ui.edit_run(text, 0, text.len(), at) }
+    } else if clicks == 2 { ui.edit_run(area.document.text(), 0, area.document.len(), at) }
     else { (if event.mods.shift { area.selection.anchor } else { at }, at) }
     area.select(start, end, clicks >= 2 || upstream)
     area.dragging = true
 }
 
-pub fn TextArea.input(mut area: TextArea, event: ui.InputEvent, spec: AreaSpec) -> TextAction {
+priv fn handle_input(mut area: TextArea, event: ui.InputEvent, spec: AreaSpec) -> TextAction {
     match event.kind {
         .Focus => { area.focused = true },
         .Blur => {
             area.focused = false
-            area.marked = ""
+            if !area.marked.is_empty() {
+                area.marked = ""
+                area.wrap.valid = false
+            }
             area.dragging = false
         },
-        .Key { key, repeat } => return area.key(key, event.mods, spec, repeat),
+        .Key { key, repeat } => return handle_key(mut area, key, event.mods, spec, repeat),
         .Composing { text, caret } => {
             if !area.read_only && !(spec.mode is .Selectable) {
-                area.marked = text.clone()
+                if area.marked != text {
+                    area.marked = text.clone()
+                    area.wrap.valid = false
+                }
                 area.clause = ui.doc.boundary(text, caret, .Before)
             }
         },
@@ -217,7 +269,11 @@ pub fn TextArea.input(mut area: TextArea, event: ui.InputEvent, spec: AreaSpec) 
         .Down { button: .Left, clicks } => press_text(mut area, event, clicks, spec),
         .Move => {
             if area.dragging {
-                let (to, upstream) = area_hit(spec, area.document.text(), event.x, event.y)
+                if !area.marked.is_empty() {
+                    area.marked = ""
+                    area.wrap.valid = false
+                }
+                let (to, upstream) = area_hit(mut area, spec, event.x, event.y)
                 let anchor = area.selection.anchor
                 area.select(anchor, to, upstream)
             }
@@ -226,4 +282,10 @@ pub fn TextArea.input(mut area: TextArea, event: ui.InputEvent, spec: AreaSpec) 
         _ => (),
     }
     .Handled
+}
+
+pub fn TextArea.input(mut area: TextArea, event: ui.InputEvent, spec: AreaSpec) -> TextAction {
+    let action = handle_input(mut area, event, spec)
+    ensure_wrap(mut area, spec)
+    action
 }

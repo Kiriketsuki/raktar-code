@@ -1,0 +1,214 @@
+namespace raktar_ui_composer
+
+@derive(Copy, Eq)
+pub enum MenuKind { Closed, Projects, Models, Modes }
+
+@derive(Eq)
+pub struct Entry {
+    pub label: str,
+    pub control: Control,
+    pub selected: bool = false,
+    pub disabled: bool = false,
+    pub reason: str = "",
+    pub mark: str = "",
+}
+
+pub struct Menu {
+    pub kind: MenuKind = .Closed,
+    pub rows: Vec<Entry> = [],
+    pub highlight: u64 = 0,
+    pub search: ui.TextField = ui.TextField {},
+    priv metrics: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+}
+
+priv fn project_picker(state: Composer, src: ComposerSource, current: raktar_view.ProjectKey) -> raktar_view.ProjectPicker {
+    if state.withdrawn.is_empty() { return raktar_view.ProjectPicker.new(src.catalogs, current) }
+    let active: Vec<raktar_view.Catalog> = []
+    for catalog in src.catalogs {
+        if !state.withdrawn.contains(catalog.environment.environment_id) { active.push(catalog.clone()) }
+    }
+    raktar_view.ProjectPicker.new(active, current)
+}
+
+priv fn project_rows(state: Composer, src: ComposerSource) -> Vec<Entry> {
+    let .Some(current) = state.face.project else { return [] }
+    let picker = project_picker(state, src, current).search(state.menu.search.value)
+    let rows: Vec<Entry> = []
+    for index in picker.matches {
+        let row = picker.entries[index]
+        let mark = if picker.show_machine(row) { row.environment_name.clone() } else { "" }
+        rows.push(Entry {
+            label: row.title.clone(), control: .Project(row.key.clone()), selected: row.key == current, mark,
+        })
+    }
+    if picker.show_add() { rows.push(Entry { label: "Add project", control: .AddProject }) }
+    rows
+}
+
+priv fn model_rows(face: Face) -> Vec<Entry> {
+    let .Active(chooser) = face.chooser else { return [] }
+    let rows: Vec<Entry> = []
+    if chooser.unavailable {
+        let id = chooser.choice.model_id
+        rows.push(Entry {
+            label: "$id (unavailable)", control: .Model(id.clone()), selected: true, disabled: true,
+            reason: "The agent no longer lists this model.",
+        })
+    }
+    for item in chooser.provider.models {
+        let selected = item.id == chooser.choice.model_id
+        let locked = chooser.read_only && !selected
+        rows.push(Entry {
+            label: item.name.clone(), control: .Model(item.id.clone()), selected, disabled: locked,
+            reason: if locked { "A started thread keeps its model." } else { "" },
+        })
+    }
+    let name = face.mode.label()
+    rows.push(Entry { label: "Permission · $name", control: .Modes, disabled: face.modes.is_empty() })
+    rows
+}
+
+priv fn mode_rows(face: Face) -> Vec<Entry> {
+    let rows: Vec<Entry> = []
+    for mode in face.modes {
+        rows.push(Entry { label: mode.label(), control: .Mode(mode), selected: face.mode == mode })
+    }
+    rows
+}
+
+priv fn close_menu(mut state: Composer) {
+    if state.menu.kind == .Closed { return }
+    state.menu = Menu {}
+    state.focus.request = .Editor
+    revise(mut state)
+}
+
+priv fn initial_index(rows: Vec<Entry>, prior: Option<Control>) -> u64 {
+    let first: Option<u64> = .None
+    let selected: Option<u64> = .None
+    for i in 0..rows.len() {
+        if rows[i].disabled { continue }
+        if prior is .Some(action) && rows[i].control == action { return i }
+        if first is .None { first = .Some(i) }
+        if rows[i].selected { selected = .Some(i) }
+    }
+    selected ?? (first ?? 0)
+}
+
+priv fn refresh_menu(mut state: Composer, src: ComposerSource) {
+    let rows = match state.menu.kind {
+        .Closed => return,
+        .Projects => project_rows(state, src),
+        .Models => model_rows(state.face),
+        .Modes => mode_rows(state.face),
+    }
+    if state.menu.kind != .Projects && !rows.any({ row => !row.disabled }) {
+        close_menu(mut state)
+        return
+    }
+    if state.menu.rows == rows { return }
+    let prior: Option<Control> = match state.menu.rows.get_view(state.menu.highlight) {
+        .Some(row) => .Some(row.control.clone()),
+        .None => .None,
+    }
+    state.menu.highlight = initial_index(rows, prior)
+    state.menu.rows = move rows
+    state.focus.request = .Menu
+    revise(mut state)
+}
+
+priv fn show_menu(mut state: Composer, src: ComposerSource, kind: MenuKind) {
+    state.menu = Menu { kind }
+    state.focus.request = .Menu
+    revise(mut state)
+    refresh_menu(mut state, src)
+}
+
+priv fn browse(mut state: Composer, src: ComposerSource, key: ui.KeyIn, back: bool) -> Vec<ComposerEffect> {
+    if state.menu.kind == .Closed { return [] }
+    if key is .Escape {
+        close_menu(mut state)
+        return []
+    }
+    let count = state.menu.rows.len()
+    if count == 0 { return [] }
+    if key is .Enter | .Space {
+        let row = state.menu.rows[state.menu.highlight]
+        if row.disabled { return [] }
+        let control = row.control.clone()
+        return activate(mut state, src, control)
+    }
+    let reverse = key is .Up | .End || (key is .Tab && back)
+    let step = if reverse { count - 1 } else { 1u64 }
+    let index = match key {
+        .Home => count - 1,
+        .End => 0u64,
+        .Up | .Down | .Tab => state.menu.highlight,
+        _ => return [],
+    }
+    for _ in 0..count {
+        index = (index + step) % count
+        if !state.menu.rows[index].disabled { break }
+    }
+    state.menu.highlight = index
+    state.focus.request = .Menu
+    []
+}
+
+priv fn set_model(mut state: Composer, id: str) -> Vec<ComposerEffect> {
+    let .Some(item) = current_draft(state) else {
+        close_menu(mut state)
+        return []
+    }
+    let .Active(pick) = state.face.chooser else { return [] }
+    if item.phase != .Saved || !pick.provider.models.any({ entry => entry.id == id }) { return [] }
+    let value = raktar_view.ModelChoice { provider_id: pick.provider.provider_id.clone(), model_id: id.clone() }
+    let updated = item.clone()
+    updated.choice = .Some(value.clone())
+    updated.chosen_by_person = true
+    state.book.last_choice = .Some(value.clone())
+    close_menu(mut state)
+    [save_draft(mut state.book, updated), .Intent(.Persist(.LastChoice(value)))]
+}
+
+priv fn set_mode(mut state: Composer, mode: Mode) -> Vec<ComposerEffect> {
+    if !state.face.modes.contains(mode) { return [] }
+    close_menu(mut state)
+    if current_draft(state) is .Some(item) {
+        if item.phase != .Saved { return [] }
+        let updated = item.clone()
+        updated.permission_mode = match mode {
+            .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits, .RoutineActions => .RoutineActions,
+            .Unrestricted => .Unrestricted,
+        }
+        return [save_draft(mut state.book, updated)]
+    }
+    if current_thread(state.route) is .Some(key) { choose_thread_mode(mut state, key, mode) }
+    []
+}
+
+priv fn add_step(state: Composer, src: ComposerSource) -> Vec<ComposerEffect> {
+    let machines: Vec<raktar_view.Environment> = []
+    for item in src.catalogs {
+        if !state.withdrawn.contains(item.environment.environment_id) { machines.push(item.environment.clone()) }
+    }
+    [.AddProject(raktar_view.AddProjectStep.new(machines))]
+}
+
+priv fn menu_control(mut state: Composer, src: ComposerSource, control: Control) -> Vec<ComposerEffect> {
+    if !state.menu.rows.any({ row => !row.disabled && row.control == control }) { return [] }
+    match control {
+        .Project(key) => state.select_project(src, key),
+        .AddProject => {
+            close_menu(mut state)
+            add_step(state, src)
+        },
+        .Model(id) => set_model(mut state, id),
+        .Mode(mode) => set_mode(mut state, mode),
+        .Modes => {
+            show_menu(mut state, src, .Modes)
+            []
+        },
+        _ => [],
+    }
+}

@@ -1,0 +1,149 @@
+namespace raktar_ui_composer
+
+test "Enter confirms Ask first after two full snapshots" {
+    exercise_reversal(.All, .All, ReversalCase { desired: .AskFirst })?
+}
+
+test "Steer confirms Ask first after two full snapshots" {
+    exercise_reversal(.All, .All, ReversalCase { desired: .AskFirst, steer: true })?
+}
+
+test "Enter confirms Ask first after a visit and two full snapshots" {
+    exercise_reversal(.All, .All, ReversalCase { desired: .AskFirst, visit: true })?
+}
+
+test "Steer confirms Ask first after a visit and two full snapshots" {
+    exercise_reversal(.All, .All, ReversalCase { desired: .AskFirst, steer: true, visit: true })?
+}
+
+test "Enter confirms Unrestricted after two full snapshots" {
+    exercise_reversal(.All, .All, ReversalCase { desired: .Unrestricted })?
+}
+
+test "Steer confirms Unrestricted after two full snapshots" {
+    exercise_reversal(.All, .All, ReversalCase { desired: .Unrestricted, steer: true })?
+}
+
+test "Enter confirms Unrestricted after a visit and two full snapshots" {
+    exercise_reversal(.All, .All, ReversalCase { desired: .Unrestricted, visit: true })?
+}
+
+test "Steer confirms Unrestricted after a visit and two full snapshots" {
+    exercise_reversal(.All, .All, ReversalCase { desired: .Unrestricted, steer: true, visit: true })?
+}
+
+test "Enter confirms Ask first after a full snapshot then an environment snapshot" {
+    exercise_reversal(.All, .Environment("east"), ReversalCase { desired: .AskFirst })?
+}
+
+test "Steer confirms Ask first after a full snapshot then an environment snapshot" {
+    exercise_reversal(.All, .Environment("east"), ReversalCase { desired: .AskFirst, steer: true })?
+}
+
+test "Enter confirms Ask first after a visit and a full snapshot then an environment snapshot" {
+    exercise_reversal(.All, .Environment("east"), ReversalCase { desired: .AskFirst, visit: true })?
+}
+
+test "Steer confirms Ask first after a visit and a full snapshot then an environment snapshot" {
+    exercise_reversal(.All, .Environment("east"), ReversalCase { desired: .AskFirst, steer: true, visit: true })?
+}
+
+test "Enter confirms Unrestricted after a full snapshot then an environment snapshot" {
+    exercise_reversal(.All, .Environment("east"), ReversalCase { desired: .Unrestricted })?
+}
+
+test "Steer confirms Unrestricted after a full snapshot then an environment snapshot" {
+    exercise_reversal(.All, .Environment("east"), ReversalCase { desired: .Unrestricted, steer: true })?
+}
+
+test "Enter confirms Unrestricted after a visit and a full snapshot then an environment snapshot" {
+    exercise_reversal(.All, .Environment("east"), ReversalCase { desired: .Unrestricted, visit: true })?
+}
+
+test "Steer confirms Unrestricted after a visit and a full snapshot then an environment snapshot" {
+    exercise_reversal(.All, .Environment("east"), ReversalCase { desired: .Unrestricted, steer: true, visit: true })?
+}
+
+test "Enter confirms Ask first after an environment snapshot then a full snapshot" {
+    exercise_reversal(.Environment("east"), .All, ReversalCase { desired: .AskFirst })?
+}
+
+test "Steer confirms Ask first after an environment snapshot then a full snapshot" {
+    exercise_reversal(.Environment("east"), .All, ReversalCase { desired: .AskFirst, steer: true })?
+}
+
+test "Enter confirms Ask first after a visit and an environment snapshot then a full snapshot" {
+    exercise_reversal(.Environment("east"), .All, ReversalCase { desired: .AskFirst, visit: true })?
+}
+
+test "Steer confirms Ask first after a visit and an environment snapshot then a full snapshot" {
+    exercise_reversal(.Environment("east"), .All, ReversalCase { desired: .AskFirst, steer: true, visit: true })?
+}
+
+test "Enter confirms Unrestricted after an environment snapshot then a full snapshot" {
+    exercise_reversal(.Environment("east"), .All, ReversalCase { desired: .Unrestricted })?
+}
+
+test "Steer confirms Unrestricted after an environment snapshot then a full snapshot" {
+    exercise_reversal(.Environment("east"), .All, ReversalCase { desired: .Unrestricted, steer: true })?
+}
+
+test "Enter confirms Unrestricted after a visit and an environment snapshot then a full snapshot" {
+    exercise_reversal(.Environment("east"), .All, ReversalCase { desired: .Unrestricted, visit: true })?
+}
+
+test "Steer confirms Unrestricted after a visit and an environment snapshot then a full snapshot" {
+    exercise_reversal(.Environment("east"), .All, ReversalCase { desired: .Unrestricted, steer: true, visit: true })?
+}
+
+test "Enter confirms Ask first after two environment snapshots" {
+    exercise_reversal(.Environment("east"), .Environment("east"), ReversalCase { desired: .AskFirst })?
+}
+
+test "Steer confirms Ask first after two environment snapshots" {
+    exercise_reversal(.Environment("east"), .Environment("east"), ReversalCase { desired: .AskFirst, steer: true })?
+}
+
+test "Enter confirms Ask first after a visit and two environment snapshots" {
+    exercise_reversal(.Environment("east"), .Environment("east"), ReversalCase { desired: .AskFirst, visit: true })?
+}
+
+test "Steer confirms Ask first after a visit and two environment snapshots" {
+    exercise_reversal(.Environment("east"), .Environment("east"), ReversalCase { desired: .AskFirst, steer: true, visit: true })?
+}
+
+test "Enter confirms Unrestricted after two environment snapshots" {
+    exercise_reversal(.Environment("east"), .Environment("east"), ReversalCase { desired: .Unrestricted })?
+}
+
+test "Steer confirms Unrestricted after two environment snapshots" {
+    exercise_reversal(.Environment("east"), .Environment("east"), ReversalCase { desired: .Unrestricted, steer: true })?
+}
+
+test "Enter confirms Unrestricted after a visit and two environment snapshots" {
+    exercise_reversal(.Environment("east"), .Environment("east"), ReversalCase { desired: .Unrestricted, visit: true })?
+}
+
+test "Steer confirms Unrestricted after a visit and two environment snapshots" {
+    exercise_reversal(.Environment("east"), .Environment("east"), ReversalCase { desired: .Unrestricted, steer: true, visit: true })?
+}
+
+priv fn reversal_after_commit(desired: Mode) fails { std.json.Bad } {
+    for first in [true, false] {
+        for second in [true, false] {
+            for steer in [true, false] {
+                let initial: CatalogObservation = if first { .All } else { .Environment("east") }
+                let last: CatalogObservation = if second { .All } else { .Environment("east") }
+                exercise_reversal(initial, last, ReversalCase { desired, steer, committed: true })?
+            }
+        }
+    }
+}
+
+test "Enter and Steer confirm Ask first when the raise committed before both snapshots" {
+    reversal_after_commit(.AskFirst)?
+}
+
+test "Enter and Steer confirm Unrestricted when the decrease committed before both snapshots" {
+    reversal_after_commit(.Unrestricted)?
+}

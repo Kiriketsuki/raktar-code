@@ -16,12 +16,13 @@ priv fn diff_name(folder: str, repository: str, path: str) -> str fails { PathEr
 pub fn resolve_confined(folder: str, repository: str, path: str, roots: [str]) -> ResolvedPath
     needs { std.sys.Fs, WindowsPaths } fails { PathError } {
     let host = std.os.target()
-    let allowed = workspace_roots(folder, roots)
-    let base = checked_folder(folder, roots, allowed)?
+    let scratch = wide_scratch()
+    let allowed = workspace_roots(folder, roots, mut scratch)
+    let base = checked_folder(folder, roots, allowed, mut scratch)?
     let full = diff_name(folder, repository, path)?
-    let .Ok(result) = try resolve_checked(base, full, allowed, .Entry) else { fail .PathOutsideFolder }
+    let .Ok(result) = try resolve_checked(base, full, allowed, .Entry, mut scratch) else { fail .PathOutsideFolder }
     if !under_any(result.path, allowed) { fail .PathOutsideFolder }
-    let .Ok(repo) = try resolve_checked(base, repository, [], .Repository) else { fail .PathOutsideFolder }
+    let .Ok(repo) = try resolve_checked(base, repository, [], .Repository, mut scratch) else { fail .PathOutsideFolder }
     if !is_directory(repo) || !contains_path_in(host, repo.path, base) { fail .PathOutsideRepository }
     if host_absolute(host, path) && !contains_path_in(host, repo.path, result.path) {
         fail .PathOutsideRepository

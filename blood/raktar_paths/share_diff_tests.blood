@@ -99,7 +99,8 @@ test "diff_repository_checks_do_not_open_other_shares_or_siblings" {
             let not_a_directory = try resolve_confined(SHARE_FOLDER, SHARE_FILE, SHARE_FILE, roots)
             assert not_a_directory is .Err(.PathOutsideRepository)
             assert (try resolve_path(SHARE_FOLDER, SHARE_REPO)) is .Err(.PathOutsideFolder)
-            let link = try guard_target(SHARE_FOLDER, SHARE_FILE, SHARE_REPO)
+            let scratch = wide_scratch()
+            let link = try guard_target(SHARE_FOLDER, SHARE_FILE, SHARE_REPO, mut scratch)
             assert link is .Err(.PathResolvesOutsideFolder { .. })
         }
     }

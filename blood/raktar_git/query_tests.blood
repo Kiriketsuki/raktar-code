@@ -49,10 +49,12 @@ priv fn command_is(args: [str], option: str) -> bool {
 }
 
 priv fn stage_of(args: [str]) -> str {
+    if command_is(args, "--show-toplevel") && command_is(args, "--git-path") { return "discover" }
     if command_is(args, "--show-toplevel") { return "root" }
     if command_is(args, "--git-path") { return "index" }
     if command_is(args, "symbolic-ref") { return "branch" }
     if command_is(args, "config") { return "config" }
+    if command_is(args, "hash-object") { return "empty-tree" }
     if command_is(args, "rev-parse") { return "commit" }
     if command_is(args, "status") { return "status" }
     if command_is(args, "--stage") { return "gitlink" }
@@ -64,13 +66,16 @@ priv fn stage_of(args: [str]) -> str {
 }
 
 priv fn stand_in_output(stage: str, root: str) -> str {
+    let oid = "1234567890123456789012345678901234567890"
+    let index = std.path.join(root, "index")
     match stage {
+        "discover" => "$root\n$index\n",
         "root" => "$root\n",
-        "index" => std.path.join(root, "index").clone(),
-        "commit" => "1234567890123456789012345678901234567890\n",
+        "index" => index.clone(),
+        "commit" | "empty-tree" => "$oid\n",
         "branch" => "refs/heads/test\n",
         "config" => "normal\n",
-        "status" => " M file\0",
+        "status" => "# branch.oid $oid\0# branch.head test\01 .M N... 100644 100644 100644 $oid $oid file\0",
         "state-counts" => "1\t1\tfile\0",
         "diff-counts" => ":100644 100644 1234567 0000000 M\0file\01\t1\tfile\0",
         "untracked" => "",
@@ -86,7 +91,7 @@ priv fn simulated_bytes(count: u64, stream: str) needs { std.sys.Stdio } fails {
 
 priv fn simulate_failure(stage: str, action: str) needs { GitHost, std.sys.Stdio } fails { std.sys.IoError } {
     let limit = match stage {
-        "root" | "index" | "branch" | "commit" | "config" => 1_000_000u64,
+        "discover" | "root" | "index" | "branch" | "commit" | "empty-tree" | "config" => 1_000_000u64,
         "patch" => 1_048_576u64,
         _ => 16_777_216u64,
     }
@@ -236,7 +241,7 @@ test "state fails atomically on a bounded query failure and translates index loc
         let dir = std.test.TempDir.new()?
         defer dir.close()?
         let workspace = project(dir.path())
-        for stage in ["root", "index", "status", "state-counts"] {
+        for stage in ["discover", "config", "status", "state-counts"] {
             for action in ["fail", "overflow", "wait"] {
                 let git = peer()?
                 provide { StandIn(stage, action) } {

@@ -1,0 +1,261 @@
+namespace raktar_ui_composer
+
+priv fn shrink_retired(mut state: Composer, mut src: ComposerSource, remove: bool, index: u64 = 1) {
+    let key = thread(src.catalogs[index].environment.environment_id, "retired-0")
+    assert src.catalogs[index].threads[0].record.thread_id == key.thread_id
+    if remove {
+        let .Ok(row) = try src.catalogs[index].threads.swap_remove(0) else {
+            assert false
+            return
+        }
+        assert row.record.thread_id == key.thread_id
+        state.refresh(src, .Removed(key))
+    } else {
+        src.catalogs[index].threads[0].record.retired = false
+        state.refresh(src, .Thread(key))
+    }
+}
+
+priv fn omitted_after_update(mut state: Composer, mut src: ComposerSource, remove: bool, count: u64 = 25) {
+    newer_retired(mut src, count)
+    state.refresh(src, .Environment("east"))
+    assert state.tick(src).is_empty()
+    shrink_retired(mut state, mut src, remove)
+    let remaining = 0u64
+    for row in src.catalogs[1].threads {
+        if row.record.retired { remaining += 1 }
+    }
+    assert remaining + 1 == count
+}
+
+test "reactivating a newer thread leaves the hidden retired text intact across restart" {
+    let src = source()?
+    let state = started(src, "saved text", "east")
+    let device = DeviceCopy { book: state.book.clone() }
+    src.catalogs[1].threads[0].record.retired = true
+    state.refresh(src, .Thread(thread("east")))
+    omitted_after_update(mut state, mut src, false)
+    let effects = state.tick(src)
+    replay(mut device, effects)
+    assert !has_intent(effects, clear_record(thread("east")))
+    assert !state.face.deleted && state.text() == "saved text"
+    let restarted = Composer.new(device.book)
+    src.catalogs[1].live = false
+    let _ = restarted.open(src, thread("east").route())
+    assert restarted.text() == "saved text"
+    src.catalogs[1] = catalog("east")?
+    restarted.refresh(src, .Environment("east"))
+    assert restarted.face.available && restarted.text() == "saved text"
+}
+
+test "removing a newer thread only deletes the text of that thread" {
+    let src = source()?
+    let state = started(src, "older", "east")
+    src.catalogs[1].threads[0].record.retired = true
+    state.refresh(src)
+    newer_retired(mut src, 25)
+    state.refresh(src, .Environment("east"))
+    let newer = thread("east", "retired-0")
+    let _ = state.open(src, newer.route())
+    let _ = state.replace_text(src, "remove this")
+    let _ = state.open(src, thread().route())
+    let _ = state.replace_text(src, "local")
+    let device = DeviceCopy { book: state.book.clone() }
+    shrink_retired(mut state, mut src, true)
+    let effects = state.tick(src)
+    assert effects.len() == 1 && has_intent(effects, clear_record(newer))
+    replay(mut device, effects)
+    assert state.text() == "local" && saved_text(device.book, thread("east")) == "older"
+    src.catalogs[1].threads.push(catalog("east")?.threads[0].clone())
+    state.refresh(src, .Thread(thread("east")))
+    let _ = state.open(src, thread("east").route())
+    assert state.text() == "older" && state.face.available
+    assert !state.replace_text(src, "reactivated").is_empty()
+    let result = next_call(mut state, src)
+    assert result[0] is .Command { intent: .Dispatch(command), .. } &&
+        command.environment_id == "east" && command.body is .SendMessage { text: "reactivated", .. }
+}
+
+test "a smaller incremental list cannot make a sent promotion sendable again at startup" {
+    for remove in [true, false] {
+        let src = source()?
+        let before = editing(src, "already sent", "east")
+        let ticket = first_call(mut before, src)
+        let _ = before.reply(src, ticket, .Accepted)
+        let state = Composer.new(before.book)
+        let _ = state.open(src, .Draft("d"))
+        omitted_after_update(mut state, mut src, remove)
+        assert state.recover_drafts(src).is_empty()
+        assert state.face.position == .Promoting && state.book.drafts.len() == 1
+        assert send_now(mut state, src).is_empty()
+        let row = catalog("east")?.threads[0].clone()
+        row.record.thread_id = "new"
+        src.catalogs[1].threads.push(move row)
+        state.refresh(src, .Thread(thread("east", "new")))
+        let done = state.recover_drafts(src)
+        assert has_intent(done, .Persist(.RemoveDraft("d"))) && state.book.drafts.is_empty()
+        assert state.route == thread("east", "new").route() && state.face.available
+    }
+}
+
+test "a pending copy still waits after an incremental drop from 25 to 24" {
+    for remove in [true, false] {
+        let src = source()?
+        let state = started(src, "local")
+        let pending = pending_for(thread("east"), "unsent")
+        omitted_after_update(mut state, mut src, remove)
+        assert state.recover_message(src, pending, pending.key, .Missing).is_empty()
+        state.refresh(src, .Environment("local"))
+        assert state.recover_message(src, pending, pending.key, .Missing).is_empty()
+        src.catalogs[1].threads.push(catalog("east")?.threads[0].clone())
+        state.refresh(src, .Thread(pending.key.clone()))
+        let restored = state.recover_message(src, pending, pending.key, .Missing)
+        assert has_intent(restored, pending.remove()) && state.text() == "local"
+        let _ = state.open(src, pending.key.route())
+        assert state.text() == "unsent" && !state.face.deleted
+    }
+}
+
+test "only a fresh complete snapshot on the right machine proves an omitted row is gone" {
+    for observation in [CatalogObservation.Environment("east"), .All] {
+        let src = source()?
+        let state = started(src, "old text", "east")
+        omitted_after_update(mut state, mut src, false)
+        state.refresh(src, .Environment("local"))
+        state.refresh(src, .None)
+        state.refresh(src, .ChangedRecords)
+        src.catalogs[1].live = false
+        state.refresh(src, .All)
+        src.catalogs[1].live = true
+        src.catalogs[1].environment.connection = .Reconnecting
+        state.refresh(src, .Environment("east"))
+        src.catalogs[1].environment.connection = .Connected
+        assert state.tick(src).is_empty() && state.text() == "old text" && !state.face.deleted
+        state.refresh(src, observation)
+        let done = state.tick(src)
+        assert done.len() == 1 && has_intent(done, clear_record(thread("east")))
+        assert state.face.deleted && state.text().is_empty() && state.tick(src).is_empty()
+    }
+}
+
+test "a tied snapshot that drops from 26 to 25 still protects an older row" {
+    for remove in [true, false] {
+        let src = source()?
+        let state = started(src, "save this", "east")
+        omitted_after_update(mut state, mut src, remove, 26)
+        state.refresh(src, .Environment("east"))
+        assert state.tick(src).is_empty() && state.text() == "save this"
+        state.refresh(src, .Removed(thread("east")))
+        let deleted = state.tick(src)
+        assert deleted.len() == 1 && has_intent(deleted, clear_record(thread("east")))
+        assert state.face.deleted && state.text().is_empty()
+    }
+}
+
+test "a complete snapshot resolves promotion and pending copy recovery after truncation" {
+    let src = source()?
+    let before = editing(src, "restore", "east")
+    let _ = first_call(mut before, src)
+    let state = Composer.new(before.book)
+    let pending = pending_for(thread("east"), "remove")
+    omitted_after_update(mut state, mut src, true)
+    assert state.recover_drafts(src).is_empty()
+    assert state.recover_message(src, pending, pending.key, .Missing).is_empty()
+    state.refresh(src, .Environment("east"))
+    let done = state.recover_drafts(src)
+    assert done[0] is .Intent(.Persist(.SaveDraft(value))) && value.text == "restore" && value.phase == .Saved
+    let deleted = state.recover_message(src, pending, pending.key, .Missing)
+    assert has_intent(deleted, pending.remove())
+}
+
+test "incremental additions do not truncate a complete retired list" {
+    let src = source()?
+    let state = started(src, "local")
+    newer_retired(mut src, 24)
+    state.refresh(src, .Environment("east"))
+    let added = src.catalogs[1].threads[0].clone()
+    added.record.thread_id = "added"
+    src.catalogs[1].threads.push(move added)
+    state.refresh(src, .Thread(thread("east", "added")))
+    assert state.tick(src).is_empty()
+    let pending = pending_for(thread("east", "missing"), "old copy")
+    let removed = state.recover_message(src, pending, pending.key, .Missing)
+    assert removed.len() == 1 && has_intent(removed, pending.remove())
+    state.refresh(src, .Environment("east"))
+    let unknown = pending_for(thread("east", "unknown"), "held copy")
+    assert state.recover_message(src, unknown, unknown.key, .Missing).is_empty()
+}
+
+test "a replacement machine cannot inherit a truncated list under the same identifier" {
+    let src = source()?
+    let state = started(src, "old", "east")
+    omitted_after_update(mut state, mut src, false)
+    let removed = state.removed(src, "east")
+    assert has_intent(removed, clear_record(thread("east")))
+    src.catalogs = [catalog("local")?]
+    state.refresh(src, .None)
+    src.catalogs.push(catalog("east")?)
+    let _ = state.open(src, thread("east").route())
+    let _ = state.replace_text(src, "replacement")
+    delete_row(mut src, false, 1)
+    let done = state.tick(src)
+    assert done.len() == 1 && has_intent(done, clear_record(thread("east")))
+    assert state.face.deleted && state.text().is_empty()
+}
+
+test "a held capped snapshot stays incomplete when a reconnect resumes with a row update" {
+    for remove in [true, false] {
+        let src = source()?
+        newer_retired(mut src, 25)
+        src.catalogs[1].live = false
+        src.catalogs[1].environment.connection = .Reconnecting
+        let state = started(src, "held text", "east")
+        assert state.text() == "held text" && state.tick(src).is_empty()
+        src.catalogs[1].live = true
+        src.catalogs[1].environment.connection = .Connected
+        shrink_retired(mut state, mut src, remove)
+        assert state.tick(src).is_empty() && !state.face.deleted && state.text() == "held text"
+        state.refresh(src, .Environment("east"))
+        let done = state.tick(src)
+        assert done.len() == 1 && has_intent(done, clear_record(thread("east")))
+    }
+}
+
+test "a held snapshot can replace a complete list with the same number of retired threads" {
+    let src = source()?
+    let old = src.catalogs[1].threads[0].clone()
+    newer_retired(mut src, 24)
+    src.catalogs[1].threads.push(move old)
+    let state = started(src, "protected", "east")
+    src.catalogs[1].threads[24].record.retired = true
+    state.refresh(src, .Thread(thread("east")))
+    assert state.face.available && state.tick(src).is_empty()
+    newer_retired(mut src, 25)
+    src.catalogs[1].live = false
+    src.catalogs[1].environment.connection = .Reconnecting
+    state.refresh(src, .Environment("east"))
+    assert state.tick(src).is_empty()
+    src.catalogs[1].live = true
+    src.catalogs[1].environment.connection = .Connected
+    shrink_retired(mut state, mut src, true)
+    assert state.tick(src).is_empty() && state.text() == "protected" && !state.face.deleted
+    state.refresh(src, .Environment("east"))
+    assert has_intent(state.tick(src), clear_record(thread("east")))
+}
+
+test "a truncated environment can vanish temporarily and resume with fewer retired rows" {
+    let src = source()?
+    let state = started(src, "protected", "east")
+    newer_retired(mut src, 25)
+    state.refresh(src, .Environment("east"))
+    let remote = src.catalogs[1].clone()
+    src.catalogs = [catalog("local")?]
+    state.refresh(src, .All)
+    assert state.face.no_connection
+    src.catalogs.push(move remote)
+    shrink_retired(mut state, mut src, true)
+    assert state.tick(src).is_empty() && state.text() == "protected"
+    src.catalogs[1] = catalog("east")?
+    state.refresh(src, .Thread(thread("east")))
+    assert state.face.available && state.text() == "protected"
+}

@@ -1,0 +1,287 @@
+namespace raktar_ui_composer
+
+// The server learns a permission from a command. Replaying a catalog row cannot change it.
+priv struct PermissionServer {
+    priv mode: Mode,
+    priv delivered: Vec<Mode> = [],
+}
+
+priv fn apply_change(mut server: PermissionServer, effects: Vec<ComposerEffect>) -> u64 {
+    assert effects.len() == 1
+    let .Command { ticket, intent: .Dispatch(cmd), .. } = effects[0] else {
+        assert false
+        return 0
+    }
+    assert cmd.environment_id == "east"
+    let .SetThreadPermissionMode { thread_id, permission_mode } = cmd.body else {
+        assert false
+        return 0
+    }
+    assert thread_id == "t"
+    server.mode = match permission_mode {
+        .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits, .RoutineActions => .RoutineActions,
+        .Unrestricted => .Unrestricted,
+    }
+    ticket
+}
+
+priv fn receive_remote(mut server: PermissionServer, mut app: Example, effects: Vec<ComposerEffect>,
+    expected: Mode, message: str, working: bool = false) {
+    assert !effects.is_empty()
+    assert effects[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "east" &&
+        cmd.body is .SendMessage { thread_id: "t", text, delivery, .. } && text == message &&
+        ((working && delivery is .Steer) || (!working && delivery is .Automatic))
+    assert !effects.slice(1, effects.len()).any({ effect => effect is .Command { .. } })
+    assert server.mode == expected && app.state.text().is_empty()
+    server.delivered.push(server.mode)
+    let done = app.state.reply(app.src, dispatched(effects), .Accepted)
+    assert !done.any({ effect => effect is .Command { .. } })
+}
+
+priv fn submit_remote(mut scene: ui.Scene<ComposerEvent>, mut app: Example, id: str,
+    working: bool = false) -> Vec<ComposerEffect> {
+    scene.invalidate()
+    settle(mut scene, mut app)
+    app.effects = []
+    if working {
+        assert accessible_label(scene, button("primary"), "Steer")
+        click(mut scene, mut app, button("primary"))
+    } else {
+        assert scene.focused() == field()
+        press(mut scene, mut app, .Enter)
+    }
+    after_send_event(mut app, id)
+}
+
+priv fn click_open_mode(mut scene: ui.Scene<ComposerEvent>, mut app: Example) {
+    scene.invalidate()
+    settle(mut scene, mut app)
+    click(mut scene, mut app, button("mode"))
+    assert app.state.menu.rows[2].control == .Mode(.Unrestricted)
+    click(mut scene, mut app, option_at(2))
+    assert app.state.face.mode == .Unrestricted && scene.focused() == field()
+}
+
+priv fn remote_pair(mut scene: ui.Scene<ComposerEvent>, mut app: Example) -> PermissionServer {
+    app.src.catalogs[1].threads[0].record.permission_mode = .AcceptEdits
+    paint(mut scene, mut app)
+    let server = PermissionServer { mode: .AcceptEdits }
+    click_ask(mut scene, mut app)
+    let first = submit_remote(mut scene, mut app, "first")
+    let one = apply_change(mut server, first)
+    let sent = app.state.reply(app.src, one, .Accepted)
+    receive_remote(mut server, mut app, sent, .AskFirst, "first")
+    let _ = app.state.replace_text(app.src, "second")
+    click_open_mode(mut scene, mut app)
+    let second = submit_remote(mut scene, mut app, "second")
+    let two = apply_change(mut server, second)
+    let next = app.state.reply(app.src, two, .Accepted)
+    receive_remote(mut server, mut app, next, .Unrestricted, "second")
+    assert app.src.catalogs[1].threads[0].record.permission_mode == .AcceptEdits
+    let _ = app.state.replace_text(app.src, "third")
+    scene.invalidate()
+    settle(mut scene, mut app)
+    click_ask(mut scene, mut app)
+    server
+}
+
+priv fn confirm_ask(mut server: PermissionServer, mut app: Example, effects: Vec<ComposerEffect>, working: bool) {
+    assert server.mode == .Unrestricted
+    let ticket = apply_change(mut server, effects)
+    assert server.mode == .AskFirst && app.state.text() == "third"
+    let sent = app.state.reply(app.src, ticket, .Accepted)
+    receive_remote(mut server, mut app, sent, .AskFirst, "third", working)
+}
+
+priv fn visit_local(mut app: Example) {
+    let _ = app.state.open(app.src, thread().route())
+    let _ = app.state.replace_text(app.src, "local")
+    assert app.state.face.mode == .Unrestricted && app.state.text() == "local"
+}
+
+priv fn return_remote(mut app: Example) {
+    assert app.state.face.mode == .Unrestricted && app.state.text() == "local"
+    let _ = app.state.open(app.src, thread("east").route())
+    assert app.state.text() == "third" && saved_text(app.state.book, thread()) == "local"
+}
+
+priv fn lagging_row(working: bool, visit: bool) fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("first", true, "east")?
+    let server = remote_pair(mut scene, mut app)
+    if working { app.src.runs = [run("east")] }
+    if visit { visit_local(mut app) }
+    delayed_ask(mut app)
+    if visit { return_remote(mut app) }
+    assert app.state.face.mode == .AskFirst && server.mode == .Unrestricted
+    let next = submit_remote(mut scene, mut app, "third", working)
+    confirm_ask(mut server, mut app, next, working)
+    assert server.delivered == [Mode.AskFirst, .Unrestricted, .AskFirst]
+}
+
+test "Enter restores Ask first when the server accepted a later raise" {
+    lagging_row(false, false)?
+}
+
+test "Steer restores Ask first when the server accepted a later raise" {
+    lagging_row(true, false)?
+}
+
+test "Enter restores Ask first after a visit while the remote catalog trails the server" {
+    lagging_row(false, true)?
+}
+
+test "Steer restores Ask first after a visit while the remote catalog trails the server" {
+    lagging_row(true, true)?
+}
+
+priv fn title_update(mut app: Example) {
+    app.src.catalogs[1].threads[0].record.title = "New title"
+    app.state.refresh(app.src, .Thread(thread("east")))
+    assert app.state.face.title == "New title"
+}
+
+@derive(Copy, Eq)
+priv enum TitleTiming { BeforeChoice, AfterChoice, WithReply }
+
+priv fn late_raise(title: TitleTiming, visit: bool, echo: bool, working: bool) fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("third", true, "east")?
+    app.src.catalogs[1].threads[0].record.permission_mode = .AskFirst
+    paint(mut scene, mut app)
+    let server = PermissionServer { mode: .AskFirst }
+    click_open_mode(mut scene, mut app)
+    let raise = submit_remote(mut scene, mut app, "raise")
+    if title == .BeforeChoice { title_update(mut app) }
+    scene.invalidate()
+    settle(mut scene, mut app)
+    click_ask(mut scene, mut app)
+    if title == .AfterChoice { title_update(mut app) }
+    if visit { visit_local(mut app) }
+    if title == .WithReply { app.src.catalogs[1].threads[0].record.title = "New title" }
+    let ticket = apply_change(mut server, raise)
+    let stopped = app.state.reply(app.src, ticket, .Accepted)
+    assert !stopped.any({ effect => effect is .Command { .. } }) && server.mode == .Unrestricted
+    if echo { delayed_open(mut app) }
+    if visit { return_remote(mut app) }
+    assert app.state.face.title == "New title"
+    assert app.state.face.mode == .AskFirst && app.state.text() == "third"
+    if working { app.src.runs = [run("east")] }
+    app.state.refresh(app.src, .None)
+    let retry = submit_remote(mut scene, mut app, "retry", working)
+    confirm_ask(mut server, mut app, retry, working)
+    assert server.delivered == [Mode.AskFirst]
+}
+
+test "a title row cannot hide a late raise from Enter before the permission row" {
+    late_raise(.AfterChoice, false, false, false)?
+}
+
+test "the delayed raise row after a title cannot erase the new choice" {
+    late_raise(.AfterChoice, false, true, false)?
+}
+
+test "a title before the click and a late remote acceptance preserve Ask first across routes" {
+    late_raise(.BeforeChoice, true, true, false)?
+}
+
+test "Steer restores the new choice across a late raise and title change" {
+    for title in [TitleTiming.BeforeChoice, .AfterChoice] {
+        for echo in [true, false] { late_raise(title, true, echo, true)? }
+    }
+}
+
+test "a title delivered with the late acceptance cannot hide the new server mode" {
+    for working in [false, true] { late_raise(.WithReply, false, false, working)? }
+}
+
+priv fn rejected_after_rows(title: bool, working: bool) fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("first", true, "east")?
+    let server = remote_pair(mut scene, mut app)
+    if working { app.src.runs = [run("east")] }
+    app.state.refresh(app.src, .None)
+    let request = submit_remote(mut scene, mut app, "third", working)
+    let ticket = expect_ask(request)
+    if title {
+        title_update(mut app)
+    } else {
+        delayed_ask(mut app)
+        delayed_open(mut app)
+    }
+    let failed = app.state.reply(app.src, ticket, .Failed("Denied"))
+    assert !failed.any({ effect => effect is .Command { .. } })
+    assert app.state.text() == "third" && app.state.face.mode == .AskFirst
+    if title {
+        delayed_ask(mut app)
+        delayed_open(mut app)
+    }
+    visit_local(mut app)
+    return_remote(mut app)
+    assert app.state.face.mode == .AskFirst && server.mode == .Unrestricted
+    let retry = submit_remote(mut scene, mut app, "retry", working)
+    confirm_ask(mut server, mut app, retry, working)
+    assert server.delivered == [Mode.AskFirst, .Unrestricted, .AskFirst]
+}
+
+test "rejection after both earlier rows preserves the choice and text for retry" {
+    for working in [false, true] { rejected_after_rows(false, working)? }
+}
+
+test "rejection after a title preserves the choice through both earlier rows" {
+    for working in [false, true] { rejected_after_rows(true, working)? }
+}
+
+test "a conflicting row with the reply requires confirmation before direct sends resume" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("first", true, "east")?
+    let server = remote_pair(mut scene, mut app)
+    let request = submit_remote(mut scene, mut app, "third")
+    let ticket = expect_ask(request)
+    delayed_ask(mut app)
+    app.src.catalogs[1].threads[0].record.permission_mode = .Unrestricted
+    assert app.state.face.mode == .AskFirst && server.mode == .Unrestricted
+    hold_conflict(mut app, mut server, request, .AskFirst)
+    assert app.state.reply(app.src, ticket, .Accepted).is_empty()
+    delayed_ask(mut app)
+    confirm_remote_mode(mut scene, mut app, mut server, .AskFirst, false)
+    assert app.state.face.mode == .AskFirst
+    let _ = app.state.replace_text(app.src, "fourth")
+    let sent = submit_remote(mut scene, mut app, "fourth")
+    receive_remote(mut server, mut app, sent, .AskFirst, "fourth")
+    assert server.delivered == [Mode.AskFirst, .Unrestricted, .AskFirst, .AskFirst]
+    delayed_ask(mut app)
+    server.mode = .Unrestricted
+    delayed_open(mut app)
+    assert app.state.face.mode == server.mode
+}
+
+test "a remote snapshot replaces the displayed mode and the command confirms it for delivery" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("first", true, "east")?
+    let server = remote_pair(mut scene, mut app)
+    delayed_ask(mut app)
+    server.mode = .AskFirst
+    app.state.refresh(app.src, .Environment("east"))
+    confirm_remote_mode(mut scene, mut app, mut server, .AskFirst, false)
+    let _ = app.state.replace_text(app.src, "fourth")
+    let sent = submit_remote(mut scene, mut app, "fourth")
+    receive_remote(mut server, mut app, sent, .AskFirst, "fourth")
+    assert server.delivered == [Mode.AskFirst, .Unrestricted, .AskFirst, .AskFirst]
+}
+
+test "a replacement snapshot on another machine leaves the accepted remote raise in effect" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("first", true, "east")?
+    let server = remote_pair(mut scene, mut app)
+    delayed_ask(mut app)
+    app.state.refresh(app.src, .Environment("local"))
+    let change = submit_remote(mut scene, mut app, "third")
+    confirm_ask(mut server, mut app, change, false)
+}

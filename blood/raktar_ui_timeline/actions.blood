@@ -90,22 +90,28 @@ priv fn selection_input(mut state: Timeline, revision: u64, spec: raktar_ui_base
     .None
 }
 
+priv fn bump_row_state(mut state: Timeline, row: str) {
+    let next = serial(mut state)
+    state.layout_state_rev.insert(row.clone(), next)
+    let _ = state.layouts.remove(row)
+}
+
 priv fn set_pan(mut state: Timeline, key: BlockKey, offset: f32) {
-    for pan in mut state.pans {
-        if pan.key == key {
-            pan.offset = ui.nonneg_f32(offset)
-            return
-        }
+    let clamped = ui.nonneg_f32(offset)
+    let previous = state.pans.lookup(key) ?? 0.0
+    if std.f32.to_bits(previous) == std.f32.to_bits(clamped) { return }
+    if clamped == 0.0 {
+        let _ = state.pans.remove(key)
+    } else {
+        state.pans.insert(key.clone(), clamped)
     }
-    state.pans.push(Pan { key: key.clone(), offset: ui.nonneg_f32(offset) })
+    bump_row_state(mut state, key.row)
 }
 
 priv fn toggle_wrap(mut state: Timeline, key: BlockKey) {
-    let next: Vec<BlockKey> = []
-    for old in state.unwrapped { if key != old { next.push(old.clone()) } }
-    if next.len() == state.unwrapped.len() { next.push(key.clone()) }
-    state.unwrapped = move next
-    set_pan(mut state, key, 0.0)
+    if !state.unwrapped.remove(key) { let _ = state.unwrapped.insert(key.clone()) }
+    let _ = state.pans.remove(key)
+    bump_row_state(mut state, key.row)
 }
 
 priv fn activate(mut state: Timeline, src: TimelineSource, row: Row, action: Action) -> Option<raktar_view.ViewIntent> {

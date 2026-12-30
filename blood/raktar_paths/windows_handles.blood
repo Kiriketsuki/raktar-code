@@ -8,6 +8,8 @@ priv shareable service WindowsHandles {
     fn open(path: str, access: u32, share: u32) -> u64 fails { PathError };
     fn close(handle: u64) -> i32;
     fn last_error() -> u32;
+    fn final_path(handle: u64, mut path: [u16]) -> u32;
+    fn device(name: [u16], mut target: [u16]) -> u32;
     fn sid_text(sid: u64, mut pointer: u64) -> i32;
     fn free(address: u64) -> u64;
 }
@@ -23,6 +25,12 @@ priv layer WindowsHandles.Live: WindowsHandles needs { WindowsKernel, WindowsPri
     }
     fn close(handle: u64) -> i32 { WindowsKernel.close(handle) }
     fn last_error() -> u32 { WindowsKernel.last_error() }
+    fn final_path(handle: u64, mut path: [u16]) -> u32 {
+        WindowsKernel.final_path(handle, mut path, path.len.to_u32(), 0)
+    }
+    fn device(name: [u16], mut target: [u16]) -> u32 {
+        WindowsKernel.device(name, mut target, target.len.to_u32())
+    }
     fn sid_text(sid: u64, mut pointer: u64) -> i32 { WindowsPrivate.sid_text(sid, mut pointer) }
     fn free(address: u64) -> u64 { WindowsPrivate.free(address) }
 }

@@ -1,0 +1,399 @@
+namespace raktar_ui_timeline
+
+priv const LARGE_CAPACITY: u64 = 12_000
+priv const BENCH_CAPACITY: u64 = 24_000
+
+priv fn draw_measured(app: Window, mut v: ui.View<Message>, mut stats: DrawLayoutStats) {
+    let width = v.width()
+    v.col("window", ui.Box.fill()) { mut v =>
+        draw_timeline(mut v, "timeline", app.state, width, app.palette, wrap, |mut v, id, room| {
+            let style = ink(mut v, app.palette.warning)
+            v.text_box("waiting-$id", "Waiting for approval", .Fixed(room), .Hug, style)
+        }, mut stats)
+        raktar_ui_base.button(mut v, "composer", "Composer", app.palette, .Outside)
+    }
+}
+
+priv fn draw_expect_no_miss(app: Window, mut v: ui.View<Message>) {
+    let stats = DrawLayoutStats {}
+    draw_measured(app, mut v, mut stats)
+    assert stats.misses == 0
+}
+
+priv fn draw_expect_at_most_one_miss(app: Window, mut v: ui.View<Message>) {
+    let stats = DrawLayoutStats {}
+    draw_measured(app, mut v, mut stats)
+    assert stats.misses <= 1
+}
+
+priv fn settle_measured(mut scene: ui.Scene<Message>, mut app: Window, mut stats: DrawLayoutStats) {
+    let shell = ui.FakeShell {}
+    for _ in 0..PASSES {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, |a, mut v| {
+            draw_measured(a, mut v, mut stats)
+        })
+        if app.state.sync_scroll(mut scene, root()) { continue }
+        let .Some(step) = app.state.next_step(scene, root(), composer()) else { return }
+        match move step {
+            .Input(input) => scene.input_with(mut app, input, draw, update),
+            .Event(event) => ui.dispatch_with(mut scene, mut app, .Timeline(move event), draw, update),
+        }
+    }
+    assert false
+}
+
+priv fn refresh_measured(mut scene: ui.Scene<Message>, mut app: Window, mut stats: DrawLayoutStats) {
+    scene.prefer(.Instant)
+    app.state.refresh(app.src)
+    scene.invalidate()
+    settle_measured(mut scene, mut app, mut stats)
+}
+
+priv fn send_measured(mut scene: ui.Scene<Message>, mut app: Window, move input: ui.Input, mut stats: DrawLayoutStats) {
+    scene.input_with(mut app, input, draw, update)
+    settle_measured(mut scene, mut app, mut stats)
+}
+
+priv fn send_cached(mut scene: ui.Scene<Message>, mut app: Window, move input: ui.Input, mut stats: DrawLayoutStats) {
+    scene.input_with(mut app, input, draw_expect_no_miss, update)
+    settle_measured(mut scene, mut app, mut stats)
+}
+
+priv fn click_measured(mut scene: ui.Scene<Message>, mut app: Window, target: ui.Id, mut stats: DrawLayoutStats) {
+    let box = bounds(scene, target)
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    send_measured(mut scene, mut app, .Down { x, y }, mut stats)
+    send_measured(mut scene, mut app, .Up { x, y }, mut stats)
+}
+
+priv fn send_one_miss(mut scene: ui.Scene<Message>, mut app: Window, move input: ui.Input, mut stats: DrawLayoutStats) {
+    scene.input_with(mut app, input, draw_expect_at_most_one_miss, update)
+    settle_measured(mut scene, mut app, mut stats)
+}
+
+priv fn click_one_row(mut scene: ui.Scene<Message>, mut app: Window, target: ui.Id, mut stats: DrawLayoutStats) {
+    let box = bounds(scene, target)
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    send_one_miss(mut scene, mut app, .Down { x, y }, mut stats)
+    send_one_miss(mut scene, mut app, .Up { x, y }, mut stats)
+}
+
+priv fn click_cached(mut scene: ui.Scene<Message>, mut app: Window, target: ui.Id, mut stats: DrawLayoutStats) {
+    let box = bounds(scene, target)
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    send_cached(mut scene, mut app, .Down { x, y }, mut stats)
+    send_cached(mut scene, mut app, .Up { x, y }, mut stats)
+}
+
+priv fn wheel_measured(mut scene: ui.Scene<Message>, mut app: Window, dy: f32, mut stats: DrawLayoutStats) {
+    let area = app.state.metrics.viewport
+    send_cached(mut scene, mut app, .Wheel { x: area.x + 5.0, y: area.y + 10.0, dy }, mut stats)
+}
+
+priv fn assert_cache_parity(mut scene: ui.Scene<Message>, state: Timeline) {
+    let .Some(column) = scene.rect_of(folder(root())) else {
+        assert false
+        return
+    }
+    let col_w = ui.nonneg_f32(column.w).to_u64()
+    let dims = raktar_view.timeline_layout(
+        raktar_view.TIMELINE_NARROW_WIDTH,
+        col_w.saturating_add(2 * raktar_view.TIMELINE_MARGIN),
+    )
+    let width = dims.width.to_f32()
+    let user_width = dims.user_width.to_f32()
+    let sig = font_signature(mut scene.slab.v)
+    let expected = 0u64
+    for row in state.rows {
+        let .Some(room) = row_layout_room(state, row, width, user_width) else { continue }
+        expected += 1
+        let key = layout_key(state, row, room, sig)
+        let .Some(cached) = state.layouts.get_view_str(row.id) else {
+            assert false
+            return
+        }
+        assert cached.key == key
+        let fresh = layout_document(mut scene.slab.v, state, row, room)
+        assert cached.layout == fresh
+    }
+    assert state.layouts.len() == expected
+}
+
+priv fn rich_window() -> Window fails { std.json.Bad } {
+    let app = Window { src: running()? }
+    add_target(mut app.src)?
+    let folded = ""
+    for _ in 0..20 { folded.push("Folded line\n") }
+    app.src.timeline.items[0].body.text = .Some(folded)
+    let code = "let total = calculate_result(alpha_value, beta_value, gamma_value, delta_value)"
+    let md_body = "# Overview\n\nCheck [docs](https://real.example) and `src/main.rs:9`.\n\n```rust title=demo.rs\n$code\n```\n\n| Left | Right |\n| --- | --- |\n| Wide table column text for pan parity | tail |"
+    add_item(mut app.src, 2, "reasoning", "Thought with **bold** and [ref](raktar://thread/local/other)")?
+    add_item(mut app.src, 3, "assistant", md_body)?
+    for i in 4..14 { add_item(mut app.src, i, "user", "Follow up message $i")? }
+    app
+}
+
+test "cached row layouts hit on scroll hover clock tick height resize and fold toggle" {
+    let scene = ui.Scene.open<Message>(LARGE_CAPACITY, 460.0, 400.0)
+    defer scene.close()
+    let app = rich_window()?
+    let init = DrawLayoutStats {}
+    refresh_measured(mut scene, mut app, mut init)
+    app.state.toggle(app.src, .Item("i2"))
+    refresh_measured(mut scene, mut app, mut init)
+    assert_cache_parity(mut scene, app.state)
+    let base_computes = app.state.layout_computes
+    let stats = DrawLayoutStats {}
+    for _ in 0..6 { wheel_measured(mut scene, mut app, -90.0, mut stats) }
+    for _ in 0..6 { wheel_measured(mut scene, mut app, 90.0, mut stats) }
+    let first = row(app, 0)
+    let bubble = bounds(scene, first.child("body"))
+    send_cached(mut scene, mut app, .Move { x: bubble.x + 4.0, y: bubble.y + 4.0 }, mut stats)
+    app.src.timeline.now += 5_000
+    refresh_measured(mut scene, mut app, mut stats)
+    send_cached(mut scene, mut app, .Resize { width: 460.0, height: 640.0 }, mut stats)
+    wheel_measured(mut scene, mut app, -4_000.0, mut stats)
+    let text_id = first.child("body").child("text")
+    assert bounds(scene, text_id).h == 176.0
+    click_cached(mut scene, mut app, first.child("more"), mut stats)
+    assert bounds(scene, text_id).h >= 352.0
+    click_cached(mut scene, mut app, first.child("more"), mut stats)
+    assert bounds(scene, text_id).h == 176.0
+    assert stats.misses == 0 && stats.hits > 0 && app.state.layout_computes == base_computes
+    assert_cache_parity(mut scene, app.state)
+}
+
+test "width resize invalidates cached layouts with exact geometry parity then hits again" {
+    let scene = ui.Scene.open<Message>(LARGE_CAPACITY, 620.0, 460.0)
+    defer scene.close()
+    let app = rich_window()?
+    let init = DrawLayoutStats {}
+    refresh_measured(mut scene, mut app, mut init)
+    assert_cache_parity(mut scene, app.state)
+    let wide_h = bounds(scene, row(app, 3).child("body").child("text")).h
+    let before = app.state.layout_computes
+    let resize = DrawLayoutStats {}
+    send_measured(mut scene, mut app, .Resize { width: 320.0, height: 460.0 }, mut resize)
+    assert resize.misses > 0 && app.state.layout_computes > before
+    assert_cache_parity(mut scene, app.state)
+    let narrow_h = bounds(scene, row(app, 3).child("body").child("text")).h
+    assert narrow_h > wide_h
+    let after_narrow = app.state.layout_computes
+    let steady = DrawLayoutStats {}
+    wheel_measured(mut scene, mut app, -80.0, mut steady)
+    wheel_measured(mut scene, mut app, 80.0, mut steady)
+    assert steady.misses == 0 && steady.hits > 0 && app.state.layout_computes == after_narrow
+    let restore = DrawLayoutStats {}
+    send_measured(mut scene, mut app, .Resize { width: 620.0, height: 460.0 }, mut restore)
+    assert restore.misses > 0 && bounds(scene, row(app, 3).child("body").child("text")).h == wide_h
+    assert_cache_parity(mut scene, app.state)
+}
+
+test "streaming catalog relabel and windows change invalidate only affected rows" {
+    let scene = ui.Scene.open<Message>(LARGE_CAPACITY, 500.0, 460.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    add_target(mut app.src)?
+    add_item(mut app.src, 2, "assistant", "See [docs](https://real.example)")?
+    add_item(mut app.src, 3, "assistant", "Path `src/app.rs:4`")?
+    add_item(mut app.src, 4, "assistant", "Thread [t](raktar://thread/local/other)")?
+    add_item(mut app.src, 5, "assistant", "Chunk")?
+    app.src.timeline.items[4].status = .Running
+    app.src.timeline.items[4].body.streaming = .Some(true)
+    let init = DrawLayoutStats {}
+    refresh_measured(mut scene, mut app, mut init)
+    assert_cache_parity(mut scene, app.state)
+    let c1 = app.state.layout_computes
+    let s1 = DrawLayoutStats {}
+    let delta = raktar_view.TextChunk { thread_id: "t", item_id: "i5", offset: 5, text: " plus more words" }
+    assert app.state.stream(mut app.src, delta) is .None
+    refresh_measured(mut scene, mut app, mut s1)
+    assert app.state.layout_computes == c1 + 1 && s1.misses == 1 && s1.hits >= 4
+    let c2 = app.state.layout_computes
+    let s2 = DrawLayoutStats {}
+    app.src.timeline.catalogs[0].threads[0].record.title = "Renamed Thread Title"
+    refresh_measured(mut scene, mut app, mut s2)
+    assert app.state.layout_computes == c2 + 1 && s2.misses == 1 && s2.hits >= 4
+    assert shows(scene, row(app, 4), "Renamed Thread Title")
+    assert_cache_parity(mut scene, app.state)
+}
+
+test "disclosure toggles invalidate and prune reasoning agent and fold rows selectively" {
+    let scene = ui.Scene.open<Message>(LARGE_CAPACITY, 500.0, 480.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    add_target(mut app.src)?
+    app.src.timeline.items[0].body.maker = .Agent
+    app.src.timeline.items[0].body.sending_thread_id = .Some("other")
+    app.src.timeline.items[0].body.text = .Some("Agent message body")
+    add_item(mut app.src, 2, "reasoning", "Reasoning markdown body")?
+    add_item(mut app.src, 3, "assistant", "Stable assistant reply")?
+    let init = DrawLayoutStats {}
+    refresh_measured(mut scene, mut app, mut init)
+    assert app.state.layouts.len() == 1
+    let c1 = app.state.layout_computes
+    let s1 = DrawLayoutStats {}
+    app.state.toggle(app.src, .Item("i2"))
+    refresh_measured(mut scene, mut app, mut s1)
+    assert app.state.layout_computes == c1 + 1 && app.state.layouts.len() == 2 && s1.misses == 1
+    let c2 = app.state.layout_computes
+    let s2 = DrawLayoutStats {}
+    app.state.toggle_sender(app.src, app.state.rows[0].id.clone())
+    refresh_measured(mut scene, mut app, mut s2)
+    assert app.state.layout_computes == c2 + 1 && app.state.layouts.len() == 3 && s2.misses == 1
+    assert_cache_parity(mut scene, app.state)
+    let c3 = app.state.layout_computes
+    let s3 = DrawLayoutStats {}
+    app.state.toggle(app.src, .Item("i2"))
+    app.state.toggle_sender(app.src, app.state.rows[0].id.clone())
+    refresh_measured(mut scene, mut app, mut s3)
+    assert app.state.layout_computes == c3 && app.state.layouts.len() == 1 && s3.misses == 0
+    assert_cache_parity(mut scene, app.state)
+}
+
+test "wrap toggle and horizontal pan invalidate only target row and keep indexed state exact" {
+    let scene = ui.Scene.open<Message>(LARGE_CAPACITY, 330.0, 760.0)
+    defer scene.close()
+    let code = "let counter = compute_value(first_parameter, second_parameter, third_parameter)"
+    let app = Window { src: running()? }
+    add_item(mut app.src, 2, "assistant", "```rust title=sample.rs\n$code\n```\n\n| Left | Right |\n| --- | --- |\n| This is a wide table with a long first cell for pan parity | tail |")?
+    add_item(mut app.src, 3, "assistant", "Unrelated row one")?
+    add_item(mut app.src, 4, "assistant", "Unrelated row two")?
+    let init = DrawLayoutStats {}
+    refresh_measured(mut scene, mut app, mut init)
+    assert_cache_parity(mut scene, app.state)
+    let row_id = app.state.rows[2].id.clone()
+    let code_key = BlockKey { row: row_id.clone(), block: 0 }
+    let table_key = BlockKey { row: row_id.clone(), block: 1 }
+    let code_block = row(app, 2).child("body").child("text").child("block-0")
+    let table_block = row(app, 2).child("body").child("text").child("block-1")
+    let c1 = app.state.layout_computes
+    let s1 = DrawLayoutStats {}
+    click_one_row(mut scene, mut app, code_block.child("tools").child("wrap"), mut s1)
+    assert app.state.unwrapped.contains(code_key) && app.state.pans.lookup(code_key) is .None
+    assert app.state.layout_computes == c1 + 1 && s1.misses <= 1
+    assert scene.rect_of(code_block.child("line-1")) is .None && shows(scene, code_block, "Scroll right")
+    assert_cache_parity(mut scene, app.state)
+    let c2 = app.state.layout_computes
+    let s2 = DrawLayoutStats {}
+    click_one_row(mut scene, mut app, table_block.child("pan").child("right"), mut s2)
+    assert app.state.pans.lookup(table_key) is .Some(offset) && offset > 0.0
+    assert app.state.layout_computes == c2 + 1 && s2.misses <= 1 && shows(scene, table_block, "tail")
+    assert_cache_parity(mut scene, app.state)
+    let c3 = app.state.layout_computes
+    let s3 = DrawLayoutStats {}
+    click_one_row(mut scene, mut app, table_block.child("pan").child("left"), mut s3)
+    assert app.state.pans.lookup(table_key) is .None && app.state.layout_computes == c3 + 1 && s3.misses <= 1
+    let c4 = app.state.layout_computes
+    let s4 = DrawLayoutStats {}
+    click_cached(mut scene, mut app, table_block.child("pan").child("left"), mut s4)
+    assert app.state.layout_computes == c4 && s4.misses == 0
+    click_one_row(mut scene, mut app, code_block.child("tools").child("wrap"), mut s4)
+    assert !app.state.unwrapped.contains(code_key) && scene.rect_of(code_block.child("line-1")).is_some()
+    assert_cache_parity(mut scene, app.state)
+}
+
+test "indexed row state prunes on snapshot resets block changes and row removal" {
+    let scene = ui.Scene.open<Message>(LARGE_CAPACITY, 330.0, 760.0)
+    defer scene.close()
+    let code = "let value = compute(first_argument, second_argument, third_argument, fourth_argument)"
+    let app = Window { src: running()? }
+    add_item(mut app.src, 2, "assistant", "```rust\n$code\n```")?
+    add_item(mut app.src, 3, "assistant", "```rust\n$code\n```")?
+    let stats = DrawLayoutStats {}
+    refresh_measured(mut scene, mut app, mut stats)
+    let b1 = row(app, 2).child("body").child("text").child("block-0")
+    let b2 = row(app, 3).child("body").child("text").child("block-0")
+    click_measured(mut scene, mut app, b1.child("tools").child("wrap"), mut stats)
+    click_measured(mut scene, mut app, b1.child("pan").child("right"), mut stats)
+    click_measured(mut scene, mut app, b2.child("tools").child("wrap"), mut stats)
+    click_measured(mut scene, mut app, b2.child("pan").child("right"), mut stats)
+    assert app.state.unwrapped.len() == 2 && app.state.pans.len() == 2
+    let k1 = BlockKey { row: app.state.rows[2].id.clone(), block: 0 }
+    let k2 = BlockKey { row: app.state.rows[3].id.clone(), block: 0 }
+    app.src.generation += 1
+    app.src.timeline.items[2].body.text = .Some("```rust\nlet different = compute(first_argument, second_argument, third_argument)\n```")
+    refresh_measured(mut scene, mut app, mut stats)
+    assert app.state.unwrapped.contains(k1) && app.state.pans.contains(k1)
+    assert !app.state.unwrapped.contains(k2) && !app.state.pans.contains(k2)
+    app.src.timeline.items[1].body.text = .Some("Plain paragraph")
+    refresh_measured(mut scene, mut app, mut stats)
+    assert !app.state.unwrapped.contains(k1)
+    app.src.timeline.items[1].body.text = .Some("```rust\n$code\n```")
+    refresh_measured(mut scene, mut app, mut stats)
+    click_measured(mut scene, mut app, b1.child("tools").child("wrap"), mut stats)
+    click_measured(mut scene, mut app, b1.child("pan").child("right"), mut stats)
+    let saved = app.src.timeline.items[1].clone()
+    app.src.timeline.items = [app.src.timeline.items[0].clone()]
+    refresh_measured(mut scene, mut app, mut stats)
+    assert app.state.unwrapped.is_empty() && app.state.pans.is_empty() && app.state.layouts.len() == 1
+    app.src.timeline.items.push(move saved)
+    refresh_measured(mut scene, mut app, mut stats)
+    assert !app.state.unwrapped.contains(k1) && !app.state.pans.contains(k1)
+    assert_cache_parity(mut scene, app.state)
+}
+
+test "thread switch clears indexed row state and cached layouts without leaking on return" {
+    let scene = ui.Scene.open<Message>(LARGE_CAPACITY, 330.0, 560.0)
+    defer scene.close()
+    let code = "let value = compute(first_argument, second_argument, third_argument, fourth_argument)"
+    let app = answer("```rust\n$code\n```")?
+    let stats = DrawLayoutStats {}
+    refresh_measured(mut scene, mut app, mut stats)
+    let b1 = row(app, 1).child("body").child("text").child("block-0")
+    let k1 = BlockKey { row: app.state.rows[1].id.clone(), block: 0 }
+    click_measured(mut scene, mut app, b1.child("tools").child("wrap"), mut stats)
+    click_measured(mut scene, mut app, b1.child("pan").child("right"), mut stats)
+    assert app.state.unwrapped.contains(k1) && app.state.pans.contains(k1)
+    let thread_src = move app.src
+    app.src = sample("away")
+    refresh_measured(mut scene, mut app, mut stats)
+    assert app.state.unwrapped.is_empty() && app.state.pans.is_empty() && app.state.layouts.is_empty()
+    app.src = move thread_src
+    refresh_measured(mut scene, mut app, mut stats)
+    assert !app.state.unwrapped.contains(k1) && !app.state.pans.contains(k1)
+    assert_cache_parity(mut scene, app.state)
+}
+
+test "large timeline redraws and scroll ticks avoid repeated row layout work" {
+    let scene = ui.Scene.open<Message>(BENCH_CAPACITY, 520.0, 460.0)
+    defer scene.close()
+    let app = Window { src: running()? }
+    let code = "let item = compute_step(first_input, second_input, third_input)"
+    for i in 2..61 {
+        let role = if i % 2 == 0 { "assistant" } else { "user" }
+        let body = if i % 6 == 0 {
+            "Item $i with [site](https://real.example)\n\n```rust\n$code\n```"
+        } else {
+            "Message $i with **emphasis** and `inline_code` across a few words."
+        }
+        add_item(mut app.src, i, role, body)?
+    }
+    app.src.timeline.items[59].status = .Running
+    app.src.timeline.items[59].body.streaming = .Some(true)
+    let open_stats = DrawLayoutStats {}
+    refresh_measured(mut scene, mut app, mut open_stats)
+    assert app.state.rows.len() == 61 && app.state.layouts.len() == 60
+    assert open_stats.misses == 60 && open_stats.hits == 120 && app.state.layout_computes == 60
+    let scroll_base = app.state.layout_computes
+    let scroll_stats = DrawLayoutStats {}
+    for _ in 0..10 { wheel_measured(mut scene, mut app, -120.0, mut scroll_stats) }
+    for _ in 0..10 { wheel_measured(mut scene, mut app, 120.0, mut scroll_stats) }
+    assert scroll_stats.misses == 0 && scroll_stats.hits == 1_260 && app.state.layout_computes == scroll_base
+    let stream_base = app.state.layout_computes
+    let stream_stats = DrawLayoutStats {}
+    for step in 0..10 {
+        let current = app.src.timeline.items[59].body.text.clone() ?? ""
+        let chunk = raktar_view.TextChunk {
+            thread_id: "t", item_id: "i60", offset: current.len(), text: " part$step",
+        }
+        assert app.state.stream(mut app.src, chunk) is .None
+        refresh_measured(mut scene, mut app, mut stream_stats)
+    }
+    assert app.state.layout_computes == stream_base + 10
+    assert stream_stats.misses == 10 && stream_stats.hits >= 590
+    assert_cache_parity(mut scene, app.state)
+}

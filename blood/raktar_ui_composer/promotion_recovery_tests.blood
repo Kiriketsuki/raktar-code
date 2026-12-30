@@ -1,0 +1,167 @@
+namespace raktar_ui_composer
+
+test "matching evidence redirects a reopened draft after acceptance elsewhere" {
+    let src = source()?
+    let state = editing(src, "first", "east")
+    let ticket = first_call(mut state, src)
+    let _ = state.open(src, thread().route())
+    assert state.reply(src, ticket, .Accepted).is_empty() && state.route == thread().route()
+    let _ = state.open(src, .Draft("d"))
+    let _ = state.replace_text(src, "next")
+    let key = thread("east", "new")
+    let result = state.observed(src, key, .Some("m"), false)
+    assert has_intent(result, .Navigate { route: key.route(), change: .Replace })
+    assert state.route == key.route() && state.book.drafts.is_empty() && state.text() == "next"
+    let write = state.replace_text(src, "after")
+    let next = raktar_view.ThreadText { key: key.clone(), text: "after" }
+    assert has_intent(write, .Persist(.SaveThreadText(next)))
+    assert state.observed(src, key, .None, true).is_empty()
+}
+
+test "restart after a failed promotion keeps newer text and offers the first message" {
+    for open in [true, false] {
+        let src = source()?
+        let before = editing(src, "original", "east")
+        let _ = first_call(mut before, src)
+        let _ = before.replace_text(src, "newer")
+        let state = Composer.new(before.book)
+        if open { let _ = state.open(src, .Draft("d")) } else { let _ = state.open(src, thread().route()) }
+        src.catalogs[1].live = false
+        assert state.recover_drafts(src).is_empty() && state.book.texts.len() == 1
+        src.catalogs[1].live = true
+        let effects = state.recover_drafts(src)
+        assert state.book.drafts[0].phase == .Saved && state.book.drafts[0].text == "newer"
+        assert effects.any({ e => e is .Intent(.Persist(.SaveDraft(d))) && d.text == "newer" && d.phase == .Saved })
+        let cleared = raktar_view.ThreadText { key: thread("east", "new"), text: "" }
+        assert has_intent(effects, .Persist(.SaveThreadText(cleared))) && state.book.texts.is_empty()
+        assert effects.any({ e => e is .Intent(.Notify(n)) && n.persistent && n.copy == .UnsentText("original") })
+        if open { assert state.text() == "newer" }
+        else { assert state.route == thread().route() && state.text().is_empty() }
+        assert state.recover_drafts(src).is_empty()
+    }
+}
+
+priv fn copy_id(effects: Vec<ComposerEffect>, text: str) -> str {
+    for e in effects {
+        if e is .Intent(.Notify(n)) && n.persistent && n.copy is .UnsentText(original) && original == text {
+            return n.id.clone()
+        }
+    }
+    assert false
+    ""
+}
+
+priv fn pending_for(key: raktar_view.ThreadKey, text: str) -> raktar_view.PendingText {
+    raktar_view.PendingText { key: key.clone(), text: text.clone(), message_id: "m" }
+}
+
+test "copy notices with equal message ids retain independent saved copies" {
+    let src = source()?
+    let state = started(src, "local edits")
+    let local = pending_for(thread(), "first")
+    let east = pending_for(thread("east"), "second")
+    let _ = state.open(src, thread("east").route())
+    let _ = state.replace_text(src, "other edits")
+    let first = copy_id(state.recover_message(src, local, local.key, .Missing), "first")
+    let second = copy_id(state.recover_message(src, east, east.key, .Missing), "second")
+    assert first != second
+    let only = state.close_notice(first)
+    assert only.len() == 1 && has_intent(only, local.remove()) && state.close_notice(first).is_empty()
+    assert has_intent(state.close_notice(second), east.remove()) && state.text() == "other edits"
+}
+
+test "failed sends can share a command id across environments without sharing a copy" {
+    let src = source()?
+    let state = started(src, "original")
+    let ticket = dispatched(next_call(mut state, src))
+    let _ = state.replace_text(src, "first edit")
+    let first = copy_id(state.reply(src, ticket, .Failed("Failure")), "original")
+    let _ = state.open(src, thread("east").route())
+    let _ = state.replace_text(src, "elsewhere")
+    let other = dispatched(next_call(mut state, src))
+    let _ = state.replace_text(src, "other edit")
+    let second = copy_id(state.reply(src, other, .Failed("Failure")), "elsewhere")
+    assert first != second
+    let closed = state.close_notice(second)
+    assert closed.len() == 1 && has_intent(closed, pending_for(thread("east"), "elsewhere").remove())
+    assert has_intent(state.close_notice(first), pending_for(thread(), "original").remove())
+}
+
+test "recovery waits for a live environment before restoring or retiring a pending copy" {
+    let src = source()?
+    let state = started(src, "")
+    let pending = pending_for(thread(), "recover")
+    src.catalogs[0].live = false
+    assert state.recover_message(src, pending, thread(), .Missing).is_empty()
+    assert state.recover_message(src, pending, thread(), .Accepted).is_empty()
+    assert state.text().is_empty()
+    src.catalogs[0].live = true
+    let restored = state.recover_message(src, pending, thread(), .Missing)
+    assert has_intent(restored, pending.remove()) && state.text() == "recover"
+}
+
+test "a late recovery cannot write unsent text after the environment goes away" {
+    let src = source()?
+    let state = started(src, "local")
+    let key = thread("east")
+    let pending = pending_for(key, "deleted")
+    let _ = state.removed(src, "east")
+    assert state.recover_message(src, pending, key, .Missing).is_empty()
+    src.catalogs = [catalog("local")?]
+    assert state.recover_message(src, pending, key, .Accepted).is_empty()
+    src.catalogs.push(catalog("east")?)
+    assert state.recover_message(src, pending, key, .Missing).is_empty()
+    assert state.book.texts.len() == 1 && state.text() == "local"
+    let _ = state.open(src, key.route())
+    assert state.text().is_empty()
+}
+
+test "removing the open thread environment keeps its route for the connection view" {
+    let src = source()?
+    let state = started(src, "deleted", "east")
+    ask_first(mut state, src)
+    let send = state.event(.Primary)
+    src.catalogs = [catalog("local")?]
+    let result = state.removed(src, "east")
+    assert state.route == thread("east").route() && !has_intent(result, raktar_view.return_home())
+    assert state.text().is_empty() && state.book.texts.is_empty() && state.face.action == .Disabled
+    assert state.handle(src, move send).is_empty()
+    assert state.unfocused(src, "late", ui.Mods {}, false).is_empty() && state.book.texts.is_empty()
+    assert raktar_view.thread_view(thread("east"), src.catalogs, true) is .NoConnection
+    src.catalogs.push(catalog("east")?)
+    let _ = state.open(src, thread("east").route())
+    assert state.text().is_empty() && state.face.mode == .Unrestricted
+    assert !state.replace_text(src, "new").is_empty() && state.text() == "new"
+}
+
+test "removing an environment before the catalog refresh hides the old thread editor" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("remove me", true, "east")?
+    paint(mut scene, mut app)
+    let up = hold(mut scene, mut app, button("primary"))
+    let _ = app.state.removed(app.src, "east")
+    paint(mut scene, mut app)
+    assert app.state.face.no_connection && scene.control(field()) is .None
+    deliver(mut scene, mut app, move up)
+    assert app.effects.is_empty() && app.state.text().is_empty()
+    app.src.catalogs = [catalog("local")?]
+    paint(mut scene, mut app)
+    assert app.state.route == thread("east").route() && app.state.face.no_connection
+    app.src.catalogs.push(catalog("east")?)
+    paint(mut scene, mut app)
+    assert !app.state.face.no_connection && scene.control(field()) is .Some(_) && app.state.text().is_empty()
+}
+
+test "removing a thread cannot cancel a press outside its composer" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+    defer scene.close()
+    let app = example("stay")?
+    paint(mut scene, mut app)
+    let up = hold(mut scene, mut app, button("primary"))
+    let other = started(app.src, "removed", "east")
+    let _ = other.removed(app.src, "east")
+    assert other.next_input(scene, ui.key("other")) is .None
+    deliver(mut scene, mut app, move up)
+    assert app.effects.any({ e => e is .Send(_) })
+}

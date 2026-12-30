@@ -1,0 +1,139 @@
+namespace raktar_ui_composer
+
+priv struct StartupPromotion {
+    priv id: str,
+    priv project: raktar_view.ProjectKey,
+    priv phase: raktar_view.DraftPhase,
+}
+
+priv fn retire_startup(mut state: Composer, id: str) {
+    let waiting: Vec<StartupPromotion> = []
+    for entry in state.startup {
+        if entry.id != id { waiting.push(entry.clone()) }
+    }
+    state.startup = move waiting
+}
+
+priv fn forget_environment(mut state: Composer, id: str) {
+    let dismissed: Vec<raktar_view.AgentNotice> = []
+    for item in state.dismissed {
+        if item.environment_id != id { dismissed.push(item.clone()) }
+    }
+    state.dismissed = move dismissed
+    let permissions: Vec<PermissionOrder> = []
+    for order in state.permissions {
+        if order.key.environment_id != id { permissions.push(order.clone()) }
+    }
+    state.permissions = move permissions
+    let deleted: Vec<Deletion> = []
+    for entry in state.deleted {
+        if entry.key.environment_id != id { deleted.push(entry.clone()) }
+    }
+    state.deleted = move deleted
+    let known: Vec<raktar_view.ThreadKey> = []
+    for key in state.known {
+        if key.environment_id != id { known.push(key.clone()) }
+    }
+    state.known = move known
+    let lists: Vec<RetiredList> = []
+    for item in state.retired_lists {
+        if item.environment_id != id { lists.push(item.clone()) }
+    }
+    state.retired_lists = move lists
+    let stops: Vec<raktar_view.StopState> = []
+    for stop in state.stopping {
+        if stop is .Pending { target, .. } && target.thread.environment_id != id { stops.push(stop.clone()) }
+    }
+    state.stopping = move stops
+}
+
+priv fn acknowledge(mut state: Composer, src: ComposerSource, draft: raktar_view.Draft) -> Vec<ComposerEffect> {
+    // The create reply can retire the delivery before the person reopens the draft.
+    let effects = accept_first(mut state, src, draft)
+    let keep: Vec<Delivery> = []
+    for item in state.deliveries {
+        if item.first is .Some(first) && first.draft.phase == draft.phase && first.draft.draft_id == draft.draft_id {
+            continue
+        }
+        keep.push(item.clone())
+    }
+    state.deliveries = move keep
+    retire_startup(mut state, draft.draft_id)
+    effects.push(remove_draft(mut state.book, draft.draft_id))
+    effects
+}
+
+// The create reply can precede the first message or run.
+pub fn Composer.observed(mut state: Composer, src: ComposerSource, key: raktar_view.ThreadKey,
+    message_id: Option<str>, has_run: bool) -> Vec<ComposerEffect> {
+    state.refresh(src, .ChangedRecords)
+    if is_deleted(state.deleted, key) { return collect_cleanup(mut state) }
+    // This promotion cannot have sent a message until the device saves it.
+    if state.deliveries.any({ delivery =>
+        delivery.pending.key == key && delivery.first is .Some(_) && delivery.phase == .Saving
+    }) { return [] }
+    for item in state.book.drafts {
+        if promoting_key(item) != .Some(key.clone()) { continue }
+        let .Promoting { message_id: expected, .. } = item.phase else { continue }
+        if !has_run && message_id != .Some(expected.clone()) { continue }
+        let saved = item.clone()
+        let effects = acknowledge(mut state, src, saved)
+        state.refresh(src, .ChangedRecords)
+        return effects
+    }
+    []
+}
+
+pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource) -> Vec<ComposerEffect> {
+    state.refresh(src, .ChangedRecords)
+    let effects = collect_cleanup(mut state)
+    // New sends can precede their catalog entries.
+    let startup = state.startup.clone()
+    for entry in startup {
+        let .Some(i) = draft_index(state.book, entry.id) else { continue }
+        let draft = state.book.drafts[i].clone()
+        if draft.phase != entry.phase || draft.project != entry.project { continue }
+        let .Some(catalog) = catalog_for(src, entry.project.environment_id) else { continue }
+        let .Some(key) = promoting_key(draft) else { continue }
+        if thread_presence(src, key, state.retired_lists) is .Waiting | .Omitted { continue }
+        let .Some(action) = draft.recover(catalog) else { continue }
+        match action {
+            .Persist(.RemoveDraft(_)) => {
+                for effect in acknowledge(mut state, src, draft) { effects.push(effect.clone()) }
+            },
+            .Persist(.SaveDraft(_)) => {
+                retire_startup(mut state, entry.id)
+                for effect in restore_first(mut state, draft, "") { effects.push(effect.clone()) }
+            },
+            _ => effects.push(.Intent(action.clone())),
+        }
+    }
+    state.refresh(src, .ChangedRecords)
+    effects
+}
+
+pub fn Composer.recover_message(mut state: Composer, src: ComposerSource, pending: raktar_view.PendingText,
+    key: raktar_view.ThreadKey, evidence: raktar_view.MessageEvidence) -> Vec<ComposerEffect> {
+    if pending.key != key { return [] }
+    // Results from startup cannot outlive removal, even if the same environment is later added again.
+    if state.removed_environments.contains(key.environment_id) { return [] }
+    observe_lists(mut state, src, .ChangedRecords)
+    if evidence == .Waiting || state.cleanup.any({ entry => entry.key == key && entry.pending.contains(pending.message_id) }) {
+        return []
+    }
+    revisit_missing(mut state, src)
+    let presence = thread_presence(src, key, state.retired_lists)
+    if presence == .Waiting || state.deliveries.any({ item => item.pending == pending }) { return [] }
+    if is_deleted(state.deleted, key) || presence is .Missing | .Deleted {
+        remember_deletion(mut state, key, presence)
+        state.refresh(src, .ChangedRecords)
+        let effects = collect_cleanup(mut state)
+        effects.push(.Intent(pending.remove()))
+        return effects
+    }
+    if evidence == .Accepted { return intent(pending.remove()) }
+    if presence == .Omitted { return [] }
+    let effects = recover_text(mut state, pending, "The message was not sent.")
+    state.refresh(src, .ChangedRecords)
+    effects
+}

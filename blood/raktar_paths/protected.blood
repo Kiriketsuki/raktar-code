@@ -40,12 +40,12 @@ pub fn is_protected_in(host: std.os.Os, files: ServerFiles, path: str) -> bool f
     name == files.lock_file || name.contains(files.database_suffix)
 }
 
-priv fn protected_file(files: ServerFiles, path: str) -> bool
+priv fn protected_file(files: ServerFiles, path: str, mut scratch: WideScratch) -> bool
     needs { std.sys.Fs, WindowsPaths } fails { PathError } {
     let host = std.os.target()
     validate_server_files(host, files)?
-    let home = resolve_path(files.state_home, files.state_home)?
-    let secrets = resolve_path(files.state_home, files.secrets_dir)?
+    let home = resolve_checked(files.state_home, files.state_home, [], .Entry, mut scratch)?
+    let secrets = resolve_checked(files.state_home, files.secrets_dir, [], .Entry, mut scratch)?
     let resolved = ServerFiles {
         state_home: home.path.clone(),
         secrets_dir: secrets.path.clone(),
@@ -55,10 +55,10 @@ priv fn protected_file(files: ServerFiles, path: str) -> bool
     is_protected_in(host, resolved, path)?
 }
 
-priv fn local_target(folder: str, home: str, path: str) -> ResolvedPath
+priv fn local_target(folder: str, home: str, path: str, mut scratch: WideScratch) -> ResolvedPath
     needs { std.sys.Fs, WindowsPaths } fails { PathError } {
     let full = file_path_in(std.os.target(), folder, home, path)?
-    resolve_path(folder, full)?
+    resolve_checked(folder, full, [], .Entry, mut scratch)?
 }
 
 pub fn inspect_file(folder: str, home: str, path: str, scope: ReadScope, files: ServerFiles) -> InspectedFile
@@ -75,14 +75,15 @@ pub fn inspect_file(folder: str, home: str, path: str, scope: ReadScope, files: 
 
 priv fn inspect_target(folder: str, home: str, path: str, scope: ReadScope, files: ServerFiles) -> InspectedFile
     needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+    let scratch = wide_scratch()
     let resolved = match scope {
-        .Local => local_target(folder, home, path)?,
-        .Remote { roots } => confined_preview(folder, home, path, roots)?,
+        .Local => local_target(folder, home, path, mut scratch)?,
+        .Remote { roots } => confined_preview(folder, home, path, roots, mut scratch)?,
     }
-    if protected_file(files, resolved.path)? { fail .PathOutsideFolder }
+    if protected_file(files, resolved.path, mut scratch)? { fail .PathOutsideFolder }
     let .Some(st) = resolved.entry else { fail .Io { kind: .NotFound } }
     let identity = regular_identity(st)?
-    let base = resolve_path(folder, folder)?
+    let base = resolve_checked(folder, folder, [], .Entry, mut scratch)?
     let read_only = !contains_path_in(std.os.target(), base.path, resolved.path)
     InspectedFile { path: resolved.path.clone(), identity, size: st.len, read_only }
 }

@@ -125,3 +125,231 @@ test "a_failed_local_free_reports_cleanup_failure_and_closes_the_file" {
         std.sys.Fs.rename(file, dir.join("moved")?)?
     }
 }
+
+priv fn repeat_ascii(ch: str, count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push(ch) }
+    out
+}
+
+priv fn copy_wide(src: [u16], mut dst: [u16]) {
+    for i in 0..src.len { dst[i] = src[i] }
+}
+
+priv fn bump(counter: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 {
+    counter.with({ value => value.fetch_add(1, .SeqCst) }) + 1
+}
+
+priv fn count_of(counter: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 {
+    counter.with({ value => value.load(.SeqCst) })
+}
+
+@derive(Copy, Eq)
+priv enum FinalMode { Normal, ExactCapOnce, EverGrowing, Oversized, FailZero, BadSurrogate }
+
+priv layer MockFinalPath(
+    move units: Vec<u16>,
+    mode: FinalMode,
+    err_code: u32,
+    move calls: std.sync.Shared<std.sync.Atomic<u64>>,
+): WindowsHandles needs { WindowsHandles } {
+    fn final_path(_handle: u64, mut path: [u16]) -> u32 {
+        let count = bump(calls)
+        if mode is .FailZero { return 0 }
+        if mode is .Oversized { return (MAX_WIDE_PATH + 1).to_u32() }
+        if mode is .EverGrowing { return path.len.to_u32() }
+        if mode is .ExactCapOnce && count == 1 { return path.len.to_u32() }
+        if mode is .BadSurrogate {
+            path[0] = 0xD800
+            path[1] = 0
+            return 1
+        }
+        if units.len() >= path.len { return (units.len() + 1).to_u32() }
+        copy_wide(units.view_of(), mut path)
+        path[units.len()] = 0
+        units.len().to_u32()
+    }
+    fn last_error() -> u32 { err_code }
+    ..
+}
+
+@derive(Copy, Eq)
+priv enum DeviceMode { Normal, AlwaysTooSmall, FailCode, OverflowUsed, MissingNul }
+
+priv layer MockDosDevice(
+    move units: Vec<u16>,
+    mode: DeviceMode,
+    err_code: u32,
+    move calls: std.sync.Shared<std.sync.Atomic<u64>>,
+): WindowsHandles needs { WindowsHandles } {
+    let last: std.sync.Atomic<u32> = std.sync.Atomic.new(err_code)
+
+    fn device(_name: [u16], mut target: [u16]) -> u32 {
+        let _ = bump(calls)
+        if mode is .FailCode {
+            last.store(err_code, .SeqCst)
+            return 0
+        }
+        if mode is .AlwaysTooSmall {
+            last.store(ERROR_INSUFFICIENT_BUFFER, .SeqCst)
+            return 0
+        }
+        if mode is .OverflowUsed { return (target.len + 1).to_u32() }
+        if mode is .MissingNul {
+            for i in 0..8 { target[i] = 65 }
+            return 8
+        }
+        if units.len() > target.len {
+            last.store(ERROR_INSUFFICIENT_BUFFER, .SeqCst)
+            return 0
+        }
+        copy_wide(units.view_of(), mut target)
+        units.len().to_u32()
+    }
+    fn last_error() -> u32 { last.load(.SeqCst) }
+    ..
+}
+
+priv fn reset_count(counter: std.sync.Shared<std.sync.Atomic<u64>>) {
+    counter.with({ value => value.store(0, .SeqCst) })
+}
+
+test "final_name_handles_stack_boundary_growth_unc_and_reuse" {
+    provide { NativePaths } {
+        let calls = std.sync.Shared.new_atomic(0u64)
+        defer calls.release_atomic()
+        let scratch = wide_scratch()
+        let tail_fit = repeat_ascii("a", STACK_WIDE_CAP - 8)
+        let exact_fit = "\\\\?\\C:\\${tail_fit}"
+        provide { MockFinalPath(std.utf16.utf8_to_utf16(exact_fit), .Normal, 0, calls.share()) } {
+            let got = final_name(1, mut scratch)?
+            assert got == "C:\\${tail_fit}"
+            assert count_of(calls) == 1 && scratch.heap.is_empty()
+        }
+
+        reset_count(calls)
+        provide { MockFinalPath(std.utf16.utf8_to_utf16(r"\\?\C:\exact"), .ExactCapOnce, 0, calls.share()) } {
+            assert final_name(1, mut scratch)? == r"C:\exact"
+            assert count_of(calls) == 2 && scratch.heap.len() == STACK_WIDE_CAP * 2
+        }
+
+        reset_count(calls)
+        let tail_unc = repeat_ascii("b", 600)
+        let long_unc = "\\\\?\\UNC\\server\\share\\${tail_unc}"
+        let fresh = wide_scratch()
+        provide { MockFinalPath(std.utf16.utf8_to_utf16(long_unc), .Normal, 0, calls.share()) } {
+            let first = final_name(1, mut fresh)?
+            assert first == "\\\\server\\share\\${tail_unc}"
+            assert count_of(calls) == 2 && fresh.heap.len() == STACK_WIDE_CAP * 2
+            let second = final_name(1, mut fresh)?
+            assert second == first && count_of(calls) == 3
+        }
+
+        reset_count(calls)
+        let max_tail = repeat_ascii("m", MAX_WIDE_PATH - 8)
+        let max_path = "\\\\?\\C:\\${max_tail}"
+        let max_scratch = wide_scratch()
+        provide { MockFinalPath(std.utf16.utf8_to_utf16(max_path), .Normal, 0, calls.share()) } {
+            let got = final_name(1, mut max_scratch)?
+            assert got.len == MAX_WIDE_PATH - 5 && count_of(calls) == 2
+            assert max_scratch.heap.len() == MAX_WIDE_PATH
+        }
+    }
+}
+
+test "final_name_rejects_oversized_ever_growing_and_invalid_utf16" {
+    provide { NativePaths } {
+        let calls = std.sync.Shared.new_atomic(0u64)
+        defer calls.release_atomic()
+        let scratch = wide_scratch()
+        provide { MockFinalPath(Vec.new(), .Oversized, 0, calls.share()) } {
+            assert (try final_name(1, mut scratch)) is .Err(.InvalidPath)
+            assert count_of(calls) == 1 && scratch.heap.is_empty()
+        }
+
+        reset_count(calls)
+        let grow_scratch = wide_scratch()
+        provide { MockFinalPath(Vec.new(), .EverGrowing, 0, calls.share()) } {
+            assert (try final_name(1, mut grow_scratch)) is .Err(.InvalidPath)
+            assert count_of(calls) <= MAX_GROW_ATTEMPTS && grow_scratch.heap.len() == MAX_WIDE_PATH
+        }
+
+        reset_count(calls)
+        provide { MockFinalPath(Vec.new(), .FailZero, 5, calls.share()) } {
+            assert (try final_name(1, mut scratch)) is .Err(.Io { kind: .Denied })
+            assert count_of(calls) == 1
+        }
+
+        reset_count(calls)
+        provide { MockFinalPath(Vec.new(), .BadSurrogate, 0, calls.share()) } {
+            assert (try final_name(1, mut scratch)) is .Err(.InvalidPath)
+        }
+    }
+}
+
+priv fn make_device_units(target: str) -> Vec<u16> {
+    let units = std.utf16.utf8_to_utf16(target)
+    units.push(0)
+    units.push(0)
+    units
+}
+
+test "drive_device_grows_on_insufficient_buffer_and_reuses_heap" {
+    provide { NativePaths } {
+        let calls = std.sync.Shared.new_atomic(0u64)
+        defer calls.release_atomic()
+        let scratch = wide_scratch()
+        provide { MockDosDevice(make_device_units(r"\Device\HarddiskVolume3"), .Normal, 0, calls.share()) } {
+            assert drive_device("C:", mut scratch)? == r"\Device\HarddiskVolume3"
+            assert count_of(calls) == 1 && scratch.heap.is_empty()
+        }
+
+        reset_count(calls)
+        let exact = "\\Device\\HarddiskVolume${repeat_ascii("1", STACK_WIDE_CAP - 24)}"
+        provide { MockDosDevice(make_device_units(exact), .Normal, 0, calls.share()) } {
+            assert drive_device("C:", mut scratch)? == exact
+            assert count_of(calls) == 1 && scratch.heap.is_empty()
+        }
+
+        reset_count(calls)
+        let long_remote = "\\Device\\LanmanRedirector\\${repeat_ascii("r", 1100)}"
+        provide { MockDosDevice(make_device_units(long_remote), .Normal, 0, calls.share()) } {
+            assert drive_device("Z:", mut scratch)? == long_remote
+            assert count_of(calls) == 3 && scratch.heap.len() == STACK_WIDE_CAP * 4
+            assert drive_device("Z:", mut scratch)? == long_remote
+            assert count_of(calls) == 4
+            assert (try check_link_drive(r"C:\work", r"Z:\escape\file", mut scratch))
+                is .Err(.PathResolvesOutsideFolder { .. })
+        }
+    }
+}
+
+test "drive_device_rejects_errors_overflow_and_missing_nul" {
+    provide { NativePaths } {
+        let calls = std.sync.Shared.new_atomic(0u64)
+        defer calls.release_atomic()
+        let scratch = wide_scratch()
+        provide { MockDosDevice(Vec.new(), .FailCode, 2, calls.share()) } {
+            assert (try drive_device("?:", mut scratch)) is .Err(.Io { kind: .NotFound })
+            assert count_of(calls) == 1
+        }
+
+        reset_count(calls)
+        let bound_scratch = wide_scratch()
+        provide { MockDosDevice(Vec.new(), .AlwaysTooSmall, 0, calls.share()) } {
+            assert (try drive_device("Z:", mut bound_scratch)) is .Err(.Io { .. })
+            assert count_of(calls) <= MAX_GROW_ATTEMPTS && bound_scratch.heap.len() == MAX_WIDE_PATH
+        }
+
+        reset_count(calls)
+        provide { MockDosDevice(Vec.new(), .OverflowUsed, 0, calls.share()) } {
+            assert (try drive_device("C:", mut scratch)) is .Err(.InvalidPath)
+        }
+
+        reset_count(calls)
+        provide { MockDosDevice(Vec.new(), .MissingNul, 0, calls.share()) } {
+            assert (try drive_device("C:", mut scratch)) is .Err(.InvalidPath)
+            assert (try drive_device("C:", mut bound_scratch)) is .Err(.InvalidPath)
+        }
+    }
+}

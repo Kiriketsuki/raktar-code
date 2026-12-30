@@ -19,14 +19,14 @@ priv fn deleted_spelling(requested: str, deleted: str) -> str fails { ReadError 
 
 // Missing Windows names have no directory entry to restore their case.
 // Git folds ASCII in pathspecs. Read the bounded deletion list to recover the exact spelling.
-priv fn restore_spelling(git: Git, mut compare: Comparison) needs { GitHost } fails { ReadError } {
+priv fn restore_spelling(runner: Runner, mut compare: Comparison) needs { GitHost } fails { ReadError } {
     let old_missing = compare.previous is .Some(old) && old.missing_absolute
     if !compare.current.missing_absolute && !old_missing { return }
     let args = [
         "diff-index", "--name-only", "-z", "--no-renames", "--diff-filter=D",
         "--no-ext-diff", "--no-textconv", compare.base.clone(), "--",
     ]
-    let deleted = query(git, compare.root, args, .DiffCounts)?
+    let deleted = run_query(runner, compare.root, args, .DiffCounts)?
     require_success(deleted)?
     if compare.current.missing_absolute {
         compare.current.path = deleted_spelling(compare.current.path, deleted.output)?

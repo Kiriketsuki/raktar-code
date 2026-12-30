@@ -1,0 +1,94 @@
+namespace raktar_ui_composer
+
+priv const MARK_WIDTH: f32 = 14.0
+priv const MARK_HEIGHT: f32 = 10.0
+priv const MARK_BASE: f32 = 6.0
+priv const MARK_FOOT: f32 = 2.0
+priv const PROVIDER_TOOLS: f32 = 296.0
+
+priv fn environment_mark<Msg>(mut v: ui.View<Msg>, name: str, p: raktar_ui_base.Palette, width: f32) {
+    let row = ui.Box { gap: GAP, align: .Center, w: .Fixed(ui.nonneg_f32(width)), h: .Fixed(raktar_ui_base.CONTROL_HEIGHT) }
+    v.row("machine", row) { mut v =>
+        v.decorative()
+        let screen = v.style(ui.Style {
+            border: .Some(raktar_ui_base.color(p.muted)), border_w: 1.5, radius: 2.0,
+        })
+        v.col("icon", ui.Box { w: .Fixed(MARK_WIDTH), align: .Center }) { mut v =>
+            v.rect("screen", ui.Box { style: screen, h: .Fixed(MARK_HEIGHT) })
+            let stand = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.muted)) })
+            v.rect("stand", ui.Box { style: stand, w: .Fixed(MARK_BASE), h: .Fixed(MARK_FOOT) })
+        }
+        label(mut v, "name", name, p.muted, .Caption)
+    }
+}
+
+priv fn draft_strip<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, box: Layout,
+    p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg) {
+    let width = std.f32.min(MODE_WIDTH, box.width * 0.55)
+    let row = ui.Box { h: .Fixed(raktar_ui_base.CONTROL_HEIGHT), align: .Center, justify: .End }
+    v.row("strip", row) { mut v =>
+        if !state.face.mark.is_empty() { environment_mark(mut v, state.face.mark, p, box.width - width) }
+        tool(mut v, "mode", state.face.mode.label(), width, p, send(state.event(.Modes)), state.face.modes.is_empty())
+    }
+}
+
+priv fn check_actions<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, width: f32,
+    p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg) {
+    let room = ui.nonneg_f32(width - 2.0 * GAP)
+    let check = if state.face.checking { "Checking" } else { "Check" }
+    tool(mut v, "check", check, room * 0.3, p, send(state.event(.Check)), !state.face.check_enabled)
+    tool(mut v, "settings", "Provider settings", room * 0.45, p, send(state.event(.Settings)))
+    tool(mut v, "dismiss", "Close", room * 0.25, p, send(state.event(.Dismiss)))
+}
+
+priv fn agent_notice<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, box: Layout,
+    p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg) {
+    let .Some(notice) = state.face.notice else { return }
+    let agent = state.face.agent
+    let reason = notice.message
+    let text = "$agent · $reason"
+    let style = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.panel)), clip_children: true })
+    let row = ui.Box { style, gap: GAP, align: .Center, h: .Fixed(BANNER.to_f32()) }
+    if box.width < NARROW.to_f32() {
+        v.col("agent", ui.Box { h: .Fixed(box.notice), style }) { mut v =>
+            v.row("message", row) { mut v => label(mut v, "reason", text, p.warning) }
+            v.row("actions", row) { mut v => check_actions(mut v, state, box.width, p, send) }
+        }
+    } else {
+        v.row("agent", row) { mut v =>
+            label(mut v, "reason", text, p.warning)
+            check_actions(mut v, state, PROVIDER_TOOLS, p, send)
+        }
+    }
+}
+
+priv fn connection<Msg: std.Storable>(mut v: ui.View<Msg>, state: Composer, box: Layout,
+    p: raktar_ui_base.Palette, send: fn(ComposerEvent) -> Msg) {
+    let .Some(banner) = state.face.banner else { return }
+    let name = banner.name
+    let status = if banner.connection is .Connecting | .Reconnecting { "Reconnecting" } else { "Offline" }
+    let text = if banner.reason is .Some(reason) {
+        let cause = reason.label()
+        "$name · $status · $cause"
+    } else { "$name · $status" }
+    let action = if banner.retry == .SwitchOn { "Switch on" } else { "Retry" }
+    let style = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.panel)), clip_children: true })
+    let row = ui.Box { style, gap: GAP, align: .Center, h: .Fixed(box.banner) }
+    v.row("connection", row) { mut v =>
+        label(mut v, "reason", text, p.warning, .Caption)
+        let width = std.f32.min(ACTION_WIDTH, box.width * 0.3)
+        tool(mut v, "retry", action, width, p, send(state.event(.Retry)))
+        if banner.disconnect { tool(mut v, "off", "Disconnect", width, p, send(state.event(.Disconnect))) }
+    }
+}
+
+// The timeline calls this after its last row and the stop line. Operations owns the row actions.
+pub fn queue_slot<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, face: Face, p: raktar_ui_base.Palette,
+    row: |mut ui.View<Msg>, raktar_view.QueueRow| -> ()) {
+    let count = face.queue.len()
+    if count == 0 { return }
+    v.col(key, ui.Box { gap: GAP }) { mut v =>
+        label(mut v, "count", "Queued ($count)", p.muted, .Caption)
+        for item in face.queue { row(mut v, item) }
+    }
+}

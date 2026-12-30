@@ -1,0 +1,264 @@
+namespace raktar_ui_composer
+
+priv fn stored(effects: Vec<ComposerEffect>) -> u64 {
+    for effect in effects {
+        if effect is .Store { ticket, .. } { return ticket }
+    }
+    assert false
+    0
+}
+
+priv fn dispatched(effects: Vec<ComposerEffect>) -> u64 {
+    for effect in effects {
+        if effect is .Command { ticket, .. } { return ticket }
+    }
+    assert false
+    0
+}
+
+priv fn released(mut state: Composer, src: ComposerSource, message: str = "m") -> u64 {
+    let effects = send_now(mut state, src, message)
+    let .Approvals { ticket, thread: key, text } = effects[0] else {
+        assert false
+        return 0
+    }
+    assert key.route() == state.route && text == state.text()
+    let writes = state.reply(src, ticket, .Released)
+    assert writes[0] is .Store { write: .Persist(.SavePendingText { message_id, composer }), .. } &&
+        composer.text == state.text() && message_id == message
+    stored(writes)
+}
+
+priv fn first_call(mut state: Composer, src: ComposerSource) -> u64 {
+    let ticket = stored(send_now(mut state, src))
+    dispatched(state.reply(src, ticket, .Saved))
+}
+
+priv fn next_call(mut state: Composer, src: ComposerSource) -> Vec<ComposerEffect> {
+    let ticket = released(mut state, src)
+    state.reply(src, ticket, .Saved)
+}
+
+test "trimmed blank input sends nothing even during a run" {
+    let src = source()?
+    src.runs = [run()]
+    for text in ["", "   ", "\t\n ", std.text.from_scalar(0x3000)] {
+        let active = started(src, text)
+        let local = editing(src, text)
+        assert active.face.action == .Stop && local.face.action == .Disabled
+        assert send_now(mut active, src).is_empty() && send_now(mut local, src).is_empty()
+        assert active.text() == text && local.text() == text
+    }
+}
+
+test "length notices count the excess in trimmed UTF-16 units" {
+    let src = source()?
+    let limit = std.text.repeat("a", 120_000)
+    let pair = std.text.from_scalar(0x1f343)
+    let state = editing(src, "  $limit$pair$pair  ")
+    assert state.face.excess == 4 && state.face.action == .Disabled
+    assert send_now(mut state, src).is_empty() && state.text() == "  $limit$pair$pair  "
+    let _ = state.replace_text(src, "\n $limit \t")
+    assert state.face.excess == 0 && state.face.action == .Send
+    assert stored(send_now(mut state, src)) > 0
+}
+
+test "a first send saves the original before the create command and clears only the editor" {
+    let src = source()?
+    let state = editing(src, "  Café   road  ", "east")
+    let _ = act(mut state, src, .Modes)
+    let _ = act(mut state, src, .Mode(.AcceptEdits))
+    let effects = send_now(mut state, src)
+    assert effects.len() == 1 && effects[0] is .Store { write: .Persist(.SaveDraft(saved)), .. } &&
+        saved.phase is .Promoting { command_id: "create-m", message_id: "m", thread_id: "new" } &&
+        saved.text == "  Café   road  "
+    assert state.route == .Draft("d") && state.face.position == .Promoting && state.text().is_empty()
+    assert state.early() is .Some(early) && early.message_id == "m"
+    let call = state.reply(src, stored(effects), .Saved)
+    assert call[0] is .Command { intent: .Promote { environment_id: "east", command }, .. } &&
+        command.command_id == "create-m" && command.body is .CreateThread {
+            project_id: "p", thread_id: .Some("new"), title: "Café road", provider_id: "agent", model: "two",
+            permission_mode: .AcceptEdits, work_style: .NormalWork, first_message: .Some(msg), ..
+        } && msg.text == "Café   road" && msg.message_id == .Some("m")
+    let _ = state.replace_text(src, "next")
+    assert send_now(mut state, src, "again").is_empty()
+    let accepted = state.reply(src, dispatched(call), .Accepted)
+    let key = thread("east", "new")
+    assert has_intent(accepted, .Navigate { route: key.route(), change: .Replace })
+    assert state.route == key.route() && state.text() == "next" && state.face.position == .Thread
+    assert state.book.drafts.len() == 1 && state.book.drafts[0].text == "  Café   road  "
+    assert state.observed(src, thread("local", "new"), .Some("m"), true).is_empty()
+    assert state.observed(src, key, .Some("other"), false).is_empty()
+    assert has_intent(state.observed(src, key, .Some("m"), false), .Persist(.RemoveDraft("d")))
+    assert state.book.drafts.is_empty() && state.text() == "next"
+}
+
+test "a create title counts code points and never splits a cluster at the cut" {
+    let src = source()?
+    let leaf = std.text.from_scalar(0x1f343)
+    let joiner = std.text.from_scalar(0x200d)
+    let joined = "$leaf$joiner$leaf"
+    let fifty = std.text.repeat(leaf, 50)
+    let prefix = std.text.repeat("x", 49)
+    for sample in [("$fifty", "$fifty"), ("$fifty$leaf", "$fifty..."),
+        ("$prefix$joined", "$prefix..."), ("$prefix more", "$prefix...")] {
+        let (text, expected) = sample
+        let state = editing(src, text)
+        let ticket = stored(send_now(mut state, src))
+        let call = state.reply(src, ticket, .Saved)
+        assert call[0] is .Command { intent: .Promote { command, .. }, .. } &&
+            command.body is .CreateThread { title, .. } && title == expected
+    }
+}
+
+test "a save failure or access loss restores the draft and never dispatches" {
+    for failed in [true, false] {
+        let src = source()?
+        let state = editing(src)
+        let ticket = stored(send_now(mut state, src))
+        if !failed { src.catalogs[0].environment.scopes = .None }
+        let effects = state.reply(src, ticket, if failed { .Failed("disk full") } else { .Saved })
+        assert !effects.any({ e => e is .Command { .. } })
+        assert has_notice(effects, if failed { "save" } else { "permission" })
+        assert state.face.position == .Draft && state.book.drafts[0].phase is .Saved
+        assert state.text() == "hello" && state.early() is .None
+        assert state.reply(src, ticket, .Saved).is_empty()
+    }
+}
+
+test "a create failure keeps a newer edit and offers the original for copy" {
+    let src = source()?
+    let state = editing(src, " earlier ")
+    let ticket = first_call(mut state, src)
+    let _ = state.replace_text(src, "later")
+    let effects = state.reply(src, ticket, .Failed("not available"))
+    assert state.text() == "later" && state.book.drafts[0].text == "later"
+    assert state.book.drafts[0].phase is .Saved && state.face.position == .Draft
+    assert effects.any({ e => e is .Intent(.Notify(note)) && note.persistent && note.copy == .UnsentText(" earlier ") })
+    assert state.early() is .None && state.reply(src, ticket, .Accepted).is_empty()
+}
+
+test "create has no reply limit and repeats the same command at most twice" {
+    let src = source()?
+    let state = editing(src, "first", "east")
+    let ticket = first_call(mut state, src)
+    src.now = 75_000
+    assert state.tick(src).is_empty() && state.face.position == .Promoting && state.early() is .Some(_)
+    for _ in 0..2 {
+        src.catalogs[1].environment.connection = .Reconnecting
+        assert state.reply(src, ticket, .Lost).is_empty()
+        assert state.tick(src).is_empty()
+        src.catalogs[1].environment.connection = .Connected
+        let retry = state.tick(src)
+        assert retry[0] is .Command { intent: .Promote { environment_id: "east", command }, .. } &&
+            command.command_id == "create-m" && command.body is .CreateThread { thread_id: .Some("new"), .. }
+        assert state.reply(src, ticket, .Accepted).is_empty()
+        ticket = dispatched(retry)
+        assert state.tick(src).is_empty()
+    }
+    let lost = state.reply(src, ticket, .Lost)
+    assert has_notice(lost, "confirm") && state.face.position == .Draft && state.text() == "first"
+    assert state.book.drafts[0].phase is .Saved && state.tick(src).is_empty()
+}
+
+test "the active run steers while an idle thread uses automatic delivery" {
+    for working in [true, false] {
+        let src = source()?
+        src.runs = [run()]
+        if working { src.runs.push(run("east")) }
+        let state = started(src, " next ", "east")
+        assert state.face.action == if working { .Steer } else { .Send }
+        let effects = next_call(mut state, src)
+        assert effects.any({ e => e is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "east" &&
+            cmd.body is .SendMessage { thread_id: "t", message_id: "m", text: "next", delivery } &&
+            ((working && delivery is .Steer) || (!working && delivery is .Automatic)) })
+        assert state.text().is_empty() && state.early() is .Some(_)
+        let done = state.reply(src, dispatched(effects), .Accepted)
+        assert has_intent(done, .Persist(.RemovePendingText { key: thread("east"), message_id: "m" }))
+        assert state.early() is .None
+    }
+}
+
+test "a permission command follows approval release and must succeed before delivery" {
+    for accepted in [true, false] {
+        let src = source()?
+        src.runs = [run()]
+        let state = started(src, "keep")
+        let _ = act(mut state, src, .Models)
+        let _ = act(mut state, src, .Modes)
+        assert act(mut state, src, .Mode(.AskFirst)).is_empty()
+        let effects = next_call(mut state, src)
+        assert effects.len() == 1 && effects[0] is .Command { intent: .Dispatch(cmd), .. } &&
+            cmd.body is .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst }
+        assert state.text() == "keep" && src.catalogs[0].threads[0].record.permission_mode == .Unrestricted
+        let result = state.reply(src, dispatched(effects), if accepted { .Accepted } else { .Failed("Denied") })
+        if accepted {
+            assert result.any({ e => e is .Command { intent: .Dispatch(cmd), .. } &&
+                cmd.body is .SendMessage { text: "keep", delivery: .Steer, .. } })
+            assert state.text().is_empty()
+        } else {
+            assert !result.any({ e => e is .Command { .. } }) && state.text() == "keep"
+            assert has_notice(result, "Denied")
+        }
+    }
+}
+
+test "an interrupted approval sequence keeps the text and releases no command" {
+    let src = source()?
+    let state = started(src, "keep")
+    let effects = send_now(mut state, src)
+    let .Approvals { ticket, .. } = effects[0] else {
+        assert false
+        return
+    }
+    assert state.text() == "keep" && state.face.action == .Disabled
+    assert state.reply(src, ticket, .Cancelled).is_empty()
+    assert state.reply(src, ticket, .Released).is_empty() && state.face.action == .Send
+    assert state.text() == "keep"
+}
+
+test "lost permission while a write waits aborts delivery without clearing text" {
+    let src = source()?
+    let state = started(src)
+    let ticket = released(mut state, src)
+    src.catalogs[0].environment.scopes = .None
+    let failed = state.reply(src, ticket, .Saved)
+    assert !failed.any({ e => e is .Command { .. } }) && has_notice(failed, "permission")
+    assert state.text() == "hello" && state.early() is .None
+}
+
+test "a timeout restores the text at sixty seconds and a new press uses a new id" {
+    let src = source()?
+    let state = started(src, " original ")
+    let ticket = dispatched(next_call(mut state, src))
+    src.now += 59_999
+    assert state.tick(src).is_empty() && state.text().is_empty()
+    src.now += 1
+    assert has_notice(state.tick(src), "confirm")
+    assert state.text() == " original " && state.early() is .None
+    assert state.reply(src, ticket, .Accepted).is_empty()
+    let write = released(mut state, src, "fresh")
+    let again = state.reply(src, write, .Saved)
+    assert again.any({ e => e is .Command { intent: .Dispatch(cmd), .. } &&
+        cmd.body is .SendMessage { message_id: "fresh", .. } })
+}
+
+test "a failed send retains its pending copy until the new text notice closes" {
+    let src = source()?
+    let state = started(src)
+    let ticket = dispatched(next_call(mut state, src))
+    let _ = state.replace_text(src, "new")
+    let result = state.reply(src, ticket, .Failed("Refused"))
+    assert state.text() == "new"
+    let remove = raktar_view.ViewIntent.Persist(.RemovePendingText { key: thread(), message_id: "m" })
+    assert !has_intent(result, remove)
+    for item in result {
+        if item is .Intent(.Notify(note)) {
+            assert note.persistent && note.copy == .UnsentText("hello")
+            assert has_intent(state.close_notice(note.id), remove)
+            assert state.close_notice(note.id).is_empty()
+            return
+        }
+    }
+    assert false
+}

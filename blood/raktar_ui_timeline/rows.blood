@@ -94,7 +94,7 @@ priv fn message_row(mut row: Row, message: raktar_view.MessageRow, state: Timeli
         row.icon = "↗"
         row.heading = agent.sender.clone()
         row.label = "${agent.sender} · ${agent.summary}"
-        row.open = state.senders.contains(row.id)
+        row.open = state.senders.contains_str(row.id)
         if !row.open { return }
         if agent.target is .Some(target) { row.jump = .Some(.Navigate { route: target.route(), change: .Push }) }
     }
@@ -182,7 +182,36 @@ priv fn final_replies(all: raktar_view.Timeline) -> Map<str, u64> {
     replies
 }
 
-priv fn project_rows(mut state: Timeline, src: TimelineSource) {
+priv fn prune_row_state(mut state: Timeline, rows: Vec<Row>, live: Map<str, u64>, reset_changed: Set<str>) {
+    if !state.expanded.is_empty() {
+        state.expanded.retain(|id| live.contains_str(id) && !reset_changed.contains_str(id))
+    }
+    if !state.unwrapped.is_empty() {
+        state.unwrapped.retain(|key| {
+            if reset_changed.contains_str(key.row) { return false }
+            let .Some(i) = live.lookup_str(key.row) else { return false }
+            key.block < rows[i].document.blocks.len() && rows[i].document.blocks[key.block].kind is .Code
+        })
+    }
+    if !state.pans.is_empty() {
+        state.pans.retain(|key, _| {
+            if reset_changed.contains_str(key.row) { return false }
+            let .Some(i) = live.lookup_str(key.row) else { return false }
+            key.block < rows[i].document.blocks.len()
+        })
+    }
+    if !state.layout_state_rev.is_empty() {
+        state.layout_state_rev.retain(|id, _| live.contains_str(id) && !reset_changed.contains_str(id))
+    }
+    if !state.layouts.is_empty() {
+        state.layouts.retain(|id, cached| {
+            let .Some(i) = live.lookup_str(id) else { return false }
+            !rows[i].document.blocks.is_empty() && cached.key.revision == rows[i].revision
+        })
+    }
+}
+
+priv fn project_rows(mut state: Timeline, src: TimelineSource, snapshot_reset: bool) {
     let all = raktar_view.timeline(src.timeline)
     let items = index_items(src)
     let replies = final_replies(all)
@@ -194,7 +223,9 @@ priv fn project_rows(mut state: Timeline, src: TimelineSource) {
     } else { .None }
     let ctx = ProjectContext { catalogs_changed: had_thread_link && state.catalog_titles != current_titles }
     let rows: Vec<Row> = []
-    let senders: Vec<str> = []
+    let senders = Set.new<str>()
+    let live = Map.new<str, u64>()
+    let reset_changed = Set.new<str>()
     let has_thread_link = false
     for i in 0..all.rows.len() {
         let record = all.rows[i]
@@ -204,17 +235,22 @@ priv fn project_rows(mut state: Timeline, src: TimelineSource) {
         let row = project_one(state, src, record, items, all, i, previous, final, mut ctx)
         if row.document.has_thread_link { has_thread_link = true }
         if record.kind is .Message(message) && message.agent.is_some() && row.open {
-            senders.push(row.id.clone())
+            let _ = senders.insert(row.id.clone())
         }
         if previous is .Some(old) {
             row.revision = state.rows[old].revision
-            if state.rows[old] != row { row.revision = serial(mut state) }
+            if state.rows[old] != row {
+                row.revision = serial(mut state)
+                if snapshot_reset { let _ = reset_changed.insert(row.id.clone()) }
+            }
         } else { row.revision = serial(mut state) }
+        live.insert(row.id.clone(), rows.len())
         rows.push(move row)
     }
     if state.selection is .Some(active) && !rows.any({ row => row.revision == active.revision }) {
         state.selection = .None
     }
+    prune_row_state(mut state, rows, live, reset_changed)
     state.windows = src.machine.windows
     state.catalog_titles = if has_thread_link {
         if current_titles is .Some(_) { move current_titles } else { .Some(catalog_titles(src.timeline.catalogs)) }

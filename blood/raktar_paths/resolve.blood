@@ -26,7 +26,8 @@ priv fn network_escape(target: str) -> PathError {
     PathError.PathResolvesOutsideFolder { target: target.clone() }
 }
 
-priv fn guard_target(folder: str, link: str, raw: str) -> str needs { WindowsPaths } fails { PathError } {
+priv fn guard_target(folder: str, link: str, raw: str, mut scratch: WideScratch) -> str
+    needs { WindowsPaths } fails { PathError } {
     let host = std.os.target()
     let target = try { link_target_in(host, raw)? } catch {
         e => if is_network_path(raw) { fail network_escape(raw) } else { fail e },
@@ -36,7 +37,7 @@ priv fn guard_target(folder: str, link: str, raw: str) -> str needs { WindowsPat
     let full = std.path.join_in(std.path.host_flavor(), parent, target)
     if is_network_path(full) && !contains_path_in(host, folder, full) { fail network_escape(full) }
     if std.os.target() is .Windows {
-        if has_drive(full) { check_link_drive(folder, full)? }
+        if has_drive(full) { check_link_drive(folder, full, mut scratch)? }
     }
     target
 }
@@ -54,10 +55,10 @@ priv fn pending_target(host: std.os.Os, target: str, queue: [str]) -> str {
     name
 }
 
-priv fn follow_link(mut walk: std.path.ResolveWalk, folder: str, link: str)
+priv fn follow_link(mut walk: std.path.ResolveWalk, folder: str, link: str, mut scratch: WideScratch)
     needs { std.sys.Fs, WindowsPaths } fails { PathError } {
     let raw = link_at(link)?
-    let target = try { guard_target(folder, link, raw)? } catch {
+    let target = try { guard_target(folder, link, raw, mut scratch)? } catch {
         e => {
             if e is .PathResolvesOutsideFolder { target } {
                 fail network_escape(pending_target(std.os.target(), target, walk.queue))
@@ -81,8 +82,8 @@ priv fn finish_walk(walk: std.path.ResolveWalk, missing: u64) -> ResolvedPath
     ResolvedPath { path, entry }
 }
 
-priv fn walk_path(folder: str, mut walk: std.path.ResolveWalk, mut pins: Vec<u64>) -> ResolvedPath
-    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+priv fn walk_path(folder: str, mut walk: std.path.ResolveWalk, mut pins: Vec<u64>, mut scratch: WideScratch)
+    -> ResolvedPath needs { std.sys.Fs, WindowsPaths } fails { PathError } {
     let missing: u64 = 0
     loop {
         let .Some(next) = std.path.resolve_next(mut walk) else { return finish_walk(walk, missing)? }
@@ -94,12 +95,12 @@ priv fn walk_path(folder: str, mut walk: std.path.ResolveWalk, mut pins: Vec<u64
             continue
         }
         if st.kind is .Symlink {
-            follow_link(mut walk, folder, next)?
+            follow_link(mut walk, folder, next, mut scratch)?
             continue
         }
         if !(st.kind is .Dir) && !walk.queue.is_empty() { fail .Io { kind: .NotDir } }
         if std.os.target() is .Windows {
-            let name = pin_windows_name(next, st.kind, mut pins)?
+            let name = pin_windows_name(next, st.kind, mut pins, mut scratch)?
             walk.resolved[depth - 1] = name
         }
         if walk.queue.is_empty() {
@@ -113,11 +114,12 @@ priv enum Lookup { Entry, Repository }
 
 /// The caller supplies absolute names. Missing descendants keep their spelling.
 pub fn resolve_path(folder: str, path: str) -> ResolvedPath needs { std.sys.Fs, WindowsPaths } fails { PathError } {
-    resolve_checked(folder, path, [], .Entry)?
+    let scratch = wide_scratch()
+    resolve_checked(folder, path, [], .Entry, mut scratch)?
 }
 
-priv fn resolve_checked(folder: str, path: str, allowed: [str], lookup: Lookup) -> ResolvedPath
-    needs { std.sys.Fs, WindowsPaths } fails { PathError } {
+priv fn resolve_checked(folder: str, path: str, allowed: [str], lookup: Lookup, mut scratch: WideScratch)
+    -> ResolvedPath needs { std.sys.Fs, WindowsPaths } fails { PathError } {
     let host = std.os.target()
     check_absolute(host, folder)?
     if is_network_path(path) && !contains_path_in(host, folder, path) {
@@ -127,7 +129,7 @@ priv fn resolve_checked(folder: str, path: str, allowed: [str], lookup: Lookup) 
     check_absolute(host, path)?
     let pins: Vec<u64> = []
     let walk = std.path.resolve_start_in(std.path.host_flavor(), "", normalized(host, path))
-    let result = try walk_path(folder, mut walk, mut pins)
+    let result = try walk_path(folder, mut walk, mut pins, mut scratch)
     unpin_directory(pins)?
     if result.is_err() && !allowed.is_empty() && walk.hops > 0 {
         if !under_any(std.path.resolve_finish(walk), allowed) { fail network_escape("") }
@@ -148,13 +150,14 @@ priv fn under_any(path: str, roots: [str]) -> bool {
     false
 }
 
-priv fn workspace_roots(folder: str, roots: [str]) -> Vec<str> needs { std.sys.Fs, WindowsPaths } {
+priv fn workspace_roots(folder: str, roots: [str], mut scratch: WideScratch) -> Vec<str>
+    needs { std.sys.Fs, WindowsPaths } {
     let allowed: Vec<str> = []
     for root in roots {
         if !allowed_workspace_root_in(std.os.target(), root) { continue }
         if is_network_path(root) && !contains_path_in(std.os.target(), root, folder) { continue }
         // A missing or inaccessible root grants no access.
-        let .Ok(result) = try resolve_path(root, root) else { continue }
+        let .Ok(result) = try resolve_checked(root, root, [], .Entry, mut scratch) else { continue }
         if is_directory(result) && allowed_workspace_root_in(std.os.target(), result.path) {
             allowed.push(result.path.clone())
         }
@@ -162,22 +165,22 @@ priv fn workspace_roots(folder: str, roots: [str]) -> Vec<str> needs { std.sys.F
     allowed
 }
 
-priv fn checked_folder(folder: str, roots: [str], allowed: [str]) -> str
+priv fn checked_folder(folder: str, roots: [str], allowed: [str], mut scratch: WideScratch) -> str
     needs { std.sys.Fs, WindowsPaths } fails { PathError } {
     if is_network_path(folder) && !under_any(folder, roots) { fail .FolderNotAllowed }
-    let .Ok(result) = try resolve_path(folder, folder) else { fail .FolderNotAllowed }
+    let .Ok(result) = try resolve_checked(folder, folder, [], .Entry, mut scratch) else { fail .FolderNotAllowed }
     if !is_directory(result) || !under_any(result.path, allowed) { fail .FolderNotAllowed }
     result.path
 }
 
-priv fn confined_preview(folder: str, home: str, path: str, roots: [str]) -> ResolvedPath
+priv fn confined_preview(folder: str, home: str, path: str, roots: [str], mut scratch: WideScratch) -> ResolvedPath
     needs { std.sys.Fs, WindowsPaths } fails { PathError } {
-    let allowed = workspace_roots(folder, roots)
-    let resolved_folder = checked_folder(folder, roots, allowed)?
+    let allowed = workspace_roots(folder, roots, mut scratch)
+    let resolved_folder = checked_folder(folder, roots, allowed, mut scratch)?
     let full = file_path_in(std.os.target(), folder, home, path)?
     let written_inside = under_any(full, roots) || under_any(full, allowed)
         || contains_path_in(std.os.target(), folder, full)
-    let check = try resolve_checked(resolved_folder, full, allowed, .Entry)
+    let check = try resolve_checked(resolved_folder, full, allowed, .Entry, mut scratch)
     match check {
         .Ok(result) => {
             let file = result.entry is .Some(st) && st.kind is .File

@@ -1,0 +1,50 @@
+namespace raktar_ui_composer
+
+priv const WRAP_COLUMNS: u64 = 84
+priv const WRAP_WIDTH: f32 = 672.0
+
+priv fn caret_at(scene: ui.Scene<ComposerEvent>, x: f32, y: f32) -> bool {
+    let decl = scene.slab.v.decl
+    for paint in decl.paints {
+        let at = paint.mark.at
+        if at.w != CARET_WIDTH || at.h != 20.0 || at.x != x { continue }
+        let row = bounds(scene, decl.id[paint.node.to_u64()])
+        if row.y + at.y == bounds(scene, field()).y + y { return true }
+    }
+    false
+}
+
+test "End keeps the caret on the preceding side of a soft wrap across the paint threshold" {
+    for count in [64u64, 65u64, 200u64] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+        defer scene.close()
+        let app = example(std.text.repeat("a", count * WRAP_COLUMNS))?
+        app.state.area.select(0, 0)
+        paint(mut scene, mut app)
+        press(mut scene, mut app, .End)
+        assert app.state.area.target().selection.caret == WRAP_COLUMNS
+        assert caret_at(scene, WRAP_WIDTH, 4.0)
+        press(mut scene, mut app, .Right)
+        press(mut scene, mut app, .Left)
+        assert app.state.area.target().selection.caret == WRAP_COLUMNS
+        assert caret_at(scene, 0.0, 24.0)
+    }
+}
+
+test "a line end at the foot of the viewport scrolls only when the caret enters the next row" {
+    for count in [64u64, 65u64] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, 600.0)
+        defer scene.close()
+        let app = example(std.text.repeat("a", count * WRAP_COLUMNS))?
+        let start = 9 * WRAP_COLUMNS
+        app.state.area.select(start, start)
+        paint(mut scene, mut app)
+        let viewport = form().child("text").child("scroll").child("viewport")
+        assert scene.scroll_of(viewport) == 0.0
+        press(mut scene, mut app, .End)
+        assert app.state.area.target().selection.caret == start + WRAP_COLUMNS
+        assert scene.scroll_of(viewport) == 0.0 && caret_at(scene, WRAP_WIDTH, 184.0)
+        press(mut scene, mut app, .Right)
+        assert scene.scroll_of(viewport) == 20.0
+    }
+}

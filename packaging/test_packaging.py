@@ -290,6 +290,12 @@ class PackageTests(Fixture):
 
 
 class WindowsTests(PackageTests):
+    def zip_inputs(self):
+        combined = self.root / LICENSES
+        combined.write_bytes(self.expected_notices())
+        files = {file.name: file for file in self.programs.iterdir()}
+        return {**files, "LICENSE": self.root / "LICENSE", LICENSES: combined}
+
     @unittest.skipUnless(os.name == "nt", "Windows directory arguments")
     def test_trailing_separators(self):
         command = r"""
@@ -339,9 +345,7 @@ if ((Get-PackageDirectoryArgument 'mixed path/\/') -cne 'mixed path') { throw 'K
         from package_files import verify_zip
         self.build()
         path = package_path(self.out, True, False)
-        files = {file.name: file for file in self.programs.iterdir()}
-        self.install_data()
-        files.update({"LICENSE": self.root / "LICENSE", LICENSES: self.programs / LICENSES})
+        files = self.zip_inputs()
         original = path.read_bytes()
         with zipfile.ZipFile(path) as archive:
             directory = archive.start_dir
@@ -357,9 +361,7 @@ if ((Get-PackageDirectoryArgument 'mixed path/\/') -cne 'mixed path') { throw 'K
         from package_files import verify_zip
         self.build()
         path = package_path(self.out, True, False)
-        files = {file.name: file for file in self.programs.iterdir()}
-        self.install_data()
-        files.update({"LICENSE": self.root / "LICENSE", LICENSES: self.programs / LICENSES})
+        files = self.zip_inputs()
         plain = path.read_bytes()
         with zipfile.ZipFile(path, "a") as archive:
             archive.comment = b"release"

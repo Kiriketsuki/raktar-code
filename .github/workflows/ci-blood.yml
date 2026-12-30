@@ -30,24 +30,57 @@ permissions:
 
 env:
   BLOOD_VERSION: "0.0.23"
+  BLOOD_LINUX_SHA256: "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+  BLOOD_WINDOWS_SHA256: "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"
+  LLVM_VERSION: "21.1.8"
+  LLVM_WINDOWS_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+  LLVM_WINDOWS_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
+  WGPU_VERSION: "v29.0.1.1"
+  WGPU_LINUX_SHA256: "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
   BLOOD_NO_VERDICT_CACHE: "1"
   BLOOD_JOBS: "2"
   BLOOD_THREADS: "2"
+  UI_PACKAGES: "raktar_ui_base raktar_shell raktar_ui_welcome raktar_ui_sidebar raktar_ui_requests raktar_ui_operations raktar_ui_timeline raktar_ui_files raktar_ui_access raktar_ui_composer"
+  WINDOWS_HEAVY_PACKAGES: "raktar_store raktar_runtime raktar_engine raktar_queries raktar_git"
 
 concurrency:
   group: blood-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  blood-linux:
+  blood-linux-shard:
+    if: inputs.test_filter == ''
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
+    env:
+      BLOOD_JOBS: "4"
+      BLOOD_THREADS: "4"
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [checks, workspace, provider, server, ui]
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the Clang version
+      - name: Cache Blood for Linux
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood
+          key: blood-linux-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_LINUX_SHA256 }}
+      - name: Cache locked Blood packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood-pkgs-linux
+          key: blood-pkg-cache-linux-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}
+      - name: Cache Linux wgpu-native
+        if: matrix.shard == 'ui'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/wgpu
+          key: wgpu-linux-${{ env.WGPU_VERSION }}-${{ env.WGPU_LINUX_SHA256 }}
+      - name: Check Clang and set up Blood for Linux
         run: |
           set -euo pipefail
           clang --version | head -n 1
@@ -56,18 +89,18 @@ jobs:
             echo "Blood needs Clang 16 or later" >&2
             exit 1
           fi
-      - name: Install Blood for Linux
-        run: |
-          set -euo pipefail
-          archive=blood-$BLOOD_VERSION-linux-x86_64.tar.gz
-          sha256=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
-          base=https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION
           install_dir="$RUNNER_TEMP/blood"
-          mkdir "$install_dir" "$RUNNER_TEMP/blood-db-linux" "$RUNNER_TEMP/blood-cache-linux"
-          curl -fsSL --retry 3 --proto '=https' "$base/$archive" -o "$install_dir/$archive"
-          echo "$sha256  $install_dir/$archive" | sha256sum -c -
-          tar -xzf "$install_dir/$archive" -C "$install_dir"
-          rm "$install_dir/$archive"
+          mkdir -p "$install_dir" "$RUNNER_TEMP/blood-db-linux" "$RUNNER_TEMP/blood-cache-linux"
+          if [ ! -x "$install_dir/blood" ] || [ ! -s "$install_dir/std-store/sysroot.k2" ]; then
+            rm -rf "$install_dir"
+            mkdir -p "$install_dir"
+            archive="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+            base="https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"
+            curl -fsSL --retry 3 --proto '=https' "$base/$archive" -o "$install_dir/$archive"
+            echo "$BLOOD_LINUX_SHA256  $install_dir/$archive" | sha256sum -c -
+            tar -xzf "$install_dir/$archive" -C "$install_dir"
+            rm "$install_dir/$archive"
+          fi
           if [ ! -x "$install_dir/blood" ] || [ ! -s "$install_dir/std-store/sysroot.k2" ]; then
             echo "Blood archive is incomplete" >&2
             exit 1
@@ -78,23 +111,70 @@ jobs:
             echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood-cache-linux"
             echo "BLOOD_PKG_CACHE=$RUNNER_TEMP/blood-pkgs-linux"
           } >> "$GITHUB_ENV"
-      - name: Show the Blood version
-        run: blood --version
-      - name: Fetch locked Blood packages
-        working-directory: blood
-        run: blood pkg fetch
-      - name: Check Blood sources
-        if: inputs.test_filter == ''
-        working-directory: blood
-        run: blood check
-      - name: Lint Blood sources and check the lock file
-        if: inputs.test_filter == ''
+      - name: Show Blood version and fetch locked packages
         working-directory: blood
         run: |
           set -euo pipefail
-          blood lint --frozen
+          blood --version
+          blood pkg fetch
+      - name: Check and lint Blood sources and verify the lock file
+        if: matrix.shard == 'provider'
+        working-directory: blood
+        run: |
+          set -euo pipefail
+          blood check
+          lint_log="$RUNNER_TEMP/blood-lint.log"
+          blood lint --frozen 2>&1 | tee "$lint_log"
+          if ! grep -Fxq 'ok: 0 lint findings' "$lint_log"; then
+            echo "Expected ok: 0 lint findings" >&2
+            exit 1
+          fi
           git diff --exit-code -- package.lock
+      - name: Run raktar_checks on Linux
+        if: matrix.shard == 'checks'
+        working-directory: blood
+        env:
+          # Nested compiler subprocesses in raktar_checks inherit these limits.
+          BLOOD_JOBS: "2"
+          BLOOD_THREADS: "2"
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/blood-checks.log"
+          blood test raktar_checks --slowest 24 2>&1 | tee "$log"
+          executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
+          if [ "${executed:-0}" -ne 207 ]; then
+            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 207." >&2
+            exit 1
+          fi
+      - name: Run batched workspace tests on Linux
+        if: matrix.shard == 'workspace'
+        working-directory: blood
+        run: |
+          set -euo pipefail
+          # Expected minimum sum across the 29 non-gated, non-runtime, non-UI packages on Linux.
+          expected_tests=2534
+          excluded=" $UI_PACKAGES raktar_checks raktar_onboarding raktar_provider raktar_server "
+          targets=()
+          for manifest in */package.blood; do
+            package=${manifest%/*}
+            if [[ "$excluded" != *" $package "* ]]; then
+              targets+=("$package")
+            fi
+          done
+          if [ "${#targets[@]}" -lt 29 ]; then
+            echo "Expected at least 29 workspace packages, found ${#targets[@]}" >&2
+            exit 1
+          fi
+          echo "Testing ${#targets[@]} packages: ${targets[*]}"
+          log="$RUNNER_TEMP/blood-workspace.log"
+          blood test "${targets[@]}" 2>&1 | tee "$log"
+          executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
+          if [ -z "$executed" ] || [ "$executed" -lt "$expected_tests" ]; then
+            echo "Blood executed ${executed:-no} tests. Expected at least $expected_tests." >&2
+            exit 1
+          fi
       - name: Build and check the fake ACP agent on Linux
+        if: matrix.shard == 'provider' || matrix.shard == 'server'
         working-directory: blood
         shell: pwsh
         run: |
@@ -105,179 +185,28 @@ jobs:
           "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
           "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
-      - name: Build the environment server on Linux
+      - name: Run onboarding and provider tests on Linux
+        if: matrix.shard == 'provider'
         working-directory: blood
-        shell: pwsh
-        run: |
-          $server = Join-Path $env:RUNNER_TEMP 'raktar-server'
-          blood build raktar_server.main -o $server
-          if ($LASTEXITCODE -ne 0) { throw 'Server build failed' }
-          "RAKTAR_SERVER_BIN=$server" >> $env:GITHUB_ENV
-      - name: Run Blood tests
-        working-directory: blood
-        env:
-          BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
         run: |
           set -euo pipefail
-          # Linux runs 22 capture tests, two group signal tests, 44 address tests and 80 wire tests.
-          # It also runs 53 crypto tests, 52 fake agent tests, 114 message tests and 67 store tests.
-          # The sessions package adds 78 tests.
-          # Run the ACP tests separately and in the workspace.
-          # The host package adds 55 tests on Linux. The path package adds 57.
-          # The transport package adds 50 tests.
-          # The core adds 132 tests.
-          # The query package adds 77 tests.
-          # The device package adds 139 tests.
-          # The client package adds 321 tests.
-          # The view package adds 238 tests.
-          # The stream package adds 65 tests.
-          # The values package adds 45 tests.
-          host_tests=55
-          git_tests=62
-          store_tests=67
-          session_tests=78
-          runtime_tests=81
-          tool_key_tests=45
-          acp_tests=306
-          provider_tests=120
-          onboarding_tests=129
-          launch_tests=44
-          core_tests=132
-          query_tests=77
-          tool_tests=91
-          file_tests=61
-          transport_tests=50
-          device_tests=139
-          client_tests=321
-          view_tests=238
-          stream_tests=65
-          value_tests=45
-          engine_tests=93
-          server_tests=41
-          expected_tests=$((22 + 2 + 44 + 80 + 53 + 52 + 114 + store_tests + tool_key_tests + session_tests + host_tests + 57 + git_tests + transport_tests + launch_tests + core_tests + query_tests + tool_tests + file_tests + device_tests + view_tests + stream_tests + value_tests + engine_tests + server_tests))
-          run_tests() {
-            local expected=$1
-            shift
-            local log="$RUNNER_TEMP/blood-test.log" executed
-            blood test "$@" 2>&1 | tee "$log"
+          run_exact() {
+            local expected=$1 pkg=$2
+            local log="$RUNNER_TEMP/blood-$pkg.log" executed
+            blood test "$pkg" 2>&1 | tee "$log"
             executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-            if [ -z "$executed" ] || [ "$executed" -lt "$expected" ]; then
-              echo "Blood executed ${executed:-no} tests. Expected at least $expected." >&2
-              exit 1
-            fi
-            if [[ $1 == raktar_checks || $1 == raktar_provider || $1 == raktar_onboarding ]] && [ "$executed" -ne "$expected" ]; then
-              echo "Blood ran $executed $1 tests. Expected $expected." >&2
+            if [ "${executed:-0}" -ne "$expected" ]; then
+              echo "Blood ran ${executed:-no} $pkg tests. Expected $expected." >&2
               exit 1
             fi
           }
-          if [ -n "$BLOOD_TEST_FILTER" ]; then
-            run_tests 1 -k "$BLOOD_TEST_FILTER"
-          else
-            # Count 129 guards, 19 parity tests, 29 approval tests and 30 archive tests.
-            verification_tests=207
-            expected_tests=$((expected_tests + verification_tests + runtime_tests + acp_tests + provider_tests + onboarding_tests + client_tests))
-            run_tests "$verification_tests" raktar_checks --slowest 24
-            run_tests "$host_tests" raktar_host
-            run_tests "$git_tests" raktar_git
-            run_tests "$store_tests" raktar_store
-            run_tests "$session_tests" raktar_sessions
-            run_tests "$runtime_tests" raktar_runtime
-            run_tests "$tool_key_tests" raktar_tool_keys
-            run_tests "$acp_tests" raktar_provider_acp
-            run_tests "$onboarding_tests" raktar_onboarding
-            export RAKTAR_PROVIDER_REPORT="$RUNNER_TEMP/provider-cases.txt"
-            run_tests "$provider_tests" raktar_provider
-            cat "$RAKTAR_PROVIDER_REPORT"
-            grep -Fx "Passed 480 of 480 approval cases." "$RAKTAR_PROVIDER_REPORT"
-            unset RAKTAR_PROVIDER_REPORT
-            run_tests "$launch_tests" raktar_launch
-            run_tests "$core_tests" raktar_core
-            run_tests "$query_tests" raktar_queries
-            run_tests "$tool_tests" raktar_tools
-            helper_tests=60
-            expected_tests=$((expected_tests + helper_tests))
-            run_tests "$helper_tests" raktar_tool_helper
-            run_tests "$file_tests" raktar_files
-            run_tests "$transport_tests" raktar_transport
-            run_tests "$device_tests" raktar_device
-            run_tests "$client_tests" raktar_client
-            run_tests "$view_tests" raktar_view
-            run_tests "$stream_tests" raktar_streams
-            run_tests "$value_tests" raktar_values
-            run_tests "$engine_tests" raktar_engine
-            run_tests "$server_tests" raktar_server
-            # Native UI tests use the pinned host packages in a separate workspace.
-            targets=()
-            for manifest in */package.blood; do
-              package=${manifest%/*}
-              if [ "$package" != raktar_ui_base ] && [ "$package" != raktar_shell ] &&
-                 [ "$package" != raktar_ui_welcome ] && [ "$package" != raktar_ui_sidebar ] &&
-                 [ "$package" != raktar_ui_requests ] && [ "$package" != raktar_ui_operations ] &&
-                 [ "$package" != raktar_ui_timeline ] && [ "$package" != raktar_ui_files ] &&
-                 [ "$package" != raktar_ui_access ] &&
-                 [ "$package" != raktar_ui_composer ]; then
-                targets+=("$package")
-              fi
-            done
-            run_tests "$expected_tests" "${targets[@]}"
-          fi
-      - name: Prepare the Linux native UI toolchain
-        if: inputs.test_filter == ''
-        run: |
-          set -euo pipefail
-          command -v pwsh
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            clang-19 lld-19 pkg-config libwayland-dev libxcb1-dev libxcb-randr0-dev \
-            libxkbcommon-dev libharfbuzz-dev libfreetype-dev libfontconfig-dev \
-            libdbus-1-dev fonts-dejavu-core libvulkan1 mesa-vulkan-drivers \
-            xvfb xauth xclip xdotool unzip
-          zip="$RUNNER_TEMP/wgpu.zip"
-          url=https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1
-          curl -fsSL --retry 3 --proto '=https' "$url/wgpu-linux-x86_64-release.zip" -o "$zip"
-          sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
-          echo "$sha  $zip" | sha256sum -c -
-          unzip -q "$zip" 'include/webgpu/*.h' lib/libwgpu_native.so -d "$RUNNER_TEMP/wgpu"
-          sudo install -d /usr/local/include/webgpu
-          sudo install -m 644 "$RUNNER_TEMP"/wgpu/include/webgpu/*.h /usr/local/include/webgpu/
-          sudo install -m 755 "$RUNNER_TEMP/wgpu/lib/libwgpu_native.so" /usr/local/lib/
-          sudo ldconfig
-          # Blood clears CPATH. Give Clang the D-Bus include directories directly.
-          cat > "$RUNNER_TEMP/ui-clang" <<'EOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          read -ra flags <<< "$(pkg-config --cflags dbus-1)"
-          exec clang-19 --ld-path=/usr/bin/ld.lld-19 -Wno-unused-command-line-argument \
-            -DUI_LINUX_HAS_WGPU=1 "${flags[@]}" "$@"
-          EOF
-          chmod +x "$RUNNER_TEMP/ui-clang"
-      - name: Run native UI tests on Linux
-        if: inputs.test_filter == ''
-        working-directory: blood
-        env:
-          BLOOD_CC: ${{ runner.temp }}/ui-clang
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/xdg
-        run: |
-          set -euo pipefail
-          install -d -m 700 "$XDG_RUNTIME_DIR"
-          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-          test -f "${icds[0]}"
-          export VK_DRIVER_FILES="${icds[0]}"
-          unset WAYLAND_DISPLAY
-          xvfb-run -a pwsh -NoProfile -NonInteractive -Command './test-ui.ps1 -Expected @{
-            raktar_ui_base = 114
-            raktar_shell = 125
-            raktar_ui_welcome = 69
-            raktar_ui_sidebar = 95
-            raktar_ui_requests = 105
-            raktar_ui_operations = 101
-            raktar_ui_timeline = 126
-            raktar_ui_files = 85
-            raktar_ui_access = 256
-            raktar_ui_composer = 352
-          }'
+          run_exact 129 raktar_onboarding
+          export RAKTAR_PROVIDER_REPORT="$RUNNER_TEMP/provider-cases.txt"
+          run_exact 120 raktar_provider
+          cat "$RAKTAR_PROVIDER_REPORT"
+          grep -Fx "Passed 480 of 480 approval cases." "$RAKTAR_PROVIDER_REPORT"
       - name: Check the tool helper over pipes and loopback HTTP on Linux
-        if: inputs.test_filter == ''
+        if: matrix.shard == 'provider'
         working-directory: blood
         shell: pwsh
         run: |
@@ -285,26 +214,19 @@ jobs:
           blood build raktar_tool_helper.main -o $helper
           if ($LASTEXITCODE -ne 0) { throw 'Tool helper build failed' }
           ./raktar_tool_helper/smoke.ps1 -Binary $helper
-      - name: Build the Blood program
-        if: inputs.test_filter == ''
+      - name: Build and check capture on Linux
+        if: matrix.shard == 'provider'
         working-directory: blood
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/raktar-capture"
+          bin="$RUNNER_TEMP/raktar-capture"
           start=$(date +%s%N)
-          blood build capture.main -o "$out"
+          blood build capture.main -o "$bin"
           end=$(date +%s%N)
           echo "build_ms=$(( (end - start) / 1000000 ))"
-          echo "binary_bytes=$(stat -c %s "$out")"
-      - name: Check the Blood program
-        if: inputs.test_filter == ''
-        run: |
-          set -euo pipefail
-          bin="$RUNNER_TEMP/raktar-capture"
+          echo "binary_bytes=$(stat -c %s "$bin")"
           check() {
-            name="$1"
-            request="$2"
-            expected="$3"
+            local name="$1" request="$2" expected="$3" reply
             reply=$(printf '%s' "$request" | "$bin")
             if [ "$reply" != "$expected" ]; then
               printf 'failed: %s\nexpected: %s\nactual: %s\n' "$name" "$expected" "$reply" >&2
@@ -321,11 +243,6 @@ jobs:
           check "request that is not JSON" \
             'not json' \
             '{"error":{"tag":"invalid-argument","message":"argument is not valid"}}'
-      - name: Measure 16 MiB capture
-        if: inputs.test_filter == ''
-        run: |
-          set -euo pipefail
-          bin="$RUNNER_TEMP/raktar-capture"
           request='{"program":"/bin/sh","arguments":["-c","yes o | head -c 16777216"],"environment":[],"remove_environment":[],"working_folder":"/tmp","timeout_ms":60000,"stdout_bytes":16777216,"stderr_bytes":0,"stop_on_stdout_limit":false,"stop_on_stderr_limit":false}'
           start=$(date +%s%N)
           printf '%s' "$request" | "$bin" > "$RUNNER_TEMP/capture-16m.json"
@@ -334,11 +251,203 @@ jobs:
           echo "reply_bytes=$(stat -c %s "$RUNNER_TEMP/capture-16m.json")"
           jq -e '.exit_code == 0 and (.stdout | length) == 16777216 and .stderr == []
             and .stdout_overflow == false and .stderr_overflow == false' "$RUNNER_TEMP/capture-16m.json"
+      - name: Build and test the environment server on Linux
+        if: matrix.shard == 'server'
+        working-directory: blood
+        run: |
+          set -euo pipefail
+          server="$RUNNER_TEMP/raktar-server"
+          blood build raktar_server.main -o "$server"
+          export RAKTAR_SERVER_BIN="$server"
+          log="$RUNNER_TEMP/blood-raktar_server.log"
+          blood test raktar_server 2>&1 | tee "$log"
+          executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
+          if [ -z "$executed" ] || [ "$executed" -lt 41 ]; then
+            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 41." >&2
+            exit 1
+          fi
+      - name: Prepare the Linux native UI toolchain
+        if: matrix.shard == 'ui'
+        run: |
+          set -euo pipefail
+          command -v pwsh
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            clang-19 lld-19 pkg-config libwayland-dev libxcb1-dev libxcb-randr0-dev \
+            libxkbcommon-dev libharfbuzz-dev libfreetype-dev libfontconfig-dev \
+            libdbus-1-dev fonts-dejavu-core libvulkan1 mesa-vulkan-drivers \
+            xvfb xauth xclip xdotool unzip
+          wgpu_dir="$RUNNER_TEMP/wgpu"
+          if [ ! -s "$wgpu_dir/lib/libwgpu_native.so" ] || [ ! -s "$wgpu_dir/include/webgpu/webgpu.h" ]; then
+            rm -rf "$wgpu_dir"
+            zip="$RUNNER_TEMP/wgpu.zip"
+            url="https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION"
+            curl -fsSL --retry 3 --proto '=https' "$url/wgpu-linux-x86_64-release.zip" -o "$zip"
+            echo "$WGPU_LINUX_SHA256  $zip" | sha256sum -c -
+            unzip -q "$zip" 'include/webgpu/*.h' lib/libwgpu_native.so -d "$wgpu_dir"
+            rm "$zip"
+          fi
+          sudo install -d /usr/local/include/webgpu
+          sudo install -m 644 "$wgpu_dir"/include/webgpu/*.h /usr/local/include/webgpu/
+          sudo install -m 755 "$wgpu_dir/lib/libwgpu_native.so" /usr/local/lib/
+          sudo ldconfig
+          # Blood clears CPATH. Give Clang the D-Bus include directories directly.
+          cat > "$RUNNER_TEMP/ui-clang" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          read -ra flags <<< "$(pkg-config --cflags dbus-1)"
+          exec clang-19 --ld-path=/usr/bin/ld.lld-19 -Wno-unused-command-line-argument \
+            -DUI_LINUX_HAS_WGPU=1 "${flags[@]}" "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/ui-clang"
+      - name: Run native UI tests on Linux
+        if: matrix.shard == 'ui'
+        working-directory: blood
+        env:
+          BLOOD_CC: ${{ runner.temp }}/ui-clang
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/xdg
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${icds[0]}"
+          export VK_DRIVER_FILES="${icds[0]}"
+          unset WAYLAND_DISPLAY
+          cat > "$RUNNER_TEMP/run-ui.ps1" <<'PWSH'
+          $ErrorActionPreference = 'Stop'
+          $expected = @{
+            raktar_ui_base = 114
+            raktar_shell = 125
+            raktar_ui_welcome = 69
+            raktar_ui_sidebar = 95
+            raktar_ui_requests = 105
+            raktar_ui_operations = 101
+            raktar_ui_timeline = 126
+            raktar_ui_files = 85
+            raktar_ui_access = 256
+            raktar_ui_composer = 352
+          }
+          $declared = ($env:UI_PACKAGES -split '\s+' | Where-Object { $_ } | Sort-Object) -join ','
+          $listed = ($expected.Keys | Sort-Object) -join ','
+          if ($declared -cne $listed) { throw "UI_PACKAGES mismatch: $declared vs $listed" }
+          ./test-ui.ps1 -Expected $expected
+          PWSH
+          xvfb-run -a pwsh -NoProfile -NonInteractive -File "$RUNNER_TEMP/run-ui.ps1"
 
-  blood-windows:
+  blood-linux-filter:
+    if: inputs.test_filter != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      BLOOD_JOBS: "4"
+      BLOOD_THREADS: "4"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cache Blood for Linux
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood
+          key: blood-linux-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_LINUX_SHA256 }}
+      - name: Cache locked Blood packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood-pkgs-linux
+          key: blood-pkg-cache-linux-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}
+      - name: Check Clang and set up Blood for Linux
+        run: |
+          set -euo pipefail
+          clang --version | head -n 1
+          major=$(clang -dumpversion | cut -d. -f1)
+          if [ "$major" -lt 16 ]; then
+            echo "Blood needs Clang 16 or later" >&2
+            exit 1
+          fi
+          install_dir="$RUNNER_TEMP/blood"
+          mkdir -p "$install_dir" "$RUNNER_TEMP/blood-db-linux" "$RUNNER_TEMP/blood-cache-linux"
+          if [ ! -x "$install_dir/blood" ] || [ ! -s "$install_dir/std-store/sysroot.k2" ]; then
+            rm -rf "$install_dir"
+            mkdir -p "$install_dir"
+            archive="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+            base="https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"
+            curl -fsSL --retry 3 --proto '=https' "$base/$archive" -o "$install_dir/$archive"
+            echo "$BLOOD_LINUX_SHA256  $install_dir/$archive" | sha256sum -c -
+            tar -xzf "$install_dir/$archive" -C "$install_dir"
+            rm "$install_dir/$archive"
+          fi
+          echo "$install_dir" >> "$GITHUB_PATH"
+          {
+            echo "BLOOD_DB=$RUNNER_TEMP/blood-db-linux"
+            echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/blood-cache-linux"
+            echo "BLOOD_PKG_CACHE=$RUNNER_TEMP/blood-pkgs-linux"
+          } >> "$GITHUB_ENV"
+      - name: Show Blood version and fetch locked packages
+        working-directory: blood
+        run: |
+          set -euo pipefail
+          blood --version
+          blood pkg fetch
+      - name: Build peer binaries on Linux
+        working-directory: blood
+        shell: pwsh
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent'
+          blood build raktar_fake_agent.main -o $peer
+          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
+          $server = Join-Path $env:RUNNER_TEMP 'raktar-server'
+          blood build raktar_server.main -o $server
+          if ($LASTEXITCODE -ne 0) { throw 'Server build failed' }
+          "RAKTAR_PROVIDER_PEER=$peer" >> $env:GITHUB_ENV
+          "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
+          "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "RAKTAR_SERVER_BIN=$server" >> $env:GITHUB_ENV
+      - name: Run filtered Blood tests on Linux
+        working-directory: blood
+        env:
+          BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/blood-filter.log"
+          blood test -k "$BLOOD_TEST_FILTER" 2>&1 | tee "$log"
+          executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
+          if [ -z "$executed" ] || [ "$executed" -lt 1 ]; then
+            echo "Blood executed ${executed:-no} tests for filter $BLOOD_TEST_FILTER." >&2
+            exit 1
+          fi
+
+  blood-linux:
+    needs:
+      - blood-linux-shard
+      - blood-linux-filter
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all Linux Blood shards succeeded
+        env:
+          BLOOD_TEST_FILTER: ${{ inputs.test_filter }}
+          SHARD_RESULT: ${{ needs.blood-linux-shard.result }}
+          FILTER_RESULT: ${{ needs.blood-linux-filter.result }}
+        run: |
+          set -euo pipefail
+          if [ -n "$BLOOD_TEST_FILTER" ]; then
+            echo "blood-linux-filter=$FILTER_RESULT"
+            test "$FILTER_RESULT" = "success"
+          else
+            echo "blood-linux-shard=$SHARD_RESULT"
+            test "$SHARD_RESULT" = "success"
+          fi
+
+  blood-windows-shard:
     if: inputs.test_filter == ''
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [checks, workspace-heavy, workspace-rest, provider, server, ui]
     defaults:
       run:
         shell: pwsh
@@ -355,53 +464,129 @@ jobs:
       - name: Set up MSVC and LLVM
         uses: ./.github/actions/windows-build-toolchain
         with:
-          llvm_version: "21.1.8"
-          llvm_archive: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
-          llvm_sha256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
-      - name: Install Blood for Windows
+          llvm_version: ${{ env.LLVM_VERSION }}
+          llvm_archive: ${{ env.LLVM_WINDOWS_ARCHIVE }}
+          llvm_sha256: ${{ env.LLVM_WINDOWS_SHA256 }}
+      - name: Cache Blood for Windows
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood
+          key: blood-windows-${{ env.BLOOD_VERSION }}-${{ env.BLOOD_WINDOWS_SHA256 }}
+      - name: Cache locked Blood packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood-pkgs-windows
+          key: blood-pkg-cache-windows-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}
+      - name: Install or verify Blood for Windows
         run: |
-          $archive = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
-          $sha256 = '5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc'
-          $base = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION"
-          $zip = Join-Path $env:RUNNER_TEMP $archive
           $root = Join-Path $env:RUNNER_TEMP 'blood'
-          curl.exe -fsSL --retry 3 --proto '=https' "$base/$archive" -o $zip
-          if ($LASTEXITCODE -ne 0) { throw 'Blood download failed' }
-          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $sha256) {
-            throw 'Blood archive SHA-256 mismatch'
-          }
-          Expand-Archive -LiteralPath $zip -DestinationPath $root
-          foreach ($file in 'bin\blood.exe', 'share\blood\std-store\sysroot.k2') {
-            if ((Get-Item -LiteralPath "$root\$file").Length -le 0) { throw "Empty Blood file $file" }
+          $required = @('bin\blood.exe', 'share\blood\std-store\sysroot.k2')
+          $ready = ($required | Where-Object {
+            $p = Join-Path $root $_
+            -not (Test-Path -LiteralPath $p -PathType Leaf) -or (Get-Item -LiteralPath $p).Length -le 0
+          }).Count -eq 0
+          if (-not $ready) {
+            if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+            $archive = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+            $base = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION"
+            $zip = Join-Path $env:RUNNER_TEMP $archive
+            curl.exe -fsSL --retry 3 --proto '=https' "$base/$archive" -o $zip
+            if ($LASTEXITCODE -ne 0) { throw 'Blood download failed' }
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:BLOOD_WINDOWS_SHA256) {
+              throw 'Blood archive SHA-256 mismatch'
+            }
+            Expand-Archive -LiteralPath $zip -DestinationPath $root
+            Remove-Item -LiteralPath $zip -Force
+            foreach ($file in $required) {
+              if ((Get-Item -LiteralPath "$root\$file").Length -le 0) { throw "Empty Blood file $file" }
+            }
           }
           $db = Join-Path $env:RUNNER_TEMP 'blood-db-windows'
           $cache = Join-Path $env:RUNNER_TEMP 'blood-cache-windows'
-          New-Item -ItemType Directory -Path $db, $cache | Out-Null
+          New-Item -ItemType Directory -Force -Path $db, $cache | Out-Null
           "BLOOD_DB=$db" >> $env:GITHUB_ENV
           "BLOOD_CACHE_DIR=$cache" >> $env:GITHUB_ENV
           "BLOOD_PKG_CACHE=$env:RUNNER_TEMP\blood-pkgs-windows" >> $env:GITHUB_ENV
           "$root\bin" >> $env:GITHUB_PATH
-      - name: Show the Blood version
-        run: blood --version
-      - name: Fetch locked Blood packages
-        working-directory: blood
-        run: blood pkg fetch
-      - name: Check and lint the Windows host package
+      - name: Show Blood version and fetch locked packages
         working-directory: blood
         run: |
+          blood --version
+          blood pkg fetch
+      - name: Check and lint windows_host and the Blood workspace
+        if: matrix.shard == 'provider'
+        working-directory: blood
+        env:
+          BLOOD_JOBS: "4"
+          BLOOD_THREADS: "4"
+        run: |
+          function Assert-ZeroLintFindings([string[]]$Arguments) {
+            blood lint @Arguments 2>&1 | Tee-Object -Variable lines
+            if ($LASTEXITCODE -ne 0) { throw "Blood lint failed for $($Arguments -join ' ')" }
+            if (-not ($lines | Where-Object { $_ -ceq 'ok: 0 lint findings' })) {
+              throw "Expected ok: 0 lint findings for $($Arguments -join ' ')"
+            }
+          }
           blood check windows_host
           if ($LASTEXITCODE -ne 0) { throw 'Windows host check failed' }
-          blood lint windows_host
-      - name: Check and lint the whole Blood workspace
-        working-directory: blood
-        run: |
+          Assert-ZeroLintFindings @('windows_host')
           blood check
           if ($LASTEXITCODE -ne 0) { throw 'Blood workspace check failed' }
-          blood lint --frozen
-          if ($LASTEXITCODE -ne 0) { throw 'Blood workspace lint failed' }
+          Assert-ZeroLintFindings @('--frozen')
           git diff --exit-code -- package.lock
           if ($LASTEXITCODE -ne 0) { throw 'The package lock file changed' }
+      - name: Run raktar_checks on Windows
+        if: matrix.shard == 'checks'
+        working-directory: blood
+        run: |
+          blood test raktar_checks --slowest 24 2>&1 | Tee-Object -Variable lines
+          if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_checks' }
+          $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 207) {
+            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 207."
+          }
+      - name: Run heavy workspace tests on Windows
+        if: matrix.shard == 'workspace-heavy'
+        working-directory: blood
+        run: |
+          # Expected minimum sum across raktar_store, raktar_runtime, raktar_engine, raktar_queries, raktar_git.
+          $expectedTests = 378
+          $targets = @($env:WINDOWS_HEAVY_PACKAGES -split '\s+' | Where-Object { $_ } | Sort-Object)
+          Write-Host "Testing $($targets.Count) packages: $($targets -join ' ')"
+          blood test @targets 2>&1 | Tee-Object -Variable lines
+          if ($LASTEXITCODE -ne 0) { throw 'Windows heavy workspace tests failed' }
+          $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
+          if ($summary -notmatch '\bexecuted=(\d+)\b') { throw 'No executed count for Windows heavy workspace tests' }
+          if ([int]$Matches[1] -lt $expectedTests) {
+            throw "Blood ran $($Matches[1]) Windows heavy workspace tests. Expected at least $expectedTests."
+          }
+      - name: Run remaining workspace tests on Windows
+        if: matrix.shard == 'workspace-rest'
+        working-directory: blood
+        run: |
+          # Expected minimum sum across the 23 remaining non-gated, non-runtime, non-UI packages on Windows.
+          $expectedTests = 2144
+          $excluded = @($env:UI_PACKAGES -split '\s+' | Where-Object { $_ }) +
+            @($env:WINDOWS_HEAVY_PACKAGES -split '\s+' | Where-Object { $_ }) + @(
+              'raktar_checks', 'windows_host', 'raktar_onboarding', 'raktar_provider', 'raktar_server'
+            )
+          $targets = @(Get-ChildItem -Directory | Where-Object {
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'package.blood') -PathType Leaf) -and
+            ($_.Name -cnotin $excluded)
+          } | ForEach-Object { $_.Name } | Sort-Object)
+          if ($targets.Count -lt 23) {
+            throw "Expected at least 23 workspace packages, found $($targets.Count)"
+          }
+          Write-Host "Testing $($targets.Count) packages: $($targets -join ' ')"
+          blood test @targets 2>&1 | Tee-Object -Variable lines
+          if ($LASTEXITCODE -ne 0) { throw 'Windows remaining workspace tests failed' }
+          $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
+          if ($summary -notmatch '\bexecuted=(\d+)\b') { throw 'No executed count for Windows remaining workspace tests' }
+          if ([int]$Matches[1] -lt $expectedTests) {
+            throw "Blood ran $($Matches[1]) Windows remaining workspace tests. Expected at least $expectedTests."
+          }
       - name: Build and check the fake ACP agent on Windows
+        if: matrix.shard == 'provider' || matrix.shard == 'server'
         working-directory: blood
         run: |
           $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent.exe'
@@ -411,97 +596,46 @@ jobs:
           "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
           "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
-      - name: Build the environment server on Windows
+      - name: Run windows_host, onboarding, and provider tests on Windows
+        if: matrix.shard == 'provider'
         working-directory: blood
         run: |
-          $server = Join-Path $env:RUNNER_TEMP 'raktar-server.exe'
-          blood build raktar_server.main -o $server
-          if ($LASTEXITCODE -ne 0) { throw 'Server build failed' }
-          "RAKTAR_SERVER_BIN=$server" >> $env:GITHUB_ENV
-      - name: Run Windows package tests
-        working-directory: blood
-        run: |
-          function Test-BloodPackage([string]$Package, [int]$ExpectedTests) {
-            blood test $Package @args 2>&1 | Tee-Object -Variable lines
+          function Test-BloodPackage([string]$Package, [int]$ExpectedTests, [bool]$Exact) {
+            blood test $Package 2>&1 | Tee-Object -Variable lines
             if ($LASTEXITCODE -ne 0) { throw "Blood tests failed for $Package" }
             $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-            if ($summary -notmatch '\bexecuted=(\d+)\b') {
-              throw "No executed count for $Package"
-            }
+            if ($summary -notmatch '\bexecuted=(\d+)\b') { throw "No executed count for $Package" }
             $executed = [int]$Matches[1]
             if ($executed -lt $ExpectedTests) {
               throw "Blood ran $executed tests for $Package. Expected at least $ExpectedTests."
             }
-            if ($Package -in 'raktar_checks','raktar_provider','raktar_onboarding' -and $executed -ne $ExpectedTests) {
+            if ($Exact -and $executed -ne $ExpectedTests) {
               throw "Blood ran $executed $Package tests. Expected $ExpectedTests."
             }
           }
-          Test-BloodPackage raktar_checks 207 --slowest 24
-          Test-BloodPackage windows_host 8
-          Test-BloodPackage capture 3
-          Test-BloodPackage raktar_addresses 44
-          Test-BloodPackage raktar_wire 80
-          Test-BloodPackage raktar_crypto 53
-          Test-BloodPackage raktar_fake_agent 52
-          Test-BloodPackage raktar_provider_acp 306
-          Test-BloodPackage raktar_onboarding 129
+          Test-BloodPackage windows_host 8 $false
+          Test-BloodPackage raktar_onboarding 129 $true
           $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'
-          Test-BloodPackage raktar_provider 119
+          Test-BloodPackage raktar_provider 119 $true
           $report = Get-Content -LiteralPath $env:RAKTAR_PROVIDER_REPORT
           $report
           if ($report -cne 'Passed 496 of 496 approval cases.') { throw 'Incomplete approval suite' }
-          Test-BloodPackage raktar_messages 114
-          Test-BloodPackage raktar_store 67
-          Test-BloodPackage raktar_runtime 79
-          Test-BloodPackage raktar_tool_keys 45
-          Test-BloodPackage raktar_sessions 78
-          Test-BloodPackage raktar_host 63
-          Test-BloodPackage raktar_paths 62
-          Test-BloodPackage raktar_git 62
-          Test-BloodPackage raktar_transport 50
-          Test-BloodPackage raktar_tool_helper 60
-          Test-BloodPackage raktar_launch 44
-          Test-BloodPackage raktar_core 132
-          Test-BloodPackage raktar_queries 77
-          Test-BloodPackage raktar_tools 91
-          Test-BloodPackage raktar_files 59
-          Test-BloodPackage raktar_device 139
-          Test-BloodPackage raktar_client 321
-          Test-BloodPackage raktar_view 238
-          Test-BloodPackage raktar_streams 65
-          Test-BloodPackage raktar_values 45
-          Test-BloodPackage raktar_engine 93
-          Test-BloodPackage raktar_server 41
-      - name: Run native UI tests on Windows
-        working-directory: blood
-        env:
-          BLOOD_UI_FORCE_WARP: "1"
-        run: |
-          ./test-ui.ps1 -Expected @{
-            raktar_ui_base = 114
-            raktar_shell = 124
-            raktar_ui_welcome = 69
-            raktar_ui_sidebar = 95
-            raktar_ui_requests = 105
-            raktar_ui_operations = 101
-            raktar_ui_timeline = 126
-            raktar_ui_files = 85
-            raktar_ui_access = 256
-            raktar_ui_composer = 352
-          }
+          Remove-Item Env:RAKTAR_PROVIDER_REPORT
       - name: Check the tool helper over pipes and loopback HTTP on Windows
+        if: matrix.shard == 'workspace-rest'
         working-directory: blood
         run: |
           $helper = Join-Path $env:RUNNER_TEMP 'raktar-tool-helper.exe'
           blood build raktar_tool_helper.main -o $helper
           if ($LASTEXITCODE -ne 0) { throw 'Tool helper build failed' }
           ./raktar_tool_helper/smoke.ps1 -Binary $helper
-      - name: Build capture on Windows
+      - name: Build and check capture on Windows
+        if: matrix.shard == 'workspace-rest'
         working-directory: blood
-        run: blood build capture.main -o "$env:RUNNER_TEMP\raktar-capture.exe"
-      - name: Check capture on Windows
         run: |
           $capture = Join-Path $env:RUNNER_TEMP 'raktar-capture.exe'
+          blood build capture.main -o $capture
+          if ($LASTEXITCODE -ne 0) { throw 'Capture build failed' }
           function Test-Capture {
             param([string]$Program, [string[]]$Arguments, [int]$TimeoutMs, [string]$Expected)
             $request = @{
@@ -531,3 +665,54 @@ jobs:
             '{"error":{"tag":"process-wait-timeout","message":"process exit timed out"}}'
           Test-Capture $batch @() 5000 `
             '{"error":{"tag":"batch-file-unsupported","message":"batch file is not supported. Use the underlying executable"}}'
+      - name: Build and test the environment server on Windows
+        if: matrix.shard == 'server'
+        working-directory: blood
+        run: |
+          $server = Join-Path $env:RUNNER_TEMP 'raktar-server.exe'
+          blood build raktar_server.main -o $server
+          if ($LASTEXITCODE -ne 0) { throw 'Server build failed' }
+          $env:RAKTAR_SERVER_BIN = $server
+          blood test raktar_server 2>&1 | Tee-Object -Variable lines
+          if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_server' }
+          $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 41) {
+            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 41."
+          }
+      - name: Run native UI tests on Windows
+        if: matrix.shard == 'ui'
+        working-directory: blood
+        env:
+          BLOOD_UI_FORCE_WARP: "1"
+        run: |
+          $expected = @{
+            raktar_ui_base = 114
+            raktar_shell = 124
+            raktar_ui_welcome = 69
+            raktar_ui_sidebar = 95
+            raktar_ui_requests = 105
+            raktar_ui_operations = 101
+            raktar_ui_timeline = 126
+            raktar_ui_files = 85
+            raktar_ui_access = 256
+            raktar_ui_composer = 352
+          }
+          $declared = ($env:UI_PACKAGES -split '\s+' | Where-Object { $_ } | Sort-Object) -join ','
+          $listed = ($expected.Keys | Sort-Object) -join ','
+          if ($declared -cne $listed) { throw "UI_PACKAGES mismatch: $declared vs $listed" }
+          ./test-ui.ps1 -Expected $expected
+
+  blood-windows:
+    needs:
+      - blood-windows-shard
+    if: always() && inputs.test_filter == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all Windows Blood shards succeeded
+        env:
+          SHARD_RESULT: ${{ needs.blood-windows-shard.result }}
+        run: |
+          set -euo pipefail
+          echo "blood-windows-shard=$SHARD_RESULT"
+          test "$SHARD_RESULT" = "success"

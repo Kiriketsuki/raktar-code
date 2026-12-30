@@ -35,12 +35,13 @@ pub fn local_server(config: ServerConfig) -> LocalServer needs { std.sys.Random,
 
 priv fn signed_message(server: LocalServer, now: i64) -> raktar_launch.LocalLaunchMessage
     needs { raktar_launch.Crypto } fails { ShellError } {
-    match try raktar_launch.signed_launch(
-        server.secret, server.config.home, server.binding.host, server.port.to_u64(), now, server.config.policy,
-    ) {
-        .Ok(launch) => launch,
-        .Err(.SigningFailed) => fail .SigningFailed,
-        .Err(_) => fail .Launch,
+    try {
+        raktar_launch.signed_launch(
+            server.secret, server.config.home, server.binding.host, server.port.to_u64(), now, server.config.policy,
+        )?
+    } catch {
+        raktar_launch.LaunchError.SigningFailed => fail ShellError.SigningFailed,
+        _ => fail ShellError.Launch,
     }
 }
 

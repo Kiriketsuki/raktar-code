@@ -2,6 +2,30 @@ namespace raktar_transport
 
 priv const CHUNK_HEAD: str = "POST /v1/commands HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
 
+test "wipe the target, headers and body without changing the next request" {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (client, server) = socket_pair()?
+        defer client.close()
+        defer server.close()
+        let deadline = test_deadline()
+        let head = "POST /v1/commands?pass=test HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test\r\n"
+        for body in ["Content-Length: 4\r\n\r\nfour", "Transfer-Encoding: chunked\r\n\r\n4\r\nfour\r\n0\r\n\r\n"] {
+            client.write_all("$head$body$CARD", deadline)?
+            let request = server.read_request(deadline)?
+            assert request.header("Authorization") == .Some("Bearer test")
+            assert request.target() == "/v1/commands?pass=test"
+            assert std.bytes.eq(request.body(), b"four")
+            let size = request.bytes.len()
+            request.zeroize()
+            assert request.bytes.len() == size && size > 0
+            for byte in request.bytes.view_of() { assert byte == 0 }
+            assert request.header("Authorization").is_none()
+            request.zeroize()
+            assert server.read_request(deadline)?.path() == "/v1/environment/card"
+        }
+    }
+}
+
 test "02 B5 decode chunked bodies at the exact cap and preserve the next request" {
     provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, server) = socket_pair()?

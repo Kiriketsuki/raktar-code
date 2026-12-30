@@ -8,8 +8,10 @@ pub enum UpgradeError {
 
 priv const SWITCH_PREFIX: str = "HTTP/1.1 101"
 priv const NONCE_SIZE: u64 = 16
+priv const UPGRADE_OVERHEAD: u64 = 192
+priv const HEADER_DELIMITERS: u64 = 4
 
-priv fn start_handshake(url: http.Url, headers: [(str, str)], config: http.WsClientConfig)
+priv fn start_handshake(url: http.Url, headers: [(str, str)], config: http.WsClientConfig, mut tx: std.bytes.Bytes)
     -> http.WsClient needs { std.sys.Random } fails { UpgradeError } {
     let host = if url.port == http.default_port(url.scheme) {
         url.host.clone()
@@ -20,23 +22,33 @@ priv fn start_handshake(url: http.Url, headers: [(str, str)], config: http.WsCli
         error => fail .Transport(.Network(std.sys.io_of(error.code, "nonce"))),
     }
     defer std.crypto.Wipe.wipe_in_place(mut raw)
-    if raw.len() != NONCE_SIZE { fail .Transport(.InvalidRequest) }
+    if raw.len() != NONCE_SIZE { fail .Transport(.Network(std.sys.io_of(std.os.EIO, "nonce"))) }
     let nonce: [u8; 16] = [0; 16]
     defer std.crypto.Wipe.wipe_in_place(mut nonce)
     for i in 0..NONCE_SIZE { nonce[i] = raw[i] }
-    try { http.WsClient.connect(host, url.target, nonce, headers, .None, config)? }
+    // Reserve once so a growing request cannot leave credentials in an old allocation.
+    let size = UPGRADE_OVERHEAD + host.len() + url.target.len()
+    for (name, value) in headers { size += name.len() + value.len() + HEADER_DELIMITERS }
+    tx.reserve(size)
+    try { http.WsClient.connect_into(host, url.target, nonce, headers, .None, config, mut tx)? }
     catch { error => fail .Socket(.Protocol(error)) }
+}
+
+priv fn flush_upgrade(mut socket: http.Socket, mut tx: std.bytes.Bytes, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { UpgradeError } {
+    defer tx.zeroize()
+    try { socket.write_all(tx.view_of(), deadline)? } catch {
+        std.sys.IoError { kind, path } => fail .Transport(network_fault(std.sys.io(kind, path))),
+        error => fail .Transport(.Tls(error)),
+    }
 }
 
 // Keep the upgrade parser in charge of a 101, including the accept key and any early frames.
 // Other responses use the ordinary HTTP byte budget, including the bytes already read.
 priv fn read_handshake_prefix(mut socket: http.Socket, mut client: http.WsClient, deadline: u64, cap: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { UpgradeError } {
-    let count = client.tx_view().len
     let bytes = std.bytes.Bytes.new()
     try {
-        socket.write_all(client.tx_view(), deadline)?
-        client.consume_tx(count)
         while bytes.len() < SWITCH_PREFIX.len() {
             let size = SWITCH_PREFIX.len() - bytes.len()
             if socket.read(mut bytes, size, deadline)? == 0 { break }
@@ -56,21 +68,22 @@ priv fn read_handshake_prefix(mut socket: http.Socket, mut client: http.WsClient
     catch { error => fail .Socket(.Protocol(error)) }
 }
 
-pub fn connect_websocket_checked(url: str, headers: [(str, str)], timeout_ms: u64,
-    max_frame: u64 = MAX_FRAME_BYTES, max_reply_bytes: u64 = MAX_REPLY_BYTES) -> WebSocketClient
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+priv fn dial_upgrade(url: http.Url, headers: [(str, str)], move roots: tls.TrustStore, deadline: u64,
+    max_frame: u64, reply_limit: Option<u64> = .None) -> WebSocketClient
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
     fails { UpgradeError } {
-    let deadline = http.read_deadline(std.sys.Clock.now(), timeout_ms)
-    if timeout_ms == 0 || deadline == std.u64.MAX { fail .Transport(.Timeout) }
-    let config = try { dial_config(timeout_ms, max_frame)? } catch { error => fail .Socket(error) }
-    let parsed = try { http.ws_parse_url(url)? } catch { error => fail .Socket(.Protocol(error)) }
-    let client = start_handshake(parsed, headers, config.client)?
-    let socket = try {
-        let roots = client_roots(parsed)?
-        open_socket(parsed, move roots, deadline)?
-    } catch { error => fail .Transport(error) }
-    let cap = std.num.min(MAX_REPLY_BYTES, max_reply_bytes)
-    try { read_handshake_prefix(mut socket, mut client, deadline, cap)? } catch {
+    let cap = std.num.min(MAX_FRAME_BYTES, max_frame)
+    let config = http.WsClientConfig { max_frame_bytes: cap, max_message_bytes: cap }
+    let tx = std.bytes.Bytes.new()
+    errdefer tx.zeroize()
+    let client = start_handshake(url, headers, config, mut tx)?
+    let socket = try { open_socket(url, move roots, deadline)? } catch { error => fail .Transport(error) }
+    try {
+        flush_upgrade(mut socket, mut tx, deadline)?
+        if reply_limit is .Some(limit) {
+            read_handshake_prefix(mut socket, mut client, deadline, std.num.min(MAX_REPLY_BYTES, limit))?
+        }
+    } catch {
         error => {
             socket.close_before(0)
             fail error
@@ -78,5 +91,19 @@ pub fn connect_websocket_checked(url: str, headers: [(str, str)], timeout_ms: u6
     }
     let conn = try { http.WsConn.from_socket(move socket, move client, deadline)? }
         catch { error => fail .Socket(error) }
-    WebSocketClient { connection: .Some(move conn), max_frame: config.client.max_frame_bytes }
+    WebSocketClient { connection: .Some(move conn), max_frame: cap }
+}
+
+pub fn connect_websocket_checked(url: str, headers: [(str, str)], timeout_ms: u64,
+    max_frame: u64 = MAX_FRAME_BYTES, max_reply_bytes: u64 = MAX_REPLY_BYTES,
+    allow_insecure: bool = false) -> WebSocketClient
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { UpgradeError } {
+    let (parsed, deadline) = try { websocket_target(url, timeout_ms, allow_insecure)? } catch {
+        http.WsConnError.Transport(.Timeout {}) => fail .Transport(.Timeout),
+        error => fail .Socket(error),
+    }
+    defer std.text.zeroize(mut parsed.target)
+    let roots = try { client_roots(parsed)? } catch { error => fail .Transport(error) }
+    dial_upgrade(parsed, headers, move roots, deadline, max_frame, .Some(max_reply_bytes))?
 }

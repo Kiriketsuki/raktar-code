@@ -158,11 +158,13 @@ test "the socket uses an escaped pass and signs the address without the pass" {
     provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
         let store = device()
         let socket = upgrade(store, BASE, "a+/= ?#", true, 100, 9000)?
+        assert !socket.allow_insecure
         assert socket.url == "wss://desk.example/v1/socket?pass=a%2B%2F%3D%20%3F%23"
         let target = raktar_crypto.ProofTarget { htm: "GET", htu: "wss://desk.example/v1/socket" }
         let binding = raktar_crypto.ProofBinding.Protected { jkt: store.jwk_thumbprint()?, credential: "a+/= ?#" }
         let _ = raktar_crypto.verify_proof(header(socket.headers, "DPoP"), target, 100, binding)?
         let local = upgrade(store, "http://127.0.0.1:8123", "abc", false, 100, 1000)?
+        assert local.allow_insecure
         assert local.url == "ws://127.0.0.1:8123/v1/socket?pass=abc"
         assert local.headers.is_empty()
     }

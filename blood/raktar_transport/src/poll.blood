@@ -6,6 +6,7 @@ pub fn initial_warnings() -> raktar_addresses.WarningState { raktar_addresses.Wa
 pub fn Request.headers(request: Request) -> Vec<(str, str)> fails { ProtocolError } {
     let bytes = request.bytes.view_span(request.wire.head.headers)
     let .Ok(text) = try std.bytes.to_str(bytes) else { fail .InvalidRequest(BAD_REQUEST) }
+    defer std.text.zeroize(mut text)
     let result: Vec<(str, str)> = []
     for line in text.lines() {
         if line.is_empty() { continue }

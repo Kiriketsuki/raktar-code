@@ -19,6 +19,8 @@ Its only workspace dependency is `raktar_addresses`.
    The secure path completes the TLS 1.3 handshake before it reads HTTP.
 5. Call `read_request(deadline)` and check the route and session.
    Use `write_response` for HTTP or `upgrade` for WebSocket.
+   Call `request.zeroize()` after the last request read or upgrade attempt.
+   It wipes the target, headers and body in place. The caller owns any copies.
    On `PayloadTooLarge`, send HTTP 413 and close the connection.
    Close the connection after a parse error.
 6. Call `next_frame` to read one frame.
@@ -36,6 +38,9 @@ Use `request` and `connect_websocket` with system trust roots.
 Use `request_with_roots` and `connect_websocket_with_roots` for a custom trust store.
 Use `connect_websocket_checked` to read the HTTP status and bounded reply when a server refuses the upgrade.
 It checks the accept key and frame limit on success.
+All three WebSocket calls try IPv4 and IPv6 addresses under one deadline.
+They require WSS by default. Pass `true` for the last argument, `allow_insecure`, only for an approved plain WebSocket route.
+The client wipes the upgrade buffer after the write or on failure.
 Use `post_without_reply` to send a sign out request before local removal.
 It sends one POST and closes the connection. A successful write does not confirm server acceptance.
 HTTPS and WSS verify the host.

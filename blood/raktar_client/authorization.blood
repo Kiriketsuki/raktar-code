@@ -6,6 +6,7 @@ pub struct Upgrade {
     pub url: str
     pub headers: Vec<(str, str)>
     pub timeout_ms: u64
+    pub allow_insecure: bool = false
 }
 
 priv fn percent_component(value: str) -> str {
@@ -73,5 +74,5 @@ priv fn upgrade(store: raktar_device.DeviceStore, base: str, pass: str, remote: 
     let url = "ws${origin[4..]}/v1/socket?pass=${percent_component(pass)}"
     let headers: Vec<(str, str)> = []
     if remote { headers.push(proof(store, "GET", url, now, .Some(pass.clone()))?) }
-    Upgrade { url, headers, timeout_ms }
+    Upgrade { url, headers, timeout_ms, allow_insecure: origin.starts_with("http://") }
 }

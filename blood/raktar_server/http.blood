@@ -156,6 +156,14 @@ priv fn serve_peer(move peer: Peer) needs { Workers } {
     defer { if move signal is .Some(flag) { release_signal(move flag) } }
     let shared = share_opt_signal(signal)
     let reply = route_request(link, request, server.is_tls(), remote, local, move shared)
+    if reply.upgrade {
+        let upgrade: Option<raktar_transport.WebSocket> = try server.upgrade(request, deadline(WRITE_MS))
+        request.zeroize()
+        if move upgrade is .Some(socket) { serve_socket(link, move socket, signal) }
+        if !closed_switch(link.flag) && ask_link(link, .Close).close { return }
+        return
+    }
+    request.zeroize()
     while reply.poll_ms > 0 && !closed_switch(link.flag) {
         let connected = !(server.disconnected(deadline(reply.poll_ms)) ?? true)
         reply = ask_link(link, .Continue(connected))
@@ -164,12 +172,6 @@ priv fn serve_peer(move peer: Peer) needs { Workers } {
     if reply.poll_ms > 0 { return server.close() }
     if reply.read is .Some(plan) {
         reply = provide { LatePreviews(previews.share()) } { host_read(plan, link.variables) }
-    }
-    if reply.upgrade {
-        let upgrade: Option<raktar_transport.WebSocket> = try server.upgrade(request, deadline(WRITE_MS))
-        if move upgrade is .Some(socket) { serve_socket(link, move socket, signal) }
-        if !closed_switch(link.flag) && ask_link(link, .Close).close { return }
-        return
     }
     defer server.close()
     if !reply.close && !send_response(mut server, move reply) { return }

@@ -24,7 +24,7 @@ test "dispatch writes a complete sign out POST without waiting for the reply" {
 
 priv fn checked_refusal(url: str, cap: u64, expected: str) -> bool
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    let result = try connect_websocket_checked(url, [], TEST_TIMEOUT_MS, MAX_FRAME_BYTES, cap)
+    let result = try connect_websocket_checked(url, [], TEST_TIMEOUT_MS, MAX_FRAME_BYTES, cap, true)
     match move result {
         .Err(.Refused(reply)) => reply.status == 401 && std.bytes.eq(reply.body, expected),
         .Err(.Transport(.ReplyTooLarge)) => expected.is_empty(),
@@ -97,7 +97,7 @@ test "a rejected secure upgrade retains a chunked error without losing host veri
 
 priv fn checked_open(url: str) -> bool
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    let .Ok(client) = try connect_websocket_checked(url, [("DPoP", "proof")], TEST_TIMEOUT_MS, 4) else {
+    let .Ok(client) = try connect_websocket_checked(url, [("DPoP", "proof")], TEST_TIMEOUT_MS, 4, MAX_REPLY_BYTES, true) else {
         return false
     }
     defer client.abort()
@@ -127,7 +127,7 @@ test "a successful checked upgrade preserves frame limits and handshake validati
 
 priv fn check_accept_key(url: str) -> bool
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    match try connect_websocket_checked(url, [], TEST_TIMEOUT_MS) {
+    match try connect_websocket_checked(url, [], TEST_TIMEOUT_MS, MAX_FRAME_BYTES, MAX_REPLY_BYTES, true) {
         .Err(.Socket(.Protocol(.BadAcceptKey))) => true,
         .Err(_) => false,
         .Ok(client) => {

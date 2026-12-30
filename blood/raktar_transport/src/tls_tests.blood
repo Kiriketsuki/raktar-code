@@ -4,6 +4,27 @@ priv const HOST: str = "loopback.test"
 priv const WRONG_NAME: str = "other.test"
 priv const DAY_NS: i64 = 86_400_000_000_000
 
+priv layer SeedDraw(size: u64): std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        assert n == SEED_BYTES
+        std.rand.stream_bytes(0, size)
+    }
+}
+
+test "TLS rejects a random draw of the wrong length before it copies the seed" {
+    for size in [0u64, SEED_BYTES - 1, SEED_BYTES + 1] {
+        provide { SeedDraw(size) } {
+            assert (try random_seed()) is .Err(error) && error.code == std.os.EIO
+        }
+    }
+    provide { SeedDraw(SEED_BYTES) } {
+        let seed = random_seed()?
+        defer std.crypto.Wipe.wipe_in_place(mut seed)
+        let expected = std.rand.stream_bytes(0, SEED_BYTES)
+        assert std.bytes.eq(seed, expected.view_of())
+    }
+}
+
 priv layer TestLookup: http.HostLookup {
     fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
         if host != HOST && host != WRONG_NAME { fail .NoAddress { host: host.clone() } }
@@ -12,7 +33,7 @@ priv layer TestLookup: http.HostLookup {
 }
 
 // Each run creates its own CA and certificate. Only the test client trusts this CA.
-priv fn credentials() -> (tls.TlsServer, Vec<u8>) needs { std.sys.Random, std.sys.Clock }
+priv fn credentials(host: str = HOST) -> (tls.TlsServer, Vec<u8>) needs { std.sys.Random, std.sys.Clock }
     fails { tls.CertWriteError, tls.ServerConfigError, std.os.Errno } {
     let now = std.sys.Clock.wall().ns
     let validity = tls.CertValidity {
@@ -29,13 +50,56 @@ priv fn credentials() -> (tls.TlsServer, Vec<u8>) needs { std.sys.Random, std.sy
     let root = tls.cert_ca_p256(tls.CertAuthority {
         common_name: "Loopback test CA", key: ca_key, serial: [1; 16], validity,
     })?
-    let leaf = tls.cert_leaf_p256(HOST, validity, root.view_of(), ca_key, leaf_key, [2; 16])?
+    let leaf = tls.cert_leaf_p256(host, validity, root.view_of(), ca_key, leaf_key, [2; 16])?
     // Route both names to this identity so the client must reject the second name.
     let identity = tls.ServerIdentity {
         chain: [leaf], key: tls.ServerKey.p256(leaf_key)?, names: [HOST, WRONG_NAME],
     }
     let server = tls.TlsServer.from_config(tls.ServerConfig { identities: [identity], alpn: [HTTP_11] })?
     (move server, root)
+}
+
+// The product listener maps loopback names to IPv4. This fixture needs a real IPv6 socket.
+priv fn ipv6_listener() -> Listener needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost_v6(0), std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let port = std.sys.Net.local_port(fd)?
+    Listener { fd, local: std.sys.SocketAddr.localhost_v6(port) }
+}
+
+test "02 B1 WSS verifies an IPv6 loopback literal with system and explicit roots" {
+    provide {
+        std.os.Libc, SocketNames, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live,
+        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, http.LiteralLookup,
+    } {
+        let (identity, root) = credentials("::1")?
+        defer identity.close()
+        std.sys.TlsRoots.Test.set_der([root.clone()])
+        let listener = ipv6_listener()?
+        defer listener.close()
+        let port = listener.local.port()
+        for custom in [false, true] {
+            let explicit = custom
+            scope {
+                let task = fork {
+                    let result = ""
+                    let url = "wss://[::1]:$port/v1/socket?pass=test"
+                    let der: [u8] = if explicit { root.view_of() } else { b"" }
+                    if (try ws_caller(url, true, der)) is .Err(error) { error.show(mut result) }
+                    result
+                }
+                defer {
+                    let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+                    assert result is .Ok("")
+                }
+                wait_for_client(listener)?
+                let peer = accepted_client(listener)?
+                assert peer.local == listener.local && peer.peer.ip() == listener.local.ip()
+                let server = peer.secure(identity, test_deadline())?
+                ws_peer(move server, true, "[::1]:$port")?
+            }
+        }
+    }
 }
 
 test "02 B1 serve WSS after endpoint checks and a TLS 1.3 handshake" {
@@ -53,7 +117,7 @@ test "02 B1 serve WSS after endpoint checks and a TLS 1.3 handshake" {
             let task = fork {
                 let result = ""
                 let url = "wss://$HOST:$port/v1/socket?pass=test"
-                if (try ws_caller(url, true)) is .Err(error) { error.show(mut result) }
+                if (try ws_caller(url, true, b"")) is .Err(error) { error.show(mut result) }
                 result
             }
             defer {
@@ -75,7 +139,7 @@ priv fn refused_ws(port: u16, wrong_name: bool, root: [u8]) -> bool
     if wrong_name && (try roots.insert_der(root)).is_err() { return false }
     let name = if wrong_name { WRONG_NAME } else { HOST }
     let url = "wss://$name:$port/v1/socket"
-    let outcome = try connect_websocket_with_roots(url, [("DPoP", "proof")], TEST_TIMEOUT_MS, roots)
+    let outcome = try connect_websocket_with_roots(url, [("DPoP", "proof")], TEST_TIMEOUT_MS, roots, MAX_FRAME_BYTES, true)
     match move outcome {
         .Ok(client) => {
             client.abort()

@@ -1,0 +1,200 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum UpdatePoint { Before, Between, After }
+
+@derive(Copy, Eq)
+priv struct ReplyPair {
+    first: bool,
+    second: bool,
+    reverse: bool = false,
+}
+
+priv fn reply_pairs() -> Vec<ReplyPair> {
+    let pairs: Vec<ReplyPair> = []
+    for first in [false, true] {
+        for second in [false, true] {
+            pairs.push(ReplyPair { first, second })
+            pairs.push(ReplyPair { first, second, reverse: true })
+        }
+    }
+    pairs
+}
+
+priv fn matrix_answer(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, at: u64, saved: bool, reason: str) {
+    if saved { finish(mut scene, mut app, at, .Saved) }
+    else {
+        finish(mut scene, mut app, at, .Failed(reason.clone()))
+        assert app.screen.notices().len() == 1
+        dismiss_one(mut scene, mut app)
+    }
+}
+
+priv fn pair_server() -> Server {
+    let local = carry_pair()
+    local.agent.lists.arguments = ["old", "last"]
+    local
+}
+
+priv fn changed_pair(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, argument: bool) {
+    let local = app.screen.servers[0].clone()
+    if argument { local.agent.lists.arguments[0] = "external" }
+    else { local.agent.lists.variables[0].value = "external" }
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+}
+
+priv fn newer_sibling(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, argument: bool) {
+    let local = app.screen.servers[0].clone()
+    if argument {
+        let last = local.agent.lists.arguments.len() - 1
+        local.agent.lists.arguments[last] = "outside"
+    } else {
+        let .Some(i) = named_row(local.agent.lists.variables, "LILY") else {
+            assert false
+            return
+        }
+        local.agent.lists.variables[i].value = "outside"
+    }
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+}
+
+priv fn remove_changed_pair(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, argument: bool) -> u64 {
+    app.screen.observe([pair_server()])
+    providers(mut scene, mut app)
+    let id = if argument { app.screen.form.arguments[0].id } else { app.screen.form.variables[0].id }
+    let prefix = if argument { "remove-arg" } else { "remove-var" }
+    activate(mut scene, mut app, "$prefix-0")
+    changed_pair(mut scene, mut app, argument)
+    let form = app.screen.form
+    let position = if argument { draft_index(form.arguments, id) } else { draft_index(form.variables, id) }
+    let .Some(index) = position else {
+        assert false
+        return NO_WRITE
+    }
+    activate(mut scene, mut app, "$prefix-$index")
+    assert app.sent.len() == 2
+    for request in 0..2 {
+        if argument { argument_snapshot(app, request, ["last"]) }
+        else { check_remaining_variable(app, request, "LILY", "cloud") }
+    }
+    id
+}
+
+priv fn removal_state(scene: ui.Scene<SettingsEvent>, app: Fixture, argument: bool, id: u64,
+    settled: bool, saved: bool) {
+    let form = app.screen.form
+    let rows = if argument { form.arguments.clone() } else { form.variables.clone() }
+    let pending = if argument { form.removed_arguments.contains(id) } else { form.removed_variables.contains(id) }
+    let failures = if argument { form.refused_argument_removals.clone() } else { form.refused_removals.clone() }
+    let key = if argument { "argument-error" } else { "variable-error" }
+    assert rows.len() == 1 && draft_index(rows, id) is .None
+    assert pending == (!settled || !saved)
+    if !settled || saved {
+        assert failures.is_empty() && id_of(app, key).is_none()
+        return
+    }
+    assert failures.len() == 1 && failures[0].ticket == app.sent[1].ticket
+    assert failures[0].reason == "New removal refused."
+    assert speaks(scene, app, key, "New removal refused.") && !speaks(scene, app, key, "Old removal refused.")
+}
+
+priv fn removal_return(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, argument: bool, saved: bool) {
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    if argument {
+        if saved { argument_snapshot(app, check, ["outside"]) }
+        else { argument_snapshot(app, check, ["external", "outside"]) }
+    } else {
+        if saved { check_remaining_variable(app, check, "LILY", "outside") }
+        else { saved_with_orchid(app, check, "external", false, "outside") }
+    }
+    finish(mut scene, mut app, check, .Saved)
+}
+
+priv fn removal_versions(argument: bool, pair: ReplyPair, change: UpdatePoint) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let id = remove_changed_pair(mut scene, mut app, argument)
+    if change == .Before { newer_sibling(mut scene, mut app, argument) }
+    for early in [true, false] {
+        if early == pair.reverse { matrix_answer(mut scene, mut app, 1, pair.second, "New removal refused.") }
+        else { matrix_answer(mut scene, mut app, 0, pair.first, "Old removal refused.") }
+        removal_state(scene, app, argument, id, pair.reverse || !early, pair.second)
+        if early && change == .Between { newer_sibling(mut scene, mut app, argument) }
+    }
+    if change == .After { newer_sibling(mut scene, mut app, argument) }
+    removal_state(scene, app, argument, id, true, pair.second)
+    assert app.screen.pending.is_empty()
+    removal_return(mut scene, mut app, argument, pair.second)
+}
+
+priv fn version_orders(argument: bool, reverse: bool) {
+    for pair in reply_pairs() {
+        if pair.reverse != reverse { continue }
+        removal_versions(argument, pair, .Before)
+        removal_versions(argument, pair, .Between)
+        removal_versions(argument, pair, .After)
+    }
+}
+
+test "a second argument removal owns the changed version in forward reply order" {
+    version_orders(true, false)
+}
+
+test "a second argument removal owns the changed version in reverse reply order" {
+    version_orders(true, true)
+}
+
+test "a second variable removal owns the changed version in forward reply order" {
+    version_orders(false, false)
+}
+
+test "a second variable removal owns the changed version in reverse reply order" {
+    version_orders(false, true)
+}
+
+priv fn repeated_removal(argument: bool, pair: ReplyPair) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([pair_server()])
+    providers(mut scene, mut app)
+    let remove = if argument { "remove-arg-0" } else { "remove-var-0" }
+    let edit_key = if argument { "arg-0" } else { "value-0" }
+    activate(mut scene, mut app, remove)
+    submit_field(mut scene, mut app, edit_key, "other")
+    if argument { argument_snapshot(app, 1, ["other"]) }
+    else { check_remaining_variable(app, 1, "LILY", "other") }
+    for early in [true, false] {
+        if early == pair.reverse { matrix_answer(mut scene, mut app, 1, pair.second, "Sibling refused.") }
+        else { matrix_answer(mut scene, mut app, 0, pair.first, "Removal refused.") }
+    }
+    let form = app.screen.form
+    let failures = if argument { form.refused_argument_removals.clone() } else { form.refused_removals.clone() }
+    if !pair.first && !pair.second {
+        assert failures.len() == 1 && failures[0].reason == "Removal refused."
+        assert failures[0].ticket == app.sent[0].ticket
+    } else { assert failures.is_empty() }
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    if argument {
+        if pair.second { argument_snapshot(app, check, ["other"]) }
+        else if pair.first { argument_snapshot(app, check, ["last"]) }
+        else { argument_snapshot(app, check, ["old", "last"]) }
+    } else {
+        if pair.second { check_remaining_variable(app, check, "LILY", "other") }
+        else if pair.first { check_remaining_variable(app, check, "LILY", "cloud") }
+        else { check_carried_pair(app, check, "dawn", "cloud") }
+    }
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "a sibling that repeats a removal keeps the original action distinct from a second Remove" {
+    for pair in reply_pairs() {
+        repeated_removal(true, pair)
+        repeated_removal(false, pair)
+    }
+}

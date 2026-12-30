@@ -4,7 +4,7 @@ namespace raktar_ui_settings
 @derive(Eq)
 priv struct PressTarget {
     key: str = "",
-    visit: u64 = NO_WRITE,
+    generation: u64 = NO_WRITE,
     row_id: u64 = NO_WRITE,
     version: u64 = NO_WRITE,
     selected: bool = false,
@@ -38,15 +38,23 @@ priv fn press_target(s: Settings, row: Row) -> PressTarget {
     let target = PressTarget { key: row.key.clone(), row_id: id, version: pressed_version(s, id) }
     if row.kind is .Toggle(selected) { target.selected = selected }
     match row.action {
-        .Provider(_) | .Check | .Record(_) | .DefaultBinding(_) | .Choose(_) | .Menu => { target.visit = s.visit },
+        .Provider(_) | .Check => {
+            if selected_server(s) is .Some(i) {
+                target.generation = s.profiles[i].since
+                target.detail = server_id(s.servers[i])
+            }
+        },
+        .Record(_) | .DefaultBinding(_) | .Choose(_) | .Menu => { target.generation = s.visit },
         .SaveBinding => {
-            target.visit = s.visit
+            target.generation = s.visit
             target.row_id = s.binding.index
             if s.binding.edit is .Some(edit) { target.detail = edit.rule.chord.clone() }
         },
         .Result(item) => {
-            target.detail = item.anchor.clone()
-            target.visit = s.visit
+            let page = page_key(item.page)
+            let anchor = item.anchor
+            target.detail = "$page/$anchor"
+            target.generation = s.visit
         },
         .Reset => { target.detail = local_id(s) },
         .Confirm => {

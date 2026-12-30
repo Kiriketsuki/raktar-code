@@ -158,8 +158,8 @@ priv fn provider_reply(mut s: Settings, call: Pending, submitted: ProviderSave, 
         if same { confirm_variable_fields(mut s.form, save) }
     }
     if submitted.barrier { settle_switches(mut s, i, call.ticket) }
-    if same && latest && error is .Some(message) && save.part == .Variables {
-        failed_variable_fields(mut s, call.ticket, save, message)
+    if same && error is .Some(message) && save.part == .Variables {
+        failed_variable_fields(mut s, call.ticket, save, message, latest)
     }
     if same && !save.private_rows.is_empty() {
         finish_replacements(mut s.form, save, result is .Saved, s.servers[i].agent, s.profiles[i])

@@ -142,15 +142,17 @@ test "three queued names replace one another without duplicating the stored sour
     finish(mut scene, mut app, check, .Saved)
 }
 
-priv fn pending_split(pair: ReplyPair, change: UpdatePoint) {
+priv fn pending_split(pair: ReplyPair, change: UpdatePoint, enable: bool = false) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
     app.screen.observe([unlocked_first()])
     providers(mut scene, mut app)
     submit_field(mut scene, mut app, "name-0", "DRAFT")
-    let check = begin_provider_check(mut scene, mut app, "acp")
-    if change == .Before { observe_first(mut scene, mut app) }
+    if enable { observe_first(mut scene, mut app) }
+    let check = if enable { next_enable(mut scene, mut app) } else { begin_provider_check(mut scene, mut app, "acp") }
+    if enable { check_first_choice(app, check, "FIRST", "", true, true) }
+    else if change == .Before { observe_first(mut scene, mut app) }
     for early in [true, false] {
         if early == pair.reverse { matrix_answer(mut scene, mut app, check, pair.second, "Check refused.") }
         else { matrix_answer(mut scene, mut app, 0, pair.first, SAFE_FAILURE) }
@@ -185,4 +187,8 @@ test "a separate draft keeps its own name refusal across Check and a competing s
         pending_split(pair, .Between)
         pending_split(pair, .After)
     }
+}
+
+test "Enable cannot settle a pending name that split from a stored value before the full save" {
+    for pair in reply_pairs() { pending_split(pair, .Before, true) }
 }

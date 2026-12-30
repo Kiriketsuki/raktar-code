@@ -8,6 +8,7 @@ priv struct RefusedRemoval {
 }
 
 // A restored row can keep its ID. Only requests after the latest deliberate Remove can settle that action.
+@derive(Copy)
 priv struct RemovalAction {
     id: u64,
     after: u64,

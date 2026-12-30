@@ -182,10 +182,12 @@ priv fn refusal_target(form: ProviderForm, save: ProviderSave, id: u64, edit: Va
     draft_index(form.variables, id)
 }
 
-priv fn failed_variable_fields(mut s: Settings, ticket: u64, save: ProviderSave, message: str) {
+priv fn failed_variable_fields(mut s: Settings, ticket: u64, save: ProviderSave, message: str, current: bool) {
     for (id, edit) in save.variable_edits {
         let .Some(i) = refusal_target(s.form, save, id, edit, ticket) else { continue }
         let row = s.form.variables[i]
+        // A newer save of the stored source cannot confirm the name on its separate draft.
+        if !current && row.name_source != id { continue }
         let failed = refused_fields(row, edit.fields, ticket)
         let latest = row.ticket == ticket
         let owns = owns_field(failed, ticket)

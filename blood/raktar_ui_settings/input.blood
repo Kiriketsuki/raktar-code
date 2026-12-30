@@ -2,6 +2,7 @@ namespace raktar_ui_settings
 
 priv struct Pointer {
     down: bool = false,
+    released: bool = false,
     outside: bool = false,
     revision: u64 = 0,
     suppress: bool = false,
@@ -14,10 +15,17 @@ priv struct Pointer {
     submitted_path: Option<str> = .None,
 }
 
-priv fn pressed_control<Msg>(mut s: Settings, scene: ui.Scene<Msg>, x: f32, y: f32) {
+priv fn inside_stop<Msg>(scene: ui.Scene<Msg>, stop: Stop, x: f32, y: f32) -> bool {
+    if stop.area.is_none() { return true }
+    scene.rect_of(viewport(stop.area)) is .Some(view) && contains_point(view, x, y)
+}
+
+priv fn pressed_control<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id, x: f32, y: f32) {
+    let notice = over_notice(s, scene, root, x, y)
     for stop in s.focus.stops {
+        if notice && stop.key != "reset-notice" { continue }
         let .Some(rect) = scene.rect_of(stop.id) else { continue }
-        if !contains_point(rect, x, y) || !in_view(scene, stop) { continue }
+        if !contains_point(rect, x, y) || !in_view(scene, stop) || !inside_stop(scene, stop, x, y) { continue }
         let .Some(row) = press_row(s, stop.key) else { continue }
         if row.kind is .Field(field) {
             s.pointer.field = .Some(field)
@@ -51,16 +59,24 @@ priv fn contains_point(rect: ui.Rect, x: f32, y: f32) -> bool {
     x >= rect.x && y >= rect.y && x < rect.right() && y < rect.bottom()
 }
 
+priv fn over_notice<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id, x: f32, y: f32) -> bool {
+    for notice in s.notices() {
+        if scene.rect_of(notice_area(root).child(notice.id)) is .Some(rect) && contains_point(rect, x, y) {
+            return true
+        }
+    }
+    false
+}
+
 priv fn Settings.outside<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id, x: f32, y: f32) -> bool {
     if y < WINDOW_STRIP || !s.modal.open { return false }
     let .Some(panel) = scene.rect_of(panel_id(root)) else { return false }
-    if contains_point(panel, x, y) { return false }
-    for notice in s.notices() {
-        if scene.rect_of(notice_area(root).child(notice.id)) is .Some(rect) && contains_point(rect, x, y) {
-            return false
-        }
-    }
-    true
+    !contains_point(panel, x, y) && !over_notice(s, scene, root, x, y)
+}
+
+priv fn release_inside<Msg>(held: Pointer, stops: Vec<Stop>, scene: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    let .Some(i) = focus_index(stops, held.control) else { return false }
+    contains_point(held.bounds, x, y) && inside_stop(scene, stops[i], x, y)
 }
 
 priv fn key_name(key: ui.KeyIn) -> str {
@@ -151,7 +167,7 @@ priv fn Settings.composition<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: u
 pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id, input: ui.Input,
     repeat: bool = false) -> Option<SettingsEvent> {
     s.pointer.suppress = false
-    if input is .Cancel { s.pointer = Pointer {} }
+    if input is .Cancel || s.pointer.released { s.pointer = Pointer {} }
     if !s.blocks_background() { return .None }
     if s.composition(scene, root, input) { return .Some(.Ignore) }
     if input is .Down { .. } | .Focus { .. } | .Activate { .. } { relabel_input(mut s, scene, root, input) }
@@ -164,12 +180,20 @@ pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.I
         let outside = s.outside(scene, root, x, y)
         s.pointer = Pointer { down: true, outside, revision: s.revision }
         if outside { return .Some(.Ignore) }
-        pressed_control(mut s, scene, x, y)
+        pressed_control(mut s, scene, root, x, y)
     }
     if input is .Up { x, y } && s.pointer.down {
         let outside = s.pointer.outside
         let raw = s.pointer.control.is_none() && s.pointer.revision != s.revision
         let stale = s.pointer.moved || raw || press_moved(s, scene, root)
+        if !stale && !s.pointer.control.is_none() {
+            if release_inside(s.pointer, s.focus.stops, scene, x, y) {
+                s.pointer.down = false
+                s.pointer.released = true
+                return .None
+            }
+            stale = true
+        }
         s.pointer = Pointer { suppress: stale }
         if outside {
             if !s.pointer.suppress && s.outside(scene, root, x, y) && !s.confirming() {

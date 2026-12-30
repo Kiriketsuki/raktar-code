@@ -177,6 +177,13 @@ priv fn Focus.choose<Msg>(mut f: Focus, scene: ui.Scene<Msg>, stops: Vec<Stop>) 
 }
 
 pub fn Settings.focus_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    // A new notice can intercept Up. Only a release that the scene did not deliver still needs activation.
+    if s.pointer.released {
+        let id = s.pointer.control
+        let valid = !s.pointer.moved && !press_moved(s, scene, root)
+        s.pointer = Pointer {}
+        if valid { return .Some(.Activate { id }) }
+    }
     if !s.blocks_background() {
         if !s.focus.returning { return .None }
         s.focus.returning = false

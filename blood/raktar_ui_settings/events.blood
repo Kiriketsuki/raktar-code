@@ -81,7 +81,12 @@ pub fn Settings.handle(mut s: Settings, move event: SettingsEvent) -> Vec<Reques
         return out
     }
     if event is .Press { key, revision } {
-        if !s.pointer.suppress && s.revision == revision { s.activate(key, mut out) }
+        if s.pointer.suppress || s.revision != revision { return out }
+        if s.pointer.released {
+            if key != s.pointer.target.key { return out }
+            s.pointer = Pointer {}
+        }
+        s.activate(key, mut out)
         return out
     }
     if !s.blocks_background() { return out }

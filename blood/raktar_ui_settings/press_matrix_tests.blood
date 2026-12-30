@@ -35,8 +35,10 @@ priv fn refusal_on_down(argument: bool, key: str, compact: bool) {
     let (x, y) = if key == "close" { center(scene, id_of(app, key)) }
         else { press_at_top(mut scene, mut app, key) }
     if key == "close" { deliver(mut scene, mut app, .Down { x, y }) }
+    assert app.screen.pointer.control == id_of(app, key)
     finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
     assert app.screen.form.arguments.len() == 1 && app.screen.form.variables.len() == 2
+    assert !app.screen.pointer.moved && !press_moved(app.screen, scene, root())
     same_release(mut scene, mut app, key, x, y)
     assert app.screen.notices().len() == 1
     dismiss_one(mut scene, mut app)
@@ -69,6 +71,43 @@ test "Close survives a reply that retires a variable or argument between Down an
     for argument in [true, false] {
         refusal_on_down(argument, "close", false)
         refusal_on_down(argument, "close", true)
+    }
+}
+
+test "a press that starts on a notice cannot reach Close when the notice goes away" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    let check = begin_provider_check(mut scene, mut app, "acp")
+    finish(mut scene, mut app, check, .Failed(SAFE_FAILURE))
+    let id = app.screen.notices()[0].id
+    let notice = scene.rect_of(notice_area(root()).child(id)).unwrap_or(ui.Rect.zero())
+    let (x, y) = center(scene, id_of(app, "close"))
+    assert contains_point(notice, x, y)
+    deliver(mut scene, mut app, .Down { x, y })
+    dismiss_one(mut scene, mut app)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.screen.modal.open && app.sent.len() == 1
+    click(mut scene, mut app, "close")
+    assert !app.screen.modal.open && app.sent.len() == 2 && app.sent[1].intent == .CloseSettings
+}
+
+test "a refusal during a press cannot close settings when the release misses Close" {
+    for argument in [false, true] {
+        let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+        defer scene.close()
+        let app = fixture(true)
+        erase_live_addition(mut scene, mut app, argument, false)
+        let (x, y) = center(scene, id_of(app, "close"))
+        deliver(mut scene, mut app, .Down { x, y })
+        finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+        let (other_x, other_y) = center(scene, viewport(page_area(root())))
+        deliver(mut scene, mut app, .Up { x: other_x, y: other_y })
+        assert app.screen.modal.open && app.sent.len() == 1
+        dismiss_one(mut scene, mut app)
+        click(mut scene, mut app, "close")
+        assert !app.screen.modal.open && app.sent.len() == 2 && app.sent[1].intent == .CloseSettings
     }
 }
 
@@ -165,6 +204,26 @@ test "a stationary shortcut Save survives a reply from the previous page with th
         finish(mut scene, mut app, 1, .Saved)
         assert speaks(scene, app, "binding-0", "ctrl+j")
     }
+}
+
+test "a stationary Check keeps its provider when a read only form refreshes" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.catalog.environment.scopes = .Some(["state-read", "state-operate"])
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    assert speaks(scene, app, "enabled", "dimmed")
+    let (x, y) = press_at_top(mut scene, mut app, "check")
+    local.agent.checked_at = .Some(120)
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    same_release(mut scene, mut app, "check", x, y)
+    assert app.sent.len() == 1 && app.sent[0].intent is .Dispatch(command) &&
+        command.body is .RequestProviderCheck { provider_id: .Some(id) } && id == "acp"
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.screen.pending.is_empty()
 }
 
 test "a reply cannot revive a moved target or a later row at the same position" {

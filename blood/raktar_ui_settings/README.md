@@ -78,6 +78,9 @@ If you undo all waiting changes, the form sends no request.
 
 If the server refuses a name, plain value or Sensitive change, the form keeps that edit for retry.
 The other fields still receive server updates.
+An Enable or argument save can confirm a variable edit from an earlier request.
+The form clears only the edits that the server confirmed.
+If a retry fails, the form keeps each remaining edit and masks sensitive values.
 If you reverse the refused change while a name is invalid, the next correction saves only the remaining edits.
 
 The screen trims variable names with the same Unicode rules as the server.
@@ -124,7 +127,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 532 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 558 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

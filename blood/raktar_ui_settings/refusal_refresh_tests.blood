@@ -55,7 +55,13 @@ priv fn leave_variable(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, how
     }
 }
 
-priv fn maple_request(app: Fixture, index: u64, sibling: bool, name: str = "MAPLE", value: str = "external-Y") {
+priv fn enabled_request(app: Fixture, index: u64, enabled: bool) {
+    assert app.sent.len() > index && provider_config(app, index).body is .SaveProviderConfig { config } &&
+        config.enabled == enabled
+}
+
+priv fn maple_request(app: Fixture, index: u64, sibling: bool, name: str = "MAPLE", value: str = "external-Y",
+    birch_value: str = "local-X") {
     assert app.sent.len() == index + 1
     let .SaveProviderConfig { config } = provider_config(app, index).body else {
         assert false
@@ -66,7 +72,7 @@ priv fn maple_request(app: Fixture, index: u64, sibling: bool, name: str = "MAPL
     for row in config.variables {
         assert !row.sensitive && !row.redacted
         if row.name == "BIRCH" {
-            assert !birch && row.value == .Some("local-X")
+            assert !birch && row.value == .Some(birch_value.clone())
             birch = true
         } else {
             assert !maple && row.name == name && row.value == .Some(value.clone())
@@ -77,12 +83,13 @@ priv fn maple_request(app: Fixture, index: u64, sibling: bool, name: str = "MAPL
 }
 
 priv fn check_maple_reopen(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, sibling: bool,
-    name: str = "MAPLE", value: str = "external-Y") {
+    name: str = "MAPLE", value: str = "external-Y", enabled: bool = false) {
     revisit(mut scene, mut app, .Window)
     let index = app.sent.len()
     focus(mut scene, mut app, "enabled")
     press(mut scene, mut app, .Space)
     maple_request(app, index, sibling, name, value)
+    enabled_request(app, index, enabled)
 }
 
 priv fn reverse_while_blocked(field: RefusedEdit, how: LeaveVariable, sibling: bool, compact: bool, earlier: bool) {

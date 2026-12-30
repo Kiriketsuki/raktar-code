@@ -14,6 +14,7 @@ priv struct ProviderSave {
     variables: SentRows = SentRows {},
     private_rows: Vec<u64> = [],
     changed_flags: Vec<u64> = [],
+    variable_edits: Vec<VariableEdit> = [],
     held: Vec<u64> = [],
 }
 
@@ -71,10 +72,6 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         if form.pristine == .Some(i) { continue }
         let row = form.variables[i]
         if defer_write && !row.dirty { continue }
-        if row.sensitivity_changed {
-            save.changed_flags.push(row.id)
-            save.barrier = true
-        }
         let item = form.lists.variables[i].clone()
         item.name = provider_text(item.name)
         if row.replacement != NO_WRITE || (row.refused && !row.dirty) {
@@ -86,9 +83,8 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
                 let .Some(at) = row_at(profile.variables, row.id) else { continue }
                 item = agent.lists.variables[at].clone()
             }
-        } else if item.sensitive && !item.redacted && !item.value.is_empty() {
-            save.private_rows.push(row.id)
-            save.barrier = true
+        } else {
+            record_variable_edit(mut save, row, item, agent, profile, ticket)
         }
         sent.ids.push(row.id)
         items.push(move item)
@@ -117,7 +113,7 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
         let id = form.variables[i].id
         if !save.variables.ids.contains(id) || save.held.contains(id) { continue }
         if row_at(save.variables.carried, id) is .Some(_) { continue }
-        form.variables[i].failed_fields = VariableDelta {}
+        form.variables[i].retrying = has_field_tickets(form.variables[i].failed_fields)
         form.variables[i].name_changed = false
         form.variables[i].value_changed = false
         form.variables[i].sensitivity_changed = false
@@ -138,6 +134,8 @@ priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool,
         if !saved {
             if form.relabel == .Some(i) || form.variables[i].reference { continue }
             form.variables[i].replacement = NO_WRITE
+            // Only an earlier plain draft can survive a failed change to Sensitive.
+            if form.variables[i].failed_fields.value != NO_WRITE { continue }
             form.lists.variables[i].value = if at is .Some(j) { agent.lists.variables[j].value.clone() }
                 else { "" }
             continue
@@ -195,9 +193,9 @@ priv fn blocked_changes(mut s: Settings) -> bool {
         let row = s.form.variables[i]
         if !row.dirty { continue }
         let delta = variable_delta(s, view, row.id, .Some(i))
-        let name = delta.name && !row.failed_fields.name
-        let value = delta.value && !row.failed_fields.value
-        let flag = delta.sensitive && !row.failed_fields.sensitive
+        let name = delta.name && row.failed_fields.name == NO_WRITE
+        let value = delta.value && row.failed_fields.value == NO_WRITE
+        let flag = delta.sensitive && row.failed_fields.sensitive == NO_WRITE
         s.form.variables[i].name_changed = delta.presence || name
         s.form.variables[i].value_changed = delta.presence || value
         s.form.variables[i].sensitivity_changed = row.sensitivity_changed && (delta.presence || delta.sensitive)

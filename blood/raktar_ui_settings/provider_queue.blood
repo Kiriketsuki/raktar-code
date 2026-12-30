@@ -92,6 +92,7 @@ priv fn rebase_variables(mut save: ProviderSave, edit: ProviderSave, current: Ag
     save.lists.variables = move lists.variables
     let held: Vec<u64> = []
     save.changed_flags = edit.changed_flags.clone()
+    save.variable_edits = edit.variable_edits.clone()
     for row in profile.variables {
         if edit.held.contains(row.id) { held.push(row.id) }
         else if edit.variables.ids.contains(row.id) {

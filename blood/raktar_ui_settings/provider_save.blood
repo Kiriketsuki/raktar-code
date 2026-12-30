@@ -81,8 +81,8 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         // An adjacent name or flag can still use a saved replacement until focus leaves it.
         let adjacent = form.relabel_saved && form.relabel == .Some(i)
         // A queued edit follows earlier changes to the stored mark. Check its reference at dispatch.
-        if !defer_write && row_at(profile.variables, row.id) is .Some(j) && agent.lists.variables[j].redacted &&
-            agent.lists.variables[j] != item && !may_replace_stored(item, row.origin) {
+        if !defer_write && row_at(profile.variables, row.id) is .Some(j) &&
+            needs_replacement(agent.lists.variables[j], item, row.origin) {
             held.push(row.id)
             item = agent.lists.variables[j].clone()
         } else if !defer_write && (locked_ticket(row) != NO_WRITE || adjacent ||

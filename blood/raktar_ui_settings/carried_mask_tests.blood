@@ -136,7 +136,23 @@ priv fn check_delimited_notice(mut app: Fixture, reason: str, quoted: bool) {
     else { assert notices[0].copy is .Reason(text) && text == reason }
     let lines = app.screen.announcements()
     assert lines.len() == 1 && lines[0].contains(message)
-    if quoted { assert !lines[0].contains(reason) }
+    if quoted && !PRIVATE_REFUSAL.contains(reason) { assert !lines[0].contains(reason) }
+}
+
+priv fn exact_list_warning(scene: ui.Scene<SettingsEvent>, app: Fixture, expected: str) {
+    let label = "The app could not save the variables. $expected"
+    assert variable_error(app.screen.form) == .Some(expected.clone())
+    assert speaks(scene, app, "variable-error", "The app could not save the variables.")
+    if expected == PRIVATE_REFUSAL || expected == SAFE_FAILURE {
+        assert speaks(scene, app, "variable-error", expected)
+    }
+    for row in page_rows(app.screen) {
+        if row.key == "variable-error" {
+            assert row.label == label
+            return
+        }
+    }
+    assert false
 }
 
 priv fn match_warning(value: str, reason: str, quoted: bool, early: bool, queued: bool) {
@@ -148,7 +164,7 @@ priv fn match_warning(value: str, reason: str, quoted: bool, early: bool, queued
     submit_field(mut scene, mut app, "value-0", value)
     if early {
         finish(mut scene, mut app, 0, .Failed(reason.clone()))
-        assert speaks(scene, app, "variable-error", reason)
+        exact_list_warning(scene, app, reason)
     }
     if queued { set_maple_flag(mut scene, mut app, 1) }
     set_maple_flag(mut scene, mut app, 0)
@@ -156,10 +172,9 @@ priv fn match_warning(value: str, reason: str, quoted: bool, early: bool, queued
     if !early { finish(mut scene, mut app, 0, .Failed(reason.clone())) }
     check_delimited_notice(mut app, reason, quoted)
     let expected = if quoted { PRIVATE_REFUSAL } else { reason.clone() }
-    assert speaks(scene, app, "variable-error", expected)
-    if quoted { assert !speaks(scene, app, "variable-error", reason) }
+    exact_list_warning(scene, app, expected)
     dismiss_one(mut scene, mut app)
-    assert speaks(scene, app, "variable-error", expected)
+    exact_list_warning(scene, app, expected)
 }
 
 priv fn warning_orders(value: str, reason: str, quoted: bool) {

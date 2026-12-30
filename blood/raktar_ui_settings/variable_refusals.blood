@@ -26,9 +26,23 @@ priv fn submitted_edit(save: ProviderSave, id: u64) -> VariableEdit {
     VariableEdit {}
 }
 
-priv fn may_replace_stored(item: raktar_view.VariableField, origin: ValueOrigin) -> bool {
-    // The user can explicitly clear a replacement while the switch is off.
-    !item.redacted && origin == .Replacement
+priv fn needs_replacement(confirmed: raktar_view.VariableField, item: raktar_view.VariableField,
+    origin: ValueOrigin) -> bool {
+    // Users can explicitly clear a replacement while the switch is off.
+    if !confirmed.redacted || confirmed == item { return false }
+    item.redacted || origin != .Replacement
+}
+
+priv fn guarded_variables(agent: Agent, profile: ProfileRevision, edit: ProviderSave) -> Vec<u64> {
+    let guarded: Vec<u64> = []
+    for i in 0..edit.variables.ids.len() {
+        let id = edit.variables.ids[i]
+        if edit.held.contains(id) { continue }
+        let .Some(j) = row_at(profile.variables, id) else { continue }
+        let origin = submitted_edit(edit, id).origin
+        if needs_replacement(agent.lists.variables[j], edit.lists.variables[i], origin) { guarded.push(id) }
+    }
+    guarded
 }
 
 priv fn retains_refused_value(row: RowDraft) -> bool {

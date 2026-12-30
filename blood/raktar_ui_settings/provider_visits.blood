@@ -67,8 +67,15 @@ priv fn project_queue(mut view: ProviderSnapshot, s: Settings, target: str, argu
         if queued.target != target || queued.ticket <= view.profile.latest_seq { continue }
         let edit = queued.edit
         if edit.provider_id != view.agent.provider_id || edit.sent_rev < view.profile.since { continue }
-        if edit.part == .Variables { project_variables(mut view, edit, .Project) }
-        else if queued.ticket <= argument_limit {
+        if edit.part == .Variables {
+            let guarded = guarded_variables(view.agent, view.profile, edit)
+            if guarded.is_empty() { project_variables(mut view, edit, .Project) }
+            else {
+                let allowed = edit.clone()
+                for id in guarded { allowed.held.push(id) }
+                project_variables(mut view, allowed, .Project)
+            }
+        } else if queued.ticket <= argument_limit {
             if edit.part == .Arguments {
                 apply_arguments(mut view.agent.lists, mut view.profile, queued.ticket, edit)
             } else { project_scalar(mut view.agent, edit) }

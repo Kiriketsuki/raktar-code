@@ -37,6 +37,15 @@ priv fn update_text(mut form: ProviderForm, agent: Agent, part: Part) {
     if active && !selection_matches(form) { end_edit(mut form) }
 }
 
+// A private replacement can authorize a later edit in this visit. A projection cannot clear its stored mark.
+priv fn keep_references(mut form: ProviderForm, agent: Agent, profile: ProfileRevision) {
+    for row in mut form.variables {
+        if row.origin != .Replacement { continue }
+        let .Some(i) = row_at(profile.variables, row.id) else { continue }
+        row.reference = agent.lists.variables[i].redacted
+    }
+}
+
 priv fn reconcile_form(mut s: Settings, index: u64) {
     let view = visit_snapshot(s, index, s.form.prior_ticket)
     s.form.prior_switches = prior_switches(s, index, view, s.form.prior_ticket)
@@ -47,6 +56,7 @@ priv fn reconcile_form(mut s: Settings, index: u64) {
     let editing = editing_part(s.form)
     let changed = field_changed(s.form)
     refresh_lists(mut s, view)
+    keep_references(mut s.form, s.servers[index].agent, s.profiles[index])
     if editing is .Some(.Arguments) | .Some(.Variables) && !changed && !selection_matches(s.form) {
         end_edit(mut s.form)
     }
@@ -84,7 +94,8 @@ priv fn reply_rows(profile: ProfileRevision, submitted: ProviderSave) -> Provide
     let save = submitted.clone()
     if save.variables.ticket == NO_WRITE { return save }
     for id in save.variables.ids {
-        if save.held.contains(id) { continue }
+        // A carried field can settle an earlier warning even when the server now holds newer text.
+        if save.held.contains(id) || row_at(save.variables.carried, id) is .Some(_) { continue }
         if !row_is_current(profile.variables, profile.retired, save.variables, save.sent_rev, id) {
             save.held.push(id)
         }

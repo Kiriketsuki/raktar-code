@@ -201,15 +201,12 @@ priv fn resolve_switches(mut item: DeferredWrite, agent: Agent, profile: Profile
 // A first value can become private while another visit edits the previously unlocked row.
 priv fn protect_references(mut s: Settings, at: u64, mut edit: ProviderSave) -> bool {
     if edit.part != .Variables { return true }
-    for i in 0..edit.variables.ids.len() {
-        let id = edit.variables.ids[i]
+    let guarded = guarded_variables(s.servers[at].agent, s.profiles[at], edit)
+    for id in guarded {
+        let .Some(i) = submitted_index(edit.variables.ids, id) else { continue }
         let .Some(j) = row_at(s.profiles[at].variables, id) else { continue }
-        let confirmed = s.servers[at].agent.lists.variables[j]
-        let item = edit.lists.variables[i]
-        let origin = submitted_edit(edit, id).origin
-        if !confirmed.redacted || edit.held.contains(id) || may_replace_stored(item, origin) { continue }
-        let name = item.name.clone()
-        if name == confirmed.name {
+        let name = edit.lists.variables[i].name.clone()
+        if name == s.servers[at].agent.lists.variables[j].name {
             edit.held.push(id)
             show_error(mut s, "Enter a replacement before changing a stored value.")
             continue

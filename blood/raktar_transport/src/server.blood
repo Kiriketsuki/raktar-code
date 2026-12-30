@@ -44,10 +44,15 @@ pub struct Request {
     priv bytes: std.bytes.Bytes,
 }
 
-/// Wipe the request in place so its parsed spans stay within the buffer.
+/// Clear the parsed spans because the wipe also resets the buffer length.
 pub fn Request.zeroize(mut request: Request) {
-    let size = request.bytes.len()
-    std.mem.volatile_zero(mut request.bytes.slice_mut(0, size))
+    request.bytes.zeroize()
+    let empty = std.bytes.Span { off: 0, len: 0 }
+    let head = http.RequestHead {
+        method: request.wire.head.method, target: empty, path_len: 0, minor: 0,
+        headers: empty, header_count: 0, content_length: 0, chunked: false, keep_alive: false,
+    }
+    request.wire = http.WireRequest { head, body: empty }
 }
 
 pub fn Request.method(request: Request) -> http.Method { request.wire.head.method }

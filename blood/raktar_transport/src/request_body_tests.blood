@@ -15,11 +15,12 @@ test "wipe the target, headers and body without changing the next request" {
             assert request.header("Authorization") == .Some("Bearer test")
             assert request.target() == "/v1/commands?pass=test"
             assert std.bytes.eq(request.body(), b"four")
-            let size = request.bytes.len()
+            assert !request.bytes.is_empty()
             request.zeroize()
-            assert request.bytes.len() == size && size > 0
-            for byte in request.bytes.view_of() { assert byte == 0 }
+            assert request.bytes.is_empty() && request.body().is_empty()
+            assert request.target().is_empty() && request.path().is_empty()
             assert request.header("Authorization").is_none()
+            assert request.headers()?.is_empty()
             request.zeroize()
             assert server.read_request(deadline)?.path() == "/v1/environment/card"
         }

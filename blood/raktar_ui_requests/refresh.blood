@@ -3,23 +3,45 @@ namespace raktar_ui_requests
 priv struct Projection {
     priv rows: Vec<RequestRow> = [],
     priv pending: Vec<raktar_view.ApprovalInput> = [],
+    priv row_index: Map<str, u64> = Map.new<str, u64>(),
+    priv pending_index: Map<str, u64> = Map.new<str, u64>(),
+    priv ended: Set<str> = Set.new<str>(),
+}
+
+priv struct ProjectIndex {
+    priv requests: Map<str, u64>,
+    priv accepted: Map<str, RowState>,
+    priv answering: Set<str>,
+    priv busy: Set<str>,
+}
+
+priv fn build_index(state: Requests, src: RequestSource, move accepted: Map<str, RowState>) -> ProjectIndex {
+    let answering = Set.new<str>()
+    for id in src.answering { let _ = answering.insert(id.clone()) }
+    let busy = Set.new<str>()
+    for flight in state.flights {
+        if flight.thread == src.timeline.key { let _ = busy.insert(flight.id.clone()) }
+    }
+    ProjectIndex {
+        requests: request_index(src),
+        accepted: move accepted,
+        answering: move answering,
+        busy: move busy,
+    }
 }
 
 priv fn unchanged(state: Requests, input: raktar_view.ApprovalInput) -> bool {
-    for previous in state.pending {
-        if previous.request.request_id == input.request.request_id {
-            return previous.request == input.request && previous.body == input.body &&
-                previous.answering == input.answering && previous.visible == input.visible
-        }
-    }
-    false
+    let .Some(at) = state.pending_index.lookup(input.request.request_id) else { return false }
+    let previous = state.pending[at]
+    previous.request == input.request && previous.body == input.body &&
+        previous.answering == input.answering && previous.visible == input.visible
 }
 
-priv fn retain_row(mut state: Requests, move row: RequestRow, same: bool) -> RequestRow {
-    for previous in state.rows {
-        if previous.id != row.id || previous.item_id != row.item_id { continue }
-        if same && previous.state == row.state && previous.actions == row.actions &&
-            previous.detail == row.detail && previous.reason == row.reason {
+priv fn retain_row(mut state: Requests, move row: RequestRow, prev_at: Option<u64>, same: bool) -> RequestRow {
+    if prev_at is .Some(at) {
+        let previous = state.rows[at]
+        if same && previous.item_id == row.item_id && previous.state == row.state &&
+            previous.actions == row.actions && previous.detail == row.detail && previous.reason == row.reason {
             row.revision = previous.revision
             row.detail_scroll = previous.detail_scroll
             row.reason_scroll = previous.reason_scroll
@@ -31,42 +53,52 @@ priv fn retain_row(mut state: Requests, move row: RequestRow, same: bool) -> Req
     move row
 }
 
-priv fn busy(state: Requests, key: raktar_view.ThreadKey, id: str) -> bool {
-    state.flights.any({ flight => flight.thread == key && flight.id == id })
+priv fn push_row(mut out: Projection, move row: RequestRow) {
+    if row.state != .Waiting { let _ = out.ended.insert(row.id.clone()) }
+    out.row_index.insert(row.id.clone(), out.rows.len())
+    out.rows.push(move row)
 }
 
-priv fn project_item(mut state: Requests, src: RequestSource, i: u64, id: str,
+priv fn project_item(mut state: Requests, src: RequestSource, index: ProjectIndex, i: u64, id: str,
     typing: raktar_view.ApprovalTyping, mut out: Projection) {
+    let prev_at = state.row_index.lookup(id)
     let status = activity_state(src, i)
     if status != .Waiting {
-        let row = activity_row(src, i, id, status)
-        out.rows.push(retain_row(mut state, move row, true))
+        let row = activity_row(mut state, src, i, id, status, prev_at)
+        push_row(mut out, retain_row(mut state, move row, prev_at, true))
         return
     }
-    let .Some(input) = matching(src, i, id) else { return }
-    let result = resolved(state, input)
+    let .Some(input) = matching_indexed(src, index.requests, i, id) else { return }
+    let result = resolved_indexed(index.accepted, input)
     if result != .Waiting {
-        let row = activity_row(src, i, id, result)
-        out.rows.push(retain_row(mut state, move row, true))
+        let row = activity_row(mut state, src, i, id, result, prev_at)
+        push_row(mut out, retain_row(mut state, move row, prev_at, true))
         return
     }
-    let showing = state.rows.any({ row => row.id == id && row.state == .Waiting })
+    let showing = prev_at is .Some(at) && state.rows[at].state == .Waiting
     input.visible = typing.show(showing)
-    input.answering = src.answering.contains(id) || busy(state, src.timeline.key, id)
+    input.answering = index.answering.contains(id) || index.busy.contains(id)
     if input.visible {
         let same = unchanged(state, input)
-        let row = pending_row(src, i, input)
-        out.rows.push(retain_row(mut state, move row, same))
+        let row = pending_row(mut state, src, i, input, prev_at)
+        push_row(mut out, retain_row(mut state, move row, prev_at, same))
     }
+    out.pending_index.insert(input.request.request_id.clone(), out.pending.len())
     out.pending.push(move input)
 }
 
 priv fn retain_receipts(mut state: Requests, src: RequestSource) {
+    if state.accepted.is_empty() { return }
+    let pending_ids = Set.new<str>()
+    let thread_id = src.timeline.key.thread_id
+    for record in src.timeline.requests {
+        if record.thread_id == thread_id && record.status == .Pending {
+            let _ = pending_ids.insert(record.request_id.clone())
+        }
+    }
     let kept: Vec<Flight> = []
     for receipt in state.accepted {
-        if receipt.thread != src.timeline.key || src.timeline.requests.any({ record =>
-            record.thread_id == receipt.thread.thread_id && record.request_id == receipt.id && record.status == .Pending
-        }) {
+        if receipt.thread != src.timeline.key || pending_ids.contains(receipt.id) {
             kept.push(receipt.clone())
         }
     }
@@ -78,10 +110,13 @@ priv fn project(mut state: Requests, src: RequestSource, revealing: bool) {
         state.rows = []
         state.pending = []
         state.painted = []
+        state.row_index = Map.new<str, u64>()
+        state.pending_index = Map.new<str, u64>()
         state.scroll = .None
         state.thread = .Some(src.timeline.key.clone())
     }
     let out = Projection {}
+    let index = build_index(state, src, accepted_index(state))
     if valid_source(src) {
         let typing = raktar_view.ApprovalTyping {
             focused: src.focused, changed_at: src.changed_at, now: src.timeline.now, sending: revealing,
@@ -90,12 +125,14 @@ priv fn project(mut state: Requests, src: RequestSource, revealing: bool) {
         for i in activity_order(src) {
             let .Some(id) = src.timeline.items[i].body.request_id else { continue }
             if !valid_id(id) || !seen.insert(id.clone()) { continue }
-            project_item(mut state, src, i, id, typing, mut out)
+            project_item(mut state, src, index, i, id, typing, mut out)
         }
     }
     state.rows = move out.rows
     state.pending = move out.pending
-    state.summary = pending_summary(state, src)
+    state.row_index = move out.row_index
+    state.pending_index = move out.pending_index
+    state.summary = pending_summary(src, index.accepted, out.ended)
 }
 
 pub fn Requests.refresh(mut state: Requests, src: RequestSource) {

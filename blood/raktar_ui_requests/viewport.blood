@@ -12,8 +12,15 @@ priv struct Run {
 }
 
 priv struct TextBlock {
-    priv text: str,
-    priv runs: Vec<Run>,
+    priv text: str = "",
+    priv runs: Vec<Run> = [],
+}
+
+priv struct TextLayout {
+    priv block: TextBlock = TextBlock {},
+    priv ready: bool = false,
+    priv columns: u64 = 0,
+    priv lines: Vec<ui.tokens.TextLine> = [],
 }
 
 priv fn block(safe: raktar_view.SafeText) -> TextBlock {
@@ -35,11 +42,50 @@ priv fn block(safe: raktar_view.SafeText) -> TextBlock {
     TextBlock { text: std.text.join(pieces, ""), runs: move runs }
 }
 
+priv fn build_layout(safe: raktar_view.SafeText) -> TextLayout {
+    TextLayout { block: block(safe), ready: true }
+}
+
+priv fn area_spec(width: f32, advance: f32) -> raktar_ui_base.AreaSpec {
+    let step = std.f32.max(1.0, ui.nonneg_f32(advance))
+    let room = std.f32.max(step, width - raktar_ui_base.SCROLLBAR_WIDTH - GAP)
+    raktar_ui_base.AreaSpec { width: room, advance: step, line_height: LINE_HEIGHT }
+}
+
+priv fn line_columns(width: f32, advance: f32) -> u64 {
+    let spec = area_spec(width, advance)
+    let inner = ui.nonneg_f32(spec.width - 2.0 * raktar_ui_base.SPACE_MEDIUM)
+    std.f32.clamp(std.f32.floor(inner / spec.advance), 1.0, 1_000_000.0).to_u64()
+}
+
+priv fn wrap_layout(mut layout: TextLayout, width: f32, advance: f32, columns: u64) {
+    layout.lines = area_spec(width, advance).lines(layout.block.text)
+    layout.columns = columns
+}
+
+priv fn ensure_wrapped(mut layout: TextLayout, width: f32, advance: f32, mut splits: u64) {
+    if !layout.ready || width <= 0.0 || advance < 1.0 { return }
+    let columns = line_columns(width, advance)
+    if layout.columns == columns { return }
+    wrap_layout(mut layout, width, advance, columns)
+    splits += 1
+}
+
 @derive(Copy)
 priv struct Line {
     priv start: u64,
     priv end: u64,
     priv index: u64,
+}
+
+priv fn first_run(runs: Vec<Run>, at: u64) -> u64 {
+    let low = 0u64
+    let high = runs.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if runs[mid].end <= at { low = mid + 1 } else { high = mid }
+    }
+    low
 }
 
 priv fn paint_line<Msg>(mut v: ui.View<Msg>, data: TextBlock, line: Line, p: raktar_ui_base.Palette) {
@@ -48,10 +94,10 @@ priv fn paint_line<Msg>(mut v: ui.View<Msg>, data: TextBlock, line: Line, p: rak
     let marker = v.style(ui.Style {
         font, color: .Some(raktar_ui_base.color(p.warning)), bg: .Some(raktar_ui_base.color(p.selected)),
     })
+    let begin = first_run(data.runs, line.start)
     v.row("line-${line.index}", ui.Box { h: .Fixed(LINE_HEIGHT) }) { mut v =>
-        for i in 0..data.runs.len() {
+        for i in begin..data.runs.len() {
             let run = data.runs[i]
-            if run.end <= line.start { continue }
             if run.start >= line.end { break }
             let start = std.num.max(run.start, line.start)
             let end = std.num.min(run.end, line.end)
@@ -61,15 +107,25 @@ priv fn paint_line<Msg>(mut v: ui.View<Msg>, data: TextBlock, line: Line, p: rak
     }
 }
 
-// Reserve the full height but spend scene nodes only on lines that intersect the viewport.
-priv fn text_box<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, safe: raktar_view.SafeText, width: f32,
-    metrics: raktar_ui_base.ScrollMetrics, p: raktar_ui_base.Palette, send: fn(RequestEvent) -> Msg) {
-    let data = block(safe)
-    let font = raktar_ui_base.font(.Code)
-    let advance = std.f32.max(1.0, v.measure_text("M", font))
-    let room = std.f32.max(advance, width - raktar_ui_base.SCROLLBAR_WIDTH - GAP)
-    let spec = raktar_ui_base.AreaSpec { width: room, advance, line_height: LINE_HEIGHT }
-    let lines = spec.lines(data.text)
+priv fn paint_scrolled<Msg: std.Storable>(mut v: ui.View<Msg>, data: TextBlock,
+    lines: Vec<ui.tokens.TextLine>, height: f32, cap: f32, metrics: raktar_ui_base.ScrollMetrics,
+    p: raktar_ui_base.Palette, send: fn(RequestEvent) -> Msg) {
+    raktar_ui_base.scrollable(mut v, "scroll", "Scroll request text", metrics, p, |r| send(.Scroll(r)), |mut v| {
+        let offset = std.f32.min(metrics.offset, height - cap)
+        let first = (offset / LINE_HEIGHT).to_u64()
+        let end = std.num.min(lines.len(), first + (cap / LINE_HEIGHT).to_u64() + 1)
+        if first > 0 { v.spacer("before", .Fill, .Fixed(first.to_f32() * LINE_HEIGHT)) }
+        for i in first..end {
+            let line = Line { start: lines[i].start, end: lines[i].end, index: i }
+            paint_line(mut v, data, line, p)
+        }
+        if end < lines.len() { v.spacer("after", .Fill, .Fixed((lines.len() - end).to_f32() * LINE_HEIGHT)) }
+    })
+}
+
+priv fn paint_text_box<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, data: TextBlock,
+    lines: Vec<ui.tokens.TextLine>, metrics: raktar_ui_base.ScrollMetrics,
+    p: raktar_ui_base.Palette, send: fn(RequestEvent) -> Msg, probe: Option<f32>) {
     let height = lines.len().to_f32() * LINE_HEIGHT
     let cap = raktar_view.APPROVAL_DETAIL_HEIGHT.to_f32()
     let style = v.style(ui.Style {
@@ -77,23 +133,33 @@ priv fn text_box<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, safe: raktar_
     })
     v.col(key, ui.Box { style, h: .Fixed(std.f32.min(height, cap)) }) { mut v =>
         if height > cap {
-            raktar_ui_base.scrollable(mut v, "scroll", "Scroll request text", metrics, p, |r| send(.Scroll(r)), |mut v| {
-                let offset = std.f32.min(metrics.offset, height - cap)
-                let first = (offset / LINE_HEIGHT).to_u64()
-                let end = std.num.min(lines.len(), first + (cap / LINE_HEIGHT).to_u64() + 1)
-                if first > 0 { v.spacer("before", .Fill, .Fixed(first.to_f32() * LINE_HEIGHT)) }
-                for i in first..end {
-                    let line = Line { start: lines[i].start, end: lines[i].end, index: i }
-                    paint_line(mut v, data, line, p)
-                }
-                if end < lines.len() { v.spacer("after", .Fill, .Fixed((lines.len() - end).to_f32() * LINE_HEIGHT)) }
-            })
+            paint_scrolled(mut v, data, lines, height, cap, metrics, p, send)
         } else {
             for i in 0..lines.len() {
                 let line = Line { start: lines[i].start, end: lines[i].end, index: i }
                 paint_line(mut v, data, line, p)
             }
         }
+        if probe is .Some(step) { v.spacer("metrics", .Fixed(step), .Fixed(0.0)) }
     }
     if height > cap { label(mut v, "$key-hint", SCROLL_HINT, p.muted, .Caption) }
+}
+
+// Reserve the full height but spend scene nodes only on lines that intersect the viewport.
+priv fn text_box<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, safe: raktar_view.SafeText,
+    layout: TextLayout, width: f32, advance: f32, metrics: raktar_ui_base.ScrollMetrics,
+    p: raktar_ui_base.Palette, send: fn(RequestEvent) -> Msg) {
+    let columns = line_columns(width, advance)
+    if layout.ready && layout.columns == columns {
+        paint_text_box(mut v, key, layout.block, layout.lines, metrics, p, send, .None)
+        return
+    }
+    if layout.ready {
+        let lines = area_spec(width, advance).lines(layout.block.text)
+        paint_text_box(mut v, key, layout.block, lines, metrics, p, send, .Some(advance))
+        return
+    }
+    let data = block(safe)
+    let lines = area_spec(width, advance).lines(data.text)
+    paint_text_box(mut v, key, data, lines, metrics, p, send, .Some(advance))
 }

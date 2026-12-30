@@ -2,6 +2,7 @@ namespace raktar_ui_requests
 
 pub struct SendPlan {
     priv initial: raktar_view.ApprovalContext,
+    priv candidates: Set<str>,
     priv permitted: bool,
     priv known: Set<str>,
 }
@@ -11,6 +12,7 @@ priv enum StopReason { Left, Permission, Busy, New, Changed, Unavailable }
 
 priv struct Batch {
     priv initial: raktar_view.ApprovalContext,
+    priv candidates: Set<str>,
     priv known: Set<str>,
     priv declines: raktar_view.DeclineState,
     priv ticket: u64,
@@ -43,8 +45,14 @@ priv fn can_send(src: RequestSource) -> bool {
     valid_source(src) && src.machine.has_scope(raktar_view.STATE_OPERATE)
 }
 
-priv fn candidate(initial: raktar_view.ApprovalContext, id: str) -> bool {
-    initial.requests.any({ item => item.request.request_id == id && item.visible && item.request.answer_state == .Live })
+priv fn candidate_ids(initial: raktar_view.ApprovalContext) -> Set<str> {
+    let ids = Set.new<str>()
+    for item in initial.requests {
+        if item.visible && item.request.answer_state == .Live {
+            let _ = ids.insert(item.request.request_id.clone())
+        }
+    }
+    move ids
 }
 
 priv fn known_requests(src: RequestSource) -> Set<str> {
@@ -57,20 +65,20 @@ priv fn known_requests(src: RequestSource) -> Set<str> {
     ids
 }
 
-priv fn decline_context(state: Requests, src: RequestSource, initial: raktar_view.ApprovalContext,
+priv fn decline_context(state: Requests, src: RequestSource, candidates: Set<str>,
     known: Set<str>) -> raktar_view.ApprovalContext {
     // An older page can add a row for a known request. Only painted targets and new records matter here.
     let requests: Vec<raktar_view.ApprovalInput> = []
     for item in state.pending {
         let id = item.request.request_id
-        if known.contains(id) && !candidate(initial, id) { continue }
+        if known.contains(id) && !candidates.contains(id) { continue }
         requests.push(item.clone())
     }
     raktar_view.ApprovalContext { thread: src.timeline.key.clone(), text: src.draft.clone(), requests: move requests }
 }
 
-priv fn check_changes(initial: raktar_view.ApprovalContext, known: Set<str>, state: Requests,
-    src: RequestSource, active: str) -> Option<StopReason> {
+priv fn check_changes(initial: raktar_view.ApprovalContext, candidates: Set<str>, known: Set<str>,
+    state: Requests, src: RequestSource, active: str) -> Option<StopReason> {
     if src.timeline.key != initial.thread { return .Some(.Left) }
     if !can_send(src) { return .Some(.Permission) }
     if src.draft != initial.text { return .Some(.Changed) }
@@ -79,19 +87,20 @@ priv fn check_changes(initial: raktar_view.ApprovalContext, known: Set<str>, sta
         if valid_id(record.request_id) && !known.contains(record.request_id) { return .Some(.New) }
     }
     for id in src.answering {
-        if candidate(initial, id) { return .Some(.Busy) }
+        if candidates.contains(id) { return .Some(.Busy) }
     }
     for item in state.pending {
         let id = item.request.request_id
-        if id != active && item.answering && candidate(initial, id) { return .Some(.Busy) }
+        if id != active && item.answering && candidates.contains(id) { return .Some(.Busy) }
     }
+    let accepted = accepted_index(state)
     for item in initial.requests {
         let id = item.request.request_id
         if !item.visible || item.request.answer_state != .Live || id == active { continue }
-        if answered(state, id) is .Some(_) { continue }
-        if !state.pending.any({ now => now.request == item.request && now.body == item.body }) {
-            return .Some(.Unavailable)
-        }
+        if accepted.lookup(id) is .Some(_) { continue }
+        let .Some(at) = state.pending_index.lookup(id) else { return .Some(.Unavailable) }
+        let now = state.pending[at]
+        if now.request != item.request || now.body != item.body { return .Some(.Unavailable) }
     }
     .None
 }
@@ -104,12 +113,12 @@ priv fn observe_batch(mut state: Requests, src: RequestSource) {
         return
     }
     if batch.stop is .Some(_) { return }
-    let reason = check_changes(batch.initial, batch.known, state, src, batch.active)
+    let reason = check_changes(batch.initial, batch.candidates, batch.known, state, src, batch.active)
     if reason is .Some(_) { state.batch = .Some(Batch { stop: move reason, ..batch.clone() }) }
 }
 
 priv fn follow_plan(mut state: Requests, src: RequestSource, move initial: raktar_view.ApprovalContext,
-    move known: Set<str>, move declines: raktar_view.DeclineState) -> Option<RequestEffect> {
+    move candidates: Set<str>, move known: Set<str>, move declines: raktar_view.DeclineState) -> Option<RequestEffect> {
     match declines {
         .Send { thread, text } => return .Some(.Send { thread: thread.clone(), text: text.clone() }),
         .LeftThread => return .None,
@@ -119,11 +128,14 @@ priv fn follow_plan(mut state: Requests, src: RequestSource, move initial: rakta
     let .Some(command) = declines.command() else { return interrupted(.Unavailable) }
     let .AnswerRequest { request_id, decision: .Decline, .. } = command.body else { return interrupted(.Unavailable) }
     let id = request_id.clone()
-    if !candidate(initial, id) || command_for(state, src, id, .Decline) != .Some(command.clone()) {
+    if !candidates.contains(id) || command_for(state, src, id, .Decline) != .Some(command.clone()) {
         return interrupted(.Unavailable)
     }
     let (ticket, effect) = dispatch(mut state, src, id, .Decline, move command)
-    state.batch = .Some(Batch { initial: move initial, known: move known, declines: move declines, active: id, ticket })
+    state.batch = .Some(Batch {
+        initial: move initial, candidates: move candidates, known: move known,
+        declines: move declines, active: id, ticket,
+    })
     .Some(move effect)
 }
 
@@ -134,9 +146,9 @@ priv fn continue_send(mut state: Requests, src: RequestSource, flight: Flight, f
     if batch.stop is .Some(.Left) { return .None }
     if failure is .Some(reason) { return answer_error(reason, flight.ticket) }
     if batch.stop is .Some(reason) { return interrupted(reason) }
-    let current = decline_context(state, src, batch.initial, batch.known)
+    let current = decline_context(state, src, batch.candidates, batch.known)
     let next = batch.declines.reply(flight.id, .None, current)
-    follow_plan(mut state, src, move batch.initial, move batch.known, move next)
+    follow_plan(mut state, src, move batch.initial, move batch.candidates, move batch.known, move next)
 }
 
 priv fn displayed(state: Requests, src: RequestSource) -> Vec<raktar_view.ApprovalInput> {
@@ -149,8 +161,12 @@ pub fn Requests.prepare(mut state: Requests, src: RequestSource) -> SendPlan {
     let initial = raktar_view.ApprovalContext {
         thread: src.timeline.key.clone(), text: src.draft.clone(), requests: displayed(state, src),
     }
+    let candidates = candidate_ids(initial)
     state.refresh(src)
-    SendPlan { initial: move initial, permitted: can_send(src), known: known_requests(src) }
+    SendPlan {
+        initial: move initial, candidates: move candidates,
+        permitted: can_send(src), known: known_requests(src),
+    }
 }
 
 pub fn Requests.start(mut state: Requests, src: RequestSource, move plan: SendPlan) -> Option<RequestEffect> {
@@ -167,12 +183,12 @@ pub fn Requests.start(mut state: Requests, src: RequestSource, move plan: SendPl
     // Only the start releases the hold. Later arrivals use the current edit time.
     let same_thread = plan.initial.thread == src.timeline.key
     project(mut state, src, same_thread)
-    if same_thread && check_changes(plan.initial, plan.known, state, src, "") is .Some(reason) {
+    if same_thread && check_changes(plan.initial, plan.candidates, plan.known, state, src, "") is .Some(reason) {
         return interrupted(reason)
     }
-    let current = decline_context(state, src, plan.initial, plan.known)
+    let current = decline_context(state, src, plan.candidates, plan.known)
     let declines = raktar_view.DeclinePlan.new(plan.initial).start(current)
-    follow_plan(mut state, src, move plan.initial, move plan.known, move declines)
+    follow_plan(mut state, src, move plan.initial, move plan.candidates, move plan.known, move declines)
 }
 
 pub fn Requests.send(mut state: Requests, src: RequestSource) -> Option<RequestEffect> {

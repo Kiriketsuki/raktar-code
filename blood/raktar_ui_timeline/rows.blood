@@ -211,7 +211,28 @@ priv fn prune_row_state(mut state: Timeline, rows: Vec<Row>, live: Map<str, u64>
     }
 }
 
+priv fn finish_project_rows(mut state: Timeline, src: TimelineSource, move rows: Vec<Row>,
+    move live: Map<str, u64>, move reset_changed: Set<str>, move senders: Set<str>,
+    has_thread_link: bool, has_agent: bool, move current_titles: Option<Vec<CatalogTitle>>, parses: u64) {
+    if state.selection is .Some(active) && !rows.any({ row => row.revision == active.revision }) {
+        state.selection = .None
+    }
+    prune_row_state(mut state, rows, live, reset_changed)
+    state.windows = src.machine.windows
+    state.catalog_titles = if has_thread_link {
+        if current_titles is .Some(_) { move current_titles } else { .Some(catalog_titles(src.timeline.catalogs)) }
+    } else { .None }
+    state.markdown_parses = state.markdown_parses.wrapping_add(parses)
+    state.senders = move senders
+    state.rows = move rows
+    state.stream_cache.invalidate()
+    state.full_projections = state.full_projections.wrapping_add(1)
+    state.rows_projected = state.rows_projected.wrapping_add(state.rows.len())
+    save_projection_guard(mut state, src, has_thread_link, has_agent)
+}
+
 priv fn project_rows(mut state: Timeline, src: TimelineSource, snapshot_reset: bool) {
+    if try_guard_skip(mut state, src, snapshot_reset) { return }
     let all = raktar_view.timeline(src.timeline)
     let items = index_items(src)
     let replies = final_replies(all)
@@ -227,8 +248,10 @@ priv fn project_rows(mut state: Timeline, src: TimelineSource, snapshot_reset: b
     let live = Map.new<str, u64>()
     let reset_changed = Set.new<str>()
     let has_thread_link = false
+    let has_agent = false
     for i in 0..all.rows.len() {
         let record = all.rows[i]
+        if record.kind is .Message(message) && message.agent.is_some() { has_agent = true }
         if !record.shows(state.memory.open_folds) { continue }
         let previous = prior.lookup(row_id(record))
         let final = record.run_id.is_empty() || replies.lookup(record.run_id) == .Some(i)
@@ -247,15 +270,6 @@ priv fn project_rows(mut state: Timeline, src: TimelineSource, snapshot_reset: b
         live.insert(row.id.clone(), rows.len())
         rows.push(move row)
     }
-    if state.selection is .Some(active) && !rows.any({ row => row.revision == active.revision }) {
-        state.selection = .None
-    }
-    prune_row_state(mut state, rows, live, reset_changed)
-    state.windows = src.machine.windows
-    state.catalog_titles = if has_thread_link {
-        if current_titles is .Some(_) { move current_titles } else { .Some(catalog_titles(src.timeline.catalogs)) }
-    } else { .None }
-    state.markdown_parses = state.markdown_parses.wrapping_add(ctx.parses)
-    state.senders = move senders
-    state.rows = move rows
+    finish_project_rows(mut state, src, move rows, move live, move reset_changed, move senders,
+        has_thread_link, has_agent, move current_titles, ctx.parses)
 }

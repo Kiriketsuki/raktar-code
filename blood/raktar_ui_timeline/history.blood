@@ -111,22 +111,47 @@ pub fn Timeline.prepend(mut state: Timeline, mut src: TimelineSource, page: rakt
     true
 }
 
+priv fn is_stream_target(src: TimelineSource, i: u64) -> bool {
+    let item = src.timeline.items[i]
+    let assistant = item.item_type is .Message && item.body.role is .Some(.Assistant) &&
+        item.body.streaming == .Some(true)
+    assistant || (item.item_type is .Reasoning && item.status is .Running)
+}
+
+priv fn find_stream_item(state: Timeline, src: TimelineSource, chunk: raktar_view.TextChunk,
+    guard_ok: bool) -> Option<u64> {
+    if state.stream_cache.active_offset() is .Some(entry) &&
+        entry.thread_id == chunk.thread_id && entry.item_id == chunk.item_id &&
+        entry.index < src.timeline.items.len() && src.timeline.items[entry.index].item_id == chunk.item_id {
+        return .Some(entry.index)
+    }
+    if guard_ok && state.item_by_id.lookup_str(chunk.item_id) is .Some(idx) &&
+        idx < src.timeline.items.len() && src.timeline.items[idx].item_id == chunk.item_id {
+        return .Some(idx)
+    }
+    for i in 0..src.timeline.items.len() {
+        if src.timeline.items[i].item_id == chunk.item_id { return .Some(i) }
+    }
+    .None
+}
+
 pub fn Timeline.stream(mut state: Timeline, mut src: TimelineSource,
     chunk: raktar_view.TextChunk) -> Option<raktar_view.ViewIntent> {
     if !current(state, src) || src.timeline.key.thread_id != chunk.thread_id || state.syncing { return .None }
-    for i in 0..src.timeline.items.len() {
-        let item = src.timeline.items[i]
-        if item.item_id != chunk.item_id { continue }
-        let assistant = item.item_type is .Message && item.body.role is .Some(.Assistant) &&
-            item.body.streaming == .Some(true)
-        if !assistant && !(item.item_type is .Reasoning && item.status is .Running) { break }
-        if raktar_view.apply_chunk(item, chunk) is .Applied(updated) {
-            src.timeline.items[i] = updated.clone()
-            state.refresh(src)
-            return .None
+    let guard_ok = guard_matches(state, src)
+    if !guard_ok { state.stream_cache.invalidate() }
+    if find_stream_item(state, src, chunk, guard_ok) is .Some(i) {
+        if src.timeline.items[i].thread_id == chunk.thread_id && is_stream_target(src, i) {
+            if state.stream_cache.apply_chunk(mut src.timeline.items, chunk) is .Applied(index) {
+                if guard_ok && try_stream_fast_path(mut state, src, index, chunk.text) {
+                    return .None
+                }
+                state.refresh(src)
+                return .None
+            }
         }
-        break
     }
+    state.stream_cache.invalidate()
     state.sync_start = src.timeline.now
     state.syncing = true
     .Some(.RefreshThread(src.timeline.key.clone()))

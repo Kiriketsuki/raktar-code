@@ -52,7 +52,11 @@ priv fn status<Msg>(mut v: ui.View<Msg>, state: RowState, p: raktar_ui_base.Pale
     label(mut v, "state", name, ink, .Caption)
 }
 
-pub fn request_row<Msg: std.Storable>(mut v: ui.View<Msg>, row: RequestRow, width: f32,
+priv fn code_advance<Msg>(mut v: ui.View<Msg>) -> f32 {
+    std.f32.max(1.0, ui.nonneg_f32(v.measure_text("M", raktar_ui_base.font(.Code))))
+}
+
+priv fn draw_row<Msg: std.Storable>(mut v: ui.View<Msg>, row: RequestRow, width: f32, advance: f32,
     p: raktar_ui_base.Palette, send: fn(RequestEvent) -> Msg) {
     let waiting = row.state == .Waiting
     let bg = if waiting { p.panel } else { p.canvas }
@@ -63,20 +67,27 @@ pub fn request_row<Msg: std.Storable>(mut v: ui.View<Msg>, row: RequestRow, widt
     v.col(row.key(), box) { mut v =>
         label(mut v, "kind", row.kind, p.text, .Heading)
         status(mut v, row.state, p)
-        text_box(mut v, "detail", row.detail, room, row.detail_scroll, p, send)
+        text_box(mut v, "detail", row.detail, row.detail_layout, room, advance, row.detail_scroll, p, send)
         if row.paths_unknown { label(mut v, "paths", UNKNOWN_PATHS, p.warning) }
         if !row.reason.spans.is_empty() {
             label(mut v, "reason-label", "Reason", p.muted, .Caption)
-            text_box(mut v, "reason", row.reason, room, row.reason_scroll, p, send)
+            text_box(mut v, "reason", row.reason, row.reason_layout, room, advance, row.reason_scroll, p, send)
         }
         actions(mut v, row, room, p, send)
     }
 }
 
+pub fn request_row<Msg: std.Storable>(mut v: ui.View<Msg>, row: RequestRow, width: f32,
+    p: raktar_ui_base.Palette, send: fn(RequestEvent) -> Msg) {
+    let advance = code_advance(mut v)
+    draw_row(mut v, row, width, advance, p, send)
+}
+
 pub fn requests<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Requests, width: f32,
     p: raktar_ui_base.Palette, send: fn(RequestEvent) -> Msg) {
     let size = ui.nonneg_f32(width)
+    let advance = code_advance(mut v)
     v.col(key, ui.Box { gap: GAP, w: .Fixed(size) }) { mut v =>
-        for row in state.rows { request_row(mut v, row, size, p, send) }
+        for row in state.rows { draw_row(mut v, row, size, advance, p, send) }
     }
 }

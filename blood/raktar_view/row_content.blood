@@ -100,7 +100,7 @@ pub fn tool_state(item: raktar_messages.ActivityItemRecord, declined: bool) -> T
     .Running
 }
 
-priv fn thought_heading(text: str) -> str {
+pub fn thought_heading(text: str) -> str {
     let line = first_line(text)
     if line.starts_with("#") {
         let i: u64 = 0

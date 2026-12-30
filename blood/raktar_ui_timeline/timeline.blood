@@ -94,11 +94,16 @@ pub struct Timeline {
     priv presented: Option<str> = .None,
     priv visits: Vec<Visit> = [],
     priv senders: Set<str> = Set.new<str>(),
+    priv senders_rev: u64 = 0,
     priv expanded: Set<str> = Set.new<str>(),
     priv unwrapped: Set<BlockKey> = Set.new<BlockKey>(),
     priv pans: Map<BlockKey, f32> = Map.new<BlockKey, f32>(),
     priv layout_state_rev: Map<str, u64> = Map.new<str, u64>(),
     priv layouts: Map<str, CachedLayout> = Map.new<str, CachedLayout>(),
+    priv guard: Option<ProjectionGuard> = .None,
+    priv item_by_id: Map<str, u64> = Map.new<str, u64>(),
+    priv row_by_item: Map<str, u64> = Map.new<str, u64>(),
+    priv stream_cache: raktar_view.StreamCache = raktar_view.StreamCache.new(),
     priv now: i64 = 0,
     priv active: bool = false,
     priv windows: bool = false,
@@ -111,6 +116,10 @@ pub struct Timeline {
     priv catalog_titles: Option<Vec<CatalogTitle>> = .None,
     priv markdown_parses: u64 = 0,
     priv layout_computes: u64 = 0,
+    priv full_projections: u64 = 0,
+    priv rows_projected: u64 = 0,
+    priv stream_fast_hits: u64 = 0,
+    priv guard_skips: u64 = 0,
 }
 
 pub fn Timeline.new() -> Timeline { Timeline {} }
@@ -148,6 +157,8 @@ pub fn Timeline.leave(mut state: Timeline) {
         cache: move state.cache, visits: move state.visits, serial: state.serial,
         rename_ticket: state.rename_ticket, epoch: state.epoch.wrapping_add(1),
         markdown_parses: state.markdown_parses, layout_computes: state.layout_computes,
+        full_projections: state.full_projections, rows_projected: state.rows_projected,
+        stream_fast_hits: state.stream_fast_hits, guard_skips: state.guard_skips,
     }
     next.view.cancel = state.view.cancel || !state.view.pressed.is_none()
     next.view.recover = if state.view.focused.is_none() { state.view.recover } else { state.view.focused }
@@ -197,14 +208,8 @@ priv fn update_header(mut state: Timeline, src: TimelineSource) {
     state.composing = src.composing
 }
 
-pub fn Timeline.refresh(mut state: Timeline, src: TimelineSource) {
-    if !src.available || src.machine.environment_id != src.timeline.key.environment_id {
-        state.leave()
-        return
-    }
-    if state.key is .None || state.key is .Some(key) && key != src.timeline.key { enter(mut state, src.timeline.key) }
+priv fn apply_header_and_clock(mut state: Timeline, src: TimelineSource, snapshot_reset: bool) {
     update_header(mut state, src)
-    let snapshot_reset = state.generation != src.generation
     if snapshot_reset || state.older != src.older {
         state.epoch = serial(mut state)
         state.history = raktar_view.HistoryState.snapshot(src.older, src.generation)
@@ -216,6 +221,16 @@ pub fn Timeline.refresh(mut state: Timeline, src: TimelineSource) {
     state.generation = src.generation
     state.now = src.timeline.now
     update_sync_note(mut state)
+}
+
+pub fn Timeline.refresh(mut state: Timeline, src: TimelineSource) {
+    if !src.available || src.machine.environment_id != src.timeline.key.environment_id {
+        state.leave()
+        return
+    }
+    if state.key is .None || state.key is .Some(key) && key != src.timeline.key { enter(mut state, src.timeline.key) }
+    let snapshot_reset = state.generation != src.generation
+    apply_header_and_clock(mut state, src, snapshot_reset)
     update_run(mut state, src.timeline)
     project_rows(mut state, src, snapshot_reset)
 }
@@ -240,6 +255,7 @@ pub fn Timeline.toggle_sender(mut state: Timeline, src: TimelineSource, id: str)
     for row in state.rows {
         if row.id == id && row.record.kind is .Message(message) && message.agent.is_some() {
             switch_id(mut state.senders, id)
+            state.senders_rev = state.senders_rev.wrapping_add(1)
             break
         }
     }

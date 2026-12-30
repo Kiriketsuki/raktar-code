@@ -28,6 +28,12 @@ pub struct RequestRow {
     priv revision: u64 = 0,
     priv detail_scroll: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
     priv reason_scroll: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    priv detail_layout: TextLayout = TextLayout {},
+    priv reason_layout: TextLayout = TextLayout {},
+    priv detail_raw: str = "",
+    priv reason_raw: str = "",
+    priv raw_ready: bool = false,
+    priv last_width: f32 = 0.0,
 }
 
 pub struct WaitSummary {
@@ -59,6 +65,8 @@ pub struct Requests {
     priv thread: Option<raktar_view.ThreadKey> = .None,
     priv pending: Vec<raktar_view.ApprovalInput> = [],
     priv painted: Vec<raktar_view.ApprovalInput> = [],
+    priv row_index: Map<str, u64> = Map.new<str, u64>(),
+    priv pending_index: Map<str, u64> = Map.new<str, u64>(),
     priv summary: Option<WaitSummary> = .None,
     priv flights: Vec<Flight> = [],
     priv accepted: Vec<Flight> = [],
@@ -66,6 +74,10 @@ pub struct Requests {
     priv next: u64 = 0,
     priv scroll: Option<raktar_ui_base.ScrollRequest> = .None,
     priv focus: CardFocus = CardFocus {},
+    priv last_advance: f32 = 0.0,
+    priv last_width: f32 = 0.0,
+    priv block_formats: u64 = 0,
+    priv line_splits: u64 = 0,
 }
 
 pub fn Requests.new() -> Requests { Requests {} }
@@ -110,13 +122,13 @@ pub fn Requests.warn(state: Requests) -> bool {
 pub fn Requests.waiting(state: Requests) -> Option<WaitSummary> { state.summary.clone() }
 
 // Snapshots include all request records but only one page of activity.
-priv fn pending_summary(state: Requests, src: RequestSource) -> Option<WaitSummary> {
+priv fn pending_summary(src: RequestSource, accepted: Map<str, RowState>, ended: Set<str>) -> Option<WaitSummary> {
     if !valid_source(src) { return .None }
     let result: Option<WaitSummary> = .None
     for request in src.timeline.requests {
         if request.thread_id != src.timeline.key.thread_id || request.status != .Pending { continue }
-        if !valid_id(request.request_id) || answered(state, request.request_id) is .Some(_) { continue }
-        if state.rows.any({ row => row.id == request.request_id && row.state != .Waiting }) { continue }
+        if !valid_id(request.request_id) || accepted.lookup(request.request_id) is .Some(_) { continue }
+        if ended.contains(request.request_id) { continue }
         if result is .Some(latest) && latest.created_at > request.created_at { continue }
         let kind = match request.kind {
             .Command => COMMAND,

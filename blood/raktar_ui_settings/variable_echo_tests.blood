@@ -19,7 +19,10 @@ priv fn empty_echo(saved: bool, private_first: bool) {
     if !private_first { finish(mut scene, mut app, 0, .Saved) }
     assert app.sent.len() == 2
     if saved { finish(mut scene, mut app, 1, .Saved) }
-    else { finish(mut scene, mut app, 1, .Failed(SAMPLE)) }
+    else {
+        finish(mut scene, mut app, 1, .Failed(SAMPLE))
+        assert speaks(scene, app, "variable-error", "sensitive")
+    }
     if private_first { finish(mut scene, mut app, 0, .Saved) }
     assert app.sent.len() == 3
     check_single_name(app, 2, "FIRST")
@@ -33,7 +36,11 @@ priv fn empty_echo(saved: bool, private_first: bool) {
         assert first.value is .None && speaks(scene, app, "value-0", "Stored")
     } else {
         assert first.value == .Some("") && speaks(scene, app, "variable-error", "sensitive")
-        assert app.screen.notices().len() == 1 && !app.screen.notices()[0].message.contains(SAMPLE)
+        let notices = app.screen.notices()
+        assert notices.len() == 1 && !notices[0].message.contains(SAMPLE)
+        dispatch(mut app, .Notice(.Dismiss(notices[0].id.clone())))
+        redraw(mut scene, mut app)
+        assert app.screen.notices().is_empty() && speaks(scene, app, "variable-error", "sensitive")
     }
     assert !speaks(scene, app, "value-0", SAMPLE)
     finish(mut scene, mut app, 2, .Saved)

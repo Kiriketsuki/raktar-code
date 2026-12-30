@@ -128,14 +128,15 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
         let current = form.lists.variables[i]
         let saved = save.lists.variables[j]
         let latest = row.ticket == confirmed
-        let refused = has_field_tickets(row.failed_fields)
+        let carried = row.refusal is .Carried(_) && has_field_tickets(row.failed_fields)
+        let refused_flag = row.failed_fields.sensitive != NO_WRITE
         // A live text buffer can differ from its submitted value until the user leaves the field.
         let editing_name = form.editing == .Some(.Name(i))
         let editing_value = form.editing == .Some(.Value(i))
         let same_name = current.name == saved.name || (editing_name && active.name == confirmed)
         let same_value = current.value == saved.value || (editing_value && active.value == confirmed)
         let stored_private = saved.sensitive && current.sensitive && locked_ticket(row) == confirmed
-        let same_flag = current.sensitive == saved.sensitive
+        let confirmed_flag = active.sensitive <= confirmed && current.sensitive == saved.sensitive
         let accepted_plain = !current.sensitive && !row.sensitivity_changed
         if latest { form.variables[i].retrying = false }
         if active.name <= confirmed && same_name {
@@ -146,11 +147,12 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
             form.variables[i].field_tickets.value = NO_WRITE
             form.variables[i].failed_fields.value = NO_WRITE
         }
-        if active.sensitive <= confirmed && same_flag {
+        if confirmed_flag {
             form.variables[i].field_tickets.sensitive = NO_WRITE
             form.variables[i].failed_fields.sensitive = NO_WRITE
             if accepted_plain { form.variables[i].origin = .Inherited }
         }
-        if latest || refused { release_refusal(mut form, i) }
+        // An older name confirmation cannot resolve a later private refusal.
+        if carried || (confirmed_flag && (latest || refused_flag)) { release_refusal(mut form, i) }
     }
 }

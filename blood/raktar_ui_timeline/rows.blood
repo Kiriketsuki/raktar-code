@@ -209,6 +209,13 @@ priv fn prune_row_state(mut state: Timeline, rows: Vec<Row>, live: Map<str, u64>
             !rows[i].document.blocks.is_empty() && cached.key.revision == rows[i].revision
         })
     }
+    if !state.measured_heights.is_empty() {
+        state.measured_heights.retain(|id, entry| {
+            if reset_changed.contains_str(id) { return false }
+            let .Some(i) = live.lookup_str(id) else { return false }
+            entry.key.revision == rows[i].revision
+        })
+    }
 }
 
 priv fn finish_project_rows(mut state: Timeline, src: TimelineSource, move rows: Vec<Row>,
@@ -225,6 +232,7 @@ priv fn finish_project_rows(mut state: Timeline, src: TimelineSource, move rows:
     state.markdown_parses = state.markdown_parses.wrapping_add(parses)
     state.senders = move senders
     state.rows = move rows
+    state.geometry_rev = serial(mut state)
     state.stream_cache.invalidate()
     state.full_projections = state.full_projections.wrapping_add(1)
     state.rows_projected = state.rows_projected.wrapping_add(state.rows.len())

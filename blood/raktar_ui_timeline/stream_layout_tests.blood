@@ -18,7 +18,9 @@ test "a growing thought above a released viewport keeps the first visible row in
     let target = column().child(anchor.row)
     let before = bounds(scene, target).y
     assert app.state.memory.follow is .Released(false)
-    assert bounds(scene, row(app, 2)).bottom() < app.state.metrics.viewport.y
+    assert scene.rect_of(row(app, 2)) is .None
+    assert row_span(app.state, app.state.rows[2].id) is .Some((_, thought_end)) &&
+        thought_end < app.state.metrics.offset
     let chunk = raktar_view.TextChunk {
         thread_id: "t", item_id: "i2", offset: 4, text: "\n\nFirst\n\nSecond\n\nThird",
     }

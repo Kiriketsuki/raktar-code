@@ -395,6 +395,6 @@ test "large scene streaming deltas perform constant row projections and layout c
     assert app.state.stream_fast_hits == 10
     assert app.state.guard_skips == gs0 + 10
     assert app.state.layout_computes == lc0 + 10
-    assert stats.misses == 10 && stats.hits >= 590
+    assert stats.misses == 10 && stats.hits > 0 && stats.hits < 450
     assert_cache_parity(mut scene, app.state)
 }

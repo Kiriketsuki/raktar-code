@@ -8,12 +8,14 @@ priv fn contains_id<Msg>(scene: ui.Scene<Msg>, root: ui.Id, id: ui.Id) -> bool {
     node >= start && node < tree.end[start.to_u64()]
 }
 
-priv fn observe_press<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) {
+priv fn observe_press<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, drawn: TimelineWindow) {
     let pressed = scene.pressed()
     let revision = state.epoch
     let width = scene.rect_of(folder(root)).unwrap_or(ui.Rect.zero()).w
     if contains_id(scene, root, pressed) {
-        for row in state.rows {
+        for i in drawn.start..drawn.end {
+            if i >= state.rows.len() { break }
+            let row = state.rows[i]
             if contains_id(scene, folder(root).child(row.id), pressed) {
                 revision = row.revision
                 break
@@ -58,7 +60,7 @@ priv fn observe_hint<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id
     previous != target || above != state.view.hint_top
 }
 
-priv fn observe_focus<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+priv fn observe_focus<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, drawn: TimelineWindow) -> bool {
     let current_id = scene.focused()
     let prior = state.view.focused
     let live = scene.control(current_id).is_some()
@@ -71,7 +73,9 @@ priv fn observe_focus<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.I
     state.view.focused = if contains_id(scene, root, current_id) { current_id } else { ui.Id.none() }
     state.view.focus_row = ""
     if !state.view.focused.is_none() {
-        for row in state.rows {
+        for i in drawn.start..drawn.end {
+            if i >= state.rows.len() { break }
+            let row = state.rows[i]
             if contains_id(scene, folder(root).child(row.id), current_id) {
                 state.view.focus_row = row.id.clone()
                 break
@@ -84,12 +88,39 @@ priv fn observe_focus<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.I
 }
 
 pub fn Timeline.sync_scroll<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
-    observe_press(mut state, scene, root)
-    let focus_changed = observe_focus(mut state, scene, root)
-    let changed = measure(mut state, scene, root)
+    let drawn = visible_window(state)
+    observe_press(mut state, scene, root, drawn)
+    let focus_changed = observe_focus(mut state, scene, root, drawn)
+    let was_ready = geometry_ready(state, mut scene, root)
     sync_layouts(mut state, mut scene, root)
-    if changed || focus_changed { scene.invalidate() }
-    changed || focus_changed
+    let geom_changed = sync_geometry(mut state, mut scene, root, drawn)
+    if !was_ready {
+        let live_vp = scene.rect_of(scroll_area(root).child("viewport")).unwrap_or(ui.Rect.zero())
+        if state.metrics.viewport.h <= 0.0 && live_vp.h > 0.0 {
+            state.metrics.viewport = live_vp
+        }
+        scene.invalidate()
+        return true
+    }
+    let changed = measure(mut state, scene, root, drawn)
+    if changed || focus_changed || geom_changed { scene.invalidate() }
+    changed || focus_changed || geom_changed
+}
+
+priv fn reveal_selection<Msg>(state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, id: str) -> Option<ui.Input> {
+    let (top, bottom) = row_span(state, id)?
+    let viewport = state.metrics.viewport
+    let maximum = state.metrics.maximum()
+    if maximum <= 0.0 || viewport.h <= 0.0 { return .None }
+    let rel_top = top - state.metrics.offset
+    let rel_bottom = bottom - state.metrics.offset
+    let delta = if rel_top < 0.0 { rel_top }
+        else if rel_bottom > viewport.h { rel_bottom - viewport.h }
+        else { return .None }
+    let target = std.f32.clamp(state.metrics.offset + delta, 0.0, maximum)
+    if std.f32.abs(target - state.metrics.offset) <= SCROLL_EPSILON { return .None }
+    let req = raktar_ui_base.ScrollRequest { area: scroll_area(root), step: .Fraction(target / maximum) }
+    req.input(scene)
 }
 
 priv fn focus_step<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, composer: ui.Id) -> Option<Step> {
@@ -106,10 +137,18 @@ priv fn focus_step<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, 
     if state.selection is .Some(selection) && selection.focus {
         let area = folder(root).child(selection.id).child("selection")
         let target = raktar_ui_base.area_field(area)
+        if scene.control(target).is_some() {
+            let next = selection.clone()
+            next.focus = false
+            state.selection = .Some(move next)
+            return .Some(.Input(.Focus { id: target }))
+        }
+        if reveal_selection(state, scene, root, selection.id) is .Some(input) {
+            return .Some(.Input(input.clone()))
+        }
         let next = selection.clone()
         next.focus = false
         state.selection = .Some(move next)
-        if scene.control(target).is_some() { return .Some(.Input(.Focus { id: target })) }
     }
     if !state.view.recover.is_none() {
         state.view.recover = ui.Id.none()

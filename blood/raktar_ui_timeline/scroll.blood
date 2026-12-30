@@ -96,9 +96,12 @@ priv fn folder(root: ui.Id) -> ui.Id {
     scroll_area(root).child("viewport").child("content").child("margin").child("column")
 }
 
-priv fn remember_anchor<Msg>(state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) -> Option<Anchor> {
+priv fn remember_anchor<Msg>(state: Timeline, scene: ui.Scene<Msg>, root: ui.Id,
+    drawn: TimelineWindow) -> Option<Anchor> {
     let viewport = state.metrics.viewport
-    for row in state.rows {
+    for i in drawn.start..drawn.end {
+        if i >= state.rows.len() { break }
+        let row = state.rows[i]
         if scene.rect_of(folder(root).child(row.id)) is .Some(rect) && rect.bottom() > viewport.y && rect.y < viewport.bottom() {
             return .Some(Anchor { row: row.id.clone(), y: rect.y - viewport.y })
         }
@@ -118,8 +121,11 @@ priv fn set_position(mut state: Timeline, offset: f32) {
 }
 
 priv fn anchor_offset<Msg>(state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, anchor: Anchor) -> Option<f32> {
-    let rect = scene.rect_of(folder(root).child(anchor.row))?
-    .Some(state.metrics.offset + rect.y - state.metrics.viewport.y - anchor.y)
+    if scene.rect_of(folder(root).child(anchor.row)) is .Some(rect) {
+        return .Some(state.metrics.offset + rect.y - state.metrics.viewport.y - anchor.y)
+    }
+    let (top, _) = row_span(state, anchor.row)?
+    .Some(top - anchor.y)
 }
 
 // A short thread needs space below its last row to hold the same screen position after a prepend.
@@ -190,12 +196,12 @@ priv fn observe_scroll(mut state: Timeline, old: raktar_ui_base.ScrollMetrics) {
     }
 }
 
-priv fn save_position<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) {
+priv fn save_position<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, drawn: TimelineWindow) {
     state.memory.offset = state.metrics.offset.to_i64()
-    state.view.anchor = remember_anchor(state, scene, root)
+    state.view.anchor = remember_anchor(state, scene, root, drawn)
 }
 
-priv fn measure<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+priv fn measure<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, drawn: TimelineWindow) -> bool {
     let old = state.metrics
     let tail = state.view.tail
     let control = state.memory.follow.show_end_control()
@@ -212,7 +218,7 @@ priv fn measure<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) -> 
     if !state.view.restore && state.view.correction.is_none() && state.view.pin is .None { observe_scroll(mut state, old) }
     state.view.correction = .None
     reposition(mut state, scene, root, old)
-    if state.view.correction.is_none() && state.view.pin is .None { save_position(mut state, scene, root) }
+    if state.view.correction.is_none() && state.view.pin is .None { save_position(mut state, scene, root, drawn) }
     old != state.metrics || state.view.tail != tail || control != state.memory.follow.show_end_control()
 }
 
@@ -228,7 +234,7 @@ priv fn scroll_input<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id
             return .Some(.Wheel { x, y, dy: target - state.metrics.offset })
         }
         state.view.correction = .None
-        save_position(mut state, scene, root)
+        save_position(mut state, scene, root, visible_window(state))
     }
     input
 }

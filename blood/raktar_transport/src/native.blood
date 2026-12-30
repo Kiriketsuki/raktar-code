@@ -1,0 +1,50 @@
+namespace raktar_transport
+
+// The service never takes ownership of a Blood buffer or a socket descriptor.
+priv shareable extern service NativeTls {
+    fn identity(chain: [u8], key: [u8], staple: [u8]) -> u64 = "rk_tls_identity";
+    fn release(identity: u64) = "rk_tls_release";
+    fn accept(identity: u64) -> u64 = "rk_tls_accept";
+    fn client(host: [u8], ip: i32) -> u64 = "rk_tls_client";
+    fn trust(handle: u64, kind: i32, data: [u8]) -> i32 = "rk_tls_trust";
+    fn handshake(handle: u64) -> i32 = "rk_tls_handshake";
+    fn read(handle: u64, mut out: [u8]) -> i32 = "rk_tls_read";
+    fn write(handle: u64, data: [u8]) -> i32 = "rk_tls_write";
+    fn feed(handle: u64, data: [u8]) -> i32 = "rk_tls_feed";
+    fn drain(handle: u64, mut out: [u8]) -> i32 = "rk_tls_drain";
+    fn shutdown(handle: u64) -> i32 = "rk_tls_shutdown";
+    fn free(handle: u64) = "rk_tls_free";
+}
+
+pub bundle Tls = { NativeTls }
+
+priv const TLS_OK: i32 = 1
+priv const TLS_READ: i32 = -1
+priv const TLS_WRITE: i32 = -2
+priv const TLS_NAME: i32 = -4
+priv const TLS_UNTRUSTED: i32 = -5
+priv const TLS_EXPIRED: i32 = -6
+priv const TLS_REVOKED: i32 = -7
+priv const TLS_STAPLE: i32 = -8
+priv const TLS_CRL: i32 = -9
+priv const TLS_ALPN: i32 = -10
+priv const TLS_VERSION: i32 = -11
+
+@derive(Show)
+pub enum TlsError {
+    Backend, Material, NameMismatch, Untrusted, Expired, Revoked, Staple, Crl, Alpn, Version, Truncated,
+    Roots(std.sys.IoError),
+}
+
+priv fn tls_fault(status: i32) -> TlsError {
+    if status == TLS_NAME { return .NameMismatch }
+    if status == TLS_UNTRUSTED { return .Untrusted }
+    if status == TLS_EXPIRED { return .Expired }
+    if status == TLS_REVOKED { return .Revoked }
+    if status == TLS_STAPLE { return .Staple }
+    if status == TLS_CRL { return .Crl }
+    if status == TLS_ALPN { return .Alpn }
+    if status == TLS_VERSION { return .Version }
+    if status == 0 { return .Truncated }
+    .Backend
+}

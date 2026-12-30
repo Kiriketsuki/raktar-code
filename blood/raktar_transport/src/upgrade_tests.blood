@@ -19,10 +19,10 @@ test "WebSocket checks the time budget and keeps a pass out of URL errors" {
 
 test "plain WebSocket needs an explicit opt in before any nonce or address lookup" {
     provide {
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, NoNonce, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, NoNonce, std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let url = "ws://loopback.test/v1/socket?pass=test"
-        let roots = tls.TrustStore.new()
+        let roots = TrustStore.new()
         for custom in [false, true] {
             let result = if custom {
                 try connect_websocket_with_roots(url, [], TEST_TIMEOUT_MS, roots)
@@ -51,7 +51,7 @@ test "plain WebSocket needs an explicit opt in before any nonce or address looku
 
 test "the upgrade buffer clears after a write and after a write timeout" {
     provide {
-        std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
     } {
         let (socket, peer) = socket_pair()?
         defer socket.close()

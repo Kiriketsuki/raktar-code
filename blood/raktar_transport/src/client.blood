@@ -21,7 +21,7 @@ pub enum ClientError {
     Timeout,
     NoAddress,
     Network(std.sys.IoError),
-    Tls(tls.Error),
+    Tls(TlsError),
 }
 
 priv fn network_fault(error: std.sys.IoError) -> ClientError {
@@ -79,39 +79,29 @@ priv fn connect(url: http.Url, deadline: u64) -> std.os.Fd
     fail last
 }
 
-priv fn open_socket(url: http.Url, move roots: tls.TrustStore, deadline: u64) -> http.Socket
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+priv fn open_socket(url: http.Url, roots: TrustStore, deadline: u64) -> Channel
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, http.HostLookup }
     fails { ClientError } {
-    let name = tls.ServerName.parse(url.host) ?? fail .InvalidRequest
     let fd = connect(url, deadline)?
-    if url.scheme is .Http {
-        return try { http.Socket.from_fd(move fd)? } catch { e => fail network_fault(e) }
-    }
-    let seed = try { prepare_handshake(fd)? } catch {
-        std.os.Errno { code } => {
-            std.sys.Net.close_quiet(move fd)
-            fail .Network(std.sys.io_of(code, "TLS seed"))
-        },
-        e => {
-            std.sys.Net.close_quiet(move fd)
-            fail network_fault(e)
-        },
-    }
-    defer std.crypto.Wipe.wipe_in_place(mut seed)
-    let cfg = tls.ClientConfig { server_name: name, roots, alpn: [HTTP_11] }
-    let start = tls.io.Handshake.client_manual(cfg, move fd, seed, std.sys.Clock.wall())
-    try { handshake(move start, deadline)? } catch {
+    let socket = try { Channel.from_fd(move fd)? } catch { e => fail network_fault(e) }
+    if url.scheme is .Http { return move socket }
+    errdefer socket.close_before(0)
+    try {
+        let handle = client_session(url.host, roots)?
+        socket.handshake(handle, deadline)?
+    } catch {
         std.sys.IoError { kind, path } => fail network_fault(std.sys.io(kind, path)),
         error => fail .Tls(error),
     }
+    move socket
 }
 
-priv fn write_call(call: ClientRequest, url: http.Url, move roots: tls.TrustStore, deadline: u64) -> http.Socket
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+priv fn write_call(call: ClientRequest, url: http.Url, roots: TrustStore, deadline: u64) -> Channel
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, http.HostLookup }
     fails { ClientError } {
     let head = request_head(call, url)?
     defer std.text.zeroize(mut head)
-    let socket = open_socket(url, move roots, deadline)?
+    let socket = open_socket(url, roots, deadline)?
     errdefer socket.close_before(0)
     try {
         socket.write_all(head, deadline)?
@@ -123,27 +113,27 @@ priv fn write_call(call: ClientRequest, url: http.Url, move roots: tls.TrustStor
     move socket
 }
 
-priv fn exchange(call: ClientRequest, url: http.Url, move roots: tls.TrustStore, deadline: u64) -> http.Reply
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+priv fn exchange(call: ClientRequest, url: http.Url, roots: TrustStore, deadline: u64) -> http.Reply
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, http.HostLookup }
     fails { ClientError } {
-    let socket = write_call(call, url, move roots, deadline)?
+    let socket = write_call(call, url, roots, deadline)?
     // No reuse or retry. Even a TLS error must stop the read without a shutdown wait.
     defer socket.close_before(0)
     let cap = std.num.min(MAX_REPLY_BYTES, call.max_reply_bytes)
     read_reply(mut socket, call.method is .Head, cap, deadline)?
 }
 
-priv fn client_roots(url: http.Url) -> tls.TrustStore needs { std.sys.TlsRoots } fails { ClientError } {
+priv fn client_roots(url: http.Url) -> TrustStore needs { std.sys.TlsRoots } fails { ClientError } {
     if url.scheme is .Https {
-        try { tls.TrustStore.system()? } catch { error => fail .Tls(error) }
+        try { TrustStore.system()? } catch { error => fail .Tls(error) }
     } else {
-        tls.TrustStore.new()
+        TrustStore.new()
     }
 }
 
 /// Return after the POST has left the client. A successful write does not confirm server acceptance.
 pub fn post_without_reply(call: ClientRequest)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots, http.HostLookup }
     fails { ClientError } {
     if !(call.method is .Post) { fail .InvalidRequest }
     let (url, deadline) = client_target(call)?
@@ -152,16 +142,16 @@ pub fn post_without_reply(call: ClientRequest)
 }
 
 pub fn request(call: ClientRequest) -> http.Reply
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots, http.HostLookup }
     fails { ClientError } {
     let (url, deadline) = client_target(call)?
     let roots = client_roots(url)?
-    exchange(call, url, move roots, deadline)?
+    exchange(call, url, roots, deadline)?
 }
 
-pub fn request_with_roots(call: ClientRequest, roots: tls.TrustStore) -> http.Reply
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+pub fn request_with_roots(call: ClientRequest, roots: TrustStore) -> http.Reply
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, http.HostLookup }
     fails { ClientError } {
     let (url, deadline) = client_target(call)?
-    exchange(call, url, roots.clone(), deadline)?
+    exchange(call, url, roots, deadline)?
 }

@@ -1,10 +1,10 @@
 namespace raktar_transport
 
 test "the server can inspect duplicate and empty request headers in wire order" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+    provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
         let listener = listen(.One, "127.0.0.1", 0)?
         defer listener.close()
-        let client = http.Socket.from_fd(std.sys.Net.connect(listener.local, .None)?)?
+        let client = Channel.from_fd(std.sys.Net.connect(listener.local, .None)?)?
         defer client.close()
         let server = accepted_client(listener)?.plain()?
         defer server.close()
@@ -18,7 +18,7 @@ test "the server can inspect duplicate and empty request headers in wire order" 
 }
 
 test "the server can stop an idle listener and detect a caller that left before a reply" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+    provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
         let listener = listen(.One, "127.0.0.1", 0)?
         defer listener.close()
         assert !listener.pending(1_000_000)?

@@ -28,7 +28,7 @@ pub fn Listener.pending(listener: Listener, timeout_ns: u64) -> bool needs { std
 
 // Preserve a byte from a pipelined request while checking for a closed caller.
 pub fn ServerConnection.disconnected(mut server: ServerConnection, deadline: u64) -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { ProtocolError } {
     if !server.rx.is_empty() { return false }
     try {
         server.socket.read(mut server.rx, 1, deadline)? == 0

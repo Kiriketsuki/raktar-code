@@ -79,7 +79,7 @@ test "a blocked signing key keeps the connected entry until removal can dispatch
     provide {
         raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Net.Live, std.os.Libc,
-        raktar_transport.SocketNames, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        raktar_transport.SocketNames, raktar_transport.Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
@@ -135,7 +135,7 @@ test "a transient proof conflict retries signing before dispatching one removal 
     provide {
         raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Net.Live, std.os.Libc,
-        raktar_transport.SocketNames, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+        raktar_transport.SocketNames, raktar_transport.Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
@@ -300,7 +300,7 @@ test "stop interrupts a silent WebSocket upgrade before its five second deadline
     provide {
         raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
-        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, raktar_transport.Tls, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
@@ -329,7 +329,7 @@ test "public close interrupts an upgrade after the peer has remained silent thro
     provide {
         raktar_crypto.Crypto,
         std.sys.Process.Test, raktar_device.LinuxWorkerStorage, std.sys.Fs.Empty, std.sys.Threads.Live,
-        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
+        std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, raktar_transport.Tls, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?

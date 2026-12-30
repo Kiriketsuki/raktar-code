@@ -56,7 +56,7 @@ priv const SIGN_RETRY_MS: i64 = 25
 // Retry only local preparation. Once the transport sees a request the server might already have acted.
 priv fn end_before_removal(client: Supervisor, now: Time)
     needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
-        std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
+        raktar_transport.Tls, std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
     if client.state != .Connected { return }
     let .Some(token) = client.token else { fail .NoCredential }
     let call = post(END_PATH, "{}", MANAGE_MS)?
@@ -88,7 +88,7 @@ priv fn removed(mut client: Supervisor) {
 
 pub fn Supervisor.forget(mut client: Supervisor, now: Time)
     needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
-        std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
+        raktar_transport.Tls, std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
     let id = remote_id(client)?
     end_before_removal(client, now)?
     let current = load_store(client.store)?
@@ -98,7 +98,7 @@ pub fn Supervisor.forget(mut client: Supervisor, now: Time)
 
 pub fn Supervisor.remove_route(mut client: Supervisor, route: str, now: Time)
     needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
-        std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
+        raktar_transport.Tls, std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
     let id = remote_id(client)?
     let current = load_store(client.store)?
     let .Some(entry) = find_entry(current, id) else { fail .Cancelled }

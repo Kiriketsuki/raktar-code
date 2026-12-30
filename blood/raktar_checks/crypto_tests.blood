@@ -74,9 +74,9 @@ test "crypto callers need an explicit native grant without extra capabilities" {
 
 test "platform packages cannot claim crypto symbols or matching prefixes" {
     provide { std.sys.MemFs } {
-        let packages: Vec<str> = ["raktar_transport", "raktar_client", "raktar_device", "group_signal"]
+        let packages: Vec<str> = ["raktar_host", "raktar_client", "raktar_device", "group_signal"]
         fixture(packages)?
-        let platform = r#"ffi: Ffi { symbols: ["getpeername", "WSA*", "rk_other*"] }"#
+        let platform = r#"ffi: Ffi { symbols: ["kill", "Local*", "rk_other*"] }"#
         for name in packages {
             write_package(name, platform)?
             inspect(FIXTURE)?

@@ -15,8 +15,8 @@ priv fn accepted_client(listener: Listener) -> Accepted
     move client
 }
 
-priv fn socket_pair() -> (http.Socket, ServerConnection)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, SocketNames }
+priv fn socket_pair() -> (Channel, ServerConnection)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.os.Libc, SocketNames }
     fails { ListenError, std.sys.IoError, std.os.Errno } {
     let listener = listen(.One, "localhost", 0)?
     defer listener.close()
@@ -33,7 +33,7 @@ priv fn socket_pair() -> (http.Socket, ServerConnection)
             fail e
         },
     }
-    let client = try { http.Socket.from_fd(move fd)? } catch {
+    let client = try { Channel.from_fd(move fd)? } catch {
         e => {
             server.close()
             fail e
@@ -42,9 +42,9 @@ priv fn socket_pair() -> (http.Socket, ServerConnection)
     (move client, move server)
 }
 
-priv fn read_test_response(mut client: http.Socket, deadline: u64) -> std.bytes.Bytes
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.sys.IoError, tls.Error, http.BadReply } {
+priv fn read_test_response(mut client: Channel, deadline: u64) -> std.bytes.Bytes
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, TlsError, http.BadReply } {
     let raw = std.bytes.Bytes.new()
     let scan = 0u64
     while client.read(mut raw, 1024, deadline)? != 0 {
@@ -58,8 +58,8 @@ priv fn read_test_response(mut client: http.Socket, deadline: u64) -> std.bytes.
 }
 
 priv fn check_card(move connection: Accepted)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, TlsError, ProtocolError } {
     let server = connection.plain()?
     defer server.close()
     let deadline = test_deadline()
@@ -71,7 +71,7 @@ priv fn check_card(move connection: Accepted)
 }
 
 test "01 A33 admit a private network, a VPN and a link local peer for the card" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let listener = listen(.One, "localhost", 0)?
         defer listener.close()
         for ip in ["192.168.7.4", "100.64.0.9", "169.254.3.3"] {
@@ -93,7 +93,7 @@ test "01 A33 admit a private network, a VPN and a link local peer for the card" 
 }
 
 test "02 B1 B5 parse consecutive HTTP requests and preserve headers and the exact body" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, server) = socket_pair()?
         defer server.close()
         defer client.close()
@@ -113,7 +113,7 @@ test "02 B1 B5 parse consecutive HTTP requests and preserve headers and the exac
 }
 
 test "02 B5 reject the declared request size before the body and write a 413 response" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         assert MAX_REQUEST_BYTES == 1_048_576
         let (client, server) = socket_pair()?
         defer client.close()
@@ -139,7 +139,7 @@ test "02 B5 reject the declared request size before the body and write a 413 res
 }
 
 test "02 B1 refuse HTTP 1.0 and invalid request lines" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         for head in ["GET / HTTP/1.0\r\n\r\n", "BAD REQUEST\r\n\r\n"] {
             let (client, server) = socket_pair()?
             defer server.close()
@@ -159,7 +159,7 @@ test "02 B1 refuse HTTP 1.0 and invalid request lines" {
 }
 
 test "02 B1 expire a partial request at the read deadline" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, server) = socket_pair()?
         defer server.close()
         defer client.close()
@@ -176,7 +176,7 @@ test "02 B1 expire a partial request at the read deadline" {
 }
 
 test "02 B3 write status 426 and reject injected or conflicting response headers" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, server) = socket_pair()?
         defer client.close()
         let deadline = test_deadline()

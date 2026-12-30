@@ -2,7 +2,7 @@ namespace raktar_transport
 
 test "dispatch writes a complete sign out POST without waiting for the reply" {
     provide {
-        std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live,
         std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = listen(.One, "127.0.0.1", 0)?
@@ -23,7 +23,7 @@ test "dispatch writes a complete sign out POST without waiting for the reply" {
 }
 
 priv fn checked_refusal(url: str, cap: u64, expected: str) -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let result = try connect_websocket_checked(url, [], TEST_TIMEOUT_MS, MAX_FRAME_BYTES, cap, true)
     match move result {
         .Err(.Refused(reply)) => reply.status == 401 && std.bytes.eq(reply.body, expected),
@@ -41,7 +41,7 @@ priv const REFUSAL_HEAD: str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 4\r
 test "a refused upgrade returns its bounded HTTP body with each byte charged once" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
-        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = listen(.One, "127.0.0.1", 0)?
         defer listener.close()
@@ -69,7 +69,7 @@ test "a refused upgrade returns its bounded HTTP body with each byte charged onc
 test "a rejected secure upgrade retains a chunked error without losing host verification" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
-        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, TestLookup,
+        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, TestLookup,
     } {
         let (identity, root) = credentials()?
         defer identity.close()
@@ -96,7 +96,7 @@ test "a rejected secure upgrade retains a chunked error without losing host veri
 }
 
 priv fn checked_open(url: str) -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let .Ok(client) = try connect_websocket_checked(url, [("DPoP", "proof")], TEST_TIMEOUT_MS, 4, MAX_REPLY_BYTES, true) else {
         return false
     }
@@ -108,7 +108,7 @@ priv fn checked_open(url: str) -> bool
 test "a successful checked upgrade preserves frame limits and handshake validation" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
-        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = listen(.One, "127.0.0.1", 0)?
         defer listener.close()
@@ -126,7 +126,7 @@ test "a successful checked upgrade preserves frame limits and handshake validati
 }
 
 priv fn check_accept_key(url: str) -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     match try connect_websocket_checked(url, [], TEST_TIMEOUT_MS, MAX_FRAME_BYTES, MAX_REPLY_BYTES, true) {
         .Err(.Socket(.Protocol(.BadAcceptKey))) => true,
         .Err(_) => false,
@@ -140,7 +140,7 @@ priv fn check_accept_key(url: str) -> bool
 test "a checked upgrade refuses an invalid accept key even after the 101 prefix" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
-        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = listen(.One, "127.0.0.1", 0)?
         defer listener.close()

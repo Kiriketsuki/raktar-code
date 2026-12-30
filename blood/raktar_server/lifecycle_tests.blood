@@ -5,7 +5,7 @@ priv const START_NS: u64 = 30_000_000_000
 priv const TEST_SECRET: str = "session fixture"
 
 priv bundle ClientHost = {
-    std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live,
+    std.sys.Net.Live, std.sys.Clock.Live, raktar_transport.Tls, std.sys.Poll.Live, std.sys.Random.Live,
     std.sys.TlsRoots.Empty, http.LiteralLookup, std.sys.SystemStdio,
 }
 

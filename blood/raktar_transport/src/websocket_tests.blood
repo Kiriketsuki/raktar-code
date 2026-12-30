@@ -35,9 +35,9 @@ test "02 B1 check the method, protocol, version and key before switching protoco
     }
 }
 
-priv fn read_upgrade(mut client: http.Socket, deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.sys.IoError, tls.Error, http.BadReply } {
+priv fn read_upgrade(mut client: Channel, deadline: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, TlsError, http.BadReply } {
     let bytes = std.bytes.Bytes.new()
     let scan = 0u64
     while client.read(mut bytes, 1024, deadline)? != 0 {
@@ -51,8 +51,8 @@ priv fn read_upgrade(mut client: http.Socket, deadline: u64)
     fail std.sys.io(.UnexpectedEof, "upgrade")
 }
 
-priv fn read_control(mut client: http.Socket, opcode: u8, payload: [u8], deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error } {
+priv fn read_control(mut client: Channel, opcode: u8, payload: [u8], deadline: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError } {
     let bytes = std.bytes.Bytes.new()
     loop {
         if client.read(mut bytes, 256, deadline)? == 0 { fail std.sys.io(.UnexpectedEof, "control frame") }
@@ -68,9 +68,9 @@ priv fn read_control(mut client: http.Socket, opcode: u8, payload: [u8], deadlin
     }
 }
 
-priv fn upgrade_pair(max_frame: u64) -> (http.Socket, WebSocket)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, SocketNames }
-    fails { ListenError, std.sys.IoError, std.os.Errno, tls.Error, http.BadReply, ProtocolError } {
+priv fn upgrade_pair(max_frame: u64) -> (Channel, WebSocket)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.os.Libc, SocketNames }
+    fails { ListenError, std.sys.IoError, std.os.Errno, TlsError, http.BadReply, ProtocolError } {
     let (client, server) = socket_pair()?
     errdefer client.close()
     let deadline = test_deadline()
@@ -90,7 +90,7 @@ priv fn upgrade_pair(max_frame: u64) -> (http.Socket, WebSocket)
 }
 
 test "02 B168 B170 preserve coalesced frames and reply to a ping at once" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, server) = socket_pair()?
         defer client.close()
         let deadline = test_deadline()
@@ -118,7 +118,7 @@ test "02 B168 B170 preserve coalesced frames and reply to a ping at once" {
 }
 
 test "02 A32 reset the 20 second ping deadline after each write" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Test } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Test } {
         std.sys.Clock.Test.reset()
         let (client, ws) = upgrade_pair(MAX_FRAME_BYTES)?
         defer client.close()
@@ -138,7 +138,7 @@ test "02 A32 reset the 20 second ping deadline after each write" {
 }
 
 test "02 B3 accept a masked close and return an empty close frame" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, ws) = upgrade_pair(MAX_FRAME_BYTES)?
         defer client.close()
         defer ws.abort()
@@ -152,7 +152,7 @@ test "02 B3 accept a masked close and return an empty close frame" {
 }
 
 test "02 B5 B6 close on oversized and malformed frames without waiting for more bytes" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         assert MAX_FRAME_BYTES == 8_388_608
         for example in 0..5 {
             let (client, ws) = upgrade_pair(4)?
@@ -184,7 +184,7 @@ test "02 B5 B6 close on oversized and malformed frames without waiting for more 
 }
 
 test "02 B6 refuse an unmasked text header before its declared payload" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, ws) = upgrade_pair(MAX_FRAME_BYTES)?
         defer client.close()
         defer ws.abort()
@@ -201,7 +201,7 @@ test "02 B6 refuse an unmasked text header before its declared payload" {
 }
 
 test "02 B168 B170 use the control limit independently of the text limit" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, ws) = upgrade_pair(1)?
         defer client.close()
         defer ws.abort()
@@ -215,7 +215,7 @@ test "02 B168 B170 use the control limit independently of the text limit" {
 }
 
 test "02 B5 accept a split masked text frame at the cap and retain the next frame" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, ws) = upgrade_pair(4)?
         defer client.close()
         defer ws.abort()

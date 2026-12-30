@@ -20,13 +20,13 @@ pub enum ProtocolError {
 }
 
 pub struct ServerConnection {
-    priv socket: http.Socket,
+    priv socket: Channel,
     priv rx: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
 pub fn Accepted.plain(move connection: Accepted) -> ServerConnection
     needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    ServerConnection { socket: http.Socket.from_fd(move connection.fd)? }
+    ServerConnection { socket: Channel.from_fd(move connection.fd)? }
 }
 
 pub fn ServerConnection.is_tls(server: ServerConnection) -> bool {
@@ -34,7 +34,7 @@ pub fn ServerConnection.is_tls(server: ServerConnection) -> bool {
 }
 
 pub fn ServerConnection.close(move server: ServerConnection)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
     server.rx.zeroize()
     server.socket.close()
 }
@@ -85,8 +85,8 @@ priv fn take_request(mut rx: std.bytes.Bytes, wire: http.WireRequest) -> Request
 }
 
 priv fn read_head(mut server: ServerConnection, deadline: u64) -> (http.RequestHead, u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, TlsError, ProtocolError } {
     let scan = 0u64
     loop {
         match http.next_head(server.rx.view_of(), mut scan) {
@@ -112,8 +112,8 @@ priv fn consume_request(mut rx: std.bytes.Bytes, count: u64) {
 
 // The fixed length parser rejects chunked input. Decode it under the same body limit.
 priv fn chunked_request(mut server: ServerConnection, head: http.RequestHead, end: u64, cap: u64,
-    deadline: u64) -> Request needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    deadline: u64) -> Request needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, TlsError, ProtocolError } {
     let decoder = http.ChunkedDecoder.new()
     let bytes = std.bytes.Bytes.new()
     errdefer bytes.zeroize()
@@ -134,8 +134,8 @@ priv fn chunked_request(mut server: ServerConnection, head: http.RequestHead, en
 
 pub fn ServerConnection.read_request(mut server: ServerConnection, deadline: u64,
     max_body: u64 = MAX_REQUEST_BYTES) -> Request
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, TlsError, ProtocolError } {
     let cap = std.num.min(max_body, MAX_REQUEST_BYTES)
     let (head, end) = read_head(mut server, deadline)?
     if head.content_length > cap { fail .PayloadTooLarge }
@@ -162,8 +162,8 @@ priv fn framing_header(name: str) -> bool {
 
 pub fn ServerConnection.write_response(mut server: ServerConnection, deadline: u64,
     status: u16, headers: [(str, str)], body: [u8])
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, TlsError, ProtocolError } {
     if status < FIRST_FINAL_STATUS || status > LAST_STATUS { fail .InvalidResponse }
     let tx = std.bytes.Bytes.new()
     defer tx.zeroize()

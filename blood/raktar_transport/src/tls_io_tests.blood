@@ -1,0 +1,97 @@
+namespace raktar_transport
+
+priv fn check_secure_reply(port: u16, scenario: Scenario, abort: bool) -> str
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots, http.HostLookup } {
+    let call = test_call("https://$HOST:$port/v1/commands")
+    let result = try request(call)
+    if abort {
+        if result is .Err(.Tls(.Truncated)) { return "" }
+        return "Expected a truncated TLS stream"
+    }
+    check_result(result, scenario)
+}
+
+priv fn large_or_closed(listener: Listener, identity: TlsServer, scenario: Scenario, abort: bool)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots, http.HostLookup,
+        std.os.Libc, SocketNames, std.tasks.Tasks }
+    fails { std.sys.IoError, std.os.Errno, TlsError, ProtocolError } {
+    let port = listener.local.port()
+    scope {
+        let task = fork { check_secure_reply(port, scenario, abort) }
+        defer {
+            let result = std.tasks.Task.join<str, std.tasks.NoError>(move task)
+            assert result is .Ok("")
+        }
+        wait_for_client(listener)?
+        let server = accepted_client(listener)?.secure(identity, test_deadline())?
+        if abort {
+            defer server.socket.close_before(0)
+            let request = server.read_request(test_deadline())?
+            defer request.zeroize()
+            server.socket.write_all(fixture(scenario), test_deadline())?
+        } else {
+            serve_fixture(move server, scenario)?
+        }
+    }
+}
+
+test "HTTPS spans many TLS records and distinguishes close notify from a truncated reply" {
+    provide {
+        std.os.Libc, SocketNames, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live,
+        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Test, TestLookup,
+    } {
+        let (identity, root) = credentials()?
+        defer identity.close()
+        std.sys.TlsRoots.Test.set_der([root])
+        let listener = listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        large_or_closed(listener, identity, .History, false)?
+        large_or_closed(listener, identity, .UntilClose, false)?
+        large_or_closed(listener, identity, .UntilClose, true)?
+    }
+}
+
+test "TLS verifies a system PEM bundle and propagates root reader failures" {
+    provide { Tls, std.sys.TlsRoots.Test } {
+        let pem = "-----BEGIN CERTIFICATE-----\n$ROOT_DER\n-----END CERTIFICATE-----\n"
+        std.sys.TlsRoots.Test.set_pem(pem)
+        let roots = TrustStore.system()?
+        let client = client_session(HOST, roots)?
+        defer NativeTls.free(client)
+        let (identity, _) = credentials()?
+        defer identity.close()
+        let server = NativeTls.accept(identity.handle)
+        assert server != 0
+        defer NativeTls.free(server)
+        negotiate(client, server)?
+        std.sys.TlsRoots.Test.set_pem(b"broken")
+        assert (try client_session(HOST, TrustStore.system()?)) is .Err(.Material)
+        std.sys.TlsRoots.Test.set_error(.Denied, "roots")
+        assert (try TrustStore.system()) is .Err(.Roots(_))
+    }
+}
+
+test "TLS protects application data until the handshake succeeds and reports a clean close" {
+    provide { Tls } {
+        let (identity, root) = credentials()?
+        defer identity.close()
+        let roots = TrustStore.new()
+        roots.insert_der(root.view_of())?
+        let client = client_session(HOST, roots)?
+        defer NativeTls.free(client)
+        let server = NativeTls.accept(identity.handle)
+        assert server != 0
+        defer NativeTls.free(server)
+        let buffer: [u8; 4] = [0; 4]
+        assert NativeTls.write(client, JSON) < 0 && NativeTls.read(server, mut buffer) < 0
+        negotiate(client, server)?
+        assert NativeTls.trust(client, TRUST_ANCHOR, root.view_of()) == 0
+        assert NativeTls.read(client, mut buffer) == TLS_READ
+        assert NativeTls.write(server, b"four") == 4
+        deliver(server, client)?
+        assert NativeTls.read(client, mut buffer) == 4 && std.bytes.eq(buffer, b"four")
+        assert NativeTls.shutdown(server) == TLS_OK
+        deliver(server, client)?
+        assert NativeTls.read(client, mut buffer) == 0
+    }
+}

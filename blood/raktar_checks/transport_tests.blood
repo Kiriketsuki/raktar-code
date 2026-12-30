@@ -1,0 +1,129 @@
+namespace raktar_checks
+
+priv const TRANSPORT_FIELDS: str = r#"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Env]
+    ffi: Ffi {
+        symbols: [
+            "getpeername", "getsockname", "WSAGetLastError",
+            "rk_tls_identity", "rk_tls_release", "rk_tls_accept", "rk_tls_client", "rk_tls_trust",
+            "rk_tls_handshake", "rk_tls_read", "rk_tls_write", "rk_tls_feed", "rk_tls_drain",
+            "rk_tls_shutdown", "rk_tls_free",
+        ]
+        common: Link {
+            c_sources: ["native/tls.c"]
+            include_dirs: ["aws-lc/include"]
+            lib_dirs: ["aws-lc/lib"]
+            libs: ["raktar_aws_ssl", "raktar_aws_crypto"]
+        }
+        windows: Link { libs: ["ws2_32"] }
+    }
+    deps: [
+        Dep { name: "raktar_addresses", caps: [] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+"#
+
+priv fn transport_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
+    fixture(["raktar_addresses", "raktar_transport"])?
+    write_package("raktar_transport", TRANSPORT_FIELDS)?
+    source("raktar_transport", "$SOCKET_SERVICE\n$TLS_SERVICE")?
+}
+
+test "transport admits only the reviewed static TLS link and symbols" {
+    provide { std.sys.MemFs } {
+        transport_fixture()?
+        inspect(FIXTURE)?
+        for (old, changed) in [
+            ("rk_tls_read", "rk_tls_*"), ("rk_tls_accept", "rk_tls_free"),
+            ("rk_tls_client", "rk_sha256"), ("rk_tls_free", "rk_tls_free\", \"extra"),
+            ("native/tls.c", "other.c"), ("aws-lc/lib", "lib"), ("aws-lc/include", "headers"),
+            ("raktar_aws_ssl", "ssl"), ("raktar_aws_crypto", "crypto"), ("ws2_32", "other"),
+            ("common:", "linux: Link { libs: [\"ssl\"] }, common:"),
+            ("lib_dirs:", "ld_flags: [\"-pthread\"], lib_dirs:"),
+        ] {
+            write_package("raktar_transport", TRANSPORT_FIELDS.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { name: "raktar_transport" })
+        }
+    }
+}
+
+test "transport checks capabilities, HTTP grants and the dependency list" {
+    provide { std.sys.MemFs } {
+        transport_fixture()?
+        for (old, changed) in [
+            (".Clock", ".Env"), (".Env", ".Net"), (".Random", ".Fs"), ("http", "http.tls"),
+            ("http", "tls.io"), ("http", "tls"), ("source: .Blood", "source: .Blood, allow_ffi: true"),
+            ("caps: []", "caps: [.Fs]"), ("deps:", "test_deps: [], deps:"),
+            ("deps:", "grants: [], deps:"), ("deps:", "symbols: [\"rk_tls_*\"], deps:"),
+        ] {
+            write_package("raktar_transport", TRANSPORT_FIELDS.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(_)
+        }
+    }
+}
+
+test "transport requires each reviewed service and its exact operation signatures" {
+    provide { std.sys.MemFs } {
+        transport_fixture()?
+        let services = "$SOCKET_SERVICE\n$TLS_SERVICE"
+        for (old, changed) in [
+            ("rk_tls_read", "rk_tls_write"), ("rk_tls_free", "unlisted"),
+            ("rk_tls_shutdown", "rk_tls_*"), ("getpeername", "rk_tls_feed"),
+            ("priv shareable", "pub shareable"), ("mut out: [u8]", "out: [u8]"),
+            ("handle: u64", "handle: u32"), ("fn free", "@indirect fn free"),
+        ] {
+            source("raktar_transport", services.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
+        for body in [TLS_SERVICE, SOCKET_SERVICE, "$services\n$TLS_SERVICE"] {
+            source("raktar_transport", body)?
+            assert (try inspect(FIXTURE)) is .Err(_)
+        }
+        let unused = r#"extern service Other { fn unused() = "elsewhere"; }"#
+        source("raktar_transport", "$services\n// $unused")?
+        inspect(FIXTURE)?
+        source("raktar_transport", "$services\n$unused")?
+        assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+    }
+}
+
+test "the workspace and platform packages cannot claim native TLS symbols" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_client", "raktar_host", "group_signal"])?
+        for name in ["raktar_client", "raktar_host", "group_signal"] {
+            for claim in ["*", "rk_t*", "rk_tls_*", "rk_tls_handshake*", "WSA*", "getpeer*", r#"rk_\x74ls_*"#] {
+                write_package(name, "ffi: Ffi { symbols: [\"$claim\"] }")?
+                assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { .. })
+            }
+            for symbol in transport_symbols() {
+                write_package(name, "symbols: [\"$symbol\"]")?
+                assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { .. })
+            }
+            write_package(name, EMPTY_CAPS)?
+        }
+        let fields = r#"members: [], toolchain: "0.0.23", ffi: Ffi { symbols: ["rk_tls_*"] }"#
+        std.sys.write_text("$FIXTURE/workspace.blood", "Workspace { $fields }")?
+        assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { name: "workspace" })
+    }
+}
+
+test "unused TLS imports outside transport fail even without a symbol grant" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_client", "group_signal"])?
+        for name in ["raktar_client", "group_signal"] {
+            for body in [
+                r#"extern service Other { fn unused() = "rk_tls_free"; }"#,
+                r##"extern service Other { fn unused() = r#"rk_tls_read"#; }"##,
+                r#"extern service Other { fn unused() = "rk_\x74ls_write"; }"#,
+                r#"extern service Other { @c_symbol("rk_tls_trust") fn unused() }"#,
+                r#"extern service Other { fn rk_tls_handshake() }"#,
+            ] {
+                source(name, body)?
+                assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+            }
+            source(name, "pub fn harmless() -> str { \"rk_tls_client\" }")?
+            inspect(FIXTURE)?
+        }
+    }
+}

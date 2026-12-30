@@ -18,12 +18,12 @@ runs:
         key: aws-lc-jammy-msvc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('blood/raktar_crypto/bootstrap.py', 'packaging/licenses/aws-lc.txt') }}
         fail-on-cache-miss: ${{ inputs.prepare != 'true' }}
 
-    - name: Verify the restored build
+    - name: Verify and stage the restored build for both adapters
       if: inputs.prepare != 'true'
       shell: pwsh
       run: |
         $python = if ($IsWindows) { 'python' } else { 'python3' }
-        & $python blood/raktar_crypto/bootstrap.py --verify
+        & $python blood/raktar_transport/prepare.py
         if ($LASTEXITCODE -ne 0) { throw 'AWS-LC verification failed' }
 
     - name: Link both Linux archives and check the GLIBC requirement

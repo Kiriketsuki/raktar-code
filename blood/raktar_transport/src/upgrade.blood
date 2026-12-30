@@ -34,8 +34,8 @@ priv fn start_handshake(url: http.Url, headers: [(str, str)], config: http.WsCli
     catch { error => fail .Socket(.Protocol(error)) }
 }
 
-priv fn flush_upgrade(mut socket: http.Socket, mut tx: std.bytes.Bytes, deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { UpgradeError } {
+priv fn flush_upgrade(mut socket: Channel, mut tx: std.bytes.Bytes, deadline: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { UpgradeError } {
     defer tx.zeroize()
     try { socket.write_all(tx.view_of(), deadline)? } catch {
         std.sys.IoError { kind, path } => fail .Transport(network_fault(std.sys.io(kind, path))),
@@ -45,8 +45,8 @@ priv fn flush_upgrade(mut socket: http.Socket, mut tx: std.bytes.Bytes, deadline
 
 // Keep the upgrade parser in charge of a 101, including the accept key and any early frames.
 // Other responses use the ordinary HTTP byte budget, including the bytes already read.
-priv fn read_handshake_prefix(mut socket: http.Socket, mut client: http.WsClient, deadline: u64, cap: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { UpgradeError } {
+priv fn read_handshake_prefix(mut socket: Channel, mut client: http.WsClient, deadline: u64, cap: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { UpgradeError } {
     let bytes = std.bytes.Bytes.new()
     try {
         while bytes.len() < SWITCH_PREFIX.len() {
@@ -68,16 +68,16 @@ priv fn read_handshake_prefix(mut socket: http.Socket, mut client: http.WsClient
     catch { error => fail .Socket(.Protocol(error)) }
 }
 
-priv fn dial_upgrade(url: http.Url, headers: [(str, str)], move roots: tls.TrustStore, deadline: u64,
+priv fn dial_upgrade(url: http.Url, headers: [(str, str)], roots: TrustStore, deadline: u64,
     max_frame: u64, reply_limit: Option<u64> = .None) -> WebSocketClient
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
     fails { UpgradeError } {
     let cap = std.num.min(MAX_FRAME_BYTES, max_frame)
     let config = http.WsClientConfig { max_frame_bytes: cap, max_message_bytes: cap }
     let tx = std.bytes.Bytes.new()
     errdefer tx.zeroize()
     let client = start_handshake(url, headers, config, mut tx)?
-    let socket = try { open_socket(url, move roots, deadline)? } catch { error => fail .Transport(error) }
+    let socket = try { open_socket(url, roots, deadline)? } catch { error => fail .Transport(error) }
     try {
         flush_upgrade(mut socket, mut tx, deadline)?
         if reply_limit is .Some(limit) {
@@ -89,7 +89,7 @@ priv fn dial_upgrade(url: http.Url, headers: [(str, str)], move roots: tls.Trust
             fail error
         },
     }
-    let conn = try { http.WsConn.from_socket(move socket, move client, deadline)? }
+    let conn = try { WsStream.open(move socket, move client, deadline)? }
         catch { error => fail .Socket(error) }
     WebSocketClient { connection: .Some(move conn), max_frame: cap }
 }
@@ -97,7 +97,7 @@ priv fn dial_upgrade(url: http.Url, headers: [(str, str)], move roots: tls.Trust
 pub fn connect_websocket_checked(url: str, headers: [(str, str)], timeout_ms: u64,
     max_frame: u64 = MAX_FRAME_BYTES, max_reply_bytes: u64 = MAX_REPLY_BYTES,
     allow_insecure: bool = false) -> WebSocketClient
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
     fails { UpgradeError } {
     let (parsed, deadline) = try { websocket_target(url, timeout_ms, allow_insecure)? } catch {
         http.WsConnError.Transport(.Timeout {}) => fail .Transport(.Timeout),
@@ -105,5 +105,5 @@ pub fn connect_websocket_checked(url: str, headers: [(str, str)], timeout_ms: u6
     }
     defer std.text.zeroize(mut parsed.target)
     let roots = try { client_roots(parsed)? } catch { error => fail .Transport(error) }
-    dial_upgrade(parsed, headers, move roots, deadline, max_frame, .Some(max_reply_bytes))?
+    dial_upgrade(parsed, headers, roots, deadline, max_frame, .Some(max_reply_bytes))?
 }

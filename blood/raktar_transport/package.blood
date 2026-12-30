@@ -3,12 +3,23 @@ Package {
     version: "0.1.0"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     test_caps: [.Env]
-    ffi: Ffi { symbols: ["getpeername", "getsockname", "WSAGetLastError"] }
+    ffi: Ffi {
+        symbols: [
+            "getpeername", "getsockname", "WSAGetLastError",
+            "rk_tls_identity", "rk_tls_release", "rk_tls_accept", "rk_tls_client", "rk_tls_trust",
+            "rk_tls_handshake", "rk_tls_read", "rk_tls_write", "rk_tls_feed", "rk_tls_drain",
+            "rk_tls_shutdown", "rk_tls_free",
+        ]
+        common: Link {
+            c_sources: ["native/tls.c"]
+            include_dirs: ["aws-lc/include"]
+            lib_dirs: ["aws-lc/lib"]
+            libs: ["raktar_aws_ssl", "raktar_aws_crypto"]
+        }
+        windows: Link { libs: ["ws2_32"] }
+    }
     deps: [
         Dep { name: "raktar_addresses", caps: [] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "tls", source: .Blood, caps: [.Fs] }
-        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
-        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

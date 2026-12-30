@@ -1,0 +1,150 @@
+namespace raktar_checks
+
+priv const TRANSPORT_PACKAGE: str = "raktar_transport"
+
+priv fn transport_symbols() -> Vec<str> {
+    [
+        "getpeername", "getsockname", "WSAGetLastError",
+        "rk_tls_identity", "rk_tls_release", "rk_tls_accept", "rk_tls_client", "rk_tls_trust",
+        "rk_tls_handshake", "rk_tls_read", "rk_tls_write", "rk_tls_feed", "rk_tls_drain",
+        "rk_tls_shutdown", "rk_tls_free",
+    ]
+}
+
+priv fn reviewed_caps(doc: Document, record: Map<str, u64>, key: str, expected: Vec<str>)
+    -> bool fails { Violation } {
+    let .Some(at) = record.lookup(key) else { return false }
+    let items = elements(doc, at)?
+    if items.len() != expected.len() { return false }
+    let seen = Set.new<str>()
+    for item in items {
+        let cap = token(doc, item + 1)
+        if !expected.contains(cap) || !seen.insert(move cap) { return false }
+    }
+    true
+}
+
+priv fn network_caps(doc: Document, record: Map<str, u64>) -> bool fails { Violation } {
+    reviewed_caps(doc, record, "caps", ["Clock", "Fs", "Net", "Process", "Random", "Scheduler"])?
+}
+
+priv fn reviewed_transport_link(doc: Document, ffi: Map<str, u64>) -> bool fails { Violation } {
+    if ffi.len() != 3 || !reviewed_strings(doc, ffi, "symbols", transport_symbols())? { return false }
+    let .Some(shared) = ffi.lookup("common") else { return false }
+    let .Some(win) = ffi.lookup("windows") else { return false }
+    let common = fields(doc, shared, "Link")?
+    let windows = fields(doc, win, "Link")?
+    common.len() == 4 && windows.len() == 1 &&
+        reviewed_strings(doc, common, "c_sources", ["native/tls.c"])? &&
+        reviewed_strings(doc, common, "include_dirs", ["aws-lc/include"])? &&
+        reviewed_strings(doc, common, "lib_dirs", ["aws-lc/lib"])? &&
+        reviewed_strings(doc, common, "libs", ["raktar_aws_ssl", "raktar_aws_crypto"])? &&
+        reviewed_strings(doc, windows, "libs", ["ws2_32"])?
+}
+
+priv fn check_transport_manifest(doc: Document, record: Map<str, u64>) fails { Violation } {
+    if !network_caps(doc, record)? { fail Violation.Caps { name: TRANSPORT_PACKAGE } }
+    if !reviewed_caps(doc, record, "test_caps", ["Env"])? {
+        fail Violation.TestCaps { name: TRANSPORT_PACKAGE }
+    }
+    let ffi = fields(doc, required(doc, record, "ffi")?, "Ffi")?
+    if record.contains("symbols") || !reviewed_transport_link(doc, ffi)? {
+        fail Violation.ForeignInterface { name: TRANSPORT_PACKAGE }
+    }
+    let deps = elements(doc, required(doc, record, "deps")?)?
+    if deps.len() != 2 || record.contains("test_deps") || record.contains("grants") {
+        fail invalid(doc, "deps")
+    }
+    let names = Set.new<str>()
+    for at in deps {
+        let dep = fields(doc, at, "Dep")?
+        let name = text_field(doc, dep, "name")?
+        if !names.insert(name.clone()) { fail invalid(doc, "deps") }
+        if name == "raktar_addresses" && dep.len() == 2 && empty_list(doc, dep, "caps")? { continue }
+        if name == "http" && dep.len() == 3 && network_caps(doc, dep)? &&
+            token(doc, required(doc, dep, "source")? + 1) == "Blood" { continue }
+        fail invalid(doc, "deps")
+    }
+}
+
+// Type and visibility changes alter the ABI or expose raw handles even when the symbol list stays the same.
+priv const SOCKET_SERVICE: str = r#"
+pub shareable extern service SocketNames {
+    fn peer(socket: u64, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 = "getpeername"
+    fn local(socket: u64, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 = "getsockname"
+    fn last_error() -> i32 = "WSAGetLastError"
+}
+"#
+
+priv const TLS_SERVICE: str = r#"
+priv shareable extern service NativeTls {
+    fn identity(chain: [u8], key: [u8], staple: [u8]) -> u64 = "rk_tls_identity";
+    fn release(identity: u64) = "rk_tls_release";
+    fn accept(identity: u64) -> u64 = "rk_tls_accept";
+    fn client(host: [u8], ip: i32) -> u64 = "rk_tls_client";
+    fn trust(handle: u64, kind: i32, data: [u8]) -> i32 = "rk_tls_trust";
+    fn handshake(handle: u64) -> i32 = "rk_tls_handshake";
+    fn read(handle: u64, mut out: [u8]) -> i32 = "rk_tls_read";
+    fn write(handle: u64, data: [u8]) -> i32 = "rk_tls_write";
+    fn feed(handle: u64, data: [u8]) -> i32 = "rk_tls_feed";
+    fn drain(handle: u64, mut out: [u8]) -> i32 = "rk_tls_drain";
+    fn shutdown(handle: u64) -> i32 = "rk_tls_shutdown";
+    fn free(handle: u64) = "rk_tls_free";
+}
+"#
+
+priv fn same_service(file: Source, start: u64, expected: str) -> bool fails { Violation } {
+    if start < 2 { return false }
+    let template = lex(file.path, expected)?
+    let offset = start - 2
+    if offset + template.len() > file.code.tokens.len() { return false }
+    for i in 0..template.len() {
+        let item = file.code.tokens[offset + i]
+        if item.raw || item.text != template[i].text { return false }
+    }
+    true
+}
+
+priv fn check_transport_declarations(files: Vec<Source>) fails { Violation } {
+    let sockets = false
+    let tls = false
+    for file in files {
+        let code = file.code
+        for i in 0..code.tokens.len() {
+            if at_word(code, i, "@") && i + 1 < code.tokens.len() {
+                let attribute = code.tokens[i + 1].text
+                if native_attribute(attribute) || attribute == "c_symbol" { fail foreign_binding(file, i + 1) }
+            }
+            if !at_word(code, i, "extern") { continue }
+            if !sockets && same_service(file, i, SOCKET_SERVICE)? {
+                sockets = true
+            } else if !tls && same_service(file, i, TLS_SERVICE)? {
+                tls = true
+            } else {
+                fail foreign_binding(file, i)
+            }
+        }
+    }
+    if !sockets || !tls { fail Violation.ForeignInterface { name: TRANSPORT_PACKAGE } }
+}
+
+// Even unused operations in a package without a symbol grant must respect adapter ownership.
+priv fn check_other_bindings(file: Source, symbols: Vec<str>) fails { Violation } {
+    let code = file.code
+    for i in 0..code.tokens.len() {
+        if !at_word(code, i, "extern") || !at_word(code, i + 1, "service") { continue }
+        let open = seek(code, i + 2, code.tokens.len(), "{")
+        if open == code.tokens.len() { fail foreign_binding(file, i) }
+        for op in open + 1..code.end[open] {
+            let item = code.tokens[op]
+            if string_literal(item.text) {
+                let doc = Document { path: file.path.clone(), tokens: [item.clone()] }
+                if triple_quote(item.text, 0) || claims_symbol(string_at(doc, 0)?, symbols) {
+                    fail foreign_binding(file, op)
+                }
+            } else if at_word(code, op - 1, "fn") && symbols.contains(item.text) {
+                fail foreign_binding(file, op)
+            }
+        }
+    }
+}

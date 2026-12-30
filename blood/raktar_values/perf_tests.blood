@@ -1,0 +1,271 @@
+namespace raktar_values
+
+@derive(Copy, Eq, Show)
+priv struct DirCounts {
+    open_root: u64 = 0,
+    open_at: u64 = 0,
+    list_dir: u64 = 0,
+    opened: u64 = 0,
+    closed: u64 = 0,
+}
+
+priv struct CountingProbe {
+    counts: DirCounts = DirCounts {},
+    fail_open_at: Option<str> = .None,
+    fail_list: bool = false,
+    fail_close: bool = false,
+}
+
+impl DirProbe for CountingProbe {
+    fn on_open_root(mut p: Self) fails { std.os.Errno } { p.counts.open_root += 1 }
+    fn on_open_at(mut p: Self, name: str) fails { std.os.Errno } {
+        p.counts.open_at += 1
+        if p.fail_open_at is .Some(target) && name == target {
+            fail std.os.Errno { code: std.os.ENOENT }
+        }
+    }
+    fn on_opened(mut p: Self) { p.counts.opened += 1 }
+    fn on_list_dir(mut p: Self) fails { std.os.Errno } {
+        p.counts.list_dir += 1
+        if p.fail_list { fail std.os.Errno { code: std.os.EACCES } }
+    }
+    fn on_close_dir(mut p: Self) fails { std.os.Errno } {
+        p.counts.closed += 1
+        if p.fail_close { fail std.os.Errno { code: std.os.EIO } }
+    }
+}
+
+priv fn take_counts(mut probe: CountingProbe) -> DirCounts {
+    let current = probe.counts
+    probe.counts = DirCounts {}
+    current
+}
+
+priv fn directory_depth(directory: str) -> u64 {
+    let walk = std.path.resolve_start_in(std.path.host_flavor(), "", directory)
+    let _ = std.path.resolve_finish(walk)
+    walk.queue.len()
+}
+
+test "multi_key_provider_read_opens_and_lists_the_directory_once" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let depth = directory_depth(values_directory(root)?)
+        let one = value_key("local", "ONE")?
+        let two = value_key("local", "TWO")?
+        let three = value_key("local", "THREE")?
+        let four = value_key("local", "FOUR")?
+        let missing = value_key("local", "MISSING")?
+        let other = value_key("other", "OTHER")?
+        write_migrated_value(root, one, "v1")?
+        write_migrated_value(root, two, "v2")?
+        write_migrated_value(root, three, "v3")?
+        write_migrated_value(root, four, "v4")?
+        write_migrated_value(root, other, "v-other")?
+        let keys = [one, two, three, four, missing.clone(), other]
+        let probe = CountingProbe {}
+        let values = read_provider_with(mut probe, root, "local", keys)?
+        let read_stats = take_counts(mut probe)
+        assert values.len() == 5
+        assert values[0].value == "v1" && values[1].value == "v2"
+        assert values[2].value == "v3" && values[3].value == "v4" && values[4].value == ""
+        assert read_stats.open_root == 1 && read_stats.open_at == depth
+        assert read_stats.list_dir == 1 && read_stats.opened == read_stats.closed
+        assert read_provider_with(mut probe, root, "absent", keys)?.is_empty()
+        assert take_counts(mut probe) == DirCounts {}
+        assert read_value_with(mut probe, root, missing) is .Missing
+        let single_stats = take_counts(mut probe)
+        assert single_stats.open_root == 1 && single_stats.open_at == depth
+        assert single_stats.list_dir == 0 && single_stats.opened == single_stats.closed
+    }
+}
+
+test "multi_key_prepare_save_and_finish_save_open_and_list_once" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let depth = directory_depth(values_directory(root)?)
+        let one = value_key("local", "ONE")?
+        let two = value_key("local", "TWO")?
+        let three = value_key("local", "THREE")?
+        let four = value_key("local", "FOUR")?
+        let keep = value_key("local", "KEEP")?
+        let stale = value_key("local", "STALE")?
+        let old_a = value_key("local", "OLD_A")?
+        let old_b = value_key("local", "OLD_B")?
+        for (key, value) in [(one.clone(), "a"), (two.clone(), "b"), (three.clone(), "c"), (four.clone(), "d"),
+            (keep.clone(), "stay"), (stale.clone(), "drop"), (old_a.clone(), "oa"), (old_b.clone(), "ob")] {
+            write_migrated_value(root, key, value)?
+        }
+        let prior = [one.clone(), two.clone(), three.clone(), four.clone(), keep.clone(), old_a.clone(), old_b.clone()]
+        let proposed = [changed("local", "ONE", "a2")?, changed("local", "TWO", "b2")?,
+            changed("local", "THREE", "c2")?, changed("local", "FOUR", "d2")?,
+            changed("local", "FIVE", "e2")?, kept("local", "KEEP", "ignored")?, kept("local", "STALE", "ignored")?]
+        let probe = CountingProbe {}
+        let plan = prepare_save_with(mut probe, root, prior, proposed)?
+        let prep_stats = take_counts(mut probe)
+        assert prep_stats.open_root == 1 && prep_stats.open_at == depth
+        assert prep_stats.list_dir == 1 && prep_stats.opened == prep_stats.closed
+        assert finish_save_with(mut probe, move plan).is_empty()
+        let finish_stats = take_counts(mut probe)
+        assert finish_stats.open_root == 1 && finish_stats.open_at == depth
+        assert finish_stats.list_dir == 1 && finish_stats.opened == finish_stats.closed
+        assert read_value(root, one) is .Present("a2") && read_value(root, four) is .Present("d2")
+        assert read_value(root, value_key("local", "FIVE")?) is .Present("e2")
+        assert read_value(root, keep) is .Present("stay") && read_value(root, stale) is .Missing
+        assert read_value(root, old_a) is .Missing && read_value(root, old_b) is .Missing
+    }
+}
+
+test "multi_key_rollback_save_opens_and_lists_once" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let depth = directory_depth(values_directory(root)?)
+        let one = value_key("local", "ONE")?
+        let two = value_key("local", "TWO")?
+        let three = value_key("local", "THREE")?
+        write_migrated_value(root, one, "first")?
+        write_migrated_value(root, two, "second")?
+        write_migrated_value(root, three, "third")?
+        let prior = [one.clone(), two.clone(), three.clone()]
+        let proposed = [changed("local", "ONE", "n1")?, changed("local", "TWO", "n2")?,
+            changed("local", "THREE", "n3")?, changed("local", "FOUR", "n4")?, changed("local", "FIVE", "n5")?]
+        let plan = prepare_save(root, prior.clone(), proposed)?
+        let noop = prepare_save(root, prior, [kept("local", "ONE", "")?])?
+        let probe = CountingProbe {}
+        rollback_save_with(mut probe, move noop)?
+        assert take_counts(mut probe) == DirCounts {}
+        rollback_save_with(mut probe, move plan)?
+        let roll_stats = take_counts(mut probe)
+        assert roll_stats.open_root == 1 && roll_stats.open_at == depth
+        assert roll_stats.list_dir == 1 && roll_stats.opened == roll_stats.closed
+        assert read_value(root, one) is .Present("first") && read_value(root, two) is .Present("second")
+        assert read_value(root, three) is .Present("third")
+        assert read_value(root, value_key("local", "FOUR")?) is .Missing
+        assert read_value(root, value_key("local", "FIVE")?) is .Missing
+    }
+}
+
+test "write_failure_unwind_reuses_the_open_directory_and_closes_all_handles" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let depth = directory_depth(values_directory(root)?)
+        let one = value_key("local", "ONE")?
+        let two = value_key("local", "TWO")?
+        let last = value_key("local", "LAST")?
+        write_migrated_value(root, one, "v1")?
+        write_migrated_value(root, two, "v2")?
+        write_migrated_value(root, last, "v3")?
+        let prior = [one.clone(), two.clone(), last.clone()]
+        let proposed = [changed("local", "ONE", "u1")?, changed("local", "TWO", "u2")?,
+            changed("local", "NEW", "u-new")?, changed("local", "LAST", "refuse-this")?]
+        let probe = CountingProbe {}
+        provide { DenyOneWrite } {
+            assert (try prepare_save_with(mut probe, root, prior, proposed)) is .Err(.Write { variable: "LAST" })
+        }
+        let stats = take_counts(mut probe)
+        assert stats.open_root == 1 && stats.open_at == depth
+        assert stats.list_dir == 1 && stats.opened == stats.closed
+        assert read_value(root, one) is .Present("v1") && read_value(root, two) is .Present("v2")
+        assert read_value(root, last) is .Present("v3") && read_value(root, value_key("local", "NEW")?) is .Missing
+    }
+}
+
+priv fn check_fault_paths(mut probe: CountingProbe, root: str, keys: [Key])
+    needs { Storage } fails { ValueError } {
+    assert (try read_provider_with(mut probe, root, "local", keys)) is .Err(.Unreadable { variable: "ONE" })
+    let r = take_counts(mut probe)
+    assert r.open_root == 1 && r.opened == r.closed
+    let proposed = [changed("local", "ONE", "x")?, changed("local", "TWO", "y")?]
+    assert (try prepare_save_with(mut probe, root, keys, proposed)) is .Err(.Directory)
+    let p = take_counts(mut probe)
+    assert p.open_root == 1 && p.opened == p.closed
+}
+
+test "missing_directories_bad_names_and_directory_faults_fail_cleanly_without_leaks" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let one = value_key("local", "ONE")?
+        let two = value_key("local", "TWO")?
+        write_migrated_value(root, one, "a")?
+        write_migrated_value(root, two, "b")?
+        let keys = [one.clone(), two.clone()]
+        let probe = CountingProbe {}
+        assert (try read_provider_with(mut probe, root, "../bad", keys)) is .Err(.InvalidProvider)
+        assert take_counts(mut probe) == DirCounts {}
+        assert (try read_provider_with(mut probe, "relative", "local", keys)) is .Err(.Unreadable { variable: "ONE" })
+        assert (try prepare_save_with(mut probe, "relative", keys, [changed("local", "ONE", "x")?])) is .Err(.Directory)
+        assert take_counts(mut probe) == DirCounts {}
+        let open_fault = CountingProbe { fail_open_at: .Some(VALUES_FOLDER.clone()) }
+        check_fault_paths(mut open_fault, root, keys)?
+        let list_fault = CountingProbe { fail_list: true }
+        check_fault_paths(mut list_fault, root, keys)?
+        let plan = prepare_save(root, keys.clone(), [changed("local", "ONE", "next")?])?
+        assert (try rollback_save_with(mut list_fault, move plan)) is .Err(.Rollback)
+        let roll = take_counts(mut list_fault)
+        assert roll.open_root == 1 && roll.list_dir == 1 && roll.opened == roll.closed
+        let retry = prepare_save(root, keys.clone(), [changed("local", "ONE", "a")?])?
+        assert finish_save(move retry).is_empty()
+        let close_fault = CountingProbe { fail_close: true }
+        check_fault_paths(mut close_fault, root, keys)?
+    }
+}
+
+test "linked_parents_fail_multi_key_reads_and_saves_without_leaks" {
+    provide { TestFiles, std.sys.SystemProcess } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.join("real")?
+        let alias = dir.join("alias")?
+        let one = value_key("local", "ONE")?
+        let two = value_key("local", "TWO")?
+        write_migrated_value(root, one, "keep-1")?
+        write_migrated_value(root, two, "keep-2")?
+        make_alias(dir.path())?
+        let keys = [one.clone(), two.clone()]
+        let probe = CountingProbe {}
+        assert (try read_provider_with(mut probe, alias, "local", keys)) is .Err(.Unreadable { variable: "ONE" })
+        assert (try prepare_save_with(mut probe, alias, keys, [changed("local", "ONE", "deny")?])) is .Err(.Directory)
+        let stats = take_counts(mut probe)
+        assert stats.list_dir == 0 && stats.opened == stats.closed
+        assert read_value(root, one) is .Present("keep-1") && read_value(root, two) is .Present("keep-2")
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "multi_key_reads_and_saves_reject_a_symlink_and_unwind_without_leaks" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let depth = directory_depth(values_directory(root)?)
+        let one = value_key("local", "ONE")?
+        let two = value_key("local", "TWO")?
+        write_migrated_value(root, one, "keep-1")?
+        let outside = dir.join("outside")?
+        std.sys.write_text(outside, "untouched")?
+        std.sys.Fs.symlink(outside, record_path(root, two)?)?
+        let keys = [one.clone(), two.clone()]
+        let probe = CountingProbe {}
+        assert (try read_provider_with(mut probe, root, "local", keys)) is .Err(.Unreadable { variable: "TWO" })
+        let read_stats = take_counts(mut probe)
+        assert read_stats.open_root == 1 && read_stats.open_at == depth
+        assert read_stats.list_dir == 1 && read_stats.opened == read_stats.closed
+        let proposed = [changed("local", "ONE", "changed")?, changed("local", "TWO", "deny")?]
+        assert (try prepare_save_with(mut probe, root, keys, proposed)) is .Err(.Unreadable { variable: "TWO" })
+        let save_stats = take_counts(mut probe)
+        assert save_stats.open_root == 1 && save_stats.open_at == depth
+        assert save_stats.list_dir == 1 && save_stats.opened == save_stats.closed
+        assert read_value(root, one) is .Present("keep-1")
+        assert std.sys.Fs.read_text(outside)? == "untouched"
+    }
+}

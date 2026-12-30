@@ -25,32 +25,20 @@ priv fn names(keys: [Key]) -> std.Set<str> {
     active
 }
 
-priv fn obsolete_files(directory: str, keys: [Key]) -> Vec<str>
-    needs { std.os.Libc } fails { ValueError } {
-    let active = names(keys)
-    let obsolete: Vec<str> = []
-    for entry in entries(directory)? {
-        if is_record(entry.name) && !active.contains(entry.name) {
-            obsolete.push(entry.name.clone())
-        }
-    }
-    obsolete
-}
-
-priv fn delete_files(directory: str, leaves: [str]) -> Vec<Warning> needs { std.os.Libc } {
+priv fn delete_files<P: DirProbe>(mut probe: P, directory: str, leaves: [str]) -> Vec<Warning> needs { std.os.Libc } {
     if leaves.len == 0 { return [] }
-    let .Ok(dir) = try open_directory(directory) else { return [Warning.Directory] }
+    let .Ok(dir) = try open_directory(mut probe, directory) else { return [Warning.Directory] }
     let pending = std.Set.new<str>()
     for leaf in leaves { let _ = pending.insert(leaf.clone()) }
     let warnings: Vec<Warning> = []
     // A name from the save plan can refer to a different entry after the commit.
-    match try dir.list_dir() {
+    match try list_entries(mut probe, dir) {
         .Err(_) => warnings.push(.Directory),
         .Ok(files) => for file in files {
-            if pending.contains(file.name) && (try delete_listed(dir, file)).is_err() { warnings.push(.Delete) }
+            if pending.contains(file.name) && (try delete_leaf(dir, file.name)).is_err() { warnings.push(.Delete) }
         },
     }
-    if (try close_directory(move dir)).is_err() { warnings.push(.Directory) }
+    if (try close_directory(mut probe, move dir)).is_err() { warnings.push(.Directory) }
     warnings
 }
 
@@ -62,27 +50,29 @@ priv fn protect_active(dir: std.os.DirFd, directory: str, leaf: str)
     }
 }
 
-priv fn clean_directory(directory: str, active: std.Set<str>) -> Vec<Warning> needs { Storage } {
-    let .Ok(dir) = try open_directory(directory) else { return [Warning.Directory] }
+priv fn clean_directory<P: DirProbe>(mut probe: P, directory: str, active: std.Set<str>)
+    -> Vec<Warning> needs { Storage } {
+    let .Ok(dir) = try open_directory(mut probe, directory) else { return [Warning.Directory] }
     let warnings: Vec<Warning> = []
-    match try dir.list_dir() {
+    match try list_entries(mut probe, dir) {
         .Err(_) => warnings.push(.Directory),
         .Ok(files) => for file in files {
             if active.contains(file.name) {
                 if (try protect_active(dir, directory, file.name)).is_err() { warnings.push(.Protection) }
             } else if is_record(file.name) || is_partial(file.name) {
-                if (try delete_listed(dir, file)).is_err() { warnings.push(.Delete) }
+                if (try delete_leaf(dir, file.name)).is_err() { warnings.push(.Delete) }
             }
         },
     }
-    if (try close_directory(move dir)).is_err() { warnings.push(.Directory) }
+    if (try close_directory(mut probe, move dir)).is_err() { warnings.push(.Directory) }
     warnings
 }
 
 pub fn sweep(root: str, active_keys: [Key], settings_rejected: bool) -> Vec<Warning> needs { Storage } {
     if settings_rejected { return [] }
     let .Ok(directory) = try private_directory(root) else { return [Warning.Directory] }
-    clean_directory(directory, names(active_keys))
+    let probe = NoopProbe {}
+    clean_directory(mut probe, directory, names(active_keys))
 }
 
 /// Call only after the reset commits.

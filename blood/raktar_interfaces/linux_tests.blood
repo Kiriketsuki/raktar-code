@@ -113,14 +113,6 @@ test "18 B19 a stacked port can reach hardware without a walk through arbitrary 
     }
 }
 
-priv layer DeniedBridge: std.sys.Fs needs { std.sys.Fs } {
-    fn lstat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
-        if path.ends_with("/brif") { fail std.sys.io(.Denied, path) }
-        std.sys.Fs.lstat(path)?
-    }
-    ..
-}
-
 test "18 B19 only a confirmed absence of bridge metadata identifies an ordinary interface" {
     provide { std.sys.MemFs } {
         let net = "/sys/class/net"
@@ -132,7 +124,8 @@ test "18 B19 only a confirmed absence of bridge metadata identifies an ordinary 
         std.sys.write_text("$net/malformed/brif", "")?
         std.sys.Fs.symlink("cycle", "$net/cycle")?
         assert bridge_port("ordinary").is_none()
-        provide { DeniedBridge } { assert bridge_port("ordinary") == .Some(false) }
+        assert missing_ports("$net/ordinary", .Denied) == .Some(false)
+        assert missing_ports("$net/ordinary", .NotDir) == .Some(false)
         for name in ["missing", "broken", "malformed", "cycle", "removed"] {
             let state = bridge_port(name)
             assert state == .Some(false)

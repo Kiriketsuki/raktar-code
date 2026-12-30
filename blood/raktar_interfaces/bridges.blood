@@ -67,17 +67,19 @@ priv fn reaches_hardware(path: str) -> bool needs { std.sys.Fs } {
 }
 
 // Only a missing brif and a missing bridge marker identify an ordinary interface.
+priv fn missing_ports(root: str, reason: std.sys.IoKind) -> Option<bool> needs { std.sys.Fs } {
+    if !(reason is .NotFound) { return .Some(false) }
+    let marker = try std.sys.Fs.lstat("$root/bridge")
+    if marker is .Err(other) && other.kind is .NotFound { return .None }
+    .Some(false)
+}
+
 priv fn bridge_port(name: str) -> Option<bool> needs { std.sys.Fs } {
     if !link_name(name) { return .Some(false) }
     let .Some(root) = sysfs_directory("$NET_DEVICES/$name") else { return .Some(false) }
     let path = "$root/brif"
     match try std.sys.Fs.lstat(path) {
         .Ok(entry) => .Some(entry.kind is .Dir && reaches_hardware(path)),
-        .Err(error) => {
-            if !(error.kind is .NotFound) { return .Some(false) }
-            let marker = try std.sys.Fs.lstat("$root/bridge")
-            if marker is .Err(other) && other.kind is .NotFound { return .None }
-            .Some(false)
-        },
+        .Err(error) => missing_ports(root, error.kind),
     }
 }

@@ -335,7 +335,7 @@ The transport reads and writes nonblocking descriptors through `std.sys.Net`. AW
 ### Native interface discovery
 
 The shell and server share the [interface reader](../blood/raktar_interfaces/interfaces.blood).
-The Linux reader supplies its own file access. Shell callers need only `InterfaceHost` for `local_interfaces` and `LocalServer.discover`.
+The shell bundle `InterfaceHost` supplies file access and discovery for `local_interfaces` and `LocalServer.discover`.
 In Network mode the server reads interfaces for the environment snapshot and once more after subscription.
 Only a change sends the full list again. Loopback mode skips both reads.
 The [address rules](../blood/raktar_addresses/src/lists.blood) filter private IPv4 addresses and keep the first occurrence in system order.

@@ -83,7 +83,7 @@ test "the in use dialog keeps the owner and version after an activation timeout"
 
 test "the supervisor retries in the background and a quit during backoff cancels the next launch" {
     provide { raktar_launch.Crypto,
-        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
         std.sys.Net.Live, raktar_host.ProcessHost, InterfaceHost } {
         let home = std.test.TempDir.with_prefix("shell-drive")?
         defer home.close_quiet()
@@ -138,7 +138,7 @@ test "a device directory distinct from the state home controls both launch and r
 
 test "a live child receives a stop request during ordinary shutdown" {
     provide { raktar_launch.Crypto,
-        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
         std.sys.Net.Live, raktar_host.ProcessHost, InterfaceHost } {
         let home = std.test.TempDir.with_prefix("shell-quit")?
         defer home.close_quiet()
@@ -157,7 +157,7 @@ test "a live child receives a stop request during ordinary shutdown" {
 
 test "the server exit line reports drops after the last diagnostic" {
     provide { raktar_launch.Crypto,
-        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
         std.sys.Net.Live, raktar_host.ProcessHost, InterfaceHost } {
         let home = std.test.TempDir.with_prefix("shell-final-drops")?
         defer home.close_quiet()

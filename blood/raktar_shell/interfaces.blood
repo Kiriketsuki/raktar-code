@@ -1,6 +1,6 @@
 namespace raktar_shell
 
-pub bundle InterfaceHost = { raktar_interfaces.Live }
+pub bundle InterfaceHost = { std.sys.SystemFs, raktar_interfaces.Live }
 
 priv fn read_interfaces() -> Vec<raktar_addresses.Interface> needs { raktar_interfaces.Discovery } fails { ShellError } {
     try { raktar_interfaces.Discovery.read()? } catch { _ => fail ShellError.Interfaces }

@@ -167,6 +167,7 @@ test "virtualized timeline preserves streaming fast path resize disclosure and f
     click(mut scene, mut app, first.child("more"))
     assert bounds(scene, folded_text).h >= 352.0
     assert app.state.metrics.content > content_before
+    wheel(mut scene, mut app, 220.0)
     click(mut scene, mut app, first.child("more"))
     assert bounds(scene, folded_text).h == 176.0
     assert std.f32.abs(app.state.metrics.content - content_before) <= 0.5
@@ -203,14 +204,15 @@ test "virtualized timeline preserves links tooltips wrap copy selection and focu
     click(mut scene, mut app, target.child("actions").child("select"))
     let field = raktar_ui_base.area_field(target.child("selection"))
     assert scene.focused() == field
-    key(mut scene, mut app, .Escape)
+    click(mut scene, mut app, target.child("actions").child("select"))
     assert app.state.selection is .None
     let offscreen_rev = app.state.rows[2].revision
     ui.dispatch_with(mut scene, mut app, .Timeline(.Activate { revision: offscreen_rev, action: .Select }), draw, update)
     settle(mut scene, mut app)
     let revealed = raktar_ui_base.area_field(row(app, 2).child("selection"))
     assert scene.focused() == revealed
-    key(mut scene, mut app, .Escape)
+    click(mut scene, mut app, row(app, 2).child("actions").child("select"))
+    assert app.state.selection is .None
     send(mut scene, mut app, .Focus { id: thumb_id() })
     key(mut scene, mut app, .End)
     assert app.state.metrics.offset == app.state.metrics.maximum()

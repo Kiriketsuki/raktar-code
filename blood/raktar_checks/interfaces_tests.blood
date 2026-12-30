@@ -49,6 +49,34 @@ test "interface callers grant only the reviewed capability and native access" {
     }
 }
 
+test "workspace and package grants cannot add permissions through the shell to interface discovery" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_app", "raktar_shell", "raktar_interfaces", "raktar_addresses"])?
+        write_package("raktar_interfaces", INTERFACE_FIELDS)?
+        source("raktar_interfaces", "$ADAPTER_WINDOWS\n$ADAPTER_LINUX")?
+        write_package("raktar_shell", r#"
+            ffi: Ffi { symbols: ["memcpy"] }
+            deps: [Dep { name: "raktar_interfaces", caps: [.Fs], allow_ffi: true }]
+        "#)?
+        let app = r#"deps: [Dep { name: "raktar_shell" }]"#
+        write_package("raktar_app", app)?
+        inspect(FIXTURE)?
+        let path = "$FIXTURE/workspace.blood"
+        let workspace = std.sys.Fs.read_text(path)?
+        for permission in ["caps: [.Process]", "caps: [.Fs]", "allow_ffi: true",
+            r#"allow_ffi: true, allow_callbacks: ["report"]"#] {
+            let grant = "Grant { via: [\"raktar_shell\", \"raktar_interfaces\"], $permission }"
+            std.sys.write_text(path, workspace.replace("toolchain:", "grants: [$grant], toolchain:"))?
+            assert (try inspect(FIXTURE)) is .Err(.Grant { target: "raktar_interfaces", .. })
+            std.sys.write_text(path, workspace)?
+            write_package("raktar_app", "$app, grants: [$grant]")?
+            assert (try inspect(FIXTURE)) is .Err(.Grant { target: "raktar_interfaces", .. })
+            write_package("raktar_app", app)?
+        }
+        inspect(FIXTURE)?
+    }
+}
+
 test "interface declarations require the target, private service and exact pointer signatures" {
     provide { std.sys.MemFs } {
         interface_fixture()?
@@ -66,6 +94,60 @@ test "interface declarations require the target, private service and exact point
             source("raktar_interfaces", body)?
             assert (try inspect(FIXTURE)) is .Err(_)
         }
+    }
+}
+
+test "interface services must each occur once in the root namespace across all files" {
+    provide { std.sys.MemFs } {
+        interface_fixture()?
+        let path = "$FIXTURE/raktar_interfaces/adapter.blood"
+        let root = "namespace raktar_interfaces"
+        for (first, second) in [(ADAPTER_WINDOWS, ADAPTER_LINUX), (ADAPTER_LINUX, ADAPTER_WINDOWS)] {
+            source("raktar_interfaces", first)?
+            std.sys.write_text(path, "$root\n$second")?
+            inspect(FIXTURE)?
+            std.sys.write_text(path, "${root}.extra\n$second")?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+            std.sys.write_text(path, "$root\n$second\n$first")?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
+    }
+}
+
+test "only one root shell service may copy X11 replies" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_shell"])?
+        let path = "$FIXTURE/raktar_shell/xcb.blood"
+        let root = "namespace raktar_shell"
+        inspect(FIXTURE)?
+        for extra in [SHELL_COPY, "${root}.extra\n$SHELL_COPY"] {
+            source("raktar_shell", extra)?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
+        source("raktar_shell", "")?
+        for body in ["${root}.extra\n$SHELL_COPY", SHELL_COPY.replace("address: u64", "address: u32"),
+            SHELL_COPY.replace("fn copy", "fn extra(); fn copy")] {
+            std.sys.write_text(path, "$root\n$body")?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
+        std.sys.write_text(path, root)?
+        assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { name: "raktar_shell" })
+    }
+}
+
+test "device memory operations cannot move to a subnamespace or repeat in another file" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_device"])?
+        let service = r#"@target(os: "windows") priv shareable extern service Dpapi {
+            fn locate(@ptr data: [u8], byte: i32, count: u64) -> u64 = "memchr";
+            fn copy(@ptr mut bytes: [u8], address: u64, count: u64) -> u64 = "memcpy";
+        }"#
+        source("raktar_device", "namespace raktar_device.extra\n$service")?
+        assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        source("raktar_device", service)?
+        inspect(FIXTURE)?
+        std.sys.write_text("$FIXTURE/raktar_device/extra.blood", "namespace raktar_device\n$service")?
+        assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
     }
 }
 

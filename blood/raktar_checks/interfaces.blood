@@ -1,6 +1,7 @@
 namespace raktar_checks
 
 priv const INTERFACE_PACKAGE: str = "raktar_interfaces"
+priv const SHELL_PACKAGE: str = "raktar_shell"
 
 priv fn interface_symbols() -> Vec<str> {
     ["GetAdaptersAddresses", "memchr", "getifaddrs", "freeifaddrs", "strnlen", "memcpy"]
@@ -45,6 +46,26 @@ priv shareable extern service AdapterLinux {
 }
 "#
 
+priv const SHELL_COPY: str = r#"
+@target(os: "linux")
+priv shareable extern service AdapterLinux {
+    fn copy(@ptr mut bytes: [u8], address: u64, count: u64) -> u64 = "memcpy";
+}
+"#
+
+// A file can contain several namespaces. Only a top-level declaration in the
+// package namespace has the reviewed qualified name.
+priv fn root_declaration(file: Source, at: u64, name: str) -> bool {
+    for section in file.sections {
+        if !in_region(section.span, at) { continue }
+        if section.space != name { return false }
+        let i = section.span.begin
+        while i < at { i = file.code.end[i] + 1 }
+        return i == at
+    }
+    false
+}
+
 priv fn check_interface_declarations(files: Vec<Source>) fails { Violation } {
     let windows = lex(INTERFACE_PACKAGE, ADAPTER_WINDOWS)?
     let linux = lex(INTERFACE_PACKAGE, ADAPTER_LINUX)?
@@ -57,11 +78,13 @@ priv fn check_interface_declarations(files: Vec<Source>) fails { Violation } {
             if at_word(code, i, "extern") { fail foreign_binding(file, i) }
             if at_word(code, i, "@") && i + 1 < code.tokens.len() {
                 if !win_seen && same_tokens(file, i, windows) {
+                    if !root_declaration(file, i, INTERFACE_PACKAGE) { fail foreign_binding(file, i) }
                     win_seen = true
                     i += windows.len()
                     continue
                 }
                 if !linux_seen && same_tokens(file, i, linux) {
+                    if !root_declaration(file, i, INTERFACE_PACKAGE) { fail foreign_binding(file, i) }
                     linux_seen = true
                     i += linux.len()
                     continue
@@ -78,18 +101,24 @@ priv fn check_interface_declarations(files: Vec<Source>) fails { Violation } {
 // The desktop already copies X11 replies and reads Windows protection buffers.
 priv fn shared_memory_symbol(name: str, symbol: str) -> bool {
     (name == "raktar_device" && (symbol == "memchr" || symbol == "memcpy")) ||
-        (name == "raktar_shell" && symbol == "memcpy")
+        (name == SHELL_PACKAGE && symbol == "memcpy")
 }
 
-priv fn shared_memory_binding(name: str, file: Source, open: u64, op: u64, symbol: str) -> bool fails { Violation } {
-    if !shared_memory_symbol(name, symbol) { return false }
-    let header = if name == "raktar_device" {
-        r#"@target(os: "windows") priv shareable extern service Dpapi {"#
-    } else {
-        r#"@target(os: "linux") priv shareable extern service AdapterLinux {"#
-    }
+priv fn shell_copy_service(file: Source, open: u64) -> bool fails { Violation } {
+    let expected = lex(file.path, SHELL_COPY)?
+    let end = file.code.end[open] + 1
+    if end < expected.len() { return false }
+    let start = end - expected.len()
+    root_declaration(file, start, SHELL_PACKAGE) && same_tokens(file, start, expected)
+}
+
+priv fn device_memory_binding(name: str, file: Source, open: u64, op: u64, symbol: str) -> bool fails { Violation } {
+    if name != "raktar_device" || !shared_memory_symbol(name, symbol) { return false }
+    let header = r#"@target(os: "windows") priv shareable extern service Dpapi {"#
     let service = lex(file.path, header)?
-    if open + 1 < service.len() || !same_tokens(file, open + 1 - service.len(), service) { return false }
+    if open + 1 < service.len() { return false }
+    let start = open + 1 - service.len()
+    if !root_declaration(file, start, name) || !same_tokens(file, start, service) { return false }
     let signature = if symbol == "memchr" {
         r#"fn locate(@ptr data: [u8], byte: i32, count: u64) -> u64 = "memchr""#
     } else {

@@ -55,6 +55,7 @@ priv fn grant_target(doc: Document, grant: Map<str, u64>, source: str) -> str fa
     for index in via {
         let member = string_at(doc, index)?
         if !simple_name(member) || !seen.insert(member.clone()) { fail invalid(doc, "via") }
+        if member == INTERFACE_PACKAGE { fail Violation.Grant { name: previous, target: member } }
         if !previous.is_empty() && (pure(previous) || pure(member)) {
             fail Violation.Grant { name: previous, target: member }
         }

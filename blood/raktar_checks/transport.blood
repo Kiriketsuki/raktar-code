@@ -140,7 +140,7 @@ priv fn check_transport_declarations(files: Vec<Source>) fails { Violation } {
 }
 
 // Even unused operations in a package without a symbol grant must respect adapter ownership.
-priv fn check_other_bindings(name: str, file: Source, symbols: Vec<str>) fails { Violation } {
+priv fn check_other_bindings(name: str, file: Source, symbols: Vec<str>, mut shared: Set<str>) fails { Violation } {
     let code = file.code
     for i in 0..code.tokens.len() {
         if at_word(code, i, "@") && (at_word(code, i + 1, "export") || at_word(code, i + 1, "c_symbol")) {
@@ -149,14 +149,20 @@ priv fn check_other_bindings(name: str, file: Source, symbols: Vec<str>) fails {
         if !at_word(code, i, "extern") || !at_word(code, i + 1, "service") { continue }
         let open = seek(code, i + 2, code.tokens.len(), "{")
         if open == code.tokens.len() { fail foreign_binding(file, i) }
+        if name == SHELL_PACKAGE && at_word(code, i + 2, "AdapterLinux") {
+            if !shell_copy_service(file, open)? || !shared.insert("memcpy") { fail foreign_binding(file, i) }
+            continue
+        }
         for op in open + 1..code.end[open] {
             let item = code.tokens[op]
             if string_literal(item.text) {
                 let doc = Document { path: file.path.clone(), tokens: [item.clone()] }
                 if triple_quote(item.text, 0) { fail foreign_binding(file, op) }
                 let symbol = string_at(doc, 0)?
-                if claims_symbol(symbol, symbols) && !shared_memory_binding(name, file, open, op, symbol)? {
-                    fail foreign_binding(file, op)
+                if claims_symbol(symbol, symbols) {
+                    if !device_memory_binding(name, file, open, op, symbol)? || !shared.insert(move symbol) {
+                        fail foreign_binding(file, op)
+                    }
                 }
             } else if at_word(code, op - 1, "fn") && symbols.contains(item.text) {
                 fail foreign_binding(file, op)

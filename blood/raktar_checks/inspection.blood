@@ -57,11 +57,15 @@ priv fn inspect_package(pkg: PackageInfo, dir: str) needs { std.sys.Fs } fails {
     if pkg.name == TRANSPORT_PACKAGE { check_transport_declarations(files)? }
     if pkg.name == INTERFACE_PACKAGE { check_interface_declarations(files)? }
     let symbols = adapter_symbols()
+    let shared = Set.new<str>()
     for file in files {
         if pkg.name != CRYPTO_PACKAGE && pkg.name != TRANSPORT_PACKAGE && pkg.name != INTERFACE_PACKAGE {
-            check_other_bindings(pkg.name, file, symbols)?
+            check_other_bindings(pkg.name, file, symbols, mut shared)?
         }
         check_source(pkg, file, names)?
+    }
+    if pkg.name == SHELL_PACKAGE && !shared.contains("memcpy") {
+        fail Violation.ForeignInterface { name: SHELL_PACKAGE }
     }
 }
 

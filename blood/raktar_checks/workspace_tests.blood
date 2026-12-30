@@ -14,6 +14,9 @@ priv fn write_package(name: str, fields: str) needs { std.sys.Fs } fails { std.s
 priv fn fixture(names: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     for name in names {
         write_package(name, EMPTY_CAPS)?
+        if name == "raktar_shell" {
+            std.sys.write_text("$FIXTURE/$name/xcb.blood", "namespace $name\n$SHELL_COPY")?
+        }
         std.sys.write_text("$FIXTURE/$name/sample.blood", "namespace $name\npub fn sample() -> u64 { 1 }")?
     }
     let body = "Workspace { members: ${std.json.encode(names)}, toolchain: \"0.0.23\" }"

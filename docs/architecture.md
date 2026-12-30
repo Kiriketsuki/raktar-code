@@ -335,6 +335,7 @@ The transport reads and writes nonblocking descriptors through `std.sys.Net`. AW
 ### Native interface discovery
 
 The shell and server share the [interface reader](../blood/raktar_interfaces/interfaces.blood).
+The Linux reader supplies its own file access. Shell callers need only `InterfaceHost` for `local_interfaces` and `LocalServer.discover`.
 In Network mode the server reads interfaces for the environment snapshot and once more after subscription.
 Only a change sends the full list again. Loopback mode skips both reads.
 The [address rules](../blood/raktar_addresses/src/lists.blood) filter private IPv4 addresses and keep the first occurrence in system order.
@@ -342,15 +343,19 @@ IPv6 addresses can identify a tailnet. The server never reports them.
 If discovery fails, the server logs a warning and reports an empty list for that read.
 
 Linux link records establish interface order before the reader groups IP addresses by name.
-The [bridge check](../blood/raktar_interfaces/bridges.blood) reads port names from `brif` and checks each port for a `device` directory.
-It resolves links inside sysfs and ignores missing targets, cycles and links that leave sysfs.
-For stacked ports it follows `lower_` names through `/sys/class/net`. It visits each name once and stops at 4096 names per bridge.
+The [bridge check](../blood/raktar_interfaces/bridges.blood) treats an interface as ordinary only when both `brif` and `bridge` are absent.
+It omits interfaces with unreadable bridge metadata.
+Each `brif` link must reach the `brport` directory of the named port.
+Each `lower_` link must reach the named interface under `/sys/class/net`.
+The reader requires a path to a `device` directory. It ignores missing targets, cycles and links that leave sysfs.
+It visits each resolved interface once and stops at 4096 interfaces per bridge.
 Windows uses the friendly name, the optional physical address and the unicast list of each active adapter.
 Blood owns the Windows buffer and releases it after each attempt. The reader allows four attempts and at most 16 MiB.
 
 The [interface checks](../blood/raktar_checks/interfaces.blood) verify each target, service signature, symbol and link.
+Each interface service must appear once in the package namespace. Only direct dependencies can grant file and native access to the reader.
 The device adapter also uses `memchr` and `memcpy` on Windows. The shell uses `memcpy` for Linux window data.
-The checks allow only the existing memory operations in those services.
+The checks require one `raktar_shell.AdapterLinux` declaration and reject duplicate memory operations in `raktar_device.Dpapi`.
 
 | Interface symbol | Target | Purpose | Failure test |
 | --- | --- | --- | --- |

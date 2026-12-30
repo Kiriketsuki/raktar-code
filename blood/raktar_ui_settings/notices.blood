@@ -8,12 +8,17 @@ priv struct Alerts {
     rejected: str = "",
     generation: u64 = 0,
     announcements: Vec<str> = [],
+    quotes: Vec<QuotedReply> = [],
     sequence: u64 = 0,
 }
 
 pub fn Settings.notices(s: Settings) -> Vec<raktar_view.Notice> { s.alerts.queue.visible() }
 
 pub fn Settings.announcements(mut s: Settings) -> Vec<str> {
+    for quote in mut s.alerts.quotes {
+        quote.first = 0
+        quote.end = 0
+    }
     std.mem.take(mut s.alerts.announcements)
 }
 

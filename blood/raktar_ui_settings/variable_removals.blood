@@ -28,7 +28,9 @@ priv fn refuse_removals(mut form: ProviderForm, sent: SentRows, rows: Vec<RowVer
     let unresolved = false
     for id in sent.removed {
         // A server change can restore the row before the refusal arrives. Only absence resolves the deletion.
-        if !form.removed_variables.contains(id) && row_at(rows, id) is .None { continue }
+        let position = row_at(rows, id)
+        if !form.removed_variables.contains(id) && position is .None { continue }
+        if position is .Some(i) && rows[i].edited_seq > sent.ticket { continue }
         unresolved = true
         if !refused_removal(form, id) {
             form.refused_removals.push(RefusedRemoval { id, ticket: sent.ticket, reason: reason.clone() })
@@ -89,11 +91,7 @@ priv fn confirm_removals(mut form: ProviderForm, save: ProviderSave, rows: Vec<R
         form.removed_variables = move remaining
     }
     retain_removal_errors(mut form, rows)
-    // Saving an unchanged sibling carries the server value without resolving a conflict.
-    for (id, edit) in save.variable_edits {
-        if form.removed_variables.contains(id) || save.held.contains(id) { continue }
-        if !has_field_tickets(edit.fields) && !save.private_rows.contains(id) { continue }
-        let .Some(i) = row_at(rows, id) else { continue }
-        if rows[i].accepted_seq == sent.ticket { forget_removal(mut form, id) }
+    for row in rows {
+        if row.edited_seq == sent.ticket { forget_removal(mut form, row.id) }
     }
 }

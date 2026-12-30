@@ -48,7 +48,8 @@ priv fn resolved_rows(current: Vec<RowVersion>, retired: Vec<u64>, sent: SentRow
         if may_apply(row, version.confirmed_rev, version.accepted_seq) && !held.contains(row.id) {
             if sent.removed.contains(row.id) { continue }
             if submitted_index(sent.ids, row.id) is .Some(index) {
-                let next = RowVersion { id: row.id, confirmed_rev: row.confirmed_rev, accepted_seq: version.accepted_seq }
+                let next = RowVersion { id: row.id, confirmed_rev: row.confirmed_rev,
+                    accepted_seq: version.accepted_seq, edited_seq: row.edited_seq }
                 result.push(RowSource { row: next, index, submitted: true })
                 continue
             }
@@ -93,10 +94,23 @@ priv fn variable_owner(entry: RowSource, source: Vec<RowSource>, current: Vec<ra
     entry
 }
 
+@derive(Copy, Eq)
+priv enum VariableUse { Apply, Preview, Revisit }
+
+// A return can show the queued choice without granting access to its text or claiming a successful save.
+priv fn projected_item(entry: RowSource, save: ProviderSave, current: Vec<raktar_view.VariableField>,
+    rows: Vec<RowVersion>, purpose: VariableUse) -> raktar_view.VariableField {
+    if !entry.submitted { return current[entry.index].clone() }
+    let item = save.lists.variables[entry.index]
+    if purpose != .Revisit || !save.private_rows.contains(entry.row.id) { return item.clone() }
+    let stored = row_at(rows, entry.row.id) is .Some(i) && current[i].redacted && current[i].name == item.name
+    raktar_view.VariableField { name: item.name.clone(), sensitive: true, redacted: stored }
+}
+
 priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: ProfileRevision,
-    ticket: u64, save: ProviderSave, preview: bool) {
+    ticket: u64, save: ProviderSave, purpose: VariableUse) {
     let held = save.held.clone()
-    if preview {
+    if purpose == .Preview {
         for id in save.private_rows { held.push(id) }
     }
     let source = resolved_rows(profile.variables, profile.retired, save.variables, save.sent_rev, ticket, held)
@@ -105,8 +119,7 @@ priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: Profi
     let items: Vec<raktar_view.VariableField> = []
     for candidate in source {
         let entry = variable_owner(candidate, source, lists.variables, save)
-        let value = if entry.submitted { save.lists.variables[entry.index].clone() }
-            else { lists.variables[entry.index].clone() }
+        let value = projected_item(entry, save, lists.variables, profile.variables, purpose)
         if named_row(items, value.name) is .Some(_) { continue }
         rows.push(entry.row)
         items.push(move value)
@@ -114,6 +127,17 @@ priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: Profi
     retire_missing(mut profile.retired, profile.variables, rows)
     profile.variables = move rows
     lists.variables = move items
+}
+
+priv fn confirm_row_edits(mut profile: ProfileRevision, save: ProviderSave) {
+    for (id, edit) in save.variable_edits {
+        if save.held.contains(id) { continue }
+        if !has_field_tickets(edit.fields) && !save.private_rows.contains(id) { continue }
+        let .Some(i) = row_at(profile.variables, id) else { continue }
+        if profile.variables[i].accepted_seq == save.variables.ticket {
+            profile.variables[i].edited_seq = save.variables.ticket
+        }
+    }
 }
 
 priv fn keep_removals(mut sent: SentRows, previous: SentRows) {

@@ -12,7 +12,26 @@ priv struct ProviderSnapshot {
 priv fn visit_snapshot(s: Settings, index: u64, argument_limit: u64) -> ProviderSnapshot {
     if !can_edit(s, s.servers[index]) { return provider_snapshot(s, index, NO_WRITE, NO_WRITE) }
     // A rename can leave the source without a draft. Its submitted value still belongs to that source.
-    provider_snapshot(s, index, argument_limit, s.next)
+    let view = provider_snapshot(s, index, argument_limit, s.next, .Visit)
+    project_earlier_queue(mut view, s, index, argument_limit)
+    view
+}
+
+// The current visit has its own drafts. Rebuild earlier visits from submitted edits in order.
+priv fn project_earlier_queue(mut view: ProviderSnapshot, s: Settings, index: u64, through: u64) {
+    let target = server_id(s.servers[index])
+    for queued in s.deferred {
+        if queued.ticket > through || queued.target != target || queued.ticket <= view.profile.latest_seq { continue }
+        let edit = queued.edit
+        if edit.provider_id != view.agent.provider_id || edit.sent_rev < view.profile.since { continue }
+        match edit.part {
+            .Arguments => apply_arguments(mut view.agent.lists, mut view.profile, queued.ticket, edit),
+            .Variables => apply_variables(mut view.agent.lists, mut view.profile, queued.ticket, edit, .Revisit),
+            .Enabled => { view.agent.enabled = edit.enabled },
+            .Name => { view.agent.display_name = edit.display_name.clone() },
+            .Executable => { view.agent.executable = edit.executable.clone() },
+        }
+    }
 }
 
 priv fn within_visit_limit(sent: SentRows, through: u64) -> bool {
@@ -20,7 +39,7 @@ priv fn within_visit_limit(sent: SentRows, through: u64) -> bool {
 }
 
 @derive(Copy, Eq)
-priv enum SnapshotUse { Preview, Comparison }
+priv enum SnapshotUse { Preview, Comparison, Visit }
 
 priv fn provider_snapshot(s: Settings, index: u64, argument_limit: u64, variable_limit: u64,
     purpose: SnapshotUse = .Preview) -> ProviderSnapshot {
@@ -46,23 +65,33 @@ priv fn provider_snapshot(s: Settings, index: u64, argument_limit: u64, variable
         }
         // A full request can carry a refused edit. Only a submission of the list can replace its comparison.
         if within_visit_limit(save.arguments, argument_limit) &&
-            (purpose == .Preview || save.arguments.ticket == call.ticket) { args = .Some(i) }
+            (purpose != .Comparison || save.arguments.ticket == call.ticket) { args = .Some(i) }
         if within_visit_limit(save.variables, variable_limit) &&
-            (purpose == .Preview || save.variables.ticket == call.ticket) { vars = .Some(i) }
+            (purpose != .Comparison || save.variables.ticket == call.ticket) { vars = .Some(i) }
     }
     if args is .Some(at) && s.pending[at].kind is .Provider(save) {
         apply_arguments(mut view.agent.lists, mut view.profile, save.arguments.ticket, save)
         view.arguments = carried_rows(view.profile.arguments, save.arguments)
     }
     if vars is .Some(at) && s.pending[at].kind is .Provider(save) {
-        apply_variables(mut view.agent.lists, mut view.profile, save.variables.ticket, save, true)
-        view.variables = pending_variables(view.profile.variables, save)
-        // When the newer target wins, later saves still carry the removal of the old name.
-        retire_missing(mut view.variables.removed, profile.variables, view.profile.variables)
-        view.held = save.held.clone()
-        for id in save.private_rows { view.held.push(id) }
+        let revisit = purpose == .Visit && s.pending[at].queued && s.pending[at].ticket <= argument_limit
+        preview_rows(mut view, profile, save, revisit)
     }
     view
+}
+
+priv fn preview_rows(mut view: ProviderSnapshot, profile: ProfileRevision, save: ProviderSave, revisit: bool) {
+    let purpose: VariableUse = if revisit { .Revisit } else { .Preview }
+    apply_variables(mut view.agent.lists, mut view.profile, save.variables.ticket, save, purpose)
+    view.variables = pending_variables(view.profile.variables, save)
+    // When the newer target wins, later saves still carry the removal of the old name.
+    retire_missing(mut view.variables.removed, profile.variables, view.profile.variables)
+    view.held = save.held.clone()
+    for id in save.private_rows { view.held.push(id) }
+    // A row from the server must keep its own revision on every subsequent save.
+    for row in view.profile.variables {
+        if !view.variables.carried.contains(row) && !view.held.contains(row.id) { view.held.push(row.id) }
+    }
 }
 
 // A server edit supersedes a pending removal. An echo of an earlier local save does not.
@@ -81,10 +110,9 @@ priv fn load_agent(mut s: Settings) {
     let .Some(i) = selected_server(s) else { return }
     let server = s.servers[i]
     if !connected(server) { return }
-    let agent = server.agent
     let view = visit_snapshot(s, i, s.next)
-    s.form = ProviderForm { target: server_id(server), enabled: agent.enabled, prior_ticket: s.next,
-        name: agent.display_name.clone(), executable: agent.executable.clone(), lists: move view.agent.lists }
+    s.form = ProviderForm { target: server_id(server), enabled: view.agent.enabled, prior_ticket: s.next,
+        name: move view.agent.display_name, executable: move view.agent.executable, lists: move view.agent.lists }
     for row in view.profile.arguments { s.form.arguments.push(RowDraft { id: row.id, stored: true }) }
     for j in 0..view.profile.variables.len() {
         s.form.variables.push(RowDraft { id: view.profile.variables[j].id, stored: true,

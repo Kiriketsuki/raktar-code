@@ -1,0 +1,133 @@
+namespace raktar_ui_settings
+
+priv fn restore_before_reply(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, rename: bool, draft: str) {
+    let key = maple_text_key(rename)
+    edit(mut scene, mut app, key, "TEMP")
+    edit(mut scene, mut app, key, draft)
+    assert app.screen.form.input == .Restored && !field_changed(app.screen.form)
+    assert scene.focused() == id_of(app, key)
+}
+
+priv fn refused_after_restore(rename: bool, compact: bool, how: LeaveVariable, prior: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    let key = maple_text_key(rename)
+    let draft = maple_draft(rename)
+    app.screen.observe([maple_server(true)])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, key, draft)
+    restore_before_reply(mut scene, mut app, rename, draft)
+    if prior { leave_variable(mut scene, mut app, how) }
+    finish(mut scene, mut app, 0, .Failed("Change refused."))
+    dismiss_save_reason(mut scene, mut app, "Change refused.")
+    if !prior {
+        assert scene.focused() == id_of(app, key)
+        leave_variable(mut scene, mut app, how)
+    }
+    assert app.sent.len() == 1 && app.screen.deferred.is_empty()
+    assert speaks(scene, app, key, draft) && speaks(scene, app, "variable-error", "Change refused.")
+    let first = app.screen.form.variables[1]
+    assert owns_field(first.field_tickets, app.sent[0].ticket)
+    assert owns_field(first.failed_fields, app.sent[0].ticket)
+    submit_field(mut scene, mut app, key, maple_original(rename))
+    assert app.sent.len() == 1 && id_of(app, "variable-error").is_none()
+    assert !has_field_tickets(app.screen.form.variables[1].failed_fields)
+    assert speaks(scene, app, key, maple_original(rename))
+}
+
+priv fn restored_reply_orders(how: LeaveVariable) {
+    for rename in [false, true] {
+        for compact in [false, true] {
+            refused_after_restore(rename, compact, how, false)
+            refused_after_restore(rename, compact, how, true)
+        }
+    }
+}
+
+test "Enter keeps a refusal that arrives just after the user restores a submitted draft" {
+    restored_reply_orders(.Enter)
+}
+
+test "Tab keeps a refusal that arrives just after the user restores a submitted draft" {
+    restored_reply_orders(.Tab)
+}
+
+test "a click keeps a refusal that arrives just after the user restores a submitted draft" {
+    restored_reply_orders(.Pointer)
+}
+
+priv fn refused_twice_after_restore(rename: bool, first: bool, how: LeaveVariable, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    start_direct_overlap(mut scene, mut app, rename)
+    let draft = if rename { "RENAMED" } else { "new" }
+    restore_before_reply(mut scene, mut app, rename, draft)
+    if !first { private_direct_refusal(mut scene, mut app) }
+    first_direct_refusal(mut scene, mut app, rename)
+    if first { private_direct_refusal(mut scene, mut app) }
+    assert scene.focused() == id_of(app, maple_text_key(rename))
+    leave_variable(mut scene, mut app, how)
+    direct_second_draft(scene, app, rename, true)
+    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+    assert speaks(scene, app, "variable-error", "sensitive")
+    let original = if rename { "SECOND" } else { "old" }
+    submit_field(mut scene, mut app, maple_text_key(rename), original)
+    assert !speaks(scene, app, "variable-error", "Second refused.")
+    assert speaks(scene, app, "variable-error", "sensitive") && app.sent.len() == 2
+}
+
+priv fn restored_overlap_orders(how: LeaveVariable) {
+    for rename in [false, true] {
+        for first in [false, true] {
+            refused_twice_after_restore(rename, first, how, true)
+            refused_twice_after_restore(rename, first, how, false)
+        }
+    }
+}
+
+test "Enter cannot clear either refusal when both replies precede the end of an edit" {
+    restored_overlap_orders(.Enter)
+}
+
+test "Tab cannot clear either refusal when both replies precede the end of an edit" {
+    restored_overlap_orders(.Tab)
+}
+
+test "a click cannot clear either refusal when both replies precede the end of an edit" {
+    restored_overlap_orders(.Pointer)
+}
+
+priv fn returned_to_retry(rename: bool, how: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let kind: RefusedEdit = if rename { .Name } else { .Value }
+    refuse_maple(mut scene, mut app, kind, true)
+    retry_maple_field(mut scene, mut app, rename)
+    restore_before_reply(mut scene, mut app, rename, maple_draft(rename))
+    finish(mut scene, mut app, 1, .Failed("Retry refused."))
+    dismiss_save_reason(mut scene, mut app, "Retry refused.")
+    leave_variable(mut scene, mut app, how)
+    assert speaks(scene, app, "variable-error", "Retry refused.") && app.sent.len() == 2
+    assert owns_field(app.screen.form.variables[1].failed_fields, app.sent[1].ticket)
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    let name = if rename { "LARCH" } else { "MAPLE" }
+    let value = if rename { "original-Y" } else { "manual-Y" }
+    maple_request(app, 2, true, name, value)
+    finish(mut scene, mut app, 2, .Saved)
+    assert id_of(app, "variable-error").is_none()
+}
+
+test "a restored retry keeps its own warning until a later save confirms the draft" {
+    for rename in [false, true] {
+        returned_to_retry(rename, .Enter)
+        returned_to_retry(rename, .Tab)
+        returned_to_retry(rename, .Pointer)
+    }
+}

@@ -1,0 +1,151 @@
+namespace raktar_ui_settings
+
+// Remember where a quoted reply went without keeping another copy of the submitted value.
+priv struct QuotedReply {
+    ticket: u64,
+    rows: Vec<u64>,
+    notice: str,
+    first: u64,
+    end: u64,
+}
+
+priv fn quoted_rows(save: ProviderSave, reason: str) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in 0..save.variables.ids.len() {
+        let value = save.lists.variables[i].value
+        if !value.is_empty() && reason.contains(value) { ids.push(save.variables.ids[i]) }
+    }
+    ids
+}
+
+priv fn hidden_reply(s: Settings, index: u64, call: Pending, rows: Vec<u64>) -> bool {
+    for id in rows {
+        if call.masked_rows.contains(id) { return true }
+        if draft_index(s.form.variables, id) is .Some(j) && s.variable_sensitive(j) { return true }
+        if row_at(s.profiles[index].variables, id) is .Some(k) &&
+            s.servers[index].agent.lists.variables[k].sensitive { return true }
+        for pending in s.pending {
+            if pending.kind is .Provider(later) && later.private_rows.contains(id) { return true }
+        }
+        for queued in s.deferred {
+            if queued.edit.private_rows.contains(id) { return true }
+        }
+    }
+    false
+}
+
+priv fn report_refusal(mut s: Settings, index: u64, call: Pending, save: ProviderSave, reason: str) -> str {
+    let rows = quoted_rows(save, reason)
+    if !save.private_rows.is_empty() || hidden_reply(s, index, call, rows) {
+        post_notice(mut s, PRIVATE_REFUSAL, .Danger)
+        return PRIVATE_REFUSAL
+    }
+    let text = if reason.is_empty() { "The server did not save the local agent settings." } else { reason.clone() }
+    let first = s.alerts.announcements.len()
+    show_error(mut s, text)
+    if !rows.is_empty() {
+        let sequence = s.alerts.sequence
+        let end = s.alerts.announcements.len()
+        s.alerts.quotes.push(QuotedReply { ticket: call.ticket, rows: move rows,
+            notice: "notice-$sequence", first, end })
+    }
+    text
+}
+
+priv fn has_reply(s: Settings, quote: QuotedReply) -> bool {
+    if quote.first < quote.end { return true }
+    for notice in s.alerts.queue.notices {
+        if notice.id == quote.notice { return true }
+    }
+    let form = s.form
+    if form.variable_failure_ticket == quote.ticket { return true }
+    if form.argument_failure_ticket == quote.ticket { return true }
+    for row in form.variables {
+        for note in row.reasons {
+            if note.ticket == quote.ticket { return true }
+        }
+    }
+    for removal in form.refused_removals {
+        if removal.ticket == quote.ticket { return true }
+    }
+    false
+}
+
+priv fn prune_quotes(mut s: Settings) {
+    if s.alerts.quotes.is_empty() { return }
+    let kept: Vec<QuotedReply> = []
+    for quote in s.alerts.quotes {
+        if has_reply(s, quote) { kept.push(quote.clone()) }
+    }
+    s.alerts.quotes = move kept
+}
+
+priv fn mask_list_error(mut form: ProviderForm, ticket: u64) {
+    if form.variable_failure_ticket == ticket {
+        form.lists = form.lists.saved(.Variables, .Some(PRIVATE_REFUSAL))
+    }
+    if form.argument_failure_ticket == ticket {
+        form.lists = form.lists.saved(.Arguments, .Some(PRIVATE_REFUSAL))
+    }
+    for refusal in mut form.refused_removals {
+        if refusal.ticket == ticket { refusal.reason = PRIVATE_REFUSAL }
+    }
+    for row in mut form.variables {
+        let current = refusal_reason(row)
+        let replace = false
+        for note in mut row.reasons {
+            if note.ticket != ticket { continue }
+            if current is .Some(reason) && reason == note.reason { replace = true }
+            note.reason = PRIVATE_REFUSAL
+        }
+        if !replace { continue }
+        if row.refusal is .Held(_) { row.refusal = .Held(PRIVATE_REFUSAL) }
+        else { row.refusal = .Carried(PRIVATE_REFUSAL) }
+    }
+}
+
+priv fn mask_notice(mut alerts: Alerts, quote: QuotedReply) {
+    let replaced = false
+    for row in mut alerts.queue.notices {
+        if row.id != quote.notice { continue }
+        row.message = PRIVATE_REFUSAL
+        row.copy = .None
+        replaced = true
+    }
+    if replaced { alerts.selection = raktar_ui_base.NoticeSelection.new() }
+    for i in quote.first..quote.end {
+        alerts.announcements[i] = PRIVATE_REFUSAL
+    }
+}
+
+priv fn mask_observed(mut s: Settings) {
+    let ids: Vec<u64> = []
+    for i in 0..s.profiles.len() {
+        let rows = s.profiles[i].variables
+        for j in 0..rows.len() {
+            if rows[j].confirmed_rev == s.revision && s.servers[i].agent.lists.variables[j].sensitive {
+                ids.push(rows[j].id)
+            }
+        }
+    }
+    for id in ids { mask_variable(mut s, id) }
+}
+
+// The request outlives the form. Its error must stay safe even if the switch fails or the row disappears.
+priv fn mask_variable(mut s: Settings, id: u64) {
+    for call in mut s.pending {
+        if call.kind is .Provider(save) && save.variables.ids.contains(id) && !call.masked_rows.contains(id) {
+            call.masked_rows.push(id)
+        }
+    }
+    for item in mut s.deferred {
+        if item.edit.variables.ids.contains(id) && !item.masked_rows.contains(id) { item.masked_rows.push(id) }
+    }
+    let quotes = std.mem.take(mut s.alerts.quotes)
+    for quote in quotes {
+        if quote.rows.contains(id) {
+            mask_list_error(mut s.form, quote.ticket)
+            mask_notice(mut s.alerts, quote)
+        } else { s.alerts.quotes.push(quote.clone()) }
+    }
+}

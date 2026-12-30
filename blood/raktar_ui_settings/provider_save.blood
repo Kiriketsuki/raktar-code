@@ -64,7 +64,10 @@ priv fn pending_plain(save: ProviderSave, id: u64, mut sent: SentRows) -> Option
 
 priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agent,
     profile: ProfileRevision, ticket: u64, defer_write: bool) {
-    let sent = SentRows { ticket, removed: form.removed_variables.clone() }
+    let sent = SentRows { ticket }
+    for id in form.removed_variables {
+        if !defer_write || !refused_removal(form, id) { sent.removed.push(id) }
+    }
     let items: Vec<raktar_view.VariableField> = []
     let held: Vec<u64> = []
     for i in 0..form.variables.len() {
@@ -115,7 +118,9 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
     }
     if save.part != .Variables { return }
     form.variable_ticket = ticket
-    form.removed_variables = save.variables.removed.clone()
+    for id in save.variables.removed {
+        if !form.removed_variables.contains(id) { form.removed_variables.push(id) }
+    }
     for i in 0..form.variables.len() {
         let id = form.variables[i].id
         if !save.variables.ids.contains(id) || save.held.contains(id) { continue }
@@ -261,42 +266,15 @@ priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move i
         show_error(mut s, "This connection cannot change the local agent.")
         return
     }
+    // Even a switch sends the current variables. Keep their IDs for a reply that quotes a value.
+    if save.variables.ticket == NO_WRITE {
+        for row in s.profiles[index].variables { save.variables.ids.push(row.id) }
+    }
     // Only the outgoing intent receives a private value. Pending state keeps a sanitized copy.
     save.lists = stored_lists(save.lists)
     if !queued { track_submission(mut s.form, save, item.ticket) }
     else if item.visit == s.visit && item.target == s.form.target { track_released(mut s.form, save) }
     s.pending.push(Pending { ticket: item.ticket, target: command.environment_id.clone(), visit: item.visit,
-        kind: .Provider(move save) })
+        kind: .Provider(move save), queued, masked_rows: move item.masked_rows })
     out.push(Request { ticket: item.ticket, intent: move intent })
-}
-
-// A later switch can make an earlier plain value private before the server replies.
-priv fn contains_hidden_value(s: Settings, index: u64, save: ProviderSave, reason: str) -> bool {
-    if !save.private_rows.is_empty() { return true }
-    for i in 0..save.variables.ids.len() {
-        let value = save.lists.variables[i].value
-        if value.is_empty() || !reason.contains(value) { continue }
-        let id = save.variables.ids[i]
-        if draft_index(s.form.variables, id) is .Some(j) && s.variable_sensitive(j) { return true }
-        if row_at(s.profiles[index].variables, id) is .Some(k) &&
-            s.servers[index].agent.lists.variables[k].sensitive { return true }
-        for call in s.pending {
-            if call.kind is .Provider(later) && later.private_rows.contains(id) { return true }
-        }
-        // Closing the form releases its draft, but a queued private write still owns the value.
-        for queued in s.deferred {
-            if queued.edit.private_rows.contains(id) { return true }
-        }
-    }
-    false
-}
-
-priv fn report_refusal(mut s: Settings, index: u64, save: ProviderSave, reason: str) -> str {
-    if contains_hidden_value(s, index, save, reason) {
-        post_notice(mut s, PRIVATE_REFUSAL, .Danger)
-        return PRIVATE_REFUSAL
-    }
-    let text = if reason.is_empty() { "The server did not save the local agent settings." } else { reason.clone() }
-    show_error(mut s, text)
-    text
 }

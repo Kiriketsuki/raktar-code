@@ -21,6 +21,7 @@ priv struct ProviderForm {
     removed_variables: Vec<u64> = [],
     refused_removals: Vec<RefusedRemoval> = [],
     argument_ticket: u64 = NO_WRITE,
+    argument_failure_ticket: u64 = NO_WRITE,
     variable_ticket: u64 = NO_WRITE,
     variable_failure_ticket: u64 = NO_WRITE,
     variables_blocked: bool = false,
@@ -95,6 +96,18 @@ priv fn field_value(form: ProviderForm, field: Field) -> str {
     }
 }
 
+// A private write from a previous visit must never prefill the new editor with its earlier public text.
+priv fn editor_text(s: Settings, field: Field) -> str {
+    if field is .Value(i) && !s.variable_sensitive(i) {
+        let row = s.form.variables[i]
+        for call in s.pending {
+            if call.ticket > s.form.prior_ticket || row.ticket > call.ticket { continue }
+            if call.kind is .Provider(save) && save.private_rows.contains(row.id) { return "" }
+        }
+    }
+    field_value(s.form, field)
+}
+
 priv fn display_field(s: Settings, field: Field) -> ui.TextField {
     if field == .Search { return s.search.clone() }
     if field is .Value(i) && s.variable_sensitive(i) {
@@ -111,7 +124,7 @@ priv fn display_field(s: Settings, field: Field) -> ui.TextField {
         return display
     }
     if s.form.editing == .Some(field) { return s.form.text.clone() }
-    ui.TextField { value: field_value(s.form, field) }
+    ui.TextField { value: editor_text(s, field) }
 }
 
 priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str) {
@@ -134,10 +147,11 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
     }
 }
 
-priv fn begin_field(mut form: ProviderForm, field: Field) {
-    form.text = ui.TextField { value: field_value(form, field) }
-    form.editing = .Some(field)
-    form.input = .Selection
+priv fn begin_field(mut s: Settings, field: Field) {
+    let value = editor_text(s, field)
+    s.form.text = ui.TextField { value: move value }
+    s.form.editing = .Some(field)
+    s.form.input = .Selection
 }
 
 priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: Vec<Request>) {
@@ -154,7 +168,7 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
     }
     if s.form.editing != .Some(field) {
         save_field(mut s, mut out)
-        begin_field(mut s.form, field)
+        begin_field(mut s, field)
     }
     let input = change.clone()
     // A fixed mask has no byte offsets in common with the private edit buffer.
@@ -194,7 +208,6 @@ priv fn selection_matches(form: ProviderForm) -> bool {
 
 // A selection or an undo while a submission is pending keeps its field ticket.
 priv fn commit_variable_text(mut form: ProviderForm, changed: bool) {
-    if !changed && form.input != .Restored { return }
     if form.editing is .Some(.Name(i)) {
         if !changed && (form.variables[i].retrying || form.variables[i].failed_fields.name == NO_WRITE) { return }
         form.variables[i].field_tickets.name = NO_WRITE
@@ -220,7 +233,9 @@ priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
     if !s.form.text.marked_line.is_empty() { return }
     refresh_edit(mut s)
     let changed = field_changed(s.form)
-    commit_variable_text(mut s.form, changed)
+    if changed || (s.form.input == .Restored && matches_saved_field(s)) {
+        commit_variable_text(mut s.form, changed)
+    }
     if !changed {
         if s.form.editing is .Some(_) { end_edit(mut s.form) }
         // A refresh can close the editor that blocked other changes to the list.
@@ -340,6 +355,10 @@ priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: 
     let sensitive = s.variable_sensitive(index)
     if s.form.pristine == .Some(index) { s.form.pristine = .None }
     s.form.lists.variables[index].sensitive = !sensitive
+    if !sensitive {
+        let id = s.form.variables[index].id
+        mask_variable(mut s, id)
+    }
     s.form.variables[index].field_tickets.sensitive = NO_WRITE
     if s.form.variables[index].failed_fields.sensitive != NO_WRITE {
         s.form.variables[index].failed_fields.sensitive = NO_WRITE

@@ -48,6 +48,8 @@ priv struct Pending {
     target: str,
     visit: u64,
     kind: PendingKind,
+    queued: bool = false,
+    masked_rows: Vec<u64> = [],
 }
 
 pub struct Settings {

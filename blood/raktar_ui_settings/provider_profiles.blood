@@ -6,6 +6,8 @@ priv struct RowVersion {
     id: u64,
     confirmed_rev: u64,
     accepted_seq: u64 = NO_WRITE,
+    // A full save can carry this row without a deliberate edit to it.
+    edited_seq: u64 = NO_WRITE,
 }
 
 priv struct ProfileRevision {
@@ -80,6 +82,9 @@ priv fn next_revision(mut s: Settings, server: Server) -> ProfileRevision {
     }
     if previous.lists.variables != next.lists.variables {
         let rows = observed_variables(mut s, target, profile, previous.lists.variables, next.lists.variables)
+        for row in mut rows {
+            if row_at(profile.variables, row.id) is .Some(j) { row.edited_seq = profile.variables[j].edited_seq }
+        }
         retire_missing(mut profile.retired, profile.variables, rows)
         profile.variables = move rows
     }
@@ -111,7 +116,8 @@ priv fn accept_config(mut s: Settings, index: u64, ticket: u64, save: ProviderSa
     }
     if save.variables.ticket != NO_WRITE {
         // A later switch can carry an earlier variable edit without confirming a refused flag change.
-        apply_variables(mut agent.lists, mut profile, save.variables.ticket, save, false)
+        apply_variables(mut agent.lists, mut profile, save.variables.ticket, save, .Apply)
+        confirm_row_edits(mut profile, save)
     }
     profile.confirmed_rev = s.revision
     prune_retired(mut profile, s, server_id(s.servers[index]))

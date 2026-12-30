@@ -38,13 +38,13 @@ priv fn update_text(mut form: ProviderForm, agent: Agent, part: Part) {
 }
 
 priv fn reconcile_form(mut s: Settings, index: u64) {
-    let agent = s.servers[index].agent
+    let view = visit_snapshot(s, index, s.form.prior_ticket)
+    let agent = view.agent
     if !pending_write(s, .Enabled) { s.form.enabled = agent.enabled }
     if !pending_write(s, .Executable) { update_text(mut s.form, agent, .Executable) }
     if !pending_write(s, .Name) { update_text(mut s.form, agent, .Name) }
     let editing = editing_part(s.form)
     let changed = field_changed(s.form)
-    let view = visit_snapshot(s, index, s.form.prior_ticket)
     refresh_lists(mut s, view)
     if editing is .Some(.Arguments) | .Some(.Variables) && !changed && !selection_matches(s.form) {
         end_edit(mut s.form)
@@ -62,6 +62,7 @@ priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Optio
     let args = save.arguments.ticket
     let vars = save.variables.ticket
     if args != NO_WRITE && form.argument_ticket == args && (error is .None || save.part == .Arguments) {
+        form.argument_failure_ticket = if error is .Some(_) { args } else { NO_WRITE }
         form.lists = form.lists.saved(.Arguments, error)
         if error is .None { form.removed_arguments.clear() }
     }
@@ -93,7 +94,7 @@ priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, resul
     if s.servers[i].agent.provider_id != save.provider_id || save.sent_rev < profile.since { return }
     if stale_private(profile, call.ticket, save) { return }
     let error: Option<str> = if result is .Failed(reason) {
-        .Some(report_refusal(mut s, i, save, reason))
+        .Some(report_refusal(mut s, i, call, save, reason))
     } else { .None }
     let current = s.modal.open && s.modal.page == .Providers && s.form.target == call.target
     let same = current && s.visit == call.visit
@@ -110,6 +111,10 @@ priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, resul
     }
     if !current { return }
     if same && latest { reconcile_lists(mut s.form, save, error, s.profiles[i].variables) }
+    else if same && save.part == .Variables && error is .Some(reason) {
+        // A later request can save a sibling without resolving this deletion.
+        let _ = refuse_removals(mut s.form, save.variables, s.profiles[i].variables, reason)
+    }
     // A refusal must remove the same projected changes that a refresh can display.
     let previewed = within_visit_limit(save.arguments, s.form.prior_ticket) || save.variables.ticket != NO_WRITE
     if latest && previewed && error is .Some(_) {
@@ -118,7 +123,8 @@ priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, resul
     } else if result is .Saved {
         reconcile_form(mut s, i)
     } else if latest && !pending_write(s, save.part, call.ticket) {
-        let agent = s.servers[i].agent
+        let view = visit_snapshot(s, i, s.form.prior_ticket)
+        let agent = view.agent
         if save.part == .Enabled { s.form.enabled = agent.enabled }
         if save.part is .Name | .Executable { update_text(mut s.form, agent, save.part) }
     }

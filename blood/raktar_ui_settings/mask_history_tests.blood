@@ -1,0 +1,295 @@
+namespace raktar_ui_settings
+
+priv const QUOTED_FAILURE: str = "Rejected rose-73."
+priv const SAFE_FAILURE: str = "Plain refused."
+
+priv fn expect_masked_notice(app: Fixture, quoted: bool) {
+    let notices = app.screen.notices()
+    assert notices.len() == 1 && !notices[0].message.contains("rose-73")
+    if quoted {
+        assert notices[0].message == PRIVATE_REFUSAL && notices[0].copy is .None
+    } else {
+        assert notices[0].message == SAFE_FAILURE
+        assert notices[0].copy is .Reason(text) && text == SAFE_FAILURE
+    }
+}
+
+priv fn read_masked_alerts(mut app: Fixture, quoted: bool) {
+    let lines = app.screen.announcements()
+    let reason = if quoted { PRIVATE_REFUSAL } else { SAFE_FAILURE }
+    let found = false
+    for line in lines {
+        assert !line.contains("rose-73")
+        if line.contains(reason) { found = true }
+    }
+    assert found && app.screen.announcements().is_empty()
+}
+
+priv fn dismiss_one(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    let notices = app.screen.notices()
+    assert notices.len() == 1
+    dispatch(mut app, .Notice(.Dismiss(notices[0].id.clone())))
+    redraw(mut scene, mut app)
+    assert app.screen.notices().is_empty()
+}
+
+priv fn fail_old_plain(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, quoted: bool) {
+    assert !app.screen.modal.open && app.screen.deferred.is_empty() && app.screen.pending.len() == 1
+    let reason = if quoted { QUOTED_FAILURE } else { SAFE_FAILURE }
+    finish(mut scene, mut app, 0, .Failed(move reason))
+    expect_masked_notice(app, quoted)
+    read_masked_alerts(mut app, quoted)
+    assert app.screen.pending.is_empty()
+}
+
+priv fn refused_mask_before_plain(early: bool, queued: bool, quoted: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    if queued {
+        app.screen.observe([carry_pair()])
+        providers(mut scene, mut app)
+        submit_field(mut scene, mut app, "value-0", "rose-73")
+        set_maple_flag(mut scene, mut app, 1)
+        set_maple_flag(mut scene, mut app, 0)
+        assert app.screen.deferred.len() == 1
+    } else { start_flag(mut scene, mut app) }
+    if early { press(mut scene, mut app, .Escape) }
+    let last = 1u64
+    if queued {
+        last = app.sent.len()
+        finish(mut scene, mut app, 1, .Failed("Flag refused."))
+        dismiss_one(mut scene, mut app)
+        assert app.sent.len() == last + 1
+    }
+    finish(mut scene, mut app, last, .Failed(QUOTED_FAILURE))
+    expect_masked_notice(app, true)
+    dismiss_one(mut scene, mut app)
+    let _ = app.screen.announcements()
+    if !early { press(mut scene, mut app, .Escape) }
+    fail_old_plain(mut scene, mut app, quoted)
+}
+
+test "a refused switch still protects earlier replies after the window closes" {
+    for early in [false, true] {
+        refused_mask_before_plain(early, false, true)
+        refused_mask_before_plain(early, false, false)
+    }
+}
+
+test "a queued switch still protects earlier replies after both changes fail" {
+    for early in [false, true] {
+        refused_mask_before_plain(early, true, true)
+        refused_mask_before_plain(early, true, false)
+    }
+}
+
+priv fn removed_mask_before_plain(quoted: bool, early: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_flag(mut scene, mut app)
+    finish(mut scene, mut app, 1, .Saved)
+    hidden_orchid(scene, app)
+    activate(mut scene, mut app, "remove-var-0")
+    check_remaining_variable(app, 2, "LILY", "cloud")
+    if early { press(mut scene, mut app, .Escape) }
+    finish(mut scene, mut app, 2, .Saved)
+    if !early { press(mut scene, mut app, .Escape) }
+    assert app.screen.servers[0].agent.lists.variables.len() == 1
+    fail_old_plain(mut scene, mut app, quoted)
+}
+
+test "a removal cannot undo the mask on an earlier reply" {
+    for early in [false, true] {
+        removed_mask_before_plain(true, early)
+        removed_mask_before_plain(false, early)
+    }
+}
+
+priv fn visible_plain_error(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, quoted: bool) {
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "rose-73")
+    let reason = if quoted { QUOTED_FAILURE } else { SAFE_FAILURE }
+    finish(mut scene, mut app, 0, .Failed(reason.clone()))
+    let notices = app.screen.notices()
+    assert notices.len() == 1 && notices[0].message == reason
+    assert notices[0].copy is .Reason(text) && text == reason
+    assert speaks(scene, app, "variable-error", reason)
+}
+
+priv fn protected_reason(scene: ui.Scene<SettingsEvent>, app: Fixture, quoted: bool) {
+    hidden_orchid(scene, app)
+    let reason = if quoted { PRIVATE_REFUSAL } else { SAFE_FAILURE }
+    assert speaks(scene, app, "variable-error", reason)
+    let form = app.screen.form
+    assert variable_error(form) is .Some(summary) && !summary.contains("rose-73")
+    for row in form.variables {
+        for note in row.reasons { assert !note.reason.contains("rose-73") }
+        if refusal_reason(row) is .Some(message) { assert !message.contains("rose-73") }
+    }
+    if form.lists.variable_failure is .Some(message) { assert !message.contains("rose-73") }
+}
+
+priv fn mask_visible_reason(quoted: bool, accepted: bool, dismiss: bool, read: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visible_plain_error(mut scene, mut app, quoted)
+    if read { assert app.screen.announcements().len() == 1 }
+    if dismiss { dismiss_one(mut scene, mut app) }
+    set_maple_flag(mut scene, mut app, 0)
+    assert app.sent.len() == 2
+    protected_reason(scene, app, quoted)
+    if !dismiss { expect_masked_notice(app, quoted) }
+    if accepted {
+        finish(mut scene, mut app, 1, .Saved)
+        hidden_orchid(scene, app)
+        assert id_of(app, "variable-error").is_none() && speaks(scene, app, "value-0", "Stored")
+        if !dismiss { expect_masked_notice(app, quoted) }
+    } else {
+        finish(mut scene, mut app, 1, .Failed("Switch refused."))
+        protected_reason(scene, app, quoted)
+        for notice in app.screen.notices() {
+            assert !notice.message.contains("rose-73")
+            if notice.copy is .Reason(text) { assert !text.contains("rose-73") }
+        }
+    }
+    if !read { read_masked_alerts(mut app, quoted) }
+    else if accepted { assert app.screen.announcements().is_empty() }
+}
+
+priv fn visible_reason_orders(quoted: bool, accepted: bool) {
+    for dismiss in [false, true] {
+        mask_visible_reason(quoted, accepted, dismiss, false)
+        mask_visible_reason(quoted, accepted, dismiss, true)
+    }
+}
+
+test "a mask removes a quoted value from the list, the notice and unread announcements" {
+    visible_reason_orders(true, true)
+}
+
+test "a refused mask cannot restore an earlier quote or its copy action" {
+    visible_reason_orders(true, false)
+}
+
+test "a mask preserves safe reasons and their copy actions" {
+    visible_reason_orders(false, true)
+    visible_reason_orders(false, false)
+}
+
+test "a queued mask protects all visible warnings before dispatch" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    visible_plain_error(mut scene, mut app, true)
+    set_maple_flag(mut scene, mut app, 1)
+    set_maple_flag(mut scene, mut app, 0)
+    assert app.sent.len() == 2 && app.screen.deferred.len() == 1
+    protected_reason(scene, app, true)
+    expect_masked_notice(app, true)
+    read_masked_alerts(mut app, true)
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 3
+    finish(mut scene, mut app, 2, .Saved)
+    expect_masked_notice(app, true)
+    hidden_orchid(scene, app)
+}
+
+test "a mask on a different row cannot change a safe notice" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visible_plain_error(mut scene, mut app, true)
+    set_maple_flag(mut scene, mut app, 1)
+    let notices = app.screen.notices()
+    assert notices.len() == 1 && notices[0].message == QUOTED_FAILURE
+    assert notices[0].copy is .Reason(text) && text == QUOTED_FAILURE
+    assert speaks(scene, app, "variable-error", QUOTED_FAILURE)
+    set_maple_flag(mut scene, mut app, 0)
+    expect_masked_notice(app, true)
+    read_masked_alerts(mut app, true)
+}
+
+test "a server mask protects a quoted reason that outlives the form" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visible_plain_error(mut scene, mut app, true)
+    press(mut scene, mut app, .Escape)
+    app.screen.observe([changed_orchid("outside", true)])
+    redraw(mut scene, mut app)
+    expect_masked_notice(app, true)
+    read_masked_alerts(mut app, true)
+}
+
+priv fn whole_config_mask(earlier: bool, argument: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = carry_pair("rose-73")
+    local.agent.lists.arguments = ["old"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    if argument { submit_field(mut scene, mut app, "arg-0", "first") }
+    else { activate(mut scene, mut app, "enabled") }
+    check_carried_pair(app, 0, "rose-73", "cloud")
+    if earlier {
+        finish(mut scene, mut app, 0, .Failed(QUOTED_FAILURE))
+        assert app.screen.notices()[0].message == QUOTED_FAILURE
+        if argument {
+            submit_field(mut scene, mut app, "arg-0", "second")
+            assert speaks(scene, app, "argument-error", "rose-73")
+        }
+    }
+    set_maple_flag(mut scene, mut app, 0)
+    if !earlier {
+        press(mut scene, mut app, .Escape)
+        finish(mut scene, mut app, 1, .Saved)
+        fail_old_plain(mut scene, mut app, true)
+        return
+    }
+    expect_masked_notice(app, true)
+    read_masked_alerts(mut app, true)
+    if argument { assert speaks(scene, app, "argument-error", PRIVATE_REFUSAL) }
+}
+
+test "a switch protects a value in a previous Enable request in either reply order" {
+    whole_config_mask(true, false)
+    whole_config_mask(false, false)
+}
+
+test "a switch protects a value in an argument refusal even during a later argument save" {
+    whole_config_mask(true, true)
+    whole_config_mask(false, true)
+}
+
+test "a switch changes only its own notice and announcement in a pair" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visible_plain_error(mut scene, mut app, true)
+    submit_field(mut scene, mut app, "value-1", "snow")
+    finish(mut scene, mut app, 1, .Failed("Rejected snow."))
+    set_maple_flag(mut scene, mut app, 0)
+    let notices = app.screen.notices()
+    assert notices.len() == 2
+    let safe = false
+    let masked = false
+    for note in notices {
+        if note.message == "Rejected snow." {
+            safe = true
+            assert note.copy is .Reason(value) && value == note.message
+        } else {
+            masked = true
+            assert note.message == PRIVATE_REFUSAL && note.copy is .None
+        }
+    }
+    assert masked && safe
+    let lines = app.screen.announcements()
+    assert lines.len() == 2 && lines[0].contains(PRIVATE_REFUSAL) && lines[1].contains("Rejected snow.")
+    assert !speaks(scene, app, "variable-error", "rose-73")
+    assert speaks(scene, app, "variable-error", "Rejected snow.")
+}

@@ -62,6 +62,7 @@ priv struct Rendered {
 }
 
 priv fn refresh_rows(mut s: Settings) {
+    prune_quotes(mut s)
     let rows = Rendered { now: s.now, clock: s.system_clock, preferences: s.preferences,
         appearance: s.system_appearance, palette: s.palette() }
     if s.modal.open {

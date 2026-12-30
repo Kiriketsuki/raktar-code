@@ -153,6 +153,22 @@ priv fn differs_from_submission(mut s: Settings, field: Field) -> bool {
     field_value(s.form, field) != submitted_text(s, view, field)
 }
 
+// Undo can match a submitted draft. Only the saved field can resolve a refusal without another request.
+priv fn matches_saved_field(s: Settings) -> bool {
+    let .Some(index) = index_of(s, s.form.target) else { return false }
+    let .Some(field) = s.form.editing else { return false }
+    let i = match field {
+        .Name(at) => at,
+        .Value(at) => at,
+        _ => s.form.variables.len(),
+    }
+    if i >= s.form.variables.len() { return false }
+    let .Some(j) = row_at(s.profiles[index].variables, s.form.variables[i].id) else { return false }
+    let saved = s.servers[index].agent.lists.variables[j]
+    if field is .Name(_) { return provider_text(s.form.text.value) == provider_text(saved.name) }
+    !s.variable_sensitive(i) && !saved.redacted && !saved.sensitive && saved.value == s.form.text.value
+}
+
 priv fn refresh_edit(mut s: Settings) {
     let .Some(field) = s.form.editing else { return }
     if s.form.input != .Changed { return }

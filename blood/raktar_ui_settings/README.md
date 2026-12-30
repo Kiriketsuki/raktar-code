@@ -51,7 +51,8 @@ A successful device save also confirms the appearance mode.
 Each environment keeps its own shortcut revision. A newer set of rules takes precedence over a late shortcut reply.
 
 A successful provider save confirms the full configuration.
-When you return to Providers, the form includes pending argument and variable changes for that environment.
+When you return to Providers, the form shows pending and queued edits for that environment in order.
+A queued name or empty sensitive value takes precedence over earlier text.
 Later saves keep pending additions and removals. A refusal from an earlier visit cannot discard a new edit.
 The form never shows a pending private replacement on a new visit.
 
@@ -71,8 +72,14 @@ New rows stay visible while the user edits another row.
 Each refused field keeps its reason while another request waits for a reply.
 If that request saves the same edit, the warning clears.
 Temporary text and the mask on a sensitive value cannot hide that reason.
-If an error quotes a value that you made sensitive, the form shows a general warning.
+
+If you make a value sensitive, the screen replaces any warning that quotes it with a general warning.
+It also removes the copy action and replaces unread announcements for that warning.
+The same rule applies to late replies after you close Settings or remove the row.
+The screen keeps other reasons and their copy actions.
+
 If you undo a refused edit, only its warning clears.
+Restoring a submitted draft before a refusal keeps the warning when the draft differs from the saved value.
 Leaving Providers clears the draft and its warnings.
 
 An invalid variable name blocks changes to the variable list. You can still save other agent fields.
@@ -87,6 +94,8 @@ Restoring a name does not repeat a pending or refused removal.
 The removal warning clears when the server confirms that the variable is absent.
 If the server changes the variable instead, the form shows the new value or its stored mark.
 The row shows a warning. Other saves preserve the new value.
+A queued rename cannot repeat a refused removal on another row.
+A successful Enable change cannot clear a removal warning, even if the refusal arrives later.
 Review the row before you edit it or remove it again.
 
 If the server refuses a name, plain value or Sensitive change, the form keeps that edit for retry.
@@ -172,7 +181,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 688 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 724 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

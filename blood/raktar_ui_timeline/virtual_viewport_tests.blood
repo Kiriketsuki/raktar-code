@@ -325,7 +325,7 @@ test "disclosure toggle and large page prepend preserve anchor stability on virt
     for i in 1u64..41u64 {
         let item = base.clone()
         item.thread_id = "t"
-        item.run_id = "r0"
+        item.run_id = .Some("r0")
         item.item_id = "old-$i"
         item.ordinal = i
         item.body.message_id = .Some("old-m$i")

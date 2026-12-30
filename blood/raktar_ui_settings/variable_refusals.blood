@@ -81,7 +81,7 @@ priv fn failed_variable_fields(mut form: ProviderForm, ticket: u64, save: Provid
         let flag = current.sensitive == attempt.sensitive
         // A private submission has no text here. Only an earlier plain draft can still belong to this retry.
         let plain = !attempt.redacted && current.value == attempt.value
-        let masked = attempt.sensitive && current.sensitive && row.locked_ticket() == ticket &&
+        let masked = attempt.sensitive && current.sensitive && locked_ticket(row) == ticket &&
             row.failed_fields.value != NO_WRITE
         let failed = FieldTickets {
             name: refused_ticket(name, fields.name, active.name),
@@ -116,7 +116,7 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
         let editing_value = form.editing == .Some(.Value(i))
         let same_name = current.name == saved.name || (editing_name && active.name == confirmed)
         let same_value = current.value == saved.value || (editing_value && active.value == confirmed)
-        let stored_private = saved.sensitive && current.sensitive && row.locked_ticket() == confirmed
+        let stored_private = saved.sensitive && current.sensitive && locked_ticket(row) == confirmed
         if latest { form.variables[i].retrying = false }
         if active.name <= confirmed && same_name {
             form.variables[i].field_tickets.name = NO_WRITE

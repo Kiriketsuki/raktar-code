@@ -28,7 +28,7 @@ priv struct RowDraft {
     retrying: bool = false,
 }
 
-priv fn RowDraft.locked_ticket(row: RowDraft) -> u64 {
+priv fn locked_ticket(row: RowDraft) -> u64 {
     if row.value_changed { NO_WRITE } else { row.replacement.ticket }
 }
 

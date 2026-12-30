@@ -66,7 +66,7 @@ priv fn keeps_private_input(form: ProviderForm, i: u64, active: bool, pending: b
     if !item.sensitive { return false }
     if active && form.editing == .Some(.Value(i)) { return !form.text.value.is_empty() }
     if row.origin != .Typed || item.redacted { return false }
-    if pending && row.locked_ticket() != NO_WRITE { return true }
+    if pending && locked_ticket(row) != NO_WRITE { return true }
     if item.value.is_empty() { return false }
     if row.dirty { return true }
     form.relabel == .Some(i) && form.relabel_saved
@@ -98,11 +98,11 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
             form.relabel = .None
             form.relabel_saved = false
         }
-    } else if !pending && !adjacent && row.locked_ticket() == NO_WRITE {
+    } else if !pending && !adjacent && locked_ticket(row) == NO_WRITE {
         refresh_clean_fields(mut form, i, value, active)
     }
     // Even unchanged text can be private. A new display mode needs a new editor.
-    let replaced = reset && (active || !same || row.locked_ticket() != NO_WRITE)
+    let replaced = reset && (active || !same || locked_ticket(row) != NO_WRITE)
     if editing && (replaced || sensitive != form.lists.variables[i].sensitive) { end_edit(mut form) }
     form.variables[i].id = confirmed.id
     form.variables[i].stored = true
@@ -120,7 +120,7 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
         let state = form.variables[i]
         let value = incoming[at]
         // An unlocked name is not permission to delete a secret that arrived during the edit.
-        if value.redacted && !state.reference && state.locked_ticket() == NO_WRITE &&
+        if value.redacted && !state.reference && locked_ticket(state) == NO_WRITE &&
             form.relabel != .Some(i) && !local_private_echo(state, slot) &&
             provider_text(form.lists.variables[i].name) != provider_text(value.name) {
             let typed = form.lists.variables[i].sensitive &&

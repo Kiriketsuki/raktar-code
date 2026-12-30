@@ -81,13 +81,13 @@ pub fn Settings.variable_sensitive(s: Settings, i: u64) -> bool {
     i < s.form.lists.variables.len() && s.form.lists.variables[i].sensitive
 }
 
-priv fn ProviderForm.field_value(form: ProviderForm, field: Field) -> str {
+priv fn field_value(form: ProviderForm, field: Field) -> str {
     match field {
         .DisplayName => form.name.clone(),
         .Executable => form.executable.clone(),
         .Argument(i) => form.lists.arguments[i].clone(),
         .Name(i) => form.lists.variables[i].name.clone(),
-        .Value(i) if form.variables[i].locked_ticket() != NO_WRITE => "",
+        .Value(i) if locked_ticket(form.variables[i]) != NO_WRITE => "",
         .Value(i) => form.lists.variables[i].value.clone(),
         .Search => "",
     }
@@ -98,7 +98,7 @@ priv fn display_field(s: Settings, field: Field) -> ui.TextField {
     if field is .Value(i) && s.variable_sensitive(i) {
         let item = s.form.lists.variables[i]
         let typed = s.form.editing == .Some(field) && !s.form.text.value.is_empty()
-        let submitted = s.form.variables[i].locked_ticket() != NO_WRITE
+        let submitted = locked_ticket(s.form.variables[i]) != NO_WRITE
         let mask = if typed || submitted || item.redacted || !item.value.is_empty() { "••••••" } else { "" }
         let display = ui.TextField { value: mask.clone() }
         if s.form.editing == .Some(field) {
@@ -109,7 +109,7 @@ priv fn display_field(s: Settings, field: Field) -> ui.TextField {
         return display
     }
     if s.form.editing == .Some(field) { return s.form.text.clone() }
-    ui.TextField { value: s.form.field_value(field) }
+    ui.TextField { value: field_value(s.form, field) }
 }
 
 priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str) {
@@ -133,7 +133,7 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
 }
 
 priv fn begin_field(mut form: ProviderForm, field: Field) {
-    form.text = ui.TextField { value: form.field_value(field) }
+    form.text = ui.TextField { value: field_value(form, field) }
     form.editing = .Some(field)
     form.input = .Selection
 }
@@ -185,9 +185,9 @@ priv fn selection_matches(form: ProviderForm) -> bool {
     if field is .Argument(i) && i >= form.lists.arguments.len() { return false }
     if field is .Name(i) && i >= form.lists.variables.len() { return false }
     if field is .Value(i) && i >= form.lists.variables.len() { return false }
-    if field is .Value(i) && form.variables[i].locked_ticket() != NO_WRITE { return !field_changed(form) }
-    if field is .Name(_) { return provider_text(form.text.value) == form.field_value(field) }
-    form.text.value == form.field_value(field)
+    if field is .Value(i) && locked_ticket(form.variables[i]) != NO_WRITE { return !field_changed(form) }
+    if field is .Name(_) { return provider_text(form.text.value) == field_value(form, field) }
+    form.text.value == field_value(form, field)
 }
 
 // A selection or an undo while a submission is pending keeps its field ticket.

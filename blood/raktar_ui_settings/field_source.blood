@@ -129,7 +129,7 @@ priv fn differs_from_submission(mut s: Settings, field: Field) -> bool {
         let item = if source is .Some(value) { value.item.clone() } else { raktar_view.VariableField {} }
         return compare_input(mut s.form, i, item)
     }
-    s.form.field_value(field) != submitted_text(s, view, field)
+    field_value(s.form, field) != submitted_text(s, view, field)
 }
 
 priv fn refresh_edit(mut s: Settings) {

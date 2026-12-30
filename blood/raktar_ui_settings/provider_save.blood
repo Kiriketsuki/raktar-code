@@ -80,7 +80,7 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
             agent.lists.variables[j] != item && !may_replace_stored(item, row.origin) {
             held.push(row.id)
             item = agent.lists.variables[j].clone()
-        } else if row.locked_ticket() != NO_WRITE || adjacent || ((row.refused || masked_draft) && !row.dirty) {
+        } else if locked_ticket(row) != NO_WRITE || adjacent || ((row.refused || masked_draft) && !row.dirty) {
             // A sibling can confirm a pending plain edit without confirming the refused flag.
             if pending_plain(save, row.id, mut sent) is .Some(plain) {
                 item = move plain
@@ -140,7 +140,7 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
 priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool,
     agent: Agent, profile: ProfileRevision) {
     for i in 0..form.variables.len() {
-        if form.variables[i].locked_ticket() != ticket { continue }
+        if locked_ticket(form.variables[i]) != ticket { continue }
         form.variables[i].replacement = PrivateSubmission {}
         form.variables[i].refused = !saved
         if form.relabel == .Some(i) {
@@ -173,7 +173,7 @@ priv fn variable_delta(s: Settings, index: u64, view: ProviderSnapshot, id: u64,
     let .Some(i) = draft else { return VariableDelta { presence: view.held.contains(id) || source is .Some(_) } }
     let .Some(prior) = source else { return VariableDelta { presence: true } }
     let item = s.form.lists.variables[i]
-    if prior.replacement != NO_WRITE && prior.replacement == s.form.variables[i].locked_ticket() {
+    if prior.replacement != NO_WRITE && prior.replacement == locked_ticket(s.form.variables[i]) {
         return VariableDelta { name: prior.item.name != item.name }
     }
     compare_variable(prior.item, item, prior.replacement != NO_WRITE)

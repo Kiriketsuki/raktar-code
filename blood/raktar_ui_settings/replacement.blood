@@ -30,7 +30,7 @@ priv fn relabel_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id, i
 priv fn can_relabel(form: ProviderForm, i: u64) -> bool {
     if replacement(form) == .Some(i) { return true }
     i < form.lists.variables.len() && form.lists.variables[i].can_relabel() &&
-        (form.variables[i].locked_ticket() == NO_WRITE || form.relabel == .Some(i))
+        (locked_ticket(form.variables[i]) == NO_WRITE || form.relabel == .Some(i))
 }
 
 priv fn use_replacement(mut form: ProviderForm, i: u64) {
@@ -72,7 +72,7 @@ priv fn release_finished_replacements(mut s: Settings) {
         let row = s.form.variables[i]
         let ticket = row.replacement.ticket
         if ticket == NO_WRITE || owns_replacement(s, ticket, row.id) { continue }
-        let latest = row.ticket == ticket && row.locked_ticket() == ticket
+        let latest = row.ticket == ticket && locked_ticket(row) == ticket
         let failed = row.failed_fields
         s.form.variables[i].replacement = PrivateSubmission {}
         if !latest { continue }
@@ -102,7 +102,7 @@ priv fn finish_relabel<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) 
         s.form.lists.variables[i].value = ""
         s.form.lists.variables[i].redacted = true
     } else if i < s.form.variables.len() && s.form.variables[i].refused &&
-        s.form.variables[i].locked_ticket() == NO_WRITE && index_of(s, s.form.target) is .Some(index) {
+        locked_ticket(s.form.variables[i]) == NO_WRITE && index_of(s, s.form.target) is .Some(index) {
         s.form.variables[i].origin = .Inherited
         restore_refused_value(mut s.form, i, s.servers[index].agent, s.profiles[index])
     }

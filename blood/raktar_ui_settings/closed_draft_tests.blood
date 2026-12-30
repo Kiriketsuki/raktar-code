@@ -156,7 +156,10 @@ priv fn replace_closed_removal(argument: bool) {
     providers(mut scene, mut app)
     activate(mut scene, mut app, "enabled")
     let remove = if argument { "remove-arg-0" } else { "remove-var-0" }
-    activate(mut scene, mut app, remove)
+    focus(mut scene, mut app, remove)
+    press(mut scene, mut app, .Enter)
+    if argument { assert app.screen.form.lists.arguments == ["two"] }
+    else { assert app.screen.form.lists.variables.len() == 1 }
     revisit(mut scene, mut app, .Page)
     assert speaks(scene, app, "arg-0", "one") && speaks(scene, app, "value-0", "dawn")
     let field = if argument { "arg-0" } else { "value-0" }

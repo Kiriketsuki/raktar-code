@@ -23,9 +23,16 @@ priv struct ClosingChanges {
     enabled: Option<bool> = .None,
     name: Option<str> = .None,
     path: Option<str> = .None,
-    arguments: Vec<(u64, str)> = [],
+    arguments: Vec<ClosingArgument> = [],
     variables: Vec<ClosingVariable> = [],
     removed: Vec<u64> = [],
+}
+
+priv struct ClosingArgument {
+    id: u64,
+    text: str,
+    edited: bool,
+    appended: bool,
 }
 
 priv struct ClosingVariable {
@@ -42,16 +49,14 @@ priv fn supersede_removal(mut changes: ClosingChanges, id: u64) {
     if submitted_index(changes.removed, id) is .Some(at) { let _ = take_at(mut changes.removed, at) }
 }
 
-priv fn keep_argument(mut changes: ClosingChanges, id: u64, text: str) {
-    supersede_removal(mut changes, id)
+priv fn keep_argument(mut changes: ClosingChanges, move edit: ClosingArgument) {
+    if edit.edited { supersede_removal(mut changes, edit.id) }
     for i in 0..changes.arguments.len() {
-        let (key, _) = changes.arguments[i]
-        if key == id {
-            changes.arguments[i] = (id, text.clone())
-            return
-        }
+        if changes.arguments[i].id != edit.id { continue }
+        if edit.edited { changes.arguments[i] = move edit }
+        return
     }
-    changes.arguments.push((id, text.clone()))
+    changes.arguments.push(move edit)
 }
 
 priv fn keep_variable(mut changes: ClosingChanges, form: ProviderForm, i: u64) {
@@ -76,11 +81,13 @@ priv fn keep_changes(mut changes: ClosingChanges, form: ProviderForm, parts: Cha
     if parts.name { changes.name = .Some(form.name.clone()) }
     if parts.path { changes.path = .Some(form.executable.clone()) }
     if parts.arguments {
+        let first = first_addition(form.arguments)
         for i in 0..form.arguments.len() {
             let row = form.arguments[i]
-            if row.dirty || (!row.stored && row.refusal_ticket != NO_WRITE) {
-                keep_argument(mut changes, row.id, form.lists.arguments[i])
-            }
+            if !row.dirty && i < first { continue }
+            keep_argument(mut changes, ClosingArgument {
+                id: row.id, text: form.lists.arguments[i].clone(), edited: row.dirty, appended: i >= first,
+            })
         }
         for id in form.removed_arguments {
             if !changes.removed.contains(id) { changes.removed.push(id) }
@@ -189,6 +196,32 @@ priv fn close_variable(mut form: ProviderForm, edit: ClosingVariable, mut next_r
     form.changes.variables = true
 }
 
+// Once a missing addition is restored, later echoes must follow it in launch order.
+priv fn close_arguments(mut form: ProviderForm, changes: ClosingChanges, profile: ProfileRevision) {
+    let missing = false
+    for edit in changes.arguments {
+        let id = edit.id
+        if changes.removed.contains(id) || profile.retired.contains(id) { continue }
+        if draft_index(form.arguments, id) is .Some(i) {
+            if edit.edited {
+                form.lists.arguments[i] = edit.text.clone()
+                form.arguments[i].dirty = true
+                form.changes.arguments = true
+            }
+            if !missing || !edit.appended { continue }
+            let .Some(row) = take_at(mut form.arguments, i) else { return }
+            let .Some(text) = take_at(mut form.lists.arguments, i) else { return }
+            form.arguments.push(move row)
+            form.lists.arguments.push(move text)
+        } else {
+            if edit.appended { missing = true }
+            form.arguments.push(RowDraft { id, dirty: true })
+            form.lists.arguments.push(edit.text.clone())
+            form.changes.arguments = true
+        }
+    }
+}
+
 priv fn close_changes(mut form: ProviderForm, changes: ClosingChanges, profile: ProfileRevision, mut next_row: u64) {
     if changes.enabled is .Some(value) {
         form.enabled = value
@@ -203,17 +236,7 @@ priv fn close_changes(mut form: ProviderForm, changes: ClosingChanges, profile: 
         form.changes.path = true
     }
     close_removals(mut form, changes)
-    for (id, value) in changes.arguments {
-        if changes.removed.contains(id) || profile.retired.contains(id) { continue }
-        if draft_index(form.arguments, id) is .Some(i) {
-            form.lists.arguments[i] = value.clone()
-            form.arguments[i].dirty = true
-        } else {
-            form.arguments.push(RowDraft { id, dirty: true })
-            form.lists.arguments.push(value.clone())
-        }
-        form.changes.arguments = true
-    }
+    close_arguments(mut form, changes, profile)
     for edit in changes.variables {
         if changes.removed.contains(edit.id) || profile.retired.contains(edit.id) { continue }
         close_variable(mut form, edit, mut next_row)

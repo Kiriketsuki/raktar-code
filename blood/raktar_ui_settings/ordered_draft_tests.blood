@@ -85,7 +85,7 @@ test "a closed flag edit preserves the submitted plain value when its earlier sa
     for line in app.screen.announcements() { assert !line.contains("rose-73") }
 }
 
-priv fn later_argument_echo(accept: bool) {
+priv fn later_argument_echo(accept: bool, leave: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
@@ -107,6 +107,18 @@ priv fn later_argument_echo(accept: bool) {
     app.screen.observe([local])
     redraw(mut scene, mut app)
     assert app.screen.form.lists.arguments == ["first", "second"]
+    if leave {
+        edit(mut scene, mut app, "arg-0", "edited")
+        press(mut scene, mut app, .Escape)
+        assert !app.screen.modal.open && app.sent.len() == 5 && app.sent[4].intent == .CloseSettings
+        resolve_first_choice(mut scene, mut app, 3, accept)
+        assert app.sent.len() == 6 && app.screen.pending.len() == 1
+        argument_snapshot(app, 5, ["edited", "second"])
+        finish(mut scene, mut app, 5, .Saved)
+        back_to_local(mut scene, mut app, .Window)
+        assert app.screen.form.lists.arguments == ["edited", "second"]
+        return
+    }
     resolve_first_choice(mut scene, mut app, 3, accept)
     assert app.screen.form.lists.arguments == ["first", "second"]
     submit_field(mut scene, mut app, "arg-0", "edited")
@@ -117,9 +129,41 @@ priv fn later_argument_echo(accept: bool) {
 }
 
 test "an echo of the later argument cannot overtake an earlier addition on success" {
-    later_argument_echo(true)
+    later_argument_echo(true, false)
 }
 
 test "an echo of the later argument cannot overtake an earlier refused addition on retry" {
-    later_argument_echo(false)
+    later_argument_echo(false, false)
+}
+
+test "a close during a partial argument update keeps the first edit ahead of the second argument" {
+    later_argument_echo(true, true)
+    later_argument_echo(false, true)
+}
+
+priv fn close_after_addition(accept: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    for i in 0u64..2 {
+        focus(mut scene, mut app, "add-argument")
+        press(mut scene, mut app, .Enter)
+        assert app.screen.form.arguments.len() == i + 1 && app.sent.len() == 1
+    }
+    argument_snapshot(app, 0, [""])
+    edit(mut scene, mut app, "arg-1", "second")
+    close_waiting_form(mut scene, mut app, .Escape)
+    resolve_first_choice(mut scene, mut app, 0, accept)
+    assert app.sent.len() == 3
+    argument_snapshot(app, 2, ["", "second"])
+    finish(mut scene, mut app, 2, .Saved)
+    back_to_local(mut scene, mut app, .Window)
+    assert app.screen.form.lists.arguments == ["", "second"]
+}
+
+test "an empty first argument stays in launch order when the second field saves on close" {
+    close_after_addition(true)
+    close_after_addition(false)
 }

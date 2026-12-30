@@ -203,3 +203,49 @@ test "a sibling that repeats a removal keeps the original action distinct from a
         repeated_removal(false, pair)
     }
 }
+
+priv fn newest_pair(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, argument: bool) {
+    let local = pair_server()
+    if argument { local.agent.lists.arguments[0] = "newest" }
+    else { local.agent.lists.variables[0].value = "newest" }
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+}
+
+priv fn newer_than_both(argument: bool, pair: ReplyPair, change: UpdatePoint) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let id = remove_changed_pair(mut scene, mut app, argument)
+    if change == .Before { newest_pair(mut scene, mut app, argument) }
+    for early in [true, false] {
+        if early == pair.reverse { matrix_answer(mut scene, mut app, 1, pair.second, "New removal refused.") }
+        else { matrix_answer(mut scene, mut app, 0, pair.first, "Old removal refused.") }
+        if early && change == .Between { newest_pair(mut scene, mut app, argument) }
+    }
+    if change == .After { newest_pair(mut scene, mut app, argument) }
+    let form = app.screen.form
+    let failures = if argument { form.refused_argument_removals.clone() } else { form.refused_removals.clone() }
+    let key = if argument { "argument-error" } else { "variable-error" }
+    assert form.removed_arguments.is_empty() && form.removed_variables.is_empty()
+    if pair.second { assert failures.is_empty() && id_of(app, key).is_none() }
+    else {
+        assert failures.len() == 1 && failures[0].id == id && failures[0].ticket == app.sent[1].ticket
+        assert speaks(scene, app, key, "New removal refused.") && !speaks(scene, app, key, "Old removal refused.")
+    }
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    if argument { argument_snapshot(app, check, ["newest", "last"]) }
+    else { saved_with_orchid(app, check, "newest", false, "cloud") }
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "a third server value survives two removals and only the latest action can leave a warning" {
+    let points: Vec<UpdatePoint> = [.Before, .Between, .After]
+    for pair in reply_pairs() {
+        for point in points {
+            newer_than_both(true, pair, point)
+            newer_than_both(false, pair, point)
+        }
+    }
+}

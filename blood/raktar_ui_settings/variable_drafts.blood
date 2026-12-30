@@ -113,7 +113,8 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
 
 // Only the name and its outstanding reply belong to the separate draft.
 priv fn separate_name(state: RowDraft, id: u64, origin: ValueOrigin) -> RowDraft {
-    let draft = RowDraft { id, dirty: true, origin, name_source: state.id }
+    let dirty = state.dirty || state.field_tickets.name == NO_WRITE
+    let draft = RowDraft { id, dirty, origin, name_source: state.id }
     draft.field_tickets.name = state.field_tickets.name
     draft.ticket = state.field_tickets.name
     draft.sent_rev = state.sent_rev

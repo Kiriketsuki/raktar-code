@@ -24,18 +24,29 @@ priv fn press_row(s: Settings, key: str) -> Option<Row> {
     active_row(s, key)
 }
 
-priv fn pressed_version(s: Settings, id: u64) -> u64 {
-    if id == NO_WRITE { return NO_WRITE }
-    let .Some(i) = selected_server(s) else { return NO_WRITE }
+priv fn pressed_version(s: Settings, id: u64) -> Option<RowVersion> {
+    if id == NO_WRITE { return .None }
+    let .Some(i) = selected_server(s) else { return .None }
     let profile = s.profiles[i]
-    if row_at(profile.arguments, id) is .Some(j) { return profile.arguments[j].confirmed_rev }
-    if row_at(profile.variables, id) is .Some(j) { return profile.variables[j].confirmed_rev }
-    NO_WRITE
+    if row_at(profile.arguments, id) is .Some(j) { return .Some(profile.arguments[j]) }
+    if row_at(profile.variables, id) is .Some(j) { return .Some(profile.variables[j]) }
+    .None
+}
+
+priv fn refresh_press(mut s: Settings) {
+    if !tracking_control(s) { return }
+    // A pending addition can acquire its first version under the pointer. Further changes must match it.
+    if s.pointer.target.version == NO_WRITE && pressed_version(s, s.pointer.target.row_id) is .Some(row) &&
+        row.accepted_seq != NO_WRITE {
+        s.pointer.target.version = row.confirmed_rev
+    }
+    if !same_target(s) { s.pointer.moved = true }
 }
 
 priv fn press_target(s: Settings, row: Row) -> PressTarget {
     let id = action_identity(s.form, row.action)
-    let target = PressTarget { key: row.key.clone(), row_id: id, version: pressed_version(s, id) }
+    let target = PressTarget { key: row.key.clone(), row_id: id }
+    if pressed_version(s, id) is .Some(version) { target.version = version.confirmed_rev }
     if row.kind is .Toggle(selected) { target.selected = selected }
     match row.action {
         .Provider(_) | .Check => {
@@ -47,8 +58,11 @@ priv fn press_target(s: Settings, row: Row) -> PressTarget {
         .Record(_) | .DefaultBinding(_) | .Choose(_) | .Menu => { target.generation = s.visit },
         .SaveBinding => {
             target.generation = s.visit
-            target.row_id = s.binding.index
-            if s.binding.edit is .Some(edit) { target.detail = edit.rule.chord.clone() }
+            if s.binding.edit is .Some(edit) {
+                let index = s.binding.index
+                let chord = edit.rule.chord
+                target.detail = "$index/$chord"
+            }
         },
         .Result(item) => {
             let page = page_key(item.page)
@@ -80,10 +94,7 @@ priv fn remember_path(mut s: Settings) {
 priv fn same_target(s: Settings) -> bool {
     let held = s.pointer
     let .Some(row) = press_row(s, held.target.key) else { return false }
-    let current = press_target(s, row)
-    // A pending addition can acquire a confirmed version without changing its identity.
-    if held.target.version == NO_WRITE { current.version = NO_WRITE }
-    if current != held.target { return false }
+    if press_target(s, row) != held.target { return false }
     if held.path_revision == NO_WRITE { return true }
     let .Some(i) = selected_server(s) else { return false }
     if held.path_revision == s.profiles[i].path { return true }

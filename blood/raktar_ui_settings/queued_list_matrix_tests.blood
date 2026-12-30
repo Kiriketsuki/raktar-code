@@ -72,10 +72,7 @@ priv fn queued_conflict(scene: ui.Scene<SettingsEvent>, app: Fixture, argument: 
     if sibling_saved { assert speaks(scene, app, key, SAFE_FAILURE) }
 }
 
-priv fn refused_before_queue(argument: bool, remove: bool, switch_saved: bool, saved: bool, point: UpdatePoint) {
-    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
-    defer scene.close()
-    let app = fixture()
+priv fn queue_after_refusal(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, argument: bool, remove: bool) -> u64 {
     visit_queued_pair(mut scene, mut app, argument)
     let id = if argument { app.screen.form.arguments[0].id } else { app.screen.form.variables[0].id }
     let key = first_row_key(app, argument, remove)
@@ -86,6 +83,14 @@ priv fn refused_before_queue(argument: bool, remove: bool, switch_saved: bool, s
     let queued = app.screen.deferred[0].edit
     if argument { assert !queued.arguments.removed.contains(id) && !queued.arguments.ids.contains(id) }
     else { assert !queued.variables.removed.contains(id) && !queued.variables.ids.contains(id) }
+    id
+}
+
+priv fn refused_before_queue(argument: bool, remove: bool, switch_saved: bool, saved: bool, point: UpdatePoint) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let id = queue_after_refusal(mut scene, mut app, argument, remove)
     if point == .Before { newer_sibling(mut scene, mut app, !argument) }
     let released = release_returned(mut scene, mut app, 1, switch_saved)
     let original = if argument { "old" } else { "dawn" }
@@ -103,14 +108,53 @@ priv fn refused_before_queue(argument: bool, remove: bool, switch_saved: bool, s
     finish(mut scene, mut app, check, .Saved)
 }
 
+priv fn confirmed_switch_rows(app: Fixture, at: u64, remove: bool, lily: str) {
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    let count = if remove { 2u64 } else { 3u64 }
+    assert config.variables.len() == count
+    let retained = false
+    let edited = false
+    let stored = false
+    for item in config.variables {
+        if item.name == "ORCHID" { retained = !item.sensitive && item.value == .Some("draft") }
+        if item.name == "LILY" { edited = !item.sensitive && item.value == .Some(lily.clone()) }
+        if item.name == "SHADE" { stored = item.sensitive && item.redacted && item.value is .None }
+    }
+    assert retained != remove && edited && stored
+}
+
+// A direct variable switch submits the whole list. Its confirmation can resolve the original refusal.
+priv fn confirmed_before_queue(remove: bool, saved: bool, point: UpdatePoint) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let _ = queue_after_refusal(mut scene, mut app, false, remove)
+    if point == .Before { newer_sibling(mut scene, mut app, true) }
+    let released = release_returned(mut scene, mut app, 1, true)
+    confirmed_switch_rows(app, released, remove, "other")
+    assert variable_error(app.screen.form) is .None && app.screen.form.refused_removals.is_empty()
+    if point == .Between { newer_sibling(mut scene, mut app, true) }
+    matrix_answer(mut scene, mut app, released, saved, "Sibling refused.")
+    if point == .After { newer_sibling(mut scene, mut app, true) }
+    if saved { assert variable_error(app.screen.form) is .None }
+    else { exact_list_warning(scene, app, "Sibling refused.") }
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    let last = if saved { "other" } else { "cloud" }
+    confirmed_switch_rows(app, check, remove, last)
+    finish(mut scene, mut app, check, .Saved)
+}
+
 priv fn queued_conflict_orders(argument: bool, remove: bool) {
+    let points: Vec<UpdatePoint> = [.Before, .Between, .After]
     for saved in [true, false] {
-        for switched in [true, false] {
-            // A variable switch can itself confirm an earlier variable edit in the full list.
-            if switched && !argument { continue }
-            refused_before_queue(argument, remove, switched, saved, .Before)
-            refused_before_queue(argument, remove, switched, saved, .Between)
-            refused_before_queue(argument, remove, switched, saved, .After)
+        for point in points {
+            refused_before_queue(argument, remove, false, saved, point)
+            if argument { refused_before_queue(argument, remove, true, saved, point) }
+            else { confirmed_before_queue(remove, saved, point) }
         }
     }
 }

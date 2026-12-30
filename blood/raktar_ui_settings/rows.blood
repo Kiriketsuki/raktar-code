@@ -72,7 +72,7 @@ priv fn refresh_rows(mut s: Settings) {
     }
     if s.confirming() { rows.dialog = confirm_rows(s) }
     s.rows = move rows
-    if tracking_control(s) && !same_target(s) { s.pointer.moved = true }
+    refresh_press(mut s)
 }
 
 priv fn tab_stop(row: Row) -> bool {

@@ -242,3 +242,42 @@ test "a reply cannot revive a moved target or a later row at the same position" 
         assert app.sent.len() == 1 && speaks(scene, app, "arg-0", "different")
     }
 }
+
+priv fn hold_new_row(argument: bool, replace: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let id = add_then_return(mut scene, mut app, .Page, argument)
+    let key = if argument { "remove-arg-1" } else { "remove-var-2" }
+    reveal_press(mut scene, mut app, key)
+    let (x, y) = center(scene, id_of(app, key))
+    deliver(mut scene, mut app, .Down { x, y })
+    assert app.screen.pointer.target.row_id == id
+    finish(mut scene, mut app, 0, .Saved)
+    if replace {
+        let local = app.screen.servers[0].clone()
+        if argument { local.agent.lists.arguments[1] = "replacement" }
+        else { local.agent.lists.variables[2] = .{ name: "FIRST", sensitive: false, value: "replacement" } }
+        projection_servers(mut app, local)
+        redraw(mut scene, mut app)
+    }
+    let form = app.screen.form
+    let row = if argument { form.arguments[1].id } else { form.variables[2].id }
+    assert row == id
+    same_release(mut scene, mut app, key, x, y)
+    if replace {
+        assert app.sent.len() == 1
+        return
+    }
+    assert app.sent.len() == 2
+    argument_snapshot(app, 1, ["original"])
+    check_carried_pair(app, 1, "dawn", "cloud")
+    finish(mut scene, mut app, 1, .Saved)
+}
+
+test "a held Remove follows confirmation of an addition but stops at the next server change" {
+    for argument in [false, true] {
+        hold_new_row(argument, false)
+        hold_new_row(argument, true)
+    }
+}

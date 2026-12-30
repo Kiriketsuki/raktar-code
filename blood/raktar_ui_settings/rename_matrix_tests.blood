@@ -96,6 +96,10 @@ priv fn stored_chain(pair: ReplyPair, change: UpdatePoint, path: ReturnPath) {
         return
     }
     assert app.screen.form.variables[i].id == id && app.screen.form.variables.len() == 3
+    if !pair.reverse {
+        let draft = app.screen.form.variables[i]
+        assert !draft.dirty && draft.field_tickets.name == app.screen.deferred[0].ticket
+    }
     if change == .Before { newer_sibling(mut scene, mut app, false) }
     let second = release_returned(mut scene, mut app, first, pair.first)
     let lily = if change == .Before { "outside" } else { "cloud" }
@@ -105,6 +109,15 @@ priv fn stored_chain(pair: ReplyPair, change: UpdatePoint, path: ReturnPath) {
     resolve_first_choice(mut scene, mut app, second, pair.second)
     if change == .After { newer_sibling(mut scene, mut app, false) }
     assert app.screen.pending.is_empty() && app.screen.deferred.is_empty()
+    if !pair.reverse {
+        let .Some(row) = draft_index(app.screen.form.variables, id) else {
+            assert false
+            return
+        }
+        let current = app.screen.form.variables[row]
+        assert !current.dirty && app.screen.form.lists.variables[row].name == "PANSY"
+        assert (current.failed_fields.name == app.sent[second].ticket) != pair.second
+    }
     revisit(mut scene, mut app, .Window)
     let final_name = if pair.second { "PANSY" } else if pair.first { "IRIS" } else { "" }
     let check = next_enable(mut scene, mut app)

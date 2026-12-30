@@ -19,11 +19,14 @@ priv fn remember_draft_masks(mut form: ProviderForm, save: ProviderSave, marked:
     }
 }
 
+priv fn masked_draft(row: RowDraft) -> bool {
+    row.masked_value != NO_WRITE && row.masked_value == row.plain_draft && !row.value_changed
+}
+
 priv fn masked_draft_value(form: ProviderForm, id: u64, value: str) -> bool {
     let .Some(i) = draft_index(form.variables, id) else { return false }
     let row = form.variables[i]
-    if row.masked_value == NO_WRITE || row.masked_value != row.plain_draft || row.value_changed { return false }
-    if field_changed(form) && form.editing == .Some(.Value(i)) { return false }
+    if !masked_draft(row) { return false }
     form.lists.variables[i].value == value
 }
 

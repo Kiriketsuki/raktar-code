@@ -176,3 +176,40 @@ test "a plain refusal reports the reason without reviving a deleted or supersede
         superseded_plain_warning(true, gone)
     }
 }
+
+priv fn refuse_new_removal(first: bool, added: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    check_single_name(app, 0, "FIRST")
+    focus(mut scene, mut app, "remove-var-0")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables.is_empty()
+    if first { resolve_first_choice(mut scene, mut app, 0, added) }
+    finish(mut scene, mut app, 1, .Failed(SAFE_FAILURE))
+    assert app.screen.notices().len() == 1 && app.screen.notices()[0].message == SAFE_FAILURE
+    dismiss_one(mut scene, mut app)
+    if !first { resolve_first_choice(mut scene, mut app, 0, added) }
+    assert (variable_error(app.screen.form) is .Some(_)) == added
+    assert app.screen.form.removed_variables.is_empty() != added
+    assert app.screen.form.refused_removals.is_empty() != added
+    revisit(mut scene, mut app, .Page)
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    if added { check_single_name(app, check, "FIRST") }
+    else {
+        assert provider_config(app, check).body is .SaveProviderConfig { config: empty } && empty.variables.is_empty()
+    }
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "a refused removal needs an existing row or a pending addition to keep its warning" {
+    for first in [false, true] {
+        refuse_new_removal(first, false)
+        refuse_new_removal(first, true)
+    }
+}

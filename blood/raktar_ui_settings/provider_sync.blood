@@ -146,6 +146,7 @@ priv fn provider_reply(mut s: Settings, call: Pending, submitted: ProviderSave, 
         finish_replacements(mut s.form, save, result is .Saved, s.servers[i].agent, s.profiles[i])
     }
     if !current { return }
+    settle_absent_removals(mut s, i)
     if same && latest && (error is .Some(_) || result is .Saved) {
         reconcile_lists(mut s.form, save, error, s.profiles[i].variables)
     }

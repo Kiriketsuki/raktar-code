@@ -59,6 +59,38 @@ test "a sibling that saves a refused draft transfers its protection to the next 
     carry_refused_orders(.Environment, true)
 }
 
+priv fn retry_returned_text(path: ReturnPath, next: str, masked: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    refuse_returned_text(mut scene, mut app, path)
+    let at = app.sent.len()
+    edit(mut scene, mut app, "value-0", "TEMP")
+    edit(mut scene, mut app, "value-0", "dawn")
+    edit(mut scene, mut app, "value-0", next)
+    press(mut scene, mut app, .Tab)
+    assert app.sent.len() == at + 1
+    check_carried_pair(app, at, next, "cloud")
+    press(mut scene, mut app, .Escape)
+    let reason = "Rejected ❝$next❞."
+    finish(mut scene, mut app, at, .Failed(reason.clone()))
+    check_delimited_notice(mut app, reason, masked)
+    dismiss_one(mut scene, mut app)
+    back_to_local(mut scene, mut app, .Window)
+    revisit(mut scene, mut app, .Page)
+    let check = next_enable(mut scene, mut app)
+    check_carried_pair(app, check, "dawn", "cloud")
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "retrying the same refused text keeps its mask after temporary typing" {
+    let paths: Vec<ReturnPath> = [.Page, .Window, .Environment]
+    for path in paths {
+        retry_returned_text(path, "FRESH", true)
+        retry_returned_text(path, "normal", false)
+    }
+}
+
 test "different plain text on the same row does not inherit a refused draft mask" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()

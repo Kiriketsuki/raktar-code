@@ -129,9 +129,11 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
             if form.pristine == .Some(i) { form.pristine = .None }
         },
         .Value(i) => {
-            // A private draft lives in the text editor until commit. Its previous submission stays write-only.
+            // The editor owns temporary text. Keep a protected draft in place to compare a retry at commit.
             let item = form.lists.variables[i]
-            if !item.sensitive { form.lists.variables[i] = item.replace_value(text) }
+            if !item.sensitive && !masked_draft(form.variables[i]) {
+                form.lists.variables[i] = item.replace_value(text)
+            }
             if form.pristine == .Some(i) { form.pristine = .None }
         },
         .Search => {},
@@ -210,21 +212,26 @@ priv fn commit_variable_text(mut form: ProviderForm, changed: bool) {
         if !changed { release_refusal(mut form, i) }
     }
     if form.editing is .Some(.Value(i)) {
-        if !changed && (form.variables[i].retrying || form.variables[i].failed_fields.value == NO_WRITE) { return }
-        release_value_ticket(mut form, i)
-        if !changed {
-            release_refusal(mut form, i)
-            return
-        }
         let item = form.lists.variables[i]
-        if item.sensitive {
+        let row = form.variables[i]
+        let keep = !changed && (row.retrying || row.failed_fields.value == NO_WRITE)
+        if !item.sensitive {
+            if !keep && row.origin != .Replacement {
+                let retry = changed && masked_draft(row) && item.value == form.text.value
+                form.variables[i].origin = if retry { .ReturnedPlain } else { .Inherited }
+            }
+            form.lists.variables[i] = item.replace_value(form.text.value)
+        } else if changed {
             form.lists.variables[i] = item.replace_value(form.text.value)
             form.variables[i].origin = if form.text.value.is_empty() { .Inherited } else { .Replacement }
-            if form.plain_input == form.variables[i].id && !form.variables[i].reference {
+            if form.plain_input == row.id && !row.reference {
                 form.lists.variables[i].sensitive = false
                 form.variables[i].origin = .ReturnedPlain
             }
-        } else if form.variables[i].origin == .ReturnedPlain { form.variables[i].origin = .Inherited }
+        }
+        if keep { return }
+        release_value_ticket(mut form, i)
+        if !changed { release_refusal(mut form, i) }
     }
 }
 

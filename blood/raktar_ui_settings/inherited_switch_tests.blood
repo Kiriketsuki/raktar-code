@@ -210,3 +210,52 @@ test "an invalid name cannot change which switch owns the waiting value" {
     unsent_orders(.Window, true)
     unsent_orders(.Environment, true)
 }
+
+priv fn undo_second_input(path: ReturnPath, early: bool, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let _ = start_projection(mut scene, mut app, .Direct)
+    revisit(mut scene, mut app, path)
+    submit_field(mut scene, mut app, "value-0", "FRESH")
+    edit(mut scene, mut app, "value-0", "TEMP")
+    let fresh = release_returned(mut scene, mut app, 0, false)
+    check_carried_pair(app, fresh, "FRESH", "cloud")
+    assert !speaks(scene, app, "value-0", "TEMP")
+    if early { edit(mut scene, mut app, "value-0", "") }
+    let _ = app.screen.announcements()
+    if saved { finish(mut scene, mut app, fresh, .Saved) }
+    else {
+        finish(mut scene, mut app, fresh, .Failed("Rejected FRESH."))
+        check_delimited_notice(mut app, "Rejected FRESH.", true)
+        dismiss_one(mut scene, mut app)
+    }
+    if !early { edit(mut scene, mut app, "value-0", "") }
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+    assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", "FRESH")
+    if saved { assert variable_error(app.screen.form) is .None }
+    else { exact_list_warning(scene, app, PRIVATE_REFUSAL) }
+    submit_field(mut scene, mut app, "value-1", "snow")
+    check_carried_pair(app, 2, "FRESH", "snow")
+    press(mut scene, mut app, .Escape)
+    finish(mut scene, mut app, 2, .Failed("Rejected FRESH."))
+    check_delimited_notice(mut app, "Rejected FRESH.", true)
+    dismiss_one(mut scene, mut app)
+    back_to_local(mut scene, mut app, .Window)
+    revisit(mut scene, mut app, .Page)
+    let check = next_enable(mut scene, mut app)
+    let expected = if saved { "FRESH" } else { "dawn" }
+    check_carried_pair(app, check, expected, "cloud")
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "erasing a second input leaves the first value and its warning with the original request" {
+    for early in [false, true] {
+        for saved in [false, true] {
+            undo_second_input(.Page, early, saved)
+            undo_second_input(.Window, early, saved)
+            undo_second_input(.Environment, early, saved)
+        }
+    }
+}

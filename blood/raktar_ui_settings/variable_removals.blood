@@ -72,6 +72,36 @@ priv fn known_removal_ids(s: Settings, editing: Option<u64>) -> Vec<u64> {
     known
 }
 
+// A removal can fail before the addition that it cancels. Keep the conflict only while that addition can arrive.
+priv fn may_add_variable(s: Settings, index: u64, id: u64) -> bool {
+    let profile = s.profiles[index]
+    if profile.retired.contains(id) { return false }
+    for call in s.pending {
+        if call.target != s.form.target || call.ticket <= profile.latest_seq { continue }
+        let .Provider(save) = call.kind else { continue }
+        if !same_destination(s, index, save) || save.variables.ticket == NO_WRITE { continue }
+        if save.variables.ids.contains(id) && !save.held.contains(id) { return true }
+    }
+    for item in s.deferred {
+        if item.target != s.form.target || item.ticket <= profile.latest_seq { continue }
+        if same_destination(s, index, item.edit) && item.edit.variables.ids.contains(id) { return true }
+    }
+    false
+}
+
+priv fn settle_absent_removals(mut s: Settings, index: u64) {
+    if s.form.removed_variables.is_empty() { return }
+    let remaining: Vec<u64> = []
+    for id in s.form.removed_variables {
+        if row_at(s.profiles[index].variables, id) is .Some(_) || may_add_variable(s, index, id) {
+            remaining.push(id)
+        }
+    }
+    if remaining.len() == s.form.removed_variables.len() { return }
+    s.form.removed_variables = move remaining
+    retain_removal_errors(mut s.form, s.profiles[index].variables)
+}
+
 priv fn observe_removals(mut form: ProviderForm, rows: Vec<RowVersion>, revision: u64, known: Vec<u64>) {
     let remaining: Vec<u64> = []
     for id in current_removals(form.removed_variables, rows, revision) {

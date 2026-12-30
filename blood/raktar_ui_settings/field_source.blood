@@ -49,14 +49,16 @@ priv fn compare_input(mut form: ProviderForm, i: u64, prior: SubmittedVariable) 
     let item = form.lists.variables[i]
     let row = form.variables[i]
     if !item.sensitive {
-        return source.redacted || item.value != source.value || (source.sensitive && row.origin == .Replacement)
+        return source.redacted || form.text.value != source.value || (source.sensitive && row.origin == .Replacement)
     }
     let text = form.text.value
     let chosen = row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
     // The server can change a stored row to plain while the user types a different masked value.
     if !source.sensitive && !chosen {
         if !text.is_empty() { return true }
-        form.lists.variables[i].value = source.value.clone()
+        if form.plain_input != row.id || !retains_refused_value(row) {
+            form.lists.variables[i].value = source.value.clone()
+        }
         form.lists.variables[i].redacted = false
         form.lists.variables[i].sensitive = false
         form.variables[i].replacement = PrivateSubmission {}

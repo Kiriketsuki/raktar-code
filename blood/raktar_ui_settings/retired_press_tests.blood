@@ -1,0 +1,146 @@
+namespace raktar_ui_settings
+
+priv fn prepare_retirement(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture,
+    argument: bool, early: bool) {
+    let _ = add_then_return(mut scene, mut app, .Page, argument)
+    let key = if argument { "arg-1" } else { "value-2" }
+    edit(mut scene, mut app, key, "TEMP")
+    if early { resolve_first_choice(mut scene, mut app, 0, false) }
+    edit(mut scene, mut app, key, "")
+    if !early { resolve_first_choice(mut scene, mut app, 0, false) }
+    assert app.sent.len() == 1 && app.screen.pending.is_empty()
+}
+
+priv fn reveal_press(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str) {
+    let id = id_of(app, key)
+    if raktar_ui_base.reveal_input(scene, viewport(page_area(root())), id) is .Some(wheel) {
+        deliver(mut scene, mut app, move wheel)
+    }
+    assert scene.control(id) is .Some(_)
+}
+
+priv fn stationary_target(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str) {
+    let id = id_of(app, key)
+    let (x, y) = center(scene, id)
+    deliver(mut scene, mut app, .Down { x, y })
+    assert id_of(app, "arg-1").is_none() && id_of(app, "name-2").is_none()
+    let (after_x, after_y) = center(scene, id)
+    assert x == after_x && y == after_y
+    deliver(mut scene, mut app, .Up { x, y })
+}
+
+priv fn close_after_retire(argument: bool, early: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture(true)
+    prepare_retirement(mut scene, mut app, argument, early)
+    stationary_target(mut scene, mut app, "close")
+    assert !app.screen.modal.open && app.sent.len() == 2 && app.sent[1].intent == .CloseSettings
+    back_to_local(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    check_carried_pair(app, check, "dawn", "cloud")
+    argument_snapshot(app, check, ["original"])
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "a stationary Close press survives the loss of either canceled addition in both sizes" {
+    for argument in [false, true] {
+        for early in [false, true] {
+            close_after_retire(argument, early, false)
+            close_after_retire(argument, early, true)
+        }
+    }
+}
+
+priv fn act_after_retire(argument: bool, key: str) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    prepare_retirement(mut scene, mut app, argument, true)
+    if key != "look" { reveal_press(mut scene, mut app, key) }
+    stationary_target(mut scene, mut app, key)
+    if key == "look" {
+        assert app.screen.modal.page == .Look && app.sent.len() == 1
+        click(mut scene, mut app, "providers")
+    } else {
+        assert app.sent.len() == 2
+        if key == "check" {
+            assert app.sent[1].intent is .Dispatch(c) && c.body is .RequestProviderCheck { .. }
+        } else {
+            check_carried_pair(app, 1, "dawn", "cloud")
+            if key == "enabled" {
+                assert provider_config(app, 1).body is .SaveProviderConfig { config } && !config.enabled
+            }
+            if key == "remove-arg-0" { argument_snapshot(app, 1, []) }
+            if key == "add-argument" { argument_snapshot(app, 1, ["original", ""]) }
+        }
+        finish(mut scene, mut app, 1, .Saved)
+    }
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    check_carried_pair(app, check, "dawn", "cloud")
+    if key == "remove-arg-0" { argument_snapshot(app, check, []) }
+    else if key == "add-argument" { argument_snapshot(app, check, ["original", ""]) }
+    else { argument_snapshot(app, check, ["original"]) }
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "a stationary navigation or provider control survives blur on either retired row" {
+    for argument in [false, true] {
+        act_after_retire(argument, "look")
+        act_after_retire(argument, "enabled")
+        act_after_retire(argument, "check")
+        act_after_retire(argument, "remove-arg-0")
+    }
+}
+
+test "a stationary Add argument survives blur on a canceled variable" {
+    act_after_retire(false, "add-argument")
+}
+
+priv fn moved_after_retire(argument: bool, key: str) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    prepare_retirement(mut scene, mut app, argument, true)
+    reveal_press(mut scene, mut app, key)
+    let id = id_of(app, key)
+    let (x, y) = center(scene, id)
+    deliver(mut scene, mut app, .Down { x, y })
+    let next = scene.rect_of(id)
+    let same = next is .Some(rect) && contains_point(rect, x, y)
+    assert !same
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 1 && app.screen.form.pristine is .None
+    assert app.screen.form.variables.len() == 2 && app.screen.form.arguments.len() == 1
+    let check = next_enable(mut scene, mut app)
+    check_carried_pair(app, check, "dawn", "cloud")
+    argument_snapshot(app, check, ["original"])
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "a removed target or an Add control that moves during blur cannot take the click" {
+    moved_after_retire(false, "remove-var-2")
+    moved_after_retire(true, "remove-arg-1")
+    moved_after_retire(true, "add-argument")
+}
+
+test "a variable under the old pointer cannot take the canceled row press" {
+    for key in ["remove-var-2", "sensitive-2"] {
+        let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+        defer scene.close()
+        let app = fixture(true)
+        let last = unrelated_after_return(mut scene, mut app)
+        reveal_press(mut scene, mut app, key)
+        click(mut scene, mut app, key)
+        assert app.screen.form.variables.len() == 3 && app.screen.form.variables[2].id == last
+        assert app.sent.len() == 1 && !app.screen.variable_sensitive(2)
+        revisit(mut scene, mut app, .Window)
+        let check = next_enable(mut scene, mut app)
+        assert provider_config(app, check).body is .SaveProviderConfig { config } &&
+            config.variables.len() == 3 && config.variables[2].name == "LAST" && !config.variables[2].sensitive
+        finish(mut scene, mut app, check, .Saved)
+    }
+}

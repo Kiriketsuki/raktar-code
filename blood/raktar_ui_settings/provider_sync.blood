@@ -54,7 +54,9 @@ priv fn reconcile_form(mut s: Settings, index: u64) {
     if !pending_write(s, .Executable) { update_text(mut s.form, agent, .Executable) }
     if !pending_write(s, .Name) { update_text(mut s.form, agent, .Name) }
     let editing = editing_part(s.form)
-    let changed = field_changed(s.form)
+    // An undo can match the saved field while the draft still owns a refused value until blur.
+    let restored = s.form.input == .Restored && matches_saved_field(s)
+    let changed = field_changed(s.form) || restored
     refresh_lists(mut s, view)
     keep_references(mut s.form, s.servers[index].agent, s.profiles[index])
     if editing is .Some(.Arguments) | .Some(.Variables) && !changed && !selection_matches(s.form) {
@@ -72,19 +74,24 @@ priv fn clear_variable_error(mut form: ProviderForm, ticket: u64) {
 priv fn unresolved_field(form: ProviderForm, ticket: u64) -> bool {
     for row in form.variables {
         if owns_field(row.failed_fields, ticket) { return true }
-        if row.ticket == ticket && row.refusal is .Held(_) { return true }
+        if row.refusal_ticket == ticket && row.refusal is .Held(_) { return true }
     }
     false
 }
 
-priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Option<str>, rows: Vec<RowVersion>) {
-    let args = save.arguments.ticket
-    let vars = save.variables.ticket
-    if args != NO_WRITE && form.argument_ticket == args && (error is .None || save.part == .Arguments) {
-        form.argument_failure_ticket = if error is .Some(_) { args } else { NO_WRITE }
-        form.lists = form.lists.saved(.Arguments, error)
-        if error is .None { form.removed_arguments.clear() }
+priv fn recheck_variable_warning(mut form: ProviderForm) {
+    let ticket = form.variable_failure_ticket
+    if ticket == NO_WRITE || unresolved_field(form, ticket) { return }
+    for removal in form.refused_removals {
+        if removal.ticket == ticket { return }
     }
+    clear_variable_error(mut form, ticket)
+}
+
+priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Option<str>, profile: ProfileRevision) {
+    reconcile_arguments(mut form, save, error, profile)
+    let rows = profile.variables
+    let vars = save.variables.ticket
     if vars == NO_WRITE { return }
     if error is .Some(reason) {
         if save.part != .Variables { return }
@@ -127,7 +134,8 @@ priv fn provider_reply(mut s: Settings, call: Pending, submitted: ProviderSave, 
     let profile = s.profiles[i].clone()
     if !same_destination(s, i, submitted) { return }
     let save = reply_rows(profile, submitted)
-    let error: Option<str> = if result is .Failed(reason) && reportable_change(save, profile) {
+    let closed = call.ticket <= s.closed_through
+    let error: Option<str> = if result is .Failed(reason) && (closed || reportable_change(save, profile)) {
         .Some(report_refusal(mut s, i, call, submitted, reason))
     } else { .None }
     let current = s.modal.open && s.modal.page == .Providers && s.form.target == call.target
@@ -148,7 +156,7 @@ priv fn provider_reply(mut s: Settings, call: Pending, submitted: ProviderSave, 
     if !current { return }
     settle_absent_removals(mut s, i)
     if same && latest && (error is .Some(_) || result is .Saved) {
-        reconcile_lists(mut s.form, save, error, s.profiles[i].variables)
+        reconcile_lists(mut s.form, save, error, s.profiles[i])
     }
     else if same && save.part == .Variables && error is .Some(reason) {
         // A later request can save a sibling without resolving this deletion.

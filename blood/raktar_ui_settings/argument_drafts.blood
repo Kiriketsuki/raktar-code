@@ -26,6 +26,7 @@ priv struct RowDraft {
     replacement: PrivateSubmission = PrivateSubmission {},
     origin: ValueOrigin = .Inherited,
     refusal: RowRefusal = .None,
+    refusal_ticket: u64 = NO_WRITE,
     field_tickets: FieldTickets = FieldTickets {},
     // A private save can discard the plain draft while its request still owns a possible warning.
     plain_draft: u64 = NO_WRITE,

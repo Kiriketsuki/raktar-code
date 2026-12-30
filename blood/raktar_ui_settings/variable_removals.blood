@@ -73,32 +73,38 @@ priv fn known_removal_ids(s: Settings, editing: Option<u64>) -> Vec<u64> {
 }
 
 // A removal can fail before the addition that it cancels. Keep the conflict only while that addition can arrive.
-priv fn may_add_variable(s: Settings, index: u64, id: u64) -> bool {
+priv fn may_add_row(s: Settings, index: u64, id: u64) -> bool {
     let profile = s.profiles[index]
     if profile.retired.contains(id) { return false }
     for call in s.pending {
         if call.target != s.form.target || call.ticket <= profile.latest_seq { continue }
         let .Provider(save) = call.kind else { continue }
-        if !same_destination(s, index, save) || save.variables.ticket == NO_WRITE { continue }
-        if save.variables.ids.contains(id) && !save.held.contains(id) { return true }
+        if !same_destination(s, index, save) { continue }
+        if save.arguments.ids.contains(id) { return true }
+        if save.variables.ticket != NO_WRITE && save.variables.ids.contains(id) && !save.held.contains(id) { return true }
     }
     for item in s.deferred {
         if item.target != s.form.target || item.ticket <= profile.latest_seq { continue }
-        if same_destination(s, index, item.edit) && item.edit.variables.ids.contains(id) { return true }
+        if !same_destination(s, index, item.edit) { continue }
+        if item.edit.arguments.ids.contains(id) || item.edit.variables.ids.contains(id) { return true }
     }
     false
 }
 
-priv fn settle_absent_removals(mut s: Settings, index: u64) {
-    if s.form.removed_variables.is_empty() { return }
+priv fn live_removals(s: Settings, index: u64, ids: Vec<u64>, rows: Vec<RowVersion>) -> Vec<u64> {
     let remaining: Vec<u64> = []
-    for id in s.form.removed_variables {
-        if row_at(s.profiles[index].variables, id) is .Some(_) || may_add_variable(s, index, id) {
-            remaining.push(id)
-        }
+    for id in ids {
+        if row_at(rows, id) is .Some(_) || may_add_row(s, index, id) { remaining.push(id) }
     }
-    if remaining.len() == s.form.removed_variables.len() { return }
-    s.form.removed_variables = move remaining
+    remaining
+}
+
+priv fn settle_absent_removals(mut s: Settings, index: u64) {
+    let args = live_removals(s, index, s.form.removed_arguments, s.profiles[index].arguments)
+    let vars = live_removals(s, index, s.form.removed_variables, s.profiles[index].variables)
+    s.form.removed_arguments = move args
+    s.form.removed_variables = move vars
+    retain_argument_removals(mut s.form, s.profiles[index].arguments)
     retain_removal_errors(mut s.form, s.profiles[index].variables)
 }
 

@@ -40,6 +40,18 @@ priv fn restore_clicked_field(mut s: Settings, field: Field, id: u64) {
     else { s.request_focus("value-$i") }
 }
 
+// A canceled row can change the form during pointer down. The new layout must still pass the bounds check.
+priv fn follow_pressed_control(mut s: Settings) {
+    if !tracking_control(s) { return }
+    let .Some(at) = focus_index(s.focus.stops, s.pointer.control) else { return }
+    let key = s.focus.stops[at].key.clone()
+    let .Some(row) = active_row(s, key) else { return }
+    if action_identity(s.form, row.action) != s.pointer.row_id { return }
+    s.pointer.revision += 1
+    s.pointer.retired_on_blur = true
+    s.request_focus(key)
+}
+
 priv fn finish_detached(mut s: Settings, changed: bool) {
     let .Some(input) = s.form.detached else { return }
     let id = input.id
@@ -53,8 +65,9 @@ priv fn finish_detached(mut s: Settings, changed: bool) {
     let clicked = s.pointer.field
     let target = if clicked is .Some(field) { field_identity(s.form, field) } else { NO_WRITE }
     end_edit(mut s.form)
-    s.revision += 1
     let view = visit_snapshot(s, index, s.form.prior_ticket)
     refresh_lists(mut s, view)
     if clicked is .Some(field) { restore_clicked_field(mut s, field, target) }
+    else { follow_pressed_control(mut s) }
+    s.revision += 1
 }

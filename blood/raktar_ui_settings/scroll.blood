@@ -68,7 +68,8 @@ pub fn Settings.sync_scroll<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root
         if s.pointer.down && press_moved(s, scene, root) { s.pointer.moved = true }
         let nav = raktar_ui_base.measure_scroll(scene, list_area(nav_area(root)))
         let page = raktar_ui_base.measure_scroll(scene, list_area(page_area(root)))
-        if s.pointer.down && (nav.offset != s.scroll.nav.offset || page.offset != s.scroll.page.offset) {
+        let scrolled = nav.offset != s.scroll.nav.offset || page.offset != s.scroll.page.offset
+        if s.pointer.down && scrolled && !s.pointer.retired_on_blur {
             s.pointer.moved = true
         }
         changed = changed || nav != s.scroll.nav || page != s.scroll.page

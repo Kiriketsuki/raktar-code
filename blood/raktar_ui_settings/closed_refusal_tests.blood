@@ -1,0 +1,139 @@
+namespace raktar_ui_settings
+
+priv fn closed_missing_row(private: bool, quoted: bool, reopen: bool, enter: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = if private { variable_pair() } else { plain_pair() }
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "FRESH")
+    if enter { press(mut scene, mut app, .Enter) }
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.open && app.sent.len() == 2 && app.sent[1].intent == .CloseSettings
+    check_first_choice(app, 0, "FIRST", "FRESH", private)
+    app.screen.observe([without_first()])
+    if reopen { back_to_local(mut scene, mut app, .Window) }
+    let reason = if quoted { "Rejected ❝FRESH❞." } else { SAFE_FAILURE }
+    finish(mut scene, mut app, 0, .Failed(reason.clone()))
+    check_delimited_notice(mut app, reason, private || quoted)
+    assert app.screen.pending.is_empty() && variable_error(app.screen.form) is .None
+    assert id_of(app, "variable-error").is_none()
+    dismiss_one(mut scene, mut app)
+    if !reopen { back_to_local(mut scene, mut app, .Window) }
+    assert speaks(scene, app, "name-0", "SECOND") && id_of(app, "name-1").is_none()
+    let check = next_enable(mut scene, mut app)
+    check_remaining_variable(app, check, "SECOND", "old")
+    finish(mut scene, mut app, check, .Saved)
+}
+
+priv fn missing_row_orders(private: bool, enter: bool) {
+    for reopen in [false, true] {
+        closed_missing_row(private, false, reopen, enter)
+        closed_missing_row(private, true, reopen, enter)
+    }
+}
+
+test "a missing private row still gives one safe refusal notice for a save on close" {
+    missing_row_orders(true, false)
+    missing_row_orders(true, true)
+}
+
+test "a closed plain edit on a missing row keeps the reason unless it quotes the missing value" {
+    missing_row_orders(false, false)
+    missing_row_orders(false, true)
+}
+
+test "an argument save on close still reports a refusal after the argument disappears" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_arguments(mut scene, mut app, ["old"])
+    edit(mut scene, mut app, "arg-0", "new")
+    click(mut scene, mut app, "close")
+    assert !app.screen.modal.open && app.sent.len() == 2
+    argument_snapshot(app, 0, ["new"])
+    app.screen.observe([server()])
+    finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+    check_delimited_notice(mut app, SAFE_FAILURE, false)
+    dismiss_one(mut scene, mut app)
+    back_to_local(mut scene, mut app, .Window)
+    argument_note(scene, app, false)
+    let check = next_enable(mut scene, mut app)
+    argument_snapshot(app, check, [])
+    finish(mut scene, mut app, check, .Saved)
+}
+
+priv fn sibling_reason(quoted: bool, dismiss: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visible_plain_error(mut scene, mut app, quoted)
+    let original = if quoted { QUOTED_FAILURE } else { SAFE_FAILURE }
+    let other = if quoted { SAFE_FAILURE } else { QUOTED_FAILURE }
+    let owner = app.sent[0].ticket
+    if dismiss { dismiss_one(mut scene, mut app) }
+    submit_field(mut scene, mut app, "value-1", "snow")
+    finish(mut scene, mut app, 1, .Failed(other.clone()))
+    let before = app.screen.form.variables[0]
+    assert before.reasons.len() == 1 && before.reasons[0].ticket == owner
+    assert refusal_reason(before) == .Some(original.clone())
+    assert refusal_reason(app.screen.form.variables[1]) == .Some(other.clone())
+    set_maple_flag(mut scene, mut app, 0)
+    protected_reason(scene, app, quoted)
+    let masked = if quoted { PRIVATE_REFUSAL } else { SAFE_FAILURE }
+    let second = if quoted { SAFE_FAILURE } else { PRIVATE_REFUSAL }
+    assert refusal_reason(app.screen.form.variables[0]) == .Some(masked.clone())
+    assert refusal_reason(app.screen.form.variables[1]) == .Some(second.clone())
+    for notice in app.screen.notices() {
+        assert !notice.message.contains("rose-73")
+        if notice.copy is .Reason(text) { assert !text.contains("rose-73") }
+    }
+    for line in app.screen.announcements() { assert !line.contains("rose-73") }
+    finish(mut scene, mut app, 2, .Saved)
+    assert variable_error(app.screen.form) is .None
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    check_first_choice(app, check, "ORCHID", "", true, true)
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "a carried row keeps its own refusal reason when only the other field quotes the value" {
+    for dismiss in [false, true] {
+        sibling_reason(false, dismiss)
+        sibling_reason(true, dismiss)
+    }
+}
+
+priv fn surviving_reason(name_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    let first = if name_first { "name-0" } else { "value-0" }
+    let second = if name_first { "value-0" } else { "name-0" }
+    let next = if name_first { "IRIS" } else { "rose-73" }
+    let later = if name_first { "rose-73" } else { "IRIS" }
+    let restore = if name_first { "dawn" } else { "ORCHID" }
+    submit_field(mut scene, mut app, first, next)
+    finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+    dismiss_one(mut scene, mut app)
+    submit_field(mut scene, mut app, second, later)
+    finish(mut scene, mut app, 1, .Failed(QUOTED_FAILURE))
+    dismiss_one(mut scene, mut app)
+    submit_field(mut scene, mut app, second, restore)
+    assert app.sent.len() == 2 && app.screen.form.variables[0].reasons.len() == 1
+    assert refusal_reason(app.screen.form.variables[0]) == .Some(SAFE_FAILURE)
+    exact_list_warning(scene, app, SAFE_FAILURE)
+    set_maple_flag(mut scene, mut app, 0)
+    assert refusal_reason(app.screen.form.variables[0]) == .Some(SAFE_FAILURE)
+    for line in app.screen.announcements() { assert !line.contains("rose-73") }
+    finish(mut scene, mut app, 2, .Saved)
+    assert variable_error(app.screen.form) is .None
+}
+
+test "undoing the latest refusal leaves the earlier reason on that row" {
+    surviving_reason(true)
+    surviving_reason(false)
+}

@@ -39,7 +39,7 @@ priv enum PendingKind {
     Device(raktar_view.Appearance),
     Provider(ProviderSave),
     Binding(BindingSave),
-    Check,
+    Check(ProviderCheck),
     Reset(u64),
 }
 
@@ -62,6 +62,7 @@ pub struct Settings {
     priv servers: Vec<Server> = [],
     priv profiles: Vec<ProfileRevision> = [],
     priv next: u64 = 0,
+    priv closed_through: u64 = 0,
     priv next_row: u64 = 0,
     priv revision: u64 = 1,
     priv visit: u64 = 1,
@@ -147,6 +148,7 @@ priv fn issue_request(mut s: Settings, mut out: Vec<Request>, target: str,
 priv fn close_modal(mut s: Settings, mut out: Vec<Request>) {
     if !s.modal.open || s.confirming() { return }
     save_field(mut s, mut out)
+    s.closed_through = s.next
     s.modal = s.modal.close()
     new_visit(mut s)
     s.focus.returning = true
@@ -172,6 +174,7 @@ priv fn Settings.take_pending(mut s: Settings, ticket: u64) -> Option<Pending> {
 pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) -> Vec<Request> {
     let out: Vec<Request> = []
     let .Some(call) = s.take_pending(ticket) else { return out }
+    if !current_provider_call(s, call) { return out }
     defer refresh_rows(mut s)
     if stationary_reply(s, call, result) { s.pointer.revision += 1 }
     s.revision += 1
@@ -184,7 +187,7 @@ pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) -> 
             release_write(mut s, mut out, call.target, save)
             release_finished_replacements(mut s)
         },
-        .Check => {
+        .Check(_) => {
             if result is .Failed(reason) { show_error(mut s, reason) }
             else if index_of(s, call.target) is .Some(i) { s.servers[i].agent.checked_at = .Some(s.now) }
         },

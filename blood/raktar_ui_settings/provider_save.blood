@@ -110,10 +110,10 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
 
 priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64) {
     if save.part == .Arguments {
-        form.argument_ticket = ticket
         form.removed_arguments = save.arguments.removed.clone()
         for row in mut form.arguments {
             if !save.arguments.ids.contains(row.id) { continue }
+            if row.dirty { row.field_tickets.value = ticket }
             row.ticket = ticket
             row.sent_rev = save.sent_rev
             row.dirty = false
@@ -158,6 +158,7 @@ priv fn finish_replacements(mut form: ProviderForm, save: ProviderSave, saved: b
         }
         form.variables[i].replacement = PrivateSubmission {}
         form.variables[i].refusal = if saved { .None } else { .Held(PRIVATE_REFUSAL) }
+        form.variables[i].refusal_ticket = if saved { NO_WRITE } else { save.variables.ticket }
         if form.relabel == .Some(i) {
             let at = row_at(profile.variables, form.variables[i].id)
             form.relabel_saved = saved && at is .Some(j) && agent.lists.variables[j].redacted

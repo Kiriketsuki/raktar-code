@@ -63,7 +63,9 @@ priv fn refresh_lists(mut s: Settings, view: ProviderSnapshot) {
     }
     let args = sync_arguments(mut s.form, view.agent.lists.arguments, view.profile)
     follow_rows(mut s, .Arguments, args)
+    refresh_argument_warning(mut s.form)
     let vars = sync_variables(mut s.form, view.agent.lists.variables, view.profile, mut s.next_row)
     track_carried_variables(mut s.form.variables, view.variables, s.form.prior_ticket)
     follow_rows(mut s, .Variables, vars)
+    recheck_variable_warning(mut s.form)
 }

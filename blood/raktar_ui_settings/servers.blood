@@ -93,9 +93,27 @@ priv fn can_edit(s: Settings, server: Server) -> bool {
         can_save_provider(server)
 }
 
+priv struct ProviderCheck {
+    provider_id: str,
+    generation: u64,
+}
+
+// A provider can disappear and return under the same ID while its previous request still runs.
+priv fn current_provider_call(s: Settings, call: Pending) -> bool {
+    if call.kind is .Check(check) {
+        let .Some(i) = index_of(s, call.target) else { return false }
+        return s.servers[i].agent.provider_id == check.provider_id && s.profiles[i].since == check.generation
+    }
+    if call.kind is .Provider(save) {
+        let .Some(i) = index_of(s, call.target) else { return false }
+        return same_destination(s, i, save)
+    }
+    true
+}
+
 priv fn check_pending(s: Settings, server: Server) -> bool {
     for call in s.pending {
-        if call.kind is .Check && call.target == server_id(server) { return true }
+        if call.kind is .Check(_) && call.target == server_id(server) && current_provider_call(s, call) { return true }
     }
     server.agent.checking
 }
@@ -113,7 +131,8 @@ priv fn check_agent(mut s: Settings, mut out: Vec<Request>) {
         environment_id: server_id(server), body: .RequestProviderCheck { provider_id: .Some(server.agent.provider_id.clone()) },
     }
     if call.intent(server.catalog.environment) is .Some(intent) {
-        issue_request(mut s, mut out, call.environment_id, .Check, move intent)
+        let check = ProviderCheck { provider_id: server.agent.provider_id.clone(), generation: s.profiles[i].since }
+        issue_request(mut s, mut out, call.environment_id, .Check(move check), move intent)
         s.revision += 1
     }
 }
@@ -155,6 +174,7 @@ pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
             let profile = s.profiles[now]
             s.form.removed_arguments = current_removals(s.form.removed_arguments, profile.arguments, s.revision)
             observe_removals(mut s.form, profile.variables, s.revision, known)
+            settle_absent_removals(mut s, now)
             reconcile_form(mut s, now)
             release_finished_replacements(mut s)
             return

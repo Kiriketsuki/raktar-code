@@ -19,9 +19,9 @@ priv struct ProviderForm {
     arguments: Vec<RowDraft> = [],
     variables: Vec<RowDraft> = [],
     removed_arguments: Vec<u64> = [],
+    refused_argument_removals: Vec<RefusedRemoval> = [],
     removed_variables: Vec<u64> = [],
     refused_removals: Vec<RefusedRemoval> = [],
-    argument_ticket: u64 = NO_WRITE,
     argument_failure_ticket: u64 = NO_WRITE,
     variable_ticket: u64 = NO_WRITE,
     variable_failure_ticket: u64 = NO_WRITE,
@@ -204,7 +204,8 @@ priv fn selection_matches(form: ProviderForm) -> bool {
 }
 
 // A selection or an undo while a submission is pending keeps its field ticket.
-priv fn commit_variable_text(mut form: ProviderForm, changed: bool) {
+priv fn commit_list_text(mut form: ProviderForm, changed: bool) {
+    if !changed && form.editing is .Some(.Argument(i)) { undo_argument(mut form, i) }
     if form.editing is .Some(.Name(i)) {
         if !changed && (form.variables[i].retrying || form.variables[i].failed_fields.name == NO_WRITE) { return }
         form.variables[i].field_tickets.name = NO_WRITE
@@ -241,7 +242,7 @@ priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
     let changed = field_changed(s.form)
     if s.form.detached is .Some(_) { finish_detached(mut s, changed) }
     if changed || (s.form.input == .Restored && matches_saved_field(s)) {
-        commit_variable_text(mut s.form, changed)
+        commit_list_text(mut s.form, changed)
     }
     if !changed {
         if s.form.editing is .Some(_) { end_edit(mut s.form) }
@@ -343,12 +344,12 @@ priv fn plain_source(s: Settings, index: u64, id: u64) -> Option<str> {
     .Some(item.value.clone())
 }
 
-// A projected mask has no editable text. Only an untouched field can inherit the resolved plain value.
+// A name or flag ticket does not own the text. Resolve untouched text from the last eligible plain save.
 priv fn inherit_plain_text(s: Settings, index: u64, mut save: ProviderSave) {
     for (id, edit) in save.variable_edits {
-        if edit.follow_switch == NO_WRITE || edit.choice != .Inherited { continue }
+        if edit.choice != .Inherited { continue }
         let .Some(i) = submitted_index(save.variables.ids, id) else { continue }
-        if save.lists.variables[i].sensitive { continue }
+        if save.lists.variables[i].sensitive || save.lists.variables[i].redacted { continue }
         if plain_source(s, index, id) is .Some(text) { save.lists.variables[i].value = text.clone() }
     }
 }

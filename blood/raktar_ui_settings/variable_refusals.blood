@@ -114,9 +114,19 @@ priv fn retain_field_reasons(mut form: ProviderForm, i: u64) {
     if row.reasons.is_empty() { return }
     let live: Vec<FieldReason> = []
     let resolved = NO_WRITE
+    let replace = false
     for note in row.reasons {
         if owns_field(row.failed_fields, note.ticket) { live.push(note.clone()) }
-        else if form.variable_failure_ticket == note.ticket { resolved = note.ticket }
+        else {
+            if form.variable_failure_ticket == note.ticket { resolved = note.ticket }
+            if note.ticket == row.refusal_ticket { replace = true }
+        }
+    }
+    if replace && !live.is_empty() {
+        let last = live[live.len() - 1]
+        let held = row.refusal is .Held(_)
+        form.variables[i].refusal_ticket = last.ticket
+        form.variables[i].refusal = if held { .Held(last.reason.clone()) } else { .Carried(last.reason.clone()) }
     }
     form.variables[i].reasons = move live
     clear_variable_error(mut form, resolved)
@@ -136,6 +146,7 @@ priv fn release_refusal(mut form: ProviderForm, i: u64) {
     if row.refusal is .None { return }
     let ticket = row.ticket
     form.variables[i].refusal = .None
+    form.variables[i].refusal_ticket = NO_WRITE
     clear_variable_error(mut form, ticket)
 }
 
@@ -174,12 +185,16 @@ priv fn failed_variable_fields(mut s: Settings, ticket: u64, save: ProviderSave,
         s.form.variables[i].failed_fields = failed
         s.form.variables[i].retrying = retrying
         retain_field_reasons(mut s.form, i)
-        if owns { s.form.variables[i].reasons.push(FieldReason { ticket, reason: message.clone() }) }
+        // Carrying a previous edit does not give this reply ownership of the earlier reason.
+        if !owns { continue }
+        s.form.variables[i].reasons.push(FieldReason { ticket, reason: message.clone() })
         if !latest && held { continue }
         if s.form.variables[i].failed_fields.sensitive != NO_WRITE {
             s.form.variables[i].refusal = .Held(message.clone())
+            s.form.variables[i].refusal_ticket = ticket
         } else if (latest || unreported) && has_field_tickets(failed) {
             s.form.variables[i].refusal = .Carried(message.clone())
+            s.form.variables[i].refusal_ticket = ticket
         }
     }
 }

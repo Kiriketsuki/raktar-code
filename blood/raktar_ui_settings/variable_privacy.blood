@@ -59,6 +59,7 @@ priv fn quoted_rows(save: ProviderSave, reason: str) -> Vec<u64> {
 priv fn hidden_reply(s: Settings, index: u64, call: Pending, rows: Vec<u64>) -> bool {
     for id in rows {
         if call.masked_rows.contains(id) { return true }
+        if call.ticket <= s.closed_through && row_at(s.profiles[index].variables, id) is .None { return true }
         if draft_index(s.form.variables, id) is .Some(j) && s.variable_sensitive(j) { return true }
         if row_at(s.profiles[index].variables, id) is .Some(k) &&
             s.servers[index].agent.lists.variables[k].sensitive { return true }
@@ -98,6 +99,12 @@ priv fn has_reply(s: Settings, quote: QuotedReply) -> bool {
     let form = s.form
     if form.variable_failure_ticket == quote.ticket { return true }
     if form.argument_failure_ticket == quote.ticket { return true }
+    for row in form.arguments {
+        if row.refusal_ticket == quote.ticket { return true }
+    }
+    for removal in form.refused_argument_removals {
+        if removal.ticket == quote.ticket { return true }
+    }
     for row in form.variables {
         for note in row.reasons {
             if note.ticket == quote.ticket { return true }
@@ -125,6 +132,12 @@ priv fn mask_list_error(mut form: ProviderForm, ticket: u64) {
     if form.argument_failure_ticket == ticket {
         form.lists = form.lists.saved(.Arguments, .Some(PRIVATE_REFUSAL))
     }
+    for row in mut form.arguments {
+        if row.refusal_ticket == ticket { row.refusal = .Carried(PRIVATE_REFUSAL) }
+    }
+    for refusal in mut form.refused_argument_removals {
+        if refusal.ticket == ticket { refusal.reason = PRIVATE_REFUSAL }
+    }
     for refusal in mut form.refused_removals {
         if refusal.ticket == ticket { refusal.reason = PRIVATE_REFUSAL }
     }
@@ -134,14 +147,11 @@ priv fn mask_list_error(mut form: ProviderForm, ticket: u64) {
 }
 
 priv fn mask_field_reason(mut form: ProviderForm, at: u64, ticket: u64) {
-    let current = refusal_reason(form.variables[at])
-    let replace = false
     for i in 0..form.variables[at].reasons.len() {
         if form.variables[at].reasons[i].ticket != ticket { continue }
-        if current is .Some(reason) && reason == form.variables[at].reasons[i].reason { replace = true }
         form.variables[at].reasons[i].reason = PRIVATE_REFUSAL
     }
-    if !replace { return }
+    if form.variables[at].refusal_ticket != ticket { return }
     if form.variables[at].refusal is .Held(_) { form.variables[at].refusal = .Held(PRIVATE_REFUSAL) }
     else { form.variables[at].refusal = .Carried(PRIVATE_REFUSAL) }
 }

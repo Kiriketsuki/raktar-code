@@ -1,0 +1,165 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum UndoField { Returned, Plain, Name, Argument }
+
+@derive(Copy, Eq)
+priv enum OtherReply { Enable, Label, Path, Check, Sibling }
+
+priv fn undo_key(field: UndoField) -> str {
+    match field {
+        .Name => "name-0",
+        .Argument => "arg-0",
+        .Returned | .Plain => "value-0",
+    }
+}
+
+priv fn undo_text(field: UndoField) -> str {
+    match field {
+        .Name => "ORCHID",
+        .Argument => "first",
+        .Returned | .Plain => "dawn",
+    }
+}
+
+priv fn refused_editor(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, field: UndoField) {
+    if field == .Returned {
+        refuse_returned_text(mut scene, mut app, .Page)
+        return
+    }
+    let local = carry_pair()
+    local.agent.lists.arguments = ["first", "last"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    let draft = if field == .Name { "IRIS" } else { "draft" }
+    submit_field(mut scene, mut app, undo_key(field), draft)
+    resolve_first_choice(mut scene, mut app, 0, false)
+    let key = if field == .Argument { "argument-error" } else { "variable-error" }
+    assert speaks(scene, app, key, "Earlier save refused.")
+}
+
+priv fn start_other_reply(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture,
+    field: UndoField, reply: OtherReply) -> u64 {
+    let at = app.sent.len()
+    match reply {
+        .Enable => { let _ = next_enable(mut scene, mut app) },
+        .Label => submit_field(mut scene, mut app, "display-name", "Local"),
+        .Path => submit_field(mut scene, mut app, "executable", "next-path"),
+        .Check => {
+            focus(mut scene, mut app, "check")
+            press(mut scene, mut app, .Enter)
+        },
+        .Sibling => {
+            if field == .Argument { submit_field(mut scene, mut app, "value-1", "snow") }
+            else {
+                focus(mut scene, mut app, "add-argument")
+                press(mut scene, mut app, .Enter)
+            }
+        },
+    }
+    assert app.sent.len() == at + 1
+    at
+}
+
+priv fn next_sibling(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, field: UndoField) {
+    let at = app.sent.len()
+    if field == .Argument {
+        submit_field(mut scene, mut app, "arg-1", "changed")
+        argument_snapshot(app, at, ["first", "changed"])
+    } else {
+        submit_field(mut scene, mut app, "value-1", "snow")
+        check_carried_pair(app, at, "dawn", "snow")
+    }
+    finish(mut scene, mut app, at, .Saved)
+    revisit(mut scene, mut app, .Page)
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    if field == .Argument { argument_snapshot(app, check, ["first", "changed"]) }
+    else { check_carried_pair(app, check, "dawn", "snow") }
+    finish(mut scene, mut app, check, .Saved)
+}
+
+priv fn undo_during_reply(field: UndoField, other: OtherReply, leave: LeaveVariable, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    refused_editor(mut scene, mut app, field)
+    let request = start_other_reply(mut scene, mut app, field, other)
+    let key = undo_key(field)
+    let text = undo_text(field)
+    edit(mut scene, mut app, key, text)
+    assert app.screen.form.input == .Restored
+    resolve_first_choice(mut scene, mut app, request, saved)
+    assert scene.focused() == id_of(app, key) && speaks(scene, app, key, text)
+    assert app.screen.form.input == .Restored
+    leave_variable(mut scene, mut app, leave)
+    assert app.sent.len() == request + 1 && app.screen.deferred.is_empty()
+    let warning = if field == .Argument { "argument-error" } else { "variable-error" }
+    assert id_of(app, warning).is_none() && speaks(scene, app, key, text)
+    next_sibling(mut scene, mut app, field)
+}
+
+priv fn restored_exits(field: UndoField, other: OtherReply) {
+    for saved in [false, true] {
+        undo_during_reply(field, other, .Enter, saved)
+        undo_during_reply(field, other, .Tab, saved)
+        undo_during_reply(field, other, .Pointer, saved)
+    }
+}
+
+priv fn unrelated_replies(field: UndoField) {
+    restored_exits(field, .Enable)
+    restored_exits(field, .Label)
+    restored_exits(field, .Path)
+    restored_exits(field, .Check)
+    restored_exits(field, .Sibling)
+}
+
+test "unrelated replies keep the undo of a refused returned value until Enter Tab or blur" {
+    unrelated_replies(.Returned)
+}
+
+test "unrelated replies keep the undo of a refused plain value until Enter Tab or blur" {
+    unrelated_replies(.Plain)
+}
+
+test "unrelated replies keep the undo of a refused variable name until Enter Tab or blur" {
+    unrelated_replies(.Name)
+}
+
+test "unrelated replies keep the undo of a refused argument until Enter Tab or blur" {
+    unrelated_replies(.Argument)
+}
+
+priv fn undo_carried_edit(field: UndoField, leave: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    refused_editor(mut scene, mut app, field)
+    let at = app.sent.len()
+    if field == .Argument { submit_field(mut scene, mut app, "arg-1", "changed") }
+    else { submit_field(mut scene, mut app, "value-1", "snow") }
+    let key = undo_key(field)
+    edit(mut scene, mut app, key, undo_text(field))
+    finish(mut scene, mut app, at, .Saved)
+    assert scene.focused() == id_of(app, key) && speaks(scene, app, key, undo_text(field))
+    leave_variable(mut scene, mut app, leave)
+    assert app.sent.len() == at + 2
+    if field == .Argument { argument_snapshot(app, at + 1, ["first", "changed"]) }
+    else { check_carried_pair(app, at + 1, "dawn", "snow") }
+    finish(mut scene, mut app, at + 1, .Saved)
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    if field == .Argument { argument_snapshot(app, check, ["first", "changed"]) }
+    else { check_carried_pair(app, check, "dawn", "snow") }
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "when a sibling confirms the refused text the active undo saves the earlier value exactly once" {
+    let fields: Vec<UndoField> = [.Returned, .Plain, .Name, .Argument]
+    for field in fields {
+        undo_carried_edit(field, .Enter)
+        undo_carried_edit(field, .Tab)
+        undo_carried_edit(field, .Pointer)
+    }
+}

@@ -126,6 +126,11 @@ priv fn differs_from_submission(mut s: Settings, field: Field) -> bool {
 priv fn matches_saved_field(s: Settings) -> bool {
     let .Some(index) = index_of(s, s.form.target) else { return false }
     let .Some(field) = s.form.editing else { return false }
+    if field is .Argument(at) {
+        if at >= s.form.arguments.len() { return false }
+        let .Some(j) = row_at(s.profiles[index].arguments, s.form.arguments[at].id) else { return false }
+        return s.servers[index].agent.lists.arguments[j] == s.form.text.value
+    }
     let i = match field {
         .Name(at) => at,
         .Value(at) => at,

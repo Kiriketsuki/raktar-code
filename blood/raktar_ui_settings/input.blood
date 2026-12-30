@@ -7,6 +7,8 @@ priv struct Pointer {
     suppress: bool = false,
     moved: bool = false,
     control: ui.Id = ui.Id.none(),
+    row_id: u64 = NO_WRITE,
+    retired_on_blur: bool = false,
     field: Option<Field> = .None,
     bounds: ui.Rect = ui.Rect.zero(),
     blur: u64 = NO_WRITE,
@@ -22,6 +24,7 @@ priv fn pressed_control<Msg>(mut s: Settings, scene: ui.Scene<Msg>, x: f32, y: f
             return
         }
         s.pointer.control = stop.id
+        s.pointer.row_id = action_identity(s.form, row.action)
         s.pointer.bounds = rect
         return
     }
@@ -32,7 +35,8 @@ priv fn press_moved<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool
     if held.control.is_none() { return false }
     let .Some(index) = focus_index(s.focus.stops, held.control) else { return true }
     let key = s.focus.stops[index].key
-    if control_id(s, root, key) != held.control || active_row(s, key) is .None { return true }
+    let .Some(row) = active_row(s, key) else { return true }
+    if control_id(s, root, key) != held.control || action_identity(s.form, row.action) != held.row_id { return true }
     let .Some(now) = scene.rect_of(held.control) else { return true }
     let old = held.bounds
     now.x != old.x || now.y != old.y || now.w != old.w || now.h != old.h
@@ -73,7 +77,7 @@ priv fn tracking_control(s: Settings) -> bool {
 
 priv fn stationary_reply(s: Settings, call: Pending, result: Outcome) -> bool {
     if !tracking_control(s) || !same_visit(s, call) { return false }
-    if call.kind is .Check { return true }
+    if call.kind is .Check(_) { return true }
     let .Provider(save) = call.kind else { return false }
     if call.ticket == s.pointer.blur { return true }
     let .Some(i) = selected_server(s) else { return false }

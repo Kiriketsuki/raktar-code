@@ -156,23 +156,21 @@ priv fn track_returned_value(mut form: ProviderForm, save: ProviderSave, at: u64
     if row.ticket != ticket || row.value_changed || row.sensitivity_changed { return }
     let active = field_changed(form) && editing_variable(form, i)
     let edit = submitted_edit(save, id)
-    if edit.follow_switch != NO_WRITE && edit.choice == .Inherited {
-        if !active { form.lists.variables[i] = save.lists.variables[at].clone() }
-        return
-    }
+    let inherited = edit.choice == .Inherited
     let returned = edit.follow_switch != NO_WRITE && edit.choice == .Replacement
-    if !returned && locked_ticket(row) != ticket { return }
+    if !inherited && !returned && locked_ticket(row) != ticket { return }
     let item = save.lists.variables[at].clone()
-    // The reply belongs to the submitted value even when a second input still needs the mask.
+    // An active name must not freeze the flag or the value. A second input can still need its mask.
     if active && form.editing == .Some(.Value(i)) && form.plain_input == id { item.sensitive = true }
     if row.name_changed || (active && form.editing == .Some(.Name(i))) {
         item.name = form.lists.variables[i].name.clone()
     }
+    form.lists.variables[i] = move item
+    if inherited { return }
     form.variables[i].replacement = PrivateSubmission {}
     form.variables[i].origin = .Inherited
     form.variables[i].field_tickets.value = ticket
     form.variables[i].plain_draft = ticket
-    form.lists.variables[i] = move item
 }
 
 priv fn track_released(mut form: ProviderForm, save: ProviderSave) {

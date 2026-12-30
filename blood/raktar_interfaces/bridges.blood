@@ -15,9 +15,9 @@ priv fn has_device(path: str) -> bool needs { std.sys.Fs } {
     device.kind is .Dir
 }
 
-priv fn add_port(mut pending: Vec<str>, mut seen: Set<str>, name: str) {
+priv fn add_port(mut pending: Vec<str>, mut seen: Set<str>, move name: str) {
     if seen.len() < PORT_LIMIT && link_name(name) && seen.insert(name.clone()) {
-        pending.push(name.clone())
+        pending.push(move name)
     }
 }
 
@@ -31,7 +31,7 @@ priv fn bridge_port(name: str) -> Option<bool> needs { std.sys.Fs } {
     let .Ok(ports) = try std.sys.Fs.list(path) else { return .Some(false) }
     let pending: Vec<str> = []
     let seen = Set.new<str>()
-    for port in ports { add_port(mut pending, mut seen, port.name) }
+    for port in ports { add_port(mut pending, mut seen, port.name.clone()) }
     while !pending.is_empty() {
         let .Ok(port) = try pending.pop() else { break }
         let root = "$NET_DEVICES/$port"
@@ -39,7 +39,8 @@ priv fn bridge_port(name: str) -> Option<bool> needs { std.sys.Fs } {
         let .Ok(entries) = try std.sys.Fs.list(root) else { continue }
         for entry in entries {
             if entry.kind is .Symlink && entry.name.starts_with(LOWER_LINK) {
-                add_port(mut pending, mut seen, entry.name[LOWER_LINK.len()..entry.name.len()])
+                let lower = entry.name[LOWER_LINK.len()..entry.name.len()].clone()
+                add_port(mut pending, mut seen, move lower)
             }
         }
     }

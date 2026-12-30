@@ -24,19 +24,45 @@ priv fn message_content(item: raktar_messages.ActivityItemRecord, input: Timelin
     message
 }
 
-priv fn declined_call(item: raktar_messages.ActivityItemRecord, input: TimelineInput) -> bool {
-    if input.declined.contains(item.item_id) { return true }
-    if item.body.request_id is .Some(id) {
-        for request in input.requests {
-            if request.thread_id == item.thread_id && request.request_id == id {
-                return request.decision is .Some(.Decline)
-            }
+priv struct TimelineIndex {
+    hidden_runs: Set<str>,
+    declined_items: Set<str>,
+    declined_requests: Set<str>,
+}
+
+priv fn build_timeline_index(input: TimelineInput, mut work: FoldWork) -> TimelineIndex {
+    let hidden_runs = Set.new<str>()
+    for id in input.hidden_runs {
+        work.hidden_run_scans += 1
+        let _ = hidden_runs.insert(id.clone())
+    }
+    let declined_items = Set.new<str>()
+    for id in input.declined {
+        work.declined_index_scans += 1
+        let _ = declined_items.insert(id.clone())
+    }
+    let seen_requests = Set.new<str>()
+    let declined_requests = Set.new<str>()
+    for request in input.requests {
+        work.declined_index_scans += 1
+        if request.thread_id != input.key.thread_id { continue }
+        if seen_requests.insert(request.request_id.clone()) && request.decision is .Some(.Decline) {
+            let _ = declined_requests.insert(request.request_id.clone())
         }
+    }
+    TimelineIndex { hidden_runs, declined_items, declined_requests }
+}
+
+priv fn declined_call(item: raktar_messages.ActivityItemRecord, index: TimelineIndex) -> bool {
+    if index.declined_items.len() > 0 && index.declined_items.contains(item.item_id) { return true }
+    if index.declined_requests.len() > 0 && item.body.request_id is .Some(id) {
+        return index.declined_requests.contains(id)
     }
     false
 }
 
-priv fn timeline_kind(item: raktar_messages.ActivityItemRecord, input: TimelineInput) -> TimelineKind {
+priv fn timeline_kind(item: raktar_messages.ActivityItemRecord, input: TimelineInput,
+    index: TimelineIndex) -> TimelineKind {
     let text = item.body.text.clone() ?? ""
     match item.item_type {
         .Message => .Message(message_content(item, input)),
@@ -45,7 +71,7 @@ priv fn timeline_kind(item: raktar_messages.ActivityItemRecord, input: TimelineI
         .Plan => .Plan(plan_summary(item.body.steps)),
         .Request if item.status is .Waiting | .Pending => .Waiting(item.body.request_id.clone() ?? item.item_id.clone()),
         _ => {
-            let state = tool_state(item, declined_call(item, input))
+            let state = tool_state(item, declined_call(item, index))
             let thought = if item.item_type is .Reasoning { thought_heading(text) } else { "" }
             .Tool(ToolRow {
                 kind: item.item_type, state, label: item.body.label.clone(),
@@ -55,8 +81,9 @@ priv fn timeline_kind(item: raktar_messages.ActivityItemRecord, input: TimelineI
     }
 }
 
-priv fn timeline_item(item: raktar_messages.ActivityItemRecord, input: TimelineInput) -> TimelineRow {
-    let kind = timeline_kind(item, input)
+priv fn timeline_item(item: raktar_messages.ActivityItemRecord, input: TimelineInput,
+    index: TimelineIndex) -> TimelineRow {
+    let kind = timeline_kind(item, input, index)
     let expandable = kind is .Tool(_) | .Plan(PlanSummary { expandable: true, .. })
     TimelineRow {
         item_id: item.item_id.clone(), run_id: item.run_id.clone() ?? "", attempt_id: item.attempt_id.clone() ?? "",
@@ -75,7 +102,7 @@ priv fn hidden_queue_message(run: raktar_messages.RunRecord, message_id: str) ->
         (run.status is .Cancelled && run.started_at is .None))
 }
 
-priv fn run_items(input: TimelineInput, run: raktar_messages.RunRecord,
+priv fn run_items(input: TimelineInput, index: TimelineIndex, run: raktar_messages.RunRecord,
     indices: Vec<u64>) -> Vec<TimelineRow> {
     let another = for i in indices {
         if is_assistant(input.items[i]) && has_response(input.items[i]) { break true }
@@ -86,7 +113,7 @@ priv fn run_items(input: TimelineInput, run: raktar_messages.RunRecord,
         if another && is_assistant(item) && item.status is .Completed && !has_response(item) { continue }
         if item.item_type is .Message && item.body.role is .Some(.User) &&
             item.body.message_id is .Some(id) && hidden_queue_message(run, id) { continue }
-        rows.push(timeline_item(item, input))
+        rows.push(timeline_item(item, input, index))
     }
     rows
 }

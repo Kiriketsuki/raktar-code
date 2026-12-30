@@ -28,9 +28,10 @@ priv fn mark_final(mut rows: Vec<TimelineRow>, final: Option<u64>, ended: bool) 
     }
 }
 
-priv fn project_run(input: TimelineInput, run: raktar_messages.RunRecord,
-    indices: Vec<u64>, presented: bool, mut standalone: StandaloneRows) -> Vec<TimelineRow> {
-    let rows = run_items(input, run, indices)
+priv fn project_run(input: TimelineInput, index: TimelineIndex, run: raktar_messages.RunRecord,
+    indices: Vec<u64>, superseded: Set<str>, presented: bool,
+    mut standalone: StandaloneRows, mut work: FoldWork) -> Vec<TimelineRow> {
+    let rows = run_items(input, index, run, indices)
     let final = final_answer(rows)
     let active = active_run(run)
     mark_final(mut rows, final, !active && run.status != .Queued)
@@ -41,20 +42,20 @@ priv fn project_run(input: TimelineInput, run: raktar_messages.RunRecord,
     } else if foldable_run(run, rows, presented) {
         rows = fold_ended(run, rows, final)
     }
-    let superseded = superseded_ids(run, input)
-    if !superseded.is_empty() { rows = fold_attempts(rows, superseded) }
+    if superseded.len() > 0 { rows = fold_attempts(rows, superseded, mut work) }
     if run.status is .Interrupted { rows.push(interruption(run)) }
     if standalone.next < standalone.indices.len() {
-        rows = interleave_rows(input, rows, mut standalone)
+        rows = interleave_rows(input, index, rows, mut standalone)
     }
     grouped_rows(rows, run.run_id, note)
 }
 
-priv fn ordered_runs(input: TimelineInput) -> Vec<u64> {
+priv fn ordered_runs(input: TimelineInput, hidden_runs: Set<str>) -> Vec<u64> {
     let indices: Vec<u64> = []
     for i in 0..input.runs.len() {
         let run = input.runs[i]
-        if run.thread_id == input.key.thread_id && !input.hidden_runs.contains(run.run_id) { indices.push(i) }
+        let hidden = hidden_runs.len() > 0 && hidden_runs.contains(run.run_id)
+        if run.thread_id == input.key.thread_id && !hidden { indices.push(i) }
     }
     indices.sort_by { a, b => input.runs[a].ordinal.cmp(input.runs[b].ordinal) }
     indices
@@ -74,10 +75,11 @@ priv fn append_optimistic(input: TimelineInput, mut view: Timeline) -> () {
     view.rows.push(TimelineRow { kind: .Message(content), at: message.created_at })
 }
 
-pub fn timeline(input: TimelineInput) -> Timeline {
+priv fn timeline_measured(input: TimelineInput, mut work: FoldWork) -> Timeline {
     let view = Timeline {}
-    let presented = presented_run(input.key.thread_id, input.runs, input.hidden_runs)
-    let ordered = ordered_runs(input)
+    let index = build_timeline_index(input, mut work)
+    let presented = presented_run_indexed(input.key.thread_id, input.runs, index.hidden_runs)
+    let ordered = ordered_runs(input, index.hidden_runs)
     let by_id = Map.new<str, u64>()
     let groups: Vec<Vec<u64>> = []
     let standalone = StandaloneRows {}
@@ -85,11 +87,12 @@ pub fn timeline(input: TimelineInput) -> Timeline {
         by_id.insert(input.runs[i].run_id.clone(), groups.len())
         groups.push([])
     }
+    let superseded_sets = index_superseded(input, ordered, by_id, mut work)
     for i in 0..input.items.len() {
         let item = input.items[i]
         if item.thread_id != input.key.thread_id { continue }
         if item.run_id is .Some(id) {
-            if input.hidden_runs.contains(id) { continue }
+            if index.hidden_runs.len() > 0 && index.hidden_runs.contains(id) { continue }
             if by_id.lookup(id) is .Some(at) {
                 groups[at].push(i)
                 continue
@@ -102,10 +105,15 @@ pub fn timeline(input: TimelineInput) -> Timeline {
         let run = input.runs[ordered[i]]
         let current = presented is .Some(top) && top.run_id == run.run_id
         groups[i].sort_by { a, b => input.items[a].ordinal.cmp(input.items[b].ordinal) }
-        let rows = project_run(input, run, groups[i], current, mut standalone)
+        let rows = project_run(input, index, run, groups[i], superseded_sets[i], current, mut standalone, mut work)
         for row in move rows { view.rows.push(row) }
     }
-    append_standalone(input, mut standalone, .None, mut view.rows)
+    append_standalone(input, index, mut standalone, .None, mut view.rows)
     append_optimistic(input, mut view)
     view
+}
+
+pub fn timeline(input: TimelineInput) -> Timeline {
+    let work = FoldWork {}
+    timeline_measured(input, mut work)
 }

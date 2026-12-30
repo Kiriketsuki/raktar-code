@@ -16,12 +16,18 @@ priv fn active_run(run: raktar_messages.RunRecord) -> bool {
     run.status is .Preparing | .Starting | .Running
 }
 
+priv fn index_hidden_runs(hidden: Vec<str>) -> Set<str> {
+    let set = Set.new<str>()
+    for id in hidden { let _ = set.insert(id.clone()) }
+    set
+}
+
 priv fn earlier_outlives(run: raktar_messages.RunRecord, runs: Vec<raktar_messages.RunRecord>,
-    hidden: Vec<str>) -> bool {
+    hidden: Set<str>) -> bool {
     if run.status != .Cancelled || run.started_at is .Some(_) { return false }
     for older in runs {
         if older.thread_id != run.thread_id || older.ordinal >= run.ordinal ||
-            older.status is .Queued || hidden.contains(older.run_id) { continue }
+            older.status is .Queued || (hidden.len() > 0 && hidden.contains(older.run_id)) { continue }
         if older.completed_at is .None { return true }
         if older.completed_at is .Some(ended) && run.completed_at is .Some(cancelled) &&
             ended >= cancelled { return true }
@@ -29,18 +35,23 @@ priv fn earlier_outlives(run: raktar_messages.RunRecord, runs: Vec<raktar_messag
     false
 }
 
-pub fn presented_run(thread_id: str, runs: Vec<raktar_messages.RunRecord>,
-    hidden: Vec<str>) -> Option<raktar_messages.RunRecord> {
+priv fn presented_run_indexed(thread_id: str, runs: Vec<raktar_messages.RunRecord>,
+    hidden: Set<str>) -> Option<raktar_messages.RunRecord> {
     let best: Option<u64> = .None
     for i in 0..runs.len() {
         let run = runs[i]
-        if run.thread_id != thread_id || hidden.contains(run.run_id) { continue }
+        if run.thread_id != thread_id || (hidden.len() > 0 && hidden.contains(run.run_id)) { continue }
         if best is .Some(prior) && runs[prior].ordinal >= run.ordinal { continue }
         if run.status is .Queued && run.on_hold { continue }
         if !earlier_outlives(run, runs, hidden) { best = .Some(i) }
     }
     if best is .Some(index) { return .Some(runs[index].clone()) }
     .None
+}
+
+pub fn presented_run(thread_id: str, runs: Vec<raktar_messages.RunRecord>,
+    hidden: Vec<str>) -> Option<raktar_messages.RunRecord> {
+    presented_run_indexed(thread_id, runs, index_hidden_runs(hidden))
 }
 
 pub fn thread_status(presented: Option<raktar_messages.RunRecord>) -> raktar_messages.ThreadStatus {

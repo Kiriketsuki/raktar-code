@@ -8,10 +8,23 @@ priv struct FieldTickets {
     sensitive: u64 = NO_WRITE,
 }
 
-@derive(Copy)
 priv struct VariableEdit {
     id: u64,
     fields: FieldTickets,
+    origin: ValueOrigin,
+}
+
+priv fn submitted_origin(save: ProviderSave, id: u64) -> ValueOrigin {
+    for edit in save.variable_edits {
+        if edit.id == id { return edit.origin }
+    }
+    .Inherited
+}
+
+priv fn may_replace_stored(item: raktar_view.VariableField, origin: ValueOrigin) -> bool {
+    if item.redacted { return false }
+    if item.sensitive { return origin == .Typed && !item.value.is_empty() }
+    origin == .Converted
 }
 
 priv fn has_field_tickets(fields: FieldTickets) -> bool {
@@ -23,14 +36,15 @@ priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar
     profile: ProfileRevision, ticket: u64) {
     let fields = row.field_tickets
     if row.name_changed && fields.name == NO_WRITE { fields.name = ticket }
-    if row.value_changed && fields.value == NO_WRITE && !item.sensitive && !item.redacted { fields.value = ticket }
-    if row.sensitivity_changed { fields.sensitive = ticket }
-    // A later edit can carry the switch that used an explicit replacement, even if the user cleared the text.
-    let converted = row.plain_source != NO_WRITE && fields.sensitive > row.plain_source
-    if !item.sensitive && !item.redacted && (converted || (row.sensitivity_changed && !item.value.is_empty())) {
-        save.plain_replacements.push(row.id)
+    let plain = !item.sensitive && !item.redacted
+    // A conversion submits the flag and the chosen text together, including an explicit empty string.
+    if plain && (row.value_changed || row.origin == .Converted) && fields.value == NO_WRITE {
+        fields.value = ticket
     }
-    if has_field_tickets(fields) { save.variable_edits.push(VariableEdit { id: row.id, fields }) }
+    if row.sensitivity_changed { fields.sensitive = ticket }
+    if has_field_tickets(fields) || row.origin != .Inherited {
+        save.variable_edits.push(VariableEdit { id: row.id, fields, origin: row.origin })
+    }
     // A new plain variable has no stored flag to change when the user retries its first value.
     let new_plain = !item.sensitive && row_at(profile.variables, row.id) is .None
     if row.sensitivity_changed || (fields.sensitive != NO_WRITE && !new_plain) { save.barrier = true }
@@ -67,7 +81,7 @@ priv fn failed_variable_fields(mut form: ProviderForm, ticket: u64, save: Provid
         let flag = current.sensitive == attempt.sensitive
         // A private submission has no text here. Only an earlier plain draft can still belong to this retry.
         let plain = !attempt.redacted && current.value == attempt.value
-        let masked = attempt.sensitive && current.sensitive && row.replacement == ticket &&
+        let masked = attempt.sensitive && current.sensitive && row.locked_ticket() == ticket &&
             row.failed_fields.value != NO_WRITE
         let failed = FieldTickets {
             name: refused_ticket(name, fields.name, active.name),
@@ -100,10 +114,9 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
         // A live text buffer can differ from its submitted value until the user leaves the field.
         let editing_name = form.editing == .Some(.Name(i))
         let editing_value = form.editing == .Some(.Value(i))
-        let same_name = current.name == saved.name || (editing_name && form.before == saved.name)
-        let same_value = current.value == saved.value || (editing_value && form.before == saved.value)
-        let replacement = row.replacement == confirmed || (editing_value && form.before_replacement == confirmed)
-        let stored_private = saved.sensitive && current.sensitive && replacement
+        let same_name = current.name == saved.name || (editing_name && active.name == confirmed)
+        let same_value = current.value == saved.value || (editing_value && active.value == confirmed)
+        let stored_private = saved.sensitive && current.sensitive && row.locked_ticket() == confirmed
         if latest { form.variables[i].retrying = false }
         if active.name <= confirmed && same_name {
             form.variables[i].field_tickets.name = NO_WRITE
@@ -117,6 +130,7 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
             form.variables[i].field_tickets.sensitive = NO_WRITE
             form.variables[i].failed_fields.sensitive = NO_WRITE
             if latest || refused_flag { form.variables[i].refused = false }
+            if !current.sensitive && !row.sensitivity_changed { form.variables[i].origin = .Inherited }
         }
     }
 }

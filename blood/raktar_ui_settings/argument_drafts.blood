@@ -1,5 +1,15 @@
 namespace raktar_ui_settings
 
+// Only text entered on this visit can become an explicit plain replacement.
+@derive(Copy, Eq)
+priv enum ValueOrigin { Inherited, Typed, Converted }
+
+// The local submission owns its private text. Pending server snapshots contain only redacted values.
+priv struct PrivateSubmission {
+    ticket: u64 = NO_WRITE,
+    text: str = "",
+}
+
 priv struct RowDraft {
     id: u64,
     stored: bool = false,
@@ -10,13 +20,16 @@ priv struct RowDraft {
     ticket: u64 = NO_WRITE,
     sent_rev: u64 = 0,
     reference: bool = false,
-    replacement: u64 = NO_WRITE,
-    plain_source: u64 = NO_WRITE,
-    private_input: bool = false,
+    replacement: PrivateSubmission = PrivateSubmission {},
+    origin: ValueOrigin = .Inherited,
     refused: bool = false,
     field_tickets: FieldTickets = FieldTickets {},
     failed_fields: FieldTickets = FieldTickets {},
     retrying: bool = false,
+}
+
+priv fn RowDraft.locked_ticket(row: RowDraft) -> u64 {
+    if row.value_changed { NO_WRITE } else { row.replacement.ticket }
 }
 
 priv fn draft_index(rows: Vec<RowDraft>, id: u64) -> Option<u64> {
@@ -55,7 +68,6 @@ priv fn sync_arguments(mut form: ProviderForm, incoming: Vec<str>, profile: Prof
                 state = draft.clone()
                 state.stored = true
             }
-            if active && !waiting(draft, confirmed) { form.before = incoming[i].clone() }
         }
         rows.push(move value)
         states.push(move state)

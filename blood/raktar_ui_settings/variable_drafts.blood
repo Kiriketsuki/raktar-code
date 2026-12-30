@@ -38,16 +38,14 @@ priv fn track_carried_variables(mut rows: Vec<RowDraft>, sent: SentRows, after: 
 priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_view.VariableField, active: bool) {
     let row = form.variables[i]
     let name = row.name_changed || row.failed_fields.name != NO_WRITE || (active && form.editing == .Some(.Name(i)))
-    let flag = row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
-    // The replacement belongs to the refused plain switch. A stored reference has no plain text to restore.
-    let plain = flag && incoming.redacted && !form.lists.variables[i].sensitive
-    let value = plain || row.value_changed || row.failed_fields.value != NO_WRITE ||
+    let flag = row.origin == .Converted || row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
+    let value = row.origin == .Converted || row.value_changed || row.failed_fields.value != NO_WRITE ||
         (active && form.editing == .Some(.Value(i)))
     if !name { form.lists.variables[i].name = incoming.name.clone() }
     if !value {
         form.lists.variables[i].value = incoming.value.clone()
         form.lists.variables[i].redacted = incoming.redacted
-        form.variables[i].private_input = false
+        form.variables[i].origin = .Inherited
     }
     // A server refresh must never expose a private draft as plain text.
     if !flag && !(value && form.lists.variables[i].sensitive) {
@@ -55,23 +53,22 @@ priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_vi
     }
 }
 
-// Only a switch next to a typed replacement can depend on a private write from this visit.
+// An echo can acknowledge any private request. It cannot grant permission to switch the value to plain.
 priv fn local_private_echo(row: RowDraft, confirmed: RowVersion) -> bool {
     let ticket = confirmed.accepted_seq
     if row.id != confirmed.id || ticket == NO_WRITE { return false }
-    if row.private_input && row.replacement == ticket { return true }
-    let switched = row.sensitivity_changed || row.field_tickets.sensitive > row.plain_source
-    switched && ticket <= row.plain_source
+    row.replacement.ticket == ticket || row.origin == .Converted
 }
 
-// Only typed text authorizes a replacement. A masked plain draft can outlive a refused switch.
 priv fn keeps_private_input(form: ProviderForm, i: u64, active: bool, pending: bool) -> bool {
     let item = form.lists.variables[i]
     let row = form.variables[i]
-    if !item.sensitive || item.redacted || item.value.is_empty() { return false }
-    if active && form.editing == .Some(.Value(i)) { return true }
-    if !row.private_input { return false }
-    if row.dirty || (pending && row.replacement != NO_WRITE) { return true }
+    if !item.sensitive { return false }
+    if active && form.editing == .Some(.Value(i)) { return !form.text.value.is_empty() }
+    if row.origin != .Typed || item.redacted { return false }
+    if pending && row.locked_ticket() != NO_WRITE { return true }
+    if item.value.is_empty() { return false }
+    if row.dirty { return true }
     form.relabel == .Some(i) && form.relabel_saved
 }
 
@@ -90,13 +87,6 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     let editing = form.editing == .Some(.Value(i))
     let sensitive = form.lists.variables[i].sensitive
     let echo = value.redacted && local_private_echo(row, confirmed)
-    if active && !pending && form.before_replacement == NO_WRITE {
-        if form.editing == .Some(.Name(i)) { form.before = value.name.clone() }
-        else {
-            form.before = value.value.clone()
-            if !sensitive { form.before_reference = value.redacted }
-        }
-    }
     // Draft values and write tickets belong to an identity, even when another field blocks submission.
     let retain = same && (active || row.dirty || retry || pending || preview || echo || (adjacent && !stale))
     let newly_stored = value.redacted && !row.reference && !echo && !keeps_private_input(form, i, active, pending)
@@ -108,11 +98,11 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
             form.relabel = .None
             form.relabel_saved = false
         }
-    } else if !pending && !adjacent && row.replacement == NO_WRITE {
+    } else if !pending && !adjacent && row.locked_ticket() == NO_WRITE {
         refresh_clean_fields(mut form, i, value, active)
     }
     // Even unchanged text can be private. A new display mode needs a new editor.
-    let replaced = reset && (active || !same || form.before_replacement != NO_WRITE)
+    let replaced = reset && (active || !same || row.locked_ticket() != NO_WRITE)
     if editing && (replaced || sensitive != form.lists.variables[i].sensitive) { end_edit(mut form) }
     form.variables[i].id = confirmed.id
     form.variables[i].stored = true
@@ -130,13 +120,15 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
         let state = form.variables[i]
         let value = incoming[at]
         // An unlocked name is not permission to delete a secret that arrived during the edit.
-        if value.redacted && !state.reference && state.replacement == NO_WRITE &&
+        if value.redacted && !state.reference && state.locked_ticket() == NO_WRITE &&
             form.relabel != .Some(i) && !local_private_echo(state, slot) &&
             provider_text(form.lists.variables[i].name) != provider_text(value.name) {
-            let typed = state.private_input || (changed && form.editing == .Some(.Value(i)))
+            let typed = form.lists.variables[i].sensitive &&
+                (state.origin == .Typed || (changed && form.editing == .Some(.Value(i))))
             if form.lists.variables[i].sensitive && !typed { form.lists.variables[i].value = "" }
             next_row += 1
-            form.variables[i] = RowDraft { id: next_row, dirty: true, private_input: typed }
+            let origin: ValueOrigin = if typed { .Typed } else { .Inherited }
+            form.variables[i] = RowDraft { id: next_row, dirty: true, origin }
             continue
         }
         bind_variable(mut form, i, slot, value, changed)

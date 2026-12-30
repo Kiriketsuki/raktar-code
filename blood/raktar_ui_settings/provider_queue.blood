@@ -91,7 +91,6 @@ priv fn rebase_variables(mut save: ProviderSave, edit: ProviderSave, current: Ag
     keep_removals(mut next, save.variables)
     save.lists.variables = move lists.variables
     let held: Vec<u64> = []
-    save.plain_replacements = edit.plain_replacements.clone()
     save.variable_edits = edit.variable_edits.clone()
     for row in profile.variables {
         if edit.held.contains(row.id) { held.push(row.id) }
@@ -152,8 +151,11 @@ priv fn protect_references(mut s: Settings, at: u64, mut edit: ProviderSave) -> 
         let id = edit.variables.ids[i]
         let .Some(j) = row_at(s.profiles[at].variables, id) else { continue }
         let confirmed = s.servers[at].agent.lists.variables[j]
-        if !confirmed.redacted || edit.private_rows.contains(id) || edit.plain_replacements.contains(id) { continue }
-        let name = edit.lists.variables[i].name.clone()
+        let item = edit.lists.variables[i]
+        if !confirmed.redacted || edit.held.contains(id) || may_replace_stored(item, submitted_origin(edit, id)) {
+            continue
+        }
+        let name = item.name.clone()
         if name == confirmed.name {
             edit.held.push(id)
             show_error(mut s, "Enter a replacement before changing a stored value.")

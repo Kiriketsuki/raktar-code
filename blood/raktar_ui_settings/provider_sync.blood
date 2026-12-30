@@ -31,11 +31,7 @@ priv fn pending_write(s: Settings, part: Part, after: u64 = NO_WRITE) -> bool {
 
 priv fn update_text(mut form: ProviderForm, agent: Agent, part: Part) {
     let active = editing_part(form) == .Some(part)
-    if active && field_changed(form) {
-        // A retry compares against the confirmed text, even if the previous request failed mid-edit.
-        form.before = if part == .Executable { agent.executable.clone() } else { agent.display_name.clone() }
-        return
-    }
+    if active && field_changed(form) { return }
     if part == .Executable { form.executable = agent.executable.clone() }
     if part == .Name { form.name = agent.display_name.clone() }
     if active && !selection_matches(form) { end_edit(mut form) }
@@ -94,43 +90,6 @@ priv fn awaiting_reply(s: Settings, ticket: u64) -> bool {
     false
 }
 
-// A refusal note can outlive the request. A later submission already supplies the comparison text.
-priv fn retry_edit(mut s: Settings) {
-    let part = editing_part(s.form)
-    let ticket = if part == .Some(.Arguments) && s.form.lists.argument_failure is .Some(_) {
-        s.form.argument_ticket
-    } else if part == .Some(.Variables) && s.form.lists.variable_failure is .Some(_) {
-        s.form.variable_ticket
-    } else { return }
-    if awaiting_reply(s, ticket) { return }
-    let .Some(i) = index_of(s, s.form.target) else { return }
-    retry_baseline(mut s.form, ticket, s.servers[i].agent, s.profiles[i])
-}
-
-priv fn retry_baseline(mut form: ProviderForm, ticket: u64, agent: Agent, profile: ProfileRevision) {
-    if !field_changed(form) || form.before_replacement != NO_WRITE { return }
-    let .Some(field) = form.editing else { return }
-    if field is .Argument(i) {
-        let row = form.arguments[i]
-        if row.ticket != ticket { return }
-        form.before = if row_at(profile.arguments, row.id) is .Some(at) { agent.lists.arguments[at].clone() }
-            else { "" }
-    }
-    for i in 0..form.variables.len() {
-        let row = form.variables[i]
-        if !editing_variable(form, i) || row.ticket != ticket { continue }
-        form.retry_baseline_set = true
-        let .Some(at) = row_at(profile.variables, row.id) else {
-            form.before = ""
-            return
-        }
-        let value = agent.lists.variables[at]
-        form.before = if field is .Name(_) { value.name.clone() } else { value.value.clone() }
-        if field is .Value(_) && !form.lists.variables[i].sensitive { form.before_reference = value.redacted }
-        return
-    }
-}
-
 priv fn stale_private(profile: ProfileRevision, ticket: u64, save: ProviderSave) -> bool {
     if save.private_rows.is_empty() { return false }
     for id in save.private_rows {
@@ -169,13 +128,11 @@ priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, resul
     if latest && previewed && error is .Some(_) {
         keep_later_edits(mut s.form, save, profile)
         reconcile_form(mut s, i)
-        if same { retry_baseline(mut s.form, call.ticket, s.servers[i].agent, profile) }
     } else if result is .Saved {
         reconcile_form(mut s, i)
     } else if latest && !pending_write(s, save.part, call.ticket) {
         let agent = s.servers[i].agent
         if save.part == .Enabled { s.form.enabled = agent.enabled }
         if save.part is .Name | .Executable { update_text(mut s.form, agent, save.part) }
-        if same { retry_baseline(mut s.form, call.ticket, agent, profile) }
     }
 }

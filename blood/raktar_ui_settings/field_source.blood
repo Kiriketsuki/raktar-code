@@ -1,0 +1,140 @@
+namespace raktar_ui_settings
+
+// Selection alone cannot retry a refusal. A reversal can release the failed field without another queued.
+@derive(Copy, Eq)
+priv enum EditStatus { Selection, Changed, Restored }
+
+priv struct SubmittedVariable {
+    item: raktar_view.VariableField,
+    replacement: u64 = NO_WRITE,
+}
+
+priv fn current_submission(profile: ProfileRevision, id: u64, revision: u64, ticket: u64) -> bool {
+    if revision < profile.since || profile.retired.contains(id) { return false }
+    let .Some(at) = row_at(profile.variables, id) else { return true }
+    let version = profile.variables[at]
+    version.accepted_seq == ticket || may_apply(version, revision, ticket)
+}
+
+// A queued change can undo a pending save. Match row identity even when the list moves.
+priv fn submitted_variable(s: Settings, index: u64, view: ProviderSnapshot, id: u64) -> Option<SubmittedVariable> {
+    let profile = s.profiles[index]
+    let at = s.deferred.len()
+    while at > 0 {
+        at -= 1
+        let queued = s.deferred[at]
+        let edit = queued.edit
+        if queued.target != s.form.target || edit.provider_id != view.agent.provider_id ||
+            edit.part != .Variables || edit.held.contains(id) { continue }
+        if !current_submission(profile, id, edit.sent_rev, queued.ticket) { continue }
+        if edit.variables.removed.contains(id) { return .None }
+        let .Some(j) = submitted_index(edit.variables.ids, id) else { continue }
+        let item = edit.lists.variables[j]
+        if !edit.private_rows.contains(id) { return .Some(SubmittedVariable { item: item.clone() }) }
+        if queued.visit != s.visit { break }
+        let hidden = raktar_view.VariableField { name: item.name.clone(), sensitive: true, redacted: true }
+        return .Some(SubmittedVariable { item: move hidden, replacement: queued.ticket })
+    }
+    // The public preview omits private writes. Only the current visit can compare their local text.
+    for call in s.pending {
+        if !same_visit(s, call) || call.ticket <= profile.latest_seq { continue }
+        let .Provider(save) = call.kind else { continue }
+        if save.provider_id != view.agent.provider_id || !save.private_rows.contains(id) { continue }
+        if !current_submission(profile, id, save.sent_rev, call.ticket) { continue }
+        let .Some(j) = submitted_index(save.variables.ids, id) else { continue }
+        return .Some(SubmittedVariable { item: save.lists.variables[j].clone(), replacement: call.ticket })
+    }
+    let .Some(j) = row_at(view.profile.variables, id) else { return .None }
+    .Some(SubmittedVariable { item: view.agent.lists.variables[j].clone() })
+}
+
+priv fn submitted_text(s: Settings, view: ProviderSnapshot, field: Field) -> str {
+    let at = s.deferred.len()
+    while at > 0 {
+        at -= 1
+        let item = s.deferred[at]
+        let edit = item.edit
+        if item.target != s.form.target || edit.provider_id != view.agent.provider_id { continue }
+        if field == .Executable && edit.part == .Executable { return edit.executable.clone() }
+        if field == .DisplayName && edit.part == .Name { return edit.display_name.clone() }
+        if field is .Argument(i) && edit.part == .Arguments {
+            let id = s.form.arguments[i].id
+            if submitted_index(edit.arguments.ids, id) is .Some(j) { return edit.lists.arguments[j].clone() }
+        }
+    }
+    if field == .Executable { return view.agent.executable.clone() }
+    if field == .DisplayName { return view.agent.display_name.clone() }
+    if field is .Argument(i) && row_at(view.profile.arguments, s.form.arguments[i].id) is .Some(j) {
+        return view.agent.lists.arguments[j].clone()
+    }
+    ""
+}
+
+priv fn compare_input(mut form: ProviderForm, i: u64, source: raktar_view.VariableField) -> bool {
+    let item = form.lists.variables[i]
+    let row = form.variables[i]
+    if !item.sensitive {
+        return source.redacted || item.value != source.value || (source.sensitive && row.origin == .Converted)
+    }
+    let text = form.text.value
+    let chosen = row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
+    // The server can change a stored row to plain while the user types a different masked value.
+    if !source.sensitive && !chosen {
+        if !text.is_empty() { return true }
+        form.lists.variables[i].value = source.value.clone()
+        form.lists.variables[i].redacted = false
+        form.lists.variables[i].sensitive = false
+        form.variables[i].replacement = PrivateSubmission {}
+        form.variables[i].origin = .Inherited
+        end_edit(mut form)
+        return false
+    }
+    if text.is_empty() && source.sensitive {
+        form.lists.variables[i].redacted = source.redacted
+        form.lists.variables[i].value = ""
+        form.variables[i].origin = .Inherited
+    }
+    text != source.value
+}
+
+priv fn differs_from_private(mut form: ProviderForm, i: u64) -> bool {
+    let row = form.variables[i]
+    let text = form.text.value
+    if !text.is_empty() && text != row.replacement.text { return true }
+    if row.value_changed {
+        // A canceled edit that waited for a valid name no longer owns the row.
+        form.variables[i].value_changed = false
+        form.variables[i].origin = .Inherited
+        form.lists.variables[i].value = ""
+        form.lists.variables[i].redacted = false
+    }
+    false
+}
+
+priv fn differs_from_submission(mut s: Settings, field: Field) -> bool {
+    let .Some(index) = index_of(s, s.form.target) else { return false }
+    let view = provider_snapshot(s, index, s.next, s.next)
+    if field is .Name(i) {
+        let source = submitted_variable(s, index, view, s.form.variables[i].id)
+        let name = if source is .Some(prior) { prior.item.name.clone() } else { "" }
+        return s.form.lists.variables[i].name != name
+    }
+    if field is .Value(i) {
+        let row = s.form.variables[i]
+        let source = submitted_variable(s, index, view, row.id)
+        if source is .Some(prior) && row.replacement.ticket != NO_WRITE &&
+            prior.replacement == row.replacement.ticket && s.variable_sensitive(i) {
+            return differs_from_private(mut s.form, i)
+        }
+        let item = if source is .Some(value) { value.item.clone() } else { raktar_view.VariableField {} }
+        return compare_input(mut s.form, i, item)
+    }
+    s.form.field_value(field) != submitted_text(s, view, field)
+}
+
+priv fn refresh_edit(mut s: Settings) {
+    let .Some(field) = s.form.editing else { return }
+    if s.form.input != .Changed { return }
+    let changed = differs_from_submission(mut s, field)
+    if !changed && s.form.editing is .Some(_) { s.form.input = .Restored }
+}

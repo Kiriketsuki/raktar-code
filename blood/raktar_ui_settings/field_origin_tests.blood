@@ -1,0 +1,152 @@
+namespace raktar_ui_settings
+
+priv fn late_first_reply(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, saved: bool) {
+    if saved { finish(mut scene, mut app, 0, .Saved) }
+    else { finish(mut scene, mut app, 0, .Failed("Rejected first-private.")) }
+}
+
+priv fn cancel_after_plain(saved: bool, early: bool, how: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    private_first_request(app, 0, "first-private")
+    edit(mut scene, mut app, "value-0", "next-private")
+    app.screen.observe([plain_pair()])
+    redraw(mut scene, mut app)
+    if early { late_first_reply(mut scene, mut app, saved) }
+    masked_first(scene, app)
+    edit(mut scene, mut app, "value-0", "")
+    leave_variable(mut scene, mut app, how)
+    plain_first_field(scene, app, "plain")
+    assert app.sent.len() == 1 && app.screen.deferred.is_empty()
+    if !early { late_first_reply(mut scene, mut app, saved) }
+    plain_first_field(scene, app, "plain")
+    submit_field(mut scene, mut app, "value-1", "later")
+    assert app.sent.len() == 2
+    check_plain_pair(app, 1, "later")
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Window)
+    plain_first_field(scene, app, "plain")
+    assert speaks(scene, app, "value-1", "later")
+}
+
+priv fn cancel_plain_orders(saved: bool) {
+    for early in [false, true] {
+        cancel_after_plain(saved, early, .Enter)
+        cancel_after_plain(saved, early, .Tab)
+        cancel_after_plain(saved, early, .Pointer)
+    }
+}
+
+test "erasing a private edit before or after a stale acceptance restores the full plain row" {
+    cancel_plain_orders(true)
+}
+
+test "erasing a private edit before or after a stale refusal restores the full plain row" {
+    cancel_plain_orders(false)
+}
+
+priv fn echo_stored_pair(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    app.screen.observe([variable_pair()])
+    redraw(mut scene, mut app)
+    masked_first(scene, app)
+    assert !speaks(scene, app, "value-0", "plain")
+}
+
+priv fn switched_comparison(early: bool, how: LeaveVariable, different: bool, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([plain_pair()])
+    providers(mut scene, mut app)
+    set_maple_flag(mut scene, mut app, 0)
+    private_first_request(app, 0, "plain")
+    if early { echo_stored_pair(mut scene, mut app) }
+    erase_temporary(mut scene, mut app, how)
+    if !early { echo_stored_pair(mut scene, mut app) }
+    let text = if different { "next-private" } else { "plain" }
+    edit(mut scene, mut app, "value-0", text)
+    assert field_changed(app.screen.form) == different
+    masked_first(scene, app)
+    assert !speaks(scene, app, "value-0", "plain")
+    leave_variable(mut scene, mut app, how)
+    assert app.sent.len() == 1 && app.screen.deferred.is_empty() != different
+    late_first_reply(mut scene, mut app, saved)
+    if different {
+        private_first_request(app, 1, "next-private")
+        finish(mut scene, mut app, 1, .Saved)
+    } else { assert app.sent.len() == 1 }
+    assert app.screen.deferred.is_empty() && !can_relabel(app.screen.form, 0)
+    assert app.screen.form.variables[0].replacement.text.is_empty()
+    masked_first(scene, app)
+    revisit(mut scene, mut app, .Window)
+    assert speaks(scene, app, "value-0", "Stored")
+    submit_field(mut scene, mut app, "value-1", "later")
+    check_reference(app, app.sent.len() - 1, "later")
+}
+
+priv fn switched_orders(different: bool, saved: bool) {
+    for early in [false, true] {
+        switched_comparison(early, .Enter, different, saved)
+        switched_comparison(early, .Tab, different, saved)
+        switched_comparison(early, .Pointer, different, saved)
+    }
+}
+
+test "the original text of a pending Sensitive switch stays unchanged through its own stored update" {
+    switched_orders(false, true)
+    switched_orders(false, false)
+}
+
+test "different text after a matching Sensitive update still saves exactly once" {
+    switched_orders(true, true)
+    switched_orders(true, false)
+}
+
+priv fn refuse_both(retry: bool, stored: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    switch_first_plain(mut scene, mut app, stored, false)
+    late_first_reply(mut scene, mut app, false)
+    first_plain_request(app, 1, "first-private")
+    for notice in app.screen.notices() { assert !notice.message.contains("first-private") }
+    finish(mut scene, mut app, 1, .Failed("Switch refused."))
+    plain_first_field(scene, app, "first-private")
+    assert speaks(scene, app, "variable-error", "Switch refused.")
+    let fields = app.screen.form.variables[0].failed_fields
+    assert fields.value == app.sent[1].ticket && fields.sensitive == app.sent[1].ticket
+    let notices = app.screen.notices()
+    let reported = false
+    for notice in notices {
+        if notice.message == "Switch refused." { reported = true }
+        assert !notice.message.contains("first-private")
+        dispatch(mut app, .Notice(.Dismiss(notice.id.clone())))
+    }
+    assert reported
+    redraw(mut scene, mut app)
+    assert app.screen.notices().is_empty() && speaks(scene, app, "variable-error", "Switch refused.")
+    if retry {
+        edit(mut scene, mut app, "value-0", "temporary")
+        submit_field(mut scene, mut app, "value-0", "first-private")
+        confirm_first_plain(mut scene, mut app, "first-private")
+        assert id_of(app, "variable-error").is_none()
+        return
+    }
+    revisit(mut scene, mut app, .Page)
+    masked_first(scene, app)
+    assert app.screen.form.lists.variables[0].value.is_empty()
+    assert speaks(scene, app, "value-0", "Stored") == stored
+    assert can_relabel(app.screen.form, 0) != stored && app.sent.len() == 2
+}
+
+test "refusing a private write and its plain switch keeps the text and plain reason until exit" {
+    for stored in [false, true] { refuse_both(false, stored) }
+}
+
+test "a retry after both refusals sends the chosen text and clears the list error" {
+    for stored in [false, true] { refuse_both(true, stored) }
+}

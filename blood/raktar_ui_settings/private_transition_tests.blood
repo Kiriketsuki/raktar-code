@@ -19,9 +19,10 @@ priv fn masked_first(scene: ui.Scene<SettingsEvent>, app: Fixture) {
 priv fn check_plain_refresh(scene: ui.Scene<SettingsEvent>, app: Fixture) {
     assert scene.focused() == id_of(app, "value-0") && !app.screen.variable_sensitive(0)
     assert display_field(app.screen, .Value(0)).value == "plain" && speaks(scene, app, "value-0", "plain")
-    assert app.screen.form.before_replacement == NO_WRITE
+    assert app.screen.form.variables[0].replacement.ticket == NO_WRITE
+    assert app.screen.form.variables[0].replacement.text.is_empty()
     for text in [SAMPLE, "first-private", "temporary-private"] {
-        assert !speaks(scene, app, "value-0", text) && !app.screen.form.before.contains(text)
+        assert !speaks(scene, app, "value-0", text) && !app.screen.form.lists.variables[0].value.contains(text)
         assert !app.screen.form.text.value.contains(text)
     }
     assert app.screen.deferred.is_empty() && app.sent.len() == 1
@@ -117,14 +118,14 @@ priv fn retype_pending(how: LeaveVariable, saved: bool, compact: bool) {
     submit_field(mut scene, mut app, "value-0", "first-private")
     private_first_request(app, 0, "first-private")
     erase_temporary(mut scene, mut app, how)
-    assert app.screen.form.variables[0].replacement == app.sent[0].ticket
+    assert app.screen.form.variables[0].replacement.ticket == app.sent[0].ticket
     edit(mut scene, mut app, "value-0", "first-private")
     assert !field_changed(app.screen.form) && !can_relabel(app.screen.form, 0)
     leave_variable(mut scene, mut app, how)
     assert app.sent.len() == 1 && app.screen.deferred.is_empty()
     if saved { finish(mut scene, mut app, 0, .Saved) }
     else { finish(mut scene, mut app, 0, .Failed("Rejected first-private.")) }
-    assert app.sent.len() == 1 && app.screen.form.variables[0].replacement == NO_WRITE
+    assert app.sent.len() == 1 && app.screen.form.variables[0].replacement.ticket == NO_WRITE
     assert speaks(scene, app, "value-0", "Stored") && !can_relabel(app.screen.form, 0)
     masked_first(scene, app)
     submit_field(mut scene, mut app, "value-1", "later")

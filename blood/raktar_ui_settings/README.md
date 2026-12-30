@@ -87,7 +87,8 @@ If another save confirms the value, a refused rename leaves only the name unsave
 If a retry fails, the form keeps each remaining edit and masks sensitive values.
 If you reverse the refused change while a name is invalid, the next correction saves only the remaining edits.
 
-The form compares your edit with the last text you submitted, including a change that still waits in the queue.
+The form compares your edit with the latest queued or pending change for that row.
+When no request applies, the form uses the current server value.
 If you undo temporary typing, the pending save keeps its ticket. The form sends no duplicate request.
 If you return to an earlier server value during a retry, the form saves that change.
 
@@ -112,14 +113,21 @@ You can type another replacement while the first save awaits a reply.
 The form keeps your new input when the server reports the stored value.
 If you erase a temporary edit and leave, the form still tracks the pending save.
 If you type the same replacement again before the reply, the form sends no duplicate.
-If the server changes the row to plain text, the field cannot show a private draft.
+
+If the server changes the row to plain text, the field keeps your private draft masked.
+Erase that draft to restore the plain server value.
 If a newer server update replaces a pending save, the form releases its lock.
 If the server then reports a stored value, the form discards the earlier masked draft.
 The name and Sensitive controls stay locked until you type a replacement.
 
 To rename a sensitive variable, enter a replacement and move directly to its name.
 If the server confirms your replacement while you type the name, the form keeps your edit.
+
 To make the replacement plain, move directly to the Sensitive switch and turn it off.
+Only a replacement you entered during this visit allows that switch on a stored row.
+Correcting an invalid name keeps this choice, even if you cleared the plain text.
+If both saves fail, the form keeps your plain text and the reason for the second refusal.
+
 The first private reply preserves this switch and your next plain edit.
 If you clear the plain field, the form saves an empty string even when the switch awaits a reply.
 The screen never reveals the old stored value.
@@ -147,7 +155,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 620 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 632 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

@@ -82,10 +82,11 @@ priv fn argument_rows(form: ProviderForm, mut rows: Vec<Row>, edit: bool) {
 priv const PRIVATE_REFUSAL: str = "The server refused the sensitive variable change."
 
 priv fn variable_error(form: ProviderForm) -> Option<str> {
+    if form.lists.variable_failure is .Some(reason) { return .Some(reason.clone()) }
     for row in form.variables {
         if row.refused { return .Some(PRIVATE_REFUSAL) }
     }
-    form.lists.variable_failure.clone()
+    .None
 }
 
 priv fn variable_rows(s: Settings, mut rows: Vec<Row>, edit: bool) {
@@ -104,8 +105,8 @@ priv fn variable_rows(s: Settings, mut rows: Vec<Row>, edit: bool) {
             rows.push(note("invalid-$i", "Enter a valid variable name.", .Danger))
         }
         let draft = form.variables[i]
-        let locked = draft.reference && draft.replacement != NO_WRITE && form.relabel != .Some(i)
-        let label = if item.redacted || locked { "Stored value · Enter a new value" }
+        let locked = draft.reference && draft.locked_ticket() != NO_WRITE && form.relabel != .Some(i)
+        let label = if (item.redacted || locked) && replacement(form) != .Some(i) { "Stored value · Enter a new value" }
             else if item.sensitive { "Sensitive value $n" } else { "Value $n" }
         rows.push(field_row(label, .Value(i), edit))
         rows.push(Row { key: "sensitive-$i", label: "Sensitive", kind: .Toggle(item.sensitive),

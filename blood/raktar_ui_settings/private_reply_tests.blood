@@ -171,14 +171,14 @@ priv fn private_maple_echo(early: bool, how: LeaveVariable, compact: bool) {
     finish(mut scene, mut app, 1, .Saved)
     if !early { echo_private_maple(mut scene, mut app) }
     assert app.sent.len() == 2 && scene.focused() == id_of(app, "value-1")
-    assert app.screen.form.editing == .Some(.Value(1)) && app.screen.form.before_replacement == NO_WRITE
+    assert app.screen.form.editing == .Some(.Value(1)) && app.screen.form.variables[1].replacement.ticket == NO_WRITE
     masked_maple(scene, app)
     leave_variable(mut scene, mut app, how)
     private_maple_request(app, 2, "second-private")
     finish(mut scene, mut app, 1, .Failed("Duplicate first-private."))
-    assert app.screen.form.variables[1].replacement == app.sent[2].ticket
+    assert app.screen.form.variables[1].replacement.ticket == app.sent[2].ticket
     finish(mut scene, mut app, 2, .Saved)
-    assert app.screen.form.variables[1].replacement == NO_WRITE
+    assert app.screen.form.variables[1].replacement.ticket == NO_WRITE
     focus(mut scene, mut app, "value-0")
     assert speaks(scene, app, "value-1", "Stored") && speaks(scene, app, "name-1", "dimmed")
     masked_maple(scene, app)
@@ -215,10 +215,10 @@ test "an early redacted echo cannot cancel a second private edit that already wa
     echo_private_maple(mut scene, mut app)
     finish(mut scene, mut app, 1, .Saved)
     private_maple_request(app, 2, "second-private")
-    assert app.screen.form.variables[1].replacement == app.sent[2].ticket
+    assert app.screen.form.variables[1].replacement.ticket == app.sent[2].ticket
     masked_maple(scene, app)
     finish(mut scene, mut app, 2, .Saved)
-    assert app.screen.form.variables[1].replacement == NO_WRITE
+    assert app.screen.form.variables[1].replacement.ticket == NO_WRITE
     assert speaks(scene, app, "value-1", "Stored") && id_of(app, "variable-error").is_none()
 }
 
@@ -235,7 +235,7 @@ test "a private value queued behind a refused empty flag keeps the flag after bo
     private_maple_request(app, 1, "first-private")
     finish(mut scene, mut app, 1, .Failed("Rejected first-private."))
     let row = app.screen.form.variables[1]
-    assert row.failed_fields.sensitive == app.sent[0].ticket && row.replacement == NO_WRITE
+    assert row.failed_fields.sensitive == app.sent[0].ticket && row.replacement.ticket == NO_WRITE
     app.screen.observe([maple_server(true, "external-Y")])
     redraw(mut scene, mut app)
     retained_flag(scene, app, "MAPLE")
@@ -246,7 +246,7 @@ test "a private value queued behind a refused empty flag keeps the flag after bo
 
 priv fn check_superseded_maple(scene: ui.Scene<SettingsEvent>, app: Fixture) {
     let row = app.screen.form.variables[1]
-    assert row.replacement == NO_WRITE && !row.reference
+    assert row.replacement.ticket == NO_WRITE && !row.reference
     assert row.failed_fields.value == app.sent[0].ticket && row.failed_fields.sensitive == NO_WRITE
     assert !speaks(scene, app, "name-1", "dimmed") && !speaks(scene, app, "sensitive-1", "dimmed")
     assert can_relabel(app.screen.form, 1) && app.screen.variable_sensitive(1)
@@ -263,7 +263,7 @@ priv fn superseded_maple(saved: bool, queued: bool, compact: bool) {
     refuse_maple(mut scene, mut app, .Value, true)
     set_maple_flag(mut scene, mut app, 1)
     private_maple_request(app, 1, "manual-Y")
-    assert app.screen.form.variables[1].replacement == app.sent[1].ticket
+    assert app.screen.form.variables[1].replacement.ticket == app.sent[1].ticket
     if queued { submit_field(mut scene, mut app, "value-0", "local-X") }
     app.screen.observe([maple_server(true, "external-Y")])
     redraw(mut scene, mut app)
@@ -308,7 +308,7 @@ test "a refused replacement on a stored row releases its ticket and requires fre
     providers(mut scene, mut app)
     submit_field(mut scene, mut app, "value-0", "first-private")
     finish(mut scene, mut app, 0, .Failed("Rejected first-private."))
-    assert app.screen.form.variables[0].replacement == NO_WRITE
+    assert app.screen.form.variables[0].replacement.ticket == NO_WRITE
     assert app.screen.form.lists.variables[0].value.is_empty()
     assert speaks(scene, app, "value-0", "Stored") && speaks(scene, app, "name-0", "dimmed")
     assert !speaks(scene, app, "variable-error", "first-private")
@@ -325,10 +325,10 @@ test "erasing a newer replacement cannot restore an earlier refused ticket" {
     submit_field(mut scene, mut app, "value-0", "first-private")
     edit(mut scene, mut app, "value-0", "second-private")
     finish(mut scene, mut app, 0, .Failed("Rejected first-private."))
-    assert app.screen.form.before_replacement == NO_WRITE
+    assert app.screen.form.variables[0].replacement.ticket == NO_WRITE
     edit(mut scene, mut app, "value-0", "")
     press(mut scene, mut app, .Enter)
-    assert app.sent.len() == 1 && app.screen.form.variables[0].replacement == NO_WRITE
+    assert app.sent.len() == 1 && app.screen.form.variables[0].replacement.ticket == NO_WRITE
     assert speaks(scene, app, "value-0", "Stored")
     submit_field(mut scene, mut app, "value-1", "other")
     check_reference(app, 1, "other")
@@ -341,12 +341,12 @@ test "discarding a queued private change releases its ticket and keeps an earlie
     refuse_maple(mut scene, mut app, .Name, true)
     set_maple_flag(mut scene, mut app, 1)
     submit_field(mut scene, mut app, "value-1", "second-private")
-    assert app.sent.len() == 2 && app.screen.form.variables[1].replacement != NO_WRITE
+    assert app.sent.len() == 2 && app.screen.form.variables[1].replacement.ticket != NO_WRITE
     app.screen.observe([maple_server(true, "external-Y")])
     redraw(mut scene, mut app)
     finish(mut scene, mut app, 1, .Saved)
     let row = app.screen.form.variables[1]
-    assert row.replacement == NO_WRITE && row.failed_fields.name == app.sent[0].ticket
+    assert row.replacement.ticket == NO_WRITE && row.failed_fields.name == app.sent[0].ticket
     assert can_relabel(app.screen.form, 1) && !app.screen.variable_sensitive(1)
     assert speaks(scene, app, "name-1", "LARCH") && speaks(scene, app, "value-1", "external-Y")
     submit_field(mut scene, mut app, "value-0", "local-X")
@@ -366,7 +366,7 @@ priv fn remove_beside_replacement(reverse: bool, saved: bool) {
     else { finish(mut scene, mut app, 0, .Failed("Rejected first-private.")) }
     let key = if reverse { "name-0" } else { "sensitive-0" }
     assert scene.focused() == id_of(app, key) && app.screen.form.relabel == .Some(0)
-    assert app.screen.form.variables[0].replacement == NO_WRITE
+    assert app.screen.form.variables[0].replacement.ticket == NO_WRITE
     let remove = id_of(app, "remove-var-1")
     if raktar_ui_base.reveal_input(scene, viewport(page_area(root())), remove) is .Some(wheel) {
         deliver(mut scene, mut app, move wheel)
@@ -375,7 +375,7 @@ priv fn remove_beside_replacement(reverse: bool, saved: bool) {
     assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
         config.variables.len() == 1 && config.variables[0].name == "FIRST" &&
         config.variables[0].redacted && config.variables[0].value is .None
-    assert app.screen.form.variables[0].replacement == NO_WRITE
+    assert app.screen.form.variables[0].replacement.ticket == NO_WRITE
     assert !speaks(scene, app, "value-0", "first-private")
 }
 

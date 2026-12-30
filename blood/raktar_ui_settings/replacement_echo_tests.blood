@@ -93,7 +93,7 @@ test "only the adjacent switch can make a replacement plain after its matching e
 priv fn fresh_stored_maple(scene: ui.Scene<SettingsEvent>, app: Fixture) {
     let row = app.screen.form.variables[1]
     let item = app.screen.form.lists.variables[1]
-    assert row.reference && row.replacement == NO_WRITE && row.failed_fields.value == NO_WRITE
+    assert row.reference && row.replacement.ticket == NO_WRITE && row.failed_fields.value == NO_WRITE
     assert item.redacted && item.sensitive && item.value.is_empty() && !can_relabel(app.screen.form, 1)
     assert speaks(scene, app, "value-1", "Stored") && !speaks(scene, app, "value-1", "manual-Y")
     assert speaks(scene, app, "name-1", "dimmed") && speaks(scene, app, "sensitive-1", "dimmed")
@@ -181,7 +181,7 @@ priv fn second_private_edit(order: PrivateExit, how: LeaveVariable, compact: boo
     finish(mut scene, mut app, 2, .Saved)
     focus(mut scene, mut app, "value-0")
     assert app.sent.len() == 3 && speaks(scene, app, "value-1", "Stored")
-    assert app.screen.form.variables[1].replacement == NO_WRITE && !can_relabel(app.screen.form, 1)
+    assert app.screen.form.variables[1].replacement.ticket == NO_WRITE && !can_relabel(app.screen.form, 1)
     masked_maple(scene, app)
 }
 
@@ -218,7 +218,7 @@ priv fn unchanged_private_maple(how: LeaveVariable) {
     edit(mut scene, mut app, "value-1", "first-private")
     leave_variable(mut scene, mut app, how)
     assert app.sent.len() == 2 && app.screen.deferred.is_empty()
-    assert app.screen.form.variables[1].replacement == app.sent[1].ticket
+    assert app.screen.form.variables[1].replacement.ticket == app.sent[1].ticket
     masked_maple(scene, app)
     finish(mut scene, mut app, 1, .Saved)
     assert app.sent.len() == 2 && speaks(scene, app, "value-1", "Stored")

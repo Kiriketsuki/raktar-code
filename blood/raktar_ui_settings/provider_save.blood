@@ -13,7 +13,6 @@ priv struct ProviderSave {
     arguments: SentRows = SentRows {},
     variables: SentRows = SentRows {},
     private_rows: Vec<u64> = [],
-    plain_replacements: Vec<u64> = [],
     variable_edits: Vec<VariableEdit> = [],
     held: Vec<u64> = [],
 }
@@ -77,7 +76,11 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         let masked_draft = item.sensitive && row.failed_fields.value != NO_WRITE
         // An adjacent name or flag can still use a saved replacement until focus leaves it.
         let adjacent = form.relabel_saved && form.relabel == .Some(i)
-        if row.replacement != NO_WRITE || adjacent || ((row.refused || masked_draft) && !row.dirty) {
+        if row_at(profile.variables, row.id) is .Some(j) && agent.lists.variables[j].redacted &&
+            agent.lists.variables[j] != item && !may_replace_stored(item, row.origin) {
+            held.push(row.id)
+            item = agent.lists.variables[j].clone()
+        } else if row.locked_ticket() != NO_WRITE || adjacent || ((row.refused || masked_draft) && !row.dirty) {
             // A sibling can confirm a pending plain edit without confirming the refused flag.
             if pending_plain(save, row.id, mut sent) is .Some(plain) {
                 item = move plain
@@ -124,24 +127,30 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
         form.variables[i].ticket = ticket
         form.variables[i].sent_rev = save.sent_rev
         form.variables[i].dirty = false
-        if save.private_rows.contains(id) { form.variables[i].replacement = ticket }
+        if save.private_rows.contains(id) {
+            let input = form.lists.variables[i].value.clone()
+            form.variables[i].replacement = PrivateSubmission { ticket, text: move input }
+            if form.relabel != .Some(i) && form.variables[i].failed_fields.value == NO_WRITE {
+                form.lists.variables[i].value = ""
+            }
+        } else { form.variables[i].replacement = PrivateSubmission {} }
     }
 }
 
 priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool,
     agent: Agent, profile: ProfileRevision) {
     for i in 0..form.variables.len() {
-        if form.variables[i].replacement != ticket { continue }
-        form.variables[i].replacement = NO_WRITE
+        if form.variables[i].locked_ticket() != ticket { continue }
+        form.variables[i].replacement = PrivateSubmission {}
         form.variables[i].refused = !saved
         if form.relabel == .Some(i) {
             let at = row_at(profile.variables, form.variables[i].id)
             form.relabel_saved = saved && at is .Some(j) && agent.lists.variables[j].redacted
             continue
         }
-        form.variables[i].private_input = false
+        form.variables[i].origin = .Inherited
         if saved { form.variables[i].ticket = NO_WRITE }
-        else { restore_refused_value(mut form, i, agent, profile) }
+        restore_refused_value(mut form, i, agent, profile)
     }
 }
 
@@ -159,24 +168,15 @@ priv fn compare_variable(prior: raktar_view.VariableField, current: raktar_view.
         value: private || prior.redacted != current.redacted || prior.value != current.value }
 }
 
-// A change can undo an earlier queued edit even when it matches the server.
-priv fn variable_delta(s: Settings, view: ProviderSnapshot, id: u64, draft: Option<u64>) -> VariableDelta {
-    let at = s.deferred.len()
-    while at > 0 {
-        at -= 1
-        let item = s.deferred[at]
-        if item.target != s.form.target || item.edit.provider_id != view.agent.provider_id ||
-            item.edit.part != .Variables || item.edit.held.contains(id) { continue }
-        if item.edit.variables.removed.contains(id) { return VariableDelta { presence: draft is .Some(_) } }
-        let .Some(prior) = submitted_index(item.edit.variables.ids, id) else { continue }
-        let .Some(i) = draft else { return VariableDelta { presence: true } }
-        return compare_variable(item.edit.lists.variables[prior], s.form.lists.variables[i],
-            item.edit.private_rows.contains(id))
+priv fn variable_delta(s: Settings, index: u64, view: ProviderSnapshot, id: u64, draft: Option<u64>) -> VariableDelta {
+    let source = submitted_variable(s, index, view, id)
+    let .Some(i) = draft else { return VariableDelta { presence: view.held.contains(id) || source is .Some(_) } }
+    let .Some(prior) = source else { return VariableDelta { presence: true } }
+    let item = s.form.lists.variables[i]
+    if prior.replacement != NO_WRITE && prior.replacement == s.form.variables[i].locked_ticket() {
+        return VariableDelta { name: prior.item.name != item.name }
     }
-    let stored = row_at(view.profile.variables, id)
-    let .Some(i) = draft else { return VariableDelta { presence: view.held.contains(id) || stored is .Some(_) } }
-    let .Some(j) = stored else { return VariableDelta { presence: true } }
-    compare_variable(view.agent.lists.variables[j], s.form.lists.variables[i])
+    compare_variable(prior.item, item, prior.replacement != NO_WRITE)
 }
 
 // Restoring a valid name can undo the only edit or release changes to other rows.
@@ -187,7 +187,7 @@ priv fn blocked_changes(mut s: Settings) -> bool {
     for i in 0..s.form.variables.len() {
         let row = s.form.variables[i]
         if !row.dirty { continue }
-        let delta = variable_delta(s, view, row.id, .Some(i))
+        let delta = variable_delta(s, index, view, row.id, .Some(i))
         let name = delta.name && row.failed_fields.name == NO_WRITE
         let value = delta.value && row.failed_fields.value == NO_WRITE
         let flag = delta.sensitive && row.failed_fields.sensitive == NO_WRITE
@@ -199,7 +199,7 @@ priv fn blocked_changes(mut s: Settings) -> bool {
         if s.form.variables[i].dirty { changed = true }
     }
     for id in s.form.removed_variables {
-        if variable_delta(s, view, id, .None).presence { return true }
+        if variable_delta(s, index, view, id, .None).presence { return true }
     }
     changed
 }

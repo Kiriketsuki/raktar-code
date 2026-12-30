@@ -3,9 +3,8 @@ namespace raktar_ui_settings
 // A blur still writes the replacement. Only the adjacent name or flag can use that draft again.
 priv fn replacement(form: ProviderForm) -> Option<u64> {
     let .Some(.Value(i)) = form.editing else { return .None }
-    if i >= form.lists.variables.len() || form.variables[i].replacement != NO_WRITE { return .None }
-    let item = form.lists.variables[i]
-    if !item.sensitive || item.redacted || item.value.is_empty() || item.value == form.before { return .None }
+    if i >= form.lists.variables.len() || !field_changed(form) { return .None }
+    if !form.lists.variables[i].sensitive || form.text.value.is_empty() { return .None }
     .Some(i)
 }
 
@@ -29,13 +28,14 @@ priv fn relabel_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id, i
 }
 
 priv fn can_relabel(form: ProviderForm, i: u64) -> bool {
+    if replacement(form) == .Some(i) { return true }
     i < form.lists.variables.len() && form.lists.variables[i].can_relabel() &&
-        (form.variables[i].replacement == NO_WRITE || form.relabel == .Some(i))
+        (form.variables[i].locked_ticket() == NO_WRITE || form.relabel == .Some(i))
 }
 
 priv fn use_replacement(mut form: ProviderForm, i: u64) {
     if form.relabel != .Some(i) { return }
-    form.variables[i].replacement = NO_WRITE
+    form.variables[i].replacement = PrivateSubmission {}
     form.relabel = .None
     form.relabel_saved = false
 }
@@ -66,31 +66,22 @@ priv fn owns_replacement(s: Settings, ticket: u64, id: u64) -> bool {
 
 // A newer observation can discard a queued write or supersede its reply without applying it.
 priv fn release_finished_replacements(mut s: Settings) {
-    let previous = s.form.before_replacement
-    if previous != NO_WRITE && s.form.editing is .Some(.Value(i)) && i < s.form.variables.len() {
-        let row = s.form.variables[i]
-        if !owns_replacement(s, previous, row.id) {
-            if field_changed(s.form) {
-                s.form.before_replacement = NO_WRITE
-                s.form.before_reference = row.reference
-                s.form.before = ""
-            } else { end_edit(mut s.form) }
-        }
-    }
+    defer refresh_edit(mut s)
     let changed = false
     for i in 0..s.form.variables.len() {
         let row = s.form.variables[i]
-        if row.replacement == NO_WRITE || owns_replacement(s, row.replacement, row.id) { continue }
-        let latest = row.ticket == row.replacement
+        let ticket = row.replacement.ticket
+        if ticket == NO_WRITE || owns_replacement(s, ticket, row.id) { continue }
+        let latest = row.ticket == ticket && row.locked_ticket() == ticket
         let failed = row.failed_fields
-        s.form.variables[i].replacement = NO_WRITE
+        s.form.variables[i].replacement = PrivateSubmission {}
+        if !latest { continue }
         if s.form.relabel == .Some(i) {
             s.form.relabel = .None
             s.form.relabel_saved = false
         }
-        if !latest { continue }
         s.form.variables[i].ticket = NO_WRITE
-        s.form.variables[i].private_input = false
+        s.form.variables[i].origin = .Inherited
         s.form.variables[i].field_tickets = failed
         s.form.variables[i].retrying = false
         if failed.value == NO_WRITE { s.form.lists.variables[i].value = "" }
@@ -106,13 +97,13 @@ priv fn finish_relabel<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) 
     if !focused.is_none() && (focused == control_id(s, root, "name-$i") ||
         focused == control_id(s, root, "sensitive-$i")) { return false }
     if s.form.relabel_saved && i < s.form.lists.variables.len() {
-        s.form.variables[i].replacement = NO_WRITE
-        s.form.variables[i].private_input = false
+        s.form.variables[i].replacement = PrivateSubmission {}
+        s.form.variables[i].origin = .Inherited
         s.form.lists.variables[i].value = ""
         s.form.lists.variables[i].redacted = true
     } else if i < s.form.variables.len() && s.form.variables[i].refused &&
-        s.form.variables[i].replacement == NO_WRITE && index_of(s, s.form.target) is .Some(index) {
-        s.form.variables[i].private_input = false
+        s.form.variables[i].locked_ticket() == NO_WRITE && index_of(s, s.form.target) is .Some(index) {
+        s.form.variables[i].origin = .Inherited
         restore_refused_value(mut s.form, i, s.servers[index].agent, s.profiles[index])
     }
     s.form.relabel = .None

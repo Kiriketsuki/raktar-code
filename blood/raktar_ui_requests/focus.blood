@@ -37,18 +37,46 @@ priv fn sync_part<Msg>(mut metrics: raktar_ui_base.ScrollMetrics, scene: ui.Scen
     true
 }
 
+priv fn measure_advance<Msg>(scene: ui.Scene<Msg>, parent: ui.Id, fallback: f32) -> f32 {
+    if scene.rect_of(parent.child("detail").child("metrics")) is .Some(m) && m.w >= 1.0 { return m.w }
+    if scene.rect_of(parent.child("reason").child("metrics")) is .Some(m) && m.w >= 1.0 { return m.w }
+    fallback
+}
+
+priv fn sync_row_layout(mut row: RequestRow, width: f32, advance: f32, mut splits: u64) {
+    row.last_width = width
+    let inset = if row.state == .Waiting { PAD } else { GAP }
+    let room = ui.nonneg_f32(width - inset - inset)
+    ensure_wrapped(mut row.detail_layout, room, advance, mut splits)
+    if !row.reason.spans.is_empty() {
+        ensure_wrapped(mut row.reason_layout, room, advance, mut splits)
+    }
+}
+
 pub fn Requests.sync_scroll<Msg>(mut state: Requests, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
     remember_focus(mut state.focus, scene, root)
     let changed = false
     let shown = Set.new<str>()
+    let advance = state.last_advance
+    let last_width = state.last_width
+    let splits = 0u64
     for row in mut state.rows {
         let parent = root.child(row.key())
-        if row.state == .Waiting && scene.rect_of(parent) is .Some(rect) && rect.w > 0.0 && rect.h > 0.0 {
-            let _ = shown.insert(row.id.clone())
+        if scene.rect_of(parent) is .Some(rect) && rect.w > 0.0 {
+            if row.state == .Waiting && rect.h > 0.0 { let _ = shown.insert(row.id.clone()) }
+            let step = measure_advance(scene, parent, advance)
+            if step >= 1.0 {
+                advance = step
+                last_width = rect.w
+                sync_row_layout(mut row, rect.w, step, mut splits)
+            }
         }
         if sync_part(mut row.detail_scroll, scene, parent.child("detail")) { changed = true }
         if sync_part(mut row.reason_scroll, scene, parent.child("reason")) { changed = true }
     }
+    state.last_advance = advance
+    state.last_width = last_width
+    state.line_splits += splits
     let painted: Vec<raktar_view.ApprovalInput> = []
     for item in state.pending {
         if item.visible && shown.contains(item.request.request_id) { painted.push(item.clone()) }

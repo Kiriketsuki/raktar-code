@@ -29,6 +29,7 @@ pub fn startup_error(error: ShellError, home: str) -> StartupReason needs { std.
         .NoPort => "No free port is available for the local server.",
         .ProbeFailed => "The app could not check the server port.",
         .InvalidPath => "The app could not find a valid startup path.",
+        .SigningFailed => "The app could not sign the local startup token.",
         .Preference => "The app could not read the saved exposure mode.",
         .ExposureUnavailable => "This version supports local access only.",
         .Display => "The app could not open the main display.",

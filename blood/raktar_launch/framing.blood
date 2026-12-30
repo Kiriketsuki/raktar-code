@@ -19,6 +19,7 @@ pub enum LaunchError {
     InvalidStep,
     InvalidReadiness,
     EntropyUnavailable,
+    SigningFailed,
 }
 
 priv fn line_length(bytes: [u8]) -> u64 fails { LaunchError } {

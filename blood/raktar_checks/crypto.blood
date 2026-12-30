@@ -2,6 +2,41 @@ namespace raktar_checks
 
 priv const CRYPTO_PACKAGE: str = "raktar_crypto"
 
+priv fn crypto_symbols() -> Vec<str> {
+    [
+        "rk_sha256", "rk_hmac_sha256", "rk_ct_equal", "rk_p256_scalar",
+        "rk_p256_derive", "rk_p256_point", "rk_es256_sign", "rk_es256_verify",
+    ]
+}
+
+// Blood 0.0.23 matches an exact symbol or a prefix followed by a star.
+priv fn claims_crypto(pattern: str, symbols: Vec<str>) -> bool {
+    if !pattern.ends_with("*") { return symbols.contains(pattern) }
+    let prefix = pattern[0..pattern.len() - 1]
+    for symbol in symbols {
+        if symbol.starts_with(prefix) { return true }
+    }
+    false
+}
+
+priv fn check_symbol_owner(doc: Document, record: Map<str, u64>, name: str) fails { Violation } {
+    let .Some(at) = record.lookup("symbols") else { return }
+    let symbols = crypto_symbols()
+    for item in elements(doc, at)? {
+        // The manifest reader does not decode indentation in block strings.
+        if triple_quote(token(doc, item), 0) || claims_crypto(string_at(doc, item)?, symbols) {
+            fail Violation.ForeignInterface { name: name.clone() }
+        }
+    }
+}
+
+priv fn reserve_crypto_symbols(doc: Document, record: Map<str, u64>, name: str) fails { Violation } {
+    check_symbol_owner(doc, record, name)?
+    if record.lookup("ffi") is .Some(at) {
+        check_symbol_owner(doc, fields(doc, at, "Ffi")?, name)?
+    }
+}
+
 priv fn reviewed_strings(
     doc: Document, record: Map<str, u64>, key: str, expected: Vec<str>,
 ) -> bool fails { Violation } {
@@ -17,11 +52,7 @@ priv fn reviewed_strings(
 }
 
 priv fn reviewed_crypto_link(doc: Document, ffi: Map<str, u64>) -> bool fails { Violation } {
-    let symbols: Vec<str> = [
-        "rk_sha256", "rk_hmac_sha256", "rk_ct_equal", "rk_p256_scalar",
-        "rk_p256_derive", "rk_p256_point", "rk_es256_sign", "rk_es256_verify",
-    ]
-    if ffi.len() != 3 || !reviewed_strings(doc, ffi, "symbols", symbols)? { return false }
+    if ffi.len() != 3 || !reviewed_strings(doc, ffi, "symbols", crypto_symbols())? { return false }
     let .Some(shared) = ffi.lookup("common") else { return false }
     let .Some(win) = ffi.lookup("windows") else { return false }
     let common = fields(doc, shared, "Link")?
@@ -68,5 +99,46 @@ priv fn check_crypto_wrapper(doc: Document, record: Map<str, u64>, name: str) fa
     let ffi = fields(doc, required(doc, record, "ffi")?, "Ffi")?
     if !ffi.is_empty() || record.contains("symbols") {
         fail Violation.ForeignInterface { name: name.clone() }
+    }
+}
+
+priv fn foreign_binding(file: Source, i: u64) -> Violation {
+    let item = file.code.tokens[i]
+    Violation.Foreign { path: file.path.clone(), at: item.at, word: item.text.clone() }
+}
+
+// An unused extern operation can pass the compiler without a manifest grant.
+priv fn check_crypto_service(file: Source, start: u64) fails { Violation } {
+    let code = file.code
+    let open = seek(code, start + 2, code.tokens.len(), "{")
+    if open == code.tokens.len() { fail foreign_binding(file, start) }
+    let close = code.end[open]
+    let symbols = crypto_symbols()
+    let op = open + 1
+    while op < close {
+        if !at_word(code, op, "fn") { fail foreign_binding(file, op) }
+        let next = seek(code, op + 1, close, "fn")
+        let literal = seek(code, op + 1, next, "=") + 1
+        if literal >= next || !string_literal(code.tokens[literal].text) {
+            fail foreign_binding(file, op)
+        }
+        let after = if at_word(code, literal + 1, ";") { literal + 2 } else { literal + 1 }
+        if after != next { fail foreign_binding(file, op) }
+        let doc = Document { path: file.path.clone(), tokens: [code.tokens[literal].clone()] }
+        if !symbols.contains(string_at(doc, 0)?) { fail foreign_binding(file, literal) }
+        op = next
+    }
+}
+
+priv fn check_crypto_declarations(file: Source) fails { Violation } {
+    let code = file.code
+    for i in 0..code.tokens.len() {
+        if at_word(code, i, "extern") && at_word(code, i + 1, "service") {
+            check_crypto_service(file, i)?
+        }
+        if at_word(code, i, "@") && i + 1 < code.tokens.len() {
+            let attribute = code.tokens[i + 1].text
+            if native_attribute(attribute) || attribute == "c_symbol" { fail foreign_binding(file, i + 1) }
+        }
     }
 }

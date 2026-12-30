@@ -22,19 +22,21 @@ pub fn sha256_base64url(bytes: [u8]) -> str needs { Crypto } {
     base64url(sha256(bytes))
 }
 
-pub fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] needs { Crypto } {
+@derive(Copy, Eq)
+pub enum HmacError { BackendUnavailable }
+
+pub fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] needs { Crypto } fails { HmacError } {
     let tag: [u8; 32] = [0; 32]
-    let status = AwsLc.hmac(key, data, mut tag)
-    // An internal failure must never produce a usable tag.
-    assert status == NATIVE_OK
+    errdefer std.mem.volatile_zero_slice(mut tag)
+    if Hmac.compute(key, data, mut tag) != NATIVE_OK { fail .BackendUnavailable }
     tag
 }
 
 pub fn hmac_sha256_verify(key: [u8], data: [u8], tag: [u8]) -> bool needs { Crypto } {
     if tag.len != DIGEST_BYTES { return false }
-    let expected: [u8; 32] = [0; 32]
+    let .Ok(expected) = try hmac_sha256(key, data) else { return false }
     defer std.mem.volatile_zero_slice(mut expected)
-    AwsLc.hmac(key, data, mut expected) == NATIVE_OK && ct_eq_fixed(expected, tag)
+    ct_eq_fixed(expected, tag)
 }
 
 pub fn ct_eq(a: [u8], b: [u8]) -> bool needs { Crypto } {

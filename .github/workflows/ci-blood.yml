@@ -179,7 +179,7 @@ jobs:
           set -euo pipefail
           log="$RUNNER_TEMP/crypto.log"
           blood test raktar_crypto 2>&1 | tee "$log"
-          grep -Eq '^ok .* executed=59 passed=59 failed=0 ' "$log"
+          grep -Eq '^ok .* executed=60 passed=60 failed=0 ' "$log"
           python3 ../packaging/test_packaging.py
       - name: Run raktar_checks on Linux
         if: matrix.shard == 'checks'
@@ -193,8 +193,8 @@ jobs:
           log="$RUNNER_TEMP/blood-checks.log"
           blood test raktar_checks --slowest 24 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ "${executed:-0}" -ne 172 ]; then
-            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 172." >&2
+          if [ "${executed:-0}" -ne 174 ]; then
+            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 174." >&2
             exit 1
           fi
       - name: Run batched workspace tests on Linux
@@ -203,7 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           # Expected minimum sum across the 29 non-gated, non-runtime, non-UI packages on Linux.
-          expected_tests=2539
+          expected_tests=2541
           excluded=" $UI_PACKAGES raktar_checks raktar_onboarding raktar_provider raktar_server "
           targets=()
           for manifest in */package.blood; do
@@ -369,7 +369,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $expected = @{
             raktar_ui_base = 114
-            raktar_shell = 125
+            raktar_shell = 126
             raktar_ui_welcome = 69
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105
@@ -598,8 +598,8 @@ jobs:
         working-directory: blood
         run: |
           blood test raktar_crypto 2>&1 | Tee-Object -Variable lines
-          if ($LASTEXITCODE -ne 0 -or !($lines -match '^ok .* executed=59 passed=59 failed=0 ')) {
-            throw 'Expected all 59 crypto tests to pass'
+          if ($LASTEXITCODE -ne 0 -or !($lines -match '^ok .* executed=60 passed=60 failed=0 ')) {
+            throw 'Expected all 60 crypto tests to pass'
           }
       - name: Run raktar_checks on Windows
         if: matrix.shard == 'checks'
@@ -608,8 +608,8 @@ jobs:
           blood test raktar_checks --slowest 24 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_checks' }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 172) {
-            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 172."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 174) {
+            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 174."
           }
       - name: Run heavy workspace tests on Windows
         if: matrix.shard == 'workspace-heavy'
@@ -631,7 +631,7 @@ jobs:
         working-directory: blood
         run: |
           # Expected minimum sum across the 23 remaining non-gated, non-runtime, non-UI packages on Windows.
-          $expectedTests = 2149
+          $expectedTests = 2151
           $excluded = @($env:UI_PACKAGES -split '\s+' | Where-Object { $_ }) +
             @($env:WINDOWS_HEAVY_PACKAGES -split '\s+' | Where-Object { $_ }) + @(
               'raktar_checks', 'windows_host', 'raktar_onboarding', 'raktar_provider', 'raktar_server'
@@ -755,7 +755,7 @@ jobs:
         run: |
           $expected = @{
             raktar_ui_base = 114
-            raktar_shell = 124
+            raktar_shell = 125
             raktar_ui_welcome = 69
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105

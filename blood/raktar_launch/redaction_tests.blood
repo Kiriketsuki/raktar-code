@@ -39,7 +39,7 @@ test "all private stream errors have a fixed safe description" {
     for error in [
         LaunchError.StreamClosed, .InvalidLine, .LineTooLong, .InvalidJson, .InvalidMessage,
         .InvalidHomePath, .InvalidBindHost, .InvalidPort, .EmptySecret, .EmptyToken, .InvalidStep,
-        .InvalidReadiness, .EntropyUnavailable,
+        .InvalidReadiness, .EntropyUnavailable, .SigningFailed,
     ] {
         check_redacted(std.text.show(error), "fixture-secret", "fixture-token")
     }

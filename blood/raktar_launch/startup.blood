@@ -36,7 +36,11 @@ pub fn signed_launch(
     policy: BindPolicy = .Slice1,
 ) -> LocalLaunchMessage needs { Crypto } fails { LaunchError } {
     let host = validate_target(policy, home_path, bind_host, port)?
-    let .Ok(token) = try raktar_crypto.startup_token(secret.value, now_secs) else { fail .EmptySecret }
+    let token = match try raktar_crypto.startup_token(secret.value, now_secs) {
+        .Ok(value) => value,
+        .Err(.EmptySecret) => fail .EmptySecret,
+        .Err(.SigningFailed) => fail .SigningFailed,
+    }
     LocalLaunchMessage {
         home_path: home_path.clone(),
         bind_host: host,

@@ -101,7 +101,7 @@ test "SHA-256 outputs match known bytes and both encodings" {
 test "HMAC-SHA256 verifies RFC 4231 case one and rejects changed inputs" {
     provide { Crypto } {
         let key: [u8; 20] = [0x0b; 20]
-        let tag = hmac_sha256(key, "Hi There")
+        let tag = hmac_sha256(key, "Hi There")?
         assert std.enc.hex_32(tag) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
         assert hmac_sha256_verify(key, "Hi There", tag)
         assert !hmac_sha256_verify(key, "Hi there", tag)
@@ -124,9 +124,9 @@ test "byte comparisons cover empty slices and differences at either end" {
 test "empty inputs and long HMAC keys match published SHA-256 vectors" {
     provide { Crypto } {
         assert sha256_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        assert std.enc.hex_32(hmac_sha256("", "")) == "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
+        assert std.enc.hex_32(hmac_sha256("", "")?) == "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
         let key: [u8; 131] = [0xaa; 131]
-        let tag = hmac_sha256(key, "Test Using Larger Than Block-Size Key - Hash Key First")
+        let tag = hmac_sha256(key, "Test Using Larger Than Block-Size Key - Hash Key First")?
         assert std.enc.hex_32(tag) == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
         assert !hmac_sha256_verify(key, "", [0u8; 33])
     }

@@ -56,6 +56,21 @@ test "a failed network bind falls back for only the next launch" {
     }
 }
 
+test "a signing failure leaves the local server without a launch message" {
+    provide {
+        raktar_launch.RefusedHmac, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live,
+        std.sys.Clock.Live, std.sys.Net.Live, raktar_host.ProcessHost,
+    } {
+        let home = std.test.TempDir.with_prefix("shell-signing")?
+        defer home.close_quiet()
+        let server = local_server(reporting_peer(home.path()))?
+        defer server.dispose()?
+        assert (try server.start([])) is .Err(.SigningFailed)
+        assert server.state.phase == .Idle
+        assert server.outgoing.is_empty() && server.children.is_empty()
+    }
+}
+
 test "the default server cannot sign or encode an exposed launch" {
     provide { raktar_launch.Crypto,
         std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, raktar_host.ProcessHost } {

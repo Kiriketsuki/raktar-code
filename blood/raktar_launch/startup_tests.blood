@@ -3,6 +3,15 @@ namespace raktar_launch
 priv const WINDOW: i64 = 43_200
 priv const NOW: i64 = 4 * WINDOW
 
+pub bundle RefusedHmac = { raktar_crypto.RefusedHmac }
+
+test "a failed HMAC prevents launch with a valid secret" {
+    provide { RefusedHmac } {
+        let secret = StartupSecret { value: "fixture-secret" }
+        assert (try signed_launch(secret, "/a", "127.0.0.1", 1, NOW)) is .Err(.SigningFailed)
+    }
+}
+
 priv layer NoEntropy: std.sys.Random {
     fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
         fail std.os.Errno { code: std.os.EIO }

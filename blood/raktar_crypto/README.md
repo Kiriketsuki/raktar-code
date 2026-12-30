@@ -48,6 +48,8 @@ CI also checks the server for shared crypto libraries.
 ## Native boundary
 
 Only `raktar_crypto` binds the eight C symbols.
+The workspace checks reject exact names and wildcard prefixes that grant these symbols to another package.
+They also check unused foreign declarations against the same list.
 Callers request the `Crypto` bundle.
 The application and test entry points provide it.
 The message and core packages keep empty capabilities and no native calls.
@@ -63,6 +65,9 @@ It accepts only uncompressed P-256 points and 64-byte JOSE signatures.
 It compares equal-length inputs with `CRYPTO_memcmp`.
 Lengths are public.
 Callers must clear their private keys after use.
+
+If AWS-LC cannot compute an HMAC, issuance returns a typed error and verification fails.
+The shell reports the signing failure before it starts the local server or sends a launch message.
 
 The product links libcrypto under a distinct name to prevent a fallback to system OpenSSL.
 The transport migration will use libssl in a separate change.

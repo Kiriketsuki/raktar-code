@@ -12,5 +12,16 @@ priv shareable extern service AwsLc {
     fn verify(point: [u8], digest: [u8], signature: [u8]) -> i32 = "rk_es256_verify";
 }
 
-pub bundle Crypto = { AwsLc }
+// Blood binds extern services directly. A layer lets tests exercise a rejected native call.
+priv shareable service Hmac {
+    fn compute(key: [u8], data: [u8], mut tag: [u8]) -> i32
+}
+
+priv layer Hmac.Native: Hmac needs { AwsLc } {
+    fn compute(key: [u8], data: [u8], mut tag: [u8]) -> i32 {
+        AwsLc.hmac(key, data, mut tag)
+    }
+}
+
+pub bundle Crypto = { AwsLc, Hmac.Native }
 priv const NATIVE_OK: i32 = 1

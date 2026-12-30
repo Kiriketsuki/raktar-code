@@ -25,6 +25,7 @@ priv fn simple_name(name: str) -> bool {
 
 priv fn workspace_members(doc: Document) -> Vec<str> fails { Violation } {
     let record = fields(doc, 0, "Workspace")?
+    reserve_crypto_symbols(doc, record, "workspace")?
     let pin = if record.contains("toolchain") { text_field(doc, record, "toolchain")? } else { "" }
     if pin != TOOLCHAIN { fail Violation.Toolchain { found: pin } }
     check_grants(doc, record, "")?
@@ -136,7 +137,11 @@ priv fn package_info(doc: Document, directory: str) -> PackageInfo fails { Viola
     let name = text_field(doc, record, "name")?
     if name != directory { fail Violation.NameMismatch { name: directory.clone(), found: name } }
     if pure(name) { check_pure_manifest(doc, record, name)? }
-    if name == CRYPTO_PACKAGE { check_crypto_manifest(doc, record)? }
+    if name == CRYPTO_PACKAGE {
+        check_crypto_manifest(doc, record)?
+    } else {
+        reserve_crypto_symbols(doc, record, name)?
+    }
     if crypto_wrapper(name) { check_crypto_wrapper(doc, record, name)? }
     check_grants(doc, record, name)?
     let deps = dependencies(doc, record, "deps")?

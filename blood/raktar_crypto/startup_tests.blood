@@ -1,5 +1,23 @@
 namespace raktar_crypto
 
+// A short destination makes the real shim refuse the call without a production fault switch.
+priv layer Hmac.ShortBuffer: Hmac needs { AwsLc } {
+    fn compute(key: [u8], data: [u8], mut tag: [u8]) -> i32 {
+        AwsLc.hmac(key, data, mut tag[0..DIGEST_BYTES - 1])
+    }
+}
+
+pub bundle RefusedHmac = { AwsLc, Hmac.ShortBuffer }
+
+test "a backend failure returns no HMAC or startup token and cannot verify a token" {
+    provide { RefusedHmac } {
+        assert (try hmac_sha256("fixture", "message")) is .Err(.BackendUnavailable)
+        assert (try startup_token("fixture", 0)) is .Err(.SigningFailed)
+        assert (try startup_token("", 0)) is .Err(.EmptySecret)
+        assert !verify_startup_token("fixture", "A".repeat(DIGEST_CHARS), 0)
+    }
+}
+
 test "the startup HMAC binds the domain and the twelve hour window" {
     provide { Crypto } {
         assert WINDOW_SECONDS == 43_200

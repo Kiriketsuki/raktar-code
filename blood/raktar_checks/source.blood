@@ -109,6 +109,7 @@ priv fn check_reference(pkg: PackageInfo, target: str, tests: bool, allowed: Vec
 }
 
 priv fn check_source(pkg: PackageInfo, file: Source, names: Declarations) fails { Violation } {
+    if pkg.name == CRYPTO_PACKAGE { check_crypto_declarations(file)? }
     let allowed = allowed_imports(pkg.name)?
     let restricted = pure(pkg.name)
     let scopes = source_scopes(file.code)

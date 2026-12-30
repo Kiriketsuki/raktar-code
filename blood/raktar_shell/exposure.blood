@@ -6,7 +6,7 @@ pub enum ExposureRequest { Remote, Unconfirmed, LocalConfirmed }
 @derive(Copy, Eq)
 pub enum ShellError {
     InvalidPort, NoPort, ProbeFailed, Preference, NotLocal, ExposureUnavailable, Confirm, NoUsableAddress(u16),
-    InUse, Lock, InvalidPath, Launch, Transport, InvalidPhase, PeerTimeout, Interfaces, Display, QueueFull,
+    InUse, Lock, InvalidPath, Launch, SigningFailed, Transport, InvalidPhase, PeerTimeout, Interfaces, Display, QueueFull,
 }
 
 pub fn load_binding(store: raktar_device.DeviceStore, interfaces: [raktar_addresses.Interface],

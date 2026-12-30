@@ -109,17 +109,21 @@ priv fn same_file_in_dir(dir: std.os.DirFd, leaf: str, expected: raktar_paths.Fi
     file_identity(info)? == expected
 }
 
-priv fn exact_leaf_present(dir: std.os.DirFd, directory: str, leaf: str) -> bool
-    needs { Storage } fails { ValueError } {
-    if file_at(dir, leaf)?.is_none() { return false }
-    let files = try { std.sys.Fs.list(directory)? } catch { _ => fail ValueError.Rollback }
-    includes_leaf(files, leaf)
+priv fn exact_leaf_present<P: DirProbe>(mut probe: P, dir: std.os.DirFd, directory: str, leaf: str)
+    -> bool needs { std.os.Libc } fails { ValueError } {
+    if (try dir.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)) is .Err(error) && error.code == std.os.ENOENT {
+        return false
+    }
+    let fresh = open_directory(mut probe, directory)?
+    defer close_directory(mut probe, move fresh)?
+    has_exact_name(mut probe, fresh, leaf)?
 }
 
 // A failed close can follow publication. Skip recovery only if the old file still has its name.
-priv fn record_failed_write(
-    dir: std.os.DirFd, mut listed: std.Set<str>, mut plan: SavePlan, leaf: str, move previous: Option<Snapshot>,
-) needs { Storage } fails { ValueError } {
+priv fn record_failed_write<P: DirProbe>(
+    mut probe: P, dir: std.os.DirFd, mut listed: std.Set<str>, mut plan: SavePlan,
+    leaf: str, move previous: Option<Snapshot>,
+) needs { std.os.Libc } fails { ValueError } {
     if previous is .Some(old) {
         let same = try { same_file_in_dir(dir, leaf, old.identity)? } catch {
             _ => fail ValueError.Rollback,
@@ -128,7 +132,7 @@ priv fn record_failed_write(
         plan.backups.push(Backup { leaf: leaf.clone(), previous })
         return
     }
-    let published = try { exact_leaf_present(dir, plan.directory, leaf)? } catch {
+    let published = try { exact_leaf_present(mut probe, dir, plan.directory, leaf)? } catch {
         _ => fail ValueError.Rollback,
     }
     if published {
@@ -137,8 +141,9 @@ priv fn record_failed_write(
     }
 }
 
-priv fn stage_in_dir(
-    dir: std.os.DirFd, mut listed: std.Set<str>, mut plan: SavePlan, prior: std.Set<str>, item: Variable,
+priv fn stage_in_dir<P: DirProbe>(
+    mut probe: P, dir: std.os.DirFd, mut listed: std.Set<str>, mut plan: SavePlan,
+    prior: std.Set<str>, item: Variable,
 ) needs { Storage } fails { ValueError } {
     if !item.sensitive { return }
     if item.redacted {
@@ -160,7 +165,7 @@ priv fn stage_in_dir(
         plan.backups.push(Backup { leaf: item.key.leaf.clone(), previous })
         return
     }
-    record_failed_write(dir, mut listed, mut plan, item.key.leaf, move previous)?
+    record_failed_write(mut probe, dir, mut listed, mut plan, item.key.leaf, move previous)?
     result?
 }
 
@@ -184,24 +189,45 @@ priv fn unwind_in_dir(dir: std.os.DirFd, mut listed: std.Set<str>, move plan: Sa
     rollback_in_dir(dir, mut listed, plan.directory, plan.backups)?
 }
 
+priv fn close_and_unwind<P: DirProbe>(
+    mut probe: P, move dir: std.os.DirFd, move plan: SavePlan,
+) -> SavePlan needs { Storage } fails { ValueError } {
+    match try close_directory(mut probe, move dir) {
+        .Ok(_) => plan,
+        .Err(error) => {
+            rollback_save_with(mut probe, move plan)?
+            fail error
+        },
+    }
+}
+
 priv fn prepare_save_with<P: DirProbe>(mut probe: P, root: str, prior_committed_keys: [Key], variables: [Variable])
     -> SavePlan needs { Storage } fails { ValueError } {
     let active = checked_active(variables)?
     let prior = names(prior_committed_keys)
     let directory = private_directory(root)?
     let dir = open_directory(mut probe, directory)?
-    defer close_directory(mut probe, move dir)?
-    let (listed, obsolete) = initial_scan(mut probe, dir, active)?
+    let scan = try initial_scan(mut probe, dir, active)
+    let (listed, obsolete) = match scan {
+        .Ok(result) => result,
+        .Err(error) => {
+            close_directory(mut probe, move dir)?
+            fail error
+        },
+    }
     let plan = SavePlan { directory, active, obsolete, backups: [] }
     for item in variables {
-        try { stage_in_dir(dir, mut listed, mut plan, prior, item)? } catch {
+        try { stage_in_dir(mut probe, dir, mut listed, mut plan, prior, item)? } catch {
             error => {
-                unwind_in_dir(dir, mut listed, move plan)?
+                let unwound = try unwind_in_dir(dir, mut listed, move plan)
+                let closed = try close_directory(mut probe, move dir)
+                unwound?
+                closed?
                 fail error
             },
         }
     }
-    plan
+    close_and_unwind(mut probe, move dir, move plan)?
 }
 
 /// Pass the committed redacted keys and all proposed variables across all providers.

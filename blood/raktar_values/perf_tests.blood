@@ -14,6 +14,7 @@ priv struct CountingProbe {
     fail_open_at: Option<str> = .None,
     fail_list: bool = false,
     fail_close: bool = false,
+    fail_close_on: Option<u64> = .None,
 }
 
 impl DirProbe for CountingProbe {
@@ -32,6 +33,9 @@ impl DirProbe for CountingProbe {
     fn on_close_dir(mut p: Self) fails { std.os.Errno } {
         p.counts.closed += 1
         if p.fail_close { fail std.os.Errno { code: std.os.EIO } }
+        if p.fail_close_on is .Some(target) && p.counts.closed == target {
+            fail std.os.Errno { code: std.os.EIO }
+        }
     }
 }
 
@@ -267,5 +271,91 @@ test "multi_key_reads_and_saves_reject_a_symlink_and_unwind_without_leaks" {
         assert save_stats.list_dir == 1 && save_stats.opened == save_stats.closed
         assert read_value(root, one) is .Present("keep-1")
         assert std.sys.Fs.read_text(outside)? == "untouched"
+    }
+}
+
+priv layer PublishThenFailWrite(move target: str): std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if bytes == b"publish-then-fail" {
+            std.sys.write_text(target, "uncommitted")?
+            fail std.sys.io(.Denied, "")
+        }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+test "failed_new_key_write_after_publish_uses_confined_check_and_removes_the_file" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let depth = directory_depth(values_directory(root)?)
+        let one = value_key("local", "ONE")?
+        let added = value_key("local", "NEW")?
+        write_migrated_value(root, one, "v1")?
+        let target = record_path(root, added)?
+        let proposed = [changed("local", "ONE", "u1")?, changed("local", "NEW", "publish-then-fail")?]
+        let probe = CountingProbe {}
+        provide { PublishThenFailWrite(target) } {
+            assert (try prepare_save_with(mut probe, root, [one.clone()], proposed)) is .Err(.Write { variable: "NEW" })
+        }
+        let stats = take_counts(mut probe)
+        assert stats.open_root == 2 && stats.open_at == depth * 2
+        assert stats.list_dir == 2 && stats.opened == stats.closed
+        assert read_value(root, one) is .Present("v1")
+        assert read_value(root, added) is .Missing
+        assert std.sys.Fs.list(values_directory(root)?)?.len() == 1
+    }
+}
+
+test "failed_new_key_write_with_different_case_directory_preserves_write_error" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let depth = directory_depth(values_directory(root)?)
+        let one = value_key("local", "ONE")?
+        let key = value_key("ab", "cd")?
+        write_migrated_value(root, one, "v1")?
+        let alias = unrelated_leaf(root)?
+        std.sys.Fs.create_dir(alias)?
+        let collides = std.sys.Fs.exists(record_path(root, key)?)?
+        let proposed = [changed("local", "ONE", "u1")?, changed("ab", "cd", "refuse-this")?]
+        let probe = CountingProbe {}
+        provide { DenyOneWrite } {
+            assert (try prepare_save_with(mut probe, root, [one.clone()], proposed)) is .Err(.Write { variable: "cd" })
+        }
+        let stats = take_counts(mut probe)
+        let expected_opens: u64 = if collides { 2 } else { 1 }
+        assert stats.open_root == expected_opens && stats.open_at == depth * expected_opens
+        assert stats.list_dir == expected_opens && stats.opened == stats.closed
+        assert read_value(root, one) is .Present("v1")
+        assert read_value(root, key) is .Missing
+        assert std.sys.Fs.lstat(alias)?.kind is .Dir
+    }
+}
+
+test "final_close_failure_in_prepare_save_rolls_back_all_staged_writes_without_leaks" {
+    provide { TestFiles } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let root = dir.path()
+        let depth = directory_depth(values_directory(root)?)
+        let one = value_key("local", "ONE")?
+        let two = value_key("local", "TWO")?
+        write_migrated_value(root, one, "v1")?
+        write_migrated_value(root, two, "v2")?
+        let prior = [one.clone(), two.clone()]
+        let proposed = [changed("local", "ONE", "u1")?, changed("local", "TWO", "u2")?,
+            changed("local", "NEW", "u-new")?]
+        let probe = CountingProbe { fail_close_on: .Some(depth + 1) }
+        assert (try prepare_save_with(mut probe, root, prior, proposed)) is .Err(.Directory)
+        let stats = take_counts(mut probe)
+        assert stats.open_root == 2 && stats.open_at == depth * 2
+        assert stats.list_dir == 2 && stats.opened == stats.closed
+        assert read_value(root, one) is .Present("v1") && read_value(root, two) is .Present("v2")
+        assert read_value(root, value_key("local", "NEW")?) is .Missing
+        assert std.sys.Fs.list(values_directory(root)?)?.len() == 2
     }
 }

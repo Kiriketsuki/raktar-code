@@ -213,10 +213,12 @@ test "a retry of the refused variable list confirms its edits and leaves the ref
     local.agent.lists.variables = [.{ name: "ORCHID", value: "plain", sensitive: false }]
     app.screen.observe([local])
     providers(mut scene, mut app)
-    activate(mut scene, mut app, "enabled")
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
     reject_agent_edit(mut scene, mut app, 0)
     assert app.screen.form.enabled
-    activate(mut scene, mut app, "add-variable")
+    focus(mut scene, mut app, "add-variable")
+    press(mut scene, mut app, .Enter)
     submit_field(mut scene, mut app, "name-1", "LILY")
     reject_agent_edit(mut scene, mut app, 1)
     submit_field(mut scene, mut app, "value-1", "first-private")
@@ -235,8 +237,11 @@ test "a retry of the refused variable list confirms its edits and leaves the ref
         config.variables[1].name == "LILY" && config.variables[1].value == .Some("next-private")
     argument_snapshot(app, 5, ["before"])
     finish(mut scene, mut app, 5, .Saved)
+    focus(mut scene, mut app, "arg-0")
     assert id_of(app, "variable-error").is_none() && speaks(scene, app, "argument-error", "settings-file-rejected")
     revisit(mut scene, mut app, .Page)
-    assert speaks(scene, app, "arg-0", "before") && speaks(scene, app, "value-1", "Stored")
+    assert speaks(scene, app, "arg-0", "before")
+    focus(mut scene, mut app, "value-1")
+    assert speaks(scene, app, "value-1", "Stored")
     assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", "plain")
 }

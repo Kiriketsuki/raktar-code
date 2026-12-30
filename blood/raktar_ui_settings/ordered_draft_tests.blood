@@ -84,3 +84,42 @@ test "a closed flag edit preserves the submitted plain value when its earlier sa
     assert app.screen.notices()[0].message == PRIVATE_REFUSAL && app.screen.notices()[0].copy is .None
     for line in app.screen.announcements() { assert !line.contains("rose-73") }
 }
+
+priv fn later_argument_echo(accept: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    refuse_first_argument(mut scene, mut app)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    focus(mut scene, mut app, "add-argument")
+    press(mut scene, mut app, .Enter)
+    submit_field(mut scene, mut app, "arg-1", "second")
+    finish(mut scene, mut app, 2, .Saved)
+    argument_snapshot(app, 3, ["first", "second"])
+    let local = carry_pair()
+    local.agent.enabled = false
+    local.agent.lists.arguments = ["second"]
+    app.screen.observe([local.clone()])
+    redraw(mut scene, mut app)
+    assert app.screen.form.lists.arguments == ["first", "second"]
+    local.agent.version = "updated"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert app.screen.form.lists.arguments == ["first", "second"]
+    resolve_first_choice(mut scene, mut app, 3, accept)
+    assert app.screen.form.lists.arguments == ["first", "second"]
+    submit_field(mut scene, mut app, "arg-0", "edited")
+    argument_snapshot(app, 4, ["edited", "second"])
+    finish(mut scene, mut app, 4, .Saved)
+    revisit(mut scene, mut app, .Page)
+    assert app.screen.form.lists.arguments == ["edited", "second"]
+}
+
+test "an echo of the later argument cannot overtake an earlier addition on success" {
+    later_argument_echo(true)
+}
+
+test "an echo of the later argument cannot overtake an earlier refused addition on retry" {
+    later_argument_echo(false)
+}

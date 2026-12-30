@@ -56,6 +56,7 @@ priv fn save_from_form(form: ProviderForm, agent: Agent, profile: ProfileRevisio
     }
     if parts.arguments {
         save.arguments.ticket = ticket
+        save.arguments.append_from = .Some(first_addition(form.arguments))
         save.arguments.removed = form.removed_arguments.clone()
         for i in 0..form.arguments.len() {
             let row = form.arguments[i]
@@ -72,9 +73,12 @@ priv fn save_from_form(form: ProviderForm, agent: Agent, profile: ProfileRevisio
     save
 }
 
-priv fn retrying_variables(form: ProviderForm) -> bool {
-    for row in form.variables {
-        if row.dirty && row.refusal_ticket != NO_WRITE { return true }
+priv fn retrying_variables(form: ProviderForm, agent: Agent, profile: ProfileRevision) -> bool {
+    for i in 0..form.variables.len() {
+        let row = form.variables[i]
+        if !row.dirty || row.refusal_ticket == NO_WRITE { continue }
+        let .Some(j) = row_at(profile.variables, row.id) else { return true }
+        if form.lists.variables[i] != agent.lists.variables[j] { return true }
     }
     false
 }
@@ -88,7 +92,7 @@ priv fn retry_mask(row: RowDraft, item: raktar_view.VariableField, stored: rakta
 
 priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agent,
     profile: ProfileRevision, ticket: u64) {
-    let retry = retrying_variables(form)
+    let retry = retrying_variables(form, agent, profile)
     save.variables.ticket = ticket
     save.variables.removed = form.removed_variables.clone()
     for i in 0..form.variables.len() {

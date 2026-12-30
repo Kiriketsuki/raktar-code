@@ -38,7 +38,12 @@ priv struct ClosingVariable {
     masked: bool,
 }
 
+priv fn supersede_removal(mut changes: ClosingChanges, id: u64) {
+    if submitted_index(changes.removed, id) is .Some(at) { let _ = take_at(mut changes.removed, at) }
+}
+
 priv fn keep_argument(mut changes: ClosingChanges, id: u64, text: str) {
+    supersede_removal(mut changes, id)
     for i in 0..changes.arguments.len() {
         let (key, _) = changes.arguments[i]
         if key == id {
@@ -55,20 +60,10 @@ priv fn keep_variable(mut changes: ClosingChanges, form: ProviderForm, i: u64) {
         id: row.id, item: form.lists.variables[i].clone(), name: row.name_changed, value: row.value_changed || (row.sensitivity_changed && row.field_tickets.value != NO_WRITE),
         flag: row.sensitivity_changed, replacement: row.origin == .Replacement, masked: masked_draft(row),
     }
+    supersede_removal(mut changes, row.id)
+    // A later visit only knows the confirmed row. It cannot reuse a private value from an earlier visit.
     for j in 0..changes.variables.len() {
-        let old = changes.variables[j]
-        if old.id != row.id { continue }
-        if !next.name && old.name { next.item.name = old.item.name.clone() }
-        if !next.value && old.value {
-            next.item.value = old.item.value.clone()
-            next.item.redacted = old.item.redacted
-            next.replacement = old.replacement
-            next.masked = old.masked
-        }
-        if !next.flag && old.flag { next.item.sensitive = old.item.sensitive }
-        next.name = next.name || old.name
-        next.value = next.value || old.value
-        next.flag = next.flag || old.flag
+        if changes.variables[j].id != row.id { continue }
         changes.variables[j] = move next
         return
     }
@@ -96,6 +91,12 @@ priv fn keep_changes(mut changes: ClosingChanges, form: ProviderForm, parts: Cha
         if form.variables[i].dirty { keep_variable(mut changes, form, i) }
     }
     for id in form.removed_variables {
+        for i in 0..changes.variables.len() {
+            if changes.variables[i].id == id {
+                let _ = take_at(mut changes.variables, i)
+                break
+            }
+        }
         if !changes.removed.contains(id) { changes.removed.push(id) }
     }
 }

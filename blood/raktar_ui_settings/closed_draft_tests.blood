@@ -111,3 +111,70 @@ test "closing with a replacement cannot send it to the next provider" {
 test "closing with a replacement cannot send it to a new generation with the same identifier" {
     replaced_closed_provider(true)
 }
+
+priv fn close_after_blank_switch(rename: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    edit(mut scene, mut app, "value-0", "hidden-earlier")
+    close_waiting_form(mut scene, mut app, .Escape)
+    back_to_local(mut scene, mut app, .Window)
+    assert !speaks(scene, app, "value-0", "hidden-earlier") && can_relabel(app.screen.form, 0)
+    if rename { submit_field(mut scene, mut app, "name-0", "LILY") }
+    else { set_maple_flag(mut scene, mut app, 0) }
+    assert app.sent.len() == 2 && app.screen.pending.len() == 1
+    press(mut scene, mut app, .Escape)
+    assert app.sent.len() == 3 && app.sent[2].intent == .CloseSettings
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 4 && app.screen.pending.len() == 1
+    let name = if rename { "LILY" } else { "FIRST" }
+    check_first_choice(app, 3, name, "", rename)
+    finish(mut scene, mut app, 3, .Saved)
+    back_to_local(mut scene, mut app, .Window)
+    assert !speaks(scene, app, "value-0", "hidden-earlier") && app.screen.pending.is_empty()
+    assert app.screen.variable_sensitive(0) == rename
+}
+
+test "a later visit cannot publish a private edit from a closed form by turning off Sensitive" {
+    close_after_blank_switch(false)
+}
+
+test "a later visit cannot give a private edit from a closed form another name" {
+    close_after_blank_switch(true)
+}
+
+priv fn replace_closed_removal(argument: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = carry_pair()
+    local.agent.lists.arguments = ["one", "two"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    let remove = if argument { "remove-arg-0" } else { "remove-var-0" }
+    activate(mut scene, mut app, remove)
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "arg-0", "one") && speaks(scene, app, "value-0", "dawn")
+    let field = if argument { "arg-0" } else { "value-0" }
+    edit(mut scene, mut app, field, "latest")
+    close_waiting_form(mut scene, mut app, .Escape)
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 3
+    if argument { argument_snapshot(app, 2, ["latest", "two"]) }
+    else { check_carried_pair(app, 2, "latest", "cloud") }
+    finish(mut scene, mut app, 2, .Saved)
+    back_to_local(mut scene, mut app, .Window)
+    assert speaks(scene, app, field, "latest") && app.screen.pending.is_empty()
+}
+
+test "a later argument edit takes precedence over an unsent removal from a previous visit" {
+    replace_closed_removal(true)
+}
+
+test "a later variable edit takes precedence over an unsent removal from a previous visit" {
+    replace_closed_removal(false)
+}

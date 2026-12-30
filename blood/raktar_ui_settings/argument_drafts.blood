@@ -56,16 +56,26 @@ priv fn position_map(count: u64) -> Vec<Option<u64>> {
     positions
 }
 
-// Server updates can move existing arguments. Local additions stay at the end in launch order.
+// A partial echo of a later addition must not move it ahead of a refused one.
+priv fn first_addition(rows: Vec<RowDraft>) -> u64 {
+    for i in 0..rows.len() {
+        if !rows[i].stored { return i }
+    }
+    rows.len()
+}
+
 priv fn argument_order(form: ProviderForm, profile: ProfileRevision) -> Vec<u64> {
     let order: Vec<u64> = []
+    let first = first_addition(form.arguments)
     for slot in profile.arguments {
         if form.removed_arguments.contains(slot.id) { continue }
-        if draft_index(form.arguments, slot.id) is .Some(i) && !form.arguments[i].stored { continue }
+        if draft_index(form.arguments, slot.id) is .Some(i) && i >= first { continue }
         order.push(slot.id)
     }
-    for row in form.arguments {
-        if !row.stored && !profile.retired.contains(row.id) { order.push(row.id) }
+    for i in first..form.arguments.len() {
+        let row = form.arguments[i]
+        if row.stored && row_at(profile.arguments, row.id) is .None { continue }
+        if !profile.retired.contains(row.id) { order.push(row.id) }
     }
     order
 }

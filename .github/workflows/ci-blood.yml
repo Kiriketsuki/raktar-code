@@ -118,7 +118,7 @@ jobs:
           blood --version
           blood pkg fetch
       - name: Check and lint Blood sources and verify the lock file
-        if: matrix.shard == 'checks'
+        if: matrix.shard == 'provider'
         working-directory: blood
         run: |
           set -euo pipefail
@@ -514,7 +514,7 @@ jobs:
           blood --version
           blood pkg fetch
       - name: Check and lint windows_host and the Blood workspace
-        if: matrix.shard == 'checks'
+        if: matrix.shard == 'provider'
         working-directory: blood
         env:
           BLOOD_JOBS: "4"
@@ -622,7 +622,7 @@ jobs:
           if ($report -cne 'Passed 496 of 496 approval cases.') { throw 'Incomplete approval suite' }
           Remove-Item Env:RAKTAR_PROVIDER_REPORT
       - name: Check the tool helper over pipes and loopback HTTP on Windows
-        if: matrix.shard == 'provider'
+        if: matrix.shard == 'workspace-rest'
         working-directory: blood
         run: |
           $helper = Join-Path $env:RUNNER_TEMP 'raktar-tool-helper.exe'
@@ -630,7 +630,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Tool helper build failed' }
           ./raktar_tool_helper/smoke.ps1 -Binary $helper
       - name: Build and check capture on Windows
-        if: matrix.shard == 'provider'
+        if: matrix.shard == 'workspace-rest'
         working-directory: blood
         run: |
           $capture = Join-Path $env:RUNNER_TEMP 'raktar-capture.exe'

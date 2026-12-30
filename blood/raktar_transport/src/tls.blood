@@ -6,6 +6,7 @@ priv const SEED_BYTES: u64 = 32
 priv fn random_seed() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } {
     let bytes = std.sys.Random.bytes(SEED_BYTES)?
     defer std.crypto.Wipe.wipe_in_place(mut bytes)
+    if bytes.len() != SEED_BYTES { fail std.os.Errno { code: std.os.EIO } }
     let seed: [u8; 32] = [0; 32]
     for i in 0..SEED_BYTES { seed[i] = bytes[i] }
     seed

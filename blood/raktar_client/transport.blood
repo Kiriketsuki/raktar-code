@@ -159,6 +159,7 @@ priv fn serve_socket(job: DialJob, writes: std.sync.Channel<Write>, results: std
     let call = job.upgrade
     let opened = try raktar_transport.connect_websocket_checked(
         call.url, call.headers, call.timeout_ms, raktar_wire.MAX_SOCKET_FRAME_BYTES, raktar_wire.MAX_HTTP_REPLY_BYTES,
+        call.allow_insecure,
     )
     match opened {
         .Ok(socket) => {

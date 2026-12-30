@@ -44,6 +44,17 @@ pub struct Request {
     priv bytes: std.bytes.Bytes,
 }
 
+/// Clear the parsed spans because the wipe also resets the buffer length.
+pub fn Request.zeroize(mut request: Request) {
+    request.bytes.zeroize()
+    let empty = std.bytes.Span { off: 0, len: 0 }
+    let head = http.RequestHead {
+        method: request.wire.head.method, target: empty, path_len: 0, minor: 0,
+        headers: empty, header_count: 0, content_length: 0, chunked: false, keep_alive: false,
+    }
+    request.wire = http.WireRequest { head, body: empty }
+}
+
 pub fn Request.method(request: Request) -> http.Method { request.wire.head.method }
 
 pub fn Request.path(request: Request) -> str {
@@ -68,7 +79,7 @@ priv fn take_request(mut rx: std.bytes.Bytes, wire: http.WireRequest) -> Request
     let end = wire.wire_len()
     if bytes.len() > end {
         rx.push_bytes(bytes.view_range(end, bytes.len()))
-        bytes.truncate(end)
+        bytes.truncate_zeroize(end)
     }
     Request { wire, bytes }
 }
@@ -91,6 +102,14 @@ priv fn read_head(mut server: ServerConnection, deadline: u64) -> (http.RequestH
     }
 }
 
+// The decoder copies the header and body. Wipe the original bytes left after compaction.
+priv fn consume_request(mut rx: std.bytes.Bytes, count: u64) {
+    if count == 0 { return }
+    let remaining = rx.len() - count
+    if remaining > 0 { rx.copy_within(0, count, remaining) }
+    rx.truncate_zeroize(remaining)
+}
+
 // The fixed length parser rejects chunked input. Decode it under the same body limit.
 priv fn chunked_request(mut server: ServerConnection, head: http.RequestHead, end: u64, cap: u64,
     deadline: u64) -> Request needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
@@ -99,13 +118,13 @@ priv fn chunked_request(mut server: ServerConnection, head: http.RequestHead, en
     let bytes = std.bytes.Bytes.new()
     errdefer bytes.zeroize()
     bytes.push_bytes(server.rx.view_range(0, end))
-    server.rx.consume(end)
+    consume_request(mut server.rx, end)
     loop {
         let count = try { decoder.feed_bounded(server.rx.view_of(), mut bytes, end + cap)? } catch {
             http.BodyTooLarge { .. } => fail .PayloadTooLarge,
             http.BadReply { .. } => fail .InvalidRequest(BAD_REQUEST),
         }
-        server.rx.consume(count)
+        consume_request(mut server.rx, count)
         if decoder.is_done() { break }
         if server.socket.read(mut server.rx, READ_BYTES, deadline)? == 0 { fail .Closed }
     }

@@ -48,7 +48,8 @@ priv fn open_socket(port: u16, pass: str, proof: str = "") -> raktar_transport.W
     needs { ClientHost } fails { http.WsConnError } {
     let headers: Vec<(str, str)> = []
     if !proof.is_empty() { headers.push(("DPoP", proof.clone())) }
-    raktar_transport.connect_websocket("ws://127.0.0.1:$port/v1/socket?pass=$pass", headers, IO_MS)?
+    let url = "ws://127.0.0.1:$port/v1/socket?pass=$pass"
+    raktar_transport.connect_websocket(url, headers, IO_MS, raktar_transport.MAX_FRAME_BYTES, true)?
 }
 
 priv fn until() -> u64 needs { std.sys.Clock } { http.read_deadline(std.sys.Clock.now(), IO_MS) }

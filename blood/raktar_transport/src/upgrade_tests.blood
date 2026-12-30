@@ -1,0 +1,82 @@
+namespace raktar_transport
+
+priv layer NoNonce: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.EIO }
+    }
+}
+
+test "WebSocket checks the time budget and keeps a pass out of URL errors" {
+    provide { std.sys.Clock.Live } {
+        let url = "wss://loopback.test/v1/socket?pass=test"
+        for timeout in [0u64, std.u64.MAX] {
+            assert (try websocket_target(url, timeout, false)) is .Err(.Transport(.Timeout {}))
+        }
+        let invalid = try websocket_target("$url#fragment", TEST_TIMEOUT_MS, false)
+        assert invalid is .Err(.Protocol(.BadUrl { url: "" }))
+    }
+}
+
+test "plain WebSocket needs an explicit opt in before any nonce or address lookup" {
+    provide {
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, NoNonce, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let url = "ws://loopback.test/v1/socket?pass=test"
+        let roots = tls.TrustStore.new()
+        for custom in [false, true] {
+            let result = if custom {
+                try connect_websocket_with_roots(url, [], TEST_TIMEOUT_MS, roots)
+            } else {
+                try connect_websocket(url, [], TEST_TIMEOUT_MS)
+            }
+            match move result {
+                .Err(.Transport(.Insecure { url: address })) => assert !address.contains("pass="),
+                .Err(_) => assert false,
+                .Ok(client) => {
+                    client.abort()
+                    assert false
+                },
+            }
+        }
+        match try connect_websocket_checked(url, [], TEST_TIMEOUT_MS) {
+            .Err(.Socket(.Transport(.Insecure { url: address }))) => assert !address.contains("pass="),
+            .Err(_) => assert false,
+            .Ok(client) => {
+                client.abort()
+                assert false
+            },
+        }
+    }
+}
+
+test "the upgrade buffer clears after a write and after a write timeout" {
+    provide {
+        std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
+    } {
+        let (socket, peer) = socket_pair()?
+        defer socket.close()
+        defer peer.close()
+        let url = http.ws_parse_url("ws://127.0.0.1/v1/socket?pass=test")?
+        let headers = [("Authorization", "Bearer test"), ("DPoP", "proof")]
+        for expired in [false, true] {
+            let tx = std.bytes.Bytes.new()
+            let .Ok(client) = try start_handshake(url, headers, http.WsClientConfig {}, mut tx) else {
+                fail ProtocolError.InvalidUpgrade
+            }
+            assert !client.has_tx() && !tx.is_empty()
+            let deadline = if expired { 0u64 } else { test_deadline() }
+            let sent = try flush_upgrade(mut socket, mut tx, deadline)
+            assert tx.is_empty() && !client.has_tx()
+            if expired {
+                assert sent is .Err(.Transport(.Timeout))
+            } else {
+                assert sent is .Ok(_)
+                let request = peer.read_request(deadline)?
+                defer request.zeroize()
+                assert request.target() == url.target
+                assert request.header("Authorization") == .Some("Bearer test")
+                assert request.header("DPoP") == .Some("proof")
+            }
+        }
+    }
+}

@@ -91,6 +91,8 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     let retain = same && (active || row.dirty || retry || pending || preview || echo || (adjacent && !stale))
     let newly_stored = value.redacted && !row.reference && !echo && !keeps_private_input(form, i, active, pending)
     let reset = !retain || newly_stored
+    let locked = locked_ticket(row) != NO_WRITE
+    let replaced = reset && (active || !same || locked)
     if reset {
         form.lists.variables[i] = value.clone()
         form.variables[i] = RowDraft { id: confirmed.id }
@@ -98,11 +100,10 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
             form.relabel = .None
             form.relabel_saved = false
         }
-    } else if !pending && !adjacent && locked_ticket(row) == NO_WRITE {
+    } else if !pending && !adjacent && !locked {
         refresh_clean_fields(mut form, i, value, active)
     }
     // Even unchanged text can be private. A new display mode needs a new editor.
-    let replaced = reset && (active || !same || locked_ticket(row) != NO_WRITE)
     if editing && (replaced || sensitive != form.lists.variables[i].sensitive) { end_edit(mut form) }
     form.variables[i].id = confirmed.id
     form.variables[i].stored = true

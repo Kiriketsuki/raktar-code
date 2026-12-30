@@ -117,6 +117,8 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
         let same_name = current.name == saved.name || (editing_name && active.name == confirmed)
         let same_value = current.value == saved.value || (editing_value && active.value == confirmed)
         let stored_private = saved.sensitive && current.sensitive && locked_ticket(row) == confirmed
+        let same_flag = current.sensitive == saved.sensitive
+        let accepted_plain = !current.sensitive && !row.sensitivity_changed
         if latest { form.variables[i].retrying = false }
         if active.name <= confirmed && same_name {
             form.variables[i].field_tickets.name = NO_WRITE
@@ -126,11 +128,11 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
             form.variables[i].field_tickets.value = NO_WRITE
             form.variables[i].failed_fields.value = NO_WRITE
         }
-        if active.sensitive <= confirmed && current.sensitive == saved.sensitive {
+        if active.sensitive <= confirmed && same_flag {
             form.variables[i].field_tickets.sensitive = NO_WRITE
             form.variables[i].failed_fields.sensitive = NO_WRITE
             if latest || refused_flag { form.variables[i].refused = false }
-            if !current.sensitive && !row.sensitivity_changed { form.variables[i].origin = .Inherited }
+            if accepted_plain { form.variables[i].origin = .Inherited }
         }
     }
 }

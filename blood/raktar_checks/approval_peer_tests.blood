@@ -144,3 +144,21 @@ priv fn run_live_script(table: Map<str, LiveScript>, item: ApprovalCase, mut tra
     }
     status
 }
+
+// Empty staging cases only read directory metadata and never write inside project or outside.
+priv fn run_live_case(
+    table: Map<str, LiveScript>, item: ApprovalCase, shared: ApprovalMarks, mut trace: LiveTrace,
+) -> CaseStatus needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts }
+    fails { StageError, std.sys.IoError, ReplayError, NotFound, std.json.Bad } {
+    if !item.make.is_empty() { return run_live_script(table, item, mut trace)? }
+    if !applies_to_host(item.system) { return .OtherSystem(item.name.clone()) }
+    let name = item.name.clone()
+    let .Some(script) = table.lookup(name) else { fail NotFound {} }
+    replay_approval(item, shared) { step =>
+        observe_step(name, script, mut trace, step)?
+    }?
+    assert trace.turn == script.turns.len()
+    check_turn_complete(script, trace)
+    assert trace.project == shared.project
+    .Ran
+}

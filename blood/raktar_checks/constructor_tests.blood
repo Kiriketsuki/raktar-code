@@ -69,36 +69,31 @@ test "qualified records accept grouped names and explicit type arguments" {
     }
 }
 
-test "the compiler identifies the trial record in a test" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let trial = Sample { name: "capture", body: "pub struct EnvironmentVariable { pub name: str, pub value: str }" }
-        let messages = Sample { name: "raktar_messages", tests: true, body: TRIAL_RECORD }
-        let result = verify_case([messages, trial], .Accepted)?
-        assert result.resolved is .Some(.Err(.Trial { target: "capture", .. }))
-        assert result.inspection is .Err(.Trial { target: "capture", .. })
+priv fn check_record_fixtures(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let trial = Sample { name: "capture", body: "pub struct EnvironmentVariable { pub name: str, pub value: str }" }
+    let msg_trial = Sample { name: "raktar_messages", tests: true, body: TRIAL_RECORD }
+    let r1 = verify_case_in(mut store, "trial record in test", [msg_trial, trial], .Accepted)?
+    assert_case(r1.resolved is .Some(.Err(.Trial { target: "capture", .. })),
+        "trial record in test", "expected resolved trial")
+    assert_case(r1.inspection is .Err(.Trial { target: "capture", .. }),
+        "trial record in test", "expected trial violation")
+    let wire = Sample { name: "raktar_wire", body: "@derive(Copy) pub struct Cursor { pub sequence: u64 }" }
+    let msg_wire = Sample { name: "raktar_messages", tests: true, body: WIRE_RECORD }
+    let r2 = verify_case_in(mut store, "wire record in test", [msg_wire, wire], .Accepted)?
+    assert_case(r2.resolved is .Some(.Err(.Import { target: "raktar_wire", .. })),
+        "wire record in test", "expected resolved import")
+    assert_case(r2.inspection is .Err(.Import { target: "raktar_wire", .. }),
+        "wire record in test", "expected import violation")
+    let agent = Sample { name: "raktar_fake_agent", body: VALUE_TYPE }
+    let host = Sample {
+        name: "raktar_host", fields: FAKE_IMPORT, tests: true, body: "$AGENT_TEST\n$AGENT_RECORD",
     }
-}
-
-test "the compiler identifies the wire record in a test" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let wire = Sample { name: "raktar_wire", body: "@derive(Copy) pub struct Cursor { pub sequence: u64 }" }
-        let messages = Sample { name: "raktar_messages", tests: true, body: WIRE_RECORD }
-        let result = verify_case([messages, wire], .Accepted)?
-        assert result.resolved is .Some(.Err(.Import { target: "raktar_wire", .. }))
-        assert result.inspection is .Err(.Import { target: "raktar_wire", .. })
-    }
-}
-
-test "the compiler distinguishes a test from a helper that constructs the same record" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let agent = Sample { name: "raktar_fake_agent", body: VALUE_TYPE }
-        let host = Sample {
-            name: "raktar_host", fields: FAKE_IMPORT, tests: true, body: "$AGENT_TEST\n$AGENT_RECORD",
-        }
-        let result = verify_case([host, agent], .Accepted)?
-        assert result.resolved is .Some(.Err(.TestOnly { target: "raktar_fake_agent", .. }))
-        assert result.inspection is .Err(.TestOnly { target: "raktar_fake_agent", .. })
-    }
+    let r3 = verify_case_in(mut store, "test vs helper record", [host, agent], .Accepted)?
+    assert_case(r3.resolved is .Some(.Err(.TestOnly { target: "raktar_fake_agent", .. })),
+        "test vs helper record", "expected resolved test-only")
+    assert_case(r3.inspection is .Err(.TestOnly { target: "raktar_fake_agent", .. }),
+        "test vs helper record", "expected test-only violation")
 }
 
 test "tuple comparisons use local fields on both sides of a comma" {
@@ -119,16 +114,15 @@ test "tuple comparisons use local fields on both sides of a comma" {
     }
 }
 
-test "the compiler and guard accept tuple comparisons with local module names" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        with_compiler_store { mut store =>
-            for name in ["std", "capture"] {
-                let trial = Sample { name: "capture", body: VALUE_TYPE }
-                let messages = Sample { name: "raktar_messages", body: comparisons(name) }
-                let result = verify_case_in(mut store, [messages, trial], .Accepted)?
-                assert result.resolved is .Some(.Ok(()))
-                assert result.inspection is .Ok(())
-            }
-        }?
+priv fn check_constructor_fixtures(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    check_record_fixtures(mut store)?
+    for name in ["std", "capture"] {
+        let label = "tuple comparisons with local $name"
+        let trial = Sample { name: "capture", body: VALUE_TYPE }
+        let messages = Sample { name: "raktar_messages", body: comparisons(name) }
+        let result = verify_case_in(mut store, label, [messages, trial], .Accepted)?
+        assert_case(result.resolved is .Some(.Ok(())), label, "expected clean compiler report")
+        assert_case(result.inspection is .Ok(()), label, "expected clean source inspection")
     }
 }

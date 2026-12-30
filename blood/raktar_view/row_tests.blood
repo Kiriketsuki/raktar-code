@@ -51,3 +51,11 @@ test "a_reported_result_error_takes_precedence_over_a_completed_tool_status" {
     item.body.output = .Null
     assert tool_state(item, false) is .Stopped
 }
+
+test "thought_heading_extracts_markdown_headings_and_first_sentences" {
+    assert thought_heading("") == ""
+    assert thought_heading("   \n\t") == ""
+    assert thought_heading("## Inspecting state\nSecond line") == "Inspecting state"
+    assert thought_heading("First sentence. Second sentence.") == "First sentence."
+    assert thought_heading("Still streaming without punctuation") == "Still streaming without punctuation"
+}

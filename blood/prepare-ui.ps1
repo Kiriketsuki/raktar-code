@@ -69,6 +69,42 @@ function Get-SelectedMembers([string[]]$AllMembers, [string[]]$Requested) {
     return @($AllMembers | Where-Object { $needed.Contains($_) })
 }
 
+function Get-RequiredExternalDeps([string[]]$SelectedMembers, [string]$LockText) {
+    $lockDeps = @{}
+    foreach ($entry in [regex]::Matches($LockText, 'LockedDep\s*\{[^{}]*\}')) {
+        if ($entry.Value -notmatch '\bname:\s*"([^"]+)"') { continue }
+        $depName = $Matches[1]
+        $children = @()
+        if ($entry.Value -match '\bdeps:\s*\[([^\]]*)\]') {
+            $children = @([regex]::Matches($Matches[1], '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+        }
+        $lockDeps[$depName] = $children
+    }
+    $needed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $queue = [Collections.Generic.Queue[string]]::new()
+    foreach ($member in $SelectedMembers) {
+        $manifest = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "$member/package.blood"))
+        foreach ($depMatch in [regex]::Matches($manifest, '\bDep\s*\{[^{}]*\}')) {
+            if ($depMatch.Value -match '\bsource:\s*\.Blood\b' -and $depMatch.Value -match '\bname:\s*"([^"]+)"') {
+                $ext = $Matches[1]
+                if ($ext -cnotin $HOST_PACKAGES -and $needed.Add($ext)) { $queue.Enqueue($ext) }
+            }
+        }
+    }
+    foreach ($hostPkg in $HOST_PACKAGES) {
+        foreach ($ext in $lockDeps[$hostPkg]) {
+            if ($ext -cnotin $HOST_PACKAGES -and $needed.Add($ext)) { $queue.Enqueue($ext) }
+        }
+    }
+    while ($queue.Count -gt 0) {
+        $current = $queue.Dequeue()
+        foreach ($ext in $lockDeps[$current]) {
+            if ($ext -cnotin $HOST_PACKAGES -and $needed.Add($ext)) { $queue.Enqueue($ext) }
+        }
+    }
+    return $needed
+}
+
 function Copy-DirectoryFast([string]$Source, [string]$Target) {
     [void][IO.Directory]::CreateDirectory($Target)
     foreach ($file in [IO.Directory]::EnumerateFiles($Source)) {
@@ -102,6 +138,7 @@ if ($workspace -notmatch '\bmembers:\s*\[([^\]]*)\]') { throw 'Missing workspace
 $membersBlock = $Matches[1]
 $allMembers = @([regex]::Matches($membersBlock, '"([a-z_][a-z_0-9]*)"') | ForEach-Object { $_.Groups[1].Value })
 $selectedMembers = Get-SelectedMembers $allMembers $Packages
+$requiredExternal = if ($Packages.Count) { Get-RequiredExternalDeps $selectedMembers $lock } else { $null }
 
 foreach ($name in $selectedMembers) {
     $targetDir = Join-Path $root $name
@@ -115,11 +152,25 @@ foreach ($name in $selectedMembers) {
 $stagedMembers = @($selectedMembers | ForEach-Object { '"' + $_ + '"' }) +
     @($HOST_PACKAGES | ForEach-Object { '"pkg/' + $_.Replace('.', '/') + '"' })
 $stagedWorkspace = $workspace.Replace($membersBlock, ($stagedMembers -join ', '))
+if ($requiredExternal) {
+    $stagedWorkspace = [regex]::Replace($stagedWorkspace, '\s*Grant\s*\{[^{}]*\}', {
+        param($match)
+        if ($match.Value -match '\bvia:\s*\[([^\]]*)\]') {
+            $via = @([regex]::Matches($Matches[1], '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+            if (($via | Where-Object { !$requiredExternal.Contains($_) }).Count -gt 0) { return '' }
+        }
+        $match.Value
+    })
+}
 [IO.File]::WriteAllText((Join-Path $root 'workspace.blood'), $stagedWorkspace, $UTF8_NO_BOM)
 
 $external = [regex]::Replace($lock, '\s*LockedDep\s*\{[^{}]*\}', {
     param($match)
-    if ($match.Value -match '\bname:\s*"([^"]+)"' -and $Matches[1] -cin $HOST_PACKAGES) { return '' }
+    if ($match.Value -match '\bname:\s*"([^"]+)"') {
+        $depName = $Matches[1]
+        if ($depName -cin $HOST_PACKAGES) { return '' }
+        if ($requiredExternal -and !$requiredExternal.Contains($depName)) { return '' }
+    }
     $match.Value
 })
 [IO.File]::WriteAllText((Join-Path $root 'package.lock'), $external, $UTF8_NO_BOM)

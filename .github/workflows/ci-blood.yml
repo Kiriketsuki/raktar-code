@@ -38,9 +38,10 @@ env:
   WGPU_VERSION: "v29.0.1.1"
   WGPU_LINUX_SHA256: "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
   BLOOD_NO_VERDICT_CACHE: "1"
-  BLOOD_JOBS: "4"
-  BLOOD_THREADS: "4"
+  BLOOD_JOBS: "2"
+  BLOOD_THREADS: "2"
   UI_PACKAGES: "raktar_ui_base raktar_shell raktar_ui_welcome raktar_ui_sidebar raktar_ui_requests raktar_ui_operations raktar_ui_timeline raktar_ui_files raktar_ui_access raktar_ui_composer"
+  WINDOWS_HEAVY_PACKAGES: "raktar_store raktar_runtime raktar_engine raktar_queries raktar_git"
 
 concurrency:
   group: blood-${{ github.ref }}
@@ -51,10 +52,13 @@ jobs:
     if: inputs.test_filter == ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      BLOOD_JOBS: "4"
+      BLOOD_THREADS: "4"
     strategy:
       fail-fast: false
       matrix:
-        shard: [checks, workspace, runtime, ui]
+        shard: [checks, workspace, provider, server, ui]
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -129,6 +133,10 @@ jobs:
       - name: Run raktar_checks on Linux
         if: matrix.shard == 'checks'
         working-directory: blood
+        env:
+          # Nested compiler subprocesses in raktar_checks inherit these limits.
+          BLOOD_JOBS: "2"
+          BLOOD_THREADS: "2"
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/blood-checks.log"
@@ -138,8 +146,67 @@ jobs:
             echo "Blood ran ${executed:-no} raktar_checks tests. Expected 207." >&2
             exit 1
           fi
+      - name: Run batched workspace tests on Linux
+        if: matrix.shard == 'workspace'
+        working-directory: blood
+        run: |
+          set -euo pipefail
+          # Expected minimum sum across the 29 non-gated, non-runtime, non-UI packages on Linux.
+          expected_tests=2534
+          excluded=" $UI_PACKAGES raktar_checks raktar_onboarding raktar_provider raktar_server "
+          targets=()
+          for manifest in */package.blood; do
+            package=${manifest%/*}
+            if [[ "$excluded" != *" $package "* ]]; then
+              targets+=("$package")
+            fi
+          done
+          if [ "${#targets[@]}" -lt 29 ]; then
+            echo "Expected at least 29 workspace packages, found ${#targets[@]}" >&2
+            exit 1
+          fi
+          echo "Testing ${#targets[@]} packages: ${targets[*]}"
+          log="$RUNNER_TEMP/blood-workspace.log"
+          blood test "${targets[@]}" 2>&1 | tee "$log"
+          executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
+          if [ -z "$executed" ] || [ "$executed" -lt "$expected_tests" ]; then
+            echo "Blood executed ${executed:-no} tests. Expected at least $expected_tests." >&2
+            exit 1
+          fi
+      - name: Build and check the fake ACP agent on Linux
+        if: matrix.shard == 'provider' || matrix.shard == 'server'
+        working-directory: blood
+        shell: pwsh
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent'
+          blood build raktar_fake_agent.main -o $peer
+          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
+          "RAKTAR_PROVIDER_PEER=$peer" >> $env:GITHUB_ENV
+          "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
+          "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          ./raktar_fake_agent/smoke.ps1 -Binary $peer
+      - name: Run onboarding and provider tests on Linux
+        if: matrix.shard == 'provider'
+        working-directory: blood
+        run: |
+          set -euo pipefail
+          run_exact() {
+            local expected=$1 pkg=$2
+            local log="$RUNNER_TEMP/blood-$pkg.log" executed
+            blood test "$pkg" 2>&1 | tee "$log"
+            executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
+            if [ "${executed:-0}" -ne "$expected" ]; then
+              echo "Blood ran ${executed:-no} $pkg tests. Expected $expected." >&2
+              exit 1
+            fi
+          }
+          run_exact 129 raktar_onboarding
+          export RAKTAR_PROVIDER_REPORT="$RUNNER_TEMP/provider-cases.txt"
+          run_exact 120 raktar_provider
+          cat "$RAKTAR_PROVIDER_REPORT"
+          grep -Fx "Passed 480 of 480 approval cases." "$RAKTAR_PROVIDER_REPORT"
       - name: Check the tool helper over pipes and loopback HTTP on Linux
-        if: matrix.shard == 'checks'
+        if: matrix.shard == 'provider'
         working-directory: blood
         shell: pwsh
         run: |
@@ -148,7 +215,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Tool helper build failed' }
           ./raktar_tool_helper/smoke.ps1 -Binary $helper
       - name: Build and check capture on Linux
-        if: matrix.shard == 'checks'
+        if: matrix.shard == 'provider'
         working-directory: blood
         run: |
           set -euo pipefail
@@ -184,80 +251,21 @@ jobs:
           echo "reply_bytes=$(stat -c %s "$RUNNER_TEMP/capture-16m.json")"
           jq -e '.exit_code == 0 and (.stdout | length) == 16777216 and .stderr == []
             and .stdout_overflow == false and .stderr_overflow == false' "$RUNNER_TEMP/capture-16m.json"
-      - name: Run batched workspace tests on Linux
-        if: matrix.shard == 'workspace'
+      - name: Build and test the environment server on Linux
+        if: matrix.shard == 'server'
         working-directory: blood
         run: |
           set -euo pipefail
-          # Expected minimum sum across the 29 non-gated, non-runtime, non-UI packages on Linux.
-          expected_tests=2534
-          excluded=" $UI_PACKAGES raktar_checks raktar_onboarding raktar_provider raktar_server "
-          targets=()
-          for manifest in */package.blood; do
-            package=${manifest%/*}
-            if [[ "$excluded" != *" $package "* ]]; then
-              targets+=("$package")
-            fi
-          done
-          if [ "${#targets[@]}" -lt 29 ]; then
-            echo "Expected at least 29 workspace packages, found ${#targets[@]}" >&2
-            exit 1
-          fi
-          echo "Testing ${#targets[@]} packages: ${targets[*]}"
-          log="$RUNNER_TEMP/blood-workspace.log"
-          blood test "${targets[@]}" 2>&1 | tee "$log"
+          server="$RUNNER_TEMP/raktar-server"
+          blood build raktar_server.main -o "$server"
+          export RAKTAR_SERVER_BIN="$server"
+          log="$RUNNER_TEMP/blood-raktar_server.log"
+          blood test raktar_server 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ -z "$executed" ] || [ "$executed" -lt "$expected_tests" ]; then
-            echo "Blood executed ${executed:-no} tests. Expected at least $expected_tests." >&2
+          if [ -z "$executed" ] || [ "$executed" -lt 41 ]; then
+            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 41." >&2
             exit 1
           fi
-      - name: Build and check the fake ACP agent on Linux
-        if: matrix.shard == 'runtime'
-        working-directory: blood
-        shell: pwsh
-        run: |
-          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent'
-          blood build raktar_fake_agent.main -o $peer
-          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
-          "RAKTAR_PROVIDER_PEER=$peer" >> $env:GITHUB_ENV
-          "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
-          "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          ./raktar_fake_agent/smoke.ps1 -Binary $peer
-      - name: Build the environment server on Linux
-        if: matrix.shard == 'runtime'
-        working-directory: blood
-        shell: pwsh
-        run: |
-          $server = Join-Path $env:RUNNER_TEMP 'raktar-server'
-          blood build raktar_server.main -o $server
-          if ($LASTEXITCODE -ne 0) { throw 'Server build failed' }
-          "RAKTAR_SERVER_BIN=$server" >> $env:GITHUB_ENV
-      - name: Run onboarding, provider, and server tests on Linux
-        if: matrix.shard == 'runtime'
-        working-directory: blood
-        run: |
-          set -euo pipefail
-          run_pkg() {
-            local exact=$1 expected=$2 pkg=$3
-            local log="$RUNNER_TEMP/blood-$pkg.log" executed
-            blood test "$pkg" 2>&1 | tee "$log"
-            executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-            if [ -z "$executed" ] || [ "$executed" -lt "$expected" ]; then
-              echo "Blood executed ${executed:-no} tests for $pkg. Expected at least $expected." >&2
-              exit 1
-            fi
-            if [ "$exact" = "exact" ] && [ "$executed" -ne "$expected" ]; then
-              echo "Blood ran $executed $pkg tests. Expected $expected." >&2
-              exit 1
-            fi
-          }
-          run_pkg exact 129 raktar_onboarding
-          export RAKTAR_PROVIDER_REPORT="$RUNNER_TEMP/provider-cases.txt"
-          run_pkg exact 120 raktar_provider
-          cat "$RAKTAR_PROVIDER_REPORT"
-          grep -Fx "Passed 480 of 480 approval cases." "$RAKTAR_PROVIDER_REPORT"
-          unset RAKTAR_PROVIDER_REPORT
-          run_pkg min 41 raktar_server
       - name: Prepare the Linux native UI toolchain
         if: matrix.shard == 'ui'
         run: |
@@ -305,29 +313,32 @@ jobs:
           test -f "${icds[0]}"
           export VK_DRIVER_FILES="${icds[0]}"
           unset WAYLAND_DISPLAY
-          xvfb-run -a pwsh -NoProfile -NonInteractive -Command '
-            $expected = @{
-              raktar_ui_base = 114
-              raktar_shell = 125
-              raktar_ui_welcome = 69
-              raktar_ui_sidebar = 95
-              raktar_ui_requests = 105
-              raktar_ui_operations = 101
-              raktar_ui_timeline = 126
-              raktar_ui_files = 85
-              raktar_ui_access = 256
-              raktar_ui_composer = 352
-            }
-            $declared = ($env:UI_PACKAGES -split "\s+" | Where-Object { $_ } | Sort-Object) -join ","
-            $listed = ($expected.Keys | Sort-Object) -join ","
-            if ($declared -cne $listed) { throw "UI_PACKAGES mismatch: $declared vs $listed" }
-            ./test-ui.ps1 -Expected $expected
-          '
+          xvfb-run -a pwsh -NoProfile -NonInteractive -Command - <<'PWSH'
+          $expected = @{
+            raktar_ui_base = 114
+            raktar_shell = 125
+            raktar_ui_welcome = 69
+            raktar_ui_sidebar = 95
+            raktar_ui_requests = 105
+            raktar_ui_operations = 101
+            raktar_ui_timeline = 126
+            raktar_ui_files = 85
+            raktar_ui_access = 256
+            raktar_ui_composer = 352
+          }
+          $declared = ($env:UI_PACKAGES -split '\s+' | Where-Object { $_ } | Sort-Object) -join ','
+          $listed = ($expected.Keys | Sort-Object) -join ','
+          if ($declared -cne $listed) { throw "UI_PACKAGES mismatch: $declared vs $listed" }
+          ./test-ui.ps1 -Expected $expected
+          PWSH
 
   blood-linux-filter:
     if: inputs.test_filter != ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      BLOOD_JOBS: "4"
+      BLOOD_THREADS: "4"
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -434,7 +445,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [checks, workspace, runtime, ui]
+        shard: [checks, workspace-heavy, workspace-rest, provider, server, ui]
     defaults:
       run:
         shell: pwsh
@@ -503,6 +514,9 @@ jobs:
       - name: Check and lint windows_host and the Blood workspace
         if: matrix.shard == 'checks'
         working-directory: blood
+        env:
+          BLOOD_JOBS: "4"
+          BLOOD_THREADS: "4"
         run: |
           function Assert-ZeroLintFindings([string[]]$Arguments) {
             blood lint @Arguments 2>&1 | Tee-Object -Variable lines
@@ -519,12 +533,73 @@ jobs:
           Assert-ZeroLintFindings @('--frozen')
           git diff --exit-code -- package.lock
           if ($LASTEXITCODE -ne 0) { throw 'The package lock file changed' }
-      - name: Run raktar_checks and windows_host on Windows
+      - name: Run raktar_checks on Windows
         if: matrix.shard == 'checks'
         working-directory: blood
         run: |
+          blood test raktar_checks --slowest 24 2>&1 | Tee-Object -Variable lines
+          if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_checks' }
+          $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 207) {
+            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 207."
+          }
+      - name: Run heavy workspace tests on Windows
+        if: matrix.shard == 'workspace-heavy'
+        working-directory: blood
+        run: |
+          # Expected minimum sum across raktar_store, raktar_runtime, raktar_engine, raktar_queries, raktar_git.
+          $expectedTests = 378
+          $targets = @($env:WINDOWS_HEAVY_PACKAGES -split '\s+' | Where-Object { $_ } | Sort-Object)
+          Write-Host "Testing $($targets.Count) packages: $($targets -join ' ')"
+          blood test @targets 2>&1 | Tee-Object -Variable lines
+          if ($LASTEXITCODE -ne 0) { throw 'Windows heavy workspace tests failed' }
+          $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
+          if ($summary -notmatch '\bexecuted=(\d+)\b') { throw 'No executed count for Windows heavy workspace tests' }
+          if ([int]$Matches[1] -lt $expectedTests) {
+            throw "Blood ran $($Matches[1]) Windows heavy workspace tests. Expected at least $expectedTests."
+          }
+      - name: Run remaining workspace tests on Windows
+        if: matrix.shard == 'workspace-rest'
+        working-directory: blood
+        run: |
+          # Expected minimum sum across the 23 remaining non-gated, non-runtime, non-UI packages on Windows.
+          $expectedTests = 2144
+          $excluded = @($env:UI_PACKAGES -split '\s+' | Where-Object { $_ }) +
+            @($env:WINDOWS_HEAVY_PACKAGES -split '\s+' | Where-Object { $_ }) + @(
+              'raktar_checks', 'windows_host', 'raktar_onboarding', 'raktar_provider', 'raktar_server'
+            )
+          $targets = @(Get-ChildItem -Directory | Where-Object {
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'package.blood') -PathType Leaf) -and
+            ($_.Name -cnotin $excluded)
+          } | ForEach-Object { $_.Name } | Sort-Object)
+          if ($targets.Count -lt 23) {
+            throw "Expected at least 23 workspace packages, found $($targets.Count)"
+          }
+          Write-Host "Testing $($targets.Count) packages: $($targets -join ' ')"
+          blood test @targets 2>&1 | Tee-Object -Variable lines
+          if ($LASTEXITCODE -ne 0) { throw 'Windows remaining workspace tests failed' }
+          $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
+          if ($summary -notmatch '\bexecuted=(\d+)\b') { throw 'No executed count for Windows remaining workspace tests' }
+          if ([int]$Matches[1] -lt $expectedTests) {
+            throw "Blood ran $($Matches[1]) Windows remaining workspace tests. Expected at least $expectedTests."
+          }
+      - name: Build and check the fake ACP agent on Windows
+        if: matrix.shard == 'provider' || matrix.shard == 'server'
+        working-directory: blood
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent.exe'
+          blood build raktar_fake_agent.main -o $peer
+          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
+          "RAKTAR_PROVIDER_PEER=$peer" >> $env:GITHUB_ENV
+          "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
+          "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          ./raktar_fake_agent/smoke.ps1 -Binary $peer
+      - name: Run windows_host, onboarding, and provider tests on Windows
+        if: matrix.shard == 'provider'
+        working-directory: blood
+        run: |
           function Test-BloodPackage([string]$Package, [int]$ExpectedTests, [bool]$Exact) {
-            blood test $Package @args 2>&1 | Tee-Object -Variable lines
+            blood test $Package 2>&1 | Tee-Object -Variable lines
             if ($LASTEXITCODE -ne 0) { throw "Blood tests failed for $Package" }
             $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
             if ($summary -notmatch '\bexecuted=(\d+)\b') { throw "No executed count for $Package" }
@@ -536,10 +611,16 @@ jobs:
               throw "Blood ran $executed $Package tests. Expected $ExpectedTests."
             }
           }
-          Test-BloodPackage raktar_checks 207 $true --slowest 24
           Test-BloodPackage windows_host 8 $false
+          Test-BloodPackage raktar_onboarding 129 $true
+          $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'
+          Test-BloodPackage raktar_provider 119 $true
+          $report = Get-Content -LiteralPath $env:RAKTAR_PROVIDER_REPORT
+          $report
+          if ($report -cne 'Passed 496 of 496 approval cases.') { throw 'Incomplete approval suite' }
+          Remove-Item Env:RAKTAR_PROVIDER_REPORT
       - name: Check the tool helper over pipes and loopback HTTP on Windows
-        if: matrix.shard == 'checks'
+        if: matrix.shard == 'provider'
         working-directory: blood
         run: |
           $helper = Join-Path $env:RUNNER_TEMP 'raktar-tool-helper.exe'
@@ -547,7 +628,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Tool helper build failed' }
           ./raktar_tool_helper/smoke.ps1 -Binary $helper
       - name: Build and check capture on Windows
-        if: matrix.shard == 'checks'
+        if: matrix.shard == 'provider'
         working-directory: blood
         run: |
           $capture = Join-Path $env:RUNNER_TEMP 'raktar-capture.exe'
@@ -582,75 +663,20 @@ jobs:
             '{"error":{"tag":"process-wait-timeout","message":"process exit timed out"}}'
           Test-Capture $batch @() 5000 `
             '{"error":{"tag":"batch-file-unsupported","message":"batch file is not supported. Use the underlying executable"}}'
-      - name: Run batched workspace tests on Windows
-        if: matrix.shard == 'workspace'
-        working-directory: blood
-        run: |
-          # Expected minimum sum across the 28 non-gated, non-runtime, non-UI packages on Windows.
-          $expectedTests = 2522
-          $excluded = @($env:UI_PACKAGES -split '\s+' | Where-Object { $_ }) + @(
-            'raktar_checks', 'windows_host', 'raktar_onboarding', 'raktar_provider', 'raktar_server'
-          )
-          $targets = @(Get-ChildItem -Directory | Where-Object {
-            (Test-Path -LiteralPath (Join-Path $_.FullName 'package.blood') -PathType Leaf) -and
-            ($_.Name -cnotin $excluded)
-          } | ForEach-Object { $_.Name } | Sort-Object)
-          if ($targets.Count -lt 28) {
-            throw "Expected at least 28 workspace packages, found $($targets.Count)"
-          }
-          Write-Host "Testing $($targets.Count) packages: $($targets -join ' ')"
-          blood test @targets 2>&1 | Tee-Object -Variable lines
-          if ($LASTEXITCODE -ne 0) { throw 'Windows batched workspace tests failed' }
-          $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b') { throw 'No executed count for Windows workspace tests' }
-          $executed = [int]$Matches[1]
-          if ($executed -lt $expectedTests) {
-            throw "Blood ran $executed Windows workspace tests. Expected at least $expectedTests."
-          }
-      - name: Build and check the fake ACP agent on Windows
-        if: matrix.shard == 'runtime'
-        working-directory: blood
-        run: |
-          $peer = Join-Path $env:RUNNER_TEMP 'raktar-fake-agent.exe'
-          blood build raktar_fake_agent.main -o $peer
-          if ($LASTEXITCODE -ne 0) { throw 'Fake ACP agent build failed' }
-          "RAKTAR_PROVIDER_PEER=$peer" >> $env:GITHUB_ENV
-          "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
-          "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          ./raktar_fake_agent/smoke.ps1 -Binary $peer
-      - name: Build the environment server on Windows
-        if: matrix.shard == 'runtime'
+      - name: Build and test the environment server on Windows
+        if: matrix.shard == 'server'
         working-directory: blood
         run: |
           $server = Join-Path $env:RUNNER_TEMP 'raktar-server.exe'
           blood build raktar_server.main -o $server
           if ($LASTEXITCODE -ne 0) { throw 'Server build failed' }
-          "RAKTAR_SERVER_BIN=$server" >> $env:GITHUB_ENV
-      - name: Run onboarding, provider, and server tests on Windows
-        if: matrix.shard == 'runtime'
-        working-directory: blood
-        run: |
-          function Test-BloodPackage([string]$Package, [int]$ExpectedTests, [bool]$Exact) {
-            blood test $Package 2>&1 | Tee-Object -Variable lines
-            if ($LASTEXITCODE -ne 0) { throw "Blood tests failed for $Package" }
-            $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-            if ($summary -notmatch '\bexecuted=(\d+)\b') { throw "No executed count for $Package" }
-            $executed = [int]$Matches[1]
-            if ($executed -lt $ExpectedTests) {
-              throw "Blood ran $executed tests for $Package. Expected at least $ExpectedTests."
-            }
-            if ($Exact -and $executed -ne $ExpectedTests) {
-              throw "Blood ran $executed $Package tests. Expected $ExpectedTests."
-            }
+          $env:RAKTAR_SERVER_BIN = $server
+          blood test raktar_server 2>&1 | Tee-Object -Variable lines
+          if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_server' }
+          $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 41) {
+            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 41."
           }
-          Test-BloodPackage raktar_onboarding 129 $true
-          $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'
-          Test-BloodPackage raktar_provider 119 $true
-          $report = Get-Content -LiteralPath $env:RAKTAR_PROVIDER_REPORT
-          $report
-          if ($report -cne 'Passed 496 of 496 approval cases.') { throw 'Incomplete approval suite' }
-          Remove-Item Env:RAKTAR_PROVIDER_REPORT
-          Test-BloodPackage raktar_server 41 $false
       - name: Run native UI tests on Windows
         if: matrix.shard == 'ui'
         working-directory: blood

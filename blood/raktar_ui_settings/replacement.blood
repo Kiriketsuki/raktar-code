@@ -32,7 +32,7 @@ priv fn can_relabel(form: ProviderForm, i: u64) -> bool {
     if i >= form.lists.variables.len() || !form.lists.variables[i].can_relabel() { return false }
     let row = form.variables[i]
     let item = form.lists.variables[i]
-    let pending = row.value_changed && row.reference && item.sensitive && !item.value.is_empty()
+    let pending = row.value_changed && row.replacement.ticket != NO_WRITE && item.sensitive && !item.value.is_empty()
     form.relabel == .Some(i) || (!pending && locked_ticket(row) == NO_WRITE)
 }
 

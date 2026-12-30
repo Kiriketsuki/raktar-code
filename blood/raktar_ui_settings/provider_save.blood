@@ -72,8 +72,23 @@ priv fn save_from_form(form: ProviderForm, agent: Agent, profile: ProfileRevisio
     save
 }
 
+priv fn retrying_variables(form: ProviderForm) -> bool {
+    for row in form.variables {
+        if row.dirty && row.refusal_ticket != NO_WRITE { return true }
+    }
+    false
+}
+
+// A list retry may protect a confirmed plain value. Never copy a rejected private replacement into that request.
+priv fn retry_mask(row: RowDraft, item: raktar_view.VariableField, stored: raktar_view.VariableField) -> bool {
+    let failed = row.failed_fields
+    if failed.sensitive == NO_WRITE || failed.value != NO_WRITE || failed.name != NO_WRITE { return false }
+    item.sensitive && !stored.sensitive && item.value == stored.value && item.name == stored.name
+}
+
 priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agent,
     profile: ProfileRevision, ticket: u64) {
+    let retry = retrying_variables(form)
     save.variables.ticket = ticket
     save.variables.removed = form.removed_variables.clone()
     for i in 0..form.variables.len() {
@@ -85,7 +100,9 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         let held = !row.dirty && (row.refusal is .Held(_) || form.relabel == .Some(i))
         if held {
             let .Some(j) = at else { continue }
-            item = agent.lists.variables[j].clone()
+            let stored = agent.lists.variables[j]
+            if retry && retry_mask(row, item, stored) { save.variables.edited.push(row.id) }
+            else { item = stored.clone() }
         } else if at is .Some(j) && agent.lists.variables[j].redacted && row.origin != .Replacement {
             item = agent.lists.variables[j].clone()
         } else if row.dirty || has_field_tickets(row.failed_fields) {

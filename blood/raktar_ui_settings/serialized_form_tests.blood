@@ -196,3 +196,47 @@ priv fn waiting_save(app: Fixture) -> bool {
     }
     false
 }
+
+priv fn reject_agent_edit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, at: u64) {
+    assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+    finish(mut scene, mut app, at, .Failed("settings-file-rejected"))
+    check_delimited_notice(mut app, "settings-file-rejected", false)
+    dismiss_one(mut scene, mut app)
+}
+
+test "a retry of the refused variable list confirms its edits and leaves the refused arguments alone" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["before"]
+    local.agent.lists.variables = [.{ name: "ORCHID", value: "plain", sensitive: false }]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    reject_agent_edit(mut scene, mut app, 0)
+    assert app.screen.form.enabled
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-1", "LILY")
+    reject_agent_edit(mut scene, mut app, 1)
+    submit_field(mut scene, mut app, "value-1", "first-private")
+    reject_agent_edit(mut scene, mut app, 2)
+    assert speaks(scene, app, "name-1", "LILY") && !speaks(scene, app, "value-1", "first-private")
+    exact_list_warning(scene, app, "settings-file-rejected")
+    set_maple_flag(mut scene, mut app, 0)
+    reject_agent_edit(mut scene, mut app, 3)
+    assert app.screen.variable_sensitive(0) && !speaks(scene, app, "value-0", "plain")
+    submit_field(mut scene, mut app, "arg-0", "draft")
+    reject_agent_edit(mut scene, mut app, 4)
+    assert speaks(scene, app, "arg-0", "draft") && speaks(scene, app, "argument-error", "settings-file-rejected")
+    submit_field(mut scene, mut app, "value-1", "next-private")
+    assert provider_config(app, 5).body is .SaveProviderConfig { config } && config.variables.len() == 2 &&
+        config.variables[0].sensitive && config.variables[0].value == .Some("plain") &&
+        config.variables[1].name == "LILY" && config.variables[1].value == .Some("next-private")
+    argument_snapshot(app, 5, ["before"])
+    finish(mut scene, mut app, 5, .Saved)
+    assert id_of(app, "variable-error").is_none() && speaks(scene, app, "argument-error", "settings-file-rejected")
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "arg-0", "before") && speaks(scene, app, "value-1", "Stored")
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", "plain")
+}

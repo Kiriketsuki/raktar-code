@@ -66,7 +66,7 @@ test "a plain value takes precedence over a pending empty row with the same name
     matching_name_echo(false)
 }
 
-test "two visits that submit the same name produce one row after both successes" {
+test "an observed name from the earlier visit satisfies the same addition on return" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
@@ -82,11 +82,9 @@ test "two visits that submit the same name produce one row after both successes"
     check_single_name(app, 0, "FIRST")
     app.screen.observe([unlocked_first()])
     finish(mut scene, mut app, 0, .Saved)
-    assert app.sent.len() == 2
-    check_single_name(app, 1, "FIRST")
-    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 1 && !waiting_save(app)
     activate(mut scene, mut app, "enabled")
-    check_single_name(app, 2, "FIRST")
+    check_single_name(app, 1, "FIRST")
     assert scene.control(id_of(app, "name-1")) is .None
 }
 

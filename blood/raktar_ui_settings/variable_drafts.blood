@@ -93,7 +93,7 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion, val
     if form.editing == .Some(.Value(i)) {
         if typed && !value.sensitive && same {
             form.lists.variables[i].sensitive = true
-        } else if !same || sensitive != form.lists.variables[i].sensitive || (reset && !active) {
+        } else if !same || sensitive != form.lists.variables[i].sensitive || (reset && !active && !form.undo) {
             end_edit(mut form)
         }
     }
@@ -107,11 +107,6 @@ priv fn new_named_variable(mut form: ProviderForm, i: u64, id: u64) {
     let name = if form.editing == .Some(.Name(i)) { "" } else { form.lists.variables[i].name.clone() }
     let row = RowDraft { id, name_changed: previous.name_changed, dirty: previous.dirty }
     let item = raktar_view.VariableField { name }
-    if previous.value_changed && previous.origin == .Replacement {
-        item.value = form.lists.variables[i].value.clone()
-        row.value_changed = true
-        row.origin = .Replacement
-    }
     if previous.failed_fields.name != NO_WRITE {
         row.failed_fields.name = previous.failed_fields.name
         row.refusal_ticket = previous.failed_fields.name
@@ -147,7 +142,8 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
         }
         if state.id != slot.id {
             if form.editing == .Some(.Name(i)) { form.input = .Selection }
-            if state.name_changed && row_at(profile.variables, state.id) is .Some(old) && !incoming[old].redacted {
+            if state.name_changed && !form.variables_blocked && row_at(profile.variables, state.id) is .Some(old) &&
+                !incoming[old].redacted {
                 form.removed_variables.push(state.id)
             }
         }

@@ -46,7 +46,10 @@ priv fn refuse_held_edit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, f
     finish(mut scene, mut app, 0, .Saved)
     held_edit_request(app, 1, field, true)
     if private { submit_field(mut scene, mut app, "value-0", "next-private") }
-    else { activate(mut scene, mut app, "enabled") }
+    else {
+        focus(mut scene, mut app, "enabled")
+        press(mut scene, mut app, .Space)
+    }
     assert app.sent.len() == 2 && waiting_save(app)
     finish(mut scene, mut app, 1, .Failed("Second edit refused."))
     if private {
@@ -130,7 +133,7 @@ priv fn undo_held_edit(rename: bool, early: bool, how: LeaveVariable) {
     check_reference(app, 3, "old")
 }
 
-test "reverting a refused name or value clears only that warning before or after the private reply" {
+test "reverting a refused name or value clears only that warning before or after the switch reply" {
     for rename in [false, true] {
         for early in [false, true] {
             undo_held_edit(rename, early, .Enter)
@@ -214,7 +217,8 @@ priv fn two_held_reasons(retry: bool) {
     submit_field(mut scene, mut app, "name-2", "LAST")
     assert app.sent.len() == 2 && waiting_save(app)
     finish(mut scene, mut app, 1, .Failed("Value refused."))
-    activate(mut scene, mut app, "enabled")
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
     finish(mut scene, mut app, 2, .Failed("Name refused."))
     assert app.sent.len() == 4 && !waiting_save(app)
     finish(mut scene, mut app, 3, .Saved)

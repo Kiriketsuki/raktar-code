@@ -96,10 +96,11 @@ test "a later explicit private replacement is sent once and becomes a reference"
     submit_field(mut scene, mut app, "value-$fig", SAMPLE)
     assert app.sent.len() == 1
     finish(mut scene, mut app, 0, .Saved)
+    let target = orchard_row(mut scene, mut app, "FIG")
     assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
-        config.variables[fig].name == "FIG" && config.variables[fig].sensitive &&
-        !config.variables[fig].redacted && config.variables[fig].value == .Some(SAMPLE)
-    assert !speaks(scene, app, "value-$fig", SAMPLE)
+        config.variables.len() == 2 && config.variables[target].name == "FIG" && config.variables[target].sensitive &&
+        !config.variables[target].redacted && config.variables[target].value == .Some(SAMPLE)
+    assert !speaks(scene, app, "value-$target", SAMPLE)
     accept_visits(mut scene, mut app, 0, 1, true)
     check_fig_after_reopen(mut scene, mut app, true, "old-b")
 }

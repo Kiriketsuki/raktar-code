@@ -1,0 +1,113 @@
+namespace raktar_ui_settings
+
+priv fn closed_name_after_lock(how: FormExit, accept: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    set_maple_flag(mut scene, mut app, 0)
+    revisit(mut scene, mut app, .Page)
+    assert !app.screen.variable_sensitive(0) && speaks(scene, app, "name-0", "ORCHID")
+    edit(mut scene, mut app, "name-0", "ROSE")
+    close_waiting_form(mut scene, mut app, how)
+    resolve_first_choice(mut scene, mut app, 0, accept)
+    assert app.sent.len() == 3
+    let .SaveProviderConfig { config } = provider_config(app, 2).body else {
+        assert false
+        return
+    }
+    if accept {
+        assert config.variables.len() == 3
+        check_first_choice(app, 2, "ORCHID", "", true, true)
+        let fresh = config.variables[2]
+        assert fresh.name == "ROSE" && fresh.sensitive && !fresh.redacted && fresh.value == .Some("")
+    } else {
+        assert config.variables.len() == 2
+        check_first_choice(app, 2, "ROSE", "dawn", false)
+    }
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.pending.is_empty() && !app.screen.modal.open
+    back_to_local(mut scene, mut app, .Window)
+    if accept {
+        assert speaks(scene, app, "value-0", "Stored") && !can_relabel(app.screen.form, 0)
+        assert speaks(scene, app, "name-2", "ROSE") && !speaks(scene, app, "value-2", "dawn")
+    } else { assert speaks(scene, app, "name-0", "ROSE") && speaks(scene, app, "value-0", "dawn") }
+}
+
+test "a name committed on Escape cannot rename a value that becomes stored" {
+    closed_name_after_lock(.Escape, true)
+    closed_name_after_lock(.Escape, false)
+}
+
+test "a name committed on Close cannot rename a value that becomes stored" {
+    closed_name_after_lock(.Close, true)
+    closed_name_after_lock(.Close, false)
+}
+
+test "a name committed on the dim margin cannot rename a value that becomes stored" {
+    closed_name_after_lock(.Margin, true)
+    closed_name_after_lock(.Margin, false)
+}
+
+priv fn collapsed_visits(accept: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    for i in 0..8 {
+        submit_field(mut scene, mut app, "value-0", "user-$i")
+        submit_path(mut scene, mut app, "user-path-$i")
+        revisit(mut scene, mut app, .Page)
+        assert app.sent.len() == 1 && app.screen.pending.len() == 1
+        assert speaks(scene, app, "value-0", "dawn") && speaks(scene, app, "executable", "agent")
+    }
+    resolve_first_choice(mut scene, mut app, 0, accept)
+    assert app.sent.len() == 2 && app.screen.pending.len() == 1
+    check_carried_pair(app, 1, "user-7", "cloud")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.enabled != accept && config.executable == "user-path-7"
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 2 && app.screen.pending.is_empty()
+    assert speaks(scene, app, "value-0", "user-7") && speaks(scene, app, "executable", "user-path-7")
+}
+
+test "repeated page visits coalesce the same field edits while waiting for a switch" {
+    collapsed_visits(true)
+    collapsed_visits(false)
+}
+
+priv fn replaced_closed_provider(restore: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([with_first()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    edit(mut scene, mut app, "value-0", "old-private")
+    close_waiting_form(mut scene, mut app, .Escape)
+    let local = with_first()
+    if restore { app.screen.observe([]) }
+    else { local.agent.provider_id = "replacement" }
+    app.screen.observe([local])
+    assert app.screen.pending.is_empty() && !waiting_save(app)
+    back_to_local(mut scene, mut app, .Window)
+    submit_path(mut scene, mut app, "fresh-path")
+    assert app.sent.len() == 3
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.screen.pending.len() == 1 && app.sent.len() == 3
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.pending.is_empty() && app.sent.len() == 3
+    assert speaks(scene, app, "executable", "fresh-path") && speaks(scene, app, "value-0", "Stored")
+    for line in app.screen.announcements() { assert !line.contains("old-private") }
+}
+
+test "closing with a replacement cannot send it to the next provider" {
+    replaced_closed_provider(false)
+}
+
+test "closing with a replacement cannot send it to a new generation with the same identifier" {
+    replaced_closed_provider(true)
+}

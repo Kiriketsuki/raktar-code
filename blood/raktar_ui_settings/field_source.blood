@@ -59,6 +59,14 @@ priv fn refresh_edit(mut s: Settings) {
     let text = if field is .Name(_) { provider_text(s.form.text.value) } else { s.form.text.value.clone() }
     if field is .Value(i) && s.variable_sensitive(i) {
         let row = s.form.variables[i]
+        if s.form.variables_blocked && row.value_changed && !row.sensitivity_changed &&
+            row.replacement.ticket != NO_WRITE && (text.is_empty() || text == row.replacement.text) {
+            s.form.variables[i].value_changed = false
+            s.form.variables[i].dirty = s.form.variables[i].name_changed
+            s.form.lists.variables[i].value = ""
+            s.form.input = .Restored
+            return
+        }
         let current = row.value_changed && text == s.form.lists.variables[i].value
         if text.is_empty() || current || (locked_ticket(row) != NO_WRITE && text == row.replacement.text) {
             s.form.input = .Restored

@@ -195,11 +195,7 @@ jobs:
           set -euo pipefail
           log="$RUNNER_TEMP/blood-checks.log"
           blood test raktar_checks --slowest 24 2>&1 | tee "$log"
-          executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ "${executed:-0}" -ne 183 ]; then
-            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 183." >&2
-            exit 1
-          fi
+          grep -Eq '^ok .* executed=192 passed=192 failed=0 ' "$log"
       - name: Run batched workspace tests on Linux
         if: matrix.shard == 'workspace'
         working-directory: blood
@@ -207,7 +203,7 @@ jobs:
           set -euo pipefail
           # Expected minimum sum across the 29 non-gated, non-runtime, non-UI packages on Linux.
           expected_tests=2550
-          excluded=" $UI_PACKAGES raktar_checks raktar_onboarding raktar_provider raktar_server "
+          excluded=" $UI_PACKAGES raktar_checks raktar_interfaces raktar_onboarding raktar_provider raktar_server "
           targets=()
           for manifest in */package.blood; do
             package=${manifest%/*}
@@ -239,7 +235,7 @@ jobs:
           "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
           "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
-      - name: Run onboarding and provider tests on Linux
+      - name: Run interface, onboarding and provider tests on Linux
         if: matrix.shard == 'provider'
         working-directory: blood
         run: |
@@ -254,6 +250,7 @@ jobs:
               exit 1
             fi
           }
+          run_exact 16 raktar_interfaces
           run_exact 129 raktar_onboarding
           export RAKTAR_PROVIDER_REPORT="$RUNNER_TEMP/provider-cases.txt"
           run_exact 120 raktar_provider
@@ -320,8 +317,8 @@ jobs:
           log="$RUNNER_TEMP/blood-raktar_server.log"
           blood test raktar_server 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ -z "$executed" ] || [ "$executed" -lt 41 ]; then
-            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 41." >&2
+          if [ -z "$executed" ] || [ "$executed" -lt 51 ]; then
+            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 51." >&2
             exit 1
           fi
       - name: Prepare the Linux native UI toolchain
@@ -375,7 +372,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $expected = @{
             raktar_ui_base = 114
-            raktar_shell = 126
+            raktar_shell = 127
             raktar_ui_welcome = 69
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105
@@ -618,8 +615,8 @@ jobs:
           blood test raktar_checks --slowest 24 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_checks' }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 183) {
-            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 183."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 192) {
+            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 192."
           }
       - name: Run heavy workspace tests on Windows
         if: matrix.shard == 'workspace-heavy'
@@ -644,7 +641,7 @@ jobs:
           $expectedTests = 2160
           $excluded = @($env:UI_PACKAGES -split '\s+' | Where-Object { $_ }) +
             @($env:WINDOWS_HEAVY_PACKAGES -split '\s+' | Where-Object { $_ }) + @(
-              'raktar_checks', 'windows_host', 'raktar_onboarding', 'raktar_provider', 'raktar_server'
+              'raktar_checks', 'raktar_interfaces', 'windows_host', 'raktar_onboarding', 'raktar_provider', 'raktar_server'
             )
           $targets = @(Get-ChildItem -Directory | Where-Object {
             (Test-Path -LiteralPath (Join-Path $_.FullName 'package.blood') -PathType Leaf) -and
@@ -672,7 +669,7 @@ jobs:
           "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
           "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
-      - name: Run windows_host, onboarding, and provider tests on Windows
+      - name: Run host, interface, onboarding and provider tests on Windows
         if: matrix.shard == 'provider'
         working-directory: blood
         run: |
@@ -690,6 +687,7 @@ jobs:
             }
           }
           Test-BloodPackage windows_host 8 $false
+          Test-BloodPackage raktar_interfaces 16 $true
           Test-BloodPackage raktar_onboarding 129 $true
           $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'
           Test-BloodPackage raktar_provider 119 $true
@@ -756,8 +754,8 @@ jobs:
           blood test raktar_server 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_server' }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 41) {
-            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 41."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 51) {
+            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 51."
           }
       - name: Run native UI tests on Windows
         if: matrix.shard == 'ui'
@@ -767,7 +765,7 @@ jobs:
         run: |
           $expected = @{
             raktar_ui_base = 114
-            raktar_shell = 125
+            raktar_shell = 126
             raktar_ui_welcome = 69
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105

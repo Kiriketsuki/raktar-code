@@ -1,0 +1,37 @@
+namespace raktar_interfaces
+
+test "18 B14 to B23 the live reader returns local addresses without a network connection" {
+    provide { std.sys.SystemFs, Live } {
+        let rows = Discovery.read()?
+        let loopback = false
+        for item in rows {
+            assert !item.name.is_empty()
+            for ip in item.ipv4 {
+                assert (try std.sys.Ipv4Addr.parse(ip.address)).is_ok()
+                if ip.address == "127.0.0.1" {
+                    assert ip.internal
+                    loopback = true
+                }
+            }
+            for ip in item.ipv6 { assert (try std.sys.Ipv6Addr.parse(ip)).is_ok() }
+        }
+        assert loopback
+        assert raktar_addresses.reported_addresses(.Loopback, 8080, platform(), rows).is_empty()
+        let seen = Set.new<str>()
+        for row in raktar_addresses.reported_addresses(.Network, 8080, platform(), rows) {
+            assert row.address.starts_with("http://") && row.address.ends_with(":8080/")
+            assert !row.address.starts_with("http://127.") && !row.address.contains("[")
+            assert seen.insert(row.address.clone())
+        }
+    }
+}
+
+test "short socket addresses fail before the reader copies any octets" {
+    let item = raktar_addresses.Interface { name: "lan" }
+    let v4: [u8; 8] = [2, 0, 0, 0, 10, 0, 0, 1]
+    let v6: [u8; 24] = [10, 0, 0, 0, 0, 0, 0, 0, 0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    assert (try add_address(mut item, false, v4[0..1], LINUX_INET6)) is .Err(.InvalidRecord)
+    assert (try add_address(mut item, false, v4[0..7], LINUX_INET6)) is .Err(.InvalidRecord)
+    assert (try add_address(mut item, false, v6[0..23], LINUX_INET6)) is .Err(.InvalidRecord)
+    assert item.ipv4.is_empty() && item.ipv6.is_empty()
+}

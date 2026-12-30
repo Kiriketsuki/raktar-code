@@ -1,0 +1,151 @@
+namespace raktar_interfaces
+
+// Keep the synthetic pointers small. They are offsets into zero-filled x64 records.
+priv const TEST_BASE: u64 = 4096
+priv const TEST_STRIDE: u64 = 320
+priv const TEST_NAME: u64 = 112
+priv const TEST_FIRST: u64 = 176
+priv const TEST_SECOND: u64 = 240
+
+priv fn pointer(mut data: [u8], at: u64, offset: u64) {
+    std.bytes.store_u16_le_slice(mut data, at, (TEST_BASE + offset).to_u16())
+}
+
+priv fn put_adapter(mut data: [u8], index: u64, name: str, mac: [u8]) {
+    let at = index * TEST_STRIDE
+    data[at] = 108
+    data[at + 104] = 1
+    if at + TEST_STRIDE < data.len { pointer(mut data, at + 8, at + TEST_STRIDE) }
+    pointer(mut data, at + 72, at + TEST_NAME)
+    let units = std.utf16.utf8_to_utf16(name)
+    for i in 0u64..units.len() {
+        std.bytes.store_u16_le_slice(mut data, at + TEST_NAME + 2 * i, units[i])
+    }
+    data[at + 88] = mac.len.to_u8()
+    for i in 0u64..mac.len { data[at + 80 + i] = mac[i] }
+    pointer(mut data, at + 24, at + TEST_FIRST)
+    let entry = at + TEST_FIRST
+    data[entry] = 32
+    pointer(mut data, entry + 16, entry + 32)
+    data[entry + 24] = 16
+    data[entry + 32] = 2
+    data[entry + 36] = 10
+    data[entry + 39] = (index + 1).to_u8()
+}
+
+priv fn adapter_data() -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.resize_u8(TEST_STRIDE, 0)
+    put_adapter(mut bytes[0..TEST_STRIDE], 0, "Ethernet", [])
+    bytes
+}
+
+test "18 B18 to B23 Windows uses friendly names, MAC prefixes and active adapter order" {
+    let bytes: Vec<u8> = []
+    let size = TEST_STRIDE * 7
+    bytes.resize_u8(size, 0)
+    put_adapter(mut bytes[0..size], 0, "vEthernet (Default)", [])
+    put_adapter(mut bytes[0..size], 1, "LAN", [10, 0, 39, 17, 34, 51])
+    put_adapter(mut bytes[0..size], 2, "TAiLsCaLe 東京", [])
+    put_adapter(mut bytes[0..size], 3, "LAN", [0, 80, 86, 192, 0, 7])
+    put_adapter(mut bytes[0..size], 4, "LAN", [0, 80, 86, 192, 1, 7])
+    put_adapter(mut bytes[0..size], 5, "Down", [])
+    put_adapter(mut bytes[0..size], 6, "Loopback", [])
+    bytes[5 * TEST_STRIDE + 104] = 2
+    bytes[6 * TEST_STRIDE + 100] = 24
+    bytes[6 * TEST_STRIDE + TEST_FIRST + 36] = 127
+    let rows = read_adapters(bytes, TEST_BASE)?
+    assert rows.len() == 6 && rows[5].ipv4[0].internal
+    assert rows[1].mac == .Some("0a:00:27:11:22:33")
+    assert rows[2].name == "TAiLsCaLe 東京" && rows[2].mac.is_none()
+    assert rows[3].mac == .Some("00:50:56:c0:00:07")
+    let reports = raktar_addresses.reported_addresses(.Network, 80, .Windows, rows)
+    assert reports.len() == 2
+    assert reports[0].address == "http://10.0.0.3:80/" && reports[0].class == .Tailnet
+    assert reports[1].address == "http://10.0.0.5:80/" && reports[1].class == .LocalNetwork
+}
+
+test "18 B21 a Windows unicast list includes the IPv6 tailnet hint after IPv4" {
+    let data = adapter_data()
+    pointer(mut data[0..TEST_STRIDE], TEST_FIRST + 8, TEST_SECOND)
+    let at = TEST_SECOND
+    data[at] = 32
+    pointer(mut data[0..TEST_STRIDE], at + 16, at + 32)
+    data[at + 24] = 28
+    data[at + 32] = 23
+    let prefix: [u8; 6] = [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]
+    for i in 0u64..6 { data[at + 40 + i] = prefix[i] }
+    data[at + 55] = 1
+    let rows = read_adapters(data, TEST_BASE)?
+    assert rows.len() == 1 && rows[0].ipv6.len() == 1
+    let reports = raktar_addresses.reported_addresses(.Network, 80, .Windows, rows)
+    assert reports.len() == 1 && reports[0].class == .Tailnet
+}
+
+test "Windows rejects truncated records, invalid lengths and cyclic lists" {
+    assert address_index(20, 100, 100, 20)? == 0
+    assert (try address_index(20, 100, 99, 1)) is .Err(.InvalidRecord)
+    assert (try address_index(20, 100, 101, 20)) is .Err(.InvalidRecord)
+    assert (try address_index(20, 100, std.u64.MAX, 20)) is .Err(.InvalidRecord)
+    let data = adapter_data()
+    assert (try read_adapters(data, 0)) is .Err(.InvalidRecord)
+    assert (try read_adapters(data[0..107], TEST_BASE)) is .Err(.InvalidRecord)
+    for (at, byte) in [(0u64, 80u8), (88, 9), (TEST_FIRST, 12), (TEST_FIRST + 24, 7)] {
+        let broken = data.clone()
+        broken[at] = byte
+        assert (try read_adapters(broken, TEST_BASE)) is .Err(.InvalidRecord)
+    }
+    pointer(mut data[0..TEST_STRIDE], TEST_FIRST + 8, TEST_FIRST)
+    assert (try read_adapters(data, TEST_BASE)) is .Err(.InvalidRecord)
+    let cyclic = adapter_data()
+    pointer(mut cyclic[0..TEST_STRIDE], 8, 0)
+    assert (try read_adapters(cyclic, TEST_BASE)) is .Err(.InvalidRecord)
+}
+
+test "Windows uses the adapter identifier only when there is no friendly name" {
+    let bytes = adapter_data()
+    pointer(mut bytes[0..TEST_STRIDE], 16, 160)
+    bytes[160] = 'A'
+    assert read_adapters(bytes, TEST_BASE)?[0].name == "Ethernet"
+    std.bytes.store_u16_le_slice(mut bytes[0..TEST_STRIDE], 72, 0)
+    assert read_adapters(bytes, TEST_BASE)?[0].name == "A"
+    pointer(mut bytes[0..TEST_STRIDE], 72, TEST_STRIDE - 2)
+    bytes[TEST_STRIDE - 2] = 'X'
+    assert (try read_adapters(bytes, TEST_BASE)) is .Err(.InvalidRecord)
+}
+
+priv layer ResizedAdapters: AdapterQuery {
+    fn query(mut data: [u8], mut size: u32) -> u32 {
+        assert data.len == size.to_u64()
+        if size == ADDRESS_BUFFER {
+            size += 1024
+            return BUFFER_OVERFLOW
+        }
+        assert size == ADDRESS_BUFFER + 1024
+        put_adapter(mut data[0..TEST_STRIDE], 0, "LAN", [])
+        0
+    }
+    fn base(_data: [u8]) -> u64 { TEST_BASE }
+}
+
+priv layer FailedAdapters(status: u32, required: u32): AdapterQuery {
+    fn query(mut _data: [u8], mut size: u32) -> u32 {
+        size = if required == 0 { size + 1 } else { required }
+        status
+    }
+    fn base(_data: [u8]) -> u64 { 0 }
+}
+
+test "Windows retries a larger adapter buffer and rejects unbounded growth or native failure" {
+    provide { ResizedAdapters } {
+        let rows = windows_interfaces()?
+        assert rows.len() == 1 && rows[0].ipv4[0].address == "10.0.0.1"
+    }
+    provide { FailedAdapters(NO_DATA, 0) } { assert windows_interfaces()?.is_empty() }
+    for size in [0u32, ADDRESS_BUFFER, MAX_ADDRESS_BUFFER + 1] {
+        provide { FailedAdapters(BUFFER_OVERFLOW, size) } {
+            assert (try windows_interfaces()) is .Err(.BufferLimit)
+        }
+    }
+    provide { FailedAdapters(5, 0) } { assert (try windows_interfaces()) is .Err(.Unavailable) }
+}

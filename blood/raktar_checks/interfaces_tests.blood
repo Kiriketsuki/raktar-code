@@ -1,0 +1,196 @@
+namespace raktar_checks
+
+priv const INTERFACE_FIELDS: str = r#"
+    caps: [.Fs]
+    test_caps: []
+    ffi: Ffi {
+        symbols: ["GetAdaptersAddresses", "memchr", "getifaddrs", "freeifaddrs", "strnlen", "memcpy"]
+        windows: Link { libs: ["iphlpapi"] }
+    }
+    deps: [Dep { name: "raktar_addresses", caps: [] }]
+"#
+
+priv fn interface_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
+    fixture(["raktar_addresses", "raktar_interfaces", "raktar_server"])?
+    write_package("raktar_interfaces", INTERFACE_FIELDS)?
+    source("raktar_interfaces", "$ADAPTER_WINDOWS\n$ADAPTER_LINUX")?
+}
+
+test "interface discovery owns its exact symbols, platform link and file capability" {
+    provide { std.sys.MemFs } {
+        interface_fixture()?
+        inspect(FIXTURE)?
+        for (old, changed) in [
+            ("GetAdaptersAddresses", "GetAdapters*"), ("freeifaddrs", "getifaddrs"), ("strnlen", "strlen"),
+            ("memcpy", "memcpy\", \"extra"), ("iphlpapi", "other"), ("windows:", "linux:"),
+            ("windows:", "common: Link { c_sources: [\"other.c\"] }, windows:"),
+            (".Fs", ".Process"), ("test_caps: []", "test_caps: [.Net]"), ("caps: [] }", "caps: [.Fs] }"),
+            ("deps:", "grants: [], deps:"), ("deps:", "test_deps: [], deps:"),
+        ] {
+            write_package("raktar_interfaces", INTERFACE_FIELDS.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(_)
+        }
+    }
+}
+
+test "interface callers grant only the reviewed capability and native access" {
+    provide { std.sys.MemFs } {
+        interface_fixture()?
+        let caller = r#"deps: [Dep { name: "raktar_interfaces", caps: [.Fs], allow_ffi: true }]"#
+        write_package("raktar_server", caller)?
+        inspect(FIXTURE)?
+        for (old, changed) in [
+            ("true", "false"), (".Fs", ".Net"), ("allow_ffi:", "allow_callbacks: [], allow_ffi:"),
+            ("allow_ffi:", "source: .Blood, allow_ffi:"),
+        ] {
+            write_package("raktar_server", caller.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(.Grant { target: "raktar_interfaces", .. })
+        }
+    }
+}
+
+test "workspace and package grants cannot add permissions through the shell to interface discovery" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_app", "raktar_shell", "raktar_interfaces", "raktar_addresses"])?
+        write_package("raktar_interfaces", INTERFACE_FIELDS)?
+        source("raktar_interfaces", "$ADAPTER_WINDOWS\n$ADAPTER_LINUX")?
+        write_package("raktar_shell", r#"
+            ffi: Ffi { symbols: ["memcpy"] }
+            deps: [Dep { name: "raktar_interfaces", caps: [.Fs], allow_ffi: true }]
+        "#)?
+        let app = r#"deps: [Dep { name: "raktar_shell" }]"#
+        write_package("raktar_app", app)?
+        inspect(FIXTURE)?
+        let path = "$FIXTURE/workspace.blood"
+        let workspace = std.sys.Fs.read_text(path)?
+        for permission in ["caps: [.Process]", "caps: [.Fs]", "allow_ffi: true",
+            r#"allow_ffi: true, allow_callbacks: ["report"]"#] {
+            let grant = "Grant { via: [\"raktar_shell\", \"raktar_interfaces\"], $permission }"
+            std.sys.write_text(path, workspace.replace("toolchain:", "grants: [$grant], toolchain:"))?
+            assert (try inspect(FIXTURE)) is .Err(.Grant { target: "raktar_interfaces", .. })
+            std.sys.write_text(path, workspace)?
+            write_package("raktar_app", "$app, grants: [$grant]")?
+            assert (try inspect(FIXTURE)) is .Err(.Grant { target: "raktar_interfaces", .. })
+            write_package("raktar_app", app)?
+        }
+        inspect(FIXTURE)?
+    }
+}
+
+test "interface declarations require the target, private service and exact pointer signatures" {
+    provide { std.sys.MemFs } {
+        interface_fixture()?
+        let services = "$ADAPTER_WINDOWS\n$ADAPTER_LINUX"
+        for (old, changed) in [
+            ("windows", "linux"), ("linux", "windows"), ("priv shareable", "pub shareable"),
+            ("@ptr mut list", "mut list"), ("mut size: u32", "mut size: u64"),
+            ("mut first", "first"), ("address: u64", "address: u32"), ("getifaddrs", "other"),
+        ] {
+            source("raktar_interfaces", services.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
+        for body in [ADAPTER_WINDOWS, ADAPTER_LINUX, "$services\n$ADAPTER_LINUX",
+            "$services\npriv extern service Other { fn other() }", "$services\n@export(\"helper\") pub fn extra() {}"] {
+            source("raktar_interfaces", body)?
+            assert (try inspect(FIXTURE)) is .Err(_)
+        }
+    }
+}
+
+test "interface services must each occur once in the root namespace across all files" {
+    provide { std.sys.MemFs } {
+        interface_fixture()?
+        let path = "$FIXTURE/raktar_interfaces/adapter.blood"
+        let root = "namespace raktar_interfaces"
+        for (first, second) in [(ADAPTER_WINDOWS, ADAPTER_LINUX), (ADAPTER_LINUX, ADAPTER_WINDOWS)] {
+            source("raktar_interfaces", first)?
+            std.sys.write_text(path, "$root\n$second")?
+            inspect(FIXTURE)?
+            std.sys.write_text(path, "${root}.extra\n$second")?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+            std.sys.write_text(path, "$root\n$second\n$first")?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
+    }
+}
+
+test "only one root shell service may copy X11 replies" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_shell"])?
+        let path = "$FIXTURE/raktar_shell/xcb.blood"
+        let root = "namespace raktar_shell"
+        inspect(FIXTURE)?
+        for extra in [SHELL_COPY, "${root}.extra\n$SHELL_COPY"] {
+            source("raktar_shell", extra)?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
+        source("raktar_shell", "")?
+        for body in ["${root}.extra\n$SHELL_COPY", SHELL_COPY.replace("address: u64", "address: u32"),
+            SHELL_COPY.replace("fn copy", "fn extra(); fn copy")] {
+            std.sys.write_text(path, "$root\n$body")?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
+        std.sys.write_text(path, root)?
+        assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { name: "raktar_shell" })
+    }
+}
+
+test "shell callbacks cannot export reserved symbols alongside the reviewed copy service" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_shell"])?
+        write_package("raktar_shell", r#"ffi: Ffi { symbols: ["memcpy", "raktar_shell_monitor"] }"#)?
+        let path = "$FIXTURE/raktar_shell/callback.blood"
+        let callback = r#"
+            namespace raktar_shell
+            @target(os: "windows")
+            @c_fn("raktar_shell_monitor")
+            pub fn display_callback() -> i32 { 1 }
+        "#
+        std.sys.write_text(path, callback)?
+        inspect(FIXTURE)?
+        for symbol in ["memcpy", "memchr", "getifaddrs", "freeifaddrs", "strnlen", "GetAdaptersAddresses",
+            r#"mem\x63py"#] {
+            std.sys.write_text(path, callback.replace("raktar_shell_monitor", symbol))?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { path: rejected, .. }) && rejected == path
+        }
+    }
+}
+
+test "device memory operations cannot move to a subnamespace or repeat in another file" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_device"])?
+        let service = r#"@target(os: "windows") priv shareable extern service Dpapi {
+            fn locate(@ptr data: [u8], byte: i32, count: u64) -> u64 = "memchr";
+            fn copy(@ptr mut bytes: [u8], address: u64, count: u64) -> u64 = "memcpy";
+        }"#
+        source("raktar_device", "namespace raktar_device.extra\n$service")?
+        assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        source("raktar_device", service)?
+        inspect(FIXTURE)?
+        std.sys.write_text("$FIXTURE/raktar_device/extra.blood", "namespace raktar_device\n$service")?
+        assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+    }
+}
+
+test "other packages cannot acquire interface symbols through grants, aliases or wildcard prefixes" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_host", "raktar_shell", "raktar_device", "group_signal"])?
+        for name in ["raktar_host", "raktar_shell", "raktar_device", "group_signal"] {
+            for pattern in ["getifaddrs", "GetAdapters*", "freeif*", "strnlen", "mem*", r#"get\x69faddrs"#] {
+                write_package(name, "ffi: Ffi { symbols: [\"$pattern\"] }")?
+                assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { .. })
+            }
+            write_package(name, EMPTY_CAPS)?
+            for body in [
+                r#"extern service Other { fn list() = "getifaddrs"; }"#,
+                r#"extern service Other { fn GetAdaptersAddresses() }"#,
+                r#"extern service Other { fn read() = "memcpy"; }"#,
+                r#"@export("freeifaddrs") pub fn free() {}"#,
+            ] {
+                source(name, body)?
+                assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+            }
+            source(name, "pub fn unrelated() {}")?
+        }
+    }
+}

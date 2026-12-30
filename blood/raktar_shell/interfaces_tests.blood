@@ -1,28 +1,31 @@
 namespace raktar_shell
 
-test "native address records keep the interface order and IPv6 tailnet hints" {
-    let rows: Vec<raktar_addresses.Interface> = []
-    let v4: [u8; 8] = [2, 0, 0, 0, 100, 64, 8, 9]
-    let lan: [u8; 8] = [2, 0, 0, 0, 192, 168, 1, 2]
-    let v6: [u8; 24] = [10, 0, 0, 0, 0, 0, 0, 0, 0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
-    add_address(mut rows, "overlay", false, v4)?
-    add_address(mut rows, "lan", false, lan)?
-    add_address(mut rows, "overlay", false, v6)?
-    assert rows.len() == 2 && rows[0].ipv6.len() == 1
-    let binding = raktar_addresses.shell_binding(.Network, rows)
-    let list = reachable(binding, 28173, rows)?
-    assert list.len() == 3
-    assert list[1].address == "http://192.168.1.2:28173"
-    assert list[2].address == "http://100.64.8.9:28173" && list[2].class == .Tailnet
-    assert (try add_address(mut rows, "bad", false, v4[0..7])) is .Err(.Interfaces)
-    assert (try add_address(mut rows, "bad", false, v6[0..21])) is .Err(.Interfaces)
+priv layer DesktopInterfaces(available: bool): raktar_interfaces.Discovery {
+    fn read() -> Vec<raktar_addresses.Interface> fails { raktar_interfaces.DiscoveryError } {
+        if !available { fail .Unavailable }
+        [
+            raktar_addresses.Interface { name: "overlay", ipv4: [.{ address: "100.64.8.9" }], ipv6: ["fd7a:115c:a1e0::1"] },
+            raktar_addresses.Interface { name: "lan", ipv4: [.{ address: "192.168.1.2" }] },
+        ]
+    }
 }
 
-test "Windows address offsets reject out of range and truncated adapter lists" {
-    assert address_index(20, 100, 100, 20)? == 0
-    assert (try address_index(20, 100, 99, 1)) is .Err(.Interfaces)
-    assert (try address_index(20, 100, 101, 20)) is .Err(.Interfaces)
-    assert (try address_index(20, 100, std.u64.MAX, 20)) is .Err(.Interfaces)
+test "shared address records keep the interface order and IPv6 tailnet hints" {
+    provide { DesktopInterfaces(true) } {
+        let rows = read_interfaces()?
+        assert rows.len() == 2 && rows[0].ipv6.len() == 1
+        let binding = raktar_addresses.shell_binding(.Network, rows)
+        let list = reachable(binding, 28173, rows)?
+        assert list.len() == 3
+        assert list[1].address == "http://192.168.1.2:28173"
+        assert list[2].address == "http://100.64.8.9:28173" && list[2].class == .Tailnet
+    }
+}
+
+test "the shell reports an interface failure from the shared reader" {
+    provide { DesktopInterfaces(false) } {
+        assert (try read_interfaces()) is .Err(.Interfaces)
+    }
 }
 
 test "native discovery identifies loopback without advertising it as a network interface" {
@@ -39,5 +42,19 @@ test "native discovery identifies loopback without advertising it as a network i
             }
         }
         assert found
+    }
+}
+
+test "the standalone interface host serves local server discovery without a listener" {
+    provide { InterfaceHost, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, raktar_host.ProcessHost } {
+        let home = std.test.TempDir.with_prefix("shell-discovery")?
+        defer home.close_quiet()
+        let server = local_server(reporting_peer(home.path()))?
+        defer server.dispose()?
+        assert server.discover()?.is_empty()
+        server.port = 28173
+        server.binding = raktar_addresses.Binding { saved: .Network, running: .Network, host: "0.0.0.0" }
+        let addresses = server.discover()?
+        assert !addresses.is_empty() && addresses[0].class == .Loopback
     }
 }

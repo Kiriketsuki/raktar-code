@@ -18,11 +18,14 @@ The server has five seconds to close the listener, workers and database.
 
 ## Report network addresses
 
-Loopback mode reports an empty list.
-For Network mode, supply a filtered list through `AddressLookup`.
-The server reads it at subscription and once after the snapshot.
-The executable reports an empty list until the shell and server share the system interface reader.
-That work follows in Slice 2.
+Loopback mode skips discovery and reports an empty list.
+In Network mode, the server reads the [system interfaces](../raktar_interfaces/interfaces.blood) when a client subscribes to the environment.
+The snapshot lists private IPv4 addresses in system order. The first occurrence of each address determines its class.
+The server reads the interfaces once more after the snapshot. It sends the full list again only if the result changes.
+If a read fails, the server logs a warning and reports an empty list for that read.
+
+The executable provides `raktar_interfaces.Live` and `AddressLookup.Live`.
+Use the same pair with `ServerHost` when you call `raktar_server.run` in your own process.
 
 ## Run the tests
 

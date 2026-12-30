@@ -1,0 +1,146 @@
+namespace raktar_interfaces
+
+priv const ADDRESS_BUFFER: u32 = 15_000
+priv const MAX_ADDRESS_BUFFER: u32 = 16_777_216
+priv const BUFFER_OVERFLOW: u32 = 111
+priv const NO_DATA: u32 = 232
+priv const UNICAST_ONLY: u32 = 14
+priv const MAX_ADAPTER_READS: u64 = 4
+priv const WIN_LOOPBACK: u32 = 24
+priv const WIN_UP: u32 = 1
+priv const WIN_NAME_LIMIT: u64 = 257
+priv const MAC_LIMIT: u64 = 8
+
+// The lengths cover the last field we read in each x64 record.
+priv const ADAPTER_SIZE: u64 = 108
+priv const ADAPTER_NEXT: u64 = 8
+priv const ADAPTER_ID: u64 = 16
+priv const ADAPTER_UNICAST: u64 = 24
+priv const ADAPTER_NAME: u64 = 72
+priv const ADAPTER_MAC: u64 = 80
+priv const ADAPTER_MAC_LENGTH: u64 = 88
+priv const ADAPTER_TYPE: u64 = 100
+priv const ADAPTER_STATUS: u64 = 104
+priv const UNICAST_SIZE: u64 = 28
+priv const UNICAST_ADDRESS: u64 = 16
+priv const UNICAST_LENGTH: u64 = 24
+
+priv service AdapterQuery {
+    fn query(mut data: [u8], mut size: u32) -> u32;
+    fn base(data: [u8]) -> u64;
+}
+
+priv layer SystemAdapterQuery: AdapterQuery needs { AdapterWin } {
+    fn query(mut data: [u8], mut size: u32) -> u32 {
+        AdapterWin.enumerate(0, UNICAST_ONLY, 0, mut data, mut size)
+    }
+
+    // The native list stores pointers into the original allocation.
+    fn base(data: [u8]) -> u64 {
+        if data.is_empty() { return 0 }
+        AdapterWin.locate(data, data[0].to_i32(), 1)
+    }
+}
+
+priv fn address_index(size: u64, base: u64, address: u64, count: u64) -> u64 fails { DiscoveryError } {
+    if address < base || count > size || address - base > size - count { fail .InvalidRecord }
+    address - base
+}
+
+priv fn record_index(data: [u8], base: u64, address: u64, minimum: u64, mut seen: Set<u64>)
+    -> u64 fails { DiscoveryError } {
+    if !seen.insert(address) { fail .InvalidRecord }
+    if seen.len() > MAX_ENTRIES { fail .BufferLimit }
+    let at = address_index(data.len, base, address, minimum)?
+    let length = std.bytes.load_u32_le(data, at).to_u64()
+    if length < minimum || length > data.len - at { fail .InvalidRecord }
+    at
+}
+
+priv fn friendly_name(data: [u8], base: u64, address: u64) -> str fails { DiscoveryError } {
+    if address == 0 { return "" }
+    let offset = address_index(data.len, base, address, 2)?
+    let units: Vec<u16> = []
+    for i in 0u64..WIN_NAME_LIMIT {
+        let at = offset + 2 * i
+        if at + 2 > data.len { fail .InvalidRecord }
+        let unit = std.bytes.load_u16_le(data, at)
+        if unit == 0 { return std.utf16.utf16_to_utf8_lossy(units) }
+        units.push(unit)
+    }
+    fail .InvalidRecord
+}
+
+priv fn adapter_name(data: [u8], base: u64, at: u64) -> str fails { DiscoveryError } {
+    let name = friendly_name(data, base, std.bytes.load_u64_le(data, at + ADAPTER_NAME))?
+    if !name.is_empty() { return name }
+    let id = std.bytes.load_u64_le(data, at + ADAPTER_ID)
+    let start = address_index(data.len, base, id, 1)?
+    let limit = std.num.min(data.len, start + WIN_NAME_LIMIT)
+    for i in start..limit {
+        if data[i] == 0 && i > start { return std.text.from_utf8_lossy(data[start..i]) }
+        if data[i] == 0 { break }
+    }
+    fail .InvalidRecord
+}
+
+priv fn adapter_mac(data: [u8], at: u64) -> Option<str> fails { DiscoveryError } {
+    let length = std.bytes.load_u32_le(data, at + ADAPTER_MAC_LENGTH).to_u64()
+    if length == 0 { return .None }
+    if length > MAC_LIMIT { fail .InvalidRecord }
+    let mac = ""
+    for i in 0u64..length {
+        if i != 0 { mac.push(":") }
+        std.text.push_hex_u64(mut mac, data[at + ADAPTER_MAC + i].to_u64(), 2)
+    }
+    .Some(mac)
+}
+
+priv fn unicast_list(mut row: raktar_addresses.Interface, data: [u8], base: u64, start: u64,
+    internal: bool, mut seen: Set<u64>) fails { DiscoveryError } {
+    let cursor = start
+    while cursor != 0 {
+        let entry = record_index(data, base, cursor, UNICAST_SIZE, mut seen)?
+        let addr = std.bytes.load_u64_le(data, entry + UNICAST_ADDRESS)
+        let size = std.bytes.load_u32_le(data, entry + UNICAST_LENGTH).to_u64()
+        let offset = address_index(data.len, base, addr, size)?
+        add_address(mut row, internal, data[offset..offset + size], WIN_INET6)?
+        cursor = std.bytes.load_u64_le(data, entry + ADAPTER_NEXT)
+    }
+}
+
+priv fn read_adapters(data: [u8], base: u64) -> Vec<raktar_addresses.Interface> fails { DiscoveryError } {
+    if base == 0 { fail .InvalidRecord }
+    let cursor = base
+    let rows: Vec<raktar_addresses.Interface> = []
+    let seen = Set.new<u64>()
+    while cursor != 0 {
+        let at = record_index(data, base, cursor, ADAPTER_SIZE, mut seen)?
+        cursor = std.bytes.load_u64_le(data, at + ADAPTER_NEXT)
+        if std.bytes.load_u32_le(data, at + ADAPTER_STATUS) != WIN_UP { continue }
+        let internal = std.bytes.load_u32_le(data, at + ADAPTER_TYPE) == WIN_LOOPBACK
+        let row = raktar_addresses.Interface { name: adapter_name(data, base, at)?, mac: adapter_mac(data, at)? }
+        let start = std.bytes.load_u64_le(data, at + ADAPTER_UNICAST)
+        unicast_list(mut row, data, base, start, internal, mut seen)?
+        rows.push(move row)
+    }
+    rows
+}
+
+priv fn windows_interfaces() -> Vec<raktar_addresses.Interface> needs { AdapterQuery } fails { DiscoveryError } {
+    let size = ADDRESS_BUFFER
+    for _ in 0u64..MAX_ADAPTER_READS {
+        let bytes: Vec<u8> = []
+        let count = size.to_u64()
+        bytes.resize_u8(count, 0)
+        match AdapterQuery.query(mut bytes[0..count], mut size) {
+            0 => return read_adapters(bytes, AdapterQuery.base(bytes))?,
+            BUFFER_OVERFLOW => {
+                if size.to_u64() <= count || size > MAX_ADDRESS_BUFFER { fail .BufferLimit }
+            },
+            NO_DATA => return [],
+            _ => fail .Unavailable,
+        }
+    }
+    fail .BufferLimit
+}

@@ -23,6 +23,7 @@ priv fn claims_symbol(pattern: str, symbols: Vec<str>) -> bool {
 priv fn adapter_symbols() -> Vec<str> {
     let symbols = crypto_symbols()
     for name in transport_symbols() { symbols.push(name.clone()) }
+    for name in interface_symbols() { symbols.push(name.clone()) }
     symbols
 }
 
@@ -31,7 +32,9 @@ priv fn check_symbol_owner(doc: Document, record: Map<str, u64>, name: str) fail
     let symbols = adapter_symbols()
     for item in elements(doc, at)? {
         // The manifest reader does not decode indentation in block strings.
-        if triple_quote(token(doc, item), 0) || claims_symbol(string_at(doc, item)?, symbols) {
+        if triple_quote(token(doc, item), 0) { fail Violation.ForeignInterface { name: name.clone() } }
+        let symbol = string_at(doc, item)?
+        if claims_symbol(symbol, symbols) && !shared_memory_symbol(name, symbol) {
             fail Violation.ForeignInterface { name: name.clone() }
         }
     }

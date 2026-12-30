@@ -1,0 +1,11 @@
+Package {
+    name: "raktar_interfaces"
+    version: "0.1.0"
+    caps: [.Fs]
+    test_caps: []
+    ffi: Ffi {
+        symbols: ["GetAdaptersAddresses", "memchr", "getifaddrs", "freeifaddrs", "strnlen", "memcpy"]
+        windows: Link { libs: ["iphlpapi"] }
+    }
+    deps: [Dep { name: "raktar_addresses", caps: [] }]
+}

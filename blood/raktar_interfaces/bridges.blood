@@ -1,0 +1,101 @@
+namespace raktar_interfaces
+
+priv const NET_DEVICES: str = "/sys/class/net"
+priv const LOWER_LINK: str = "lower_"
+priv const PORT_LIMIT: u64 = 4096
+
+@derive(Copy)
+priv enum PortLink { Bridge, Lower }
+
+priv fn link_name(name: str) -> bool {
+    !name.is_empty() && name.len() < IF_NAME_LIMIT && name != "." && name != ".."
+        && !name.contains("/") && !name.contains("\0")
+}
+
+// Resolve the class link before a relative device link. The path walker limits
+// link hops. Inspect only directory metadata and link text inside sysfs.
+priv fn sysfs_directory(path: str) -> Option<str> needs { std.sys.Fs } {
+    let walk = std.path.resolve_start_in(.Posix, "", path)
+    loop {
+        let .Some(next) = std.path.resolve_next(mut walk) else { break }
+        if next != "/sys" && !next.starts_with("/sys/") { return .None }
+        let .Ok(entry) = try std.sys.Fs.lstat(next) else { return .None }
+        if entry.kind is .Dir { continue }
+        if !(entry.kind is .Symlink) { return .None }
+        let .Ok(target) = try std.sys.Fs.read_link(next) else { return .None }
+        if (try std.path.resolve_link(mut walk, target, next)).is_err() { return .None }
+    }
+    let dir = std.path.resolve_finish(walk)
+    if dir.starts_with("/sys/") { .Some(dir) } else { .None }
+}
+
+// A link can outlive its target while a port disappears or changes its name.
+// Only queue a device when the link and the network class agree on its identity.
+priv fn add_port(mut pending: Vec<str>, mut seen: Set<str>, name: str, link: str, kind: PortLink)
+    needs { std.sys.Fs } {
+    if seen.len() >= PORT_LIMIT || !link_name(name) { return }
+    let .Some(root) = sysfs_directory("$NET_DEVICES/$name") else { return }
+    if seen.contains(root) { return }
+    let .Some(target) = sysfs_directory(link) else { return }
+    if kind is .Bridge {
+        if target != "$root/brport" { return }
+    } else if target != root { return }
+    if seen.insert(root.clone()) { pending.push(move root) }
+}
+
+// A VLAN or bond can reach hardware through several lower links.
+priv fn reaches_hardware(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(ports) = try std.sys.Fs.list(path) else { return false }
+    let pending: Vec<str> = []
+    let seen = Set.new<str>()
+    for port in ports {
+        if port.kind is .Symlink {
+            add_port(mut pending, mut seen, port.name, "$path/${port.name}", .Bridge)
+        }
+    }
+    while !pending.is_empty() {
+        let .Ok(root) = try pending.pop() else { break }
+        if sysfs_directory("$root/device").is_some() { return true }
+        let .Ok(entries) = try std.sys.Fs.list(root) else { continue }
+        for entry in entries {
+            if entry.kind is .Symlink && entry.name.starts_with(LOWER_LINK) {
+                let lower = entry.name[LOWER_LINK.len()..entry.name.len()].clone()
+                add_port(mut pending, mut seen, lower, "$root/${entry.name}", .Lower)
+            }
+        }
+    }
+    false
+}
+
+priv struct InterfaceRoot {
+    path: str,
+    id: Option<std.sys.FileId>,
+}
+
+priv fn interface_root(entry: str) -> Option<InterfaceRoot> needs { std.sys.Fs } {
+    let .Some(path) = sysfs_directory(entry) else { return .None }
+    let .Ok(info) = try std.sys.Fs.lstat(path) else { return .None }
+    if !(info.kind is .Dir) { return .None }
+    .Some(InterfaceRoot { path, id: info.file_id() })
+}
+
+// Both markers also disappear when the kernel removes a bridge mid-read.
+priv fn missing_ports(entry: str, root: InterfaceRoot, reason: std.sys.IoKind) -> Option<bool> needs { std.sys.Fs } {
+    if !(reason is .NotFound) { return .Some(false) }
+    let .Err(error) = try std.sys.Fs.lstat("${root.path}/bridge") else { return .Some(false) }
+    if !(error.kind is .NotFound) { return .Some(false) }
+    let .Some(current) = interface_root(entry) else { return .Some(false) }
+    if current.path != root.path || current.id != root.id { return .Some(false) }
+    .None
+}
+
+priv fn bridge_port(name: str) -> Option<bool> needs { std.sys.Fs } {
+    if !link_name(name) { return .Some(false) }
+    let entry = "$NET_DEVICES/$name"
+    let .Some(root) = interface_root(entry) else { return .Some(false) }
+    let path = "${root.path}/brif"
+    match try std.sys.Fs.lstat(path) {
+        .Ok(info) => .Some(info.kind is .Dir && reaches_hardware(path)),
+        .Err(error) => missing_ports(entry, root, error.kind),
+    }
+}

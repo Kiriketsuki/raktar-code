@@ -1,109 +1,17 @@
 namespace raktar_shell
 
-priv const INET4: u16 = 2
-priv const LINUX_INET6: u16 = 10
-priv const WIN_INET6: u16 = 23
-priv const IPV4_END: u64 = 8
-priv const IPV6_END: u64 = 24
-priv const IPV4_OFFSET: u64 = 4
-priv const IPV6_OFFSET: u64 = 8
-priv const MAX_ENTRIES: u64 = 65_536
+pub bundle InterfaceHost = { std.sys.SystemFs, raktar_interfaces.Live }
 
-@target(os: "windows")
-priv shareable extern service AdapterWin {
-    fn enumerate(family: u32, flags: u32, reserved: u64, @ptr mut list: [u8], mut size: u32) -> u32 = "GetAdaptersAddresses";
-    fn locate(@ptr data: [u8], byte: i32, count: u64) -> u64 = "memchr";
+priv fn read_interfaces() -> Vec<raktar_addresses.Interface> needs { raktar_interfaces.Discovery } fails { ShellError } {
+    try { raktar_interfaces.Discovery.read()? } catch { _ => fail ShellError.Interfaces }
 }
-
-@target(os: "linux")
-priv shareable extern service AdapterLinux {
-    fn enumerate(mut first: u64) -> i32 = "getifaddrs";
-    fn release(first: u64) = "freeifaddrs";
-    fn length(name: u64, max: u64) -> u64 = "strnlen";
-    fn copy(@ptr mut bytes: [u8], address: u64, count: u64) -> u64 = "memcpy";
-}
-
-pub bundle InterfaceHost = { AdapterWin, AdapterLinux }
 
 pub fn local_interfaces() -> Vec<raktar_addresses.Interface> needs { InterfaceHost } fails { ShellError } {
-    if std.os.target() is .Windows { windows_interfaces()? } else { linux_interfaces()? }
+    read_interfaces()?
 }
 
 pub fn LocalServer.discover(server: LocalServer) -> Vec<raktar_addresses.ReachableAddress>
     needs { InterfaceHost } fails { ShellError } {
     if server.binding.running == .Loopback { return [] }
     reachable(server.binding, server.port, local_interfaces()?)?
-}
-
-priv fn address_row(mut rows: Vec<raktar_addresses.Interface>, name: str) -> u64 {
-    for index in 0u64..rows.len() {
-        if rows[index].name == name { return index }
-    }
-    rows.push(raktar_addresses.Interface { name: name.clone() })
-    rows.len() - 1
-}
-
-priv fn add_address(mut rows: Vec<raktar_addresses.Interface>, name: str, internal: bool, address: [u8])
-    fails { ShellError } {
-    if address.len < 2 || name.len() == 0 { fail .Interfaces }
-    let family = std.bytes.load_u16_le(address, 0)
-    if family == INET4 {
-        if address.len < IPV4_END { fail .Interfaces }
-        let bytes: [u8; 4] = [0; 4]
-        for i in 0u64..4 { bytes[i] = address[IPV4_OFFSET + i] }
-        let ip = std.sys.Ipv4Addr.from_octets(bytes)
-        let row = address_row(mut rows, name)
-        rows[row].ipv4.push(raktar_addresses.Ipv4 { address: "$ip", internal })
-    } else if family == LINUX_INET6 || family == WIN_INET6 {
-        if address.len < IPV6_END { fail .Interfaces }
-        let bytes: [u8; 16] = [0; 16]
-        for i in 0u64..16 { bytes[i] = address[IPV6_OFFSET + i] }
-        let ip = std.sys.Ipv6Addr.from_octets(bytes)
-        let row = address_row(mut rows, name)
-        rows[row].ipv6.push("$ip")
-    }
-}
-
-priv const IF_NAME_LIMIT: u64 = 16
-priv const IF_UP: u32 = 1
-priv const IF_LOOPBACK: u32 = 8
-priv const IF_HEADER: u64 = 32
-priv const IF_NAME: u64 = 8
-priv const IF_FLAGS: u64 = 16
-priv const IF_ADDRESS: u64 = 24
-
-// Linux x64 returns a list that stays valid until freeifaddrs.
-priv fn copy_native(pointer: u64, size: u64) -> Vec<u8> needs { AdapterLinux } fails { ShellError } {
-    if pointer == 0 || size == 0 || size > IF_HEADER { fail .Interfaces }
-    let data: Vec<u8> = []
-    data.resize_u8(size, 0)
-    if AdapterLinux.copy(mut data[0..size], pointer, size) == 0 { fail .Interfaces }
-    data
-}
-
-priv fn linux_interfaces() -> Vec<raktar_addresses.Interface> needs { AdapterLinux } fails { ShellError } {
-    let head = 0u64
-    if AdapterLinux.enumerate(mut head) != 0 { fail .Interfaces }
-    if head == 0 { return [] }
-    defer AdapterLinux.release(head)
-    let cursor = head
-    let rows: Vec<raktar_addresses.Interface> = []
-    for _ in 0u64..MAX_ENTRIES {
-        if cursor == 0 { return rows }
-        let entry = copy_native(cursor, IF_HEADER)?
-        cursor = std.bytes.load_u64_le(entry, 0)
-        let flags = std.bytes.load_u32_le(entry, IF_FLAGS)
-        let addr = std.bytes.load_u64_le(entry, IF_ADDRESS)
-        if addr == 0 || flags & IF_UP == 0 { continue }
-        let family = std.bytes.load_u16_le(copy_native(addr, 2)?, 0)
-        if family != INET4 && family != LINUX_INET6 { continue }
-        let name_ptr = std.bytes.load_u64_le(entry, IF_NAME)
-        if name_ptr == 0 { continue }
-        let size = AdapterLinux.length(name_ptr, IF_NAME_LIMIT)
-        if size == 0 || size == IF_NAME_LIMIT { continue }
-        let name = std.text.from_utf8_lossy(copy_native(name_ptr, size)?)
-        let data = copy_native(addr, if family == INET4 { IPV4_END } else { IPV6_END })?
-        add_address(mut rows, name, flags & IF_LOOPBACK != 0, data)?
-    }
-    fail .Interfaces
 }

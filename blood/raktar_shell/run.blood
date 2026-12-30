@@ -3,7 +3,7 @@ namespace raktar_shell
 // The app wires one desktop bundle without importing the host or native services.
 pub bundle ShellHost = {
     ActivationHost, std.sys.SystemEnv, std.sys.Random.Live, raktar_host.ProcessHost,
-    InterfaceHost, PreferenceHost, DesktopHost, WindowWin, Xcb, ui.WindowHost,
+    raktar_interfaces.Live, PreferenceHost, DesktopHost, WindowNative, ui.WindowHost,
 }
 
 priv const QUIT_POLL_NS: u64 = 5_000_000
@@ -63,7 +63,7 @@ priv fn record_event(mut writer: LogSink, event: ShellEvent, binding: raktar_add
 }
 
 pub fn LocalServer.launch(mut server: LocalServer, mut writer: LogSink) -> ShellEvent
-    needs { raktar_launch.Crypto, std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
+    needs { raktar_launch.Crypto, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
     fails { ShellError } {
     // If enumeration fails, treat every external interface as unavailable for this launch.
     let interfaces: Vec<raktar_addresses.Interface> = []
@@ -74,7 +74,7 @@ pub fn LocalServer.launch(mut server: LocalServer, mut writer: LogSink) -> Shell
 }
 
 pub fn LocalServer.advance(mut server: LocalServer, mut writer: LogSink) -> ShellEvent
-    needs { raktar_launch.Crypto, std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
+    needs { raktar_launch.Crypto, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
     fails { ShellError } {
     let event = server.poll(mut writer)?
     if event is .Rescan { return server.launch(mut writer)? }

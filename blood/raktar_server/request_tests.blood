@@ -111,15 +111,16 @@ test "07 E9 E10 a project refusal tells the desktop how to choose a workspace" {
 }
 
 test "01 B35 B37 and 18 B14 all loopback bind names omit network addresses" {
-    provide { ServerHost, ChangingAddresses } {
+    provide { ServerHost, ChangingInterfaces, AddressLookup.Live } {
         let dir = std.test.TempDir.new()?
         defer dir.close()?
         let launch = raktar_runtime.decode_start(options(dir.path()), .None)?
-        for host in ["127.0.0.1", "127.0.1.1", "127.255.255.255", "127.0.0.0", "::1", "localhost", "LOCALHOST"] {
+        for host in ["127.0.0.1", "127.0.1.1", "127.255.255.255", "127.0.0.0", "::1", "[::1]", "localhost", "LOCALHOST"] {
             launch.bind_host = host.clone()
             assert addresses(launch).is_empty()
         }
         launch.bind_host = "10.0.0.2"
-        assert addresses(launch).len() == 1
+        let rows = addresses(launch)
+        assert rows.len() == 2 && rows[0].address == "http://10.0.0.1:28173/"
     }
 }

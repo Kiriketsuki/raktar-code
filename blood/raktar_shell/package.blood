@@ -5,7 +5,7 @@ Package {
     test_caps: []
     ffi: Ffi {
         symbols: [
-            "GetAdaptersAddresses", "memchr", "getifaddrs", "freeifaddrs", "strnlen", "memcpy",
+            "memcpy",
             "ConvertStringSecurityDescriptorToSecurityDescriptorW", "LocalFree", "CreateNamedPipeW",
             "ConnectNamedPipe", "DisconnectNamedPipe", "CreateFileW", "SetNamedPipeHandleState",
             "GetNamedPipeServerProcessId", "AllowSetForegroundWindow", "ReadFile", "WriteFile",
@@ -24,11 +24,12 @@ Package {
             "xcb_send_event_checked", "xcb_request_check", "xcb_randr_get_monitors",
             "xcb_randr_get_monitors_reply", "free",
         ]
-        windows: Link { libs: ["iphlpapi", "kernel32", "advapi32", "user32", "shell32", "shcore"] }
+        windows: Link { libs: ["kernel32", "advapi32", "user32", "shell32", "shcore"] }
         linux: Link { libs: ["xcb", "xcb-randr"] }
     }
     deps: [
         Dep { name: "raktar_addresses" }
+        Dep { name: "raktar_interfaces", caps: [.Fs], allow_ffi: true }
         Dep { name: "raktar_crypto", allow_ffi: true }
         Dep { name: "raktar_device", caps: [.Fs, .Random, .Process], allow_ffi: true }
         Dep { name: "raktar_launch", allow_ffi: true }

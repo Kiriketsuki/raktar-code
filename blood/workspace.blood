@@ -4,7 +4,7 @@ Workspace {
         "raktar_tool_helper",
         "capture", "group_signal", "windows_host", "raktar_addresses", "raktar_wire", "raktar_crypto", "raktar_provider_acp",
         "raktar_fake_agent", "raktar_messages", "raktar_core", "raktar_store", "raktar_tool_keys", "raktar_sessions",
-        "raktar_host", "raktar_paths", "raktar_transport", "raktar_launch", "raktar_queries", "raktar_tools",
+        "raktar_host", "raktar_paths", "raktar_interfaces", "raktar_transport", "raktar_launch", "raktar_queries", "raktar_tools",
         "raktar_runtime",
         "raktar_files", "raktar_device", "raktar_client", "raktar_view",
         "raktar_ui_base", "raktar_shell", "raktar_ui_welcome", "raktar_ui_sidebar", "raktar_ui_requests",

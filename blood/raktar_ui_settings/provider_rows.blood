@@ -85,8 +85,15 @@ priv fn variable_error(form: ProviderForm) -> Option<str> {
     // A queued sibling can own the list ticket while an earlier refusal still belongs to another row.
     let messages: Vec<str> = []
     if form.lists.variable_failure is .Some(last) { messages.push(last.clone()) }
+    for failure in form.refused_removals {
+        if !messages.contains(failure.reason) { messages.push(failure.reason.clone()) }
+    }
     for row in form.variables {
+        for note in row.reasons {
+            if !messages.contains(note.reason) { messages.push(note.reason.clone()) }
+        }
         let .Some(reason) = refusal_reason(row) else { continue }
+        if !row.reasons.is_empty() && reason != PRIVATE_REFUSAL { continue }
         if !messages.contains(reason) { messages.push(reason.clone()) }
     }
     if messages.is_empty() { return .None }

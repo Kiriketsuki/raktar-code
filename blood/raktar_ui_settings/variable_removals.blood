@@ -1,0 +1,55 @@
+namespace raktar_ui_settings
+
+// Removed rows have no field draft to hold a refusal. A later save can repeat the same deletion.
+priv struct RefusedRemoval {
+    id: u64,
+    ticket: u64,
+    reason: str,
+}
+
+priv fn refused_removal(form: ProviderForm, id: u64) -> bool {
+    for failure in form.refused_removals {
+        if failure.id == id { return true }
+    }
+    false
+}
+
+priv fn refuse_removals(mut form: ProviderForm, sent: SentRows, reason: str) {
+    for id in sent.removed {
+        if !form.removed_variables.contains(id) { continue }
+        if !refused_removal(form, id) {
+            form.refused_removals.push(RefusedRemoval { id, ticket: sent.ticket, reason: reason.clone() })
+            continue
+        }
+        // The original request can fail after a later request that included its removal.
+        for failure in mut form.refused_removals {
+            if failure.id == id && sent.ticket < failure.ticket {
+                failure.ticket = sent.ticket
+                failure.reason = reason.clone()
+            }
+        }
+    }
+}
+
+priv fn retain_removal_errors(mut form: ProviderForm) {
+    if form.refused_removals.is_empty() { return }
+    let retained: Vec<RefusedRemoval> = []
+    let resolved = NO_WRITE
+    for failure in form.refused_removals {
+        if form.removed_variables.contains(failure.id) { retained.push(failure.clone()) }
+        else if failure.ticket == form.variable_failure_ticket { resolved = failure.ticket }
+    }
+    form.refused_removals = move retained
+    clear_variable_error(mut form, resolved)
+}
+
+priv fn confirm_removals(mut form: ProviderForm, sent: SentRows) {
+    if sent.removed.is_empty() { return }
+    // A newer removal can still await a valid name when this reply arrives.
+    let remaining: Vec<u64> = []
+    for id in form.removed_variables {
+        if !sent.removed.contains(id) { remaining.push(id) }
+    }
+    form.removed_variables = move remaining
+    retain_removal_errors(mut form)
+}

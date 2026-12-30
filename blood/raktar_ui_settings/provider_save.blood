@@ -205,6 +205,7 @@ priv fn blocked_changes(mut s: Settings) -> bool {
         else if canceled { release_refusal(mut s.form, i) }
     }
     for id in s.form.removed_variables {
+        if refused_removal(s.form, id) { continue }
         if variable_delta(s, index, view, id, .None).presence { return true }
     }
     changed

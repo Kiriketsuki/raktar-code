@@ -149,6 +149,7 @@ pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
             let profile = s.profiles[now]
             s.form.removed_arguments = current_removals(s.form.removed_arguments, profile.arguments, s.revision)
             s.form.removed_variables = current_removals(s.form.removed_variables, profile.variables, s.revision)
+            retain_removal_errors(mut s.form)
             reconcile_form(mut s, now)
             release_finished_replacements(mut s)
             return

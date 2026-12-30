@@ -67,7 +67,8 @@ The screen assigns each row a local ID and tracks the server revision for each s
 It matches arguments by value and launch position. A removal keeps the identity of each remaining argument.
 An earlier save can update an unchanged row. It cannot replace a later change to that row.
 New rows stay visible while the user edits another row.
-Each row keeps its refusal reason when another row saves first.
+Each refused field keeps its reason while another request waits for a reply.
+If that request saves the same edit, the warning clears.
 If you undo a refused edit, only its warning clears.
 Leaving Providers clears the draft and its warnings.
 
@@ -77,7 +78,8 @@ While you correct a name, the form keeps the latest server value unless you edit
 If the server locks or removes the corrected name, press Enter or Tab to save the waiting changes.
 Clicking another field also saves them.
 If you undo all waiting changes, the form sends no request.
-Restoring a name does not repeat a removal that already awaits a reply.
+Restoring a name does not repeat a pending or refused removal.
+The form keeps the removal warning until a save confirms the deletion or you leave Providers.
 
 If the server refuses a name, plain value or Sensitive change, the form keeps that edit for retry.
 The other fields still receive server updates.
@@ -135,6 +137,7 @@ If both saves fail, the form keeps your plain text and the reason for the second
 
 The first private reply preserves this switch and your next plain edit.
 If you clear the plain field, the form saves an empty string even when the switch awaits a reply.
+If you then turn Sensitive on, earlier replies leave the field empty and sensitive.
 The screen never reveals the old stored value.
 
 When the catalog or profile changes, call `observe` with a complete list of server snapshots.
@@ -160,7 +163,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 647 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 667 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

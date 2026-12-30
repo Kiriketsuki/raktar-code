@@ -1,0 +1,109 @@
+namespace raktar_ui_settings
+
+priv fn dismiss_save_reason(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, reason: str) {
+    let notices = app.screen.notices()
+    assert notices.len() == 1 && notices[0].message == reason
+    assert speaks(scene, app, "variable-error", reason)
+    dispatch(mut app, .Notice(.Dismiss(notices[0].id.clone())))
+    redraw(mut scene, mut app)
+    assert app.screen.notices().is_empty() && speaks(scene, app, "variable-error", reason)
+}
+
+priv fn sensitive_empty(scene: ui.Scene<SettingsEvent>, app: Fixture) {
+    masked_first(scene, app)
+    let item = app.screen.form.lists.variables[0]
+    assert item.sensitive && !item.redacted && item.value.is_empty()
+    assert display_field(app.screen, .Value(0)).value.is_empty()
+    assert speaks(scene, app, "value-0", "Sensitive value 1") && !speaks(scene, app, "value-0", "Stored")
+    assert speaks(scene, app, "sensitive-0", "Sensitive") && !speaks(scene, app, "sensitive-0", "dimmed")
+    assert !speaks(scene, app, "name-0", "first-private")
+    if !id_of(app, "variable-error").is_none() { assert !speaks(scene, app, "variable-error", "first-private") }
+}
+
+priv fn queue_cleared_switch(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, stored: bool, early: bool) {
+    switch_first_plain(mut scene, mut app, stored, false)
+    submit_field(mut scene, mut app, "value-0", "")
+    plain_first_field(scene, app, "")
+    set_maple_flag(mut scene, mut app, 0)
+    assert app.sent.len() == 1 && app.screen.deferred.len() == 3
+    sensitive_empty(scene, app)
+    let reversal = app.screen.deferred[2].ticket
+    if early {
+        echo_first_private(mut scene, mut app)
+        sensitive_empty(scene, app)
+    }
+    finish(mut scene, mut app, 0, .Saved)
+    first_plain_request(app, 1, "first-private")
+    sensitive_empty(scene, app)
+    assert app.screen.form.variables[0].field_tickets.sensitive == reversal
+    if !early {
+        echo_first_private(mut scene, mut app)
+        sensitive_empty(scene, app)
+    }
+    finish(mut scene, mut app, 1, .Saved)
+    first_plain_request(app, 2, "")
+    assert app.screen.deferred.len() == 1 && app.screen.deferred[0].ticket == reversal
+    assert app.screen.form.variables[0].field_tickets.sensitive == reversal
+    assert id_of(app, "variable-error").is_none() && app.screen.notices().is_empty()
+    sensitive_empty(scene, app)
+}
+
+priv fn reply_to_empty(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, at: u64, saved: bool, reason: str) {
+    if saved { finish(mut scene, mut app, at, .Saved) }
+    else {
+        finish(mut scene, mut app, at, .Failed(reason.clone()))
+        sensitive_empty(scene, app)
+        dismiss_save_reason(mut scene, mut app, reason)
+    }
+    sensitive_empty(scene, app)
+    assert id_of(app, "variable-error").is_none() == saved
+}
+
+priv fn cleared_switch(stored: bool, early: bool, plain: bool, flag: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    queue_cleared_switch(mut scene, mut app, stored, early)
+    let reversal = app.screen.deferred[0].ticket
+    reply_to_empty(mut scene, mut app, 2, plain, "Clear refused.")
+    private_first_request(app, 3, "")
+    assert app.sent[3].ticket == reversal && app.screen.deferred.is_empty()
+    reply_to_empty(mut scene, mut app, 3, flag, "Flag refused.")
+    assert app.sent.len() == 4 && app.screen.notices().is_empty()
+    if flag {
+        reopened_reversal(mut scene, mut app, .Window, false)
+    } else {
+        assert app.screen.form.variables[0].failed_fields.sensitive == reversal
+        revisit(mut scene, mut app, .Window)
+        assert id_of(app, "variable-error").is_none()
+        let text = if plain { "" } else { "first-private" }
+        plain_first_field(scene, app, text)
+    }
+}
+
+priv fn cleared_switch_layouts(stored: bool, flag: bool) {
+    for early in [false, true] {
+        for plain in [false, true] {
+            cleared_switch(stored, early, plain, flag, false)
+            cleared_switch(stored, early, plain, flag, true)
+        }
+    }
+}
+
+test "a first private reply cannot expose an earlier plain value when the empty reversal fails" {
+    cleared_switch_layouts(false, false)
+}
+
+test "a first private reply keeps the field empty until Sensitive succeeds" {
+    cleared_switch_layouts(false, true)
+}
+
+test "a stored replacement stays empty and sensitive after either refusal of its clear" {
+    cleared_switch_layouts(true, false)
+}
+
+test "a stored replacement keeps the empty reversal through a private echo and both replies" {
+    cleared_switch_layouts(true, true)
+}

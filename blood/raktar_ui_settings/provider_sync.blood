@@ -51,6 +51,13 @@ priv fn reconcile_form(mut s: Settings, index: u64) {
     }
 }
 
+// A later request can own the list before the reply that resolves this error arrives.
+priv fn clear_variable_error(mut form: ProviderForm, ticket: u64) {
+    if ticket == NO_WRITE || form.variable_failure_ticket != ticket { return }
+    form.variable_failure_ticket = NO_WRITE
+    form.lists = form.lists.saved(.Variables, .None)
+}
+
 priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Option<str>) {
     let args = save.arguments.ticket
     let vars = save.variables.ticket
@@ -58,16 +65,14 @@ priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Optio
         form.lists = form.lists.saved(.Arguments, error)
         if error is .None { form.removed_arguments.clear() }
     }
-    if vars != NO_WRITE && form.variable_ticket == vars && (error is .None || save.part == .Variables) {
+    if vars == NO_WRITE { return }
+    if error is .Some(reason) {
+        if save.part != .Variables { return }
+        refuse_removals(mut form, save.variables, reason)
+    } else { confirm_removals(mut form, save.variables) }
+    if form.variable_ticket == vars {
+        form.variable_failure_ticket = if error is .Some(_) { vars } else { NO_WRITE }
         form.lists = form.lists.saved(.Variables, error)
-        if error is .None {
-            // A later removal can still await a valid name when this reply arrives.
-            let remaining: Vec<u64> = []
-            for id in form.removed_variables {
-                if !save.variables.removed.contains(id) { remaining.push(id) }
-            }
-            form.removed_variables = move remaining
-        }
     }
 }
 
@@ -97,7 +102,7 @@ priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, resul
         if same { confirm_variable_fields(mut s.form, save) }
     }
     if same && latest && error is .Some(message) && save.part == .Variables {
-        failed_variable_fields(mut s.form, call.ticket, save, message)
+        failed_variable_fields(mut s, call.ticket, save, message)
     }
     if same && !save.private_rows.is_empty() {
         finish_replacements(mut s.form, call.ticket, result is .Saved, s.servers[i].agent, s.profiles[i])

@@ -8,6 +8,11 @@ priv struct FieldTickets {
     sensitive: u64 = NO_WRITE,
 }
 
+priv struct FieldReason {
+    ticket: u64,
+    reason: str,
+}
+
 @derive(Copy)
 priv struct VariableEdit {
     fields: FieldTickets = FieldTickets {},
@@ -66,7 +71,26 @@ priv fn refusal_reason(row: RowDraft) -> Option<str> {
     }
 }
 
+priv fn owns_field(fields: FieldTickets, ticket: u64) -> bool {
+    ticket != NO_WRITE && (fields.name == ticket || fields.value == ticket || fields.sensitive == ticket)
+}
+
+// A second request can carry a field from the first. Keep each original reason until its field resolves.
+priv fn retain_field_reasons(mut form: ProviderForm, i: u64) {
+    let row = form.variables[i]
+    if row.reasons.is_empty() { return }
+    let live: Vec<FieldReason> = []
+    let resolved = NO_WRITE
+    for note in row.reasons {
+        if owns_field(row.failed_fields, note.ticket) { live.push(note.clone()) }
+        else if form.variable_failure_ticket == note.ticket { resolved = note.ticket }
+    }
+    form.variables[i].reasons = move live
+    clear_variable_error(mut form, resolved)
+}
+
 priv fn release_refusal(mut form: ProviderForm, i: u64) {
+    retain_field_reasons(mut form, i)
     let row = form.variables[i]
     if has_field_tickets(row.failed_fields) {
         if row.failed_fields.sensitive == NO_WRITE && !form.lists.variables[i].sensitive &&
@@ -76,40 +100,71 @@ priv fn release_refusal(mut form: ProviderForm, i: u64) {
         }
         return
     }
-    let .Some(reason) = refusal_reason(row) else { return }
-    if form.lists.variable_failure is .Some(last) && last == reason {
-        form.lists = form.lists.saved(.Variables, .None)
-    }
+    if row.refusal is .None { return }
+    let ticket = row.ticket
     form.variables[i].refusal = .None
+    clear_variable_error(mut form, ticket)
 }
 
-priv fn failed_variable_fields(mut form: ProviderForm, ticket: u64, save: ProviderSave, message: str) {
+priv fn matching_fields(form: ProviderForm, i: u64, ticket: u64, fields: FieldTickets,
+    attempt: raktar_view.VariableField) -> FieldTickets {
+    let row = form.variables[i]
+    let current = form.lists.variables[i]
+    let active = row.field_tickets
+    let name = current.name == attempt.name
+    let flag = current.sensitive == attempt.sensitive
+    // A private submission has no text here. Only an earlier plain draft can still belong to this retry.
+    let plain = !attempt.redacted && current.value == attempt.value
+    let masked = attempt.sensitive && current.sensitive && locked_ticket(row) == ticket &&
+        row.failed_fields.value != NO_WRITE
+    FieldTickets {
+        name: refused_ticket(name, fields.name, active.name),
+        value: refused_ticket(plain || masked, fields.value, active.value),
+        sensitive: refused_ticket(flag, fields.sensitive, active.sensitive),
+    }
+}
+
+priv fn outstanding_variable(s: Settings, ticket: u64) -> bool {
+    for call in s.pending {
+        if call.ticket == ticket && same_visit(s, call) { return true }
+    }
+    for item in s.deferred {
+        if item.ticket == ticket && item.visit == s.visit && item.target == s.form.target { return true }
+    }
+    false
+}
+
+priv fn failed_variable_fields(mut s: Settings, ticket: u64, save: ProviderSave, message: str) {
     for (id, edit) in save.variable_edits {
         if save.held.contains(id) { continue }
-        let .Some(i) = draft_index(form.variables, id) else { continue }
-        let row = form.variables[i]
-        if row.ticket != ticket { continue }
+        let .Some(i) = draft_index(s.form.variables, id) else { continue }
         let .Some(sent) = submitted_index(save.variables.ids, id) else { continue }
-        let attempt = save.lists.variables[sent]
-        let current = form.lists.variables[i]
-        let active = row.field_tickets
-        let fields = edit.fields
-        let name = current.name == attempt.name
-        let flag = current.sensitive == attempt.sensitive
-        // A private submission has no text here. Only an earlier plain draft can still belong to this retry.
-        let plain = !attempt.redacted && current.value == attempt.value
-        let masked = attempt.sensitive && current.sensitive && locked_ticket(row) == ticket &&
-            row.failed_fields.value != NO_WRITE
-        let failed = FieldTickets {
-            name: refused_ticket(name, fields.name, active.name),
-            value: refused_ticket(plain || masked, fields.value, active.value),
-            sensitive: refused_ticket(flag, fields.sensitive, active.sensitive),
+        let row = s.form.variables[i]
+        let failed = matching_fields(s.form, i, ticket, edit.fields, save.lists.variables[sent])
+        let latest = row.ticket == ticket
+        let owns = owns_field(failed, ticket)
+        if !latest && !owns { continue }
+        let retrying = !latest && outstanding_variable(s, row.ticket)
+        let unreported = row.refusal is .None
+        let held = row.refusal is .Held(_)
+        if latest {
+            s.form.variables[i].field_tickets = failed
+            s.form.variables[i].failed_fields = failed
+        } else {
+            // The older reply can reject only fields it submitted. Other fields still await their own replies.
+            if failed.name == ticket { s.form.variables[i].failed_fields.name = ticket }
+            if failed.value == ticket { s.form.variables[i].failed_fields.value = ticket }
+            if failed.sensitive == ticket { s.form.variables[i].failed_fields.sensitive = ticket }
         }
-        form.variables[i].retrying = false
-        form.variables[i].field_tickets = failed
-        form.variables[i].failed_fields = failed
-        if failed.sensitive != NO_WRITE { form.variables[i].refusal = .Held(message.clone()) }
-        else if has_field_tickets(failed) { form.variables[i].refusal = .Carried(message.clone()) }
+        s.form.variables[i].retrying = retrying
+        retain_field_reasons(mut s.form, i)
+        if owns { s.form.variables[i].reasons.push(FieldReason { ticket, reason: message.clone() }) }
+        if !latest && held { continue }
+        if s.form.variables[i].failed_fields.sensitive != NO_WRITE {
+            s.form.variables[i].refusal = .Held(message.clone())
+        } else if (latest || unreported) && has_field_tickets(failed) {
+            s.form.variables[i].refusal = .Carried(message.clone())
+        }
     }
 }
 
@@ -154,5 +209,6 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
         }
         // An older name confirmation cannot resolve a later private refusal.
         if carried || (confirmed_flag && (latest || refused_flag)) { release_refusal(mut form, i) }
+        else { retain_field_reasons(mut form, i) }
     }
 }

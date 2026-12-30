@@ -28,6 +28,7 @@ priv struct RowDraft {
     refusal: RowRefusal = .None,
     field_tickets: FieldTickets = FieldTickets {},
     failed_fields: FieldTickets = FieldTickets {},
+    reasons: Vec<FieldReason> = [],
     retrying: bool = false,
 }
 

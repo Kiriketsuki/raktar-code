@@ -134,6 +134,8 @@ priv fn check_empty_cap_effects(mut store: CompilerStore)
     assert_case(ext_res.resolved is .Some(.Ok(())), "unused foreign service", "expected clean compiler report")
 }
 
+const COMPILER_DRIVER_CASES: u64 = 30
+
 @timeout(secs: 180)
 test "the compiler fixture driver checks capabilities effects types and declarations" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
@@ -145,6 +147,7 @@ test "the compiler fixture driver checks capabilities effects types and declarat
             check_empty_cap_effects(mut store)?
             check_type_scope_fixtures(mut store)?
             check_declaration_fixtures(mut store)?
+            assert store.cases == COMPILER_DRIVER_CASES
         }?
     }
 }

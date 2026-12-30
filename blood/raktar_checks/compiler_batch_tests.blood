@@ -82,6 +82,16 @@ test "every forbidden effect remains a distinct caller target" {
     let names = ["std.perf.now_ns", "std.dbg", "std.sync.Atomic", "std.sync.Mutex", "std.sync.Shared"]
     assert targets.len() == names.len()
     for name in names { assert targets.lookup(name) is .Some(.Effect) }
+    let sample: Map<str, Target> = Map.new()
+    sample.insert("raktar_core.tick", .Member("raktar_core"))
+    let budget = caller_budget(WINDOWS_PROGRAM)?
+    let .Some(merged) = with_effects(sample, budget) else {
+        std.r#test.fail_msg("Expected effect targets to fit in a small batch.")
+        return
+    }
+    assert merged.len() == names.len() + 1
+    assert merged.lookup("raktar_core.tick") is .Some(.Member("raktar_core"))
+    assert with_effects(sample, batch_bytes(targets)) is .None
 }
 
 test "a repeated test name or a missing member fails the symbol report" {

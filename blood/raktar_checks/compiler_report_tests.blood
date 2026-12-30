@@ -210,6 +210,33 @@ priv fn shard_indices(count: u64, part: CompilerPart) -> Vec<u64> {
     indices
 }
 
+priv fn copy_target(target: Target) -> Target {
+    match target {
+        .Effect => .Effect,
+        .Member(name) => .Member(name.clone()),
+    }
+}
+
+priv fn batch_bytes(targets: Map<str, Target>) -> u64 {
+    let bytes: u64 = 0
+    for name in targets.keys() { bytes += std.sys.win_quote_arg(name).len() + 1 }
+    bytes
+}
+
+priv fn with_effects(targets: Map<str, Target>, budget: u64) -> Option<Map<str, Target>> {
+    let effects = effect_targets()
+    if batch_bytes(targets) + batch_bytes(effects) > budget { return .None }
+    let merged: Map<str, Target> = Map.new()
+    for name in targets.keys() {
+        if effects.contains(name) { return .None }
+        if targets.lookup(name) is .Some(target) {
+            merged.insert(name.clone(), copy_target(target))
+        }
+    }
+    for name in effects.keys() { merged.insert(name.clone(), .Effect) }
+    .Some(merged)
+}
+
 priv fn check_callers(base: str, root: str, packages: Vec<PackageInfo>, targets: Map<str, Target>)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation, std.sys.IoError } {
     let output = run_compiler(base, root, caller_args(targets))?
@@ -217,8 +244,10 @@ priv fn check_callers(base: str, root: str, packages: Vec<PackageInfo>, targets:
 }
 
 // The dependency map omits tests. The caller kind separates tests from helpers in the same file.
-priv fn check_symbols(base: str, root: str, packages: Vec<PackageInfo>, members: Vec<str>, part: CompilerPart)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation, std.sys.IoError } {
+priv fn check_symbols(
+    base: str, root: str, packages: Vec<PackageInfo>, members: Vec<str>, part: CompilerPart,
+    include_effects: bool,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation, std.sys.IoError } {
     let args: Vec<str> = ["map", "--names", "--json"]
     for member in members {
         args.push("--in")
@@ -226,23 +255,40 @@ priv fn check_symbols(base: str, root: str, packages: Vec<PackageInfo>, members:
     }
     let output = run_compiler(base, root, args)?
     let symbols = workspace_symbols(report_text(SYMBOLS, output)?, members)?
-    let batches = caller_batches(symbols, caller_budget(compiler_path()?)?)?
-    for index in shard_indices(batches.len(), part) {
-        check_callers(base, root, packages, batches[index])?
+    let budget = caller_budget(compiler_path()?)?
+    let batches = caller_batches(symbols, budget)?
+    let selected = shard_indices(batches.len(), part)
+    let effects_checked = !include_effects
+    for pos in 0..selected.len() {
+        let batch = batches[selected[pos]]
+        if !effects_checked && pos + 1 == selected.len() {
+            if with_effects(batch, budget) is .Some(merged) {
+                check_callers(base, root, packages, merged)?
+                effects_checked = true
+                continue
+            }
+        }
+        check_callers(base, root, packages, batch)?
     }
+    if !effects_checked { check_callers(base, root, packages, effect_targets())? }
 }
 
-priv fn inspect_resolved(base: str, root: str, part: CompilerPart = .Fixture)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation } {
+priv fn inspect_resolved(
+    base: str, root: str, part: CompilerPart = .Fixture, include_deps: bool = false,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Violation } {
     try {
         let members = workspace_members(read_document("$root/workspace.blood")?)?
         let packages = load_packages(root, members)?
-        if !(part is .Callers(_)) {
+        let check_deps = include_deps || !(part is .Callers(_))
+        if check_deps {
             let deps = run_compiler(base, root, ["map", "--deps", "--json", "--limit", EDGE_LIMIT])?
             resolved_edges(packages, report_text(DEPENDENCIES, deps)?)?
-            check_callers(base, root, packages, effect_targets())?
         }
-        if !(part is .Dependencies) { check_symbols(base, root, packages, members, part)? }
+        if part is .Dependencies {
+            check_callers(base, root, packages, effect_targets())?
+            return
+        }
+        check_symbols(base, root, packages, members, part, check_deps)?
     } catch {
         std.sys.IoError { kind, path } => fail Violation.Io { error: std.sys.IoError { kind, path } },
         error => fail error,

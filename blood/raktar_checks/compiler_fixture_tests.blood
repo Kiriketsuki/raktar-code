@@ -3,11 +3,11 @@ namespace raktar_checks
 // Each fixture starts the compiler with an empty store. A busy host can take over 15 seconds.
 const CHECK_LIMIT_NS: u64 = 45_000_000_000
 const STORE_PREFIX: str = "workspace-guard"
-const CASE_DIR_ROOT: str = "cases"
+const CASE_DIR_NAME: str = "workspace"
 
 priv struct CompilerStore {
     base: str,
-    next: u64 = 0,
+    cases: u64 = 0,
 }
 
 priv struct Sample {
@@ -125,11 +125,11 @@ priv fn check_diagnostic(label: str, output: std.sys.Output, expected: Expectati
 
 priv fn verify_case_in(mut store: CompilerStore, label: str, samples: Vec<Sample>, expected: Expectation) -> Evidence
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
-    let index = store.next
-    store.next += 1
-    let root = "${store.base}/$CASE_DIR_ROOT/case-$index"
+    store.cases += 1
+    let root = "${store.base}/$CASE_DIR_NAME"
     std.sys.Fs.make_dir_all(root)?
     defer std.sys.Fs.remove_tree(root)?
+    assert_case(std.sys.Fs.list(root)?.is_empty(), label, "expected empty workspace directory")
     let evidence = match try collect_evidence(store.base, root, samples) {
         .Ok(result) => result,
         .Err(error) => {

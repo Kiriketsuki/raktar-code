@@ -3,33 +3,26 @@ namespace raktar_checks
 const FAKE_IMPORT: str = r#"caps: [], test_caps: [], test_deps: [Dep { name: "raktar_fake_agent" }]"#
 const SAMPLE_VALUE: str = "pub fn sample() -> u64 { 1 }"
 
-priv fn check_live(parts: Vec<CompilerPart>)
+priv fn check_live(part: CompilerPart, include_deps: bool = false)
     needs { std.r#test.Asserts, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let root = workspace_root(".")?
     let temp = std.r#test.TempDir.with_prefix("workspace-report")?
-    let base = temp.path()
-    let failure: Option<str> = .None
-    for part in parts {
-        if (try inspect_resolved(base, root, part)) is .Err(problem) {
-            failure = .Some(std.text.show(problem))
-            break
-        }
-    }
+    let result = try inspect_resolved(temp.path(), root, part, include_deps)
     std.r#test.TempDir.close(move temp)?
-    if failure is .Some(message) { std.r#test.fail_msg(message) }
+    if result is .Err(problem) { std.r#test.fail_msg(std.text.show(problem)) }
 }
 
 @timeout(secs: 240)
 test "the live compiler checks dependencies effects and caller shard 1" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        check_live([.Dependencies, .Callers(0)])?
+        check_live(.Callers(0), true)?
     }
 }
 
 @timeout(secs: 240)
 test "the live compiler checks caller shard 2" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        check_live([.Callers(1)])?
+        check_live(.Callers(1))?
     }
 }
 
@@ -128,6 +121,8 @@ priv fn check_namespace_and_syntax_fixtures(mut store: CompilerStore)
         "vertical tab clock call", "expected perf caller violation")
 }
 
+const RESOLVED_DRIVER_CASES: u64 = 17
+
 @timeout(secs: 180)
 test "the compiler fixture driver checks resolved edges callers and constructors" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
@@ -137,6 +132,7 @@ test "the compiler fixture driver checks resolved edges callers and constructors
             check_test_only_and_isolation_fixtures(mut store)?
             check_namespace_and_syntax_fixtures(mut store)?
             check_constructor_fixtures(mut store)?
+            assert store.cases == RESOLVED_DRIVER_CASES
         }?
     }
 }

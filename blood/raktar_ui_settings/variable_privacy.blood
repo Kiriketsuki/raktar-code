@@ -90,18 +90,22 @@ priv fn mask_list_error(mut form: ProviderForm, ticket: u64) {
     for refusal in mut form.refused_removals {
         if refusal.ticket == ticket { refusal.reason = PRIVATE_REFUSAL }
     }
-    for row in mut form.variables {
-        let current = refusal_reason(row)
-        let replace = false
-        for note in mut row.reasons {
-            if note.ticket != ticket { continue }
-            if current is .Some(reason) && reason == note.reason { replace = true }
-            note.reason = PRIVATE_REFUSAL
-        }
-        if !replace { continue }
-        if row.refusal is .Held(_) { row.refusal = .Held(PRIVATE_REFUSAL) }
-        else { row.refusal = .Carried(PRIVATE_REFUSAL) }
+    for i in 0..form.variables.len() {
+        mask_field_reason(mut form, i, ticket)
     }
+}
+
+priv fn mask_field_reason(mut form: ProviderForm, at: u64, ticket: u64) {
+    let current = refusal_reason(form.variables[at])
+    let replace = false
+    for i in 0..form.variables[at].reasons.len() {
+        if form.variables[at].reasons[i].ticket != ticket { continue }
+        if current is .Some(reason) && reason == form.variables[at].reasons[i].reason { replace = true }
+        form.variables[at].reasons[i].reason = PRIVATE_REFUSAL
+    }
+    if !replace { return }
+    if form.variables[at].refusal is .Held(_) { form.variables[at].refusal = .Held(PRIVATE_REFUSAL) }
+    else { form.variables[at].refusal = .Carried(PRIVATE_REFUSAL) }
 }
 
 priv fn mask_notice(mut alerts: Alerts, quote: QuotedReply) {
@@ -131,15 +135,19 @@ priv fn mask_observed(mut s: Settings) {
     for id in ids { mask_variable(mut s, id) }
 }
 
+priv fn needs_mask(call: Pending, id: u64) -> bool {
+    if call.masked_rows.contains(id) { return false }
+    call.kind is .Provider(save) && save.variables.ids.contains(id)
+}
+
 // The request outlives the form. Its error must stay safe even if the switch fails or the row disappears.
 priv fn mask_variable(mut s: Settings, id: u64) {
-    for call in mut s.pending {
-        if call.kind is .Provider(save) && save.variables.ids.contains(id) && !call.masked_rows.contains(id) {
-            call.masked_rows.push(id)
-        }
+    for i in 0..s.pending.len() {
+        if needs_mask(s.pending[i], id) { s.pending[i].masked_rows.push(id) }
     }
-    for item in mut s.deferred {
-        if item.edit.variables.ids.contains(id) && !item.masked_rows.contains(id) { item.masked_rows.push(id) }
+    for i in 0..s.deferred.len() {
+        if !s.deferred[i].edit.variables.ids.contains(id) || s.deferred[i].masked_rows.contains(id) { continue }
+        s.deferred[i].masked_rows.push(id)
     }
     let quotes = std.mem.take(mut s.alerts.quotes)
     for quote in quotes {

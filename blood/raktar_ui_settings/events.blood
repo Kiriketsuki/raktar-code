@@ -61,6 +61,15 @@ priv fn Settings.activate(mut s: Settings, key: str, mut out: Vec<Request>) {
     }
 }
 
+priv fn leaving_field(s: Settings, key: str) -> bool {
+    let .Some(row) = active_row(s, key) else { return false }
+    let .Field(field) = row.kind else { return false }
+    if s.form.editing is .Some(active) { return active == field }
+    // A click can leave the field that received focus after a refresh. The focus transfer alone must not save.
+    let press = s.pointer
+    s.form.variables_blocked && press.down && !press.outside && press.revision == s.revision && row_key(s) == key
+}
+
 pub fn Settings.handle(mut s: Settings, move event: SettingsEvent) -> Vec<Request> {
     defer refresh_rows(mut s)
     let out: Vec<Request> = []
@@ -89,7 +98,7 @@ pub fn Settings.handle(mut s: Settings, move event: SettingsEvent) -> Vec<Reques
         .Sidebar if !s.confirming() => { s.sidebar = !s.sidebar },
         .Submit if !s.confirming() => save_field(mut s, mut out),
         .Blur { key, revision } if !s.confirming() && revision == s.revision => {
-            if active_row(s, key) is .Some(row) && row.kind is .Field(field) && s.form.editing == .Some(field) {
+            if leaving_field(s, key) {
                 let before = s.next
                 save_field(mut s, mut out)
                 if s.next != before && s.pointer.down && !s.pointer.control.is_none() {

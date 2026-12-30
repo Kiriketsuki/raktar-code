@@ -1,0 +1,180 @@
+namespace raktar_ui_settings
+
+priv fn refreshed_pair() -> Server {
+    let local = orchard()
+    local.agent.lists.variables[0].value = "server-a"
+    local.agent.lists.variables[1].value = "server-b"
+    local
+}
+
+priv fn sibling_fields(change: WaitingEdit, submit: ui.KeyIn, live: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([orchard()])
+    providers(mut scene, mut app)
+    if live { edit(mut scene, mut app, "name-0", "LIME") }
+    else {
+        wait_for_name(mut scene, mut app, change)
+        edit(mut scene, mut app, "name-1", "PLUM")
+    }
+    app.screen.observe([refreshed_pair()])
+    redraw(mut scene, mut app)
+    assert app.sent.is_empty()
+    press(mut scene, mut app, submit)
+    let c = CorrectionCase { update: .Plain, change }
+    if change is .Undo | .ToggleBack { assert app.sent.is_empty() }
+    else {
+        verify_correction_save(app, 0, c, false, false, "server-a")
+        finish(mut scene, mut app, 0, .Saved)
+    }
+    revisit(mut scene, mut app, .Window)
+    let next = app.sent.len()
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    verify_correction_save(app, next, c, false, true, "server-a")
+}
+
+priv fn pair_changes(key: ui.KeyIn) {
+    sibling_fields(.Rename, key, true)
+    let edits: Vec<WaitingEdit> = [.Rename, .Sensitive, .Value, .Undo, .ToggleBack]
+    for change in edits { sibling_fields(change, key, false) }
+}
+
+test "Enter reconciles each field when the server updates both values" {
+    pair_changes(.Enter)
+}
+
+test "Tab reconciles each field when the server updates both values" {
+    pair_changes(.Tab)
+}
+
+priv fn restored_value(key: ui.KeyIn) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([orchard()])
+    providers(mut scene, mut app)
+    wait_for_name(mut scene, mut app, .SameRow)
+    submit_field(mut scene, mut app, "value-1", "old-b")
+    let c = CorrectionCase { update: .Plain, change: .Untouched }
+    app.screen.observe([correction_snapshot(c, [])])
+    redraw(mut scene, mut app)
+    edit(mut scene, mut app, "name-1", "PLUM")
+    press(mut scene, mut app, key)
+    assert app.sent.is_empty()
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    verify_correction_save(app, 0, c, false, true)
+}
+
+test "undoing the value while its name is invalid leaves the value open to a refresh" {
+    restored_value(.Enter)
+    restored_value(.Tab)
+}
+
+priv fn queued_correction(update: PlumUpdate, key: ui.KeyIn, early: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    let local = orchard()
+    local.agent.lists.variables.push(.{ name: "FIG", sensitive: true })
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-2", SAMPLE)
+    assert app.sent.len() == 1
+    wait_for_name(mut scene, mut app, .Value)
+    edit(mut scene, mut app, "name-1", "PLUM")
+    let c = CorrectionCase { update, change: .Value }
+    let next = correction_snapshot(c, [])
+    next.agent.lists.variables.push(.{ name: "FIG", sensitive: true })
+    app.screen.observe([next])
+    redraw(mut scene, mut app)
+    if early { finish(mut scene, mut app, 0, .Saved) }
+    assert app.sent.len() == 1
+    press(mut scene, mut app, key)
+    if !early {
+        assert app.sent.len() == 1
+        finish(mut scene, mut app, 0, .Saved)
+    }
+    verify_correction_save(app, 1, c, true, false)
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 2
+    revisit(mut scene, mut app, .Window)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    verify_correction_save(app, 3, c, true, true)
+}
+
+priv fn queue_replies(key: ui.KeyIn) {
+    for early in [false, true] {
+        queued_correction(.Plain, key, early)
+        queued_correction(.Stored, key, early)
+        queued_correction(.Gone, key, early)
+    }
+}
+
+test "Enter keeps a waiting change through a refresh with an early or late private reply" {
+    queue_replies(.Enter)
+}
+
+test "Tab keeps a waiting change through a refresh with an early or late private reply" {
+    queue_replies(.Tab)
+}
+
+priv fn leave_closed_editor(update: PlumUpdate) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([orchard()])
+    providers(mut scene, mut app)
+    let c = CorrectionCase { update, change: .Value }
+    wait_for_name(mut scene, mut app, c.change)
+    edit(mut scene, mut app, "name-1", "PLUM")
+    app.screen.observe([correction_snapshot(c, [])])
+    redraw(mut scene, mut app)
+    check_correction_focus(scene, app, c, "name-1")
+    click(mut scene, mut app, "name-0")
+    assert scene.focused() == id_of(app, "name-0")
+    verify_correction_save(app, 0, c, false, false)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+}
+
+test "clicking another field saves the waiting edit once after the name locks" {
+    leave_closed_editor(.Stored)
+}
+
+test "clicking another field saves the waiting edit once after the corrected row disappears" {
+    leave_closed_editor(.Gone)
+}
+
+priv fn remove_invalid_row(key: ui.KeyIn, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([orchard()])
+    providers(mut scene, mut app)
+    let c = CorrectionCase { update: .Gone, change: .Value }
+    wait_for_name(mut scene, mut app, c.change)
+    focus(mut scene, mut app, "name-1")
+    app.screen.observe([correction_snapshot(c, [])])
+    redraw(mut scene, mut app)
+    assert app.sent.is_empty() && scene.focused() == id_of(app, "value-0")
+    press(mut scene, mut app, key)
+    verify_correction_save(app, 0, c, false, false)
+    finish(mut scene, mut app, 0, .Saved)
+    revisit(mut scene, mut app, .Window)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    verify_correction_save(app, 2, c, false, true)
+}
+
+test "the server can remove the last invalid row before the user starts the correction" {
+    for compact in [false, true] {
+        remove_invalid_row(.Enter, compact)
+        remove_invalid_row(.Tab, compact)
+    }
+}

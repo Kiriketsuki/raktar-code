@@ -34,6 +34,22 @@ priv fn track_carried_variables(mut rows: Vec<RowDraft>, sent: SentRows, after: 
     }
 }
 
+// A blocked name does not make the old value or flag part of the edit.
+priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_view.VariableField, active: bool) {
+    let row = form.variables[i]
+    let name = row.name_changed || (active && form.editing == .Some(.Name(i)))
+    let value = row.value_changed || (active && form.editing == .Some(.Value(i)))
+    if !name { form.lists.variables[i].name = incoming.name.clone() }
+    if !value {
+        form.lists.variables[i].value = incoming.value.clone()
+        form.lists.variables[i].redacted = incoming.redacted
+    }
+    // A server refresh must never expose a private draft as plain text.
+    if !row.sensitivity_changed && !(value && form.lists.variables[i].sensitive) {
+        form.lists.variables[i].sensitive = incoming.sensitive
+    }
+}
+
 priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     value: raktar_view.VariableField, changed: bool) {
     let row = form.variables[i]
@@ -59,6 +75,8 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
             form.relabel = .None
             form.relabel_saved = false
         }
+    } else if !pending && !adjacent && !row.refused && row.replacement == NO_WRITE {
+        refresh_clean_fields(mut form, i, value, active)
     }
     form.variables[i].id = confirmed.id
     form.variables[i].stored = true

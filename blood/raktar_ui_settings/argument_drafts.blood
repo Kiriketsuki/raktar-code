@@ -5,6 +5,8 @@ priv struct RowDraft {
     id: u64,
     stored: bool = false,
     dirty: bool = false,
+    name_changed: bool = false,
+    value_changed: bool = false,
     sensitivity_changed: bool = false,
     ticket: u64 = NO_WRITE,
     sent_rev: u64 = 0,

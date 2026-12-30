@@ -198,15 +198,15 @@ priv fn selection_matches(form: ProviderForm) -> bool {
 }
 
 priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
-    let .Some(field) = s.form.editing else { return }
     if !s.form.text.marked_line.is_empty() { return }
-    let changed = field_changed(s.form)
-    end_edit(mut s.form)
-    if !changed {
-        // A refresh can confirm the corrected name while other edits still wait for it.
-        if field is .Name(_) && s.form.variables_blocked { write_variables(mut s, mut out) }
+    if !field_changed(s.form) {
+        if s.form.editing is .Some(_) { end_edit(mut s.form) }
+        // A refresh can close the editor that blocked other changes to the list.
+        if s.form.variables_blocked { write_variables(mut s, mut out) }
         return
     }
+    let .Some(field) = s.form.editing else { return }
+    end_edit(mut s.form)
     match field {
         .DisplayName => write_agent(mut s, mut out, .Name),
         .Executable => write_agent(mut s, mut out, .Executable),

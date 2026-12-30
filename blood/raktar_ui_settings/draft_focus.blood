@@ -6,15 +6,28 @@ priv fn row_key(s: Settings) -> str {
     s.focus.stops[i].key.clone()
 }
 
+// A field can disappear between typing and Enter. A nearby Remove button must not receive that Enter.
+priv fn focus_surviving_field(mut s: Settings, part: Part, old: u64) {
+    let count = if part == .Variables { s.form.variables.len() } else { s.form.arguments.len() }
+    if count == 0 {
+        s.request_focus("executable")
+        return
+    }
+    let at = if old < count { old } else { count - 1 }
+    if part == .Variables { s.request_focus("value-$at") }
+    else { s.request_focus("arg-$at") }
+}
+
 priv fn follow_rows(mut s: Settings, part: Part, positions: Vec<Option<u64>>) {
     let key = row_key(s)
     let prefixes: Vec<str> = if part == .Variables { ["name", "value", "sensitive", "remove-var"] }
         else { ["arg", "remove-arg"] }
     for old in 0..positions.len() {
-        let .Some(now) = positions[old] else { continue }
-        if now == old { continue }
+        if positions[old] == .Some(old) { continue }
         for prefix in prefixes {
-            if key == "$prefix-$old" { s.request_focus("$prefix-$now") }
+            if key != "$prefix-$old" { continue }
+            if positions[old] is .Some(now) { s.request_focus("$prefix-$now") }
+            else { focus_surviving_field(mut s, part, old) }
         }
     }
     if editing_part(s.form) != .Some(part) { return }

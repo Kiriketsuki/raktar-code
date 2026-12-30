@@ -71,7 +71,9 @@ The screen keeps refused changes and their notes until the user saves the change
 
 An invalid variable name blocks changes to the variable list. You can still save other agent fields.
 When you correct the last invalid name, the form saves the waiting changes together.
-This also works if a server update shows the corrected name before you press Enter or leave the field.
+While you correct a name, the form keeps the latest server value unless you edited that value.
+If the server locks or removes the corrected name, press Enter or Tab to save the waiting changes.
+Clicking another field also saves them.
 If you undo all waiting changes, the form sends no request.
 
 The screen trims variable names with the same Unicode rules as the server.
@@ -80,8 +82,11 @@ If the server adds the new name before you submit a rename, the form keeps both 
 This also applies when an invalid name in another row blocks the save.
 The new variable keeps its own value and sensitive flag, even if you already submitted the rename.
 An earlier value change stays with the original variable while its save awaits a reply.
+
 If a stored value locks the name field during an edit, focus moves to the value field.
 A later save keeps the stored reference without sending a value.
+If the server removes the row during an edit, focus moves to another text field.
+Enter cannot remove another row.
 
 If a private value fails to save, enter a replacement to retry.
 Edits to other rows never resend that value.
@@ -115,7 +120,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 501 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 517 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

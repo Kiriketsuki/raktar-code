@@ -117,6 +117,8 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
         let id = form.variables[i].id
         if !save.variables.ids.contains(id) || save.held.contains(id) { continue }
         if row_at(save.variables.carried, id) is .Some(_) { continue }
+        form.variables[i].name_changed = false
+        form.variables[i].value_changed = false
         form.variables[i].sensitivity_changed = false
         form.variables[i].ticket = ticket
         form.variables[i].sent_rev = save.sent_rev
@@ -149,23 +151,38 @@ priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool,
     }
 }
 
+@derive(Copy)
+priv struct VariableDelta {
+    presence: bool = false,
+    name: bool = false,
+    value: bool = false,
+    sensitive: bool = false,
+}
+
+priv fn compare_variable(prior: raktar_view.VariableField, current: raktar_view.VariableField,
+    private: bool = false) -> VariableDelta {
+    VariableDelta { name: prior.name != current.name, sensitive: prior.sensitive != current.sensitive,
+        value: private || prior.redacted != current.redacted || prior.value != current.value }
+}
+
 // A change can undo an earlier queued edit even when it matches the server.
-priv fn variable_changed(s: Settings, view: ProviderSnapshot, id: u64, draft: Option<u64>) -> bool {
+priv fn variable_delta(s: Settings, view: ProviderSnapshot, id: u64, draft: Option<u64>) -> VariableDelta {
     let at = s.deferred.len()
     while at > 0 {
         at -= 1
         let item = s.deferred[at]
         if item.target != s.form.target || item.edit.provider_id != view.agent.provider_id ||
             item.edit.part != .Variables || item.edit.held.contains(id) { continue }
-        if item.edit.variables.removed.contains(id) { return draft is .Some(_) }
+        if item.edit.variables.removed.contains(id) { return VariableDelta { presence: draft is .Some(_) } }
         let .Some(prior) = submitted_index(item.edit.variables.ids, id) else { continue }
-        let .Some(i) = draft else { return true }
-        return item.edit.private_rows.contains(id) || item.edit.lists.variables[prior] != s.form.lists.variables[i]
+        let .Some(i) = draft else { return VariableDelta { presence: true } }
+        return compare_variable(item.edit.lists.variables[prior], s.form.lists.variables[i],
+            item.edit.private_rows.contains(id))
     }
     let stored = row_at(view.profile.variables, id)
-    let .Some(i) = draft else { return view.held.contains(id) || stored is .Some(_) }
-    let .Some(j) = stored else { return true }
-    view.agent.lists.variables[j] != s.form.lists.variables[i]
+    let .Some(i) = draft else { return VariableDelta { presence: view.held.contains(id) || stored is .Some(_) } }
+    let .Some(j) = stored else { return VariableDelta { presence: true } }
+    compare_variable(view.agent.lists.variables[j], s.form.lists.variables[i])
 }
 
 // Restoring a valid name can undo the only edit or release changes to other rows.
@@ -176,29 +193,24 @@ priv fn blocked_changes(mut s: Settings) -> bool {
     for i in 0..s.form.variables.len() {
         let row = s.form.variables[i]
         if !row.dirty { continue }
-        if variable_changed(s, view, row.id, .Some(i)) {
-            changed = true
-            continue
-        }
-        s.form.variables[i].dirty = false
-        s.form.variables[i].sensitivity_changed = false
+        let delta = variable_delta(s, view, row.id, .Some(i))
+        s.form.variables[i].name_changed = delta.presence || delta.name
+        s.form.variables[i].value_changed = delta.presence || delta.value
+        s.form.variables[i].sensitivity_changed = row.sensitivity_changed && (delta.presence || delta.sensitive)
+        s.form.variables[i].dirty = delta.presence || delta.name || delta.value || delta.sensitive
+        if s.form.variables[i].dirty { changed = true }
     }
     for id in s.form.removed_variables {
-        if variable_changed(s, view, id, .None) { return true }
+        if variable_delta(s, view, id, .None).presence { return true }
     }
     changed
 }
 
 priv fn write_variables(mut s: Settings, mut out: Vec<Request>) {
-    if !invalid_names(s).is_empty() {
-        s.form.variables_blocked = true
-        return
-    }
-    if s.form.variables_blocked {
-        s.form.variables_blocked = false
-        if !blocked_changes(mut s) { return }
-    }
-    write_agent(mut s, mut out, .Variables)
+    let waiting = s.form.variables_blocked
+    s.form.variables_blocked = !invalid_names(s).is_empty()
+    if (waiting || s.form.variables_blocked) && !blocked_changes(mut s) { return }
+    if !s.form.variables_blocked { write_agent(mut s, mut out, .Variables) }
 }
 
 priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {

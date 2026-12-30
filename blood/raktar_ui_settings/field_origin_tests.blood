@@ -79,6 +79,10 @@ priv fn switched_comparison(early: bool, how: LeaveVariable, different: bool, sa
         private_first_request(app, 1, "next-private")
         finish(mut scene, mut app, 1, .Saved)
     } else { assert app.sent.len() == 1 }
+    if different && how == .Tab {
+        assert scene.focused() == id_of(app, "sensitive-0") && can_relabel(app.screen.form, 0)
+        focus(mut scene, mut app, "value-1")
+    }
     assert app.screen.deferred.is_empty() && !can_relabel(app.screen.form, 0)
     assert app.screen.form.variables[0].replacement.text.is_empty()
     masked_first(scene, app)
@@ -149,4 +153,32 @@ test "refusing a private write and its plain switch keeps the text and plain rea
 
 test "a retry after both refusals sends the chosen text and clears the list error" {
     for stored in [false, true] { refuse_both(true, stored) }
+}
+
+priv fn retry_carried_field(rename: bool, toggle: bool, how: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let fields: PlainFields = if rename { .Name } else { .Value }
+    carry_maple(mut scene, mut app, fields, toggle)
+    edit_and_restore(mut scene, mut app, rename, how)
+    maple_retry_request(app, 2, rename)
+    let ticket = app.sent[2].ticket
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 2, .Failed("Retry refused."))
+    let failed = app.screen.form.variables[1].failed_fields
+    if rename { assert failed.name == ticket }
+    else { assert failed.value == ticket }
+    assert speaks(scene, app, "variable-error", "Retry refused.")
+    assert speaks(scene, app, maple_text_key(rename), maple_draft(rename))
+}
+
+test "an unrelated request carrying a refused field cannot suppress an explicit retry" {
+    for rename in [false, true] {
+        for toggle in [false, true] {
+            retry_carried_field(rename, toggle, .Enter)
+            retry_carried_field(rename, toggle, .Tab)
+            retry_carried_field(rename, toggle, .Pointer)
+        }
+    }
 }

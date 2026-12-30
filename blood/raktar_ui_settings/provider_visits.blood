@@ -19,7 +19,11 @@ priv fn within_visit_limit(sent: SentRows, through: u64) -> bool {
     sent.ticket != NO_WRITE && sent.ticket <= through
 }
 
-priv fn provider_snapshot(s: Settings, index: u64, argument_limit: u64, variable_limit: u64) -> ProviderSnapshot {
+@derive(Copy, Eq)
+priv enum SnapshotUse { Preview, Comparison }
+
+priv fn provider_snapshot(s: Settings, index: u64, argument_limit: u64, variable_limit: u64,
+    purpose: SnapshotUse = .Preview) -> ProviderSnapshot {
     let server = s.servers[index]
     let profile = s.profiles[index]
     let view = ProviderSnapshot { agent: server.agent.clone(), profile: profile.clone() }
@@ -40,9 +44,11 @@ priv fn provider_snapshot(s: Settings, index: u64, argument_limit: u64, variable
                 .Arguments | .Variables => {},
             }
         }
-        // A later full request can still confirm a list if the original request fails.
-        if within_visit_limit(save.arguments, argument_limit) { args = .Some(i) }
-        if within_visit_limit(save.variables, variable_limit) { vars = .Some(i) }
+        // A full request can carry a refused edit. Only a submission of the list can replace its comparison.
+        if within_visit_limit(save.arguments, argument_limit) &&
+            (purpose == .Preview || save.arguments.ticket == call.ticket) { args = .Some(i) }
+        if within_visit_limit(save.variables, variable_limit) &&
+            (purpose == .Preview || save.variables.ticket == call.ticket) { vars = .Some(i) }
     }
     if args is .Some(at) && s.pending[at].kind is .Provider(save) {
         apply_arguments(mut view.agent.lists, mut view.profile, save.arguments.ticket, save)

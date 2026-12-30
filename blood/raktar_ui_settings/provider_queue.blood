@@ -152,9 +152,8 @@ priv fn protect_references(mut s: Settings, at: u64, mut edit: ProviderSave) -> 
         let .Some(j) = row_at(s.profiles[at].variables, id) else { continue }
         let confirmed = s.servers[at].agent.lists.variables[j]
         let item = edit.lists.variables[i]
-        if !confirmed.redacted || edit.held.contains(id) || may_replace_stored(item, submitted_origin(edit, id)) {
-            continue
-        }
+        let origin = submitted_edit(edit, id).origin
+        if !confirmed.redacted || edit.held.contains(id) || may_replace_stored(item, origin) { continue }
         let name = item.name.clone()
         if name == confirmed.name {
             edit.held.push(id)

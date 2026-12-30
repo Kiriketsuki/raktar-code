@@ -82,11 +82,10 @@ priv fn argument_rows(form: ProviderForm, mut rows: Vec<Row>, edit: bool) {
 priv const PRIVATE_REFUSAL: str = "The server refused the sensitive variable change."
 
 priv fn variable_error(form: ProviderForm) -> Option<str> {
-    if form.lists.variable_failure is .Some(reason) { return .Some(reason.clone()) }
-    for row in form.variables {
-        if row.refused { return .Some(PRIVATE_REFUSAL) }
+    for i in 0..form.variables.len() {
+        if form.variables[i].refused && form.lists.variables[i].sensitive { return .Some(PRIVATE_REFUSAL) }
     }
-    .None
+    form.lists.variable_failure.clone()
 }
 
 priv fn variable_rows(s: Settings, mut rows: Vec<Row>, edit: bool) {

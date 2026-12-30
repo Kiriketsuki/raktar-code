@@ -113,7 +113,7 @@ priv fn differs_from_private(mut form: ProviderForm, i: u64) -> bool {
 
 priv fn differs_from_submission(mut s: Settings, field: Field) -> bool {
     let .Some(index) = index_of(s, s.form.target) else { return false }
-    let view = provider_snapshot(s, index, s.next, s.next)
+    let view = provider_snapshot(s, index, s.next, s.next, .Comparison)
     if field is .Name(i) {
         let source = submitted_variable(s, index, view, s.form.variables[i].id)
         let name = if source is .Some(prior) { prior.item.name.clone() } else { "" }

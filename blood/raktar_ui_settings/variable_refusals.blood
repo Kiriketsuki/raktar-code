@@ -8,17 +8,17 @@ priv struct FieldTickets {
     sensitive: u64 = NO_WRITE,
 }
 
+@derive(Copy)
 priv struct VariableEdit {
-    id: u64,
-    fields: FieldTickets,
-    origin: ValueOrigin,
+    fields: FieldTickets = FieldTickets {},
+    origin: ValueOrigin = .Inherited,
 }
 
-priv fn submitted_origin(save: ProviderSave, id: u64) -> ValueOrigin {
-    for edit in save.variable_edits {
-        if edit.id == id { return edit.origin }
+priv fn submitted_edit(save: ProviderSave, id: u64) -> VariableEdit {
+    for (key, edit) in save.variable_edits {
+        if key == id { return edit }
     }
-    .Inherited
+    VariableEdit {}
 }
 
 priv fn may_replace_stored(item: raktar_view.VariableField, origin: ValueOrigin) -> bool {
@@ -43,7 +43,7 @@ priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar
     }
     if row.sensitivity_changed { fields.sensitive = ticket }
     if has_field_tickets(fields) || row.origin != .Inherited {
-        save.variable_edits.push(VariableEdit { id: row.id, fields, origin: row.origin })
+        save.variable_edits.push((row.id, VariableEdit { fields, origin: row.origin }))
     }
     // A new plain variable has no stored flag to change when the user retries its first value.
     let new_plain = !item.sensitive && row_at(profile.variables, row.id) is .None
@@ -54,25 +54,18 @@ priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar
     }
 }
 
-priv fn submitted_fields(save: ProviderSave, id: u64) -> FieldTickets {
-    for edit in save.variable_edits {
-        if edit.id == id { return edit.fields }
-    }
-    FieldTickets {}
-}
-
 priv fn refused_ticket(matches: bool, submitted: u64, current: u64) -> u64 {
     // A carried confirmation or an explicit reversal can retire a field while this request is in flight.
     if matches && submitted == current { submitted } else { NO_WRITE }
 }
 
 priv fn failed_variable_fields(mut form: ProviderForm, ticket: u64, save: ProviderSave) {
-    for edit in save.variable_edits {
-        if save.held.contains(edit.id) { continue }
-        let .Some(i) = draft_index(form.variables, edit.id) else { continue }
+    for (id, edit) in save.variable_edits {
+        if save.held.contains(id) { continue }
+        let .Some(i) = draft_index(form.variables, id) else { continue }
         let row = form.variables[i]
         if row.ticket != ticket { continue }
-        let .Some(sent) = submitted_index(save.variables.ids, edit.id) else { continue }
+        let .Some(sent) = submitted_index(save.variables.ids, id) else { continue }
         let attempt = save.lists.variables[sent]
         let current = form.lists.variables[i]
         let active = row.field_tickets

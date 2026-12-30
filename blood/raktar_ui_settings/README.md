@@ -89,6 +89,7 @@ If you reverse the refused change while a name is invalid, the next correction s
 
 The form compares your edit with the latest queued or pending change for that row.
 When no request applies, the form uses the current server value.
+A pending Enable or argument save can carry a refused variable edit. You can still retry that edit.
 If you undo temporary typing, the pending save keeps its ticket. The form sends no duplicate request.
 If you return to an earlier server value during a retry, the form saves that change.
 
@@ -155,7 +156,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 632 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 633 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

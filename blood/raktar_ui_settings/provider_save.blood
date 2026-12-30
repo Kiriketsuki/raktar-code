@@ -13,7 +13,7 @@ priv struct ProviderSave {
     arguments: SentRows = SentRows {},
     variables: SentRows = SentRows {},
     private_rows: Vec<u64> = [],
-    variable_edits: Vec<VariableEdit> = [],
+    variable_edits: Vec<(u64, VariableEdit)> = [],
     held: Vec<u64> = [],
 }
 
@@ -119,7 +119,7 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
         let id = form.variables[i].id
         if !save.variables.ids.contains(id) || save.held.contains(id) { continue }
         if row_at(save.variables.carried, id) is .Some(_) { continue }
-        form.variables[i].field_tickets = submitted_fields(save, id)
+        form.variables[i].field_tickets = submitted_edit(save, id).fields
         form.variables[i].retrying = has_field_tickets(form.variables[i].failed_fields)
         form.variables[i].name_changed = false
         form.variables[i].value_changed = false
@@ -182,7 +182,7 @@ priv fn variable_delta(s: Settings, index: u64, view: ProviderSnapshot, id: u64,
 // Restoring a valid name can undo the only edit or release changes to other rows.
 priv fn blocked_changes(mut s: Settings) -> bool {
     let .Some(index) = selected_server(s) else { return false }
-    let view = provider_snapshot(s, index, s.next, s.next)
+    let view = provider_snapshot(s, index, s.next, s.next, .Comparison)
     let changed = false
     for i in 0..s.form.variables.len() {
         let row = s.form.variables[i]

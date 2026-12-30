@@ -104,22 +104,26 @@ priv fn with_compiler_store<T>(run: (mut CompilerStore) -> T fails E) -> T
     run(mut store)?
 }
 
-priv fn check_diagnostic(output: std.sys.Output, expected: Expectation) needs { std.r#test.Asserts } {
+priv fn assert_case(condition: bool, label: str, detail: str) needs { std.r#test.Asserts } {
+    std.r#test.assert_msg(condition, "$label: $detail")
+}
+
+priv fn check_diagnostic(label: str, output: std.sys.Output, expected: Expectation) needs { std.r#test.Asserts } {
     let log = "${output.stdout}\n${output.stderr}"
-    std.r#test.assert_msg(!output.timed_out, "The compiler timed out.")
+    std.r#test.assert_msg(!output.timed_out, "$label: The compiler timed out.")
     match expected {
-        .Accepted => std.r#test.assert_msg(output.status is .Code { code: 0 } && log.contains("ok: check"), log),
+        .Accepted => std.r#test.assert_msg(output.status is .Code { code: 0 } && log.contains("ok: check"), "$label: $log"),
         .Rejected(reason) => {
-            std.r#test.assert_msg(output.status is .Code { code: 1 }, "Expected a compiler rejection for $reason")
-            std.r#test.assert_msg(log.contains(reason), "Expected $reason\n$log")
+            std.r#test.assert_msg(output.status is .Code { code: 1 }, "$label: Expected a compiler rejection for $reason")
+            std.r#test.assert_msg(log.contains(reason), "$label: Expected $reason\n$log")
             for other in ["unbound_name", "type_mismatch", "syntax_error", "parse_error"] {
-                std.r#test.assert_msg(!log.contains(other), log)
+                std.r#test.assert_msg(!log.contains(other), "$label: $log")
             }
         },
     }
 }
 
-priv fn verify_case_in(mut store: CompilerStore, samples: Vec<Sample>, expected: Expectation) -> Evidence
+priv fn verify_case_in(mut store: CompilerStore, label: str, samples: Vec<Sample>, expected: Expectation) -> Evidence
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     let index = store.next
     store.next += 1
@@ -129,21 +133,16 @@ priv fn verify_case_in(mut store: CompilerStore, samples: Vec<Sample>, expected:
     let evidence = match try collect_evidence(store.base, root, samples) {
         .Ok(result) => result,
         .Err(error) => {
-            std.r#test.fail_msg("The compiler fixture failed. ${std.text.show(error)}")
+            std.r#test.fail_msg("The compiler fixture failed in $label. ${std.text.show(error)}")
             fail error
         },
     }
-    check_diagnostic(evidence.output, expected)
+    check_diagnostic(label, evidence.output, expected)
     if evidence.resolved is .Some(.Err(.Report { query, reason })) {
-        std.r#test.fail_msg("$query failed. $reason")
+        std.r#test.fail_msg("$label: $query failed. $reason")
     }
     if evidence.resolved is .Some(.Err(.Io { error })) {
-        std.r#test.fail_msg("The compiler report failed. ${std.text.show(error)}")
+        std.r#test.fail_msg("The compiler report failed in $label. ${std.text.show(error)}")
     }
     evidence
-}
-
-priv fn verify_case(samples: Vec<Sample>, expected: Expectation) -> Evidence
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
-    with_compiler_store { mut store => verify_case_in(mut store, samples, expected)? }?
 }

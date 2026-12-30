@@ -7,7 +7,7 @@ const PERF_CLOCK: str = "std.perf.now_ns"
 const DEBUG_PRINT: str = "std.dbg"
 const EDGE_LIMIT: str = "10000"
 const WINDOWS_COMMAND_LIMIT: u64 = 32_767
-const CALLER_SHARDS: u64 = 10
+const CALLER_SHARDS: u64 = 2
 
 @derive(Copy)
 priv enum CompilerPart { Fixture, Dependencies, Callers(u64) }

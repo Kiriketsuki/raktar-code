@@ -3,177 +3,141 @@ namespace raktar_checks
 const FAKE_IMPORT: str = r#"caps: [], test_caps: [], test_deps: [Dep { name: "raktar_fake_agent" }]"#
 const SAMPLE_VALUE: str = "pub fn sample() -> u64 { 1 }"
 
-priv fn check_live(part: CompilerPart)
+priv fn check_live(parts: Vec<CompilerPart>)
     needs { std.r#test.Asserts, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let root = workspace_root(".")?
     let temp = std.r#test.TempDir.with_prefix("workspace-report")?
-    let result = try inspect_resolved(temp.path(), root, part)
+    let base = temp.path()
+    let failure: Option<str> = .None
+    for part in parts {
+        if (try inspect_resolved(base, root, part)) is .Err(problem) {
+            failure = .Some(std.text.show(problem))
+            break
+        }
+    }
     std.r#test.TempDir.close(move temp)?
-    if result is .Err(problem) { std.r#test.fail_msg(std.text.show(problem)) }
+    if failure is .Some(message) { std.r#test.fail_msg(message) }
 }
 
-@timeout(secs: 60)
-test "the live compiler checks dependencies and effects" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Dependencies)? }
+@timeout(secs: 240)
+test "the live compiler checks dependencies effects and caller shard 1" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        check_live([.Dependencies, .Callers(0)])?
+    }
 }
 
-@timeout(secs: 60)
-test "the live compiler checks caller shard 1" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(0))? }
-}
-
-@timeout(secs: 60)
+@timeout(secs: 240)
 test "the live compiler checks caller shard 2" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(1))? }
-}
-
-@timeout(secs: 60)
-test "the live compiler checks caller shard 3" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(2))? }
-}
-
-@timeout(secs: 60)
-test "the live compiler checks caller shard 4" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(3))? }
-}
-
-@timeout(secs: 60)
-test "the live compiler checks caller shard 5" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(4))? }
-}
-
-@timeout(secs: 60)
-test "the live compiler checks caller shard 6" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(5))? }
-}
-
-@timeout(secs: 60)
-test "the live compiler checks caller shard 7" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(6))? }
-}
-
-@timeout(secs: 60)
-test "the live compiler checks caller shard 8" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(7))? }
-}
-
-@timeout(secs: 60)
-test "the live compiler checks caller shard 9" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(8))? }
-}
-
-@timeout(secs: 60)
-test "the live compiler checks caller shard 10" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } { check_live(.Callers(9))? }
-}
-
-test "the compiler and guard accept pure methods with familiar names" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let core = Sample { name: "raktar_core", body: PURE_NAMES }
-        let result = verify_case([core], .Accepted)?
-        assert result.inspection is .Ok(())
-        assert result.resolved is .Some(.Ok(()))
+        check_live([.Callers(1)])?
     }
 }
 
-test "a grouped workspace call creates a forbidden production edge" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let wire = Sample { name: "raktar_wire", body: SAMPLE_VALUE }
-        let core = Sample { name: "raktar_core", body: "pub fn run() -> u64 { (raktar_wire).sample() }" }
-        let result = verify_case([core, wire], .Accepted)?
-        assert result.inspection is .Err(.Import { target: "raktar_wire", .. })
-        assert result.resolved is .Some(.Err(.Import { target: "raktar_wire", .. }))
-    }
+priv fn check_production_edge_fixtures(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let pure_core = Sample { name: "raktar_core", body: PURE_NAMES }
+    let r0 = verify_case_in(mut store, "pure familiar method names", [pure_core], .Accepted)?
+    assert_case(r0.inspection is .Ok(()), "pure familiar method names", "expected clean source inspection")
+    assert_case(r0.resolved is .Some(.Ok(())), "pure familiar method names", "expected clean compiler report")
+    let wire = Sample { name: "raktar_wire", body: SAMPLE_VALUE }
+    let core_wire = Sample { name: "raktar_core", body: "pub fn run() -> u64 { (raktar_wire).sample() }" }
+    let r1 = verify_case_in(mut store, "grouped workspace call", [core_wire, wire], .Accepted)?
+    assert_case(r1.inspection is .Err(.Import { target: "raktar_wire", .. }),
+        "grouped workspace call", "expected import violation")
+    assert_case(r1.resolved is .Some(.Err(.Import { target: "raktar_wire", .. })),
+        "grouped workspace call", "expected resolved import")
+    let messages = Sample { name: "raktar_messages", body: SAMPLE_VALUE }
+    let core_msg = Sample { name: "raktar_core", body: "pub fn run() -> u64 { raktar_messages.sample() }" }
+    let r2 = verify_case_in(mut store, "undeclared allowed edge", [core_msg, messages], .Accepted)?
+    assert_case(r2.inspection is .Err(.Import { target: "raktar_messages", .. }),
+        "undeclared allowed edge", "expected import violation")
+    assert_case(r2.resolved is .Some(.Err(.Import { target: "raktar_messages", .. })),
+        "undeclared allowed edge", "expected resolved import")
+    let trial = Sample { name: "capture", body: SAMPLE_VALUE }
+    let core_trial = Sample { name: "raktar_core", body: "pub fn run() -> u64 { (capture).sample() }" }
+    let r3 = verify_case_in(mut store, "grouped trial call", [core_trial, trial], .Accepted)?
+    assert_case(r3.inspection is .Err(.Trial { target: "capture", .. }),
+        "grouped trial call", "expected trial violation")
+    assert_case(r3.resolved is .Some(.Err(.Trial { target: "capture", .. })),
+        "grouped trial call", "expected resolved trial")
 }
 
-test "an allowed production edge still needs a declaration" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let messages = Sample { name: "raktar_messages", body: SAMPLE_VALUE }
-        let core = Sample { name: "raktar_core", body: "pub fn run() -> u64 { raktar_messages.sample() }" }
-        let result = verify_case([core, messages], .Accepted)?
-        assert result.inspection is .Err(.Import { target: "raktar_messages", .. })
-        assert result.resolved is .Some(.Err(.Import { target: "raktar_messages", .. }))
+priv fn check_fake_agent_edge_fixtures(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let fake_prod = Sample { name: "raktar_fake_agent", body: SAMPLE_VALUE }
+    let host_prod = Sample {
+        name: "raktar_host", fields: FAKE_IMPORT,
+        body: "pub fn main() -> u8 { (raktar_fake_agent).sample().to_u8() }",
     }
+    let r1 = verify_case_in(mut store, "production call to test dep", [host_prod, fake_prod], .Accepted)?
+    assert_case(r1.inspection is .Err(.TestOnly { target: "raktar_fake_agent", .. }),
+        "production call to test dep", "expected test-only violation")
+    assert_case(r1.resolved is .Some(.Err(.TestOnly { target: "raktar_fake_agent", .. })),
+        "production call to test dep", "expected resolved test-only")
+    let fake_test = Sample { name: "raktar_fake_agent", body: SAMPLE_VALUE, definitions: VALUE_TYPE }
+    let host_test = Sample {
+        name: "raktar_host", fields: FAKE_IMPORT, tests: true,
+        body: r#"test "call" { assert raktar_fake_agent.sample() == 1 }"#, definitions: AGENT_TEST,
+    }
+    let r2 = verify_case_in(mut store, "fake agent in test", [host_test, fake_test], .Accepted)?
+    assert_case(r2.inspection is .Ok(()), "fake agent in test", "expected clean source inspection")
+    assert_case(r2.resolved is .Some(.Ok(())), "fake agent in test", "expected clean compiler report")
 }
 
-test "a grouped trial call creates a forbidden production edge" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let trial = Sample { name: "capture", body: SAMPLE_VALUE }
-        let core = Sample { name: "raktar_core", body: "pub fn run() -> u64 { (capture).sample() }" }
-        let result = verify_case([core, trial], .Accepted)?
-        assert result.inspection is .Err(.Trial { target: "capture", .. })
-        assert result.resolved is .Some(.Err(.Trial { target: "capture", .. }))
-    }
-}
-
-test "a production entry cannot call a test dependency even if it compiles" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let fake = Sample { name: "raktar_fake_agent", body: SAMPLE_VALUE }
-        let host = Sample {
-            name: "raktar_host", fields: FAKE_IMPORT,
-            body: "pub fn main() -> u8 { (raktar_fake_agent).sample().to_u8() }",
+priv fn check_test_only_and_isolation_fixtures(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    for expr in ["capture.sample()", "capture.LIMIT"] {
+        let label = "test-only trial use $expr"
+        let trial = Sample { name: "capture", body: SAMPLE_VALUE, definitions: "pub const LIMIT: u64 = 1" }
+        let messages = Sample {
+            name: "raktar_messages", tests: true, body: "test \"read\" { assert $expr == 1 }",
         }
-        let result = verify_case([host, fake], .Accepted)?
-        assert result.inspection is .Err(.TestOnly { target: "raktar_fake_agent", .. })
-        assert result.resolved is .Some(.Err(.TestOnly { target: "raktar_fake_agent", .. }))
+        let result = verify_case_in(mut store, label, [messages, trial], .Accepted)?
+        assert_case(result.resolved is .Some(.Err(.Trial { target: "capture", .. })),
+            label, "expected resolved trial")
+        assert_case(result.inspection is .Err(.Trial { target: "capture", .. }),
+            label, "expected trial violation")
     }
+    // Confirm a shared store stays isolated across rejected and shrunk workspaces.
+    let rejected = Sample { name: "raktar_core", body: CLOCK_CALL }
+    let reason = "service_wiring: this call needs `std.sys.Clock`"
+    let rej_res = verify_case_in(mut store, "rejected store isolation", [rejected], .Rejected(reason))?
+    assert_case(rej_res.inspection is .Err(.ForbiddenModule { .. }),
+        "rejected store isolation", "expected forbidden module")
+    let clean = Sample { name: "raktar_messages", body: SAMPLE_VALUE }
+    let accepted = verify_case_in(mut store, "shrunk clean workspace", [clean], .Accepted)?
+    assert_case(accepted.inspection is .Ok(()), "shrunk clean workspace", "expected clean source inspection")
+    assert_case(accepted.resolved is .Some(.Ok(())), "shrunk clean workspace", "expected clean compiler report")
 }
 
-test "using the fake agent in a test creates no production edge" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let fake = Sample { name: "raktar_fake_agent", body: SAMPLE_VALUE, definitions: VALUE_TYPE }
-        let host = Sample {
-            name: "raktar_host", fields: FAKE_IMPORT, tests: true,
-            body: r#"test "call" { assert raktar_fake_agent.sample() == 1 }"#, definitions: AGENT_TEST,
-        }
-        let result = verify_case([host, fake], .Accepted)?
-        assert result.inspection is .Ok(())
-        assert result.resolved is .Some(.Ok(()))
+priv fn check_namespace_and_syntax_fixtures(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let reopened = Sample {
+        name: "raktar_core", space: "std",
+        body: "pub fn tick() -> u64 { perf.now_ns() }",
     }
+    let r1 = verify_case_in(mut store, "reopened namespace caller", [reopened], .Accepted)?
+    assert_case(r1.inspection is .Err(.Namespace { found: "std", .. }),
+        "reopened namespace caller", "expected namespace violation")
+    assert_case(r1.resolved is .Some(.Err(.Caller { target: "std.perf.now_ns", .. })),
+        "reopened namespace caller", "expected perf caller violation")
+    let vtab = Sample { name: "raktar_core", body: "pub fn tick() -> u64 { std\x0b.perf.now_ns() }" }
+    let r2 = verify_case_in(mut store, "vertical tab clock call", [vtab], .Accepted)?
+    assert_case(r2.inspection is .Err(.Syntax { .. }), "vertical tab clock call", "expected syntax violation")
+    assert_case(r2.resolved is .Some(.Err(.Caller { target: "std.perf.now_ns", .. })),
+        "vertical tab clock call", "expected perf caller violation")
 }
 
-test "the compiler reports functions and constants that only tests use" {
+@timeout(secs: 180)
+test "the compiler fixture driver checks resolved edges callers and constructors" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         with_compiler_store { mut store =>
-            for expr in ["capture.sample()", "capture.LIMIT"] {
-                let trial = Sample { name: "capture", body: SAMPLE_VALUE, definitions: "pub const LIMIT: u64 = 1" }
-                let messages = Sample {
-                    name: "raktar_messages", tests: true, body: "test \"read\" { assert $expr == 1 }",
-                }
-                let result = verify_case_in(mut store, [messages, trial], .Accepted)?
-                assert result.resolved is .Some(.Err(.Trial { target: "capture", .. }))
-                assert result.inspection is .Err(.Trial { target: "capture", .. })
-            }
-            // Confirm a shared store stays isolated across rejected and shrunk workspaces.
-            let rejected = Sample { name: "raktar_core", body: CLOCK_CALL }
-            let reason = "service_wiring: this call needs `std.sys.Clock`"
-            assert verify_case_in(mut store, [rejected], .Rejected(reason))?.inspection is .Err(.ForbiddenModule { .. })
-            let clean = Sample { name: "raktar_messages", body: SAMPLE_VALUE }
-            let accepted = verify_case_in(mut store, [clean], .Accepted)?
-            assert accepted.inspection is .Ok(())
-            assert accepted.resolved is .Some(.Ok(()))
+            check_production_edge_fixtures(mut store)?
+            check_fake_agent_edge_fixtures(mut store)?
+            check_test_only_and_isolation_fixtures(mut store)?
+            check_namespace_and_syntax_fixtures(mut store)?
+            check_constructor_fixtures(mut store)?
         }?
-    }
-}
-
-test "a caller in a reopened namespace belongs to its source package" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let core = Sample {
-            name: "raktar_core", space: "std",
-            body: "pub fn tick() -> u64 { perf.now_ns() }",
-        }
-        let result = verify_case([core], .Accepted)?
-        assert result.inspection is .Err(.Namespace { found: "std", .. })
-        assert result.resolved is .Some(.Err(.Caller { target: "std.perf.now_ns", .. }))
-    }
-}
-
-test "a vertical tab cannot hide a resolved clock call" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let core = Sample { name: "raktar_core", body: "pub fn tick() -> u64 { std\x0b.perf.now_ns() }" }
-        let result = verify_case([core], .Accepted)?
-        assert result.inspection is .Err(.Syntax { .. })
-        assert result.resolved is .Some(.Err(.Caller { target: "std.perf.now_ns", .. }))
     }
 }
 

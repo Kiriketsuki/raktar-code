@@ -11,148 +11,140 @@ const PRIVILEGED_ENTRY: str = r#"
     deps: [Dep { name: "raktar_core" }]
 "#
 
-test "the compiler and guard accept a pure codec and its caller" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let messages = Sample {
-            name: "raktar_messages",
-            body: "pub fn encode(id: u64) -> str { std.json.encode(id) }",
-        }
-        let core = Sample {
-            name: "raktar_core",
-            fields: r#"caps: [], test_caps: [], deps: [Dep { name: "raktar_messages" }]"#,
-            body: r#"
-                pub fn size(capture: str) -> u64 { capture.len() }
-                pub fn check(raktar_host: str) -> u64 { raktar_host.len() }
-                pub fn render(r#needs: u64) -> str { raktar_messages.encode(r#needs) }
-            "#,
-        }
-        let result = verify_case([messages, core], .Accepted)?
-        assert result.inspection is .Ok(())
-        assert result.resolved is .Some(.Ok(()))
+priv fn check_pure_codec(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let label = "pure codec and its caller"
+    let messages = Sample {
+        name: "raktar_messages",
+        body: "pub fn encode(id: u64) -> str { std.json.encode(id) }",
+    }
+    let core = Sample {
+        name: "raktar_core",
+        fields: r#"caps: [], test_caps: [], deps: [Dep { name: "raktar_messages" }]"#,
+        body: r#"
+            pub fn size(capture: str) -> u64 { capture.len() }
+            pub fn check(raktar_host: str) -> u64 { raktar_host.len() }
+            pub fn render(r#needs: u64) -> str { raktar_messages.encode(r#needs) }
+        "#,
+    }
+    let result = verify_case_in(mut store, label, [messages, core], .Accepted)?
+    assert_case(result.inspection is .Ok(()), label, "expected clean source inspection")
+    assert_case(result.resolved is .Some(.Ok(())), label, "expected clean compiler report")
+}
+
+priv fn check_direct_effects(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let cases: Vec<(str, str)> = [
+        ("std.sys.Clock", CLOCK_CALL),
+        ("std.sys.Fs", r#"pub fn read() -> bool fails { std.sys.IoError } { std.sys.Fs.exists("file")? }"#),
+        ("std.sys.Random", "pub fn draw() -> Vec<u8> fails { std.os.Errno } { std.sys.Random.bytes(1)? }"),
+        ("std.sys.Process", "pub fn pid() -> u32 { std.sys.Process.pid() }"),
+        ("std.tasks.Tasks", "pub fn width() -> u64 { std.tasks.Tasks.width() }"),
+        ("std.sys.Net", "pub fn ips() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError } { std.sys.Net.local_addrs()? }"),
+        ("std.sys.Stdio", r#"pub fn write() { std.sys.Stdio.eprintln("message") }"#),
+    ]
+    for (service, body) in cases {
+        let label = "direct effect $service"
+        let reason = "service_wiring: this call needs `$service`"
+        let core = Sample { name: "raktar_core", body: body.clone() }
+        let result = verify_case_in(mut store, label, [core], .Rejected(reason))?
+        assert_case(result.inspection is .Err(.ForbiddenModule { .. }), label, "expected forbidden module")
     }
 }
 
-@timeout(secs: 90)
-test "the compiler reports the missing service for each direct effect" {
+priv fn check_audited_services(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    for (service, body) in [("std.sys.Random", SECURE_MAP), ("std.os.Libc", READ_AT)] {
+        let label = "audited module $service"
+        let core = Sample { name: "raktar_core", body: body.clone() }
+        let reason = "service_wiring: this call needs `$service`"
+        let result = verify_case_in(mut store, label, [core], .Rejected(reason))?
+        assert_case(result.inspection is .Err(.Effect { .. }), label, "expected effect violation")
+    }
+}
+
+priv fn check_capability_ceilings(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let host = Sample { name: "raktar_host", fields: "caps: [.Clock], test_caps: []", body: CLOCK_PROVIDER }
+    let core_dep = Sample {
+        name: "raktar_core",
+        fields: r#"caps: [], test_caps: [], deps: [Dep { name: "raktar_host" }]"#,
+        body: "pub fn tick() -> u64 { raktar_host.tick() }",
+    }
+    let dep_reason = "dependency 'raktar_host' requires capability .Clock"
+    let indirect = verify_case_in(mut store, "indirect host dependency", [core_dep, host], .Rejected(dep_reason))?
+    assert_case(indirect.inspection is .Err(.Import { target: "raktar_host", .. }),
+        "indirect host dependency", "expected import violation")
+    let test_clock = Sample {
+        name: "raktar_messages",
+        tests: true,
+        body: r#"test "tick" { provide { std.sys.Clock.Live } { let _ = std.sys.Clock.now() } }"#,
+    }
+    let in_test = verify_case_in(mut store, "clock provided in pure test", [test_clock], .Rejected(NO_CLOCK))?
+    assert_case(in_test.inspection is .Err(.Provide { .. }), "clock provided in pure test", "expected provide violation")
+    let core_provide = Sample { name: "raktar_core", body: CLOCK_PROVIDER }
+    let main_entry = Sample {
+        name: "raktar_engine",
+        fields: PRIVILEGED_ENTRY,
+        body: "pub fn main() -> u8 { raktar_core.tick().to_u8() }",
+    }
+    let extended = verify_case_in(mut store, "privileged entry extending core", [core_provide, main_entry],
+        .Rejected(NO_CLOCK))?
+    assert_case(extended.inspection is .Err(.Provide { .. }),
+        "privileged entry extending core", "expected provide violation")
+    let core_needed = Sample { name: "raktar_core", body: CLOCK_NEEDED }
+    let main_provide = Sample {
+        name: "raktar_engine",
+        fields: PRIVILEGED_ENTRY,
+        body: "pub fn main() -> u8 { provide { std.sys.Clock.Live } { raktar_core.tick().to_u8() } }",
+    }
+    let supplied = verify_case_in(mut store, "clock supplied by caller", [core_needed, main_provide], .Accepted)?
+    assert_case(supplied.inspection is .Err(.Needs { .. }), "clock supplied by caller", "expected needs violation")
+    assert_case(supplied.resolved is .Some(.Ok(())), "clock supplied by caller", "expected clean compiler report")
+}
+
+priv fn check_empty_cap_effects(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    for call in ["std.perf.now_ns()", "(std).perf.now_ns()", "r#std.r#perf.r#now_ns()"] {
+        let label = "empty cap clock $call"
+        let sample = Sample { name: "raktar_core", body: "pub fn tick() -> u64 { $call }" }
+        let result = verify_case_in(mut store, label, [sample], .Accepted)?
+        assert_case(result.inspection is .Err(.ForbiddenModule { module: "std.perf", .. }),
+            label, "expected forbidden module")
+        assert_case(result.resolved is .Some(.Err(.Caller { target: "std.perf.now_ns", .. })),
+            label, "expected perf caller violation")
+    }
+    // Confirm replacing the same symbol in a shared store clears stale caller records.
+    let clean = Sample { name: "raktar_core", body: "pub fn tick() -> u64 { 1 }" }
+    let accepted = verify_case_in(mut store, "clean tick replacement", [clean], .Accepted)?
+    assert_case(accepted.inspection is .Ok(()), "clean tick replacement", "expected clean source inspection")
+    assert_case(accepted.resolved is .Some(.Ok(())), "clean tick replacement", "expected clean compiler report")
+    let grouped = Sample { name: "raktar_core", body: "pub fn trace() -> u64 { (dbg)(1u64) }" }
+    let dbg_res = verify_case_in(mut store, "grouped debug call", [grouped], .Accepted)?
+    assert_case(dbg_res.inspection is .Err(.Effect { word: "dbg", .. }), "grouped debug call", "expected dbg effect")
+    assert_case(dbg_res.resolved is .Some(.Err(.Caller { target: "std.dbg", .. })),
+        "grouped debug call", "expected dbg caller violation")
+    let foreign = Sample {
+        name: "raktar_messages",
+        body: r#"priv extern service Host { fn tick() -> i32 = "clock"; }"#,
+    }
+    let ext_res = verify_case_in(mut store, "unused foreign service", [foreign], .Accepted)?
+    assert_case(ext_res.inspection is .Err(.Foreign { word: "extern", .. }),
+        "unused foreign service", "expected foreign violation")
+    assert_case(ext_res.resolved is .Some(.Ok(())), "unused foreign service", "expected clean compiler report")
+}
+
+@timeout(secs: 180)
+test "the compiler fixture driver checks capabilities effects types and declarations" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let cases: Vec<(str, str)> = [
-            ("std.sys.Clock", CLOCK_CALL),
-            ("std.sys.Fs", r#"pub fn read() -> bool fails { std.sys.IoError } { std.sys.Fs.exists("file")? }"#),
-            ("std.sys.Random", "pub fn draw() -> Vec<u8> fails { std.os.Errno } { std.sys.Random.bytes(1)? }"),
-            ("std.sys.Process", "pub fn pid() -> u32 { std.sys.Process.pid() }"),
-            ("std.tasks.Tasks", "pub fn width() -> u64 { std.tasks.Tasks.width() }"),
-            ("std.sys.Net", "pub fn ips() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError } { std.sys.Net.local_addrs()? }"),
-            ("std.sys.Stdio", r#"pub fn write() { std.sys.Stdio.eprintln("message") }"#),
-        ]
         with_compiler_store { mut store =>
-            for (service, body) in cases {
-                let reason = "service_wiring: this call needs `$service`"
-                let core = Sample { name: "raktar_core", body: body.clone() }
-                assert verify_case_in(mut store, [core], .Rejected(reason))?.inspection is .Err(.ForbiddenModule { .. })
-            }
+            check_pure_codec(mut store)?
+            check_direct_effects(mut store)?
+            check_audited_services(mut store)?
+            check_capability_ceilings(mut store)?
+            check_empty_cap_effects(mut store)?
+            check_type_scope_fixtures(mut store)?
+            check_declaration_fixtures(mut store)?
         }?
-    }
-}
-
-test "even audited modules can request a service" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        with_compiler_store { mut store =>
-            for (service, body) in [("std.sys.Random", SECURE_MAP), ("std.os.Libc", READ_AT)] {
-                let core = Sample { name: "raktar_core", body: body.clone() }
-                let reason = "service_wiring: this call needs `$service`"
-                assert verify_case_in(mut store, [core], .Rejected(reason))?.inspection is .Err(.Effect { .. })
-            }
-        }?
-    }
-}
-
-test "an indirect host dependency exceeds the capability ceiling" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let host = Sample { name: "raktar_host", fields: "caps: [.Clock], test_caps: []", body: CLOCK_PROVIDER }
-        let core = Sample {
-            name: "raktar_core",
-            fields: r#"caps: [], test_caps: [], deps: [Dep { name: "raktar_host" }]"#,
-            body: "pub fn tick() -> u64 { raktar_host.tick() }",
-        }
-        let reason = "dependency 'raktar_host' requires capability .Clock"
-        let result = verify_case([core, host], .Rejected(reason))?
-        assert result.inspection is .Err(.Import { target: "raktar_host", .. })
-    }
-}
-
-test "a pure package cannot provide a clock in a test" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let sample = Sample {
-            name: "raktar_messages",
-            tests: true,
-            body: r#"test "tick" { provide { std.sys.Clock.Live } { let _ = std.sys.Clock.now() } }"#,
-        }
-        assert verify_case([sample], .Rejected(NO_CLOCK))?.inspection is .Err(.Provide { .. })
-    }
-}
-
-test "a privileged executable cannot extend the core capability ceiling" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let core = Sample { name: "raktar_core", body: CLOCK_PROVIDER }
-        let main = Sample {
-            name: "raktar_engine",
-            fields: PRIVILEGED_ENTRY,
-            body: "pub fn main() -> u8 { raktar_core.tick().to_u8() }",
-        }
-        assert verify_case([core, main], .Rejected(NO_CLOCK))?.inspection is .Err(.Provide { .. })
-    }
-}
-
-test "the guard rejects a clock supplied to the core by its caller" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let core = Sample { name: "raktar_core", body: CLOCK_NEEDED }
-        let main = Sample {
-            name: "raktar_engine",
-            fields: PRIVILEGED_ENTRY,
-            body: "pub fn main() -> u8 { provide { std.sys.Clock.Live } { raktar_core.tick().to_u8() } }",
-        }
-        let result = verify_case([core, main], .Accepted)?
-        assert result.inspection is .Err(.Needs { .. })
-        assert result.resolved is .Some(.Ok(()))
-    }
-}
-
-@timeout(secs: 60)
-test "clock calls that compile with empty capabilities still fail the guard" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        with_compiler_store { mut store =>
-            for call in ["std.perf.now_ns()", "(std).perf.now_ns()", "r#std.r#perf.r#now_ns()"] {
-                let sample = Sample { name: "raktar_core", body: "pub fn tick() -> u64 { $call }" }
-                let result = verify_case_in(mut store, [sample], .Accepted)?
-                assert result.inspection is .Err(.ForbiddenModule { module: "std.perf", .. })
-                assert result.resolved is .Some(.Err(.Caller { target: "std.perf.now_ns", .. }))
-            }
-            // Confirm replacing the same symbol in a shared store clears stale caller records.
-            let clean = Sample { name: "raktar_core", body: "pub fn tick() -> u64 { 1 }" }
-            let accepted = verify_case_in(mut store, [clean], .Accepted)?
-            assert accepted.inspection is .Ok(())
-            assert accepted.resolved is .Some(.Ok(()))
-        }?
-    }
-}
-
-test "a grouped debug call compiles but has an output effect" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let core = Sample { name: "raktar_core", body: "pub fn trace() -> u64 { (dbg)(1u64) }" }
-        let result = verify_case([core], .Accepted)?
-        assert result.inspection is .Err(.Effect { word: "dbg", .. })
-        assert result.resolved is .Some(.Err(.Caller { target: "std.dbg", .. }))
-    }
-}
-
-test "an unused foreign service compiles but cannot enter a pure package" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let sample = Sample {
-            name: "raktar_messages",
-            body: r#"priv extern service Host { fn tick() -> i32 = "clock"; }"#,
-        }
-        let result = verify_case([sample], .Accepted)?
-        assert result.inspection is .Err(.Foreign { word: "extern", .. })
-        assert result.resolved is .Some(.Ok(()))
     }
 }

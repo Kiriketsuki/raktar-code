@@ -54,11 +54,11 @@ priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_vi
     }
 }
 
-// An echo can acknowledge any private request. It cannot grant permission to switch the value to plain.
-priv fn local_private_echo(row: RowDraft, confirmed: RowVersion, sensitive: bool) -> bool {
+// A later edit can release the text lock. Its replacement still belongs to the same row in this visit.
+priv fn local_private_echo(row: RowDraft, confirmed: RowVersion, prior_ticket: u64) -> bool {
     let ticket = confirmed.accepted_seq
-    if row.id != confirmed.id || ticket == NO_WRITE { return false }
-    row.replacement.ticket == ticket || (!sensitive && row.origin == .Replacement)
+    if row.id != confirmed.id || ticket <= prior_ticket { return false }
+    row.replacement.ticket == ticket || row.origin == .Replacement
 }
 
 priv fn keeps_private_input(form: ProviderForm, i: u64, active: bool, pending: bool) -> bool {
@@ -74,7 +74,7 @@ priv fn keeps_private_input(form: ProviderForm, i: u64, active: bool, pending: b
 }
 
 priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
-    value: raktar_view.VariableField, changed: bool) {
+    value: raktar_view.VariableField, changed: bool, echo: bool) {
     let row = form.variables[i]
     let active = changed && editing_variable(form, i)
     let same = row.id == confirmed.id
@@ -87,7 +87,6 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     let adjacent = form.relabel == .Some(i)
     let editing = form.editing == .Some(.Value(i))
     let sensitive = form.lists.variables[i].sensitive
-    let echo = value.redacted && local_private_echo(row, confirmed, sensitive)
     // Draft values and write tickets belong to an identity, even when another field blocks submission.
     let retain = same && (active || row.dirty || retry || pending || preview || echo || (adjacent && !stale))
     let newly_stored = value.redacted && !row.reference && !echo && !keeps_private_input(form, i, active, pending)
@@ -122,9 +121,10 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
         let state = form.variables[i]
         let value = incoming[at]
         let sensitive = form.lists.variables[i].sensitive
-        // An unlocked name is not permission to delete a secret that arrived during the edit.
+        let echo = value.redacted && local_private_echo(state, slot, form.prior_ticket)
+        // A new stored value from another visit must keep its original name.
         if value.redacted && !state.reference && locked_ticket(state) == NO_WRITE &&
-            form.relabel != .Some(i) && !local_private_echo(state, slot, sensitive) &&
+            form.relabel != .Some(i) && !echo &&
             provider_text(form.lists.variables[i].name) != provider_text(value.name) {
             let active = changed && form.editing == .Some(.Value(i)) && !form.text.value.is_empty()
             let typed = sensitive && (state.origin == .Replacement || active)
@@ -134,7 +134,7 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
             form.variables[i] = RowDraft { id: next_row, dirty: true, origin }
             continue
         }
-        bind_variable(mut form, i, slot, value, changed)
+        bind_variable(mut form, i, slot, value, changed, echo)
         used.push(slot.id)
     }
     used

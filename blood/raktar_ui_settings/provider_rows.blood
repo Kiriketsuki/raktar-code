@@ -121,6 +121,10 @@ priv fn variable_rows(s: Settings, mut rows: Vec<Row>, edit: bool) {
             rows.push(note("invalid-$i", "Enter a valid variable name.", .Danger))
         }
         let draft = form.variables[i]
+        if refused_removal(form, draft.id) {
+            let warning = "The server changed this variable. Review it before you remove it again."
+            rows.push(note("removal-conflict-$i", warning, .Warning))
+        }
         let locked = draft.reference && locked_ticket(draft) != NO_WRITE && form.relabel != .Some(i)
         let label = if (item.redacted || locked) && replacement(form) != .Some(i) { "Stored value · Enter a new value" }
             else if item.sensitive { "Sensitive value $n" } else { "Value $n" }

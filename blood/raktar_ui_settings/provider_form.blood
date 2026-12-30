@@ -306,6 +306,7 @@ priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: 
         s.form.pristine = .None
         return
     }
+    forget_removal(mut s.form, row.id)
     s.form.removed_variables.push(row.id)
     if s.form.pristine is .Some(blank) && index < blank { s.form.pristine = .Some(blank - 1) }
     write_variables(mut s, mut out)

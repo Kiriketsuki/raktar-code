@@ -267,8 +267,25 @@ priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move i
     out.push(Request { ticket: item.ticket, intent: move intent })
 }
 
-priv fn report_refusal(mut s: Settings, save: ProviderSave, reason: str) -> str {
-    if !save.private_rows.is_empty() {
+// A later switch can make an earlier plain value private before the server replies.
+priv fn contains_hidden_value(s: Settings, index: u64, save: ProviderSave, reason: str) -> bool {
+    if !save.private_rows.is_empty() { return true }
+    for i in 0..save.variables.ids.len() {
+        let value = save.lists.variables[i].value
+        if value.is_empty() || !reason.contains(value) { continue }
+        let id = save.variables.ids[i]
+        if draft_index(s.form.variables, id) is .Some(j) && s.variable_sensitive(j) { return true }
+        if row_at(s.profiles[index].variables, id) is .Some(k) &&
+            s.servers[index].agent.lists.variables[k].sensitive { return true }
+        for call in s.pending {
+            if call.kind is .Provider(later) && later.private_rows.contains(id) { return true }
+        }
+    }
+    false
+}
+
+priv fn report_refusal(mut s: Settings, index: u64, save: ProviderSave, reason: str) -> str {
+    if contains_hidden_value(s, index, save, reason) {
         post_notice(mut s, PRIVATE_REFUSAL, .Danger)
         return PRIVATE_REFUSAL
     }

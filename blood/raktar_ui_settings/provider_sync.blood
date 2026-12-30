@@ -58,7 +58,7 @@ priv fn clear_variable_error(mut form: ProviderForm, ticket: u64) {
     form.lists = form.lists.saved(.Variables, .None)
 }
 
-priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Option<str>) {
+priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Option<str>, rows: Vec<RowVersion>) {
     let args = save.arguments.ticket
     let vars = save.variables.ticket
     if args != NO_WRITE && form.argument_ticket == args && (error is .None || save.part == .Arguments) {
@@ -68,8 +68,9 @@ priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Optio
     if vars == NO_WRITE { return }
     if error is .Some(reason) {
         if save.part != .Variables { return }
-        refuse_removals(mut form, save.variables, reason)
-    } else { confirm_removals(mut form, save.variables) }
+        let unresolved = refuse_removals(mut form, save.variables, rows, reason)
+        if !save.variables.removed.is_empty() && !unresolved && save.variable_edits.is_empty() { return }
+    } else { confirm_removals(mut form, save, rows) }
     if form.variable_ticket == vars {
         form.variable_failure_ticket = if error is .Some(_) { vars } else { NO_WRITE }
         form.lists = form.lists.saved(.Variables, error)
@@ -92,7 +93,7 @@ priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, resul
     if s.servers[i].agent.provider_id != save.provider_id || save.sent_rev < profile.since { return }
     if stale_private(profile, call.ticket, save) { return }
     let error: Option<str> = if result is .Failed(reason) {
-        .Some(report_refusal(mut s, save, reason))
+        .Some(report_refusal(mut s, i, save, reason))
     } else { .None }
     let current = s.modal.open && s.modal.page == .Providers && s.form.target == call.target
     let same = current && s.visit == call.visit
@@ -108,7 +109,7 @@ priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, resul
         finish_replacements(mut s.form, call.ticket, result is .Saved, s.servers[i].agent, s.profiles[i])
     }
     if !current { return }
-    if same && latest { reconcile_lists(mut s.form, save, error) }
+    if same && latest { reconcile_lists(mut s.form, save, error, s.profiles[i].variables) }
     // A refusal must remove the same projected changes that a refresh can display.
     let previewed = within_visit_limit(save.arguments, s.form.prior_ticket) || save.variables.ticket != NO_WRITE
     if latest && previewed && error is .Some(_) {

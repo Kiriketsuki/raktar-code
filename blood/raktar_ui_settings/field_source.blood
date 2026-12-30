@@ -6,6 +6,7 @@ priv enum EditStatus { Selection, Changed, Restored }
 
 priv struct SubmittedVariable {
     item: raktar_view.VariableField,
+    origin: ValueOrigin = .Inherited,
     replacement: u64 = NO_WRITE,
 }
 
@@ -17,6 +18,16 @@ priv fn current_submission(profile: ProfileRevision, id: u64, revision: u64, tic
     let .Some(at) = row_at(profile.variables, id) else { return true }
     let version = profile.variables[at]
     version.accepted_seq == ticket || may_apply(version, revision, ticket)
+}
+
+// The original request distinguishes an explicit clear from an inherited empty value.
+priv fn submitted_origin(s: Settings, row: RowVersion) -> ValueOrigin {
+    if row.accepted_seq == NO_WRITE { return .Inherited }
+    for call in s.pending {
+        if call.ticket != row.accepted_seq || !same_visit(s, call) { continue }
+        if call.kind is .Provider(save) { return submitted_edit(save, row.id).origin }
+    }
+    .Inherited
 }
 
 // A queued change can undo a pending save. Match row identity even when the list moves.
@@ -33,7 +44,10 @@ priv fn submitted_variable(s: Settings, index: u64, view: ProviderSnapshot, id: 
         if edit.variables.removed.contains(id) { return .Removed }
         let .Some(j) = submitted_index(edit.variables.ids, id) else { continue }
         let item = edit.lists.variables[j]
-        if !edit.private_rows.contains(id) { return .Present(SubmittedVariable { item: item.clone() }) }
+        if !edit.private_rows.contains(id) {
+            let origin: ValueOrigin = if queued.visit == s.visit { submitted_edit(edit, id).origin } else { .Inherited }
+            return .Present(SubmittedVariable { item: item.clone(), origin })
+        }
         if queued.visit != s.visit { break }
         let hidden = raktar_view.VariableField { name: item.name.clone(), sensitive: true, redacted: true }
         return .Present(SubmittedVariable { item: move hidden, replacement: queued.ticket })
@@ -49,7 +63,8 @@ priv fn submitted_variable(s: Settings, index: u64, view: ProviderSnapshot, id: 
         return .Present(SubmittedVariable { item: save.lists.variables[j].clone(), replacement: call.ticket })
     }
     let .Some(j) = row_at(view.profile.variables, id) else { return .Missing }
-    .Present(SubmittedVariable { item: view.agent.lists.variables[j].clone() })
+    let origin = submitted_origin(s, view.profile.variables[j])
+    .Present(SubmittedVariable { item: view.agent.lists.variables[j].clone(), origin })
 }
 
 priv fn submitted_text(s: Settings, view: ProviderSnapshot, field: Field) -> str {
@@ -74,7 +89,8 @@ priv fn submitted_text(s: Settings, view: ProviderSnapshot, field: Field) -> str
     ""
 }
 
-priv fn compare_input(mut form: ProviderForm, i: u64, source: raktar_view.VariableField) -> bool {
+priv fn compare_input(mut form: ProviderForm, i: u64, prior: SubmittedVariable) -> bool {
+    let source = prior.item
     let item = form.lists.variables[i]
     let row = form.variables[i]
     if !item.sensitive {
@@ -96,7 +112,7 @@ priv fn compare_input(mut form: ProviderForm, i: u64, source: raktar_view.Variab
     if text.is_empty() && source.sensitive {
         form.lists.variables[i].redacted = source.redacted
         form.lists.variables[i].value = ""
-        form.variables[i].origin = .Inherited
+        form.variables[i].origin = if source.redacted { .Inherited } else { prior.origin }
     }
     text != source.value
 }
@@ -130,8 +146,9 @@ priv fn differs_from_submission(mut s: Settings, field: Field) -> bool {
             prior.replacement == row.replacement.ticket && s.variable_sensitive(i) {
             return differs_from_private(mut s.form, i)
         }
-        let item = if source is .Present(value) { value.item.clone() } else { raktar_view.VariableField {} }
-        return compare_input(mut s.form, i, item)
+        if source is .Present(value) { return compare_input(mut s.form, i, value) }
+        let empty = SubmittedVariable { item: raktar_view.VariableField {} }
+        return compare_input(mut s.form, i, empty)
     }
     field_value(s.form, field) != submitted_text(s, view, field)
 }

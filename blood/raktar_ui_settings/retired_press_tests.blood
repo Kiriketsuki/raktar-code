@@ -1,9 +1,0 @@
-namespace raktar_ui_settings
-
-priv fn reveal_press(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str) {
-    let id = id_of(app, key)
-    if raktar_ui_base.reveal_input(scene, viewport(page_area(root())), id) is .Some(wheel) {
-        deliver(mut scene, mut app, move wheel)
-    }
-    assert scene.control(id) is .Some(_)
-}

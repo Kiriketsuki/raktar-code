@@ -125,7 +125,7 @@ priv fn pointer_update(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, arg
     let local = app.screen.servers[0].clone()
     if argument { local.agent.lists.variables[1].value = "outside" }
     else { local.agent.lists.arguments[0] = "outside" }
-    projection_servers(mut app, local)
+    orchid_servers(mut app, local)
     redraw(mut scene, mut app)
 }
 
@@ -238,7 +238,7 @@ test "a reply cannot revive a moved target or a later row at the same position" 
         let (x, y) = press_at_top(mut scene, mut app, "remove-arg-0")
         let changed = app.screen.servers[0].clone()
         changed.agent.lists.arguments[0] = "different"
-        projection_servers(mut app, changed)
+        orchid_servers(mut app, changed)
         redraw(mut scene, mut app)
         matrix_answer(mut scene, mut app, 0, false, SAFE_FAILURE)
         same_release(mut scene, mut app, "remove-arg-0", x, y)
@@ -261,7 +261,7 @@ priv fn hold_new_row(argument: bool, replace: bool) {
         let local = app.screen.servers[0].clone()
         if argument { local.agent.lists.arguments[1] = "replacement" }
         else { local.agent.lists.variables[2] = .{ name: "FIRST", sensitive: false, value: "replacement" } }
-        projection_servers(mut app, local)
+        orchid_servers(mut app, local)
         redraw(mut scene, mut app)
     }
     let form = app.screen.form
@@ -283,4 +283,57 @@ test "a held Remove follows confirmation of an addition but stops at the next se
         hold_new_row(argument, false)
         hold_new_row(argument, true)
     }
+}
+
+@derive(Copy, Eq)
+priv enum UpdatePoint { Before, Between, After }
+
+@derive(Copy, Eq)
+priv struct ReplyPair {
+    first: bool,
+    second: bool,
+    reverse: bool = false,
+}
+
+priv fn reply_pairs() -> Vec<ReplyPair> {
+    let pairs: Vec<ReplyPair> = []
+    for first in [false, true] {
+        for second in [false, true] {
+            pairs.push(ReplyPair { first, second })
+            pairs.push(ReplyPair { first, second, reverse: true })
+        }
+    }
+    pairs
+}
+
+priv fn matrix_answer(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, at: u64, saved: bool, reason: str) {
+    if saved { finish(mut scene, mut app, at, .Saved) }
+    else {
+        finish(mut scene, mut app, at, .Failed(reason.clone()))
+        assert app.screen.notices().len() == 1
+        dismiss_one(mut scene, mut app)
+    }
+}
+
+priv fn reveal_press(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str) {
+    let id = id_of(app, key)
+    if raktar_ui_base.reveal_input(scene, viewport(page_area(root())), id) is .Some(wheel) {
+        deliver(mut scene, mut app, move wheel)
+    }
+    assert scene.control(id) is .Some(_)
+}
+
+priv fn begin_addition(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture,
+    argument: bool) -> u64 {
+    let local = carry_pair()
+    local.agent.lists.arguments = ["original"]
+    orchid_servers(mut app, local)
+    providers(mut scene, mut app)
+    let key = if argument { "add-argument" } else { "add-variable" }
+    focus(mut scene, mut app, key)
+    press(mut scene, mut app, .Enter)
+    if !argument { submit_field(mut scene, mut app, "name-2", "FIRST") }
+    assert app.sent.len() == 1
+    if argument { return app.screen.form.arguments[1].id }
+    app.screen.form.variables[2].id
 }

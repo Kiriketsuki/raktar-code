@@ -83,7 +83,7 @@ test "leaving Providers cannot authorize a queued save after the destination los
     away_from_local(mut scene, mut app, .Page)
     let locked = carry_pair()
     locked.catalog.environment.scopes = .Some(["state-read"])
-    projection_servers(mut app, locked)
+    orchid_servers(mut app, locked)
     redraw(mut scene, mut app)
     assert !waiting_save(app)
     dismiss_one(mut scene, mut app)
@@ -91,7 +91,7 @@ test "leaving Providers cannot authorize a queued save after the destination los
     assert app.sent.len() == 1
     let restored = app.screen.servers[0].clone()
     restored.catalog = server().catalog
-    projection_servers(mut app, restored)
+    orchid_servers(mut app, restored)
     redraw(mut scene, mut app)
     back_to_local(mut scene, mut app, .Page)
     revisit(mut scene, mut app, .Window)

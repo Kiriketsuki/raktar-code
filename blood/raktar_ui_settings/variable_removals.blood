@@ -87,14 +87,8 @@ priv fn record_removals(mut failures: Vec<RefusedRemoval>, removed: Vec<u64>, ac
         if !removal_unresolved(rows, removed, id, sent.ticket) { continue }
         unresolved = true
         let known = false
-        // The original request can fail after a later request that included its removal.
-        for failure in mut failures {
-            if failure.id != id { continue }
-            known = true
-            if sent.ticket < failure.ticket {
-                failure.ticket = sent.ticket
-                failure.reason = reason.clone()
-            }
+        for failure in failures {
+            if failure.id == id { known = true }
         }
         if !known { failures.push(RefusedRemoval { id, ticket: sent.ticket, reason: reason.clone() }) }
     }

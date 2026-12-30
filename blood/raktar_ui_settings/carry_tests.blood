@@ -47,3 +47,40 @@ priv fn reopen_pair(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, orchid
     assert !app.screen.variable_sensitive(1) && speaks(scene, app, "value-1", lily)
     assert scene.rect_of(id_of(app, "variable-error")) is .None
 }
+
+priv fn check_first_choice(app: Fixture, at: u64, name: str, value: str, sensitive: bool, stored: bool = false) {
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    let first = config.variables[0]
+    assert first.name == name && first.sensitive == sensitive && first.redacted == stored
+    if stored { assert first.value is .None }
+    else { assert first.value == .Some(value.clone()) }
+}
+
+priv fn orchid_servers(mut app: Fixture, local: Server) {
+    let other = carry_pair("elsewhere", "other")
+    other.catalog = server("second").catalog
+    app.screen.observe([local.clone(), other])
+}
+
+// Removing the invalid row also releases the pending switch on the other row.
+
+priv fn remove_invalid_mask(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, removed: u64) {
+    submit_field(mut scene, mut app, "name-$removed", "9BAD")
+    let survivor = if removed == 0 { 1u64 } else { 0u64 }
+    set_maple_flag(mut scene, mut app, survivor)
+    assert app.screen.form.variables_blocked && app.sent.is_empty()
+    focus(mut scene, mut app, "remove-var-$removed")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && !app.screen.form.variables_blocked
+    let .SaveProviderConfig { config } = provider_config(app, 0).body else {
+        assert false
+        return
+    }
+    let name = if removed == 0 { "LILY" } else { "ORCHID" }
+    let text = if removed == 0 { "cloud" } else { "dawn" }
+    assert config.variables.len() == 1 && config.variables[0].name == name
+    assert config.variables[0].sensitive && config.variables[0].value == .Some(text.clone())
+}

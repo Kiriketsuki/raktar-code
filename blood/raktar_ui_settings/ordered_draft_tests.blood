@@ -17,7 +17,7 @@ priv fn argument_reorder(accept: bool, change: bool) {
     app.screen.observe([local])
     redraw(mut scene, mut app)
     let third = if change { "changed" } else { "one" }
-    let expected: Vec<str> = ["three", "two", third, "extra"]
+    let expected: Vec<str> = ["three", "two", third.clone(), "extra"]
     assert app.screen.form.lists.arguments == expected
     assert speaks(scene, app, "arg-2", third) && speaks(scene, app, "arg-3", "extra")
     resolve_first_choice(mut scene, mut app, 0, accept)

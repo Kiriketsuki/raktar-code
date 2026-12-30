@@ -16,7 +16,6 @@ priv fn echoed_row(rows: Vec<RowVersion>, id: u64, sent_rev: u64, seq: u64) -> O
 
 priv fn argument_echo(s: Settings, target: str, profile: ProfileRevision, text: str,
     used: Vec<u64>) -> Option<RowVersion> {
-    let found: Option<RowVersion> = .None
     for call in s.pending {
         if call.target != target { continue }
         let .Provider(save) = call.kind else { continue }
@@ -25,18 +24,15 @@ priv fn argument_echo(s: Settings, target: str, profile: ProfileRevision, text: 
             let id = save.arguments.ids[i]
             if save.lists.arguments[i] != text || used.contains(id) || profile.retired.contains(id) { continue }
             if echoed_row(profile.arguments, id, save.sent_rev, save.arguments.ticket) is .Some(row) {
-                found = .Some(row)
-                break
+                return .Some(row)
             }
         }
     }
-    found
+    .None
 }
 
 priv fn variable_echo(s: Settings, target: str, profile: ProfileRevision,
     value: raktar_view.VariableField, previous: u64) -> Option<RowVersion> {
-    let exact: Option<RowVersion> = .None
-    let named: Option<RowVersion> = .None
     for call in s.pending {
         if call.target != target { continue }
         let .Provider(save) = call.kind else { continue }
@@ -50,18 +46,16 @@ priv fn variable_echo(s: Settings, target: str, profile: ProfileRevision,
             let .Some(row) = echoed_row(profile.variables, id, save.sent_rev, save.variables.ticket) else {
                 continue
             }
-            if save.lists.variables[i] == value { exact = .Some(row) }
-            else { named = .Some(RowVersion { id, confirmed_rev: profile.confirmed_rev }) }
-            break
+            if save.lists.variables[i] == value { return .Some(row) }
+            return .Some(RowVersion { id, confirmed_rev: profile.confirmed_rev })
         }
     }
-    if exact is .Some(_) { exact } else { named }
+    .None
 }
 
 // An exact removal echo identifies the surviving occurrence even when two arguments are equal.
 priv fn removal_echo(s: Settings, target: str, profile: ProfileRevision,
     incoming: Vec<str>) -> Option<Vec<RowVersion>> {
-    let match_rows: Option<Vec<RowVersion>> = .None
     for call in s.pending {
         if call.target != target { continue }
         let .Provider(save) = call.kind else { continue }
@@ -73,9 +67,9 @@ priv fn removal_echo(s: Settings, target: str, profile: ProfileRevision,
             let .Some(row) = echoed_row(profile.arguments, id, save.sent_rev, sent.ticket) else { break }
             rows.push(row)
         }
-        if rows.len() == incoming.len() { match_rows = .Some(move rows) }
+        if rows.len() == incoming.len() { return .Some(move rows) }
     }
-    match_rows
+    .None
 }
 
 priv fn observed_arguments(mut s: Settings, target: str, profile: ProfileRevision,

@@ -4,13 +4,13 @@ priv const UNREAD: str = "XY"
 
 // Read through the parser directly so the test can inspect bytes left on the socket.
 priv fn check_boundary(prefix: str, expected: str, overflow: bool, extra: str = UNREAD)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, SocketNames }
-    fails { ListenError, std.sys.IoError, std.os.Errno, tls.Error } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.os.Libc, SocketNames }
+    fails { ListenError, std.sys.IoError, std.os.Errno, TlsError } {
     let (client, server) = socket_pair()?
-    defer client.close()
+    defer close_channel(move client)
     defer server.close()
     let deadline = test_deadline()
-    server.socket.write_all("$prefix$extra", deadline)?
+    channel_write(mut server.socket, "$prefix$extra", deadline)?
     let result = try read_reply(mut client, false, prefix.len(), deadline)
     if overflow {
         assert result is .Err(.ReplyTooLarge)
@@ -19,13 +19,13 @@ priv fn check_boundary(prefix: str, expected: str, overflow: bool, extra: str = 
     }
     let rest = std.bytes.Bytes.new()
     while rest.len() < extra.len() {
-        assert client.read(mut rest, extra.len() - rest.len(), deadline)? > 0
+        assert channel_read(mut client, mut rest, extra.len() - rest.len(), deadline)? > 0
     }
     assert std.bytes.eq(rest.view_of(), extra)
 }
 
 test "02 B223 count status lines and interim headers once and leave excess bytes unread" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+    provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
         check_boundary(fixture(.Exact), "four", false)?
         let declared = fixture(.DeclaredOver)
         check_boundary(declared, "", true, "fourXY")?
@@ -34,7 +34,7 @@ test "02 B223 count status lines and interim headers once and leave excess bytes
 }
 
 test "02 B223 charge chunk sizes, extensions, separators, trailers and the final line" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+    provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
         let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
         let wire = "${head}4;ext=x\r\nfour\r\n0\r\nX-Trail: ok\r\n\r"
         check_boundary(fixture(.Chunked), "four", false)?
@@ -44,13 +44,13 @@ test "02 B223 charge chunk sizes, extensions, separators, trailers and the final
 }
 
 test "02 B223 stop a close delimited reply at the last allowed byte without a probe" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+    provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
         check_boundary(fixture(.UntilClose), "", true)?
     }
 }
 
 test "02 B223 exhaust a zero or partial header budget before another read" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+    provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
         check_boundary("", "", true, fixture(.Exact))?
         check_boundary("HTTP/1.1 200 OK\r\n", "", true, "Content-Length: 0\r\n\r\n")?
         check_boundary("HTTP/1.1 204 No Content\r\n\r\n", "", false)?

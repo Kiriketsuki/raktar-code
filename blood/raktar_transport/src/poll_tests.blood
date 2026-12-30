@@ -1,15 +1,15 @@
 namespace raktar_transport
 
 test "the server can inspect duplicate and empty request headers in wire order" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+    provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
         let listener = listen(.One, "127.0.0.1", 0)?
         defer listener.close()
-        let client = http.Socket.from_fd(std.sys.Net.connect(listener.local, .None)?)?
-        defer client.close()
+        let client = channel_from_fd(std.sys.Net.connect(listener.local, .None)?)?
+        defer close_channel(move client)
         let server = accepted_client(listener)?.plain()?
         defer server.close()
         let text = "POST /mcp HTTP/1.1\r\nHost: localhost\r\nX-Flag:\r\nx-flag:  next\r\nContent-Length: 0\r\n\r\n"
-        client.write_all(text, test_deadline())?
+        channel_write(mut client, text, test_deadline())?
         let request = server.read_request(test_deadline())?
         let headers = request.headers()?
         assert headers.len() == 4
@@ -18,7 +18,7 @@ test "the server can inspect duplicate and empty request headers in wire order" 
 }
 
 test "the server can stop an idle listener and detect a caller that left before a reply" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+    provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
         let listener = listen(.One, "127.0.0.1", 0)?
         defer listener.close()
         assert !listener.pending(1_000_000)?
@@ -35,5 +35,30 @@ test "the server can stop an idle listener and detect a caller that left before 
         }
         defer connection.close()
         assert connection.disconnected(test_deadline())?
+    }
+}
+
+test "a timed out channel read leaves queued bytes available for the next poll" {
+    provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+        let (client, peer) = socket_pair()?
+        defer close_channel(move client)
+        defer peer.close()
+        let data = std.bytes.Bytes.new()
+        channel_write(mut peer.socket, b"ab", test_deadline())?
+        let expired = try {
+            let _ = channel_read(mut client, mut data, 1, 0)?
+            false
+        } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => true,
+            _ => ?,
+        }
+        assert expired && data.is_empty()
+        assert channel_read(mut client, mut data, 1, test_deadline())? == 1
+        assert std.bytes.eq(data.view_of(), b"a")
+        assert channel_read(mut client, mut data, 1, test_deadline())? == 1
+        assert std.bytes.eq(data.view_of(), b"ab")
+        assert retry_tcp(std.sys.io(.WouldBlock, "test"))
+        assert retry_tcp(std.sys.io_of(std.os.EINTR, "test"))
+        assert !retry_tcp(std.sys.io(.BrokenPipe, "test"))
     }
 }

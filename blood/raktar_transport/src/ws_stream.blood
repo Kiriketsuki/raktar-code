@@ -1,0 +1,173 @@
+namespace raktar_transport
+
+priv const MASK_SIZE: u64 = 4
+priv const REPLY_TIMEOUT_MS: u64 = 5_000
+priv const CERT_REVOKED_ALERT: u8 = 44
+
+priv struct WsStream {
+    priv socket: Channel,
+    priv parser: http.WsClient,
+    priv pending: Vec<http.WsEvent> = [],
+    priv fault: Option<http.WsConnError> = .None,
+    priv failed: bool = false,
+}
+
+// Keep the public HTTP error contract for callers that match certificate and timeout failures.
+priv fn ws_tls_error(move error: TlsError) -> http.WsConnError {
+    match move error {
+        .Roots(fault) => .Transport(.Tls { err: .Io { fault } }),
+        .NameMismatch => .Transport(.Tls { err: .Cert { fault: .NameMismatch, depth: 0 } }),
+        .Untrusted => .Transport(.Tls { err: .Cert { fault: .UnknownIssuer, depth: 0 } }),
+        .Expired => .Transport(.Tls { err: .Cert { fault: .Expired, depth: 0 } }),
+        .Revoked => .Transport(.Tls { err: .Alert { code: CERT_REVOKED_ALERT, at: .Certificate } }),
+        .Staple | .Crl | .Material => .Transport(.Tls { err: .Cert { fault: .BadEncoding, depth: 0 } }),
+        .Version => .Transport(.Tls { err: .Protocol { rule: .VersionDowngrade, at: .ServerHello } }),
+        .Alpn => .Transport(.Tls { err: .Protocol { rule: .NoApplicationProtocol, at: .EncryptedExtensions } }),
+        .Truncated => .Transport(.Tls { err: .Truncated { at: .Connected } }),
+        .Backend => .Transport(.Tls { err: .Io { fault: std.sys.io_of(std.os.EIO, "TLS") } }),
+    }
+}
+
+priv fn ws_io_error(move err: std.sys.IoError) -> http.WsConnError {
+    if std.tasks.scope_cancelled() { return .Transport(.Cancelled {}) }
+    if err.kind is .TimedOut { return .Transport(.Timeout {}) }
+    .Transport(.Network { err })
+}
+
+priv fn frame_mask() -> [u8; 4] needs { std.sys.Random } fails { http.WsConnError } {
+    let raw = try { std.sys.Random.bytes(MASK_SIZE)? } catch {
+        e => fail ws_io_error(std.sys.io_of(e.code, "WebSocket mask")),
+    }
+    defer std.crypto.Wipe.wipe_in_place(mut raw)
+    if raw.len() != MASK_SIZE { fail ws_io_error(std.sys.io_of(std.os.EIO, "WebSocket mask")) }
+    [raw[0], raw[1], raw[2], raw[3]]
+}
+
+priv fn ws_write(mut socket: Channel, data: [u8], deadline: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { http.WsConnError } {
+    try { channel_write(mut socket, data, deadline)? } catch {
+        std.sys.IoError { kind, path } => fail ws_io_error(std.sys.io(kind, path)),
+        e => fail ws_tls_error(move e),
+    }
+}
+
+priv fn flush_controls(mut stream: WsStream, deadline: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
+    while stream.parser.has_pending_reply() {
+        let mask = frame_mask()?
+        defer std.mem.volatile_zero(mut mask)
+        if !stream.parser.encode_next_reply(mask) { fail .Protocol(.InvalidState) }
+    }
+    if stream.parser.has_tx() {
+        let count = stream.parser.tx_view().len()
+        ws_write(mut stream.socket, stream.parser.tx_view(), deadline)?
+        stream.parser.consume_tx(count)
+    }
+}
+
+// The parser can emit several frames and an error in a single read. Deliver them in wire order.
+priv fn feed_stream(mut stream: WsStream, data: [u8], deadline: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if data.is_empty() {
+        stream.parser.on_eof(mut stream.pending)
+    } else {
+        if (try stream.parser.receive(data, mut stream.pending)) is .Err(error) {
+            stream.fault = .Some(.Protocol(error))
+            stream.failed = true
+        }
+        if (try flush_controls(mut stream, deadline)) is .Err(error) {
+            if stream.fault.is_none() { stream.fault = .Some(error) }
+            stream.failed = true
+        }
+    }
+    stream.pending.reverse()
+}
+
+priv fn stream_event(mut stream: WsStream, deadline: u64) -> Option<http.WsEvent>
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
+    let rx = std.bytes.Bytes.new()
+    defer rx.zeroize()
+    loop {
+        if stream.pending.try_pop() is .Some(event) { return .Some(move event) }
+        if stream.fault.take() is .Some(error) { fail error }
+        if stream.parser.phase() is .Closed { return .None }
+        rx.truncate_zeroize(0)
+        let count = try { channel_read(mut stream.socket, mut rx, READ_BYTES, deadline)? } catch {
+            std.sys.IoError { kind, path } => fail ws_io_error(std.sys.io(kind, path)),
+            error => fail ws_tls_error(move error),
+        }
+        if count == 0 && stream.parser.phase() is .Handshaking { fail .Transport(.Short {}) }
+        // Preserve the reply budget on a short poll. A received ping still needs a fresh masked pong.
+        let reply_deadline = if stream.parser.phase() is .Open {
+            std.num.max(deadline, http.read_deadline(std.sys.Clock.now(), REPLY_TIMEOUT_MS))
+        } else { deadline }
+        feed_stream(mut stream, rx.view_of(), reply_deadline)
+    }
+}
+
+priv fn open_stream(move socket: Channel, move parser: http.WsClient, deadline: u64) -> WsStream
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
+    let stream = WsStream { socket, parser }
+    errdefer abort_stream(move stream)
+    if !(stream_event(mut stream, deadline)? is .Some(.Opened { .. })) { fail .Protocol(.InvalidState) }
+    if stream.pending.is_empty() && stream.fault.take() is .Some(error) { fail error }
+    move stream
+}
+
+priv fn stream_is_tls(stream: WsStream) -> bool { channel_is_tls(stream.socket) }
+
+priv fn stream_text(mut stream: WsStream, text: str, deadline: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
+    if stream.failed { fail .Protocol(.InvalidState) }
+    let tx = std.bytes.Bytes.new()
+    defer tx.zeroize()
+    let mask = frame_mask()?
+    defer std.mem.volatile_zero(mut mask)
+    try { stream.parser.send_text_into(text, mask, mut tx)? } catch { e => fail .Protocol(e) }
+    ws_write(mut stream.socket, tx.view_of(), deadline)?
+}
+
+priv fn stream_control(mut stream: WsStream, opcode: u8, data: [u8], deadline: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
+    if stream.failed { fail .Protocol(.InvalidState) }
+    let mask = frame_mask()?
+    defer std.mem.volatile_zero(mut mask)
+    try {
+        if opcode == http.WS_OPCODE_PING {
+            stream.parser.send_ping(data, mask)?
+        } else if opcode == http.WS_OPCODE_PONG {
+            stream.parser.send_pong(data, mask)?
+        } else {
+            stream.parser.close(.NoStatus, mask)?
+        }
+    } catch { error => fail .Protocol(error) }
+    flush_controls(mut stream, deadline)?
+}
+
+priv fn abort_stream(move stream: WsStream) needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
+    close_channel_before(move stream.socket, 0)
+}
+
+priv fn close_stream(move stream: WsStream, timeout_ms: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let until = http.read_deadline(std.sys.Clock.now(), timeout_ms)
+    if !stream.failed && stream.parser.phase() is .Closed {
+        close_channel_before(move stream.socket, until)
+        return
+    }
+    if timeout_ms == 0 || (try stream_control(mut stream, http.WS_OPCODE_CLOSE, [], until)).is_err() {
+        abort_stream(move stream)
+        return
+    }
+    while std.sys.Clock.now() < until {
+        match try stream_event(mut stream, until) {
+            .Ok(.Some(.Closed(_))) | .Ok(.None) => break,
+            .Ok(.Some(_)) => continue,
+            .Err(_) => {
+                abort_stream(move stream)
+                return
+            },
+        }
+    }
+    close_channel_before(move stream.socket, until)
+}

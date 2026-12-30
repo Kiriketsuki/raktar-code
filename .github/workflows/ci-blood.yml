@@ -172,7 +172,7 @@ jobs:
             exit 1
           fi
           git diff --exit-code -- package.lock
-      - name: Check the static crypto adapter and archive notices on Linux
+      - name: Test the static crypto and TLS adapters and archive notices on Linux
         if: matrix.shard == 'provider'
         working-directory: blood
         run: |
@@ -180,6 +180,9 @@ jobs:
           log="$RUNNER_TEMP/crypto.log"
           blood test raktar_crypto 2>&1 | tee "$log"
           grep -Eq '^ok .* executed=60 passed=60 failed=0 ' "$log"
+          log="$RUNNER_TEMP/transport.log"
+          blood test raktar_transport --slowest 66 2>&1 | tee "$log"
+          grep -Eq '^ok .* executed=66 passed=66 failed=0 ' "$log"
           python3 ../packaging/test_packaging.py
       - name: Run raktar_checks on Linux
         if: matrix.shard == 'checks'
@@ -193,8 +196,8 @@ jobs:
           log="$RUNNER_TEMP/blood-checks.log"
           blood test raktar_checks --slowest 24 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ "${executed:-0}" -ne 174 ]; then
-            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 174." >&2
+          if [ "${executed:-0}" -ne 179 ]; then
+            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 179." >&2
             exit 1
           fi
       - name: Run batched workspace tests on Linux
@@ -310,6 +313,9 @@ jobs:
           server="$RUNNER_TEMP/raktar-server"
           blood build raktar_server.main -o "$server"
           python3 raktar_crypto/bootstrap.py --check-binary "$server"
+          ldd "$server" | tee "$RUNNER_TEMP/server-links.log"
+          shared='(libcrypto|libssl|aws[-_]?lc|raktar_aws_)[^ ]*\.so'
+          if grep -Ei "$shared" "$RUNNER_TEMP/server-links.log"; then exit 1; fi
           export RAKTAR_SERVER_BIN="$server"
           log="$RUNNER_TEMP/blood-raktar_server.log"
           blood test raktar_server 2>&1 | tee "$log"
@@ -593,13 +599,17 @@ jobs:
           Assert-ZeroLintFindings @('--frozen')
           git diff --exit-code -- package.lock
           if ($LASTEXITCODE -ne 0) { throw 'The package lock file changed' }
-      - name: Check the static crypto adapter on Windows
+      - name: Test the static crypto and TLS adapters on Windows
         if: matrix.shard == 'provider'
         working-directory: blood
         run: |
           blood test raktar_crypto 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0 -or !($lines -match '^ok .* executed=60 passed=60 failed=0 ')) {
             throw 'Expected all 60 crypto tests to pass'
+          }
+          blood test raktar_transport --slowest 66 2>&1 | Tee-Object -Variable lines
+          if ($LASTEXITCODE -ne 0 -or !($lines -match '^ok .* executed=66 passed=66 failed=0 ')) {
+            throw 'Expected all 66 transport tests to pass'
           }
       - name: Run raktar_checks on Windows
         if: matrix.shard == 'checks'
@@ -608,8 +618,8 @@ jobs:
           blood test raktar_checks --slowest 24 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_checks' }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 174) {
-            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 174."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 179) {
+            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 179."
           }
       - name: Run heavy workspace tests on Windows
         if: matrix.shard == 'workspace-heavy'
@@ -740,6 +750,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Server build failed' }
           python raktar_crypto/bootstrap.py --check-binary $server
           if ($LASTEXITCODE -ne 0) { throw 'Server dependency check failed' }
+          dumpbin /dependents $server
+          if ($LASTEXITCODE -ne 0) { throw 'Server dependency report failed' }
           $env:RAKTAR_SERVER_BIN = $server
           blood test raktar_server 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_server' }

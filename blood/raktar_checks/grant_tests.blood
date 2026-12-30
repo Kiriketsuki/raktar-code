@@ -1,17 +1,26 @@
 namespace raktar_checks
 
 priv fn write_grants(grants: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let members = r#"["raktar_messages", "raktar_core", "raktar_transport"]"#
+    let members = r#"["raktar_messages", "raktar_core", "raktar_store"]"#
     let body = "Workspace { members: $members, toolchain: \"$TOOLCHAIN\", grants: [$grants] }"
     std.sys.write_text("$FIXTURE/workspace.blood", body)?
 }
 
 test "workspace grants cannot give a pure package access through another dependency" {
     provide { std.sys.MemFs } {
-        fixture(["raktar_messages", "raktar_core", "raktar_transport"])?
+        fixture(["raktar_messages", "raktar_core", "raktar_store"])?
         let clock = r#"Grant { via: ["http", "schedule"], caps: [.Clock] }"#
         write_grants(clock)?
         inspect(FIXTURE)?
+        let roots = r#"Grant { via: ["http", "tls"], caps: [.Fs] }"#
+        let io = r#"Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }"#
+        write_grants("$clock, $roots, $io")?
+        inspect(FIXTURE)?
+        for changed in [roots.replace(".Fs", ".Net"), io.replace(".Net", ".Process"),
+            roots.replace("http", "other"), io.replace("caps:", "allow_ffi: true, caps:")] {
+            write_grants(changed)?
+            assert (try inspect(FIXTURE)) is .Err(.Grant { .. })
+        }
         write_grants(r#"Grant { via: ["adapter", "native"], allow_ffi: true, allow_callbacks: ["report"] }"#)?
         inspect(FIXTURE)?
         for name in ["raktar_messages", "raktar_core"] {
@@ -30,7 +39,7 @@ test "workspace grants cannot give a pure package access through another depende
 
 test "workspace grants need a path and an explicit permission" {
     provide { std.sys.MemFs } {
-        fixture(["raktar_messages", "raktar_core", "raktar_transport"])?
+        fixture(["raktar_messages", "raktar_core", "raktar_store"])?
         for fields in [
             "caps: [.Clock]", "via: [], caps: [.Clock]", r#"via: ["http"], caps: [.Clock]"#,
             r#"via: ["http", false], caps: [.Clock]"#, r#"via: ["http", "schedule"], caps: []"#,

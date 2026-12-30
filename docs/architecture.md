@@ -43,7 +43,7 @@ Keep `capture`, `group_signal`, `windows_host` and capability proofs outside the
 | --- | --- | --- |
 | `raktar_messages` | - | Own domain values and the versioned text codec. Use only proven pure library functions. |
 | `raktar_wire` | - | Define HTTP routes, frame envelopes, cursors, limits and error tags with `std/json`. |
-| `raktar_crypto` | - | Provide entropy, IDs, HMAC and proof operations through `std/crypto`, `std/uuid`, `pkg/tls` and `pkg/jwt`. |
+| `raktar_crypto` | - | Provide entropy and IDs. Use AWS-LC for hashes, HMAC and ES256, with `pkg/jwt` for framing. |
 | `raktar_host` | - | Own locks, private streams, process trees, time and exit status through `std/sys` and host clock calls. |
 | `raktar_paths` | - | Use `std/sys` to check identities, links, roots, permissions and atomic replacements. |
 | `raktar_addresses` | - | Classify supplied network facts. Decide which addresses to report and which routes to allow. |
@@ -53,7 +53,7 @@ Keep `capture`, `group_signal`, `windows_host` and capability proofs outside the
 | `raktar_checks` | - | Check package boundaries, run black-box tests and inspect archives. Tests only. |
 | `raktar_core` | `messages` | Decide commands and action eligibility. Fold events into decision state and read model changes. |
 | `raktar_launch` | `crypto` | Encode private launch, progress, readiness and stop messages. Derive and verify startup tokens. |
-| `raktar_transport` | `addresses` | Own listener, socket checks, HTTP, WebSocket and TLS connections through `pkg/http` and the TLS packages. |
+| `raktar_transport` | `addresses` | Own listeners and socket checks. Use `pkg/http` for parsing and AWS-LC for TLS 1.3. |
 | `raktar_values` | `paths` | Read, replace, protect and recover sensitive provider values on the server. |
 | `raktar_files` | `paths` | Validate projects and workspace roots. Confine and bound preview reads. |
 | `raktar_git` | `paths`, `host` | Run the system Git command for status and one-file patches. Bound its output and lifetime. |
@@ -111,7 +111,8 @@ The store handles text and index keys. The wire package carries payloads without
 6. Give each adapter the smallest capability set it needs. Check each binary against its resolved graph. Reject a product dependency on a test package.
 
 Keep product bindings to native functions inside reviewed Blood adapters.
-Limit them to process control in `host`, socket inspection in `transport` and necessary platform services in `paths`, `device` and `shell`.
+Use native calls for process control in `host`, socket checks and TLS in `transport`, and the operations in `crypto` below.
+Keep necessary platform services in `paths`, `device` and `shell`.
 Record each symbol, target, purpose and failure test. No product code uses a Rust bridge.
 
 ## Startup and shutdown
@@ -216,7 +217,7 @@ Keep device credentials separate. An agent can still echo a value in its own out
 
 Use [02](specs/02-wire-protocol.md) for the route, envelope, scope, error and stream contracts.
 Use HTTP/1.1 for commands and reads. Use WebSocket for subscriptions on the same listener.
-Use `pkg/http` for both sides, including `http.WsConn` and `http.WsClient`.
+Use the HTTP parsers and `http.WsClient` from `pkg/http` on the transport channel.
 The standard library module `std/ws` handles compiler diagnostics and traces. It provides no WebSocket transport.
 
 ### Accept before parsing
@@ -226,7 +227,7 @@ The standard library module `std/ws` handles compiler diagnostics and traces. It
 3. Use `std.os.Libc` on Linux. On Windows use `std.os.with_win32_socket` for the two narrow Winsock calls.
 4. Close the connection without a reply if either address is public under 01 B52 and 14 B172. Apply this to every route, including the card.
 5. Refuse a connection if either lookup fails. For public addresses, log both addresses once. Limit later warnings to one per minute with the suppressed count.
-6. Wrap an admitted connection in `http.Socket`. For TLS run `tls.io.Handshake.server_manual` and `http.Socket.handshake` before `http.next_request`.
+6. Wrap an admitted descriptor in the transport channel. For TLS, complete the AWS-LC handshake before `http.next_request`.
 7. Route the parsed request to HTTP or a checked WebSocket upgrade. Use the same manual path for WSS in Slice 2.
 
 `BoundServer` has no public hook before parsing. `Exchange.check_head` runs too late.
@@ -290,8 +291,14 @@ The client pings after ten seconds without input. Allow at least five seconds af
 
 ### Remote access in Slice 2
 
-Use `pkg/tls`, `pkg/tls.io` and `pkg/http.tls` for TLS 1.3.
-Check the host and trust roots. Refuse credential redirects.
+Use TLS 1.3 and require `http/1.1` through ALPN on both sides. Refuse credential redirects.
+Use system or explicit roots. With system roots, reject any certificate on the verified path that the OS distrusts.
+Match DNS names and IP literals to their subject alternative names. Send SNI only for DNS names.
+Request an OCSP staple and check its signature, issuer, serial number, status and validity interval.
+Require both `thisUpdate` and `nextUpdate` in the staple. Allow five minutes of clock skew.
+Require a staple for a leaf with the TLS status request feature. Otherwise allow an absent staple.
+With explicit CRLs, require current signed lists for the entire chain. A revocation overrides a good staple.
+The client makes no network request for revocation data. A connection without a staple or configured CRLs has no revocation evidence.
 Follow [14](specs/14-interface-state-and-sync.md) and [18](specs/18-environments-and-access.md) for address classes, warnings and route fallback.
 Never send a credential from HTTPS, loopback or the tailnet over plain HTTP outside the permitted classes.
 Require secure device storage before sending even the card request for a new remote entry.
@@ -300,8 +307,7 @@ Use a fresh DPoP proof for remote start, renewal, each protected HTTP request an
 Use a header for the proof where the wire contract permits it. A remote proof failure never becomes a plain Bearer request.
 Keep the private P-256 key on the device. Use a `dpop+jwt` header with ES256 and a public JWK.
 The built-in `jwt.Algorithm.parse("ES256")` returns `UnsupportedAlgorithm`.
-Use `pkg/tls` operations `p256_scalar_valid`, `p256_public_into`, `ecdsa_p256_sign` and `ecdsa_verify`.
-Convert signatures explicitly between DER and JOSE. Use `pkg/jwt` with `jwt.verify_with`.
+Use `raktar_crypto` for P-256 keys and 64-byte JOSE signatures. Use `pkg/jwt` with `jwt.verify_with`.
 Bind the key by its RFC 7638 SHA-256 thumbprint.
 
 Check `htm`, `htu` without query or fragment, unique `jti` and `iat` within 300 seconds.
@@ -320,8 +326,52 @@ Persist access sessions, invitation digests and unexpired passes. Keep raw crede
 - Serialize `/v1/session/end` against new starts with the same key. Preserve the different revoke-others race in 02 E26.
   Test socket teardown, removal updates and the temporary expired row under 02 B217.
 
-**Security gate.** Blood 0.0.23 lists `pkg/tls` and `std/crypto` as unaudited pre-alpha software.
-Passing protocol tests does not establish security. Require independent review and fixes or a reviewed replacement before production remote use.
+**Security gate.** Require independent review, fixes and native proofs on both targets before production remote use.
+Blood 0.0.23 still resolves its own TLS packages through `pkg/http`.
+The transport reads and writes nonblocking descriptors through `std.sys.Net`. AWS-LC handles every secure connection.
+
+### Native TLS and cryptography
+
+The [build recipe](../blood/raktar_crypto/bootstrap.py) pins [AWS-LC v5.19.0](https://github.com/aws/aws-lc/releases/tag/v5.19.0) at `99ba05918ab9a80159d7404f8aefc2c21fb668ed`.
+Both packages use the same verified static archives. The release contains no separate SSL or crypto library.
+The Linux server requires GLIBC 2.35 or earlier. CI checks Linux and Windows imports.
+The [workspace checks](../blood/raktar_checks/transport.blood) reserve the native symbols and check the transport service signatures, including unused declarations.
+
+The [transport adapter](../blood/raktar_transport/src/native.blood) transfers records through memory BIOs.
+Blood owns the socket, cancellation and the absolute deadline. It wipes temporary plaintext after each read.
+The [policy tests](../blood/raktar_transport/src/tls_policy_tests.blood) and [channel tests](../blood/raktar_transport/src/tls_io_tests.blood) exercise the same native operations as HTTPS and WSS.
+
+| Transport symbol | Target | Purpose | Failure test |
+| --- | --- | --- | --- |
+| `rk_tls_identity` | Linux and Windows x64 | Load a DER chain, PKCS#8 key and optional OCSP staple. | Refuse a mismatched key and trailing bytes after the chain. |
+| `rk_tls_release` | Linux and Windows x64 | Release a server identity. | Accept an empty handle after setup failure. |
+| `rk_tls_accept` | Linux and Windows x64 | Start a server session. | Refuse a missing identity. |
+| `rk_tls_client` | Linux and Windows x64 | Set SNI, SAN checks and the client protocol. | Refuse an embedded zero in the host. |
+| `rk_tls_trust` | Linux and Windows x64 | Load roots, denied certificates and CRLs. | Reject malformed DER, invalid PEM and late changes. |
+| `rk_tls_handshake` | Linux and Windows x64 | Check TLS 1.3, ALPN, the peer chain and revocation. | Refuse TLS 1.2, HTTP/2 alone, wrong SANs, bad staples and revoked leaves or intermediates. |
+| `rk_tls_feed` | Linux and Windows x64 | Supply ciphertext from the socket. | Refuse a missing session. |
+| `rk_tls_drain` | Linux and Windows x64 | Copy pending ciphertext to the socket writer. | Refuse a missing session. |
+| `rk_tls_read` | Linux and Windows x64 | Return authenticated plaintext or a close alert. | Block reads before the handshake and reject truncated replies. |
+| `rk_tls_write` | Linux and Windows x64 | Protect one part of a message. | Block writes before the handshake. |
+| `rk_tls_shutdown` | Linux and Windows x64 | Send a close alert within the deadline. | Refuse a missing session. |
+| `rk_tls_free` | Linux and Windows x64 | Release the session and its BIOs. | Accept an empty handle and close a silent peer on timeout. |
+| `getpeername` | Windows x64 | Read the peer address before input. | Reject an invalid socket. |
+| `getsockname` | Windows x64 | Read the local address before input. | Reject an invalid socket. |
+| `WSAGetLastError` | Windows x64 | Report a failed address lookup. | Return a nonzero code for both invalid calls. |
+
+The [crypto adapter](../blood/raktar_crypto/native.blood) owns these operations.
+The [primitive tests](../blood/raktar_crypto/primitives_tests.blood) and [P-256 tests](../blood/raktar_crypto/p256_tests.blood) cover failures.
+
+| Crypto symbol | Target | Purpose | Failure test |
+| --- | --- | --- | --- |
+| `rk_sha256` | Linux and Windows x64 | Hash bytes. | Reject an incorrect output length. |
+| `rk_hmac_sha256` | Linux and Windows x64 | Authenticate startup data. | Issue no token on backend failure. |
+| `rk_ct_equal` | Linux and Windows x64 | Compare equal lengths in constant time. | Reject different lengths and a change at each position. |
+| `rk_p256_scalar` | Linux and Windows x64 | Validate a private scalar. | Reject zero and the group order. |
+| `rk_p256_derive` | Linux and Windows x64 | Derive an uncompressed public key. | Refuse an invalid scalar. |
+| `rk_p256_point` | Linux and Windows x64 | Check a public point. | Reject compressed, short and invalid points. |
+| `rk_es256_sign` | Linux and Windows x64 | Sign a proof digest. | Reject a short digest or signature buffer. |
+| `rk_es256_verify` | Linux and Windows x64 | Verify the proof. | Reject a change in either signature half. |
 
 ## Host and provider boundaries
 

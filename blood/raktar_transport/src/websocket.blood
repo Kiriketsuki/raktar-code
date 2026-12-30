@@ -9,7 +9,7 @@ priv const KEY_HEADER: str = "Sec-WebSocket-Key"
 priv const VERSION_HEADER: str = "Sec-WebSocket-Version"
 
 pub struct WebSocket {
-    priv socket: Option<http.Socket>,
+    priv socket: Option<Channel>,
     priv rx: std.bytes.Bytes,
     priv max_frame: u64,
     priv last_write: u64,
@@ -50,11 +50,12 @@ priv fn upgrade_reply(request: Request) -> std.bytes.Bytes fails { ProtocolError
 }
 
 pub fn ServerConnection.upgrade(move server: ServerConnection, request: Request, deadline: u64,
-    max_frame: u64 = MAX_FRAME_BYTES) -> WebSocket needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    max_frame: u64 = MAX_FRAME_BYTES) -> WebSocket needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, TlsError, ProtocolError } {
     errdefer server.close()
     let reply = upgrade_reply(request)?
-    server.socket.write_all(reply.view_of(), deadline)?
+    defer reply.zeroize()
+    channel_write(mut server.socket, reply.view_of(), deadline)?
     WebSocket {
         socket: .Some(move server.socket), rx: server.rx,
         max_frame: std.num.min(max_frame, MAX_FRAME_BYTES),
@@ -64,18 +65,18 @@ pub fn ServerConnection.upgrade(move server: ServerConnection, request: Request,
 
 pub fn WebSocket.is_closed(ws: WebSocket) -> bool { ws.socket.is_none() }
 
-priv fn disconnect(mut ws: WebSocket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn disconnect(mut ws: WebSocket, until: u64 = 0) needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
     ws.rx.zeroize()
-    if move ws.socket.take() is .Some(socket) { socket.close_before(0) }
+    if move ws.socket.take() is .Some(socket) { close_channel_before(move socket, until) }
 }
 
-pub fn WebSocket.abort(move ws: WebSocket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn WebSocket.abort(move ws: WebSocket) needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
     ws.rx.zeroize()
-    if move ws.socket is .Some(socket) { socket.close_before(0) }
+    if move ws.socket is .Some(socket) { close_channel_before(move socket, 0) }
 }
 
 priv fn send_frame(mut ws: WebSocket, opcode: u8, data: [u8], deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError, ProtocolError } {
     if ws.closing { fail .Closed }
     let limit = if opcode == http.WS_OPCODE_TEXT { ws.max_frame } else { CONTROL_LIMIT }
     if data.len() > limit { fail .PayloadTooLarge }
@@ -85,59 +86,61 @@ priv fn send_frame(mut ws: WebSocket, opcode: u8, data: [u8], deadline: u64)
     }
     errdefer {
         ws.socket = .None
-        socket.close_before(0)
+        close_channel_before(move socket, 0)
     }
     let frame = http.ws_encode_frame(true, opcode, data, .None)
-    socket.write_all(frame.view_of(), deadline)?
+    defer frame.zeroize()
+    channel_write(mut socket, frame.view_of(), deadline)?
     ws.socket = .Some(move socket)
     ws.last_write = std.sys.Clock.now()
 }
 
 pub fn WebSocket.send_text(mut ws: WebSocket, text: str, deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError, ProtocolError } {
     send_frame(mut ws, http.WS_OPCODE_TEXT, text, deadline)?
 }
 
 pub fn WebSocket.send_ping(mut ws: WebSocket, data: [u8], deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError, ProtocolError } {
     send_frame(mut ws, http.WS_OPCODE_PING, data, deadline)?
 }
 
 pub fn WebSocket.send_pong(mut ws: WebSocket, data: [u8], deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError, ProtocolError } {
     send_frame(mut ws, http.WS_OPCODE_PONG, data, deadline)?
 }
 
 pub fn WebSocket.send_close(mut ws: WebSocket, deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError, ProtocolError } {
     send_frame(mut ws, http.WS_OPCODE_CLOSE, [], deadline)?
     ws.closing = true
 }
 
 pub fn WebSocket.ping_if_idle(mut ws: WebSocket, deadline: u64) -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError, ProtocolError } {
     if ws.closing || std.sys.Clock.now() < http.read_deadline(ws.last_write, SERVER_IDLE_MS) { return false }
     ws.send_ping([], deadline)?
     true
 }
 
 priv fn receive_bytes(mut ws: WebSocket, deadline: u64) -> u64
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError, ProtocolError } {
     let .Some(socket) = move ws.socket else {
         ws.socket = .None
         fail .Closed
     }
     defer { ws.socket = .Some(move socket) }
-    socket.read(mut ws.rx, READ_BYTES, deadline)?
+    channel_read(mut socket, mut ws.rx, READ_BYTES, deadline)?
 }
 
 priv fn handle_frame(mut ws: WebSocket, frame: http.WsFrame, deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError, ProtocolError } {
     errdefer disconnect(mut ws)
     if !frame.masked || !frame.fin { fail .MalformedFrame }
     if frame.opcode == http.WS_OPCODE_CLOSE {
         if !ws.closing { ws.send_close(deadline)? }
-        disconnect(mut ws)
+        let until = http.read_deadline(std.sys.Clock.now(), CLOSE_BUDGET_MS)
+        disconnect(mut ws, std.num.min(until, deadline))
     } else if frame.opcode == http.WS_OPCODE_PING {
         if !ws.closing { ws.send_pong(frame.payload.view_of(), deadline)? }
     } else if frame.opcode != http.WS_OPCODE_TEXT && frame.opcode != http.WS_OPCODE_PONG {
@@ -155,13 +158,13 @@ priv fn incoming_frame(ws: WebSocket) -> http.WsDecoded {
 }
 
 pub fn WebSocket.next_frame(mut ws: WebSocket, deadline: u64) -> http.WsFrame
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError, ProtocolError } {
     if ws.is_closed() { fail .Closed }
     loop {
         let _ = ws.ping_if_idle(deadline)?
         match incoming_frame(ws) {
             .Frame { frame, consumed } => {
-                ws.rx.consume(consumed)
+                consume_request(mut ws.rx, consumed)
                 handle_frame(mut ws, frame, deadline)?
                 return frame
             },

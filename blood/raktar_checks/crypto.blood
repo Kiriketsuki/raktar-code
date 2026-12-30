@@ -10,7 +10,7 @@ priv fn crypto_symbols() -> Vec<str> {
 }
 
 // Blood 0.0.23 matches an exact symbol or a prefix followed by a star.
-priv fn claims_crypto(pattern: str, symbols: Vec<str>) -> bool {
+priv fn claims_symbol(pattern: str, symbols: Vec<str>) -> bool {
     if !pattern.ends_with("*") { return symbols.contains(pattern) }
     let prefix = pattern[0..pattern.len() - 1]
     for symbol in symbols {
@@ -19,18 +19,24 @@ priv fn claims_crypto(pattern: str, symbols: Vec<str>) -> bool {
     false
 }
 
+priv fn adapter_symbols() -> Vec<str> {
+    let symbols = crypto_symbols()
+    for name in transport_symbols() { symbols.push(name.clone()) }
+    symbols
+}
+
 priv fn check_symbol_owner(doc: Document, record: Map<str, u64>, name: str) fails { Violation } {
     let .Some(at) = record.lookup("symbols") else { return }
-    let symbols = crypto_symbols()
+    let symbols = adapter_symbols()
     for item in elements(doc, at)? {
         // The manifest reader does not decode indentation in block strings.
-        if triple_quote(token(doc, item), 0) || claims_crypto(string_at(doc, item)?, symbols) {
+        if triple_quote(token(doc, item), 0) || claims_symbol(string_at(doc, item)?, symbols) {
             fail Violation.ForeignInterface { name: name.clone() }
         }
     }
 }
 
-priv fn reserve_crypto_symbols(doc: Document, record: Map<str, u64>, name: str) fails { Violation } {
+priv fn reserve_adapter_symbols(doc: Document, record: Map<str, u64>, name: str) fails { Violation } {
     check_symbol_owner(doc, record, name)?
     if record.lookup("ffi") is .Some(at) {
         check_symbol_owner(doc, fields(doc, at, "Ffi")?, name)?

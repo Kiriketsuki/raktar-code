@@ -53,7 +53,12 @@ priv fn inspect_package(pkg: PackageInfo, dir: str) needs { std.sys.Fs } fails {
     let files: Vec<Source> = []
     // Peer declarations are visible even when the caller sorts before the defining file.
     scan_directory(pkg.name, dir, true, mut names, mut files)?
-    for file in files { check_source(pkg, file, names)? }
+    if pkg.name == TRANSPORT_PACKAGE { check_transport_declarations(files)? }
+    let symbols = adapter_symbols()
+    for file in files {
+        if pkg.name != CRYPTO_PACKAGE && pkg.name != TRANSPORT_PACKAGE { check_other_bindings(file, symbols)? }
+        if pkg.name.starts_with("raktar_") { check_source(pkg, file, names)? }
+    }
 }
 
 priv fn inspect(root: str) needs { std.sys.Fs } fails { Violation } {
@@ -63,9 +68,7 @@ priv fn inspect(root: str) needs { std.sys.Fs } fails { Violation } {
         let packages = load_packages(root, members)?
         check_graph(packages, members)?
         for pkg in packages {
-            if pkg.name.starts_with("raktar_") {
-                inspect_package(pkg, "$root/${pkg.name}")?
-            }
+            inspect_package(pkg, "$root/${pkg.name}")?
         }
     } catch {
         std.sys.IoError { kind, path } => fail Violation.Io { error: std.sys.IoError { kind, path } },

@@ -88,7 +88,7 @@ priv linear struct SocketTask {
 }
 
 priv fn perform_http(move transfer: Transfer)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    needs { std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots, http.HostLookup } {
     let Transfer { job, results, stop } = move transfer
     defer results.release()
     let id = job.id
@@ -107,7 +107,7 @@ priv fn perform_http(move transfer: Transfer)
 }
 
 priv fn socket_write(mut socket: raktar_transport.WebSocketClient, writes: std.sync.Channel<Write>) -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
+    needs { std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError } {
     for _ in 0..MAX_NOTICES {
         if writes.is_closed() { return false }
         let deadline = http.read_deadline(std.sys.Clock.now(), WRITE_MS)
@@ -122,7 +122,7 @@ priv fn socket_write(mut socket: raktar_transport.WebSocketClient, writes: std.s
 }
 
 priv fn socket_loop(mut socket: raktar_transport.WebSocketClient, id: u64, writes: std.sync.Channel<Write>,
-    results: std.sync.Sink<Notice>) -> Failure needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    results: std.sync.Sink<Notice>) -> Failure needs { std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     if results.send(.Opened(id)) is .Err(_) { return .Cancelled }
     loop {
         match try socket_write(mut socket, writes) {
@@ -144,7 +144,7 @@ priv fn socket_loop(mut socket: raktar_transport.WebSocketClient, id: u64, write
 }
 
 priv fn run_socket(move task: SocketTask)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    needs { std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let SocketTask { job, writes, results, stop } = move task
     defer results.release()
     defer writes.release()
@@ -154,7 +154,7 @@ priv fn run_socket(move task: SocketTask)
 }
 
 priv fn serve_socket(job: DialJob, writes: std.sync.Channel<Write>, results: std.sync.Sink<Notice>)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    needs { std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let id = job.id
     let call = job.upgrade
     let opened = try raktar_transport.connect_websocket_checked(

@@ -1,0 +1,125 @@
+namespace raktar_transport
+
+priv const CLOSE_BUDGET_MS: u64 = 200
+
+priv fn channel_is_tls(socket: Channel) -> bool { socket.handle != 0 }
+
+priv fn channel_alpn(socket: Channel) -> Option<str> {
+    if channel_is_tls(socket) { .Some(HTTP_11) } else { .None }
+}
+
+priv fn receive_record(mut socket: Channel, deadline: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError } {
+    let wire = std.bytes.Bytes.new()
+    defer wire.zeroize()
+    if tcp_read(mut socket, mut wire, READ_BYTES, deadline)? == 0 { fail .Truncated }
+    let pos = 0u64
+    while pos < wire.len() {
+        let count = NativeTls.feed(socket.handle, wire.view_range(pos, wire.len()))
+        if count <= 0 || count.to_u64() > wire.len() - pos { fail .Backend }
+        pos += count.to_u64()
+    }
+}
+
+// A partially written record cannot be replayed. Even a read timeout during a flush ends this session.
+priv fn flush_records(mut socket: Channel, deadline: u64) -> bool
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError } {
+    errdefer { socket.failed = true }
+    let sent = false
+    let wire: [u8; 16_384] = [0; 16_384]
+    defer std.mem.volatile_zero(mut wire)
+    loop {
+        let count = NativeTls.drain(socket.handle, mut wire)
+        if count == 0 { return sent }
+        if count < 0 || count.to_u64() > READ_BYTES { fail .Backend }
+        tcp_write(mut socket, wire[0..count.to_u64()], deadline)?
+        sent = true
+    }
+}
+
+priv fn advance(mut socket: Channel, status: i32, deadline: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError } {
+    if status < 0 && status != TLS_READ && status != TLS_WRITE { fail tls_fault(status) }
+    let sent = flush_records(mut socket, deadline)?
+    if status == TLS_READ { receive_record(mut socket, deadline)? }
+    if status == TLS_WRITE && !sent { fail .Backend }
+}
+
+priv fn channel_handshake(mut socket: Channel, handle: u64, deadline: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError } {
+    if handle == 0 { fail .Backend }
+    socket.handle = handle
+    loop {
+        check_deadline(deadline)?
+        let status = NativeTls.handshake(handle)
+        advance(mut socket, status, deadline)?
+        if status == TLS_OK { return }
+        if status != TLS_READ && status != TLS_WRITE { fail tls_fault(status) }
+    }
+}
+
+priv fn channel_read(mut socket: Channel, mut dst: std.bytes.Bytes, limit: u64, deadline: u64) -> u64
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError } {
+    if socket.failed { fail .Backend }
+    if limit == 0 { return 0 }
+    if !channel_is_tls(socket) { return tcp_read(mut socket, mut dst, limit, deadline)? }
+    let size = std.num.min(limit, READ_BYTES)
+    let plain = std.bytes.Bytes.new()
+    defer plain.zeroize()
+    plain.resize(size, 0)
+    loop {
+        check_deadline(deadline)?
+        let status = NativeTls.read(socket.handle, mut plain.slice_mut(0, size))
+        // Only an idle read can resume. Do not call SSL_shutdown after a fatal record error.
+        try { advance(mut socket, status, deadline)? } catch {
+            std.sys.IoError { kind, path } => {
+                if !(kind is .TimedOut) { socket.failed = true }
+                fail std.sys.io(kind, path)
+            },
+            error => {
+                socket.failed = true
+                fail error
+            },
+        }
+        if status >= 0 {
+            let count = status.to_u64()
+            if count > size { fail .Backend }
+            dst.push_bytes(plain.view_range(0, count))
+            return count
+        }
+    }
+}
+
+priv fn channel_write(mut socket: Channel, data: [u8], deadline: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError } {
+    if socket.failed { fail .Backend }
+    errdefer { socket.failed = true }
+    if !channel_is_tls(socket) { return tcp_write(mut socket, data, deadline)? }
+    let pos = 0u64
+    while pos < data.len() {
+        check_deadline(deadline)?
+        let end = pos + std.num.min(READ_BYTES, data.len() - pos)
+        let status = NativeTls.write(socket.handle, data[pos..end])
+        advance(mut socket, status, deadline)?
+        if status == 0 { fail .Truncated }
+        if status > 0 {
+            if status.to_u64() > end - pos { fail .Backend }
+            pos += status.to_u64()
+        }
+    }
+}
+
+priv fn close_channel_before(move socket: Channel, until: u64)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
+    // Abort paths must never wait for the peer or replace the original error.
+    defer close_tcp(move socket)
+    if !channel_is_tls(socket) { return }
+    defer NativeTls.free(socket.handle)
+    if socket.failed || until <= std.sys.Clock.now() || NativeTls.shutdown(socket.handle) != TLS_OK { return }
+    let sent: Option<bool> = try flush_records(mut socket, until)
+    if sent.is_none() { return }
+}
+
+priv fn close_channel(move socket: Channel) needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
+    close_channel_before(move socket, http.read_deadline(std.sys.Clock.now(), CLOSE_BUDGET_MS))
+}

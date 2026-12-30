@@ -1,43 +1,85 @@
 namespace raktar_transport
 
 priv const HTTP_11: str = "http/1.1"
-priv const SEED_BYTES: u64 = 32
+priv const TRUST_ANCHOR: i32 = 1
+priv const TRUST_CA: i32 = 2
+priv const TRUST_PEM: i32 = 3
+priv const DENIED_DER: i32 = 4
+priv const CRL_DER: i32 = 5
 
-priv fn random_seed() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } {
-    let bytes = std.sys.Random.bytes(SEED_BYTES)?
-    defer std.crypto.Wipe.wipe_in_place(mut bytes)
-    if bytes.len() != SEED_BYTES { fail std.os.Errno { code: std.os.EIO } }
-    let seed: [u8; 32] = [0; 32]
-    for i in 0..SEED_BYTES { seed[i] = bytes[i] }
-    seed
+pub linear struct TlsServer {
+    priv handle: u64,
 }
 
-priv fn prepare_handshake(fd: std.os.Fd) -> [u8; 32]
-    needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
-    std.sys.Net.set_nonblocking(fd, true)?
-    random_seed()?
+/// Supply the leaf first, then any intermediate DER certificates, an unencrypted PKCS#8 key and an optional DER staple.
+/// The caller owns the key bytes and must wipe them after this call.
+pub fn TlsServer.new(chain: [u8], key: [u8], staple: [u8]) -> TlsServer
+    needs { Tls } fails { TlsError } {
+    let handle = NativeTls.identity(chain, key, staple)
+    if handle == 0 { fail .Material }
+    TlsServer { handle }
 }
 
-priv fn handshake(move start: tls.io.Handshake, deadline: u64) -> http.Socket
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error } {
-    let socket = http.Socket.handshake(move start, deadline)?
-    if socket.alpn() is .Some(protocol) && protocol != HTTP_11 {
-        socket.close_before(0)
-        fail tls.Error.Protocol { rule: .NoApplicationProtocol, at: .Connected }
+pub fn TlsServer.close(move server: TlsServer) needs { Tls } {
+    let TlsServer { handle } = move server
+    NativeTls.release(handle)
+}
+
+pub struct TrustStore {
+    priv anchors: Vec<Vec<u8>> = [],
+    priv ca_only: bool = false,
+    priv pem: Vec<u8> = [],
+    priv denied: Vec<Vec<u8>> = [],
+    priv crls: Vec<Vec<u8>> = [],
+}
+
+pub fn TrustStore.new() -> TrustStore { TrustStore {} }
+
+pub fn TrustStore.system() -> TrustStore needs { std.sys.TlsRoots } fails { TlsError } {
+    let source = try { std.sys.TlsRoots.system_roots()? } catch { e => fail .Roots(e) }
+    match move source {
+        .Pem { bytes } => TrustStore { pem: bytes.into_vec() },
+        .Der { certs, ca_only, denied } => TrustStore { anchors: certs, ca_only, denied },
     }
-    move socket
 }
 
-pub fn Accepted.secure(move connection: Accepted, identity: tls.TlsServer, deadline: u64) -> ServerConnection
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-    fails { std.sys.IoError, std.os.Errno, tls.Error } {
-    let seed = try { prepare_handshake(connection.fd)? } catch {
-        e => {
-            connection.close()
-            fail e
-        },
+pub fn TrustStore.insert_der(mut roots: TrustStore, cert: [u8]) needs { Tls } fails { TlsError } {
+    if NativeTls.trust(0, TRUST_ANCHOR, cert) != TLS_OK { fail .Material }
+    roots.anchors.push(cert.to_vec())
+}
+
+pub fn TrustStore.insert_crl(mut roots: TrustStore, crl: [u8]) needs { Tls } fails { TlsError } {
+    if NativeTls.trust(0, CRL_DER, crl) != TLS_OK { fail .Material }
+    roots.crls.push(crl.to_vec())
+}
+
+priv fn trust_all(handle: u64, kind: i32, items: Vec<Vec<u8>>) needs { Tls } fails { TlsError } {
+    for item in items {
+        if NativeTls.trust(handle, kind, item.view_of()) != TLS_OK { fail .Material }
     }
-    defer std.crypto.Wipe.wipe_in_place(mut seed)
-    let start = tls.io.Handshake.server_manual(identity, move connection.fd, seed)
-    ServerConnection { socket: handshake(move start, deadline)? }
+}
+
+priv fn client_session(host: str, roots: TrustStore) -> u64 needs { Tls } fails { TlsError } {
+    let bracketed = host.starts_with("[") && host.ends_with("]")
+    let name = if bracketed { host[1..host.len() - 1].clone() } else { host.clone() }
+    let ip = (try std.sys.IpAddr.parse(name)).is_ok()
+    if bracketed && !ip { fail .NameMismatch }
+    let handle = NativeTls.client(name, if ip { 1 } else { 0 })
+    if handle == 0 { fail .Backend }
+    errdefer NativeTls.free(handle)
+    if !roots.pem.is_empty() && NativeTls.trust(handle, TRUST_PEM, roots.pem.view_of()) != TLS_OK {
+        fail .Material
+    }
+    trust_all(handle, if roots.ca_only { TRUST_CA } else { TRUST_ANCHOR }, roots.anchors)?
+    trust_all(handle, DENIED_DER, roots.denied)?
+    trust_all(handle, CRL_DER, roots.crls)?
+    handle
+}
+
+pub fn Accepted.secure(move connection: Accepted, identity: TlsServer, deadline: u64) -> ServerConnection
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError } {
+    let socket = channel_from_fd(move connection.fd)?
+    errdefer close_channel_before(move socket, 0)
+    channel_handshake(mut socket, NativeTls.accept(identity.handle), deadline)?
+    ServerConnection { socket }
 }

@@ -21,8 +21,8 @@ priv fn wait_for_client(listener: Listener)
 }
 
 priv fn ws_peer(move server: ServerConnection, secure: bool, host: str = "")
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, TlsError, ProtocolError } {
     assert server.is_tls() == secure
     let deadline = test_deadline()
     let request = try { server.read_request(deadline)? } catch {
@@ -49,13 +49,13 @@ priv fn ws_peer(move server: ServerConnection, secure: bool, host: str = "")
 }
 
 priv fn ws_caller(url: str, secure: bool, der: [u8])
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
     fails { http.WsConnError } {
     let headers = [("Authorization", "Bearer test"), ("DPoP", "proof")]
     let client = if der.is_empty() {
         connect_websocket(url, headers, TEST_TIMEOUT_MS, MAX_FRAME_BYTES, !secure)?
     } else {
-        let roots = tls.TrustStore.new()
+        let roots = TrustStore.new()
         assert (try roots.insert_der(der)) is .Ok(_)
         connect_websocket_with_roots(url, headers, TEST_TIMEOUT_MS, roots)?
     }
@@ -73,7 +73,7 @@ priv fn ws_caller(url: str, secure: bool, der: [u8])
 test "02 A31 to A33 exchange text, ping, pong and close with client headers" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
-        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = listen(.One, "localhost", 0)?
         defer listener.close()
@@ -97,8 +97,8 @@ test "02 A31 to A33 exchange text, ping, pong and close with client headers" {
 }
 
 priv fn check_four(move peer: Accepted)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.sys.IoError, tls.Error, ProtocolError } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, TlsError, ProtocolError } {
     let server = peer.plain()?
     let deadline = test_deadline()
     let request = try { server.read_request(deadline)? } catch {
@@ -113,9 +113,9 @@ priv fn check_four(move peer: Accepted)
 }
 
 priv fn send_four(url: str)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup }
     fails { http.WsConnError } {
-    let client = connect_websocket_with_roots(url, [], TEST_TIMEOUT_MS, tls.TrustStore.new(), 4, true)?
+    let client = connect_websocket_with_roots(url, [], TEST_TIMEOUT_MS, TrustStore.new(), 4, true)?
     defer client.abort()
     let deadline = test_deadline()
     let over = try client.send_text("café", deadline)
@@ -126,7 +126,7 @@ priv fn send_four(url: str)
 test "02 B5 refuse a client frame above the configured cap before writing" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
-        std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, http.LiteralLookup,
+        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, http.LiteralLookup,
     } {
         let listener = listen(.One, "localhost", 0)?
         defer listener.close()

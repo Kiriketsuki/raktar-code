@@ -1,0 +1,169 @@
+namespace raktar_transport
+
+priv const TLS_STEPS: u64 = 24
+
+// Use the actual client and server engines. A short drain exercises record fragmentation.
+priv fn deliver(source: u64, peer: u64) needs { Tls } fails { TlsError } {
+    let bytes: [u8; 113] = [0; 113]
+    defer std.mem.volatile_zero(mut bytes)
+    loop {
+        let count = NativeTls.drain(source, mut bytes)
+        if count == 0 { return }
+        if count < 0 || count.to_u64() > bytes.len() { fail .Backend }
+        if NativeTls.feed(peer, bytes[0..count.to_u64()]) != count { fail .Backend }
+    }
+}
+
+priv fn negotiate(client: u64, server: u64) needs { Tls } fails { TlsError } {
+    for _ in 0..TLS_STEPS {
+        let status = NativeTls.handshake(client)
+        if status != TLS_OK && status != TLS_READ && status != TLS_WRITE { fail tls_fault(status) }
+        deliver(client, server)?
+        let peer = NativeTls.handshake(server)
+        if peer == TLS_OK && status == TLS_OK { return }
+        if peer != TLS_READ && peer != TLS_WRITE { fail tls_fault(peer) }
+        deliver(server, client)?
+    }
+    fail .Backend
+}
+
+priv fn verify_peer(host: str, leaf: str, ocsp: [u8], crl: [u8]) needs { Tls } fails { TlsError } {
+    check_peer(host, leaf, ocsp, crl, b"")?
+}
+
+priv fn check_peer(host: str, leaf: str, ocsp: [u8], crl: [u8], denied: [u8])
+    needs { Tls } fails { TlsError } {
+    let (identity, root) = test_identity(leaf, ocsp)?
+    defer identity.close()
+    let roots = TrustStore.new()
+    roots.insert_der(root.view_of())?
+    if crl.len() > 0 { roots.insert_crl(crl)? }
+    if denied.len() > 0 { roots.denied.push(denied.to_vec()) }
+    verify_path(host, identity, roots)?
+}
+
+priv fn verify_path(host: str, identity: TlsServer, roots: TrustStore) needs { Tls } fails { TlsError } {
+    let client = client_session(host, roots)?
+    defer NativeTls.free(client)
+    let server = NativeTls.accept(identity.handle)
+    if server == 0 { fail .Backend }
+    defer NativeTls.free(server)
+    negotiate(client, server)?
+}
+
+test "TLS checks DNS and IP SANs and rejects a common name without a SAN" {
+    provide { Tls } {
+        for host in [HOST, "127.0.0.1", "[::1]"] {
+            verify_peer(host, LEAF_DER, [], [])?
+        }
+        for host in [WRONG_NAME, "127.0.0.2", "[::2]"] {
+            assert (try verify_peer(host, LEAF_DER, [], [])) is .Err(.NameMismatch)
+        }
+        assert (try verify_peer(WRONG_NAME, CN_ONLY_DER, [], [])) is .Err(.NameMismatch)
+        assert (try verify_peer(HOST, EXPIRED_DER, [], [])) is .Err(.Expired)
+        for denied in [ROOT_DER, LEAF_DER] {
+            let bytes = vector(denied)?
+            assert (try check_peer(HOST, LEAF_DER, [], [], bytes.view_of())) is .Err(.Untrusted)
+        }
+    }
+}
+
+test "TLS rejects bad OCSP signatures, dates, status and certificate IDs" {
+    provide { Tls } {
+        let good = vector(GOOD_OCSP)?
+        verify_peer(HOST, LEAF_DER, good.view_of(), [])?
+        good[good.len() - 1] ^= 1
+        assert (try verify_peer(HOST, LEAF_DER, good.view_of(), [])) is .Err(.Staple)
+        assert (try verify_peer(HOST, LEAF_DER, b"invalid", [])) is .Err(.Staple)
+        for item in [UNKNOWN_OCSP, STALE_OCSP, GOOD_MUST_OCSP] {
+            let response = vector(item)?
+            assert (try verify_peer(HOST, LEAF_DER, response.view_of(), [])) is .Err(.Staple)
+        }
+        let revoked = vector(REVOKED_OCSP)?
+        assert (try verify_peer(HOST, LEAF_DER, revoked.view_of(), [])) is .Err(.Revoked)
+    }
+}
+
+test "TLS requires a staple for a leaf with the status request feature" {
+    provide { Tls } {
+        assert (try verify_peer(HOST, MUST_DER, [], [])) is .Err(.Staple)
+        let good = vector(GOOD_MUST_OCSP)?
+        verify_peer(HOST, MUST_DER, good.view_of(), [])?
+    }
+}
+
+test "TLS validates signed CRLs even when the OCSP response is good" {
+    provide { Tls } {
+        let good = vector(GOOD_CRL)?
+        verify_peer(HOST, LEAF_DER, [], good.view_of())?
+        let revoked = vector(REVOKED_CRL)?
+        let staple = vector(GOOD_OCSP)?
+        assert (try verify_peer(HOST, LEAF_DER, staple.view_of(), revoked.view_of())) is .Err(.Revoked)
+        for item in [STALE_CRL, WRONG_CRL] {
+            let invalid = vector(item)?
+            assert (try verify_peer(HOST, LEAF_DER, [], invalid.view_of())) is .Err(.Crl)
+        }
+    }
+}
+
+priv fn check_issuer_list(list: str) needs { Tls } fails { TlsError } {
+    let (identity, root) = test_identity(CHAIN_DER, [])?
+    defer identity.close()
+    let roots = TrustStore.new()
+    roots.insert_der(root.view_of())?
+    let issued = vector(ISSUED_CRL)?
+    roots.insert_crl(issued.view_of())?
+    if !list.is_empty() {
+        let parent = vector(list)?
+        roots.insert_crl(parent.view_of())?
+    }
+    verify_path(HOST, identity, roots)?
+}
+
+test "TLS checks the intermediate certificate against its issuer revocation list" {
+    provide { Tls } {
+        check_issuer_list(GOOD_CRL)?
+        assert (try check_issuer_list("")) is .Err(.Crl)
+        assert (try check_issuer_list(REVOKED_ISSUER_CRL)) is .Err(.Revoked)
+    }
+}
+
+test "TLS refuses a TLS 1.2 peer and an offer of HTTP 2 alone" {
+    provide { Tls } {
+        let (identity, _) = credentials()?
+        defer identity.close()
+        for (hello, expected) in [(OLD_HELLO, TLS_VERSION), (H2_HELLO, TLS_ALPN), (VALID_HELLO, TLS_READ)] {
+            let client = vector(hello)?
+            let server = NativeTls.accept(identity.handle)
+            assert server != 0
+            defer NativeTls.free(server)
+            assert NativeTls.feed(server, client.view_of()) == client.len().to_i32()
+            assert NativeTls.handshake(server) == expected
+        }
+    }
+}
+
+test "TLS rejects malformed trust data, invalid keys and invalid handle operations" {
+    provide { Tls } {
+        let roots = TrustStore.new()
+        assert (try roots.insert_der(b"bad")) is .Err(.Material)
+        assert (try roots.insert_crl(b"bad")) is .Err(.Material)
+        let leaf = vector(LEAF_DER)?
+        leaf.push(0)
+        assert (try roots.insert_der(leaf.view_of())) is .Err(.Material)
+        assert NativeTls.identity(leaf.view_of(), b"bad", []) == 0
+        let key = vector(LEAF_KEY)?
+        defer key.zeroize()
+        let root = vector(ROOT_DER)?
+        assert NativeTls.identity(root.view_of(), key.view_of(), []) == 0
+        assert NativeTls.identity(leaf.view_of(), key.view_of(), []) == 0
+        assert NativeTls.client(b"bad\x00host", 0) == 0
+        assert NativeTls.accept(0) == 0
+        let bytes: [u8; 1] = [0; 1]
+        assert NativeTls.drain(0, mut bytes) < 0 && NativeTls.feed(0, bytes) < 0
+        assert NativeTls.read(0, mut bytes) < 0 && NativeTls.write(0, bytes) < 0
+        assert NativeTls.handshake(0) < 0 && NativeTls.shutdown(0) < 0
+        NativeTls.free(0)
+        NativeTls.release(0)
+    }
+}

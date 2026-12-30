@@ -3,6 +3,25 @@
 `raktar_transport` owns the listener and each HTTP or WebSocket connection.
 Its only workspace dependency is `raktar_addresses`.
 
+## Native TLS
+
+Build the pinned [AWS-LC archives](../raktar_crypto/README.md) once.
+Run `python blood/raktar_transport/prepare.py` from the repository root.
+Blood requires headers and archives inside each package. The script copies the build and checks both receipts.
+Provide `raktar_transport.Tls` at the client and server entry points.
+
+Create a server identity with `TlsServer.new(chain, key, staple)`.
+Concatenate DER certificates with the leaf first. Use an unencrypted PKCS#8 key and wipe the input bytes after the call.
+Pass one DER OCSP response or an empty slice as the third argument.
+Call `identity.close()` after the last accept.
+
+Use `TrustStore.system()` for OS roots or `TrustStore.new()` for an empty store.
+Call `insert_der` for each custom root and `insert_crl` for each signed DER revocation list.
+A configured list enables CRL checks for the entire verified chain.
+The client requests OCSP stapling, verifies every staple and requires one when the leaf specifies it.
+It makes no separate network request for revocation data.
+Without a staple or a configured CRL, the client can only check the certificate path, OS distrust and identity.
+
 ## Server
 
 1. Bind with `listen(slice, host, port)`. Port zero lets the system choose a free port.

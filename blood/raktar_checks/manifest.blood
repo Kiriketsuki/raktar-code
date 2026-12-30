@@ -25,7 +25,7 @@ priv fn simple_name(name: str) -> bool {
 
 priv fn workspace_members(doc: Document) -> Vec<str> fails { Violation } {
     let record = fields(doc, 0, "Workspace")?
-    reserve_crypto_symbols(doc, record, "workspace")?
+    reserve_adapter_symbols(doc, record, "workspace")?
     let pin = if record.contains("toolchain") { text_field(doc, record, "toolchain")? } else { "" }
     if pin != TOOLCHAIN { fail Violation.Toolchain { found: pin } }
     check_grants(doc, record, "")?
@@ -77,7 +77,16 @@ priv fn check_grants(doc: Document, record: Map<str, u64>, source: str) fails { 
         if !ffi && grant.contains("allow_callbacks") && !empty_list(doc, grant, "allow_callbacks")? {
             fail invalid(doc, "allow_callbacks")
         }
-        if !targets.insert(grant_target(doc, grant, source)?) { fail invalid(doc, "grants") }
+        let target = grant_target(doc, grant, source)?
+        if target is "tls" | "tls.io" {
+            let expected: Vec<str> = if target == "tls" { ["Fs"] } else { ["Fs", "Net"] }
+            let via = elements(doc, required(doc, grant, "via")?)?
+            if !source.is_empty() || grant.len() != 2 || via.len() != 2 || string_at(doc, via[0])? != "http" ||
+                !reviewed_caps(doc, grant, "caps", expected)? {
+                fail Violation.Grant { name: source.clone(), target }
+            }
+        }
+        if !targets.insert(move target) { fail invalid(doc, "grants") }
     }
 }
 
@@ -126,6 +135,9 @@ priv fn dependencies(doc: Document, record: Map<str, u64>, key: str) -> Vec<Depe
         if (name == CRYPTO_PACKAGE || crypto_wrapper(name)) && (external || !ffi || caps || dep.contains("allow_callbacks")) {
             fail Violation.Grant { name: text_field(doc, record, "name")?, target: name }
         }
+        if name == TRANSPORT_PACKAGE && (external || !ffi || !network_caps(doc, dep)? || dep.contains("allow_callbacks")) {
+            fail Violation.Grant { name: text_field(doc, record, "name")?, target: name }
+        }
         let grant = caps || ffi || dep.contains("allow_callbacks")
         deps.push(Dependency { name, external, grant })
     }
@@ -139,8 +151,10 @@ priv fn package_info(doc: Document, directory: str) -> PackageInfo fails { Viola
     if pure(name) { check_pure_manifest(doc, record, name)? }
     if name == CRYPTO_PACKAGE {
         check_crypto_manifest(doc, record)?
+    } else if name == TRANSPORT_PACKAGE {
+        check_transport_manifest(doc, record)?
     } else {
-        reserve_crypto_symbols(doc, record, name)?
+        reserve_adapter_symbols(doc, record, name)?
     }
     if crypto_wrapper(name) { check_crypto_wrapper(doc, record, name)? }
     check_grants(doc, record, name)?

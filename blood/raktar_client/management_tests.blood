@@ -20,7 +20,7 @@ test "an off entry stays silent until retry enables it in secure storage" {
 
 test "reordering drops last use and removing an owner prunes its reports" {
     provide { raktar_crypto.Crypto, std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live,
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        std.sys.Net.Live, raktar_transport.Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
         let entry = saved(machine(), "web", BASE)?
         let second = saved(entry, "local", "http://host.local")?
         let reported = second.apply_reports("local", .Some(as_reports(reports())))?.with_last_used("web")?
@@ -40,7 +40,7 @@ test "reordering drops last use and removing an owner prunes its reports" {
 
 test "a failed sign out still removes local data and does not schedule another call" {
     provide { raktar_crypto.Crypto, std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live,
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        std.sys.Net.Live, raktar_transport.Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
         let client = live_remote()?
         device().cache().save("east", "cache")?
         client.forget(at(10))?

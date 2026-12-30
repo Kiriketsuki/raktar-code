@@ -3,14 +3,14 @@ namespace raktar_transport
 priv const CHUNK_HEAD: str = "POST /v1/commands HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
 
 test "wipe the target, headers and body without changing the next request" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, server) = socket_pair()?
-        defer client.close()
+        defer close_channel(move client)
         defer server.close()
         let deadline = test_deadline()
         let head = "POST /v1/commands?pass=test HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test\r\n"
         for body in ["Content-Length: 4\r\n\r\nfour", "Transfer-Encoding: chunked\r\n\r\n4\r\nfour\r\n0\r\n\r\n"] {
-            client.write_all("$head$body$CARD", deadline)?
+            channel_write(mut client, "$head$body$CARD", deadline)?
             let request = server.read_request(deadline)?
             assert request.header("Authorization") == .Some("Bearer test")
             assert request.target() == "/v1/commands?pass=test"
@@ -28,13 +28,13 @@ test "wipe the target, headers and body without changing the next request" {
 }
 
 test "02 B5 decode chunked bodies at the exact cap and preserve the next request" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, server) = socket_pair()?
-        defer client.close()
+        defer close_channel(move client)
         defer server.close()
         let deadline = test_deadline()
         let body = "2\r\nfo\r\n2\r\nur\r\n0\r\nX-Test: ignored\r\n\r\n"
-        client.write_all("$CHUNK_HEAD$body$CARD", deadline)?
+        channel_write(mut client, "$CHUNK_HEAD$body$CARD", deadline)?
         let req = server.read_request(deadline, 4)?
         assert req.header("X-Test").is_none()
         assert std.bytes.eq(req.body(), b"four")
@@ -43,13 +43,13 @@ test "02 B5 decode chunked bodies at the exact cap and preserve the next request
 }
 
 test "02 B5 refuse a chunk above the remaining request budget before its bytes arrive" {
-    provide { std.sys.Net.Live, std.os.Libc, SocketNames, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, server) = socket_pair()?
-        defer client.close()
+        defer close_channel(move client)
         defer server.close()
         let deadline = test_deadline()
         let body = "2\r\nab\r\n3\r\n"
-        client.write_all("$CHUNK_HEAD$body", deadline)?
+        channel_write(mut client, "$CHUNK_HEAD$body", deadline)?
         let refused = try {
             let _ = server.read_request(deadline, 4)?
             false
@@ -62,28 +62,28 @@ test "02 B5 refuse a chunk above the remaining request budget before its bytes a
 }
 
 priv fn send_after_continue(port: u16)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError } {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
-    let socket = http.Socket.from_fd(move fd)?
-    defer socket.close()
+    let socket = channel_from_fd(move fd)?
+    defer close_channel(move socket)
     let deadline = test_deadline()
     let head = "POST /v1/commands HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\n"
-    socket.write_all(head, deadline)?
+    channel_write(mut socket, head, deadline)?
     let expected = b"HTTP/1.1 100 Continue\r\n\r\n"
     let bytes = std.bytes.Bytes.new()
     while bytes.len() < expected.len() {
-        if socket.read(mut bytes, expected.len() - bytes.len(), deadline)? == 0 {
+        if channel_read(mut socket, mut bytes, expected.len() - bytes.len(), deadline)? == 0 {
             fail std.sys.io(.UnexpectedEof, "continue")
         }
     }
     assert std.bytes.eq(bytes.view_of(), expected)
-    socket.write_all(b"four", deadline)?
+    channel_write(mut socket, b"four", deadline)?
 }
 
 test "02 B1 B5 send 100 Continue only after checking the declared body size" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
-        std.sys.Poll.Live, std.sys.Clock.Live,
+        Tls, std.sys.Poll.Live, std.sys.Clock.Live,
     } {
         let listener = listen(.One, "localhost", 0)?
         defer listener.close()

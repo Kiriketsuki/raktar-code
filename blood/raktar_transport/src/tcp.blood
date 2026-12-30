@@ -1,0 +1,92 @@
+namespace raktar_transport
+
+priv const POLL_TOKEN: u64 = 1
+
+// Keep the descriptor outside the HTTP package. Its socket also links a second TLS engine.
+priv struct Channel {
+    priv fd: std.os.Fd,
+    priv poll: std.sys.Poller,
+    priv events: Vec<std.sys.PollEvent> = [],
+    priv handle: u64 = 0,
+    priv failed: bool = false,
+}
+
+priv fn channel_from_fd(move fd: std.os.Fd) -> Channel
+    needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let poll = std.sys.Poll.open()?
+    errdefer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: POLL_TOKEN }, std.sys.Interest.of(.Readable))?
+    Channel { fd, poll }
+}
+
+priv fn close_tcp(move socket: Channel) needs { std.sys.Net, std.sys.Poll } {
+    // Even a failed poll teardown must release the descriptor. The caller has already stopped delivery.
+    defer std.sys.Net.close_quiet(move socket.fd)
+    if (try std.sys.Poll.close(mut socket.poll)).is_err() { return }
+}
+
+priv fn retry_tcp(error: std.sys.IoError) -> bool {
+    if error.kind is .Other { code } { return code == std.os.EAGAIN || code == std.os.EINTR }
+    error.kind is .WouldBlock
+}
+
+priv fn check_deadline(deadline: u64) needs { std.sys.Clock } fails { std.sys.IoError } {
+    if std.tasks.scope_cancelled() { fail std.sys.io_of(std.os.EINTR, "transport cancelled") }
+    if std.sys.Clock.now() >= deadline { fail std.sys.io(.TimedOut, "transport deadline") }
+}
+
+priv fn wait_tcp(mut socket: Channel, interest: std.sys.Interest, deadline: u64)
+    needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    check_deadline(deadline)?
+    let key = std.sys.Token { raw: POLL_TOKEN }
+    std.sys.Poll.modify_fd(mut socket.poll, socket.fd.borrow(), key, interest)?
+    let until: Option<u64> = if deadline == std.u64.MAX { .None } else { .Some(deadline) }
+    match http.poll.wait_until(mut socket.poll, mut socket.events, until)? {
+        .Cancelled => fail std.sys.io_of(std.os.EINTR, "transport cancelled"),
+        .TimedOut => fail std.sys.io(.TimedOut, "transport deadline"),
+        .Ready => check_deadline(deadline)?,
+    }
+}
+
+priv fn tcp_read(mut socket: Channel, mut bytes: std.bytes.Bytes, limit: u64, deadline: u64) -> u64
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let size = std.num.min(limit, std.sys.READ_SPARE)
+    loop {
+        wait_tcp(mut socket, std.sys.Interest.of(.Readable), deadline)?
+        match try std.sys.Net.recv_upto(socket.fd, mut bytes, size) {
+            .Ok(count) => return count,
+            .Err(error) => if !retry_tcp(error) { fail error },
+        }
+    }
+}
+
+priv fn send_chunk(mut socket: Channel, bytes: std.bytes.Bytes, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let sent = 0u64
+    while sent < bytes.len() {
+        wait_tcp(mut socket, std.sys.Interest.of(.Writable), deadline)?
+        match try std.sys.Net.send_from(socket.fd, bytes, sent) {
+            .Ok(count) => {
+                if count == 0 || count > bytes.len() - sent { fail std.sys.io(.BrokenPipe, "transport send") }
+                sent += count
+            },
+            .Err(error) => if !retry_tcp(error) { fail error },
+        }
+    }
+}
+
+priv fn tcp_write(mut socket: Channel, data: [u8], deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let chunk = std.bytes.Bytes.with_capacity(std.num.min(READ_BYTES, data.len()))
+    defer chunk.zeroize()
+    let pos = 0u64
+    while pos < data.len() {
+        let end = pos + std.num.min(READ_BYTES, data.len() - pos)
+        chunk.truncate_zeroize(0)
+        chunk.push_bytes(data[pos..end])
+        send_chunk(mut socket, chunk, deadline)?
+        pos = end
+    }
+}

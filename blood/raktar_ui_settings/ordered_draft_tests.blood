@@ -144,9 +144,7 @@ test "a close during a partial argument update keeps the first edit ahead of the
 priv fn close_after_addition(accept: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     for i in 0u64..2 {
         focus(mut scene, mut app, "add-argument")
         press(mut scene, mut app, .Enter)

@@ -56,9 +56,7 @@ test "the dim margin flushes the last path after the first reply" {
 priv fn close_waiting_private(how: FormExit, hidden: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([stored_agent()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, stored_agent())
     activate(mut scene, mut app, "enabled")
     edit(mut scene, mut app, "value-0", SAMPLE)
     close_waiting_form(mut scene, mut app, how)
@@ -126,9 +124,7 @@ test "a return to an environment starts with confirmed rows and receives no old 
 test "an invalid name blocks variable changes without blocking the next path" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     activate(mut scene, mut app, "enabled")
     submit_field(mut scene, mut app, "value-0", "edited")
     submit_field(mut scene, mut app, "name-1", "9BAD")

@@ -112,9 +112,7 @@ priv fn retype_pending(how: LeaveVariable, saved: bool, compact: bool) {
     let height = if compact { SHORT } else { TALL }
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([variable_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, variable_pair())
     submit_field(mut scene, mut app, "value-0", "first-private")
     private_first_request(app, 0, "first-private")
     erase_temporary(mut scene, mut app, how)
@@ -153,9 +151,7 @@ test "a click after erasing temporary input keeps the pending private comparison
 priv fn retype_after_echo(early: bool, how: LeaveVariable) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([unlocked_first()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, unlocked_first())
     submit_field(mut scene, mut app, "value-0", "first-private")
     if early { observe_first(mut scene, mut app) }
     erase_temporary(mut scene, mut app, how)
@@ -182,9 +178,7 @@ test "a matching echo retains the comparison only until the private reply" {
 priv fn retype_queued(different: bool, release: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([variable_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, variable_pair())
     submit_field(mut scene, mut app, "value-0", "first-private")
     submit_field(mut scene, mut app, "value-0", "next-private")
     assert app.sent.len() == 1 && waiting_save(app)

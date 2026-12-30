@@ -102,9 +102,7 @@ priv enum EchoOrder { InOrder, DuplicateEarly, DuplicateLate }
 priv fn plain_echo(saved: bool, sibling: bool, close: bool = false, order: EchoOrder = .InOrder) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([plain_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, plain_pair())
     submit_field(mut scene, mut app, "value-0", "first-edit")
     activate(mut scene, mut app, "sensitive-0")
     assert app.sent.len() == 1 && waiting_save(app)
@@ -195,9 +193,7 @@ test "a late plain reply cannot undo Sensitive after the earlier plain echo" {
 priv fn two_plain_edits(early_reply: bool, external: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([plain_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, plain_pair())
     submit_field(mut scene, mut app, "value-0", "first-edit")
     submit_field(mut scene, mut app, "value-0", "second-edit")
     assert app.sent.len() == 1 && waiting_save(app)
@@ -230,9 +226,7 @@ test "a genuinely newer external value supersedes both plain edits after the exa
 test "an external value after a plain echo supersedes the pending Sensitive change" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([plain_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, plain_pair())
     submit_field(mut scene, mut app, "value-0", "first-edit")
     activate(mut scene, mut app, "sensitive-0")
     assert app.sent.len() == 1 && waiting_save(app)

@@ -3,9 +3,7 @@ namespace raktar_ui_settings
 priv fn closed_name_after_lock(how: FormExit, accept: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     set_maple_flag(mut scene, mut app, 0)
     revisit(mut scene, mut app, .Page)
     assert !app.screen.variable_sensitive(0) && speaks(scene, app, "name-0", "ORCHID")
@@ -53,9 +51,7 @@ test "a name committed on the dim margin cannot rename a value that becomes stor
 priv fn collapsed_visits(accept: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     activate(mut scene, mut app, "enabled")
     for i in 0..8 {
         submit_field(mut scene, mut app, "value-0", "user-$i")
@@ -82,9 +78,7 @@ test "repeated page visits coalesce the same field edits while waiting for a swi
 priv fn replaced_closed_provider(restore: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([with_first()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, with_first())
     activate(mut scene, mut app, "enabled")
     edit(mut scene, mut app, "value-0", "old-private")
     close_waiting_form(mut scene, mut app, .Escape)
@@ -115,9 +109,7 @@ test "closing with a replacement cannot send it to a new generation with the sam
 priv fn close_after_blank_switch(rename: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([unlocked_first()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, unlocked_first())
     activate(mut scene, mut app, "enabled")
     edit(mut scene, mut app, "value-0", "hidden-earlier")
     close_waiting_form(mut scene, mut app, .Escape)

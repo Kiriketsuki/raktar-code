@@ -251,9 +251,7 @@ test "a queued plain edit carries its own switch after a refusal and keeps both 
 priv fn unauthorized_plain_edit(early: bool, text: str) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([unlocked_first()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, unlocked_first())
     submit_field(mut scene, mut app, "value-0", "first-private")
     revisit(mut scene, mut app, .Page)
     activate(mut scene, mut app, "sensitive-0")
@@ -302,9 +300,7 @@ test "a rename after a queued plain switch stays on the same row through its own
 test "a switch after two pending replacements uses the latest text and keeps the next plain edit" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([unlocked_first()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, unlocked_first())
     submit_field(mut scene, mut app, "value-0", "first-private")
     edit(mut scene, mut app, "value-0", "next-private")
     press(mut scene, mut app, .Tab)

@@ -37,9 +37,7 @@ priv fn back_to_local(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, path
 priv fn return_generation(disappear: bool, old_first: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     set_maple_flag(mut scene, mut app, 0)
     let replacement = carry_pair()
     replacement.agent.provider_id = "interim"

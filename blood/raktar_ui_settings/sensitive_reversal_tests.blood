@@ -64,9 +64,7 @@ test "a refused plain save still releases the queued Sensitive reversal" {
 priv fn reverse_blocked_plain(text: str, how: LeaveVariable, twice: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([variable_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, variable_pair())
     submit_field(mut scene, mut app, "name-1", "9BAD")
     edit(mut scene, mut app, "value-0", "first-private")
     press(mut scene, mut app, .Tab)

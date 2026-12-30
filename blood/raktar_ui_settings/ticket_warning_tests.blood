@@ -217,9 +217,7 @@ test "two refusals keep separate reasons and never replay the masked text on a s
 priv fn late_warning_after_close(queued: bool, quoted: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     submit_field(mut scene, mut app, "value-0", "rose-73")
     if queued { set_maple_flag(mut scene, mut app, 1) }
     set_maple_flag(mut scene, mut app, 0)

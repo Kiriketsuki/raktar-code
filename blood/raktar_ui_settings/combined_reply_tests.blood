@@ -25,9 +25,7 @@ priv fn check_independent_removal(scene: ui.Scene<SettingsEvent>, app: Fixture,
 priv fn combined_removal(saved: bool, changed: bool, queued: bool, closed: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     let id = app.screen.form.variables[0].id
     remove_invalid_mask(mut scene, mut app, 0)
     if queued {

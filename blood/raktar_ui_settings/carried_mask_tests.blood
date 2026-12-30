@@ -30,9 +30,7 @@ priv fn exact_list_warning(scene: ui.Scene<SettingsEvent>, app: Fixture, expecte
 priv fn match_warning(value: str, reason: str, quoted: bool, early: bool, queued: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     submit_field(mut scene, mut app, "value-0", value)
     if early {
         finish(mut scene, mut app, 0, .Failed(reason.clone()))

@@ -1,5 +1,12 @@
 namespace raktar_ui_settings
 
+priv fn provider_fixture(mut scene: ui.Scene<SettingsEvent>, move local: Server) -> Fixture {
+    let app = fixture()
+    app.screen.observe([move local])
+    providers(mut scene, mut app)
+    app
+}
+
 priv fn margin_reply(x: f32, y: f32, closes: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
@@ -114,9 +121,7 @@ test "a direct masked refusal hides a quoted whole value on every surface" {
 test "many edits during one save produce a single follow up with the last submitted values" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     activate(mut scene, mut app, "enabled")
     for i in 0..12 {
         submit_path(mut scene, mut app, "path-$i")
@@ -142,9 +147,7 @@ test "many edits during one save produce a single follow up with the last submit
 test "the last name survives a return to the original name while a save waits" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     activate(mut scene, mut app, "sensitive-0")
     revisit(mut scene, mut app, .Page)
     assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", "dawn")
@@ -173,9 +176,7 @@ test "the last name survives a return to the original name while a save waits" {
 test "a refused masked value after a pending rename leaves a list note after dismissal" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([unlocked_first()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, unlocked_first())
     submit_field(mut scene, mut app, "name-0", "IRIS")
     submit_field(mut scene, mut app, "value-0", "chosen")
     assert app.sent.len() == 1

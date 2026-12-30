@@ -154,9 +154,7 @@ test "reversing a second refused name cannot clear the earlier removal warning" 
 priv fn overlapping_removal(earlier_saved: bool, later_first: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([variable_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, variable_pair())
     focus(mut scene, mut app, "remove-var-0")
     press(mut scene, mut app, .Enter)
     submit_field(mut scene, mut app, "value-0", "new")

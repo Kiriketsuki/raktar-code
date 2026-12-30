@@ -152,9 +152,7 @@ priv fn check_plain_pair(app: Fixture, at: u64, text: str) {
 test "an unrelated edit uses the confirmed plain value after a Sensitive refusal" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([plain_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, plain_pair())
     activate(mut scene, mut app, "sensitive-0")
     finish(mut scene, mut app, 0, .Failed("Refused."))
     assert app.screen.variable_sensitive(0) && !speaks(scene, app, "value-0", "plain")
@@ -170,9 +168,7 @@ test "an unrelated edit uses the confirmed plain value after a Sensitive refusal
 priv fn refused_flag_overlap(refuse_first: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([plain_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, plain_pair())
     activate(mut scene, mut app, "sensitive-0")
     if refuse_first { finish(mut scene, mut app, 0, .Failed("Refused.")) }
     submit_field(mut scene, mut app, "value-1", "before")
@@ -200,9 +196,7 @@ test "a refused Sensitive switch with a queued sibling never creates a stored va
 test "accepting a plain replacement clears the refused private blur note" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([with_first()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, with_first())
     edit(mut scene, mut app, "value-0", "fresh-text")
     press(mut scene, mut app, .Tab)
     assert scene.focused() == id_of(app, "sensitive-0")

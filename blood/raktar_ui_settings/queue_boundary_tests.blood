@@ -118,9 +118,7 @@ test "a queued private replacement cannot resurface after its variable becomes p
 test "a queued argument removal follows its queued addition even before that row exists on the server" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([empty_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, empty_pair())
     submit_field(mut scene, mut app, "value-0", SAMPLE)
     activate(mut scene, mut app, "add-argument")
     activate(mut scene, mut app, "remove-arg-0")
@@ -137,9 +135,7 @@ test "a queued argument removal follows its queued addition even before that row
 test "a queued variable removal follows its queued addition across a profile echo" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([unlocked_first()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, unlocked_first())
     submit_field(mut scene, mut app, "value-0", SAMPLE)
     activate(mut scene, mut app, "add-variable")
     submit_field(mut scene, mut app, "name-1", "TEMP")
@@ -157,9 +153,7 @@ test "a queued variable removal follows its queued addition across a profile ech
 test "an echo of a deferred switch does not swallow a second queued switch" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([empty_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, empty_pair())
     submit_field(mut scene, mut app, "value-0", SAMPLE)
     activate(mut scene, mut app, "enabled")
     activate(mut scene, mut app, "enabled")

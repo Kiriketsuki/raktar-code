@@ -8,9 +8,7 @@ priv fn late_first_reply(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, s
 priv fn cancel_after_plain(saved: bool, early: bool, how: LeaveVariable) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([variable_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, variable_pair())
     submit_field(mut scene, mut app, "value-0", "first-private")
     private_first_request(app, 0, "first-private")
     edit(mut scene, mut app, "value-0", "next-private")
@@ -59,9 +57,7 @@ priv fn echo_stored_pair(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
 priv fn switched_comparison(early: bool, how: LeaveVariable, different: bool, saved: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([plain_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, plain_pair())
     set_maple_flag(mut scene, mut app, 0)
     private_first_request(app, 0, "plain")
     if early { echo_stored_pair(mut scene, mut app) }

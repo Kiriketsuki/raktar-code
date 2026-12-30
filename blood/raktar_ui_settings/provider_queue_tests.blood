@@ -79,9 +79,7 @@ test "a Sensitive switch on an empty value blocks other writes until its reply" 
 test "the next private value and switch share a single save" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([empty_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, empty_pair())
     submit_field(mut scene, mut app, "value-0", SAMPLE)
     submit_field(mut scene, mut app, "value-0", "next-private")
     activate(mut scene, mut app, "enabled")
@@ -153,9 +151,7 @@ test "a deferred variable edit uses arguments and the path from the latest profi
 test "a queued switch carries the latest sibling edit when both wait for a private reply" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([empty_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, empty_pair())
     submit_field(mut scene, mut app, "value-0", SAMPLE)
     submit_field(mut scene, mut app, "value-1", "edited")
     activate(mut scene, mut app, "enabled")

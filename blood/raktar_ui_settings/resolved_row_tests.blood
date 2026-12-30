@@ -109,9 +109,7 @@ test "a sibling variable save cannot repeat the source removal of a refused queu
 priv fn resolved_removal(plain: bool, queued: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     if plain {
         submit_field(mut scene, mut app, "name-0", "9BAD")
         submit_field(mut scene, mut app, "value-1", "chosen")

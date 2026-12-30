@@ -3,9 +3,7 @@ namespace raktar_ui_settings
 test "a late refusal rolls back only the inherited row while the user edits its sibling" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     submit_field(mut scene, mut app, "value-0", "rose-73")
     revisit(mut scene, mut app, .Page)
     assert speaks(scene, app, "value-0", "dawn")
@@ -72,9 +70,7 @@ test "a previous private replacement stays hidden and a stored success protects 
 test "a newer stored reference supersedes a pending plain value in another visit" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     submit_field(mut scene, mut app, "value-0", "rose-73")
     revisit(mut scene, mut app, .Window)
     let local = carry_pair()
@@ -94,9 +90,7 @@ test "a newer stored reference supersedes a pending plain value in another visit
 test "a new server value wins over a pending removal before returning to Providers" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([carry_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, carry_pair())
     activate(mut scene, mut app, "remove-var-0")
     click(mut scene, mut app, "basic")
     app.screen.observe([carry_pair("outside")])

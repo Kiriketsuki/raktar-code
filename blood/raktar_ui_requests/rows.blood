@@ -7,16 +7,21 @@ priv const NO_TEXT: str = "The agent gave no text for this call."
 
 priv fn activity_order(src: RequestSource) -> Vec<u64> {
     let order: Vec<u64> = []
+    let sorted = true
+    let last = 0u64
     for i in 0..src.timeline.items.len() {
         let item = src.timeline.items[i]
         if item.item_type != .Request || item.thread_id != src.timeline.key.thread_id { continue }
         if !(item.status is .Waiting | .Completed | .Cancelled | .Failed | .Interrupted) { continue }
         if item.body.request_kind is .None || item.body.request_id is .None { continue }
-        let at = order.len()
+        if !order.is_empty() && item.ordinal < last { sorted = false }
+        last = item.ordinal
         order.push(i)
-        while at > 0 && src.timeline.items[order[at - 1]].ordinal > item.ordinal {
-            order.swap(at, at - 1)
-            at -= 1
+    }
+    if !sorted {
+        order.sort_by { a, b =>
+            let by_ord = src.timeline.items[a].ordinal.cmp(src.timeline.items[b].ordinal)
+            if by_ord is .Equal { a.cmp(b) } else { by_ord }
         }
     }
     order
@@ -32,29 +37,45 @@ priv fn activity_state(src: RequestSource, i: u64) -> RowState {
     }
 }
 
-priv fn matching(src: RequestSource, i: u64, id: str) -> Option<raktar_view.ApprovalInput> {
-    let body = src.timeline.items[i].body
-    for request in src.timeline.requests {
-        if request.thread_id != src.timeline.key.thread_id || request.request_id != id { continue }
-        if body.request_kind != .Some(request.kind) { return .None }
-        return .Some(raktar_view.ApprovalInput { request: request.clone(), body: body.clone() })
-    }
-    .None
-}
-
-priv fn answered(state: Requests, id: str) -> Option<RowState> {
-    for reply in state.accepted {
-        if state.thread == .Some(reply.thread.clone()) && reply.id == id {
-            return .Some(if reply.decision == .Approve { .Completed } else { .Cancelled })
+priv fn request_index(src: RequestSource) -> Map<str, u64> {
+    let index = Map.new<str, u64>()
+    let thread_id = src.timeline.key.thread_id
+    for i in 0..src.timeline.requests.len() {
+        let record = src.timeline.requests[i]
+        if record.thread_id != thread_id { continue }
+        if index.lookup(record.request_id) is .None {
+            index.insert(record.request_id.clone(), i)
         }
     }
-    .None
+    move index
 }
 
-priv fn resolved(state: Requests, input: raktar_view.ApprovalInput) -> RowState {
+priv fn matching_indexed(src: RequestSource, index: Map<str, u64>, i: u64, id: str)
+    -> Option<raktar_view.ApprovalInput> {
+    let at = index.lookup(id)?
+    let body = src.timeline.items[i].body
+    let request = src.timeline.requests[at]
+    if body.request_kind != .Some(request.kind) { return .None }
+    .Some(raktar_view.ApprovalInput { request: request.clone(), body: body.clone() })
+}
+
+priv fn accepted_index(state: Requests) -> Map<str, RowState> {
+    let index = Map.new<str, RowState>()
+    let .Some(thread) = state.thread else { return move index }
+    for reply in state.accepted {
+        if reply.thread != thread { continue }
+        if index.lookup(reply.id) is .None {
+            let result: RowState = if reply.decision == .Approve { .Completed } else { .Cancelled }
+            index.insert(reply.id.clone(), result)
+        }
+    }
+    move index
+}
+
+priv fn resolved_indexed(accepted: Map<str, RowState>, input: raktar_view.ApprovalInput) -> RowState {
     let record = input.request
     match record.status {
-        .Pending => answered(state, record.request_id).unwrap_or(.Waiting),
+        .Pending => accepted.lookup(record.request_id).unwrap_or(.Waiting),
         .Resolved => if record.decision is .Some(.Approve) { .Completed } else { .Cancelled },
         .Cancelled => .Cancelled,
         .Expired => .Failed,
@@ -74,7 +95,55 @@ priv fn prompt(text: str, title: str, kind: str, paths: Vec<str>) -> str {
     NO_TEXT
 }
 
-priv fn activity_row(src: RequestSource, i: u64, id: str, status: RowState) -> RequestRow {
+priv fn cached_detail(mut formats: u64, raw: str, rows: Vec<RequestRow>, prev_at: Option<u64>,
+    item_id: str) -> (raktar_view.SafeText, TextLayout) {
+    if prev_at is .Some(at) {
+        let old = rows[at]
+        if old.item_id == item_id && old.raw_ready && old.detail_raw == raw {
+            return (old.detail.clone(), old.detail_layout.clone())
+        }
+    }
+    let safe = raktar_view.safe_text(raw)
+    formats += 1
+    let layout = build_layout(safe)
+    (move safe, move layout)
+}
+
+priv fn cached_reason(mut formats: u64, raw: str, rows: Vec<RequestRow>, prev_at: Option<u64>,
+    item_id: str) -> (raktar_view.SafeText, TextLayout) {
+    if prev_at is .Some(at) {
+        let old = rows[at]
+        if old.item_id == item_id && old.raw_ready && old.reason_raw == raw {
+            return (old.reason.clone(), old.reason_layout.clone())
+        }
+    }
+    let safe = raktar_view.safe_text(raw)
+    if safe.spans.is_empty() { return (move safe, TextLayout {}) }
+    formats += 1
+    let layout = build_layout(safe)
+    (move safe, move layout)
+}
+
+priv fn prev_row_width(rows: Vec<RequestRow>, prev_at: Option<u64>, item_id: str) -> f32 {
+    if prev_at is .Some(at) && rows[at].item_id == item_id { return rows[at].last_width }
+    0.0
+}
+
+priv fn prepare_row_lines(mut row: RequestRow, advance: f32, fallback_width: f32, mut splits: u64) {
+    if advance < 1.0 { return }
+    let width = if row.last_width > 0.0 { row.last_width } else { fallback_width }
+    if width <= 0.0 { return }
+    row.last_width = width
+    let inset = if row.state == .Waiting { PAD } else { GAP }
+    let room = ui.nonneg_f32(width - inset - inset)
+    ensure_wrapped(mut row.detail_layout, room, advance, mut splits)
+    if !row.reason.spans.is_empty() {
+        ensure_wrapped(mut row.reason_layout, room, advance, mut splits)
+    }
+}
+
+priv fn activity_row(mut state: Requests, src: RequestSource, i: u64, id: str, status: RowState,
+    prev_at: Option<u64>) -> RequestRow {
     let item = src.timeline.items[i]
     let body = item.body
     let kind = match body.request_kind {
@@ -83,16 +152,38 @@ priv fn activity_row(src: RequestSource, i: u64, id: str, status: RowState) -> R
         _ => COMMAND,
     }
     let text = prompt(body.text.clone().unwrap_or(""), body.label, kind, body.changed_files)
-    RequestRow {
+    let reason_raw = body.reason.clone().unwrap_or("")
+    let formats = 0u64
+    let (detail, detail_layout) = cached_detail(mut formats, text, state.rows, prev_at, item.item_id)
+    let (reason, reason_layout) = cached_reason(mut formats, reason_raw, state.rows, prev_at, item.item_id)
+    let last_width = prev_row_width(state.rows, prev_at, item.item_id)
+    state.block_formats += formats
+    let row = RequestRow {
         id: id.clone(), item_id: item.item_id.clone(), ordinal: item.ordinal,
         state: status, actions: .Ended, paths_unknown: kind == CHANGE && body.paths_unknown, kind,
-        detail: raktar_view.safe_text(text), reason: raktar_view.safe_text(body.reason.clone().unwrap_or("")),
+        detail: move detail, reason: move reason,
+        detail_layout: move detail_layout, reason_layout: move reason_layout,
+        detail_raw: move text, reason_raw: move reason_raw, raw_ready: true, last_width,
     }
+    let splits = 0u64
+    prepare_row_lines(mut row, state.last_advance, state.last_width, mut splits)
+    state.line_splits += splits
+    move row
 }
 
-priv fn pending_row(src: RequestSource, i: u64, input: raktar_view.ApprovalInput) -> RequestRow {
+priv fn pending_actions(input: raktar_view.ApprovalInput, machine: raktar_view.Environment)
+    -> raktar_view.CardActions {
+    if input.request.status != .Pending { return .Ended }
+    if !input.visible { return .Hidden }
+    if input.request.answer_state is .Unavailable { return .Stale }
+    if input.answering || !machine.has_scope(raktar_view.STATE_OPERATE) { return .Disabled }
+    .Enabled
+}
+
+priv fn pending_row(mut state: Requests, src: RequestSource, i: u64, input: raktar_view.ApprovalInput,
+    prev_at: Option<u64>) -> RequestRow {
     // A control alone can be the entire prompt. Keep the same untrimmed text in both states.
-    let row = activity_row(src, i, input.request.request_id, .Waiting)
-    row.actions = raktar_view.approval_card(input, src.machine).actions
+    let row = activity_row(mut state, src, i, input.request.request_id, .Waiting, prev_at)
+    row.actions = pending_actions(input, src.machine)
     move row
 }

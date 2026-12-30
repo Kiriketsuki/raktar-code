@@ -15,12 +15,11 @@ priv fn answer_error(reason: str, ticket: u64) -> Option<RequestEffect> {
 
 priv fn command_for(state: Requests, src: RequestSource, id: str, decision: Decision)
     -> Option<raktar_view.ServerCommand> {
-    for item in state.pending {
-        if item.request.request_id != id || !item.visible || item.answering { continue }
-        if decision == .Approve { return raktar_view.answer_request(item, src.machine, .Approve) }
-        return raktar_view.answer_request(item, src.machine, .Decline)
-    }
-    .None
+    let at = state.pending_index.lookup(id)?
+    let item = state.pending[at]
+    if !item.visible || item.answering { return .None }
+    if decision == .Approve { return raktar_view.answer_request(item, src.machine, .Approve) }
+    raktar_view.answer_request(item, src.machine, .Decline)
 }
 
 priv fn dispatch(mut state: Requests, src: RequestSource, id: str, decision: Decision,
@@ -39,9 +38,9 @@ pub fn Requests.handle(mut state: Requests, src: RequestSource, move event: Requ
         },
         .Answer { revision, id, decision } => {
             state.refresh(src)
-            if !state.rows.any({ row => row.revision == revision && row.id == id && row.actions == .Enabled }) {
-                return .None
-            }
+            let .Some(at) = state.row_index.lookup(id) else { return .None }
+            let row = state.rows[at]
+            if row.revision != revision || row.actions != .Enabled { return .None }
             let command = command_for(state, src, id, decision)?
             let (_, effect) = dispatch(mut state, src, id, decision, move command)
             observe_batch(mut state, src)

@@ -1,0 +1,176 @@
+namespace raktar_ui_requests
+
+priv fn probe_present(scene: ui.Scene<Message>, parent: ui.Id, part: str) -> bool {
+    scene.slab.v.decl.find(parent.child(part).child("metrics")).is_some()
+}
+
+priv fn redraw_only(mut scene: ui.Scene<Message>, mut app: Example) {
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+test "unchanged redraws and scrolls reuse cached block and wrapped lines" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 620.0, 720.0)
+    defer scene.close()
+    let app = Example { src: source(long_prompt())? }
+    app.src.timeline.items[0].body.reason = .Some(long_prompt())
+    refresh(mut scene, mut app)
+    let formats = app.state.block_formats
+    let splits = app.state.line_splits
+    assert formats == 2 && splits == 2
+    assert app.state.rows[0].detail_layout.columns > 0 && app.state.rows[0].reason_layout.columns > 0
+    redraw_only(mut scene, mut app)
+    assert !probe_present(scene, row(app), "detail") && !probe_present(scene, row(app), "reason")
+    for i in 0..6 {
+        let dy = if i % 2 == 0 { 40.0f32 } else { -20.0f32 }
+        let box = metrics(scene, app).viewport
+        deliver(mut scene, mut app, .Wheel { x: box.x + 8.0, y: box.y + 8.0, dy })
+    }
+    app.src.timeline.now += 5_000
+    refresh(mut scene, mut app)
+    assert app.state.block_formats == formats && app.state.line_splits == splits
+    assert !probe_present(scene, row(app), "detail") && !probe_present(scene, row(app), "reason")
+}
+
+test "cache invalidates on prompt reason status resize and removal changes" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 600.0, 700.0)
+    defer scene.close()
+    let app = Example { src: source("alpha line one\nalpha line two")? }
+    refresh(mut scene, mut app)
+    assert app.state.block_formats == 1 && app.state.line_splits == 1
+    app.src.timeline.items[0].body.reason = .Some("because reason")
+    refresh(mut scene, mut app)
+    assert app.state.block_formats == 2 && app.state.line_splits == 2
+    assert shows(scene, row(app).child("reason"), "because reason")
+    assert !probe_present(scene, row(app), "detail") && !probe_present(scene, row(app), "reason")
+    app.src.timeline.items[0].body.text = .Some("beta replacement prompt")
+    refresh(mut scene, mut app)
+    assert app.state.block_formats == 3 && app.state.line_splits == 3
+    assert shows(scene, row(app).child("detail"), "beta replacement prompt")
+    assert !shows(scene, row(app).child("detail"), "alpha line one")
+    let wide_cols = app.state.rows[0].detail_layout.columns
+    deliver(mut scene, mut app, .Resize { width: 240.0, height: 700.0 })
+    redraw_only(mut scene, mut app)
+    assert app.state.rows[0].detail_layout.columns < wide_cols
+    assert app.state.block_formats == 3 && app.state.line_splits == 5
+    assert !probe_present(scene, row(app), "detail") && !probe_present(scene, row(app), "reason")
+    app.src.timeline.items[0].status = .Completed
+    refresh(mut scene, mut app)
+    assert app.state.block_formats == 3
+    assert shows(scene, row(app), "Completed") && shows(scene, row(app).child("detail"), "beta replacement prompt")
+    app.src.timeline.items = []
+    app.src.timeline.requests = []
+    refresh(mut scene, mut app)
+    assert app.state.rows.is_empty() && !shows(scene, root(), "beta replacement prompt")
+}
+
+test "action and answer updates reuse formatted text without stale buttons" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 560.0, 620.0)
+    defer scene.close()
+    let app = Example { src: two_cards()? }
+    refresh(mut scene, mut app)
+    let formats = app.state.block_formats
+    let splits = app.state.line_splits
+    app.src.answering = ["one"]
+    refresh(mut scene, mut app)
+    assert app.state.rows[0].actions == .Disabled && app.state.rows[1].actions == .Enabled
+    assert app.state.block_formats == formats && app.state.line_splits == splits
+    app.src.answering = []
+    app.src.timeline.requests[0].answer_state = .Unavailable
+    refresh(mut scene, mut app)
+    assert app.state.rows[0].actions == .Stale && shows(scene, row(app), STALE)
+    assert app.state.block_formats == formats && app.state.line_splits == splits
+}
+
+test "large pending lists preserve stable ordinal tie-breaking and first-match record lookup" {
+    let count = 200u64
+    let data = raktar_view.TimelineInput { key: thread(), now: 500 }
+    for i in 0..count {
+        let id = "req-$i"
+        ask(mut data, id, "cmd $i", "command")?
+        data.items[i].ordinal = (count - i) / 4
+        data.requests[i].created_at = 10
+    }
+    let dup = data.requests[0].clone()
+    dup.kind = .FileRead
+    dup.created_at = 10
+    data.requests.push(move dup)
+    let src = RequestSource { timeline: move data, machine: machine(), draft: "Go" }
+    let state = Requests.new()
+    state.refresh(src)
+    assert state.rows.len() == count
+    for i in 1..state.rows.len() {
+        let prev = state.rows[i - 1]
+        let curr = state.rows[i]
+        assert prev.ordinal <= curr.ordinal
+        if prev.ordinal == curr.ordinal {
+            let prev_num = prev.id[4..prev.id.len()]
+            let curr_num = curr.id[4..curr.id.len()]
+            assert prev_num != curr_num
+        }
+    }
+    assert state.rows[0].id == "req-197" && state.rows[1].id == "req-198" && state.rows[2].id == "req-199"
+    assert state.rows[count - 1].id == "req-0"
+    assert state.waiting() is .Some(w) && w.request_id == "req-0" && w.kind == "File read"
+}
+
+test "first-match record lookup rejects kind mismatch even if a later duplicate matches" {
+    let src = source("cmd", "command")?
+    let later = src.timeline.requests[0].clone()
+    src.timeline.requests[0].kind = .FileRead
+    src.timeline.requests.push(move later)
+    let state = Requests.new()
+    state.refresh(src)
+    assert state.rows.is_empty()
+}
+
+test "large painted pending list handles batch send check_changes and reply in linear order" {
+    let scene = ui.Scene.open<Message>(4096, 600.0, 24_000.0)
+    defer scene.close()
+    let data = raktar_view.TimelineInput { key: thread(), now: 100 }
+    for i in 0..80 {
+        ask(mut data, "r-$i", "run $i", "command")?
+        data.items[i].ordinal = 80 - i
+    }
+    let app = Example { src: RequestSource { timeline: move data, machine: machine(), draft: "Next" } }
+    refresh(mut scene, mut app)
+    assert app.state.rows.len() == 80 && app.state.rows[0].id == "r-79"
+    let t1 = answer_id(app.state.send(app.src), "r-79")
+    app.src.timeline.now = 105
+    app.state.refresh(app.src)
+    let t2 = answer_id(app.state.reply(app.src, t1, .None), "r-78")
+    assert t2 > t1
+    app.src.answering = ["r-0"]
+    failure_notice(app.state.reply(app.src, t2, .None), "answer")
+}
+
+test "scrolled escaped text uses binary run lookup without dropping markers" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 560.0, 620.0)
+    defer scene.close()
+    let body = std.text.repeat("row\rval\n", 120)
+    let app = Example { src: source("${body}tail\rend")? }
+    refresh(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .End)
+    assert shows(scene, root(), "tail") && shows(scene, root(), "\\r") && shows(scene, root(), "end")
+}
+
+test "a manually constructed request row renders cleanly without prebuilt layout cache" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 540.0, 500.0)
+    defer scene.close()
+    let app = Example { src: source()? }
+    let manual = RequestRow {
+        item_id: "manual-item",
+        ordinal: 1,
+        id: "manual-1",
+        kind: "Command",
+        state: .Waiting,
+        actions: .Enabled,
+        detail: raktar_view.safe_text("manual prompt"),
+        reason: raktar_view.safe_text("manual reason"),
+        paths_unknown: false,
+    }
+    app.state.rows = [move manual]
+    redraw_only(mut scene, mut app)
+    assert shows(scene, root(), "manual prompt") && shows(scene, root(), "manual reason")
+}

@@ -232,14 +232,15 @@ priv fn undo_second_input(path: ReturnPath, early: bool, saved: bool) {
     }
     if !early { edit(mut scene, mut app, "value-0", "") }
     press(mut scene, mut app, .Enter)
-    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+    let sibling = fresh + 1
+    assert app.sent.len() == sibling && app.screen.pending.is_empty() && app.screen.deferred.is_empty()
     assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", "FRESH")
     if saved { assert variable_error(app.screen.form) is .None }
     else { exact_list_warning(scene, app, PRIVATE_REFUSAL) }
     submit_field(mut scene, mut app, "value-1", "snow")
-    check_carried_pair(app, 2, "FRESH", "snow")
+    check_carried_pair(app, sibling, "FRESH", "snow")
     press(mut scene, mut app, .Escape)
-    finish(mut scene, mut app, 2, .Failed("Rejected FRESH."))
+    finish(mut scene, mut app, sibling, .Failed("Rejected FRESH."))
     check_delimited_notice(mut app, "Rejected FRESH.", true)
     dismiss_one(mut scene, mut app)
     back_to_local(mut scene, mut app, .Window)

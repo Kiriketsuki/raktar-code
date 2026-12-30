@@ -1,0 +1,111 @@
+namespace raktar_checks
+
+priv const INTERFACE_PACKAGE: str = "raktar_interfaces"
+
+priv fn interface_symbols() -> Vec<str> {
+    ["GetAdaptersAddresses", "memchr", "getifaddrs", "freeifaddrs", "strnlen", "memcpy"]
+}
+
+priv fn check_interface_manifest(doc: Document, record: Map<str, u64>) fails { Violation } {
+    if !reviewed_caps(doc, record, "caps", ["Fs"])? { fail Violation.Caps { name: INTERFACE_PACKAGE } }
+    if !empty_list(doc, record, "test_caps")? { fail Violation.TestCaps { name: INTERFACE_PACKAGE } }
+    let ffi = fields(doc, required(doc, record, "ffi")?, "Ffi")?
+    if record.contains("symbols") || ffi.len() != 2 || !reviewed_strings(doc, ffi, "symbols", interface_symbols())? {
+        fail Violation.ForeignInterface { name: INTERFACE_PACKAGE }
+    }
+    let win = fields(doc, required(doc, ffi, "windows")?, "Link")?
+    if win.len() != 1 || !reviewed_strings(doc, win, "libs", ["iphlpapi"])? {
+        fail Violation.ForeignInterface { name: INTERFACE_PACKAGE }
+    }
+    let deps = elements(doc, required(doc, record, "deps")?)?
+    if deps.len() != 1 || record.contains("test_deps") || record.contains("grants") {
+        fail invalid(doc, "deps")
+    }
+    let dep = fields(doc, deps[0], "Dep")?
+    if dep.len() != 2 || text_field(doc, dep, "name")? != "raktar_addresses" || !empty_list(doc, dep, "caps")? {
+        fail invalid(doc, "deps")
+    }
+}
+
+priv const ADAPTER_WINDOWS: str = r#"
+@target(os: "windows")
+priv shareable extern service AdapterWin {
+    fn enumerate(family: u32, flags: u32, reserved: u64, @ptr mut list: [u8], mut size: u32) -> u32 = "GetAdaptersAddresses";
+    fn locate(@ptr data: [u8], byte: i32, count: u64) -> u64 = "memchr";
+}
+"#
+
+priv const ADAPTER_LINUX: str = r#"
+@target(os: "linux")
+priv shareable extern service AdapterLinux {
+    fn enumerate(mut first: u64) -> i32 = "getifaddrs";
+    fn release(first: u64) = "freeifaddrs";
+    fn length(name: u64, max: u64) -> u64 = "strnlen";
+    fn copy(@ptr mut bytes: [u8], address: u64, count: u64) -> u64 = "memcpy";
+}
+"#
+
+priv fn check_interface_declarations(files: Vec<Source>) fails { Violation } {
+    let windows = lex(INTERFACE_PACKAGE, ADAPTER_WINDOWS)?
+    let linux = lex(INTERFACE_PACKAGE, ADAPTER_LINUX)?
+    let win_seen = false
+    let linux_seen = false
+    for file in files {
+        let code = file.code
+        let i = 0u64
+        while i < code.tokens.len() {
+            if at_word(code, i, "extern") { fail foreign_binding(file, i) }
+            if at_word(code, i, "@") && i + 1 < code.tokens.len() {
+                if !win_seen && same_tokens(file, i, windows) {
+                    win_seen = true
+                    i += windows.len()
+                    continue
+                }
+                if !linux_seen && same_tokens(file, i, linux) {
+                    linux_seen = true
+                    i += linux.len()
+                    continue
+                }
+                let attribute = code.tokens[i + 1].text
+                if native_attribute(attribute) || attribute == "c_symbol" { fail foreign_binding(file, i) }
+            }
+            i += 1
+        }
+    }
+    if !win_seen || !linux_seen { fail Violation.ForeignInterface { name: INTERFACE_PACKAGE } }
+}
+
+// The desktop already copies X11 replies and reads Windows protection buffers.
+priv fn shared_memory_symbol(name: str, symbol: str) -> bool {
+    (name == "raktar_device" && (symbol == "memchr" || symbol == "memcpy")) ||
+        (name == "raktar_shell" && symbol == "memcpy")
+}
+
+priv fn shared_memory_binding(name: str, file: Source, open: u64, op: u64, symbol: str) -> bool fails { Violation } {
+    if !shared_memory_symbol(name, symbol) { return false }
+    let header = if name == "raktar_device" {
+        r#"@target(os: "windows") priv shareable extern service Dpapi {"#
+    } else {
+        r#"@target(os: "linux") priv shareable extern service AdapterLinux {"#
+    }
+    let service = lex(file.path, header)?
+    if open + 1 < service.len() || !same_tokens(file, open + 1 - service.len(), service) { return false }
+    let signature = if symbol == "memchr" {
+        r#"fn locate(@ptr data: [u8], byte: i32, count: u64) -> u64 = "memchr""#
+    } else {
+        r#"fn copy(@ptr mut bytes: [u8], address: u64, count: u64) -> u64 = "memcpy""#
+    }
+    let expected = lex(file.path, signature)?
+    op + 1 >= expected.len() && same_tokens(file, op + 1 - expected.len(), expected)
+}
+
+priv fn check_export(file: Source, at: u64, symbols: Vec<str>) fails { Violation } {
+    let code = file.code
+    if !at_word(code, at + 2, "(") { return }
+    for i in at + 3..code.end[at + 2] {
+        let item = code.tokens[i]
+        if !string_literal(item.text) { continue }
+        let doc = Document { path: file.path.clone(), tokens: [item.clone()] }
+        if triple_quote(item.text, 0) || claims_symbol(string_at(doc, 0)?, symbols) { fail foreign_binding(file, i) }
+    }
+}

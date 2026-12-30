@@ -3,7 +3,7 @@ namespace raktar_shell
 // The app wires one desktop bundle without importing the host or native services.
 pub bundle ShellHost = {
     ActivationHost, std.sys.SystemEnv, std.sys.Random.Live, raktar_host.ProcessHost,
-    InterfaceHost, PreferenceHost, DesktopHost, WindowWin, Xcb, ui.WindowHost,
+    InterfaceHost, PreferenceHost, DesktopHost, WindowNative, ui.WindowHost,
 }
 
 priv const QUIT_POLL_NS: u64 = 5_000_000

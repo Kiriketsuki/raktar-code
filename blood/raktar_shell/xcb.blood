@@ -1,5 +1,10 @@
 namespace raktar_shell
 
+@target(os: "linux")
+priv shareable extern service AdapterLinux {
+    fn copy(@ptr mut bytes: [u8], address: u64, count: u64) -> u64 = "memcpy";
+}
+
 // XCB cookies have one 32 bit sequence number. Each reply belongs to its caller.
 @target(os: "linux")
 priv extern service Xcb {

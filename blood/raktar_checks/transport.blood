@@ -95,8 +95,10 @@ priv shareable extern service NativeTls {
 
 priv fn same_service(file: Source, start: u64, expected: str) -> bool fails { Violation } {
     if start < 2 { return false }
-    let template = lex(file.path, expected)?
-    let offset = start - 2
+    same_tokens(file, start - 2, lex(file.path, expected)?)
+}
+
+priv fn same_tokens(file: Source, offset: u64, template: Vec<Token>) -> bool {
     if offset + template.len() > file.code.tokens.len() { return false }
     for i in 0..template.len() {
         let item = file.code.tokens[offset + i]
@@ -138,9 +140,12 @@ priv fn check_transport_declarations(files: Vec<Source>) fails { Violation } {
 }
 
 // Even unused operations in a package without a symbol grant must respect adapter ownership.
-priv fn check_other_bindings(file: Source, symbols: Vec<str>) fails { Violation } {
+priv fn check_other_bindings(name: str, file: Source, symbols: Vec<str>) fails { Violation } {
     let code = file.code
     for i in 0..code.tokens.len() {
+        if at_word(code, i, "@") && (at_word(code, i + 1, "export") || at_word(code, i + 1, "c_symbol")) {
+            check_export(file, i, symbols)?
+        }
         if !at_word(code, i, "extern") || !at_word(code, i + 1, "service") { continue }
         let open = seek(code, i + 2, code.tokens.len(), "{")
         if open == code.tokens.len() { fail foreign_binding(file, i) }
@@ -148,7 +153,9 @@ priv fn check_other_bindings(file: Source, symbols: Vec<str>) fails { Violation 
             let item = code.tokens[op]
             if string_literal(item.text) {
                 let doc = Document { path: file.path.clone(), tokens: [item.clone()] }
-                if triple_quote(item.text, 0) || claims_symbol(string_at(doc, 0)?, symbols) {
+                if triple_quote(item.text, 0) { fail foreign_binding(file, op) }
+                let symbol = string_at(doc, 0)?
+                if claims_symbol(symbol, symbols) && !shared_memory_binding(name, file, open, op, symbol)? {
                     fail foreign_binding(file, op)
                 }
             } else if at_word(code, op - 1, "fn") && symbols.contains(item.text) {

@@ -1,0 +1,101 @@
+namespace raktar_interfaces
+
+priv const IF_NAME_LIMIT: u64 = 16
+priv const IF_UP: u32 = 1
+priv const IF_LOOPBACK: u32 = 8
+priv const IF_HEADER: u64 = 32
+priv const IF_NAME: u64 = 8
+priv const IF_FLAGS: u64 = 16
+priv const IF_ADDRESS: u64 = 24
+priv const AF_PACKET: u16 = 17
+
+priv struct LinuxRecord {
+    name: str,
+    internal: bool,
+    data: Vec<u8>,
+}
+
+priv service LinuxList {
+    fn acquire(mut first: u64) -> i32;
+    fn release(first: u64);
+    fn record(cursor: u64) -> (u64, Option<LinuxRecord>) fails { DiscoveryError };
+}
+
+// The list owns each pointer until freeifaddrs. Copy only the fields we need.
+priv fn copy_native(pointer: u64, size: u64) -> Vec<u8> needs { AdapterLinux } fails { DiscoveryError } {
+    if pointer == 0 || size == 0 || size > IF_HEADER { fail .InvalidRecord }
+    let data: Vec<u8> = []
+    data.resize_u8(size, 0)
+    if AdapterLinux.copy(mut data[0..size], pointer, size) == 0 { fail .InvalidRecord }
+    data
+}
+
+priv fn name_length(size: u64) -> u64 fails { DiscoveryError } {
+    if size == 0 || size >= IF_NAME_LIMIT { fail .InvalidRecord }
+    size
+}
+
+priv fn linux_name(pointer: u64) -> str needs { AdapterLinux } fails { DiscoveryError } {
+    if pointer == 0 { fail .InvalidRecord }
+    let size = name_length(AdapterLinux.length(pointer, IF_NAME_LIMIT))?
+    let name = std.text.from_utf8_lossy(copy_native(pointer, size)?)
+    // An IPv4 alias can carry a label such as eth0:1 on the same link.
+    if (try name.find(":")) is .Ok(at) && at > 0 { return name[0..at].clone() }
+    name
+}
+
+priv layer LinuxList.System: LinuxList needs { AdapterLinux } {
+    fn acquire(mut first: u64) -> i32 { AdapterLinux.enumerate(mut first) }
+    fn release(first: u64) { AdapterLinux.release(first) }
+
+    fn record(cursor: u64) -> (u64, Option<LinuxRecord>) fails { DiscoveryError } {
+        let entry = copy_native(cursor, IF_HEADER)?
+        let next = std.bytes.load_u64_le(entry, 0)
+        let flags = std.bytes.load_u32_le(entry, IF_FLAGS)
+        let addr = std.bytes.load_u64_le(entry, IF_ADDRESS)
+        if addr == 0 || flags & IF_UP == 0 { return (next, .None) }
+        let family = std.bytes.load_u16_le(copy_native(addr, FAMILY_BYTES)?, 0)
+        let data: Vec<u8> = match family {
+            AF_PACKET => [],
+            INET4 => copy_native(addr, IPV4_END)?,
+            LINUX_INET6 => copy_native(addr, IPV6_END)?,
+            _ => return (next, .None),
+        }
+        let name = linux_name(std.bytes.load_u64_le(entry, IF_NAME))?
+        (next, .Some(LinuxRecord { name, internal: flags & IF_LOOPBACK != 0, data }))
+    }
+}
+
+priv fn linux_records() -> Vec<raktar_addresses.Interface> needs { LinuxList } fails { DiscoveryError } {
+    let head = 0u64
+    if LinuxList.acquire(mut head) != 0 { fail .Unavailable }
+    if head == 0 { return [] }
+    defer LinuxList.release(head)
+    let cursor = head
+    let rows: Vec<raktar_addresses.Interface> = []
+    let indices = Map.new<str, u64>()
+    let seen = Set.new<u64>()
+    while cursor != 0 {
+        if !seen.insert(cursor) { fail .InvalidRecord }
+        if seen.len() > MAX_ENTRIES { fail .BufferLimit }
+        let (next, item) = LinuxList.record(cursor)?
+        cursor = next
+        let .Some(record) = item else { continue }
+        // Linux can return all link records before the first IP address.
+        let index = indices.lookup(record.name) ?? rows.len()
+        if index == rows.len() {
+            indices.insert(record.name.clone(), index)
+            rows.push(raktar_addresses.Interface { name: record.name.clone() })
+        }
+        if !record.data.is_empty() {
+            add_address(mut rows[index], record.internal, record.data, LINUX_INET6)?
+        }
+    }
+    rows
+}
+
+priv fn linux_interfaces() -> Vec<raktar_addresses.Interface> needs { LinuxList, std.sys.Fs } fails { DiscoveryError } {
+    let rows = linux_records()?
+    for row in mut rows { row.bridge_has_hardware_port = bridge_port(row.name) }
+    rows
+}

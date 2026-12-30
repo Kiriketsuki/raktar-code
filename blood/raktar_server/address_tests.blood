@@ -1,18 +1,25 @@
 namespace raktar_server
 
-priv layer ChangingAddresses: AddressLookup {
+priv layer ChangingInterfaces: raktar_interfaces.Discovery {
     let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
 
-    fn reported(port: u16) -> Vec<raktar_streams.ReportedAddress> {
+    fn read() -> Vec<raktar_addresses.Interface> fails { raktar_interfaces.DiscoveryError } {
         count.with { value =>
             value += 1
-            [raktar_streams.ReportedAddress { address: "http://10.0.0.$value:$port/", class: .LocalNetwork }]
+            let lan = raktar_addresses.Ipv4 { address: "10.0.0.$value" }
+            [
+                raktar_addresses.Interface { name: "docker0", ipv4: [.{ address: "10.1.2.3" }] },
+                raktar_addresses.Interface { name: "lan", ipv4: [lan.clone(), .{ address: "127.0.0.1" }] },
+                raktar_addresses.Interface {
+                    name: "overlay", ipv4: [lan, .{ address: "100.64.0.1" }], ipv6: ["fd7a:115c:a1e0::1"],
+                },
+            ]
         }
     }
 }
 
-test "18 B28 the environment reads addresses at subscribe and once more after the snapshot" {
-    provide { ServerHost, ChangingAddresses } {
+test "18 B14 to B30 the environment filters each read and resolves once more after the snapshot" {
+    provide { ServerHost, ChangingInterfaces, AddressLookup.Live } {
         let dir = std.test.TempDir.new()?
         defer dir.close()?
         let service = test_service(dir.path())?
@@ -24,18 +31,62 @@ test "18 B28 the environment reads addresses at subscribe and once more after th
         let local = client.streams.take()? ?? ""
         assert local.contains("\"reported_addresses\":[]") && client.streams.take()?.is_none()
         // No socket is bound here. Supply a network mode launch to the in-process subscription.
-        service.launch.bind_host = "network"
+        service.launch.bind_host = "0.0.0.0"
         client.streams.unsubscribe("e")
         subscription(mut service, mut client, frame)?
         let initial = client.streams.take()? ?? ""
         let late = client.streams.take()? ?? ""
-        assert initial.contains("10.0.0.1:") && !initial.contains("10.0.0.2:")
+        assert initial.contains("http://10.0.0.1:28173/") && !initial.contains("10.0.0.2:")
+        assert initial.contains("local network") && initial.contains("tailnet")
+        assert !initial.contains("10.1.2.3") && !initial.contains("http://127.")
         assert late.contains("reported-addresses") && late.contains("10.0.0.2:")
+        assert late.contains("100.64.0.1:28173/") && !late.contains("10.0.0.1:")
         assert client.streams.take()?.is_none()
         client.streams.unsubscribe("e")
         subscription(mut service, mut client, frame)?
         assert (client.streams.take()? ?? "").contains("10.0.0.3:")
         assert (client.streams.take()? ?? "").contains("10.0.0.4:")
+        assert client.streams.take()?.is_none()
+    }
+}
+
+priv layer FailedDiscovery: raktar_interfaces.Discovery {
+    fn read() -> Vec<raktar_addresses.Interface> fails { raktar_interfaces.DiscoveryError } {
+        fail .Unavailable
+    }
+}
+
+test "18 B27 an unavailable interface list reports no addresses" {
+    provide { std.sys.SystemStdio, FailedDiscovery, AddressLookup.Live } {
+        assert AddressLookup.reported(8080).is_empty()
+    }
+}
+
+test "18 B23 the production lookup keeps only the first class and preserves address order" {
+    provide { std.sys.SystemStdio, ChangingInterfaces, AddressLookup.Live } {
+        let rows = AddressLookup.reported(8443)
+        assert rows.len() == 2
+        assert rows[0].address == "http://10.0.0.1:8443/" && rows[0].class == .LocalNetwork
+        assert rows[1].address == "http://100.64.0.1:8443/" && rows[1].class == .Tailnet
+    }
+}
+
+test "18 B28 the executable reads real interfaces without binding a Network listener" {
+    provide { ServerHost, raktar_interfaces.Live, AddressLookup.Live } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let service = test_service(dir.path())?
+        defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+        let client = Client { id: 1, grant: .{ access_session_id: "owner", scopes: [.StateRead] } }
+        defer release_client(move client)
+        service.launch.bind_host = "0.0.0.0"
+        let frame = raktar_wire.Envelope { kind: .Subscribe, name: "environment", id: .Some("e"), payload: "{}" }
+        subscription(mut service, mut client, frame)?
+        let initial = client.streams.take()? ?? ""
+        assert initial.contains("\"reported_addresses\":[") && !initial.contains("http://127.")
+        if client.streams.take()? is .Some(late) {
+            assert late.contains("reported-addresses") && !late.contains("http://127.")
+        }
         assert client.streams.take()?.is_none()
     }
 }

@@ -141,6 +141,9 @@ priv fn dependencies(doc: Document, record: Map<str, u64>, key: str) -> Vec<Depe
         if name == TRANSPORT_PACKAGE && (external || !ffi || !network_caps(doc, dep)? || dep.contains("allow_callbacks")) {
             fail Violation.Grant { name: text_field(doc, record, "name")?, target: name }
         }
+        if name == INTERFACE_PACKAGE && (external || !ffi || dep.len() != 3 || !reviewed_caps(doc, dep, "caps", ["Fs"])?) {
+            fail Violation.Grant { name: text_field(doc, record, "name")?, target: name }
+        }
         let grant = caps || ffi || dep.contains("allow_callbacks")
         deps.push(Dependency { name, external, grant })
     }
@@ -156,6 +159,8 @@ priv fn package_info(doc: Document, directory: str) -> PackageInfo fails { Viola
         check_crypto_manifest(doc, record)?
     } else if name == TRANSPORT_PACKAGE {
         check_transport_manifest(doc, record)?
+    } else if name == INTERFACE_PACKAGE {
+        check_interface_manifest(doc, record)?
     } else {
         reserve_adapter_symbols(doc, record, name)?
     }

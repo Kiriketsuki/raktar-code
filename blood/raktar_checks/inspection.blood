@@ -55,9 +55,12 @@ priv fn inspect_package(pkg: PackageInfo, dir: str) needs { std.sys.Fs } fails {
     scan_directory(pkg.name, dir, true, mut names, mut files)?
     if pkg.name == CRYPTO_PACKAGE { check_crypto_declarations(files)? }
     if pkg.name == TRANSPORT_PACKAGE { check_transport_declarations(files)? }
+    if pkg.name == INTERFACE_PACKAGE { check_interface_declarations(files)? }
     let symbols = adapter_symbols()
     for file in files {
-        if pkg.name != CRYPTO_PACKAGE && pkg.name != TRANSPORT_PACKAGE { check_other_bindings(file, symbols)? }
+        if pkg.name != CRYPTO_PACKAGE && pkg.name != TRANSPORT_PACKAGE && pkg.name != INTERFACE_PACKAGE {
+            check_other_bindings(pkg.name, file, symbols)?
+        }
         check_source(pkg, file, names)?
     }
 }

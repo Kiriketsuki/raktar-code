@@ -53,6 +53,7 @@ Keep `capture`, `group_signal`, `windows_host` and capability proofs outside the
 | `raktar_checks` | `crypto` | Check package boundaries, run black-box tests and inspect archives. Tests only. |
 | `raktar_core` | `messages` | Decide commands and action eligibility. Fold events into decision state and read model changes. |
 | `raktar_launch` | `crypto` | Encode private launch, progress, readiness and stop messages. Derive and verify startup tokens. |
+| `raktar_interfaces` | `addresses` | Read active network interfaces in system order for the shell and server. |
 | `raktar_transport` | `addresses` | Own listeners and socket checks. Use `pkg/http` for parsing and AWS-LC for TLS 1.3. |
 | `raktar_values` | `paths` | Read, replace, protect and recover sensitive provider values on the server. |
 | `raktar_files` | `paths` | Validate projects and workspace roots. Confine and bound preview reads. |
@@ -69,7 +70,7 @@ Keep `capture`, `group_signal`, `windows_host` and capability proofs outside the
 | `raktar_engine` | `messages`, `core`, `store`, `values`, `sessions` | Order commands, access changes and observed facts. Commit results, recover work and dispatch actions. |
 | `raktar_streams` | `messages`, `queries`, `wire` | Cut consistent snapshots. Order replay, markers and live changes. Account for waiting frames. |
 | `raktar_client` | `messages`, `wire`, `transport`, `addresses`, `crypto`, `device` | Supervise each environment. Check identity, maintain subscriptions and manage reconnect, retries and remote proofs. |
-| `raktar_shell` | `host`, `launch`, `addresses`, `device`, `crypto` | Launch the local server. Handle activation, native windows, OS preferences, dialogs and logs through `pkg/ui` and `pkg/ui.desktop`. |
+| `raktar_shell` | `host`, `launch`, `addresses`, `interfaces`, `device`, `crypto` | Launch the local server. Handle activation, native windows, OS preferences, dialogs and logs through `pkg/ui` and `pkg/ui.desktop`. |
 | `raktar_ui_base` | `view` | Build shared controls, keyboard handling, accessibility, layout and rendering with `pkg/ui`. |
 | `raktar_tools` (Slice 2) | `tool_keys`, `messages` | Map `/mcp` requests to read and command intents through `pkg/mcp` and `pkg/jsonrpc`. Apply endpoint policy. |
 | `raktar_ui_welcome` | `view`, `ui_base` | Present provider readiness, folder entry, project creation and recovery. |
@@ -81,7 +82,7 @@ Keep `capture`, `group_signal`, `windows_host` and capability proofs outside the
 | `raktar_ui_timeline` | `view`, `ui_base` | Render streamed items, Markdown, folds, links and older pages with `pkg/md`. |
 | `raktar_ui_files` | `view`, `ui_base` | Show thread tabs, previews and patches with `pkg/diff`. |
 | `raktar_ui_access` (Slice 2) | `view`, `ui_base`, `crypto` | Manage routes, exposure, invitations, access sessions and revocation. |
-| `raktar_server` | `runtime`, `engine`, `streams`, `queries`, `sessions`, `wire`, `transport`, `messages`, `provider`, `onboarding`, `files`, `git`, `host`, `crypto`, `tool_keys`, `tools` | Compose the environment process. Route owned requests, replies, facts and action results. |
+| `raktar_server` | `runtime`, `engine`, `streams`, `queries`, `sessions`, `wire`, `transport`, `messages`, `provider`, `onboarding`, `addresses`, `interfaces`, `files`, `git`, `host`, `crypto`, `tool_keys`, `tools` | Compose the environment process. Route owned requests, replies, facts and action results. |
 | `raktar_app` | `shell`, `client`, `device`, `view`, `ui_base`, `ui_welcome`, `ui_settings`, `ui_requests`, `ui_operations`, `ui_sidebar`, `ui_composer`, `ui_timeline`, `ui_files`, `ui_access` | Compose the native desktop. Dispatch intents and apply results on the UI thread. |
 
 ### Pure packages
@@ -111,7 +112,8 @@ The store handles text and index keys. The wire package carries payloads without
 6. Give each adapter the smallest capability set it needs. Check each binary against its resolved graph. Reject a product dependency on a test package.
 
 Keep product bindings to native functions inside reviewed Blood adapters.
-Use native calls for process control in `host`, socket checks and TLS in `transport`, and the operations in `crypto` below.
+Use native calls for process control in `host` and network discovery in `interfaces`.
+Keep socket checks and TLS in `transport` and the cryptographic operations in `crypto`.
 Keep necessary platform services in `paths`, `device` and `shell`.
 Record each symbol, target, purpose and failure test. No product code uses a Rust bridge.
 
@@ -329,6 +331,34 @@ Persist access sessions, invitation digests and unexpired passes. Keep raw crede
 **Security gate.** Require independent review, fixes and native proofs on both targets before production remote use.
 Blood 0.0.23 still resolves its own TLS packages through `pkg/http`.
 The transport reads and writes nonblocking descriptors through `std.sys.Net`. AWS-LC handles every secure connection.
+
+### Native interface discovery
+
+The shell and server share the [interface reader](../blood/raktar_interfaces/interfaces.blood).
+In Network mode the server reads interfaces for the environment snapshot and once more after subscription.
+Only a change sends the full list again. Loopback mode skips both reads.
+The [address rules](../blood/raktar_addresses/src/lists.blood) filter private IPv4 addresses and keep the first occurrence in system order.
+IPv6 addresses can identify a tailnet. The server never reports them.
+If discovery fails, the server logs a warning and reports an empty list for that read.
+
+Linux link records establish interface order before the reader groups IP addresses by name.
+The [bridge check](../blood/raktar_interfaces/bridges.blood) reads port names from `brif` and checks each port for a `device` directory.
+For stacked ports it follows `lower_` names through `/sys/class/net`. It visits each name once and stops at 4096 names per bridge.
+Windows uses the friendly name, the optional physical address and the unicast list of each active adapter.
+Blood owns the Windows buffer and releases it after each attempt. The reader allows four attempts and at most 16 MiB.
+
+The [interface checks](../blood/raktar_checks/interfaces.blood) verify each target, service signature, symbol and link.
+The device adapter also uses `memchr` and `memcpy` on Windows. The shell uses `memcpy` for Linux window data.
+The checks allow only the existing memory operations in those services.
+
+| Interface symbol | Target | Purpose | Failure test |
+| --- | --- | --- | --- |
+| `getifaddrs` | Linux x64 | Acquire one list of interfaces and addresses. | [Reject a failed acquisition](../blood/raktar_interfaces/linux_tests.blood) without reading or releasing a list. |
+| `freeifaddrs` | Linux x64 | Release the list before the bridge checks. | [Release the list after a failed record](../blood/raktar_interfaces/linux_tests.blood). |
+| `strnlen` | Linux x64 | Bound each interface name to its native field. | [Reject a null name or a missing terminator](../blood/raktar_interfaces/linux_tests.blood). |
+| `memcpy` | Linux x64 | Copy the header, name and address bytes into Blood. | [Reject null pointers and invalid copy sizes](../blood/raktar_interfaces/linux_tests.blood). |
+| `GetAdaptersAddresses` | Windows x64 | Read both address families through the system IP Helper library. | [Reject repeated growth, excessive sizes and failed calls](../blood/raktar_interfaces/windows_tests.blood). |
+| `memchr` | Windows x64 | Locate the first byte of the live buffer for pointer checks. | [Reject a missing base and out-of-range pointers](../blood/raktar_interfaces/windows_tests.blood). |
 
 ### Native TLS and cryptography
 
@@ -607,7 +637,7 @@ The detailed scopes add changes in 03, 07, 08, 13, 16 and 19 for Slice 2. Keep 0
 | [14](specs/14-interface-state-and-sync.md) | `client`, `device`, `view`, `shell` | B1-30,139-141,143-147,152-168 E1-13,46-47,49-50 Local identity, synchronization, reconnect, cache, drafts, placement and flush. | B31-138,142,147-151,169-174 E14-45,48 One supervisor per entry, route choice, key, renewal, scopes and cleanup. | A1-60 |
 | [15](specs/15-settings-and-preferences.md) | `ui_settings`, `core`, `values`, `device`, `ui_access`, `engine` | B1-45,129-222,237-241 E1-9,21-29 Device preferences, keyboard rules, provider form, reset, migration and redaction. | B46-128,223-236 E10-20 Per-environment settings, route dialogs, exposure, access lists and controls. | A1-79 |
 | [16](specs/16-work-panel-and-files.md) | `ui_files`, `files`, `paths` | B1-42,52-68,72 E1-20,24 Thread tabs, fresh bounded preview, protected paths, one file diff and focus. | B43-51,69-71 E21-23 Session-based confinement, link checks and denied reads. | A1-29 |
-| [18](specs/18-environments-and-access.md) | `addresses`, `sessions`, `client`, `shell`, `ui_access` | Outside Slice 1. | B1-164 E1-29 Reported and reachable addresses, grants, warnings, join, pause, remove and revoke. | A1-43 |
+| [18](specs/18-environments-and-access.md) | `addresses`, `interfaces`, `server`, `streams`, `sessions`, `client`, `shell`, `ui_access` | Outside Slice 1. | B1-164 E1-29 Reported and reachable addresses, grants, warnings, join, pause, remove and revoke. | A1-43 |
 | [19](specs/19-git-and-checkpoints.md) | `git`, `paths`, `host` | B1-43,48 E1-11,14 System Git status, counts, bounded patch, literal paths and errors. | B44-48 E12-13 Remote folder and both diff paths. Separate metadata from content. | A1-19 |
 | [22](specs/22-tool-gateway-and-secrets.md) | `tools`, `tool_keys`, `tool_helper`, `provider`, `engine`, `queries` | Outside Slice 1. | B1-149 E1-53 Two protocol versions, six reads, three changes, paging, waits, repeats, errors and logs. | A1-34 |
 
@@ -652,7 +682,7 @@ Each feature package can have a different writer. Keep app and server compositio
 | Domain | `messages`, `core` |
 | State | `store`, `values`, `queries` |
 | Platform | `host`, `paths`, `launch`, `runtime` |
-| Network | `addresses`, `crypto`, `wire`, `transport`, `sessions`, `streams` |
+| Network | `addresses`, `interfaces`, `crypto`, `wire`, `transport`, `sessions`, `streams` |
 | Provider | `provider_acp`, `onboarding`, `provider` |
 | Workspace | `files`, `git` |
 | Server | `engine`, `server` |
@@ -670,7 +700,7 @@ Packages in one group can merge independently. Only the direct imports in the gr
 An existing package can gain a later feature after its new imports land.
 
 1. `messages`, `wire`, `crypto`, `host`, `paths`, `addresses`, `store`, `provider_acp`, `fake_agent`, `checks`.
-2. `core`, `launch`, `transport`, `values`, `files`, `git`, `device`, `sessions`, `queries`, `onboarding`, `provider`, `view`, `tool_keys`.
+2. `core`, `launch`, `interfaces`, `transport`, `values`, `files`, `git`, `device`, `sessions`, `queries`, `onboarding`, `provider`, `view`, `tool_keys`.
 3. `tool_helper`, `runtime`, `engine`, `streams`, `client`, `shell`, `ui_base`, `tools`.
 4. `ui_welcome`, `ui_settings`, `ui_requests`, `ui_operations`, `ui_sidebar`, `ui_composer`, `ui_timeline`, `ui_files`, `ui_access`, `server`.
 5. `app`.

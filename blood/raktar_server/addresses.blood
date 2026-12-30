@@ -1,5 +1,7 @@
 namespace raktar_server
 
+priv const NETWORK_BIND: str = "0.0.0.0"
+
 // A network adapter supplies the filtered IPv4 list in interface order.
 pub shareable service AddressLookup default AddressLookup.Empty {
     fn reported(port: u16) -> Vec<raktar_streams.ReportedAddress>;
@@ -9,11 +11,29 @@ pub layer AddressLookup.Empty: AddressLookup {
     fn reported(_port: u16) -> Vec<raktar_streams.ReportedAddress> { [] }
 }
 
+pub layer AddressLookup.Live: AddressLookup needs { raktar_interfaces.Discovery, std.sys.Stdio } {
+    fn reported(port: u16) -> Vec<raktar_streams.ReportedAddress> {
+        let .Some(number) = raktar_addresses.Port.check(port) else { return [] }
+        let .Ok(interfaces) = try raktar_interfaces.Discovery.read() else {
+            std.sys.Stdio.eprintln("The server could not read network interfaces.")
+            return []
+        }
+        let rows = raktar_addresses.reported_addresses(.Network, number, raktar_interfaces.platform(), interfaces)
+        let reports: Vec<raktar_streams.ReportedAddress> = []
+        for row in rows {
+            let class: raktar_streams.AddressClass = match row.class {
+                .LocalNetwork => .LocalNetwork,
+                .Tailnet => .Tailnet,
+            }
+            reports.push(raktar_streams.ReportedAddress { address: row.address.clone(), class })
+        }
+        reports
+    }
+}
+
 priv fn addresses(launch: raktar_runtime.Launch) -> Vec<raktar_streams.ReportedAddress> needs { AddressLookup } {
-    let host = launch.bind_host
-    if host.eq_ignore_ascii_case("localhost") || host == "[::1]" { return [] }
-    if host.starts_with("127.") && (try std.sys.Ipv4Addr.parse(host)).is_ok() { return [] }
-    if (try std.sys.Ipv6Addr.parse(host)) is .Ok(ip) && ip == std.sys.Ipv6Addr.LOCALHOST { return [] }
+    // Only the wildcard launch enables Network mode. A loopback fallback must skip both lookups.
+    if launch.bind_host != NETWORK_BIND { return [] }
     AddressLookup.reported(launch.port.to_u16())
 }
 

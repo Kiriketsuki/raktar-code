@@ -1,0 +1,93 @@
+namespace raktar_checks
+
+priv const INTERFACE_FIELDS: str = r#"
+    caps: [.Fs]
+    test_caps: []
+    ffi: Ffi {
+        symbols: ["GetAdaptersAddresses", "memchr", "getifaddrs", "freeifaddrs", "strnlen", "memcpy"]
+        windows: Link { libs: ["iphlpapi"] }
+    }
+    deps: [Dep { name: "raktar_addresses", caps: [] }]
+"#
+
+priv fn interface_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
+    fixture(["raktar_addresses", "raktar_interfaces", "raktar_server"])?
+    write_package("raktar_interfaces", INTERFACE_FIELDS)?
+    source("raktar_interfaces", "$ADAPTER_WINDOWS\n$ADAPTER_LINUX")?
+}
+
+test "interface discovery owns its exact symbols, platform link and file capability" {
+    provide { std.sys.MemFs } {
+        interface_fixture()?
+        inspect(FIXTURE)?
+        for (old, changed) in [
+            ("GetAdaptersAddresses", "GetAdapters*"), ("freeifaddrs", "getifaddrs"), ("strnlen", "strlen"),
+            ("memcpy", "memcpy\", \"extra"), ("iphlpapi", "other"), ("windows:", "linux:"),
+            ("windows:", "common: Link { c_sources: [\"other.c\"] }, windows:"),
+            (".Fs", ".Process"), ("test_caps: []", "test_caps: [.Net]"), ("caps: [] }", "caps: [.Fs] }"),
+            ("deps:", "grants: [], deps:"), ("deps:", "test_deps: [], deps:"),
+        ] {
+            write_package("raktar_interfaces", INTERFACE_FIELDS.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(_)
+        }
+    }
+}
+
+test "interface callers grant only the reviewed capability and native access" {
+    provide { std.sys.MemFs } {
+        interface_fixture()?
+        let caller = r#"deps: [Dep { name: "raktar_interfaces", caps: [.Fs], allow_ffi: true }]"#
+        write_package("raktar_server", caller)?
+        inspect(FIXTURE)?
+        for (old, changed) in [
+            ("true", "false"), (".Fs", ".Net"), ("allow_ffi:", "allow_callbacks: [], allow_ffi:"),
+            ("allow_ffi:", "source: .Blood, allow_ffi:"),
+        ] {
+            write_package("raktar_server", caller.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(.Grant { target: "raktar_interfaces", .. })
+        }
+    }
+}
+
+test "interface declarations require the target, private service and exact pointer signatures" {
+    provide { std.sys.MemFs } {
+        interface_fixture()?
+        let services = "$ADAPTER_WINDOWS\n$ADAPTER_LINUX"
+        for (old, changed) in [
+            ("windows", "linux"), ("linux", "windows"), ("priv shareable", "pub shareable"),
+            ("@ptr mut list", "mut list"), ("mut size: u32", "mut size: u64"),
+            ("mut first", "first"), ("address: u64", "address: u32"), ("getifaddrs", "other"),
+        ] {
+            source("raktar_interfaces", services.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
+        for body in [ADAPTER_WINDOWS, ADAPTER_LINUX, "$services\n$ADAPTER_LINUX",
+            "$services\npriv extern service Other { fn other() }", "$services\n@export(\"helper\") pub fn extra() {}"] {
+            source("raktar_interfaces", body)?
+            assert (try inspect(FIXTURE)) is .Err(_)
+        }
+    }
+}
+
+test "other packages cannot acquire interface symbols through grants, aliases or wildcard prefixes" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_host", "raktar_shell", "raktar_device", "group_signal"])?
+        for name in ["raktar_host", "raktar_shell", "raktar_device", "group_signal"] {
+            for pattern in ["getifaddrs", "GetAdapters*", "freeif*", "strnlen", "mem*", r#"get\x69faddrs"#] {
+                write_package(name, "ffi: Ffi { symbols: [\"$pattern\"] }")?
+                assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { .. })
+            }
+            write_package(name, EMPTY_CAPS)?
+            for body in [
+                r#"extern service Other { fn list() = "getifaddrs"; }"#,
+                r#"extern service Other { fn GetAdaptersAddresses() }"#,
+                r#"extern service Other { fn read() = "memcpy"; }"#,
+                r#"@export("freeifaddrs") pub fn free() {}"#,
+            ] {
+                source(name, body)?
+                assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+            }
+            source(name, "pub fn unrelated() {}")?
+        }
+    }
+}

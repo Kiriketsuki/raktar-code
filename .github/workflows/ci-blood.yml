@@ -196,10 +196,18 @@ jobs:
           log="$RUNNER_TEMP/blood-checks.log"
           blood test raktar_checks --slowest 24 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ "${executed:-0}" -ne 183 ]; then
-            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 183." >&2
+          if [ "${executed:-0}" -ne 187 ]; then
+            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 187." >&2
             exit 1
           fi
+      - name: Test native interface discovery on Linux
+        if: matrix.shard == 'workspace'
+        working-directory: blood
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/blood-interfaces.log"
+          blood test raktar_interfaces 2>&1 | tee "$log"
+          grep -Eq '^ok .* executed=13 passed=13 failed=0 ' "$log"
       - name: Run batched workspace tests on Linux
         if: matrix.shard == 'workspace'
         working-directory: blood
@@ -207,7 +215,7 @@ jobs:
           set -euo pipefail
           # Expected minimum sum across the 29 non-gated, non-runtime, non-UI packages on Linux.
           expected_tests=2550
-          excluded=" $UI_PACKAGES raktar_checks raktar_onboarding raktar_provider raktar_server "
+          excluded=" $UI_PACKAGES raktar_checks raktar_interfaces raktar_onboarding raktar_provider raktar_server "
           targets=()
           for manifest in */package.blood; do
             package=${manifest%/*}
@@ -320,8 +328,8 @@ jobs:
           log="$RUNNER_TEMP/blood-raktar_server.log"
           blood test raktar_server 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ -z "$executed" ] || [ "$executed" -lt 41 ]; then
-            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 41." >&2
+          if [ -z "$executed" ] || [ "$executed" -lt 51 ]; then
+            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 51." >&2
             exit 1
           fi
       - name: Prepare the Linux native UI toolchain
@@ -618,8 +626,16 @@ jobs:
           blood test raktar_checks --slowest 24 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_checks' }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 183) {
-            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 183."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 187) {
+            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 187."
+          }
+      - name: Test native interface discovery on Windows
+        if: matrix.shard == 'workspace-rest'
+        working-directory: blood
+        run: |
+          blood test raktar_interfaces 2>&1 | Tee-Object -Variable lines
+          if ($LASTEXITCODE -ne 0 -or !($lines -match '^ok .* executed=13 passed=13 failed=0 ')) {
+            throw 'Expected all 13 interface tests to pass'
           }
       - name: Run heavy workspace tests on Windows
         if: matrix.shard == 'workspace-heavy'
@@ -644,7 +660,7 @@ jobs:
           $expectedTests = 2160
           $excluded = @($env:UI_PACKAGES -split '\s+' | Where-Object { $_ }) +
             @($env:WINDOWS_HEAVY_PACKAGES -split '\s+' | Where-Object { $_ }) + @(
-              'raktar_checks', 'windows_host', 'raktar_onboarding', 'raktar_provider', 'raktar_server'
+              'raktar_checks', 'raktar_interfaces', 'windows_host', 'raktar_onboarding', 'raktar_provider', 'raktar_server'
             )
           $targets = @(Get-ChildItem -Directory | Where-Object {
             (Test-Path -LiteralPath (Join-Path $_.FullName 'package.blood') -PathType Leaf) -and
@@ -756,8 +772,8 @@ jobs:
           blood test raktar_server 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_server' }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 41) {
-            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 41."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 51) {
+            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 51."
           }
       - name: Run native UI tests on Windows
         if: matrix.shard == 'ui'

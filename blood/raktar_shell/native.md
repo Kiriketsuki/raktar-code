@@ -2,12 +2,12 @@
 
 [The manifest](package.blood) lists the allowed symbols. Blood owns each handle until the matching release.
 All layouts use the x64 ABI. The upstream UI source stays unchanged.
+The shell and server use the same [network interface reader](../../docs/architecture.md#native-interface-discovery).
 
 ## Windows x64
 
 | Purpose | Symbols | Failure coverage |
 | --- | --- | --- |
-| [Read active adapters](interfaces_win.blood) in system order | `GetAdaptersAddresses`, `memchr` | [Short address records](interfaces_tests.blood) |
 | [Make an owner-only pipe](instance_win.blood) and free its security descriptor | `ConvertStringSecurityDescriptorToSecurityDescriptorW`, `LocalFree`, `CreateNamedPipeW` | [Competing starts](instance_tests.blood) |
 | Accept and reset a private connection | `ConnectNamedPipe`, `DisconnectNamedPipe`, `GetLastError`, `CloseHandle` | [Shutdown during activation](instance_tests.blood) |
 | Connect without impersonation and give the primary permission to request focus | `CreateFileW`, `SetNamedPipeHandleState`, `GetNamedPipeServerProcessId`, `AllowSetForegroundWindow` | [Unresponsive primary](instance_tests.blood) |
@@ -28,7 +28,7 @@ A foreground request can fail even after a successful pipe connection. The prima
 
 | Purpose | Symbols | Failure coverage |
 | --- | --- | --- |
-| [Read and release interface records](interfaces.blood) | `getifaddrs`, `freeifaddrs`, `strnlen`, `memcpy` | [Short address records](interfaces_tests.blood) |
+| [Copy X11 replies](xcb.blood) | `memcpy` | [Truncated monitor records](x11_tests.blood) |
 | [Connect to X11](xcb.blood) and release replies | `xcb_connect`, `xcb_disconnect`, `xcb_connection_has_error`, `free` | [Missing display or process](native_tests.blood) |
 | Find the root of the selected screen | `xcb_get_setup`, `xcb_setup_roots_length`, `xcb_setup_pixmap_formats`, `xcb_setup_pixmap_formats_length`, `xcb_screen_sizeof` | [Unavailable display](native_tests.blood) |
 | Find the hidden window and verify its title and process | `xcb_query_tree`, `xcb_query_tree_reply`, `xcb_query_tree_children`, `xcb_query_tree_children_length` | [Missing window](native_tests.blood) |

@@ -13,6 +13,8 @@ Package {
         Dep { name: "raktar_sessions", allow_ffi: true }
         Dep { name: "raktar_wire" }
         Dep { name: "raktar_transport", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "raktar_addresses", caps: [] }
+        Dep { name: "raktar_interfaces", caps: [.Fs], allow_ffi: true }
         Dep { name: "raktar_messages" }
         Dep { name: "raktar_provider", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler], allow_ffi: true }
         Dep { name: "raktar_onboarding", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler], allow_ffi: true }

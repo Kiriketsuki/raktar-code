@@ -1,0 +1,71 @@
+namespace raktar_interfaces
+
+@derive(Copy, Eq, Show)
+pub enum DiscoveryError { Unavailable, InvalidRecord, BufferLimit }
+
+pub shareable service Discovery {
+    fn read() -> Vec<raktar_addresses.Interface> fails { DiscoveryError }
+}
+
+@target(os: "windows")
+priv shareable extern service AdapterWin {
+    fn enumerate(family: u32, flags: u32, reserved: u64, @ptr mut list: [u8], mut size: u32) -> u32 = "GetAdaptersAddresses";
+    fn locate(@ptr data: [u8], byte: i32, count: u64) -> u64 = "memchr";
+}
+
+@target(os: "linux")
+priv shareable extern service AdapterLinux {
+    fn enumerate(mut first: u64) -> i32 = "getifaddrs";
+    fn release(first: u64) = "freeifaddrs";
+    fn length(name: u64, max: u64) -> u64 = "strnlen";
+    fn copy(@ptr mut bytes: [u8], address: u64, count: u64) -> u64 = "memcpy";
+}
+
+pub bundle Live = { AdapterWin, AdapterLinux, Discovery.System }
+
+pub fn platform() -> raktar_addresses.Os {
+    if std.os.target() is .Windows { return .Windows }
+    if std.os.target() is .Linux { return .Linux }
+    .Other
+}
+
+priv layer Discovery.System: Discovery needs { AdapterWin, AdapterLinux, std.sys.Fs } {
+    fn read() -> Vec<raktar_addresses.Interface> fails { DiscoveryError } {
+        if std.os.target() is .Windows {
+            provide { AdapterQuery.System } { windows_interfaces()? }
+        } else if std.os.target() is .Linux {
+            provide { LinuxList.System } { linux_interfaces()? }
+        } else {
+            fail .Unavailable
+        }
+    }
+}
+
+priv const INET4: u16 = 2
+priv const LINUX_INET6: u16 = 10
+priv const WIN_INET6: u16 = 23
+priv const FAMILY_BYTES: u64 = 2
+priv const IPV4_END: u64 = 8
+priv const IPV6_END: u64 = 24
+priv const IPV4_OFFSET: u64 = 4
+priv const IPV6_OFFSET: u64 = 8
+priv const MAX_ENTRIES: u64 = 65_536
+
+priv fn add_address(mut item: raktar_addresses.Interface, internal: bool, address: [u8], inet6: u16)
+    fails { DiscoveryError } {
+    if address.len < FAMILY_BYTES { fail .InvalidRecord }
+    let family = std.bytes.load_u16_le(address, 0)
+    if family == INET4 {
+        if address.len < IPV4_END { fail .InvalidRecord }
+        let bytes: [u8; 4] = [0; 4]
+        for i in 0u64..4 { bytes[i] = address[IPV4_OFFSET + i] }
+        let ip = std.sys.Ipv4Addr.from_octets(bytes)
+        item.ipv4.push(raktar_addresses.Ipv4 { address: "$ip", internal })
+    } else if family == inet6 {
+        if address.len < IPV6_END { fail .InvalidRecord }
+        let bytes: [u8; 16] = [0; 16]
+        for i in 0u64..16 { bytes[i] = address[IPV6_OFFSET + i] }
+        let ip = std.sys.Ipv6Addr.from_octets(bytes)
+        item.ipv6.push("$ip")
+    }
+}

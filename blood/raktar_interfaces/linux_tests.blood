@@ -1,0 +1,98 @@
+namespace raktar_interfaces
+
+priv layer SampleList(fault: bool, status: i32): LinuxList needs { std.sys.Fs } {
+    fn acquire(mut first: u64) -> i32 {
+        first = 1
+        status
+    }
+
+    fn release(first: u64) {
+        assert first == 1
+        assert (try std.sys.write_text("/released", "yes")).is_ok()
+    }
+
+    fn record(cursor: u64) -> (u64, Option<LinuxRecord>) fails { DiscoveryError } {
+        if fault { fail .InvalidRecord }
+        let name = if cursor == 2 || cursor == 3 { "eth0" } else { "overlay" }
+        let data: Vec<u8> = match cursor {
+            1 | 2 => [],
+            3 => [2, 0, 0, 0, 10, 0, 0, 3],
+            4 | 6 => [2, 0, 0, 0, 10, 0, 0, 4],
+            5 => [2, 0, 0, 0, 10, 0, 0, 3],
+            7 => [10, 0, 0, 0, 0, 0, 0, 0, 0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+            _ => fail .InvalidRecord,
+        }
+        let next = if cursor == 7 { 0u64 } else { cursor + 1 }
+        (next, .Some(LinuxRecord { name, internal: false, data }))
+    }
+}
+
+test "18 B21 to B23 link order precedes address order and later IPv6 records identify a tailnet" {
+    provide { std.sys.MemFs, SampleList(false, 0) } {
+        let rows = linux_interfaces()?
+        assert std.sys.Fs.read_text("/released")? == "yes"
+        assert rows.len() == 2 && rows[0].name == "overlay" && rows[1].name == "eth0"
+        assert rows[0].ipv4.len() == 3 && rows[0].ipv6.len() == 1
+        let reports = raktar_addresses.reported_addresses(.Network, 81, .Linux, rows)
+        assert reports.len() == 2
+        assert reports[0].address == "http://10.0.0.4:81/" && reports[0].class == .Tailnet
+        assert reports[1].address == "http://10.0.0.3:81/" && reports[1].class == .Tailnet
+    }
+}
+
+test "a failed native record still releases the Linux list" {
+    provide { std.sys.MemFs, SampleList(true, 0) } {
+        assert (try linux_interfaces()) is .Err(.InvalidRecord)
+        assert std.sys.Fs.read_text("/released")? == "yes"
+    }
+}
+
+test "failed getifaddrs acquires no list and calls no release" {
+    provide { std.sys.MemFs, SampleList(false, -1) } {
+        assert (try linux_interfaces()) is .Err(.Unavailable)
+        assert !std.sys.Fs.exists("/released")?
+    }
+}
+
+test "Linux rejects a null native pointer and a copy larger than an interface header" {
+    assert (try name_length(IF_NAME_LIMIT)) is .Err(.InvalidRecord)
+    assert (try name_length(0)) is .Err(.InvalidRecord)
+    if !(std.os.target() is .Linux) { return }
+    provide { AdapterLinux } {
+        assert (try linux_name(0)) is .Err(.InvalidRecord)
+        assert (try copy_native(0, IF_HEADER)) is .Err(.InvalidRecord)
+        assert (try copy_native(1, IF_HEADER + 1)) is .Err(.InvalidRecord)
+        assert (try copy_native(1, 0)) is .Err(.InvalidRecord)
+    }
+}
+
+test "18 B19 only a bridge with a port that reaches hardware survives" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/sys/class/net/lan0")?
+        std.sys.Fs.make_dir_all("/sys/class/net/br-home/brif")?
+        assert bridge_port("lan0").is_none()
+        assert bridge_port("br-home") == .Some(false)
+        std.sys.Fs.symlink("../../lan0/brport", "/sys/class/net/br-home/brif/lan0")?
+        assert bridge_port("br-home") == .Some(false)
+        std.sys.Fs.make_dir_all("/sys/devices/pci0")?
+        std.sys.Fs.symlink("/sys/devices/pci0", "/sys/class/net/lan0/device")?
+        assert bridge_port("br-home") == .Some(true)
+    }
+}
+
+test "18 B19 a stacked port can reach hardware without a walk through arbitrary links" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/sys/class/net/br0/brif")?
+        std.sys.Fs.make_dir_all("/sys/class/net/vlan0")?
+        std.sys.Fs.make_dir_all("/sys/class/net/bond0")?
+        std.sys.Fs.symlink("../../vlan0/brport", "/sys/class/net/br0/brif/vlan0")?
+        std.sys.Fs.symlink("../bond0", "/sys/class/net/vlan0/lower_bond0")?
+        std.sys.Fs.symlink("../vlan0", "/sys/class/net/bond0/lower_vlan0")?
+        std.sys.Fs.symlink("missing", "/sys/class/net/bond0/device")?
+        assert bridge_port("br0") == .Some(false)
+        std.sys.Fs.make_dir_all("/sys/class/net/lan0/device")?
+        std.sys.Fs.symlink("../lan0", "/sys/class/net/bond0/lower_lan0")?
+        assert bridge_port("br0") == .Some(true)
+        assert bridge_port("../br0").is_none()
+    }
+}

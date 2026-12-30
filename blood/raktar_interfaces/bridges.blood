@@ -1,0 +1,47 @@
+namespace raktar_interfaces
+
+priv const NET_DEVICES: str = "/sys/class/net"
+priv const LOWER_LINK: str = "lower_"
+priv const PORT_LIMIT: u64 = 4096
+
+priv fn link_name(name: str) -> bool {
+    !name.is_empty() && name.len() < IF_NAME_LIMIT && name != "." && name != ".."
+        && !name.contains("/") && !name.contains("\0")
+}
+
+priv fn has_device(path: str) -> bool needs { std.sys.Fs } {
+    // Only inspect metadata. A missing or broken link supplies no hardware evidence.
+    let .Ok(device) = try std.sys.Fs.stat("$path/device") else { return false }
+    device.kind is .Dir
+}
+
+priv fn add_port(mut pending: Vec<str>, mut seen: Set<str>, name: str) {
+    if seen.len() < PORT_LIMIT && link_name(name) && seen.insert(name.clone()) {
+        pending.push(name.clone())
+    }
+}
+
+// A bridge port can be a VLAN or a bond. Resolve names through the network class,
+// never through the brif or lower link targets. The kernel can remove a port mid-read.
+priv fn bridge_port(name: str) -> Option<bool> needs { std.sys.Fs } {
+    if !link_name(name) { return .None }
+    let path = "$NET_DEVICES/$name/brif"
+    let .Ok(info) = try std.sys.Fs.lstat(path) else { return .None }
+    if !(info.kind is .Dir) { return .None }
+    let .Ok(ports) = try std.sys.Fs.list(path) else { return .Some(false) }
+    let pending: Vec<str> = []
+    let seen = Set.new<str>()
+    for port in ports { add_port(mut pending, mut seen, port.name) }
+    while !pending.is_empty() {
+        let .Ok(port) = try pending.pop() else { break }
+        let root = "$NET_DEVICES/$port"
+        if has_device(root) { return .Some(true) }
+        let .Ok(entries) = try std.sys.Fs.list(root) else { continue }
+        for entry in entries {
+            if entry.kind is .Symlink && entry.name.starts_with(LOWER_LINK) {
+                add_port(mut pending, mut seen, entry.name[LOWER_LINK.len()..entry.name.len()])
+            }
+        }
+    }
+    .Some(false)
+}

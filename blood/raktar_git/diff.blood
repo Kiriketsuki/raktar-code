@@ -39,9 +39,9 @@ priv fn select_previous(mut args: Vec<str>, path: str, current: str) {
     args.push(":(exclude,glob)$escaped?*")
 }
 
-priv fn scan(git: Git, root: str, file: Name) -> Source needs { GitHost } {
+priv fn scan(runner: Runner, root: str, file: Name) -> Source needs { GitHost } {
     let args = ["ls-files", "--others", "--exclude-standard", "-z", "--", file.path.clone()]
-    let .Ok(reply) = try query(git, root, args, .Untracked) else { return .Partial }
+    let .Ok(reply) = try run_query(runner, root, args, .Untracked) else { return .Partial }
     if reply.code != 0 { return .Partial }
     let at = 0u64
     while at < reply.output.len {
@@ -94,10 +94,10 @@ priv fn diff_arguments(compare: Comparison, kind: Query) -> Vec<str> {
     args
 }
 
-priv fn compare_file(git: Git, compare: Comparison, kind: Query) -> Reply
+priv fn compare_file(runner: Runner, compare: Comparison, kind: Query) -> Reply
     needs { GitHost } fails { ReadError }
 {
-    let reply = query(git, compare.root, diff_arguments(compare, kind), kind)?
+    let reply = run_query(runner, compare.root, diff_arguments(compare, kind), kind)?
     // The no-index form implies exit-code. A difference is a successful comparison.
     if reply.code == 0 || (compare.source is .Untracked && reply.code == DIFFERENT_FILES) { return reply }
     fail .GitError
@@ -142,18 +142,18 @@ priv fn selected_stat(compare: Comparison, text: str) -> Option<FileChange> fail
     selected
 }
 
-priv fn file_counts(git: Git, mut compare: Comparison) -> Option<FileChange> needs { GitHost } fails { ReadError } {
+priv fn file_counts(runner: Runner, mut compare: Comparison) -> Option<FileChange> needs { GitHost } fails { ReadError } {
     if compare.source is .Untracked {
         compare.previous = .None
-        if has_staged_origin(git, compare)? { compare.source = .Blob }
+        if has_staged_origin(runner, compare)? { compare.source = .Blob }
     }
-    let counts = compare_file(git, compare, .DiffCounts)?
+    let counts = compare_file(runner, compare, .DiffCounts)?
     let .Some(change) = selected_stat(compare, counts.output)? else { return .None }
     // A large rewrite can break rename detection between the commit and the working tree.
     if compare.source is .Tracked && change.change_kind is .Added && compare.previous.is_some()
-        && has_staged_origin(git, compare)? {
+        && has_staged_origin(runner, compare)? {
         compare.source = .Blob
-        let edits = compare_file(git, compare, .DiffCounts)?
+        let edits = compare_file(runner, compare, .DiffCounts)?
         return selected_stat(compare, edits.output)?
     }
     .Some(change)
@@ -167,14 +167,14 @@ priv fn patch_text(compare: Comparison, move text: str) -> str {
     header
 }
 
-priv fn one_diff(git: Git, move compare: Comparison, change: Option<FileChange>) -> FileDiff
+priv fn one_diff(runner: Runner, move compare: Comparison, change: Option<FileChange>) -> FileDiff
     needs { GitHost } fails { ReadError }
 {
     let partial = compare.source is .Partial
     let .Some(stat) = change else { return FileDiff { is_truncated: partial } }
     // A previous name may select a second, unrelated change. Keep it only for a proven rename.
     if stat.previous_path.is_none() { compare.previous = .None }
-    let patch = compare_file(git, compare, .Patch)?
+    let patch = compare_file(runner, compare, .Patch)?
     let text = patch_text(compare, move patch.output)
     if partial { return FileDiff { patch: text, is_truncated: true } }
     if text.is_empty() { return FileDiff {} }
@@ -184,24 +184,25 @@ priv fn one_diff(git: Git, move compare: Comparison, change: Option<FileChange>)
 priv fn read_diff(git: Git, workspace: Workspace, request: DiffRequest) -> FileDiff
     needs { GitHost } fails { ReadError }
 {
-    let .Some(folder) = directory(workspace, true)? else { return FileDiff {} }
-    let .Some(program) = locate(git)? else { return FileDiff {} }
-    let .Some(root) = repository_root(program, folder)? else { return FileDiff {} }
-    let names = diff_names(workspace, root, request)?
-    if folder_only(program, root, names.current)? { return FileDiff {} }
-    let source = scan(program, root, names.current)
+    let access = resolve_access(workspace, true)?
+    let .Some(folder) = access_directory(access, true)? else { return FileDiff {} }
+    let .Some(runner) = prepare(git)? else { return FileDiff {} }
+    let .Some(root) = repository_root(runner, folder)? else { return FileDiff {} }
+    let names = diff_names_in(access, root, request)?
+    if folder_only(runner, root, names.current)? { return FileDiff {} }
+    let source = scan(runner, root, names.current)
     // The source belongs to the commit. A directory can now occupy its working tree path.
     let compare = Comparison {
-        root: root.clone(), base: comparison_base(program, root)?, current: names.current.clone(),
+        root: root.clone(), base: comparison_base(runner, root)?, current: names.current.clone(),
         previous: names.previous.clone(), ignore_white_space: request.ignore_white_space, source,
     }
-    restore_spelling(program, mut compare)?
-    recheck(workspace, root, request, names)?
-    let counts = try file_counts(program, mut compare)
-    recheck(workspace, root, request, names)?
+    restore_spelling(runner, mut compare)?
+    recheck_in(access, root, request, names)?
+    let counts = try file_counts(runner, mut compare)
+    recheck_in(access, root, request, names)?
     let lines = counts?
-    let result = try one_diff(program, move compare, lines)
-    recheck(workspace, root, request, names)?
+    let result = try one_diff(runner, move compare, lines)
+    recheck_in(access, root, request, names)?
     result?
 }
 

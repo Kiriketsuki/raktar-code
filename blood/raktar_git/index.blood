@@ -39,13 +39,13 @@ priv fn next_raw(text: str, mut at: u64) -> RawEntry fails { ReadError } {
     RawEntry { path: first, kind, old_mode }
 }
 
-priv fn folder_only(git: Git, root: str, file: Name) -> bool needs { GitHost } fails { ReadError } {
+priv fn folder_only(runner: Runner, root: str, file: Name) -> bool needs { GitHost } fails { ReadError } {
     if file.path == "." || file.path.is_empty() { return true }
     if !(file.entry is .Some(st) && st.kind is .Dir) { return false }
     // An empty submodule can lack a checkout. An ordinary folder can contain its own repository.
     let args: Vec<str> = ["ls-files", "--stage", "-z", "--"]
     select_file(mut args, file.path)
-    let result = query(git, root, args, .DiffCounts)?
+    let result = run_query(runner, root, args, .DiffCounts)?
     require_success(result)?
     let at = 0u64
     while at < result.output.len {
@@ -58,14 +58,14 @@ priv fn folder_only(git: Git, root: str, file: Name) -> bool needs { GitHost } f
 }
 
 // A name restriction would hide the destination of a rename that reused the requested source.
-priv fn has_staged_origin(git: Git, compare: Comparison) -> bool needs { GitHost } fails { ReadError } {
+priv fn has_staged_origin(runner: Runner, compare: Comparison) -> bool needs { GitHost } fails { ReadError } {
     let removal = compare.source is .Untracked
     let filter = if removal { "--diff-filter=D" } else { "--diff-filter=R" }
     let args = [
         "diff-index", "--cached", "--raw", "-z", "-M", "--no-ext-diff", "--no-textconv",
         filter, compare.base.clone(), "--",
     ]
-    let result = query(git, compare.root, args, .DiffCounts)?
+    let result = run_query(runner, compare.root, args, .DiffCounts)?
     require_success(result)?
     let at = 0u64
     while at < result.output.len {

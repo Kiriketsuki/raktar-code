@@ -1,7 +1,7 @@
 # Raktar Code Toolchain
 
-This page lists the toolchain for Raktar Code on Windows and Linux.
-It also lists the machine-local setup and the build commands.
+For Blood builds on Linux and Windows, start with the [Blood workspace](#blood-workspace).
+The Rust setup below applies to `crates/` during the transition.
 
 ## Tools
 
@@ -49,15 +49,14 @@ Create `<worktree-root>\.cargo\config.toml` with this content:
 
 ```toml
 [build]
-target-dir = "D:/raktar-build/target"
+target-dir = "raktar-target"
 jobs = 2
 ```
 
-On this host the Build Tools are not registered with vswhere.
-The same file also sets the MSVC linker, cl.exe, rc.exe and fxc.exe paths.
-It also sets the INCLUDE and LIB paths for the MSVC tools and the Windows SDK.
-These entries let cargo build work without a developer shell.
-Set the target directory to a folder on a drive with free space, for example `D:/raktar-build/target`.
+If `vswhere` cannot find Build Tools, set the paths for the MSVC linker, `cl.exe`, `rc.exe` and `fxc.exe`.
+Set `INCLUDE` and `LIB` for MSVC and the Windows SDK in the same file.
+These entries let `cargo build` work without a developer shell.
+To put the build output on another drive, set `target-dir` to an absolute path.
 The job limit of 2 keeps memory use low on the shared host.
 
 Check the active toolchain from a worktree:
@@ -89,7 +88,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 On Windows, check formatting one crate at a time because one workspace call hits the Windows command line limit:
 
 ```powershell
-Get-ChildItem -Directory crates | ForEach-Object { cargo fmt -p $_.Name -- --check; if ($LASTEXITCODE -ne 0) { throw "Format check failed in $($_.Name)" } }
+Get-ChildItem -Directory crates | ForEach-Object {
+    cargo fmt -p $_.Name -- --check
+    if ($LASTEXITCODE -ne 0) { throw "Format check failed in $($_.Name)" }
+}
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -149,6 +151,8 @@ When no family from a list is installed, the app logs one line and keeps the def
 On X11 the window crate shows the window before its first paint, so an empty window can show for a moment.
 
 ## CI
+
+See the [Blood workflow](#blood-workflow) for the Linux and Windows test shards.
 
 The `Rust` workflow runs on pull requests to `main` and on pushes to `main`.
 It skips changes that touch only Markdown files, the `docs/` folder, `blood/**`, or the Blood workflow files.
@@ -215,12 +219,14 @@ The `package` job runs on `windows-latest` with `contents: read` only.
 It builds `raktar`, `raktar-server` and `raktar-fake-agent` in the release profile with `--locked`.
 It makes the third-party licence file with `cargo-about` 0.9.3 and `about.toml`.
 The build stops when a library has an unknown or unaccepted licence.
+
 The zip holds `raktar.exe`, `raktar-server.exe`, `LICENSE` and `THIRD-PARTY-LICENSES.txt`.
 The zip has no top folder.
 The file name is `raktar-<version>-windows-x64.zip`.
 The file `raktar-<version>-windows-x64.zip.sha256` stands beside the zip.
 The workflow keeps `raktar-fake-agent.exe` as a file of its own beside the zip and never inside it.
 The fake agent stays an artifact and never goes on the release page.
+
 The version comes from the workspace version in `Cargo.toml`.
 A tag must be `v<version>`, or the build stops.
 The `Release` workflow calls the package workflows on a tag.
@@ -356,6 +362,7 @@ Use the `profile` input to choose `debug` or `release`.
 The default is `debug`.
 Use the `system` input to choose `windows`, `linux` or `both`.
 The default is `windows`.
+
 Use the `quiet_wait` input to run the 305 second quiet connection check.
 The default is `false`.
 Push runs on `main` and `short_run=only` runs skip the quiet connection check.
@@ -363,11 +370,13 @@ When `quiet_wait` is `true`, both Windows and Linux keep the app and server conn
 The `window_picture_check quiet-wait` command waits for a stable socket list, holds 305 seconds and proves no reconnect happens.
 After the wait, the run sends `answer` to the fake agent and confirms the kept socket stays open.
 This step covers spec 02 B168 to B170 and spec 14 B3 and B139 to B141.
+
 On Windows, the `console_window_watch` example of `raktar-win32` listens for new or shown console windows with `SetWinEventHook`.
 It runs from app start to app close during the file diff step and the short run.
 A self-test step opens a 10 millisecond console window and runs `verify-self-test` on `check-log` to confirm the hook catches it.
 The Linux job runs the app in a real window on X11 and on Wayland.
 It runs `openbox` and composited `xfwm4` under `Xvfb`, and headless `sway` on Wayland, with Mesa software drivers and `fonts-dejavu-core`.
+
 Run `gh workflow run app-window-run.yml --ref <branch> -f system=linux` to run the Linux window check alone.
 Run `gh workflow run app-window-run.yml --ref <branch> -f short_run=only -f profile=release` to check the release GUI binary with no console window.
 Run `gh workflow run app-window-run.yml --ref <branch> -f quiet_wait=true -f system=both` to prove the 305 second quiet connection check on both systems.
@@ -396,50 +405,21 @@ In that mode the fake agent comes from `target\release\raktar-fake-agent.exe`.
 A missing program stops the run with an error that names its path.
 In this mode the run skips the pictures from the example programs.
 
-## Blood trial
+## Blood workspace
 
-`blood/workspace.blood` pins `capture`, `group_signal` and `windows_host` to [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23).
-This release rejects older workspace pins.
-It includes official x86-64 archives for Linux and Windows.
-Windows support remains experimental.
+The [workspace manifest](../blood/workspace.blood) pins [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) for all packages in `blood/`.
+The [lock file](../blood/package.lock) pins the external packages.
+Install Git, curl and tar before you download the x64 release archive for your system.
 
-All app code stays in Rust.
-The Blood packages and their tests stay in `blood/`.
-Issue #8 tracks the trial.
-
-### What the first trial proved
-
-- A small host part works on Linux and Windows.
-  It starts a program, reads its output and ends it with its children at a time limit.
-- The ordered end of a process group works on Linux.
-  It needs an FFI entry in the manifest.
-- The Windows compiler builds from source on a GitHub runner.
-  The build needs about 12 GiB of memory.
-
-The first trial did not test long agent sessions, terminals or macOS.
-The manual `Blood Windows build` workflow in `.github/workflows/blood-windows-build.yml` keeps the original source build.
-The steps below use the release archives.
-
-### Workspace stores and test results
-
-Blood 0.0.23 keeps the workspace store in `<cache>/v1/ws/<key>/f36/` and locked packages in `<cache>/v1/pkgs/`.
-The default cache root is `~/.cache/blood` on Linux and `%LOCALAPPDATA%\blood\cache` on Windows.
-`BLOOD_CACHE_DIR` selects another root.
-Removing a worktree or its `.blood/` folder leaves the cache in place.
-
-For a clean run, set `BLOOD_DB` to a new folder outside the checkout.
-Give each workspace its own folder, including each copy that you stage for tests.
-A shared store can return test results from another workspace with exit code 0.
-Keep the same store for commands in one workspace.
-
-Set `BLOOD_NO_VERDICT_CACHE=1` to run the tests again.
-Check `executed=` in the result line against the expected count.
-A cached test can increase `passed=` without increasing `executed=`.
+1. Install Blood on [Linux](#install-on-linux) or [Windows](#install-on-windows).
+2. Prepare [static AWS-LC](#static-aws-lc) in each new worktree.
+3. Select the [workspace stores](#workspace-stores-and-test-results).
+4. Run the [local Blood checks](#local-blood-checks).
 
 ### Install on Linux
 
 Use an x86-64-v3 host with glibc 2.27 or later and Clang 16 or later.
-Run these commands as a normal user in a shell with Clang on `PATH`.
+Run these commands as a normal user with `clang` and `sha256sum` on `PATH`.
 Keep the executable and `std-store/` together at the archive root.
 
 ```sh
@@ -456,32 +436,19 @@ tar -xzf "$install_dir/$archive" -C "$install_dir"
 test -x "$install_dir/blood"
 test -s "$install_dir/std-store/sysroot.k2"
 export PATH="$install_dir:$PATH"
-blood --version
-```
-
-From the repository root, run the checks in the same shell.
-Expect 24 tests on Linux.
-
-```sh
-cd blood || exit 1
-run_dir=$(mktemp -d)
-export BLOOD_DB="$run_dir/db"
-export BLOOD_NO_VERDICT_CACHE=1
-blood check
-blood lint
-blood test
-blood build capture.main -o "$run_dir/raktar-capture"
 ```
 
 ### Install on Windows
 
-Use an x64 developer PowerShell session with MSVC and the Windows SDK.
-The development host uses MSVC 14.29.30133 and Windows SDK 10.0.22000.0.
-If the developer shell cannot find Build Tools 2019, set these paths in PowerShell.
+Open an x64 Developer PowerShell session with MSVC and the Windows SDK.
+Keep LF line endings in the checkout.
+If the developer shell cannot find Build Tools 2019, set the paths for your installed versions.
+This example uses MSVC 14.29.30133 and Windows SDK 10.0.22000.0.
 
 ```powershell
-$msvc = 'C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Tools\MSVC\14.29.30133'
-$sdk = 'C:\Program Files (x86)\Windows Kits\10'
+$tools = [Environment]::GetFolderPath('ProgramFilesX86')
+$msvc = Join-Path $tools 'Microsoft Visual Studio\2019\BuildTools\VC\Tools\MSVC\14.29.30133'
+$sdk = Join-Path $tools 'Windows Kits\10'
 $headers = "$sdk\Include\10.0.22000.0"
 $libs = "$sdk\Lib\10.0.22000.0"
 $env:PATH = @("$msvc\bin\Hostx64\x64", "$sdk\bin\10.0.22000.0\x64", $env:PATH) -join [IO.Path]::PathSeparator
@@ -526,30 +493,125 @@ foreach ($file in 'bin\blood.exe', 'share\blood\std-store\sysroot.k2') {
 }
 ```
 
-Set these variables for this session only.
-Run the checks from the repository root.
-Expect eight `windows_host` tests and three portable `capture` tests.
+Set these variables in the same session.
 
 ```powershell
 $env:PATH = @("$llvmDir\bin", "$root\bin", $env:PATH) -join [IO.Path]::PathSeparator
 $env:BLOOD_CC = "$llvmDir\bin\clang.exe"
+$env:CC = $env:BLOOD_CC
 foreach ($name in 'BLOOD_STD_STORE','BLOOD_LLVM_DLL','BLOOD_LIBLLVM','BLOOD_WIN_DIRECT_LLD') {
     [Environment]::SetEnvironmentVariable($name, $null, 'Process')
 }
-$runDir = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
-New-Item -ItemType Directory -Path $runDir | Out-Null
-$env:BLOOD_DB = "$runDir\db"
-$env:BLOOD_NO_VERDICT_CACHE = '1'
 $env:BLOOD_JOBS = '2'
 $env:BLOOD_THREADS = '2'
-Set-Location blood
-blood --version
-blood check
-blood lint
-blood test windows_host
-blood test capture
-blood build capture.main -o "$runDir\raktar-capture.exe"
 ```
+
+### Static AWS-LC
+
+Both systems need Python 3.10 or later, CMake, curl and tar on `PATH`.
+Before you build or test the workspace, run both scripts from the repository root.
+The [bootstrap](../blood/raktar_crypto/bootstrap.py) pins [AWS-LC v5.19.0](../blood/raktar_crypto/README.md#source-and-cache) at `99ba05918ab9a80159d7404f8aefc2c21fb668ed`.
+It checks the source archive SHA-256 and compares the licence with [the packaged notice](../packaging/licenses/aws-lc.txt).
+
+**Linux x64** needs GCC, G++, Make, Bash, `readelf` from binutils and `ldd`.
+Use Ubuntu 22.04 for the release proof.
+The proof rejects binaries that require a GLIBC version above 2.35.
+For a local build without that proof, omit `--prove`.
+
+```sh
+set -eu
+python3 blood/raktar_crypto/bootstrap.py --prove
+python3 blood/raktar_transport/prepare.py
+```
+
+**Windows x64** needs Ninja, `cl.exe` and `dumpbin.exe` on `PATH` in x64 Developer PowerShell.
+The bootstrap downloads NASM 2.16.03, checks its SHA-256 and selects the static MSVC runtime.
+
+```powershell
+python blood/raktar_crypto/bootstrap.py --prove
+if ($LASTEXITCODE -ne 0) { throw 'AWS-LC build or link check failed' }
+python blood/raktar_transport/prepare.py
+if ($LASTEXITCODE -ne 0) { throw 'AWS-LC staging failed' }
+```
+
+The bootstrap builds static `libcrypto` and `libssl` archives in `blood/raktar_crypto/aws-lc/`.
+It uses two build jobs by default. Use `--jobs N` to change the count.
+With `--prove`, it links both archives, runs the test program and checks for shared crypto libraries.
+The [transport script](../blood/raktar_transport/prepare.py) copies the headers and archives to `blood/raktar_transport/aws-lc/`.
+It verifies both copies and compares their `build.json` receipts.
+
+Both scripts verify existing files on later runs.
+To check the crypto build without a download, use `--verify` on the bootstrap.
+If the pin changes or a receipt fails verification, remove only the two generated `aws-lc/` folders.
+Then run both scripts again.
+
+### Workspace stores and test results
+
+Give each worktree and each staged copy separate `BLOOD_DB` and `BLOOD_CACHE_DIR` folders outside the checkout.
+If worktrees share a store, Blood can return results from another worktree.
+Reuse both folders across local runs while you edit.
+Always set `BLOOD_NO_VERDICT_CACHE=1` so Blood runs the tests again.
+`BLOOD_PKG_CACHE` holds locked package downloads separately from the workspace stores.
+
+Run the block for your system once per worktree.
+Keep the shell open or use the same paths in the next session.
+For the final proof, run the block again to start with fresh folders.
+Use those folders for every command in that proof.
+When you finish with the worktree, remove its temporary stores.
+
+**Linux**
+
+```sh
+set -eu
+store=$(mktemp -d)
+export BLOOD_DB="$store/db"
+export BLOOD_CACHE_DIR="$store/cache"
+export BLOOD_PKG_CACHE="$store/packages"
+export BLOOD_NO_VERDICT_CACHE=1
+mkdir "$BLOOD_DB" "$BLOOD_CACHE_DIR"
+```
+
+**Windows**
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$store = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+New-Item -ItemType Directory -Path $store | Out-Null
+$env:BLOOD_DB = "$store\db"
+$env:BLOOD_CACHE_DIR = "$store\cache"
+$env:BLOOD_PKG_CACHE = "$store\packages"
+$env:BLOOD_NO_VERDICT_CACHE = '1'
+New-Item -ItemType Directory -Path $env:BLOOD_DB, $env:BLOOD_CACHE_DIR | Out-Null
+```
+
+### Local Blood checks
+
+In `blood/`, run these commands one at a time in the same shell.
+Stop if a command fails.
+
+```sh
+blood --version
+blood pkg fetch
+blood check
+blood lint --frozen
+git diff --exit-code -- package.lock
+blood test raktar_crypto
+blood test raktar_transport --slowest 66
+```
+
+Require the exact line `ok: 0 lint findings` and an unchanged `package.lock`.
+Check `executed=` in each test summary. A cached pass can raise `passed=` without raising `executed=`.
+Expect exactly 67 crypto tests and 66 transport tests, all passing.
+
+To build the capture program, run the command for your system in `blood/`.
+
+| System | Command |
+| --- | --- |
+| Linux | `blood build capture.main -o "$store/raktar-capture"` |
+| Windows | `blood build capture.main -o "$store\raktar-capture.exe"` |
+
+Run the native tests for each target in the [Blood workflow](#blood-workflow).
+Follow the setup for the [provider](../blood/raktar_provider/README.md#test-with-the-local-peer), [server](../blood/raktar_server/README.md#run-the-tests) or [native UI](../blood/raktar_ui_base/README.md#run-the-native-tests) as needed.
 
 ### Known limits on Windows
 
@@ -570,24 +632,75 @@ For arguments with quotes, `cmd.exe` needs the raw argument form.
 
 ### Blood workflow
 
-The `Blood` workflow lives in `.github/workflows/ci-blood.yml`.
-It runs on pull requests to `main` and pushes to `main` that change `blood/**`, the workflow or the Windows toolchain action.
-Both jobs verify the release archive before use.
-Each job has a 30 minute limit, read-only contents and a fresh `BLOOD_DB` in the runner temp folder.
-The checkout keeps no credentials.
+The [Blood workflow](../.github/workflows/ci-blood.yml) runs on pull requests to `main` and pushes to `main` that match its path filters.
+The filters cover `blood/**`, the workflow, both setup actions, approval cases and selected packaging and Linux checks.
+The workflow has read-only access to repository contents. The checkout keeps no credentials.
 
-- `blood-linux` runs on `ubuntu-latest`.
-  It checks Clang, then runs `blood check`, `blood lint` and `blood test` on the workspace.
-  It requires at least 24 tests, with 22 from `capture` and two from `group_signal`.
-  It builds `capture.main` and checks both output streams, exit code 7, a timeout and invalid JSON.
-  It also checks the length and overflow flags of a 16 MiB capture.
-- `blood-windows` runs on `windows-latest` with LF line endings.
-  The `windows-build-toolchain` action sets up MSVC and LLVM 21.1.8.
-  The job checks and lints `windows_host` and the whole workspace.
-  It requires at least eight `windows_host` tests and three `capture` tests.
-  It builds `capture.main` and checks both output streams, exit code 7, a timeout and batch file refusal.
+#### Jobs and shards
 
-Update the minimum counts when the tests change.
-A manual run with a nonempty `test_filter` runs only `blood test -k` on Linux.
+A full run starts with `aws-lc-linux` on `ubuntu-22.04` and `aws-lc-windows` on `windows-latest`.
+Each job calls the [AWS-LC action](../.github/actions/aws-lc/action.yml) with `prepare: "true"`.
+It runs `bootstrap.py --jobs 4 --prove` and saves the verified build on a cache miss.
+Each platform then runs its own test matrix.
+
+| Matrix job | Runner | Shards |
+| --- | --- | --- |
+| `blood-linux-shard` | `ubuntu-22.04` for `server`, otherwise `ubuntu-latest` | `checks`, `workspace`, `provider`, `server`, `ui` |
+| `blood-windows-shard` | `windows-latest` | `checks`, `workspace-heavy`, `workspace-rest`, `provider`, `server`, `ui` |
+
+The `blood-linux` and `blood-windows` jobs require every shard on their platform to pass.
+Setup jobs have 15 minutes, test jobs have 25 minutes and the two result jobs have five minutes.
+
+The `provider` and `server` shards build and test the fake agent on both platforms.
+The Linux `provider` shard and Windows `workspace-rest` shard check the tool helper and capture program.
+
+A manual run with an empty `test_filter` uses both matrices.
+With a nonempty filter, only `aws-lc-linux`, `blood-linux-filter` and `blood-linux` run.
+The filter job builds the fake agent and server, then runs `blood test -k "$BLOOD_TEST_FILTER"`.
 At least one matching test must execute.
-An empty filter runs both jobs.
+
+#### Caches and stores
+
+Each test job treats the cached toolchains and static AWS-LC build as read-only inputs.
+Linux checks for Clang 16 or later. The [Windows toolchain action](../.github/actions/windows-build-toolchain/action.yml) sets up MSVC and LLVM.
+CI keys the Blood 0.0.23 and Windows LLVM 21.1.8 caches by version and archive SHA-256.
+It checks the SHA-256 of each new download.
+The Linux `ui` shard also caches wgpu-native `v29.0.1.1`.
+The AWS-LC key includes the system, architecture, bootstrap script and licence.
+Test jobs require an exact cache hit for AWS-LC and run `blood/raktar_transport/prepare.py` to verify and stage it.
+
+Each test job creates fresh `BLOOD_DB` and `BLOOD_CACHE_DIR` folders under `RUNNER_TEMP`.
+The workflow always sets `BLOOD_NO_VERDICT_CACHE=1`.
+Only the locked package downloads use `BLOOD_PKG_CACHE`.
+CI keys that cache by system, Blood version and the hash of `blood/package.lock`.
+Each test job runs `blood pkg fetch` in `blood/`.
+
+#### Lint and test counts
+
+On both platforms, the `provider` shard runs `blood check` and `blood lint --frozen`.
+Windows also runs `blood check windows_host` and `blood lint windows_host`.
+Each lint command must succeed and print the exact line `ok: 0 lint findings`.
+The shard rejects any change to `blood/package.lock`.
+
+Each test command must succeed. CI reads `executed=` from the summary and requires `executed >= expected > 0`.
+For exact counts, the shard also rejects extra tests.
+
+| Shard | Required executions |
+| --- | --- |
+| `checks` | Exactly 192 for `raktar_checks` on each platform |
+| `workspace` | At least 2550 tests across at least 29 Linux packages |
+| `workspace-heavy` | At least 378 tests across the five packages in `WINDOWS_HEAVY_PACKAGES` |
+| `workspace-rest` | At least 2160 tests across at least 23 other Windows packages |
+| `provider` | Exact counts for crypto, transport, interfaces, onboarding and provider tests. Windows also requires at least eight `windows_host` tests. |
+| `server` | At least 51 tests for `raktar_server` after the server dependency check |
+| `ui` | At least the platform minimum for each package in `UI_PACKAGES` |
+
+The `provider` shard requires 67 crypto, 66 transport, 16 interface and 129 onboarding tests on each platform.
+Linux requires 120 provider tests and 480 approval cases. Windows requires 119 provider tests and 496 approval cases.
+The `server` shard runs `bootstrap.py --check-binary` on the server to reject shared crypto libraries.
+The Linux check also enforces the GLIBC 2.35 limit.
+
+The `ui` shard runs [test-ui.ps1](../blood/test-ui.ps1) with the platform counts from the workflow.
+The script gives the staged workspace separate `BLOOD_DB`, `BLOOD_CACHE_DIR` and `BLOOD_OBJ_CACHE` folders.
+It runs `blood test` with `--engine native --frozen` for each UI package.
+Update the counts in the workflow when the tests change.

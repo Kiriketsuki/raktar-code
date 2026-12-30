@@ -132,17 +132,21 @@ test "a matching path echo cannot validate a removal on a replacement argument" 
     assert app.sent.len() == 1 && speaks(scene, app, "arg-0", "other")
 }
 
-test "a later profile supersedes an echoed argument even when its request resolves last" {
+test "a later profile supersedes an echoed argument during its next save" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
     providers(mut scene, mut app)
     activate(mut scene, mut app, "add-argument")
     submit_field(mut scene, mut app, "arg-0", "once")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     submit_field(mut scene, mut app, "arg-0", "twice")
     let local = server()
     local.agent.lists.arguments = ["once"]
     app.screen.observe([local.clone()])
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Saved)
     local.agent.lists.arguments = ["later"]
     app.screen.observe([local])
     finish(mut scene, mut app, 0, .Saved)

@@ -161,6 +161,8 @@ priv fn retry_carried_field(rename: bool, toggle: bool, how: LeaveVariable) {
     let app = fixture()
     let fields: PlainFields = if rename { .Name } else { .Value }
     carry_maple(mut scene, mut app, fields, toggle)
+    finish(mut scene, mut app, 1, .Failed("Second refusal."))
+    dismiss_one(mut scene, mut app)
     edit_and_restore(mut scene, mut app, rename, how)
     maple_retry_request(app, 2, rename)
     let ticket = app.sent[2].ticket

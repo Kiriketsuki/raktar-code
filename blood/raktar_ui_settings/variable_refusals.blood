@@ -113,11 +113,10 @@ priv fn fail_variable(mut form: ProviderForm, i: u64, ticket: u64, reason: str, 
 }
 
 priv fn accept_variable(mut form: ProviderForm, i: u64) {
-    let row = form.variables[i]
-    if !row.name_changed { form.variables[i].failed_fields.name = NO_WRITE }
-    if !row.value_changed { release_value_ticket(mut form, i) }
-    if !row.sensitivity_changed { form.variables[i].failed_fields.sensitive = NO_WRITE }
-    if !row.dirty && form.relabel != .Some(i) { form.variables[i].origin = .Inherited }
+    if !form.variables[i].name_changed { form.variables[i].failed_fields.name = NO_WRITE }
+    if !form.variables[i].value_changed { release_value_ticket(mut form, i) }
+    if !form.variables[i].sensitivity_changed { form.variables[i].failed_fields.sensitive = NO_WRITE }
+    if !form.variables[i].dirty && form.relabel != .Some(i) { form.variables[i].origin = .Inherited }
     form.variables[i].field_tickets = FieldTickets {}
     release_refusal(mut form, i)
 }

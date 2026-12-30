@@ -19,11 +19,21 @@ priv fn carry_maple(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, fields
     } else {
         focus(mut scene, mut app, "add-argument")
         press(mut scene, mut app, .Enter)
-        argument_snapshot(app, 1, [""])
+
     }
+    if fields == .Name {
+        submit_field(mut scene, mut app, "name-1", "TEMP")
+        submit_field(mut scene, mut app, "name-1", "LARCH")
+    } else {
+        submit_field(mut scene, mut app, "value-1", "temporary")
+        submit_field(mut scene, mut app, "value-1", "manual-Y")
+    }
+    assert app.sent.len() == 1 && waiting_save(app)
+    finish(mut scene, mut app, 0, .Failed("First save refused."))
+    assert app.sent.len() == 2
     maple_request(app, 1, true, name, value, "original-X")
     enabled_request(app, 1, !toggle)
-    finish(mut scene, mut app, 0, .Failed("First save refused."))
+    if !toggle { argument_snapshot(app, 1, [""]) }
     assert !id_of(app, "variable-error").is_none()
     let failed = app.screen.form.variables[1].failed_fields
     assert (failed.name != NO_WRITE) == (fields != .Value) && (failed.value != NO_WRITE) == (fields != .Name)
@@ -107,16 +117,19 @@ priv fn newer_maple_refusal(field: RefusedEdit, first: bool, compact: bool) {
     defer scene.close()
     let app = fixture()
     carry_maple(mut scene, mut app, .Value, true)
+    if first { finish(mut scene, mut app, 1, .Saved) }
     match field {
         .Name => submit_field(mut scene, mut app, "name-1", "LARCH"),
         .Value => submit_field(mut scene, mut app, "value-1", "later-Y"),
         .Flag => set_maple_flag(mut scene, mut app, 1),
     }
+    if !first {
+        assert app.sent.len() == 2 && waiting_save(app)
+        finish(mut scene, mut app, 1, .Saved)
+    }
     assert app.sent.len() == 3
     enabled_request(app, 2, false)
-    if first { finish(mut scene, mut app, 1, .Saved) }
     finish(mut scene, mut app, 2, .Failed("Latest save refused."))
-    if !first { finish(mut scene, mut app, 1, .Saved) }
     observe_maple(mut scene, mut app, "MAPLE", true)
     assert !id_of(app, "variable-error").is_none()
     let name = if field == .Name { "LARCH" } else { "MAPLE" }
@@ -177,10 +190,12 @@ priv fn retyped_value(first: bool) {
     defer scene.close()
     let app = fixture()
     carry_maple(mut scene, mut app, .Value, true)
+    if first { finish(mut scene, mut app, 1, .Failed("Retry needed.")) }
+    else { submit_field(mut scene, mut app, "value-1", "temporary") }
     edit(mut scene, mut app, "value-1", "temporary")
     submit_field(mut scene, mut app, "value-1", "manual-Y")
+    if !first { finish(mut scene, mut app, 1, .Saved) }
     maple_request(app, 2, true, "MAPLE", "manual-Y", "original-X")
-    if first { finish(mut scene, mut app, 1, .Saved) }
     finish(mut scene, mut app, 2, .Failed("Retry refused."))
     if !first { finish(mut scene, mut app, 1, .Saved) }
     observe_maple(mut scene, mut app, "MAPLE", true)
@@ -195,16 +210,19 @@ test "an older success cannot clear a refused value that the user typed again" {
     retyped_value(false)
 }
 
-test "two pending renames preserve the ticket of the refused value that Enable confirms" {
+test "two refused renames keep the value confirmed with Enable" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
     carry_maple(mut scene, mut app, .Value, true)
     submit_field(mut scene, mut app, "name-1", "LARCH")
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Saved)
     maple_request(app, 2, true, "LARCH", "manual-Y", "original-X")
     submit_field(mut scene, mut app, "name-1", "ELM")
-    maple_request(app, 3, true, "ELM", "manual-Y", "original-X")
+    assert app.sent.len() == 3
     finish(mut scene, mut app, 2, .Failed("Earlier name refused."))
+    maple_request(app, 3, true, "ELM", "manual-Y", "original-X")
     finish(mut scene, mut app, 3, .Failed("Latest name refused."))
     finish(mut scene, mut app, 1, .Saved)
     observe_maple(mut scene, mut app, "MAPLE", true)

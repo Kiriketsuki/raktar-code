@@ -42,13 +42,14 @@ priv fn refuse_held_edit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, f
         .Value => submit_field(mut scene, mut app, "value-1", "new"),
         .Flag => set_maple_flag(mut scene, mut app, 1),
     }
-    submit_field(mut scene, mut app, "value-0", "next-private")
     assert app.sent.len() == 1 && waiting_save(app)
     finish(mut scene, mut app, 0, .Saved)
     held_edit_request(app, 1, field, true)
+    submit_field(mut scene, mut app, "value-0", "next-private")
+    assert app.sent.len() == 2 && waiting_save(app)
     finish(mut scene, mut app, 1, .Failed("Second edit refused."))
     private_first_request(app, 2, "next-private")
-    held_edit_request(app, 2, field, false)
+    held_edit_request(app, 2, field, field != .Flag)
     assert app.screen.form.variable_ticket == app.sent[2].ticket && !waiting_save(app)
     check_held_failure(scene, app, field)
     let notices = app.screen.notices()

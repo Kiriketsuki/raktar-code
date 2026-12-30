@@ -159,22 +159,22 @@ priv fn overlapping_removal(earlier_saved: bool, later_first: bool) {
     focus(mut scene, mut app, "remove-var-0")
     press(mut scene, mut app, .Enter)
     submit_field(mut scene, mut app, "value-0", "new")
-    assert app.sent.len() == 2 && !waiting_save(app)
+    assert app.sent.len() == 1 && waiting_save(app)
     check_remaining_variable(app, 0, "SECOND", "old")
-    check_remaining_variable(app, 1, "SECOND", "new")
-    let first = if later_first { 1u64 } else { 0u64 }
-    let last = if later_first { 0u64 } else { 1u64 }
-    for at in [first, last] {
-        if (at == 0) == earlier_saved {
-            finish(mut scene, mut app, at, .Saved)
-        } else {
-            let reason = if at == 0 { "Removal refused." } else { "Value refused." }
-            finish(mut scene, mut app, at, .Failed(reason.clone()))
-            if at == first || earlier_saved { dismiss_save_reason(mut scene, mut app, reason) }
-        }
-        assert app.sent.len() == 2 && id_of(app, "name-1").is_none()
-        assert speaks(scene, app, "name-0", "SECOND") && speaks(scene, app, "value-0", "new")
+    if earlier_saved { finish(mut scene, mut app, 0, .Saved) }
+    else {
+        finish(mut scene, mut app, 0, .Failed("Removal refused."))
+        dismiss_save_reason(mut scene, mut app, "Removal refused.")
     }
+    check_remaining_variable(app, 1, "SECOND", "new")
+    if later_first { finish(mut scene, mut app, 0, .Saved) }
+    if !earlier_saved { finish(mut scene, mut app, 1, .Saved) }
+    else {
+        finish(mut scene, mut app, 1, .Failed("Value refused."))
+        dismiss_save_reason(mut scene, mut app, "Value refused.")
+    }
+    assert app.sent.len() == 2 && id_of(app, "name-1").is_none()
+    assert speaks(scene, app, "name-0", "SECOND") && speaks(scene, app, "value-0", "new")
     if earlier_saved {
         assert speaks(scene, app, "variable-error", "Value refused.")
         submit_field(mut scene, mut app, "value-0", "old")
@@ -202,9 +202,10 @@ test "confirming a removal clears its warning before a later rename reply" {
     submit_field(mut scene, mut app, "value-0", "retry")
     check_remaining_variable(app, 2, "SECOND", "retry")
     submit_field(mut scene, mut app, "name-0", "LAST")
-    check_remaining_variable(app, 3, "LAST", "retry")
+    assert app.sent.len() == 3 && waiting_save(app)
     surviving_row(scene, app, "LAST", "retry", true)
     finish(mut scene, mut app, 2, .Saved)
+    check_remaining_variable(app, 3, "LAST", "retry")
     surviving_row(scene, app, "LAST", "retry", false)
     finish(mut scene, mut app, 3, .Failed("Rename refused."))
     dismiss_save_reason(mut scene, mut app, "Rename refused.")

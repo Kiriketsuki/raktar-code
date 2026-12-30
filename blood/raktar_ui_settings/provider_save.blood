@@ -107,15 +107,16 @@ priv fn track_variable(mut form: ProviderForm, i: u64, save: ProviderSave, ticke
     if row.name_changed { fields.name = ticket }
     if row.value_changed || row.origin == .Replacement { fields.value = ticket }
     if row.sensitivity_changed { fields.sensitive = ticket }
+    let private = save.private_rows.contains(row.id)
     form.variables[i].field_tickets = fields
-    if fields.value == ticket && !save.private_rows.contains(row.id) { form.variables[i].plain_draft = ticket }
+    if fields.value == ticket && !private { form.variables[i].plain_draft = ticket }
     form.variables[i].name_changed = false
     form.variables[i].value_changed = false
     form.variables[i].sensitivity_changed = false
     form.variables[i].ticket = ticket
     form.variables[i].sent_rev = save.sent_rev
     form.variables[i].dirty = false
-    if save.private_rows.contains(row.id) {
+    if private {
         let input = form.lists.variables[i].value.clone()
         form.variables[i].replacement = PrivateSubmission { ticket, text: move input }
         if form.relabel != .Some(i) && !retains_refused_value(form.variables[i]) {

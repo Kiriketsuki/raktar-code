@@ -6,28 +6,30 @@ priv fn check_single_argument(app: Fixture, at: u64, value: str) {
         config.arguments == [value.clone()]
 }
 
-priv fn overlap_argument(echo: bool, newest_first: bool) {
+priv fn overlap_argument(echo: bool, early_reply: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
     providers(mut scene, mut app)
     activate(mut scene, mut app, "add-argument")
     submit_field(mut scene, mut app, "arg-0", "once")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     submit_field(mut scene, mut app, "arg-0", "twice")
-    assert app.sent.len() == 3
+    assert app.sent.len() == 2
     check_single_argument(app, 0, "")
     check_single_argument(app, 1, "once")
-    check_single_argument(app, 2, "twice")
+    if early_reply { finish(mut scene, mut app, 1, .Saved) }
     if echo {
         let local = server()
         local.agent.lists.arguments = ["once"]
         app.screen.observe([local])
         redraw(mut scene, mut app)
     }
-    if newest_first { finish(mut scene, mut app, 2, .Saved) }
-    finish(mut scene, mut app, 0, .Saved)
-    finish(mut scene, mut app, 1, .Saved)
-    if !newest_first { finish(mut scene, mut app, 2, .Saved) }
+    if !early_reply { finish(mut scene, mut app, 1, .Saved) }
+    check_single_argument(app, 2, "twice")
+    finish(mut scene, mut app, 2, .Saved)
+    if early_reply { finish(mut scene, mut app, 1, .Failed("Duplicate.")) }
     activate(mut scene, mut app, "enabled")
     check_single_argument(app, 3, "twice")
     assert speaks(scene, app, "arg-0", "twice") && scene.control(id_of(app, "arg-1")) is .None
@@ -45,7 +47,7 @@ test "an argument echo and replies in submission order keep one argument" {
     overlap_argument(true, false)
 }
 
-test "a final argument reply arriving first keeps one argument without a profile echo" {
+test "a duplicate argument reply cannot change the saved row" {
     overlap_argument(false, true)
 }
 
@@ -63,12 +65,13 @@ test "two arguments with the same text keep separate identities across a profile
     providers(mut scene, mut app)
     activate(mut scene, mut app, "add-argument")
     submit_field(mut scene, mut app, "arg-1", "same")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     submit_field(mut scene, mut app, "arg-1", "second")
     local.agent.lists.arguments.push("same")
     app.screen.observe([local])
-    finish(mut scene, mut app, 2, .Saved)
-    finish(mut scene, mut app, 0, .Saved)
     finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 2, .Saved)
     activate(mut scene, mut app, "enabled")
     assert provider_config(app, 3).body is .SaveProviderConfig { config } &&
         config.arguments == ["same", "second"]
@@ -82,7 +85,7 @@ priv fn check_single_name(app: Fixture, at: u64, name: str) {
         config.variables.len() == 1 && config.variables[0].name == name
 }
 
-priv fn overlap_rename(echo: bool, newest_first: bool) {
+priv fn overlap_rename(echo: bool, early_reply: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
@@ -91,22 +94,25 @@ priv fn overlap_rename(echo: bool, newest_first: bool) {
     submit_field(mut scene, mut app, "name-0", "FIRST")
     submit_field(mut scene, mut app, "name-0", "SECOND")
     check_single_name(app, 0, "FIRST")
-    check_single_name(app, 1, "SECOND")
+    assert app.sent.len() == 1 && waiting_save(app)
+    if early_reply { finish(mut scene, mut app, 0, .Saved) }
     if echo {
         app.screen.observe([unlocked_first()])
         redraw(mut scene, mut app)
     }
-    if newest_first { finish(mut scene, mut app, 1, .Saved) }
-    finish(mut scene, mut app, 0, .Saved)
-    if !newest_first { finish(mut scene, mut app, 1, .Saved) }
+    if !early_reply { finish(mut scene, mut app, 0, .Saved) }
+    check_single_name(app, 1, "SECOND")
+    finish(mut scene, mut app, 1, .Saved)
     activate(mut scene, mut app, "enabled")
     check_single_name(app, 2, "SECOND")
     assert speaks(scene, app, "name-0", "SECOND") && scene.control(id_of(app, "name-1")) is .None
     submit_field(mut scene, mut app, "value-0", SAMPLE)
+    assert app.sent.len() == 3
+    finish(mut scene, mut app, 2, .Saved)
     check_single_name(app, 3, "SECOND")
 }
 
-test "an early name echo and late first reply cannot undo a rename" {
+test "a matching name echo after the first reply cannot undo a rename" {
     overlap_rename(true, true)
 }
 
@@ -139,26 +145,28 @@ test "an echoed trimmed name and the local name share a single field" {
         config.variables[0].redacted && config.variables[0].value is .None
 }
 
-test "a stale argument echo cannot revive a local row removed while its add waits" {
+test "an argument echo cannot revive a row that was removed during a text save" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
     providers(mut scene, mut app)
     activate(mut scene, mut app, "add-argument")
     submit_field(mut scene, mut app, "arg-0", "remove")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
     activate(mut scene, mut app, "remove-arg-0")
     let local = server()
     local.agent.lists.arguments = ["remove"]
     app.screen.observe([local])
-    finish(mut scene, mut app, 2, .Saved)
     finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 2, .Saved)
     finish(mut scene, mut app, 0, .Saved)
     activate(mut scene, mut app, "enabled")
     assert provider_config(app, 3).body is .SaveProviderConfig { config } && config.arguments.is_empty()
     assert scene.control(id_of(app, "arg-0")) is .None
 }
 
-priv fn begin_maple_overlap(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, rename: bool, toggle: bool) {
+priv fn begin_maple_overlap(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, rename: bool, toggle: bool, accept: bool) {
     app.screen.observe([maple_server(true)])
     providers(mut scene, mut app)
     if rename { submit_field(mut scene, mut app, "name-1", "LARCH") }
@@ -174,26 +182,31 @@ priv fn begin_maple_overlap(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture
         focus(mut scene, mut app, "add-argument")
         press(mut scene, mut app, .Enter)
     }
-    maple_request(app, 1, true, name, value, "original-X")
+    assert app.sent.len() == 1 && waiting_save(app)
+    if accept { finish(mut scene, mut app, 0, .Saved) }
+    else { finish(mut scene, mut app, 0, .Failed("Original refused.")) }
+    let expected_name = if accept { name } else { "MAPLE" }
+    let expected_value = if accept { value } else { "original-Y" }
+    maple_request(app, 1, true, expected_name, expected_value, "original-X")
     enabled_request(app, 1, !toggle)
     if rename { submit_field(mut scene, mut app, "value-1", "manual-Y") }
     else { submit_field(mut scene, mut app, "name-1", "LARCH") }
+    assert app.sent.len() == 2 && waiting_save(app)
+    if accept { finish(mut scene, mut app, 1, .Saved) }
+    else { finish(mut scene, mut app, 1, .Failed("Switch refused.")) }
     maple_request(app, 2, true, "LARCH", "manual-Y", "original-X")
-    enabled_request(app, 2, !toggle)
+    enabled_request(app, 2, !toggle || !accept)
     if !toggle { argument_snapshot(app, 2, [""]) }
 }
 
-priv fn maple_overlap_order(order: Vec<u64>, rename: bool, toggle: bool, compact: bool) {
+priv fn maple_overlap_order(rename: bool, toggle: bool, compact: bool) {
     let width = if compact { PHONE } else { WIDE }
     let height = if compact { SHORT } else { TALL }
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
     defer scene.close()
     let app = fixture()
-    begin_maple_overlap(mut scene, mut app, rename, toggle)
-    for at in order {
-        if at == 1 { finish(mut scene, mut app, at, .Saved) }
-        else { finish(mut scene, mut app, at, .Failed("Variable refused.")) }
-    }
+    begin_maple_overlap(mut scene, mut app, rename, toggle, true)
+    finish(mut scene, mut app, 2, .Failed("Variable refused."))
     let failed = app.screen.form.variables[1].failed_fields
     let latest = app.sent[2].ticket
     if rename { assert failed.name == NO_WRITE && failed.value == latest }
@@ -214,31 +227,22 @@ priv fn maple_overlap_order(order: Vec<u64>, rename: bool, toggle: bool, compact
 }
 
 priv fn all_maple_orders(rename: bool, toggle: bool) {
-    let first = 0u64
-    let carried = 1u64
-    let latest = 2u64
-    let orders: Vec<Vec<u64>> = [
-        [first, carried, latest], [first, latest, carried], [carried, first, latest],
-        [carried, latest, first], [latest, first, carried], [latest, carried, first],
-    ]
-    for compact in [false, true] {
-        for order in orders { maple_overlap_order(order, rename, toggle, compact) }
-    }
+    for compact in [false, true] { maple_overlap_order(rename, toggle, compact) }
 }
 
-test "Enable confirms a value across an overlapping rename in every reply order" {
+test "Enable preserves a value across an unsaved rename" {
     all_maple_orders(false, true)
 }
 
-test "Enable confirms a rename across an overlapping value edit in every reply order" {
+test "Enable preserves a rename across an unsaved value edit" {
     all_maple_orders(true, true)
 }
 
-test "an argument save confirms a value across an overlapping rename in every reply order" {
+test "an argument save preserves a value across an unsaved rename" {
     all_maple_orders(false, false)
 }
 
-test "an argument save confirms a rename across an overlapping value edit in every reply order" {
+test "an argument save preserves a rename across an unsaved value edit" {
     all_maple_orders(true, false)
 }
 
@@ -246,11 +250,10 @@ priv fn refuse_overlapping_fields(rename: bool, newest: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
-    begin_maple_overlap(mut scene, mut app, rename, true)
-    if newest { finish(mut scene, mut app, 2, .Failed("Latest refused.")) }
-    finish(mut scene, mut app, 0, .Failed("Original refused."))
-    finish(mut scene, mut app, 1, .Failed("Switch refused."))
-    if !newest { finish(mut scene, mut app, 2, .Failed("Latest refused.")) }
+    begin_maple_overlap(mut scene, mut app, rename, true, false)
+    if newest { finish(mut scene, mut app, 0, .Saved) }
+    finish(mut scene, mut app, 2, .Failed("Latest refused."))
+    if !newest { finish(mut scene, mut app, 0, .Saved) }
     let fields = app.screen.form.variables[1].failed_fields
     if rename { assert fields.name == app.sent[0].ticket && fields.value == app.sent[2].ticket }
     else { assert fields.name == app.sent[2].ticket && fields.value == app.sent[0].ticket }
@@ -261,7 +264,7 @@ priv fn refuse_overlapping_fields(rename: bool, newest: bool) {
     enabled_request(app, 3, true)
 }
 
-test "overlapping refusals keep the original ticket of each edited field" {
+test "successive refusals keep the ticket of each edited field" {
     for rename in [false, true] {
         refuse_overlapping_fields(rename, true)
         refuse_overlapping_fields(rename, false)
@@ -272,15 +275,15 @@ test "a second edit of the same value after a temporary change has a new ticket"
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
-    begin_maple_overlap(mut scene, mut app, false, true)
+    begin_maple_overlap(mut scene, mut app, false, true, true)
     submit_field(mut scene, mut app, "value-1", "temporary")
-    submit_field(mut scene, mut app, "value-1", "manual-Y")
-    maple_request(app, 4, true, "LARCH", "manual-Y", "original-X")
-    finish(mut scene, mut app, 0, .Failed("Original refused."))
+    assert app.sent.len() == 3
     finish(mut scene, mut app, 2, .Failed("Name refused."))
+    submit_field(mut scene, mut app, "value-1", "manual-Y")
+    assert app.sent.len() == 4
     finish(mut scene, mut app, 3, .Failed("Temporary refused."))
+    maple_request(app, 4, true, "LARCH", "manual-Y", "original-X")
     finish(mut scene, mut app, 4, .Failed("Retyped value refused."))
-    finish(mut scene, mut app, 1, .Saved)
     let failed = app.screen.form.variables[1].failed_fields
     assert failed.name == app.sent[2].ticket && failed.value == app.sent[4].ticket
     observe_maple(mut scene, mut app, "MAPLE", true)

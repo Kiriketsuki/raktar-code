@@ -227,12 +227,15 @@ priv fn failed_argument_add_and_remove(first: bool, saved: bool) {
     let app = fixture()
     providers(mut scene, mut app)
     activate(mut scene, mut app, "add-argument")
-    activate(mut scene, mut app, "remove-arg-0")
-    assert app.sent.len() == 2
     if first { resolve_first_choice(mut scene, mut app, 0, saved) }
+    activate(mut scene, mut app, "remove-arg-0")
+    if !first {
+        assert app.sent.len() == 1 && waiting_save(app)
+        resolve_first_choice(mut scene, mut app, 0, saved)
+    }
+    assert app.sent.len() == 2
     finish(mut scene, mut app, 1, .Failed(SAFE_FAILURE))
     dismiss_one(mut scene, mut app)
-    if !first { resolve_first_choice(mut scene, mut app, 0, saved) }
     argument_note(scene, app, saved)
     assert app.screen.form.removed_arguments.is_empty() != saved
     revisit(mut scene, mut app, .Page)

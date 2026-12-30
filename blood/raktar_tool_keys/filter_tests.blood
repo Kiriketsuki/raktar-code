@@ -6,12 +6,12 @@ test "credential filters compare the full digest when two prefixes match" {
         let a: [u8; 32] = [1; 32]
         let b = a
         b[31] = 2
-        filter.remember_digest(a)
-        assert filter.has_digest(a) && !filter.has_digest(b)
-        filter.remember_digest(b)
-        assert filter.has_digest(a) && filter.has_digest(b)
+        remember_digest(mut filter, a)
+        assert has_digest(filter, a) && !has_digest(filter, b)
+        remember_digest(mut filter, b)
+        assert has_digest(filter, a) && has_digest(filter, b)
         b[30] = 3
-        assert !filter.has_digest(b)
+        assert !has_digest(filter, b)
     }
 }
 

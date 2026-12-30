@@ -7,8 +7,8 @@ pub struct CredentialFilter {
     priv digests: Map<u64, Vec<[u8; 32]>>,
 }
 
-// The map uses the same prefix as before. Its pure equality method cannot call the native service.
-priv fn CredentialFilter.remember_digest(mut filter: CredentialFilter, digest: [u8; 32]) {
+// The map indexes a prefix because its equality method cannot call the native service.
+priv fn remember_digest(mut filter: CredentialFilter, digest: [u8; 32]) {
     let prefix = std.bytes.load_u64_le(digest, 0)
     if (try filter.digests.index_of(prefix)) is .Ok(i) {
         let groups = filter.digests.values_view_mut()
@@ -18,7 +18,7 @@ priv fn CredentialFilter.remember_digest(mut filter: CredentialFilter, digest: [
     }
 }
 
-priv fn CredentialFilter.has_digest(filter: CredentialFilter, digest: [u8; 32]) -> bool needs { Crypto } {
+priv fn has_digest(filter: CredentialFilter, digest: [u8; 32]) -> bool needs { Crypto } {
     let prefix = std.bytes.load_u64_le(digest, 0)
     let .Ok(i) = try filter.digests.index_of(prefix) else { return false }
     for candidate in filter.digests.values_view()[i] {
@@ -31,7 +31,7 @@ priv fn CredentialFilter.has_digest(filter: CredentialFilter, digest: [u8; 32]) 
 pub fn CredentialStore.credential_filter(store: CredentialStore) -> CredentialFilter {
     let filter = CredentialFilter { digests: Map.new() }
     for session in store.threads.values_view() {
-        filter.remember_digest(session.record.digest)
+        remember_digest(mut filter, session.record.digest)
     }
     filter
 }
@@ -49,7 +49,7 @@ pub fn CredentialFilter.detects(filter: CredentialFilter, bytes: [u8]) -> bool n
         if count < SECRET_WIDTH { continue }
         let end = index + 1
         let digest = raktar_crypto.sha256(bytes[end - SECRET_WIDTH..end])
-        if filter.has_digest(digest) { return true }
+        if has_digest(filter, digest) { return true }
     }
     false
 }

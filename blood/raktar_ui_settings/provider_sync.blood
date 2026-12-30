@@ -84,7 +84,17 @@ priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Optio
     }
 }
 
-// After a refusal, compare edits with the confirmed field so retyping the draft can retry.
+priv fn awaiting_reply(s: Settings, ticket: u64) -> bool {
+    for call in s.pending {
+        if call.ticket == ticket { return true }
+    }
+    for item in s.deferred {
+        if item.ticket == ticket { return true }
+    }
+    false
+}
+
+// A refusal note can outlive the request. A later submission already supplies the comparison text.
 priv fn retry_edit(mut s: Settings) {
     let part = editing_part(s.form)
     let ticket = if part == .Some(.Arguments) && s.form.lists.argument_failure is .Some(_) {
@@ -92,12 +102,13 @@ priv fn retry_edit(mut s: Settings) {
     } else if part == .Some(.Variables) && s.form.lists.variable_failure is .Some(_) {
         s.form.variable_ticket
     } else { return }
+    if awaiting_reply(s, ticket) { return }
     let .Some(i) = index_of(s, s.form.target) else { return }
     retry_baseline(mut s.form, ticket, s.servers[i].agent, s.profiles[i])
 }
 
 priv fn retry_baseline(mut form: ProviderForm, ticket: u64, agent: Agent, profile: ProfileRevision) {
-    if !field_changed(form) { return }
+    if !field_changed(form) || form.before_replacement != NO_WRITE { return }
     let .Some(field) = form.editing else { return }
     if field is .Argument(i) {
         let row = form.arguments[i]
@@ -108,6 +119,7 @@ priv fn retry_baseline(mut form: ProviderForm, ticket: u64, agent: Agent, profil
     for i in 0..form.variables.len() {
         let row = form.variables[i]
         if !editing_variable(form, i) || row.ticket != ticket { continue }
+        form.retry_baseline_set = true
         let .Some(at) = row_at(profile.variables, row.id) else {
             form.before = ""
             return

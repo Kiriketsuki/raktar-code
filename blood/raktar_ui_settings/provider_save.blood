@@ -139,6 +139,7 @@ priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool,
             form.relabel_saved = saved && at is .Some(j) && agent.lists.variables[j].redacted
             continue
         }
+        form.variables[i].private_input = false
         if saved { form.variables[i].ticket = NO_WRITE }
         else { restore_refused_value(mut form, i, agent, profile) }
     }

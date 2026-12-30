@@ -28,6 +28,7 @@ priv struct ProviderForm {
     before: str = "",
     before_reference: bool = false,
     before_replacement: u64 = NO_WRITE,
+    retry_baseline_set: bool = false,
     text: ui.TextField = ui.TextField {},
     pristine: Option<u64> = .None,
 }
@@ -119,19 +120,12 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
         .Argument(i) => { form.lists.arguments[i] = text.clone() },
         .Name(i) => {
             // Keep the cursor in the raw text buffer and compare names as the server does.
-            let name = provider_text(text)
-            if name != form.lists.variables[i].name {
-                form.variables[i].field_tickets.name = NO_WRITE
-                form.variables[i].failed_fields.name = NO_WRITE
-            }
-            form.lists.variables[i].name = move name
+            form.lists.variables[i].name = provider_text(text)
             if form.pristine == .Some(i) { form.pristine = .None }
         },
         .Value(i) => {
             let item = form.lists.variables[i]
             let stored = form.variables[i].reference
-            form.variables[i].field_tickets.value = NO_WRITE
-            form.variables[i].failed_fields.value = NO_WRITE
             if text.is_empty() && (form.before_reference || stored) {
                 form.lists.variables[i].sensitive = true
                 form.lists.variables[i].redacted = true
@@ -139,11 +133,23 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
                 form.variables[i].replacement = form.before_replacement
                 return
             }
-            form.variables[i].replacement = NO_WRITE
+            form.variables[i].replacement = if text == form.before { form.before_replacement } else { NO_WRITE }
             form.lists.variables[i] = item.replace_value(text)
             if form.pristine == .Some(i) { form.pristine = .None }
         },
         .Search => {},
+    }
+}
+
+priv fn begin_field(mut form: ProviderForm, field: Field) {
+    form.before = form.field_value(field)
+    form.text = ui.TextField { value: form.before.clone() }
+    form.editing = .Some(field)
+    if field is .Value(i) {
+        form.before_replacement = form.variables[i].replacement
+        form.before_reference = form.lists.variables[i].redacted || form.before_replacement != NO_WRITE
+        // Keep the write-only editor blank. Only the comparison needs the pending local text.
+        if form.before_replacement != NO_WRITE { form.before = form.lists.variables[i].value.clone() }
     }
 }
 
@@ -161,13 +167,7 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
     }
     if s.form.editing != .Some(field) {
         save_field(mut s, mut out)
-        s.form.before = s.form.field_value(field)
-        if field is .Value(i) {
-            s.form.before_replacement = s.form.variables[i].replacement
-            s.form.before_reference = s.form.lists.variables[i].redacted || s.form.before_replacement != NO_WRITE
-        }
-        s.form.text = ui.TextField { value: s.form.before.clone() }
-        s.form.editing = .Some(field)
+        begin_field(mut s.form, field)
     }
     let input = change.clone()
     // A fixed mask has no byte offsets in common with the private edit buffer.
@@ -185,7 +185,11 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
 
 priv fn field_changed(form: ProviderForm) -> bool {
     let .Some(field) = form.editing else { return false }
-    !form.text.marked_line.is_empty() || form.before != form.field_value(field)
+    if !form.text.marked_line.is_empty() { return true }
+    if form.before_replacement != NO_WRITE {
+        return !form.text.value.is_empty() && form.text.value != form.before
+    }
+    form.before != form.field_value(field)
 }
 
 priv fn end_edit(mut form: ProviderForm) {
@@ -194,6 +198,7 @@ priv fn end_edit(mut form: ProviderForm) {
     form.before = ""
     form.before_reference = false
     form.before_replacement = NO_WRITE
+    form.retry_baseline_set = false
 }
 
 priv fn selection_matches(form: ProviderForm) -> bool {
@@ -201,12 +206,30 @@ priv fn selection_matches(form: ProviderForm) -> bool {
     if field is .Argument(i) && i >= form.lists.arguments.len() { return false }
     if field is .Name(i) && i >= form.lists.variables.len() { return false }
     if field is .Value(i) && i >= form.lists.variables.len() { return false }
+    if form.before_replacement != NO_WRITE { return !field_changed(form) }
     form.before == form.field_value(field)
+}
+
+// Only a committed edit or an explicit reversal can retire the prior field ticket.
+priv fn commit_variable_text(mut form: ProviderForm, changed: bool) {
+    if !changed && !form.retry_baseline_set { return }
+    if form.editing is .Some(.Name(i)) {
+        form.variables[i].field_tickets.name = NO_WRITE
+        form.variables[i].failed_fields.name = NO_WRITE
+    }
+    if form.editing is .Some(.Value(i)) {
+        let item = form.lists.variables[i]
+        form.variables[i].field_tickets.value = NO_WRITE
+        form.variables[i].failed_fields.value = NO_WRITE
+        form.variables[i].private_input = changed && item.sensitive && !item.redacted && !item.value.is_empty()
+    }
 }
 
 priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
     if !s.form.text.marked_line.is_empty() { return }
-    if !field_changed(s.form) {
+    let changed = field_changed(s.form)
+    commit_variable_text(mut s.form, changed)
+    if !changed {
         if s.form.editing is .Some(_) { end_edit(mut s.form) }
         // A refresh can close the editor that blocked other changes to the list.
         if s.form.variables_blocked { write_variables(mut s, mut out) }
@@ -313,6 +336,7 @@ priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: 
     if !can_relabel(s.form, index) { return }
     restore_plain_value(mut s, index)
     use_replacement(mut s.form, index)
+    s.form.variables[index].private_input = false
     s.form.variables[index].field_tickets.sensitive = NO_WRITE
     if s.form.variables[index].failed_fields.sensitive != NO_WRITE {
         s.form.variables[index].refused = false

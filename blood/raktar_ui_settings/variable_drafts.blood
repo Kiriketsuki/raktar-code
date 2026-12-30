@@ -39,16 +39,31 @@ priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_vi
     let row = form.variables[i]
     let name = row.name_changed || row.failed_fields.name != NO_WRITE || (active && form.editing == .Some(.Name(i)))
     let value = row.value_changed || row.failed_fields.value != NO_WRITE || (active && form.editing == .Some(.Value(i)))
+    let flag = row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
     if !name { form.lists.variables[i].name = incoming.name.clone() }
     if !value {
         form.lists.variables[i].value = incoming.value.clone()
         form.lists.variables[i].redacted = incoming.redacted
+        form.variables[i].private_input = false
     }
     // A server refresh must never expose a private draft as plain text.
-    let flag = row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
     if !flag && !(value && form.lists.variables[i].sensitive) {
         form.lists.variables[i].sensitive = incoming.sensitive
     }
+}
+
+// Only typed text authorizes a replacement. A masked plain draft can outlive a refused switch.
+priv fn keeps_private_input(form: ProviderForm, i: u64, confirmed: RowVersion,
+    active: bool, pending: bool) -> bool {
+    let item = form.lists.variables[i]
+    let row = form.variables[i]
+    if !item.sensitive || item.redacted || item.value.is_empty() { return false }
+    if active && form.editing == .Some(.Value(i)) { return true }
+    if !row.private_input { return false }
+    if row.dirty || (pending && row.replacement != NO_WRITE) { return true }
+    // A matching echo can arrive before the reply while the next field still owns the input.
+    let echo = row.replacement != NO_WRITE && row.replacement == confirmed.accepted_seq
+    form.relabel == .Some(i) && (form.relabel_saved || echo)
 }
 
 priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
@@ -63,18 +78,13 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     let preview = row.ticket != NO_WRITE && row.ticket == confirmed.accepted_seq && has_field_tickets(row.field_tickets)
     let stale = row.ticket != NO_WRITE && row.sent_rev < confirmed.confirmed_rev
     let adjacent = form.relabel == .Some(i)
-    if active && !pending {
+    if active && !pending && form.before_replacement == NO_WRITE {
         if form.editing == .Some(.Name(i)) { form.before = value.name.clone() }
         else { form.before = value.value.clone() }
     }
     // Draft values and write tickets belong to an identity, even when another field blocks submission.
     let retain = same && (active || row.dirty || retry || pending || preview || (adjacent && !stale))
-    let local = form.lists.variables[i]
-    let private_value = local.sensitive && !local.value.is_empty()
-    let typing = active && form.editing == .Some(.Value(i))
-    let later = pending && row.replacement != NO_WRITE
-    let replacement = private_value && (typing || later || (!row.sensitivity_changed && failed.sensitive == NO_WRITE))
-    let newly_stored = value.redacted && !row.reference && !replacement
+    let newly_stored = value.redacted && !row.reference && !keeps_private_input(form, i, confirmed, active, pending)
     if !retain || newly_stored {
         if active && form.editing == .Some(.Value(i)) { end_edit(mut form) }
         form.lists.variables[i] = value.clone()
@@ -104,8 +114,10 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
         // An unlocked name is not permission to delete a secret that arrived during the edit.
         if value.redacted && !state.reference && provider_text(form.lists.variables[i].name) != provider_text(value.name) &&
             state.replacement == NO_WRITE && form.relabel != .Some(i) {
+            let typed = state.private_input || (changed && form.editing == .Some(.Value(i)))
+            if form.lists.variables[i].sensitive && !typed { form.lists.variables[i].value = "" }
             next_row += 1
-            form.variables[i] = RowDraft { id: next_row, dirty: true }
+            form.variables[i] = RowDraft { id: next_row, dirty: true, private_input: typed }
             continue
         }
         bind_variable(mut form, i, slot, value, changed)

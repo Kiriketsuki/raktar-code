@@ -70,8 +70,11 @@ priv fn release_finished_replacements(mut s: Settings) {
     if previous != NO_WRITE && s.form.editing is .Some(.Value(i)) && i < s.form.variables.len() {
         let row = s.form.variables[i]
         if !owns_replacement(s, previous, row.id) {
-            s.form.before_replacement = NO_WRITE
-            s.form.before_reference = row.reference
+            if field_changed(s.form) {
+                s.form.before_replacement = NO_WRITE
+                s.form.before_reference = row.reference
+                s.form.before = ""
+            } else { end_edit(mut s.form) }
         }
     }
     let changed = false
@@ -87,6 +90,7 @@ priv fn release_finished_replacements(mut s: Settings) {
         }
         if !latest { continue }
         s.form.variables[i].ticket = NO_WRITE
+        s.form.variables[i].private_input = false
         s.form.variables[i].field_tickets = failed
         s.form.variables[i].retrying = false
         if failed.value == NO_WRITE { s.form.lists.variables[i].value = "" }
@@ -103,10 +107,12 @@ priv fn finish_relabel<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) 
         focused == control_id(s, root, "sensitive-$i")) { return false }
     if s.form.relabel_saved && i < s.form.lists.variables.len() {
         s.form.variables[i].replacement = NO_WRITE
+        s.form.variables[i].private_input = false
         s.form.lists.variables[i].value = ""
         s.form.lists.variables[i].redacted = true
     } else if i < s.form.variables.len() && s.form.variables[i].refused &&
         s.form.variables[i].replacement == NO_WRITE && index_of(s, s.form.target) is .Some(index) {
+        s.form.variables[i].private_input = false
         restore_refused_value(mut s.form, i, s.servers[index].agent, s.profiles[index])
     }
     s.form.relabel = .None

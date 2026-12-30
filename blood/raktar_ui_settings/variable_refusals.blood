@@ -18,25 +18,19 @@ priv fn has_field_tickets(fields: FieldTickets) -> bool {
     fields.name != NO_WRITE || fields.value != NO_WRITE || fields.sensitive != NO_WRITE
 }
 
-// Another request can change the confirmed value before this one receives a reply.
+// A full request can repeat fields whose original replies have not arrived.
 priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar_view.VariableField,
-    agent: Agent, profile: ProfileRevision, ticket: u64) {
-    let fields = row.failed_fields
-    let position = row_at(profile.variables, row.id)
-    if position is .Some(at) {
-        let stored = agent.lists.variables[at]
-        if fields.name == NO_WRITE && item.name != stored.name { fields.name = ticket }
-        if fields.value == NO_WRITE && !item.sensitive && !item.redacted && item.value != stored.value {
-            fields.value = ticket
-        }
-    }
+    profile: ProfileRevision, ticket: u64) {
+    let fields = row.field_tickets
+    if row.name_changed && fields.name == NO_WRITE { fields.name = ticket }
+    if row.value_changed && fields.value == NO_WRITE && !item.sensitive && !item.redacted { fields.value = ticket }
     if row.sensitivity_changed {
         fields.sensitive = ticket
         save.changed_flags.push(row.id)
     }
     if has_field_tickets(fields) { save.variable_edits.push(VariableEdit { id: row.id, fields }) }
     // A new plain variable has no stored flag to change when the user retries its first value.
-    let new_plain = position is .None && !item.sensitive
+    let new_plain = !item.sensitive && row_at(profile.variables, row.id) is .None
     if row.sensitivity_changed || (fields.sensitive != NO_WRITE && !new_plain) { save.barrier = true }
     if item.sensitive && !item.redacted && !item.value.is_empty() {
         save.private_rows.push(row.id)
@@ -44,9 +38,16 @@ priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar
     }
 }
 
-priv fn refused_ticket(matches: bool, submitted: u64, previous: u64, ticket: u64) -> u64 {
+priv fn submitted_fields(save: ProviderSave, id: u64) -> FieldTickets {
+    for edit in save.variable_edits {
+        if edit.id == id { return edit.fields }
+    }
+    FieldTickets {}
+}
+
+priv fn refused_ticket(matches: bool, submitted: u64, current: u64) -> u64 {
     // A carried confirmation or an explicit reversal can retire a field while this request is in flight.
-    if matches && (submitted == ticket || submitted == previous) { submitted } else { NO_WRITE }
+    if matches && submitted == current { submitted } else { NO_WRITE }
 }
 
 priv fn failed_variable_fields(mut form: ProviderForm, ticket: u64, save: ProviderSave) {
@@ -58,19 +59,21 @@ priv fn failed_variable_fields(mut form: ProviderForm, ticket: u64, save: Provid
         let .Some(sent) = submitted_index(save.variables.ids, edit.id) else { continue }
         let attempt = save.lists.variables[sent]
         let current = form.lists.variables[i]
-        let prior = row.failed_fields
+        let active = row.field_tickets
         let fields = edit.fields
         let name = current.name == attempt.name
         let flag = current.sensitive == attempt.sensitive
         // A private submission has no text here. Only an earlier plain draft can still belong to this retry.
         let plain = !attempt.redacted && current.value == attempt.value
-        let masked = attempt.sensitive && current.sensitive && row.replacement == ticket
+        let masked = attempt.sensitive && current.sensitive && row.replacement == ticket &&
+            row.failed_fields.value != NO_WRITE
         let failed = FieldTickets {
-            name: refused_ticket(name, fields.name, prior.name, ticket),
-            value: refused_ticket(plain || masked, fields.value, prior.value, ticket),
-            sensitive: refused_ticket(flag, fields.sensitive, prior.sensitive, ticket),
+            name: refused_ticket(name, fields.name, active.name),
+            value: refused_ticket(plain || masked, fields.value, active.value),
+            sensitive: refused_ticket(flag, fields.sensitive, active.sensitive),
         }
         form.variables[i].retrying = false
+        form.variables[i].field_tickets = failed
         form.variables[i].failed_fields = failed
         if failed.sensitive != NO_WRITE { form.variables[i].refused = true }
     }
@@ -84,24 +87,27 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
         if save.held.contains(id) { continue }
         let .Some(i) = draft_index(form.variables, id) else { continue }
         let row = form.variables[i]
-        let failed = row.failed_fields
-        if !has_field_tickets(failed) && !row.refused && !row.retrying { continue }
+        let active = row.field_tickets
+        if !has_field_tickets(active) && !row.refused && !row.retrying { continue }
         let version = sent_version(sent, id, save.sent_rev, sent.ticket)
         let confirmed = version.accepted_seq
         let current = form.lists.variables[i]
         let saved = save.lists.variables[j]
         if row.ticket == confirmed { form.variables[i].retrying = false }
-        if failed.name <= confirmed && current.name == saved.name {
+        if active.name <= confirmed && current.name == saved.name {
+            form.variables[i].field_tickets.name = NO_WRITE
             form.variables[i].failed_fields.name = NO_WRITE
         }
         let same_value = !saved.redacted && current.value == saved.value
         let stored_private = saved.sensitive && current.sensitive && row.replacement == confirmed
-        if failed.value <= confirmed && (same_value || stored_private) {
+        if active.value <= confirmed && (same_value || stored_private) {
+            form.variables[i].field_tickets.value = NO_WRITE
             form.variables[i].failed_fields.value = NO_WRITE
         }
-        if failed.sensitive <= confirmed && current.sensitive == saved.sensitive {
+        if active.sensitive <= confirmed && current.sensitive == saved.sensitive {
+            form.variables[i].field_tickets.sensitive = NO_WRITE
             form.variables[i].failed_fields.sensitive = NO_WRITE
-            if row.ticket == confirmed || failed.sensitive != NO_WRITE { form.variables[i].refused = false }
+            if row.ticket == confirmed || row.failed_fields.sensitive != NO_WRITE { form.variables[i].refused = false }
         }
     }
 }

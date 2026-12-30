@@ -59,6 +59,8 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     let failed = row.failed_fields
     let retry = has_field_tickets(failed)
     let pending = same && (!retry || row.retrying) && waiting(row, confirmed)
+    // A preview of this request still needs each edit ticket until the reply arrives.
+    let preview = row.ticket != NO_WRITE && row.ticket == confirmed.accepted_seq && has_field_tickets(row.field_tickets)
     let stale = row.ticket != NO_WRITE && row.sent_rev < confirmed.confirmed_rev
     let adjacent = form.relabel == .Some(i)
     if active && !pending {
@@ -66,10 +68,12 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
         else { form.before = value.value.clone() }
     }
     // Draft values and write tickets belong to an identity, even when another field blocks submission.
-    let retain = same && (active || row.dirty || retry || pending || (adjacent && !stale))
+    let retain = same && (active || row.dirty || retry || pending || preview || (adjacent && !stale))
     let local = form.lists.variables[i]
     let private_value = local.sensitive && !local.value.is_empty()
-    let replacement = private_value && !row.sensitivity_changed && failed.sensitive == NO_WRITE
+    let typing = active && form.editing == .Some(.Value(i))
+    let later = pending && row.replacement != NO_WRITE
+    let replacement = private_value && (typing || later || (!row.sensitivity_changed && failed.sensitive == NO_WRITE))
     let newly_stored = value.redacted && !row.reference && !replacement
     if !retain || newly_stored {
         if active && form.editing == .Some(.Value(i)) { end_edit(mut form) }

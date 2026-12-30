@@ -120,13 +120,17 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
         .Name(i) => {
             // Keep the cursor in the raw text buffer and compare names as the server does.
             let name = provider_text(text)
-            if name != form.lists.variables[i].name { form.variables[i].failed_fields.name = NO_WRITE }
+            if name != form.lists.variables[i].name {
+                form.variables[i].field_tickets.name = NO_WRITE
+                form.variables[i].failed_fields.name = NO_WRITE
+            }
             form.lists.variables[i].name = move name
             if form.pristine == .Some(i) { form.pristine = .None }
         },
         .Value(i) => {
             let item = form.lists.variables[i]
             let stored = form.variables[i].reference
+            form.variables[i].field_tickets.value = NO_WRITE
             form.variables[i].failed_fields.value = NO_WRITE
             if text.is_empty() && (form.before_reference || stored) {
                 form.lists.variables[i].sensitive = true
@@ -219,10 +223,12 @@ priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
         },
         .Name(i) => {
             use_replacement(mut s.form, i)
+            s.form.variables[i].name_changed = true
             s.form.variables[i].dirty = true
             write_variables(mut s, mut out)
         },
         .Value(i) => {
+            s.form.variables[i].value_changed = true
             s.form.variables[i].dirty = true
             write_variables(mut s, mut out)
         },
@@ -307,6 +313,7 @@ priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: 
     if !can_relabel(s.form, index) { return }
     restore_plain_value(mut s, index)
     use_replacement(mut s.form, index)
+    s.form.variables[index].field_tickets.sensitive = NO_WRITE
     if s.form.variables[index].failed_fields.sensitive != NO_WRITE {
         s.form.variables[index].refused = false
         s.form.variables[index].failed_fields.sensitive = NO_WRITE

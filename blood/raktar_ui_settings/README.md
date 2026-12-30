@@ -80,6 +80,10 @@ If the server refuses a name, plain value or Sensitive change, the form keeps th
 The other fields still receive server updates.
 An Enable or argument save can confirm a variable edit from an earlier request.
 The form clears only the edits that the server confirmed.
+
+Each field keeps its own ticket when a later request repeats that edit.
+For example, a rename can include a value that still awaits a reply.
+If another save confirms the value, a refused rename leaves only the name unsaved.
 If a retry fails, the form keeps each remaining edit and masks sensitive values.
 If you reverse the refused change while a name is invalid, the next correction saves only the remaining edits.
 
@@ -99,6 +103,11 @@ If a private value fails to save, enter a replacement to retry.
 Edits to other rows never resend that value.
 Erasing an unsaved replacement keeps the stored value.
 If a value becomes private during a rename, the form keeps the stored variable and adds the new name separately.
+
+You can type another replacement while the first save awaits a reply.
+The form keeps your new input when the server reports the stored value.
+If a newer server update replaces a pending save, the form releases its lock.
+An earlier refused value stays masked until you turn Sensitive off or enter a replacement.
 
 To rename a sensitive variable, enter a replacement and move directly to its name.
 To make the replacement plain, move directly to the Sensitive switch and turn it off.
@@ -127,7 +136,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 558 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 579 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

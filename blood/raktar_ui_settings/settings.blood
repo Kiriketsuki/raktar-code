@@ -181,6 +181,7 @@ pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) -> 
         .Provider(save) => {
             provider_reply(mut s, call, save, result)
             release_write(mut s, mut out, call.target, save.provider_id)
+            release_finished_replacements(mut s)
         },
         .Check => {
             if result is .Failed(reason) { show_error(mut s, reason) }

@@ -74,7 +74,8 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         if defer_write && !row.dirty { continue }
         let item = form.lists.variables[i].clone()
         item.name = provider_text(item.name)
-        if row.replacement != NO_WRITE || (row.refused && !row.dirty) {
+        let masked_draft = item.sensitive && row.failed_fields.value != NO_WRITE
+        if row.replacement != NO_WRITE || ((row.refused || masked_draft) && !row.dirty) {
             // A sibling can confirm a pending plain edit without confirming the refused flag.
             if pending_plain(save, row.id, mut sent) is .Some(plain) {
                 item = move plain
@@ -84,7 +85,7 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
                 item = agent.lists.variables[at].clone()
             }
         } else {
-            record_variable_edit(mut save, row, item, agent, profile, ticket)
+            record_variable_edit(mut save, row, item, profile, ticket)
         }
         sent.ids.push(row.id)
         items.push(move item)
@@ -113,6 +114,7 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
         let id = form.variables[i].id
         if !save.variables.ids.contains(id) || save.held.contains(id) { continue }
         if row_at(save.variables.carried, id) is .Some(_) { continue }
+        form.variables[i].field_tickets = submitted_fields(save, id)
         form.variables[i].retrying = has_field_tickets(form.variables[i].failed_fields)
         form.variables[i].name_changed = false
         form.variables[i].value_changed = false
@@ -126,27 +128,17 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
 
 priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool,
     agent: Agent, profile: ProfileRevision) {
-    if form.before_replacement == ticket && saved { form.before_replacement = NO_WRITE }
     for i in 0..form.variables.len() {
         if form.variables[i].replacement != ticket { continue }
-        form.variables[i].refused = !saved
-        let at = row_at(profile.variables, form.variables[i].id)
-        if !saved {
-            if form.relabel == .Some(i) || form.variables[i].reference { continue }
-            form.variables[i].replacement = NO_WRITE
-            // Only an earlier plain draft can survive a failed change to Sensitive.
-            if form.variables[i].failed_fields.value != NO_WRITE { continue }
-            form.lists.variables[i].value = if at is .Some(j) { agent.lists.variables[j].value.clone() }
-                else { "" }
-            continue
-        }
-        if form.relabel == .Some(i) {
-            form.relabel_saved = at is .Some(j) && agent.lists.variables[j].redacted
-            continue
-        }
-        // Read the outcome from the confirmed row, including any later plain save.
-        form.variables[i].ticket = NO_WRITE
         form.variables[i].replacement = NO_WRITE
+        form.variables[i].refused = !saved
+        if form.relabel == .Some(i) {
+            let at = row_at(profile.variables, form.variables[i].id)
+            form.relabel_saved = saved && at is .Some(j) && agent.lists.variables[j].redacted
+            continue
+        }
+        if saved { form.variables[i].ticket = NO_WRITE }
+        else { restore_refused_value(mut form, i, agent, profile) }
     }
 }
 

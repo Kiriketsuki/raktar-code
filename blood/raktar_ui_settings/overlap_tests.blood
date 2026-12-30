@@ -157,3 +157,212 @@ test "a stale argument echo cannot revive a local row removed while its add wait
     assert provider_config(app, 3).body is .SaveProviderConfig { config } && config.arguments.is_empty()
     assert scene.control(id_of(app, "arg-0")) is .None
 }
+
+priv fn begin_maple_overlap(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, rename: bool, toggle: bool) {
+    app.screen.observe([maple_server(true)])
+    providers(mut scene, mut app)
+    if rename { submit_field(mut scene, mut app, "name-1", "LARCH") }
+    else { submit_field(mut scene, mut app, "value-1", "manual-Y") }
+    let name = if rename { "LARCH" } else { "MAPLE" }
+    let value = if rename { "original-Y" } else { "manual-Y" }
+    maple_request(app, 0, true, name, value, "original-X")
+    enabled_request(app, 0, true)
+    if toggle { activate(mut scene, mut app, "enabled") }
+    else { activate(mut scene, mut app, "add-argument") }
+    maple_request(app, 1, true, name, value, "original-X")
+    enabled_request(app, 1, !toggle)
+    if rename { submit_field(mut scene, mut app, "value-1", "manual-Y") }
+    else { submit_field(mut scene, mut app, "name-1", "LARCH") }
+    maple_request(app, 2, true, "LARCH", "manual-Y", "original-X")
+    enabled_request(app, 2, !toggle)
+    if !toggle { argument_snapshot(app, 2, [""]) }
+}
+
+priv fn maple_overlap_order(order: Vec<u64>, rename: bool, toggle: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    begin_maple_overlap(mut scene, mut app, rename, toggle)
+    for at in order {
+        if at == 1 { finish(mut scene, mut app, at, .Saved) }
+        else { finish(mut scene, mut app, at, .Failed("Variable refused.")) }
+    }
+    let failed = app.screen.form.variables[1].failed_fields
+    let latest = app.sent[2].ticket
+    if rename { assert failed.name == NO_WRITE && failed.value == latest }
+    else { assert failed.name == latest && failed.value == NO_WRITE }
+    assert !id_of(app, "variable-error").is_none()
+    let name = if rename { "LARCH" } else { "MAPLE" }
+    let value = if rename { "manual-Y" } else { "external-Y" }
+    observe_maple(mut scene, mut app, name, toggle)
+    focus(mut scene, mut app, "value-1")
+    assert speaks(scene, app, "value-1", value) && speaks(scene, app, "name-1", "LARCH")
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 3, true, "LARCH", value)
+    enabled_request(app, 3, !toggle)
+    if !toggle { argument_snapshot(app, 3, [""]) }
+    finish(mut scene, mut app, 3, .Saved)
+    assert id_of(app, "variable-error").is_none()
+    check_maple_reopen(mut scene, mut app, true, "LARCH", value, toggle)
+}
+
+priv fn all_maple_orders(rename: bool, toggle: bool) {
+    let first = 0u64
+    let carried = 1u64
+    let latest = 2u64
+    let orders: Vec<Vec<u64>> = [
+        [first, carried, latest], [first, latest, carried], [carried, first, latest],
+        [carried, latest, first], [latest, first, carried], [latest, carried, first],
+    ]
+    for compact in [false, true] {
+        for order in orders { maple_overlap_order(order, rename, toggle, compact) }
+    }
+}
+
+test "Enable confirms a value across an overlapping rename in every reply order" {
+    all_maple_orders(false, true)
+}
+
+test "Enable confirms a rename across an overlapping value edit in every reply order" {
+    all_maple_orders(true, true)
+}
+
+test "an argument save confirms a value across an overlapping rename in every reply order" {
+    all_maple_orders(false, false)
+}
+
+test "an argument save confirms a rename across an overlapping value edit in every reply order" {
+    all_maple_orders(true, false)
+}
+
+priv fn refuse_overlapping_fields(rename: bool, newest: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    begin_maple_overlap(mut scene, mut app, rename, true)
+    if newest { finish(mut scene, mut app, 2, .Failed("Latest refused.")) }
+    finish(mut scene, mut app, 0, .Failed("Original refused."))
+    finish(mut scene, mut app, 1, .Failed("Switch refused."))
+    if !newest { finish(mut scene, mut app, 2, .Failed("Latest refused.")) }
+    let fields = app.screen.form.variables[1].failed_fields
+    if rename { assert fields.name == app.sent[0].ticket && fields.value == app.sent[2].ticket }
+    else { assert fields.name == app.sent[2].ticket && fields.value == app.sent[0].ticket }
+    app.screen.observe([maple_server(true, "external-Y")])
+    redraw(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 3, true, "LARCH", "manual-Y")
+    enabled_request(app, 3, true)
+}
+
+test "overlapping refusals keep the original ticket of each edited field" {
+    for rename in [false, true] {
+        refuse_overlapping_fields(rename, true)
+        refuse_overlapping_fields(rename, false)
+    }
+}
+
+test "a second edit of the same value after a temporary change has a new ticket" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    begin_maple_overlap(mut scene, mut app, false, true)
+    submit_field(mut scene, mut app, "value-1", "temporary")
+    submit_field(mut scene, mut app, "value-1", "manual-Y")
+    maple_request(app, 4, true, "LARCH", "manual-Y", "original-X")
+    finish(mut scene, mut app, 0, .Failed("Original refused."))
+    finish(mut scene, mut app, 2, .Failed("Name refused."))
+    finish(mut scene, mut app, 3, .Failed("Temporary refused."))
+    finish(mut scene, mut app, 4, .Failed("Retyped value refused."))
+    finish(mut scene, mut app, 1, .Saved)
+    let failed = app.screen.form.variables[1].failed_fields
+    assert failed.name == app.sent[2].ticket && failed.value == app.sent[4].ticket
+    observe_maple(mut scene, mut app, "MAPLE", true)
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 5, true, "LARCH", "manual-Y")
+    enabled_request(app, 5, false)
+}
+
+priv fn queue_maple_name(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, flag: bool) {
+    let local = maple_server(true, "")
+    local.agent.lists.variables[1].sensitive = flag
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    set_maple_flag(mut scene, mut app, 1)
+    submit_field(mut scene, mut app, "name-1", "LARCH")
+    assert app.sent.len() == 1 && app.screen.variable_sensitive(1) == !flag
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables[1].name == "MAPLE" && config.variables[1].sensitive == !flag
+}
+
+priv fn refused_queued_name(flag: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    queue_maple_name(mut scene, mut app, flag)
+    finish(mut scene, mut app, 0, .Failed("Flag refused."))
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables[1].name == "LARCH" && config.variables[1].sensitive == !flag
+    finish(mut scene, mut app, 1, .Failed("Name refused."))
+    let failed = app.screen.form.variables[1].failed_fields
+    assert failed.sensitive == app.sent[0].ticket && failed.name == app.sent[1].ticket
+    assert app.screen.variable_sensitive(1) == !flag && speaks(scene, app, "name-1", "LARCH")
+    if flag {
+        submit_field(mut scene, mut app, "value-1", "plain-retry")
+        maple_request(app, 2, true, "LARCH", "plain-retry", "original-X")
+        return
+    }
+    app.screen.observe([maple_server(true, "external-Y")])
+    redraw(mut scene, mut app)
+    retained_flag(scene, app, "LARCH")
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 2, true)
+    finish(mut scene, mut app, 2, .Saved)
+    retained_flag(scene, app, "LARCH")
+    set_maple_flag(mut scene, mut app, 1)
+    maple_request(app, 3, true, "LARCH")
+}
+
+test "a rename queued before a Sensitive refusal keeps a later server value masked" {
+    for compact in [false, true] { refused_queued_name(false, compact) }
+}
+
+test "a rename queued before a refusal keeps Sensitive off on an empty row" {
+    for compact in [false, true] { refused_queued_name(true, compact) }
+}
+
+test "a queued rename refusal cannot revive a flag that the first save confirmed" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    queue_maple_name(mut scene, mut app, false)
+    finish(mut scene, mut app, 0, .Saved)
+    finish(mut scene, mut app, 1, .Failed("Name refused."))
+    let failed = app.screen.form.variables[1].failed_fields
+    assert failed.sensitive == NO_WRITE && failed.name == app.sent[1].ticket
+    app.screen.observe([maple_server(true, "external-Y")])
+    redraw(mut scene, mut app)
+    assert !app.screen.variable_sensitive(1) && speaks(scene, app, "value-1", "external-Y")
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 2, true, "LARCH")
+}
+
+test "a queued rename can confirm an earlier Sensitive refusal on an empty row" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    queue_maple_name(mut scene, mut app, false)
+    finish(mut scene, mut app, 0, .Failed("Flag refused."))
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.screen.variable_sensitive(1) && id_of(app, "variable-error").is_none()
+    assert !has_field_tickets(app.screen.form.variables[1].failed_fields)
+    let local = maple_server(true, "external-Y")
+    local.agent.lists.variables[1].name = "LARCH"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 2, true, "LARCH")
+}

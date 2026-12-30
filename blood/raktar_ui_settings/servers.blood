@@ -150,6 +150,7 @@ pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
             s.form.removed_arguments = current_removals(s.form.removed_arguments, profile.arguments, s.revision)
             s.form.removed_variables = current_removals(s.form.removed_variables, profile.variables, s.revision)
             reconcile_form(mut s, now)
+            release_finished_replacements(mut s)
             return
         }
     }

@@ -40,6 +40,59 @@ priv fn use_replacement(mut form: ProviderForm, i: u64) {
     form.relabel_saved = false
 }
 
+priv fn restore_refused_value(mut form: ProviderForm, i: u64, agent: Agent, profile: ProfileRevision) {
+    // A refused private input cannot become the draft for a later save.
+    let row = form.variables[i]
+    if row.failed_fields.value != NO_WRITE { return }
+    let .Some(at) = row_at(profile.variables, row.id) else {
+        form.lists.variables[i].value = ""
+        return
+    }
+    let stored = agent.lists.variables[at]
+    form.lists.variables[i].value = stored.value.clone()
+    form.lists.variables[i].redacted = stored.redacted
+    if stored.redacted { form.lists.variables[i].sensitive = true }
+}
+
+priv fn owns_replacement(s: Settings, ticket: u64, id: u64) -> bool {
+    for call in s.pending {
+        if call.ticket == ticket && call.kind is .Provider(save) { return save.private_rows.contains(id) }
+    }
+    for item in s.deferred {
+        if item.ticket == ticket { return item.edit.private_rows.contains(id) }
+    }
+    false
+}
+
+// A newer observation can discard a queued write or supersede its reply without applying it.
+priv fn release_finished_replacements(mut s: Settings) {
+    let previous = s.form.before_replacement
+    if previous != NO_WRITE && s.form.editing is .Some(.Value(i)) && i < s.form.variables.len() {
+        let row = s.form.variables[i]
+        if !owns_replacement(s, previous, row.id) {
+            s.form.before_replacement = NO_WRITE
+            s.form.before_reference = row.reference
+        }
+    }
+    let changed = false
+    for i in 0..s.form.variables.len() {
+        let row = s.form.variables[i]
+        if row.replacement == NO_WRITE || owns_replacement(s, row.replacement, row.id) { continue }
+        s.form.variables[i].replacement = NO_WRITE
+        if s.form.relabel == .Some(i) {
+            s.form.relabel = .None
+            s.form.relabel_saved = false
+        }
+        if row.ticket != row.replacement { continue }
+        s.form.variables[i].ticket = NO_WRITE
+        s.form.variables[i].field_tickets = row.failed_fields
+        s.form.variables[i].retrying = false
+        if row.failed_fields.value == NO_WRITE { s.form.lists.variables[i].value = "" }
+        changed = true
+    }
+    if changed && index_of(s, s.form.target) is .Some(index) { reconcile_form(mut s, index) }
+}
+
 priv fn finish_relabel<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
     let .Some(i) = s.form.relabel else { return false }
     if s.pointer.down || !s.focus.requested.is_empty() { return false }
@@ -50,6 +103,9 @@ priv fn finish_relabel<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) 
         s.form.variables[i].replacement = NO_WRITE
         s.form.lists.variables[i].value = ""
         s.form.lists.variables[i].redacted = true
+    } else if i < s.form.variables.len() && s.form.variables[i].refused &&
+        s.form.variables[i].replacement == NO_WRITE && index_of(s, s.form.target) is .Some(index) {
+        restore_refused_value(mut s.form, i, s.servers[index].agent, s.profiles[index])
     }
     s.form.relabel = .None
     s.form.relabel_saved = false

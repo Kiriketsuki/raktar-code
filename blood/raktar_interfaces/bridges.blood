@@ -4,6 +4,7 @@ priv const NET_DEVICES: str = "/sys/class/net"
 priv const LOWER_LINK: str = "lower_"
 priv const PORT_LIMIT: u64 = 4096
 
+@derive(Copy)
 priv enum PortLink { Bridge, Lower }
 
 priv fn link_name(name: str) -> bool {

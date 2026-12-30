@@ -181,7 +181,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 724 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 725 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

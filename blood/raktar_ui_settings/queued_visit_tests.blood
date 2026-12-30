@@ -53,7 +53,9 @@ priv fn returned_choice(path: ReturnPath, stored: bool, rename: bool, early: boo
     check_returned_choice(scene, app, id, name)
     assert app.screen.deferred.is_empty() && app.screen.pending.is_empty()
     let count = app.sent.len()
-    activate(mut scene, mut app, "enabled")
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    assert app.sent.len() == count + 1
     named_empty_request(app, count, name)
 }
 
@@ -203,5 +205,30 @@ test "a return projects the command, name and switch until each reply arrives" {
         return_to_scalars(.Page, saved)
         return_to_scalars(.Window, saved)
         return_to_scalars(.Environment, saved)
+    }
+}
+
+priv fn later_plain_choice(path: ReturnPath, stored: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    switch_first_plain(mut scene, mut app, stored, false)
+    submit_field(mut scene, mut app, "value-0", "chosen")
+    assert app.sent.len() == 1 && app.screen.deferred.len() == 2
+    revisit(mut scene, mut app, path)
+    plain_first_field(scene, app, "chosen")
+    assert !speaks(scene, app, "value-0", "first-private")
+    let flag = release_returned(mut scene, mut app, 0, true)
+    plain_first_field(scene, app, "chosen")
+    let text = release_returned(mut scene, mut app, flag, true)
+    first_plain_request(app, text, "chosen")
+    finish(mut scene, mut app, text, .Saved)
+    plain_first_field(scene, app, "chosen")
+}
+
+test "a later plain edit on return replaces the earlier masked field" {
+    for stored in [false, true] {
+        later_plain_choice(.Page, stored)
+        later_plain_choice(.Window, stored)
     }
 }

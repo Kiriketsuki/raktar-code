@@ -149,13 +149,13 @@ test "cached row layouts hit on scroll hover clock tick height resize and fold t
     let stats = DrawLayoutStats {}
     for _ in 0..6 { wheel_measured(mut scene, mut app, -90.0, mut stats) }
     for _ in 0..6 { wheel_measured(mut scene, mut app, 90.0, mut stats) }
+    wheel_measured(mut scene, mut app, -4_000.0, mut stats)
     let first = row(app, 0)
     let bubble = bounds(scene, first.child("body"))
     send_cached(mut scene, mut app, .Move { x: bubble.x + 4.0, y: bubble.y + 4.0 }, mut stats)
     app.src.timeline.now += 5_000
     refresh_measured(mut scene, mut app, mut stats)
     send_cached(mut scene, mut app, .Resize { width: 460.0, height: 640.0 }, mut stats)
-    wheel_measured(mut scene, mut app, -4_000.0, mut stats)
     let text_id = first.child("body").child("text")
     assert bounds(scene, text_id).h == 176.0
     click_cached(mut scene, mut app, first.child("more"), mut stats)
@@ -172,6 +172,7 @@ test "width resize invalidates cached layouts with exact geometry parity then hi
     let app = rich_window()?
     let init = DrawLayoutStats {}
     refresh_measured(mut scene, mut app, mut init)
+    wheel_measured(mut scene, mut app, -4_000.0, mut init)
     assert_cache_parity(mut scene, app.state)
     let wide_h = bounds(scene, row(app, 3).child("body").child("text")).h
     let before = app.state.layout_computes
@@ -205,6 +206,7 @@ test "streaming catalog relabel and windows change invalidate only affected rows
     app.src.timeline.items[4].body.streaming = .Some(true)
     let init = DrawLayoutStats {}
     refresh_measured(mut scene, mut app, mut init)
+    wheel_measured(mut scene, mut app, -4_000.0, mut init)
     assert_cache_parity(mut scene, app.state)
     let c1 = app.state.layout_computes
     let s1 = DrawLayoutStats {}
@@ -264,6 +266,7 @@ test "wrap toggle and horizontal pan invalidate only target row and keep indexed
     add_item(mut app.src, 4, "assistant", "Unrelated row two")?
     let init = DrawLayoutStats {}
     refresh_measured(mut scene, mut app, mut init)
+    wheel_measured(mut scene, mut app, -4_000.0, mut init)
     assert_cache_parity(mut scene, app.state)
     let row_id = app.state.rows[2].id.clone()
     let code_key = BlockKey { row: row_id.clone(), block: 0 }
@@ -377,12 +380,13 @@ test "large timeline redraws and scroll ticks avoid repeated row layout work" {
     let open_stats = DrawLayoutStats {}
     refresh_measured(mut scene, mut app, mut open_stats)
     assert app.state.rows.len() == 61 && app.state.layouts.len() == 60
-    assert open_stats.misses == 60 && open_stats.hits == 120 && app.state.layout_computes == 60
+    assert open_stats.misses == 0 && open_stats.hits > 0 && app.state.layout_computes == 60
     let scroll_base = app.state.layout_computes
     let scroll_stats = DrawLayoutStats {}
     for _ in 0..10 { wheel_measured(mut scene, mut app, -120.0, mut scroll_stats) }
     for _ in 0..10 { wheel_measured(mut scene, mut app, 120.0, mut scroll_stats) }
-    assert scroll_stats.misses == 0 && scroll_stats.hits == 1_260 && app.state.layout_computes == scroll_base
+    assert scroll_stats.misses == 0 && scroll_stats.hits > 0 && scroll_stats.hits < 900
+    assert app.state.layout_computes == scroll_base
     let stream_base = app.state.layout_computes
     let stream_stats = DrawLayoutStats {}
     for step in 0..10 {
@@ -394,6 +398,6 @@ test "large timeline redraws and scroll ticks avoid repeated row layout work" {
         refresh_measured(mut scene, mut app, mut stream_stats)
     }
     assert app.state.layout_computes == stream_base + 10
-    assert stream_stats.misses == 10 && stream_stats.hits >= 590
+    assert stream_stats.misses == 10 && stream_stats.hits > 0 && stream_stats.hits < 450
     assert_cache_parity(mut scene, app.state)
 }

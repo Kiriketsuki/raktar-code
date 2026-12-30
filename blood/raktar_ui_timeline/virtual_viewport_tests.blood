@@ -1,0 +1,343 @@
+namespace raktar_ui_timeline
+
+priv const VIRTUAL_CAPACITY: u64 = 4_000
+
+priv fn thumb_id() -> ui.Id { scroll_area(root()).child("track").child("thumb") }
+
+priv fn mounted_row_count(scene: ui.Scene<Message>, app: Window) -> u64 {
+    let count = 0u64
+    for entry in app.state.rows {
+        let target = if entry.record.kind is .Waiting(id) {
+            column().child("waiting-$id")
+        } else { column().child(entry.id) }
+        if scene.rect_of(target) is .Some(_) { count += 1u64 }
+    }
+    count
+}
+
+priv fn make_items_source(count: u64, mixed: bool) -> TimelineSource fails { std.json.Bad } {
+    let src = sample()
+    let seed = sample()
+    seed.timeline.items.push(std.json.decode(ITEM)?)
+    let base = seed.timeline.items[0]
+    let code = "let total = compute_step(first_arg, second_arg, third_arg, fourth_arg)"
+    let folded = ""
+    for _ in 0..20 { folded.push("Long folded user line\n") }
+    for i in 1..count + 1u64 {
+        let item = base.clone()
+        item.thread_id = "t"
+        item.item_id = "i$i"
+        item.ordinal = i
+        item.updated_at = i.to_i64() * 1_000
+        item.body.message_id = .Some("m$i")
+        item.body.streaming = .Some(false)
+        let is_user = i % 2u64 == 1u64
+        item.body.role = if is_user { .Some(.User) } else { .Some(.Assistant) }
+        let text = if !mixed {
+            "Message $i"
+        } else if is_user && i % 15u64 == 1u64 {
+            folded.clone()
+        } else if !is_user && i % 10u64 == 0u64 {
+            "Check [docs](https://item-$i.example)\n\n```rust title=mod_$i.rs\n$code\n```"
+        } else if !is_user && i % 6u64 == 0u64 {
+            "| Key | Value |\n| --- | --- |\n| Wide table entry for row $i | tail-$i |"
+        } else {
+            "Message $i with **emphasis** and `inline_$i` words."
+        }
+        item.body.text = .Some(move text)
+        src.timeline.items.push(move item)
+    }
+    src
+}
+
+priv fn assert_spacer_parity(heights: Vec<f32>, tops: Vec<f32>, total: f32, window: TimelineWindow) {
+    let n = heights.len()
+    assert window.start <= window.end && window.end <= n
+    assert window.total_height == total
+    if window.start == window.end {
+        assert window.above == 0.0 && window.below == total
+        return
+    }
+    let mounted = tops[window.end - 1u64] + heights[window.end - 1u64] - tops[window.start]
+    let sum = window.above +
+        (if window.start > 0 { PAD } else { 0.0 }) +
+        mounted +
+        (if window.end < n { PAD } else { 0.0 }) +
+        window.below
+    assert std.f32.abs(sum - total) <= 0.01
+    let first_y = if window.start > 0 { window.above + PAD } else { 0.0 }
+    assert std.f32.abs(first_y - tops[window.start]) <= 0.01
+}
+
+priv fn scroll_metrics(h: f32, offset: f32) -> raktar_ui_base.ScrollMetrics {
+    raktar_ui_base.ScrollMetrics { viewport: ui.Rect.new(0.0, 32.0, 500.0, h), offset }
+}
+
+test "variable height window slicing preserves exact spacer sums and bounds" {
+    assert slice_rows_window([], [], 0.0, PAD, 0.0, false, scroll_metrics(400.0, 0.0)) == TimelineWindow {}
+    let heights: Vec<f32> = []
+    let tops: Vec<f32> = []
+    let y = 0.0
+    for i in 0u64..200u64 {
+        if i > 0 { y += PAD }
+        let h = if i % 7u64 == 0 { 320.0 } else if i % 3u64 == 0 { 145.0 } else { 62.0 }
+        tops.push(y)
+        heights.push(h)
+        y += h
+    }
+    let zero = slice_rows_window(heights, tops, y, PAD, 0.0, false, scroll_metrics(0.0, 500.0))
+    assert zero.start == 0 && zero.end == 0 && zero.below == y
+    assert_spacer_parity(heights, tops, y, zero)
+    let tiny = slice_rows_window(heights, tops, y, PAD, 0.0, false, scroll_metrics(1.0, 0.0))
+    assert tiny.start == 0 && tiny.end > 0 && tiny.end <= 5
+    assert_spacer_parity(heights, tops, y, tiny)
+    let offsets: Vec<f32> = [-80.0, 0.0, 120.0, 1_200.0, 8_500.0, 16_000.0, y, y + 1_000.0]
+    for offset in offsets {
+        for rows_top in [PAD, PAD + ACTION_HEIGHT + PAD] {
+            let w = slice_rows_window(heights, tops, y, rows_top, 0.0, true, scroll_metrics(400.0, offset))
+            assert_spacer_parity(heights, tops, y, w)
+            assert w.end - w.start <= 12
+        }
+    }
+    let end = slice_rows_window(heights, tops, y, PAD, 0.0, false, scroll_metrics(400.0, y))
+    assert end.end == 200 && end.below == 0.0
+}
+
+test "variable height timeline keeps exact total extent and row coordinates across scrolls" {
+    let scene = ui.Scene.open<Message>(VIRTUAL_CAPACITY, 760.0, 460.0)
+    defer scene.close()
+    let app = Window { src: make_items_source(120, true)? }
+    refresh(mut scene, mut app)
+    assert app.state.memory.follow is .Following
+    assert app.state.metrics.offset == app.state.metrics.maximum()
+    let expected_content = history_top(app.state) + app.state.geometry.total + PAD
+    assert std.f32.abs(app.state.metrics.content - expected_content) <= 0.1
+    assert scene.rect_of(row(app, 0)) is .None
+    assert scene.rect_of(row(app, 119)).is_some()
+    let mounted_end = mounted_row_count(scene, app)
+    assert mounted_end > 0 && mounted_end <= 14
+    let mid_delta = -(app.state.metrics.maximum() * 0.5)
+    wheel(mut scene, mut app, mid_delta)
+    let vp = app.state.metrics.viewport
+    let base = history_top(app.state)
+    let checked = 0u64
+    for i in 0..app.state.rows.len() {
+        if scene.rect_of(row(app, i)) is .Some(rect) {
+            let want_y = vp.y + base + app.state.geometry.tops[i] - app.state.metrics.offset
+            assert std.f32.abs(rect.y - want_y) <= 0.5
+            checked += 1u64
+        }
+    }
+    assert checked > 0 && checked <= 16
+    wheel(mut scene, mut app, -100_000.0)
+    assert app.state.metrics.offset == 0.0
+    assert scene.rect_of(row(app, 0)).is_some()
+    assert scene.rect_of(row(app, 119)) is .None
+}
+
+test "virtualized timeline preserves streaming fast path resize disclosure and fold parity" {
+    let scene = ui.Scene.open<Message>(VIRTUAL_CAPACITY, 640.0, 460.0)
+    defer scene.close()
+    let src = make_items_source(80, true)?
+    src.timeline.runs.push(std.json.decode(RUN)?)
+    let last = src.timeline.items.len() - 1u64
+    src.timeline.items[last].status = .Running
+    src.timeline.items[last].body.role = .Some(.Assistant)
+    src.timeline.items[last].body.streaming = .Some(true)
+    src.timeline.items[last].body.text = .Some("Streaming start")
+    let app = Window { src: move src }
+    refresh(mut scene, mut app)
+    let fp0 = app.state.full_projections
+    let lc0 = app.state.layout_computes
+    for step in 0..8 {
+        stream_text(mut app.state, mut app.src, last, "i80", " chunk$step")
+        refresh(mut scene, mut app)
+    }
+    assert app.state.full_projections == fp0
+    assert app.state.stream_fast_hits == 8
+    assert app.state.layout_computes == lc0 + 8
+    assert app.state.metrics.offset == app.state.metrics.maximum()
+    assert mounted_row_count(scene, app) <= 14
+    wheel(mut scene, mut app, -100_000.0)
+    assert app.state.metrics.offset == 0.0
+    let first = row(app, 0)
+    let folded_text = first.child("body").child("text")
+    assert bounds(scene, folded_text).h == 176.0
+    let content_before = app.state.metrics.content
+    click(mut scene, mut app, first.child("more"))
+    assert bounds(scene, folded_text).h >= 352.0
+    assert app.state.metrics.content > content_before
+    wheel(mut scene, mut app, 220.0)
+    click(mut scene, mut app, first.child("more"))
+    assert bounds(scene, folded_text).h == 176.0
+    assert std.f32.abs(app.state.metrics.content - content_before) <= 0.5
+    let wide_content = app.state.metrics.content
+    send(mut scene, mut app, .Resize { width: 320.0, height: 460.0 })
+    assert app.state.metrics.content > wide_content
+    assert mounted_row_count(scene, app) <= 14
+    send(mut scene, mut app, .Resize { width: 640.0, height: 460.0 })
+    assert std.f32.abs(app.state.metrics.content - wide_content) <= 0.5
+}
+
+test "virtualized timeline preserves links tooltips wrap copy selection and focus parity" {
+    let scene = ui.Scene.open<Message>(VIRTUAL_CAPACITY, 520.0, 460.0)
+    defer scene.close()
+    let app = Window { src: make_items_source(100, true)? }
+    refresh(mut scene, mut app)
+    let target_idx = 49u64
+    let (row_top, _) = row_span(app.state, app.state.rows[target_idx].id) ?? (0.0, 0.0)
+    let delta = row_top - app.state.metrics.offset - 40.0
+    wheel(mut scene, mut app, delta)
+    let target = row(app, target_idx)
+    let link = target.child("body").child("text").child("block-0").child("line-0").child("link-1")
+    let link_box = bounds(scene, link)
+    send(mut scene, mut app, .Move { x: link_box.x + 3.0, y: link_box.y + 3.0 })
+    assert shows(scene, root(), "https://item-50.example")
+    click(mut scene, mut app, link)
+    assert app.sent.len() == 1 && app.sent[0] == .OpenWeb("https://item-50.example")
+    let code_block = target.child("body").child("text").child("block-1")
+    click(mut scene, mut app, code_block.child("tools").child("wrap"))
+    assert shows(scene, code_block, "Scroll right")
+    click(mut scene, mut app, code_block.child("tools").child("copy"))
+    assert app.sent.len() == 2 && app.sent[1] is .Copy { .. }
+    send(mut scene, mut app, .Focus { id: target.child("body") })
+    click(mut scene, mut app, target.child("actions").child("select"))
+    let field = raktar_ui_base.area_field(target.child("selection"))
+    assert scene.focused() == field
+    click(mut scene, mut app, target.child("actions").child("select"))
+    assert app.state.selection is .None
+    let offscreen_rev = app.state.rows[2].revision
+    ui.dispatch_with(mut scene, mut app, .Timeline(.Activate { revision: offscreen_rev, action: .Select }), draw, update)
+    settle(mut scene, mut app)
+    let revealed = raktar_ui_base.area_field(row(app, 2).child("selection"))
+    assert scene.focused() == revealed
+    click(mut scene, mut app, row(app, 2).child("actions").child("select"))
+    assert app.state.selection is .None
+    send(mut scene, mut app, .Focus { id: thumb_id() })
+    key(mut scene, mut app, .End)
+    assert app.state.metrics.offset == app.state.metrics.maximum()
+    assert scene.rect_of(row(app, 99)).is_some()
+    key(mut scene, mut app, .Home)
+    assert app.state.metrics.offset == 0.0
+    assert scene.rect_of(row(app, 0)).is_some()
+    send(mut scene, mut app, .Focus { id: row(app, 0).child("body") })
+    wheel(mut scene, mut app, 20_000.0)
+    assert scene.rect_of(row(app, 0)) is .None
+    assert scene.focused() == composer()
+}
+
+test "tiny zero viewports and dynamic list shrink preserve scroll clamping and empty state" {
+    let scene = ui.Scene.open<Message>(VIRTUAL_CAPACITY, 560.0, 460.0)
+    defer scene.close()
+    let app = Window { src: make_items_source(120, false)? }
+    refresh(mut scene, mut app)
+    let full_content = app.state.metrics.content
+    send(mut scene, mut app, .Resize { width: 560.0, height: 84.0 })
+    assert app.state.metrics.viewport.h == 20.0
+    assert std.f32.abs(app.state.metrics.content - full_content) <= 0.1
+    assert mounted_row_count(scene, app) <= 6
+    send(mut scene, mut app, .Resize { width: 560.0, height: 64.0 })
+    assert app.state.metrics.viewport.h == 0.0
+    assert std.f32.abs(app.state.metrics.content - full_content) <= 0.1
+    assert mounted_row_count(scene, app) == 0
+    send(mut scene, mut app, .Resize { width: 560.0, height: 460.0 })
+    assert mounted_row_count(scene, app) > 0 && mounted_row_count(scene, app) <= 14
+    app.src = make_items_source(8, false)?
+    refresh(mut scene, mut app)
+    assert app.state.rows.len() == 8
+    assert app.state.metrics.offset == app.state.metrics.maximum()
+    assert scene.rect_of(row(app, 7)).is_some()
+    app.src = sample()
+    refresh(mut scene, mut app)
+    assert app.state.rows.is_empty() && app.state.metrics.offset == 0.0
+    assert shows(scene, root(), "Send a message to start this thread.")
+}
+
+priv fn measure_timeline_nodes(width: f32, height: f32, count: u64, mixed: bool,
+    scroll_mode: str) -> (u64, u64) fails { std.json.Bad } {
+    let scene = ui.Scene.open<Message>(VIRTUAL_CAPACITY, width, height)
+    defer scene.close()
+    let app = Window { src: make_items_source(count, mixed)? }
+    refresh(mut scene, mut app)
+    if scroll_mode == "top" {
+        wheel(mut scene, mut app, -1_000_000.0)
+        assert app.state.metrics.offset == 0.0
+    } else if scroll_mode == "mid" {
+        wheel(mut scene, mut app, -(app.state.metrics.maximum() * 0.5))
+    }
+    (mounted_row_count(scene, app), scene.slab.v.decl.id.len())
+}
+
+test "virtualization bounds per frame mounted rows and UI node counts on large timelines" {
+    let (r1, n1) = measure_timeline_nodes(760.0, 460.0, 2, false, "end")?
+    let (r2, n2) = measure_timeline_nodes(760.0, 460.0, 4, false, "end")?
+    assert r1 == 2 && r2 == 4
+    let nodes_per_pair = n2 - n1
+    assert nodes_per_pair >= 14
+    let (rows_50, nodes_50) = measure_timeline_nodes(760.0, 460.0, 50, false, "end")?
+    let (rows_200, nodes_200) = measure_timeline_nodes(760.0, 460.0, 200, false, "end")?
+    let (rows_500, nodes_500) = measure_timeline_nodes(760.0, 460.0, 500, false, "end")?
+    let (rows_500_top, nodes_500_top) = measure_timeline_nodes(760.0, 460.0, 500, false, "top")?
+    let (rows_500_mid, nodes_500_mid) = measure_timeline_nodes(760.0, 460.0, 500, false, "mid")?
+    let (rows_mixed_200, nodes_mixed_200) = measure_timeline_nodes(760.0, 460.0, 200, true, "mid")?
+    let (rows_narrow_200, nodes_narrow_200) = measure_timeline_nodes(360.0, 320.0, 200, false, "mid")?
+    assert rows_50 <= 12 && rows_200 <= 12 && rows_500 <= 12
+    assert rows_500 == rows_50 && rows_200 == rows_50
+    assert nodes_500 == nodes_50 && nodes_200 == nodes_50
+    assert rows_500_top <= 12 && rows_500_mid <= 14
+    assert rows_mixed_200 <= 14 && rows_narrow_200 <= 12
+    let unvirtualized_500 = 250u64 * nodes_per_pair
+    assert nodes_500 * 10u64 < unvirtualized_500
+    assert nodes_500_mid * 10u64 < unvirtualized_500
+    assert nodes_500_top * 10u64 < unvirtualized_500
+    assert nodes_mixed_200 < 400
+    assert nodes_narrow_200 < 200
+}
+
+test "disclosure toggle and large page prepend preserve anchor stability on virtualized timelines" {
+    let scene = ui.Scene.open<Message>(VIRTUAL_CAPACITY, 560.0, 460.0)
+    defer scene.close()
+    let src = make_items_source(60, false)?
+    for i in 0..src.timeline.items.len() { src.timeline.items[i].ordinal += 100u64 }
+    src.timeline.runs.push(std.json.decode(RUN)?)
+    add_item(mut src, 161, "reasoning", "Thought heading\n\nParagraph one\n\nParagraph two")?
+    src.timeline.items[60].status = .Running
+    src.older = .Some("page-2")
+    let app = Window { src: move src }
+    refresh(mut scene, mut app)
+    let thought_idx = app.state.rows.len() - 1u64
+    let thought = row(app, thought_idx)
+    let before_toggle = app.state.metrics.content
+    click(mut scene, mut app, thought.child("control").child("toggle"))
+    assert app.state.rows[thought_idx].open
+    assert app.state.metrics.content > before_toggle
+    assert app.state.metrics.offset == app.state.metrics.maximum()
+    click(mut scene, mut app, thought.child("control").child("toggle"))
+    assert !app.state.rows[thought_idx].open
+    assert std.f32.abs(app.state.metrics.content - before_toggle) <= 0.5
+    wheel(mut scene, mut app, -1_000_000.0)
+    assert app.state.metrics.offset == 0.0
+    assert app.sent.len() == 1 && app.sent[0] is .LoadHistory { token: "page-2", .. }
+    let anchor_id = app.state.rows[0].id.clone()
+    let before_y = bounds(scene, column().child(anchor_id)).y
+    let older = sample()
+    let seed = sample()
+    seed.timeline.items.push(std.json.decode(ITEM)?)
+    let base = seed.timeline.items[0]
+    for i in 1u64..41u64 {
+        let item = base.clone()
+        item.thread_id = "t"
+        item.run_id = .Some("r0")
+        item.item_id = "old-$i"
+        item.ordinal = i
+        item.body.message_id = .Some("old-m$i")
+        item.body.role = .Some(.User)
+        item.body.streaming = .Some(false)
+        item.body.text = .Some("Older message $i\nSecond line")
+        older.timeline.items.push(move item)
+    }
+    assert app.state.prepend(mut app.src, older.timeline, "page-2", 0, .None)
+    refresh(mut scene, mut app)
+    assert std.f32.abs(bounds(scene, column().child(anchor_id)).y - before_y) <= 0.5
+    assert mounted_row_count(scene, app) <= 14
+}

@@ -258,15 +258,26 @@ priv fn row_layout_room(state: Timeline, row: Row, width: f32, user_width: f32) 
 
 priv fn sync_layouts<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, root: ui.Id) {
     let .Some(column) = scene.rect_of(folder(root)) else { return }
-    if !state.rows.any({ row => !row.document.blocks.is_empty() }) { return }
     let col_w = ui.nonneg_f32(column.w).to_u64()
+    let col_w_bits = std.f32.to_bits(ui.nonneg_f32(column.w))
+    if !state.rows.any({ row => !row.document.blocks.is_empty() }) {
+        state.layout_sync_valid = true
+        state.layout_sync_rev = state.geometry_rev
+        state.layout_sync_w_bits = col_w_bits
+        state.layout_sync_font_sig = 0
+        return
+    }
+    let sig = font_signature(mut scene.slab.v)
+    if state.layout_sync_valid && state.layout_sync_rev == state.geometry_rev &&
+        state.layout_sync_w_bits == col_w_bits && state.layout_sync_font_sig == sig {
+        return
+    }
     let dims = raktar_view.timeline_layout(
         raktar_view.TIMELINE_NARROW_WIDTH,
         col_w.saturating_add(2 * raktar_view.TIMELINE_MARGIN),
     )
     let width = dims.width.to_f32()
     let user_width = dims.user_width.to_f32()
-    let sig = font_signature(mut scene.slab.v)
     for i in 0..state.rows.len() {
         let row = state.rows[i]
         let .Some(room) = row_layout_room(state, row, width, user_width) else { continue }
@@ -277,4 +288,8 @@ priv fn sync_layouts<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, root: u
         state.layout_computes = state.layout_computes.wrapping_add(1)
         state.layouts.insert(move id, CachedLayout { key, layout: move computed })
     }
+    state.layout_sync_valid = true
+    state.layout_sync_rev = state.geometry_rev
+    state.layout_sync_w_bits = col_w_bits
+    state.layout_sync_font_sig = sig
 }

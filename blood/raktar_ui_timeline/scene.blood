@@ -73,7 +73,10 @@ priv fn rows<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, paint: Pai
     if state.rows.is_empty() && !state.active {
         label(mut v, "empty", "Send a message to start this thread.", paint.p.muted)
     }
-    for row in state.rows {
+    let window = visible_window(state)
+    if window.above > 0.0 { v.spacer("above", .Fill, .Fixed(window.above)) }
+    for i in window.start..window.end {
+        let row = state.rows[i]
         if row.record.kind is .Waiting(id) {
             request(mut v, id, paint.width)
             continue
@@ -87,6 +90,7 @@ priv fn rows<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, paint: Pai
             }
         }
     }
+    if window.below > 0.0 { v.spacer("below", .Fill, .Fixed(window.below)) }
     if state.sync_visible.is_some() { label(mut v, "sync", "Syncing this thread", paint.p.muted) }
 }
 

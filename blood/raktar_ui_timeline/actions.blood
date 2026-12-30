@@ -67,11 +67,13 @@ pub fn Timeline.copy_selection(state: Timeline, id: str, start: u64, end: u64) -
 priv fn select_text(mut state: Timeline, row: Row) {
     if state.selection is .Some(old) && old.id == row.id {
         state.selection = .None
+        state.geometry_rev = serial(mut state)
         return
     }
     let area = raktar_ui_base.TextArea.new(row.document.plain())
     area.read_only = true
     state.selection = .Some(Selection { id: row.id.clone(), revision: row.revision, area })
+    state.geometry_rev = serial(mut state)
 }
 
 priv fn selection_input(mut state: Timeline, revision: u64, spec: raktar_ui_base.AreaSpec,
@@ -80,6 +82,7 @@ priv fn selection_input(mut state: Timeline, revision: u64, spec: raktar_ui_base
     if selection.revision != revision { return .None }
     if input.kind is .Key { key: .Escape, .. } {
         state.selection = .None
+        state.geometry_rev = serial(mut state)
         return .None
     }
     let outcome = selection.area.input(input, spec)
@@ -94,6 +97,7 @@ priv fn bump_row_state(mut state: Timeline, row: str) {
     let next = serial(mut state)
     state.layout_state_rev.insert(row.clone(), next)
     let _ = state.layouts.remove(row)
+    state.geometry_rev = next
 }
 
 priv fn set_pan(mut state: Timeline, key: BlockKey, offset: f32) {
@@ -119,7 +123,10 @@ priv fn activate(mut state: Timeline, src: TimelineSource, row: Row, action: Act
     match action {
         .Toggle => state.toggle(src, row.record.toggle.clone()?),
         .Sender => state.toggle_sender(src, row.id),
-        .More => switch_id(mut state.expanded, row.id),
+        .More => {
+            switch_id(mut state.expanded, row.id)
+            state.geometry_rev = serial(mut state)
+        },
         .Select => select_text(mut state, row),
         .Jump => return row.jump.clone(),
         .Diff(i) => {

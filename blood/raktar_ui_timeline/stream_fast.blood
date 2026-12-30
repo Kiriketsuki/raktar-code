@@ -80,6 +80,10 @@ priv fn update_work_time_rows(mut state: Timeline, now: i64) -> bool {
             state.rows[idx].label = label.clone()
             state.rows[idx].speech = move label
             state.rows[idx].revision = serial(mut state)
+            if !state.measured_heights.is_empty() {
+                let _ = state.measured_heights.remove(state.rows[idx].id)
+            }
+            state.geometry_rev = serial(mut state)
             if state.selection is .Some(active) && active.revision == old_rev { state.selection = .None }
         }
         i += 1
@@ -236,6 +240,7 @@ priv fn prune_single_row_state(mut state: Timeline, row_id: str, next: Row) {
         state.pans.retain(|key, _| key.row != row_id || key.block < blocks_len)
     }
     if !state.layouts.is_empty() { let _ = state.layouts.remove(row_id) }
+    if !state.measured_heights.is_empty() { let _ = state.measured_heights.remove(row_id) }
 }
 
 priv fn append_guard_text(mut state: Timeline, item_index: u64, delta: str) {
@@ -300,6 +305,7 @@ priv fn try_stream_fast_path(mut state: Timeline, src: TimelineSource, item_inde
         if state.selection is .Some(active) && active.revision == old_rev { state.selection = .None }
         prune_single_row_state(mut state, row_id, next)
         state.rows[row_index] = move next
+        state.geometry_rev = serial(mut state)
     }
     state.markdown_parses = state.markdown_parses.wrapping_add(result.parses)
     append_guard_text(mut state, item_index, delta)

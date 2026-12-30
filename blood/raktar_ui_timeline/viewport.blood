@@ -1,0 +1,405 @@
+namespace raktar_ui_timeline
+
+priv const OVERSCAN_PX: f32 = 160.0
+priv const BADGE_HEIGHT: f32 = 24.0
+priv const WAITING_HEIGHT: f32 = ACTION_HEIGHT
+priv const ESTIMATED_ROW_HEIGHT: f32 = 80.0
+priv const HEIGHT_EPSILON: f32 = 0.05
+priv const LABEL_LINE_SCALE: f32 = 1.4
+priv const MIN_ROW_HEIGHT: f32 = 1.0
+
+@derive(Copy, Eq)
+priv struct TimelineWindow {
+    start: u64 = 0,
+    end: u64 = 0,
+    above: f32 = 0.0,
+    below: f32 = 0.0,
+    total_height: f32 = 0.0,
+}
+
+@derive(Copy, Eq)
+priv struct RowHeightKey {
+    revision: u64 = 0,
+    col_w_bits: u32 = 0,
+    state_rev: u64 = 0,
+    font_sig: u64 = 0,
+    expanded: bool = false,
+    selected: bool = false,
+    selection_rev: u64 = 0,
+}
+
+@derive(Copy)
+priv struct MeasuredHeight {
+    key: RowHeightKey,
+    height: f32,
+}
+
+priv struct RowGeometry {
+    col_w_bits: u32 = 0,
+    font_sig: u64 = 0,
+    rev: u64 = 0,
+    failed_history_h: f32 = 0.0,
+    heights: Vec<f32> = [],
+    tops: Vec<f32> = [],
+    total: f32 = 0.0,
+    valid: bool = false,
+}
+
+priv fn history_top(state: Timeline) -> f32 {
+    match state.history {
+        .Hidden => PAD,
+        .Ready { .. } | .Loading { .. } => PAD + ACTION_HEIGHT + PAD,
+        .Failed { .. } => {
+            if state.geometry.failed_history_h > 0.0 {
+                PAD + state.geometry.failed_history_h + PAD
+            } else {
+                PAD + LINE_HEIGHT + PAD + ACTION_HEIGHT + PAD
+            }
+        },
+    }
+}
+
+priv fn find_first_visible(heights: Vec<f32>, tops: Vec<f32>, band_top: f32) -> u64 {
+    let lo = 0u64
+    let hi = heights.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if tops[mid] + heights[mid] <= band_top { lo = mid + 1u64 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn find_end_visible(tops: Vec<f32>, start: u64, band_bottom: f32) -> u64 {
+    let lo = start
+    let hi = tops.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if tops[mid] < band_bottom { lo = mid + 1u64 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn slice_rows_window(heights: Vec<f32>, tops: Vec<f32>, total: f32, rows_top: f32,
+    tail: f32, has_sync: bool, metrics: raktar_ui_base.ScrollMetrics) -> TimelineWindow {
+    let n = heights.len()
+    if n == 0 || total <= 0.0 { return TimelineWindow {} }
+    let viewport_h = ui.nonneg_f32(metrics.viewport.h)
+    if viewport_h <= 0.0 { return TimelineWindow { below: total, total_height: total } }
+    let sync_h = if has_sync { LINE_HEIGHT + PAD } else { 0.0 }
+    let max_content = rows_top + total + sync_h + PAD + ui.nonneg_f32(tail)
+    let max_offset = ui.nonneg_f32(max_content - viewport_h)
+    let offset = std.f32.clamp(metrics.offset, 0.0, max_offset)
+    let band_top = offset - rows_top - OVERSCAN_PX
+    let band_bottom = offset + viewport_h - rows_top + OVERSCAN_PX
+    if band_bottom <= 0.0 || band_top >= total {
+        return TimelineWindow { below: total, total_height: total }
+    }
+    let start = find_first_visible(heights, tops, band_top)
+    let end = find_end_visible(tops, start, band_bottom)
+    if start >= end { return TimelineWindow { below: total, total_height: total } }
+    let above = if start == 0 { 0.0 } else { ui.nonneg_f32(tops[start] - PAD) }
+    let below = if end == n { 0.0 } else { ui.nonneg_f32(total - tops[end]) }
+    TimelineWindow { start, end, above, below, total_height: total }
+}
+
+priv fn fallback_row_height(state: Timeline, row: Row) -> f32 {
+    if state.measured_heights.get_view_str(row.id) is .Some(measured) && measured.height > 0.0 {
+        return std.f32.max(MIN_ROW_HEIGHT, measured.height)
+    }
+    if state.layouts.get_view_str(row.id) is .Some(cached) {
+        let h = cached.layout.height
+        if row.record.kind is .Message(message) {
+            let user = message.role is .User && message.agent is .None
+            let folds = user && h >= raktar_view.MESSAGE_FOLD_HEIGHT.to_f32()
+            let shown = if folds && !state.expanded.contains_str(row.id) {
+                raktar_view.MESSAGE_PREVIEW_HEIGHT.to_f32()
+            } else { h }
+            let extra = HEADING_SIZE + ACTION_HEIGHT + 2.0 * GAP +
+                (if user { 2.0 * PAD } else { 0.0 }) +
+                (if folds { ACTION_HEIGHT + GAP } else { 0.0 })
+            return std.f32.max(MIN_ROW_HEIGHT, shown + extra)
+        }
+        return std.f32.max(MIN_ROW_HEIGHT, h + ACTION_HEIGHT + GAP)
+    }
+    ESTIMATED_ROW_HEIGHT
+}
+
+priv fn fallback_window(state: Timeline) -> TimelineWindow {
+    let heights: Vec<f32> = []
+    let tops: Vec<f32> = []
+    let y = 0.0
+    for i in 0..state.rows.len() {
+        if i > 0 { y += PAD }
+        let h = fallback_row_height(state, state.rows[i])
+        tops.push(y)
+        heights.push(h)
+        y += h
+    }
+    slice_rows_window(heights, tops, y, history_top(state), state.view.tail,
+        state.sync_visible.is_some(), state.metrics)
+}
+
+priv fn visible_window(state: Timeline) -> TimelineWindow {
+    if state.rows.is_empty() { return TimelineWindow {} }
+    if state.geometry.valid && state.geometry.heights.len() == state.rows.len() {
+        return slice_rows_window(state.geometry.heights, state.geometry.tops,
+            state.geometry.total, history_top(state), state.view.tail,
+            state.sync_visible.is_some(), state.metrics)
+    }
+    if state.metrics.viewport.h <= 0.0 { return TimelineWindow {} }
+    fallback_window(state)
+}
+
+priv fn row_span(state: Timeline, id: str) -> Option<(f32, f32)> {
+    if !state.geometry.valid || state.geometry.heights.len() != state.rows.len() { return .None }
+    let base = history_top(state)
+    for i in 0..state.rows.len() {
+        if state.rows[i].id != id { continue }
+        let top = base + state.geometry.tops[i]
+        return .Some((top, top + state.geometry.heights[i]))
+    }
+    .None
+}
+
+priv fn row_height_key(state: Timeline, row: Row, col_w_bits: u32, font_sig: u64) -> RowHeightKey {
+    let state_rev = if state.layout_state_rev.is_empty() { 0u64 }
+        else { state.layout_state_rev.lookup_str(row.id) ?? 0u64 }
+    let expanded = !state.expanded.is_empty() && state.expanded.contains_str(row.id)
+    let (selected, selection_rev) = if state.selection is .Some(sel) && sel.revision == row.revision {
+        (true, sel.area.target().revision)
+    } else { (false, 0u64) }
+    RowHeightKey {
+        revision: row.revision, col_w_bits, state_rev, font_sig,
+        expanded, selected, selection_rev,
+    }
+}
+
+priv fn add_child_height(mut total: f32, mut count: u64, height: f32) {
+    if count > 0 { total += GAP }
+    total += height
+    count += 1u64
+}
+
+priv fn estimate_label_height<Msg>(mut v: ui.View<Msg>, text: str, width: f32,
+    size: raktar_ui_base.TypeSize) -> f32 {
+    let font = raktar_ui_base.font(size)
+    let pitch = std.f32.max(16.0, font.effective_pt() * LABEL_LINE_SCALE)
+    if text.is_empty() || width <= 0.0 { return pitch }
+    let layout = BlockLayout { room: width }
+    let line = Line {}
+    let style = Marks { code: size is .Code }
+    flow(mut v, mut layout, mut line, Span { text: "", style }, text, .Paragraph)
+    new_line(mut layout, mut line)
+    std.num.max(1u64, layout.lines.len()).to_f32() * pitch
+}
+
+priv fn selection_height<Msg>(mut v: ui.View<Msg>, selection: Selection, width: f32) -> f32 {
+    let advance = std.f32.max(1.0, v.measure_text("M", raktar_ui_base.font(.Code)))
+    let spec = raktar_ui_base.AreaSpec { width, advance, line_height: LINE_HEIGHT, mode: .Selectable }
+    let lines = spec.lines(selection.area.display()).len()
+    let row_h = std.f32.max(raktar_ui_base.font(.Code).effective_pt(), LINE_HEIGHT)
+    row_h * std.num.max(1u64, lines).to_f32() + 2.0 * raktar_ui_base.SPACE_SMALL
+}
+
+priv fn message_body_height<Msg>(mut v: ui.View<Msg>, state: Timeline, row: Row, user: bool,
+    width: f32, user_width: f32, sig: u64, mut total: f32, mut count: u64) {
+    let span = if user { user_width } else { width }
+    let inset = if user { PAD } else { 0.0 }
+    let room = ui.nonneg_f32(span - 2.0 * inset)
+    let doc_h = if row.document.blocks.is_empty() { 0.0 } else {
+        let key = layout_key(state, row, room, sig)
+        if state.layouts.get_view_str(row.id) is .Some(cached) && cached.key == key {
+            cached.layout.height
+        } else { layout_document(mut v, state, row, room).height }
+    }
+    let folds = user && doc_h >= raktar_view.MESSAGE_FOLD_HEIGHT.to_f32()
+    let closed = folds && !state.expanded.contains_str(row.id)
+    let text_h = if closed { raktar_view.MESSAGE_PREVIEW_HEIGHT.to_f32() } else { doc_h }
+    add_child_height(mut total, mut count, text_h + 2.0 * inset)
+    if folds { add_child_height(mut total, mut count, ACTION_HEIGHT) }
+}
+
+priv fn message_row_height<Msg>(mut v: ui.View<Msg>, state: Timeline, row: Row,
+    message: raktar_view.MessageRow, width: f32, user_width: f32, sig: u64) -> f32 {
+    let total = 0.0
+    let count = 0u64
+    add_child_height(mut total, mut count, HEADING_SIZE)
+    if message.agent.is_some() {
+        add_child_height(mut total, mut count, ACTION_HEIGHT)
+        if !row.open {
+            if !row.mark.is_empty() { add_child_height(mut total, mut count, BADGE_HEIGHT) }
+            return total
+        }
+        if row.jump.is_some() { add_child_height(mut total, mut count, ACTION_HEIGHT) }
+    }
+    let user = message.role is .User && message.agent is .None
+    if message.empty_response {
+        add_child_height(mut total, mut count, estimate_label_height(mut v, row.label, width, .Body))
+    } else if state.selection is .Some(sel) && sel.revision == row.revision {
+        add_child_height(mut total, mut count, selection_height(mut v, sel, width))
+    } else {
+        message_body_height(mut v, state, row, user, width, user_width, sig, mut total, mut count)
+    }
+    if !row.mark.is_empty() { add_child_height(mut total, mut count, BADGE_HEIGHT) }
+    if state.key.is_some() && !(row.time.is_empty() && row.copy is .None && row.document.blocks.is_empty()) {
+        add_child_height(mut total, mut count, ACTION_HEIGHT)
+    }
+    total
+}
+
+priv fn activity_toggle_height<Msg>(mut v: ui.View<Msg>, row: Row, width: f32) -> f32 {
+    let arrow = if row.open { "▾" } else { "▸" }
+    let prefix = if row.icon.is_empty() { arrow.clone() } else { "$arrow ${row.icon}" }
+    let shown = if row.jump.is_some() { "Details" } else { row.label.clone() }
+    let layout = BlockLayout { room: width }
+    let line = Line {}
+    let title = Span { text: "$prefix $shown" }
+    flow(mut v, mut layout, mut line, title, title.text, .Paragraph)
+    new_line(mut layout, mut line)
+    std.f32.max(ACTION_HEIGHT, layout.lines.len().to_f32() * LINE_HEIGHT)
+}
+
+priv fn activity_row_height<Msg>(mut v: ui.View<Msg>, state: Timeline, row: Row, width: f32, sig: u64) -> f32 {
+    let total = 0.0
+    let count = 0u64
+    if row.record.toggle.is_some() {
+        add_child_height(mut total, mut count, activity_toggle_height(mut v, row, width))
+    } else {
+        add_child_height(mut total, mut count, estimate_label_height(mut v, row.label, width, .Body))
+    }
+    if !row.mark.is_empty() { add_child_height(mut total, mut count, BADGE_HEIGHT) }
+    if row.jump.is_some() { add_child_height(mut total, mut count, ACTION_HEIGHT) }
+    for i in 0..row.details.len() {
+        add_child_height(mut total, mut count, estimate_label_height(mut v, row.details[i], width, .Code))
+    }
+    if !row.document.blocks.is_empty() {
+        let key = layout_key(state, row, width, sig)
+        let (doc_h, blocks) = if state.layouts.get_view_str(row.id) is .Some(cached) && cached.key == key {
+            (cached.layout.height, cached.layout.blocks.len())
+        } else {
+            let layout = layout_document(mut v, state, row, width)
+            (layout.height, layout.blocks.len())
+        }
+        if blocks > 0 {
+            let children = 2u64 * blocks - 1u64
+            if count > 0 { total += GAP }
+            total += doc_h + (children - 1u64).to_f32() * GAP
+            count += children
+        }
+    }
+    for i in 0..row.files.len() {
+        let lines = diff_lines(mut v, row.files[i].name, width).len()
+        add_child_height(mut total, mut count, LINE_HEIGHT * lines.to_f32())
+    }
+    total
+}
+
+priv fn compute_row_height<Msg>(mut v: ui.View<Msg>, state: Timeline, row: Row,
+    width: f32, user_width: f32, col_w_bits: u32, sig: u64) -> f32 {
+    let key = row_height_key(state, row, col_w_bits, sig)
+    if state.measured_heights.get_view_str(row.id) is .Some(measured) && measured.key == key {
+        return std.f32.max(MIN_ROW_HEIGHT, measured.height)
+    }
+    let h = match row.record.kind {
+        .Waiting(_) => WAITING_HEIGHT,
+        .Message(message) => message_row_height(mut v, state, row, message, width, user_width, sig),
+        _ => activity_row_height(mut v, state, row, width, sig),
+    }
+    std.f32.max(MIN_ROW_HEIGHT, h)
+}
+
+priv fn measure_failed_history<Msg>(scene: ui.Scene<Msg>, root: ui.Id, history: raktar_view.HistoryState) -> f32 {
+    if !(history is .Failed { .. }) { return 0.0 }
+    let .Some(col) = scene.rect_of(folder(root)) else { return 0.0 }
+    let .Some(btn) = scene.rect_of(folder(root).child("older")) else { return 0.0 }
+    ui.nonneg_f32(btn.bottom() - col.y)
+}
+
+priv fn record_measured_heights<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id,
+    drawn: TimelineWindow, col_w_bits: u32, sig: u64) -> bool {
+    let drifted = false
+    let same_len = state.geometry.valid && state.geometry.heights.len() == state.rows.len()
+    for i in drawn.start..drawn.end {
+        if i >= state.rows.len() { break }
+        let row = state.rows[i]
+        let target = if row.record.kind is .Waiting(id) {
+            folder(root).child("waiting-$id")
+        } else { folder(root).child(row.id) }
+        let .Some(rect) = scene.rect_of(target) else { continue }
+        if rect.h <= 0.0 { continue }
+        let key = row_height_key(state, row, col_w_bits, sig)
+        let h = std.f32.max(MIN_ROW_HEIGHT, rect.h)
+        state.measured_heights.insert(row.id.clone(), MeasuredHeight { key, height: h })
+        if same_len && std.f32.abs(state.geometry.heights[i] - h) > HEIGHT_EPSILON { drifted = true }
+    }
+    drifted
+}
+
+priv fn geometry_ready<Msg>(state: Timeline, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    if state.rows.is_empty() { return true }
+    let .Some(column) = scene.rect_of(folder(root)) else { return true }
+    let live_vp = scene.rect_of(scroll_area(root).child("viewport")).unwrap_or(ui.Rect.zero())
+    if state.metrics.viewport.h <= 0.0 && live_vp.h > 0.0 { return false }
+    if !state.geometry.valid || state.geometry.rev != state.geometry_rev { return false }
+    if state.geometry.heights.len() != state.rows.len() { return false }
+    let col_w_bits = std.f32.to_bits(ui.nonneg_f32(column.w))
+    if state.geometry.col_w_bits != col_w_bits { return false }
+    let sig = if state.rows.any({ row => !row.document.blocks.is_empty() }) {
+        font_signature(mut scene.slab.v)
+    } else { 0u64 }
+    state.geometry.font_sig == sig
+}
+
+priv fn rebuild_geometry<Msg>(mut state: Timeline, mut v: ui.View<Msg>,
+    col_w: u64, col_w_bits: u32, sig: u64, failed_h: f32) -> f32 {
+    let dims = raktar_view.timeline_layout(
+        raktar_view.TIMELINE_NARROW_WIDTH,
+        col_w.saturating_add(2 * raktar_view.TIMELINE_MARGIN),
+    )
+    let width = dims.width.to_f32()
+    let user_width = dims.user_width.to_f32()
+    let heights: Vec<f32> = []
+    let tops: Vec<f32> = []
+    let y = 0.0
+    for i in 0..state.rows.len() {
+        if i > 0 { y += PAD }
+        let h = compute_row_height(mut v, state, state.rows[i], width, user_width, col_w_bits, sig)
+        tops.push(y)
+        heights.push(h)
+        y += h
+    }
+    state.geometry = RowGeometry {
+        col_w_bits, font_sig: sig, rev: state.geometry_rev,
+        failed_history_h: failed_h, heights: move heights, tops: move tops, total: y, valid: true,
+    }
+    y
+}
+
+priv fn sync_geometry<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, root: ui.Id,
+    drawn: TimelineWindow) -> bool {
+    if state.rows.is_empty() {
+        let had = state.geometry.valid || !state.geometry.heights.is_empty()
+        state.geometry = RowGeometry {}
+        return had
+    }
+    let .Some(column) = scene.rect_of(folder(root)) else { return false }
+    let col_w = ui.nonneg_f32(column.w).to_u64()
+    let col_w_bits = std.f32.to_bits(ui.nonneg_f32(column.w))
+    let sig = if state.rows.any({ row => !row.document.blocks.is_empty() }) {
+        font_signature(mut scene.slab.v)
+    } else { 0u64 }
+    let failed_h = measure_failed_history(scene, root, state.history)
+    let failed_changed = std.f32.abs(failed_h - state.geometry.failed_history_h) > HEIGHT_EPSILON
+    let drifted = record_measured_heights(mut state, scene, root, drawn, col_w_bits, sig)
+    let clean = state.geometry.valid && state.geometry.rev == state.geometry_rev &&
+        state.geometry.col_w_bits == col_w_bits && state.geometry.font_sig == sig &&
+        state.geometry.heights.len() == state.rows.len() && !drifted
+    if clean {
+        if failed_changed { state.geometry.failed_history_h = failed_h }
+        return failed_changed
+    }
+    let old_total = state.geometry.total
+    let was_valid = state.geometry.valid
+    let total = rebuild_geometry(mut state, mut scene.slab.v, col_w, col_w_bits, sig, failed_h)
+    !was_valid || drifted || failed_changed || std.f32.abs(old_total - total) > HEIGHT_EPSILON
+}

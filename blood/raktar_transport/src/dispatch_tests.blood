@@ -59,8 +59,8 @@ test "a refused upgrade returns its bounded HTTP body with each byte charged onc
                 let server = accepted_client(listener)?.plain()?
                 defer server.close()
                 assert server.read_request(test_deadline())?.target() == "/v1/socket"
-                server.socket.write_all(REFUSAL_HEAD, test_deadline())?
-                if !too_large { server.socket.write_all("body", test_deadline())? }
+                channel_write(mut server.socket, REFUSAL_HEAD, test_deadline())?
+                if !too_large { channel_write(mut server.socket, "body", test_deadline())? }
             }
         }
     }
@@ -90,7 +90,7 @@ test "a rejected secure upgrade retains a chunked error without losing host veri
             assert server.is_tls() && request.target() == "/v1/socket"
             assert request.header("Host") == .Some("$HOST:$port")
             let head = "HTTP/1.1 401 Unauthorized\r\nTransfer-Encoding: chunked\r\n\r\n"
-            server.socket.write_all("${head}2\r\nbo\r\n2\r\ndy\r\n0\r\n\r\n", test_deadline())?
+            channel_write(mut server.socket, "${head}2\r\nbo\r\n2\r\ndy\r\n0\r\n\r\n", test_deadline())?
         }
     }
 }
@@ -156,7 +156,7 @@ test "a checked upgrade refuses an invalid accept key even after the 101 prefix"
             defer server.close()
             let _ = server.read_request(test_deadline())?
             let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-            server.socket.write_all("${head}Sec-WebSocket-Accept: wrong\r\n\r\n", test_deadline())?
+            channel_write(mut server.socket, "${head}Sec-WebSocket-Accept: wrong\r\n\r\n", test_deadline())?
         }
     }
 }

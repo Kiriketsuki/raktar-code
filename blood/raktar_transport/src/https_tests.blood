@@ -34,7 +34,7 @@ priv fn https_exchange(listener: Listener, identity: TlsServer, root: Vec<u8>, m
             wait_for_client(listener)?
             let peer = accepted_client(listener)?
             let server = peer.secure(identity, test_deadline())?
-            assert server.is_tls() && server.socket.alpn() == .Some(HTTP_11)
+            assert server.is_tls() && channel_alpn(server.socket) == .Some(HTTP_11)
             serve_fixture(move server, .Exact)?
         }
     }

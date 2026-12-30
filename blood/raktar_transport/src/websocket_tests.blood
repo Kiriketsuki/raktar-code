@@ -40,7 +40,7 @@ priv fn read_upgrade(mut client: Channel, deadline: u64)
     fails { std.sys.IoError, TlsError, http.BadReply } {
     let bytes = std.bytes.Bytes.new()
     let scan = 0u64
-    while client.read(mut bytes, 1024, deadline)? != 0 {
+    while channel_read(mut client, mut bytes, 1024, deadline)? != 0 {
         assert bytes.len() < 1024
         if (try http.scan_head(bytes.view_of(), mut scan)) is .Ok(end) {
             assert bytes.len() == end
@@ -55,7 +55,7 @@ priv fn read_control(mut client: Channel, opcode: u8, payload: [u8], deadline: u
     needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError } {
     let bytes = std.bytes.Bytes.new()
     loop {
-        if client.read(mut bytes, 256, deadline)? == 0 { fail std.sys.io(.UnexpectedEof, "control frame") }
+        if channel_read(mut client, mut bytes, 256, deadline)? == 0 { fail std.sys.io(.UnexpectedEof, "control frame") }
         match http.ws_decode_frame(bytes.view_of(), 125) {
             .Incomplete => continue,
             .Frame { frame, consumed } => {
@@ -72,10 +72,10 @@ priv fn upgrade_pair(max_frame: u64) -> (Channel, WebSocket)
     needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.os.Libc, SocketNames }
     fails { ListenError, std.sys.IoError, std.os.Errno, TlsError, http.BadReply, ProtocolError } {
     let (client, server) = socket_pair()?
-    errdefer client.close()
+    errdefer close_channel(move client)
     let deadline = test_deadline()
     let request = try {
-        client.write_all(UPGRADE, deadline)?
+        channel_write(mut client, UPGRADE, deadline)?
         server.read_request(deadline)?
     } catch {
         e => {
@@ -92,14 +92,14 @@ priv fn upgrade_pair(max_frame: u64) -> (Channel, WebSocket)
 test "02 B168 B170 preserve coalesced frames and reply to a ping at once" {
     provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, server) = socket_pair()?
-        defer client.close()
+        defer close_channel(move client)
         let deadline = test_deadline()
         let bytes = std.bytes.Bytes.new()
         bytes.push_str(UPGRADE)
         http.ws_encode_frame_into(mut bytes, true, http.WS_OPCODE_TEXT, JSON, .Some(TEST_MASK))
         http.ws_encode_frame_into(mut bytes, true, http.WS_OPCODE_PING, [0, 255], .Some(TEST_MASK))
         let request = try {
-            client.write_all(bytes.view_of(), deadline)?
+            channel_write(mut client, bytes.view_of(), deadline)?
             server.read_request(deadline)?
         } catch {
             e => {
@@ -121,7 +121,7 @@ test "02 A32 reset the 20 second ping deadline after each write" {
     provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Test } {
         std.sys.Clock.Test.reset()
         let (client, ws) = upgrade_pair(MAX_FRAME_BYTES)?
-        defer client.close()
+        defer close_channel(move client)
         defer ws.abort()
         let wait = std.time.Duration { ns: 19_999_000_000 }
         std.sys.Clock.Test.advance(wait)
@@ -140,11 +140,11 @@ test "02 A32 reset the 20 second ping deadline after each write" {
 test "02 B3 accept a masked close and return an empty close frame" {
     provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, ws) = upgrade_pair(MAX_FRAME_BYTES)?
-        defer client.close()
+        defer close_channel(move client)
         defer ws.abort()
         let deadline = test_deadline()
         let frame = http.ws_encode_frame(true, http.WS_OPCODE_CLOSE, [3, 232], .Some(TEST_MASK))
-        client.write_all(frame.view_of(), deadline)?
+        channel_write(mut client, frame.view_of(), deadline)?
         assert ws.next_frame(deadline)?.opcode == http.WS_OPCODE_CLOSE
         read_control(mut client, http.WS_OPCODE_CLOSE, [], deadline)?
         assert ws.is_closed()
@@ -156,7 +156,7 @@ test "02 B5 B6 close on oversized and malformed frames without waiting for more 
         assert MAX_FRAME_BYTES == 8_388_608
         for example in 0..5 {
             let (client, ws) = upgrade_pair(4)?
-            defer client.close()
+            defer close_channel(move client)
             defer ws.abort()
             let deadline = test_deadline()
             let frame = match example {
@@ -167,7 +167,7 @@ test "02 B5 B6 close on oversized and malformed frames without waiting for more 
                 _ => http.ws_encode_frame(true, http.WS_OPCODE_BINARY, b"x", .Some(TEST_MASK)),
             }
             if example == 0 { frame.truncate(2) }
-            client.write_all(frame.view_of(), deadline)?
+            channel_write(mut client, frame.view_of(), deadline)?
             let failed = try {
                 let _ = ws.next_frame(deadline)?
                 false
@@ -178,7 +178,7 @@ test "02 B5 B6 close on oversized and malformed frames without waiting for more 
             }
             assert failed && ws.is_closed()
             let bytes = std.bytes.Bytes.new()
-            assert client.read(mut bytes, 1, deadline)? == 0
+            assert channel_read(mut client, mut bytes, 1, deadline)? == 0
         }
     }
 }
@@ -186,9 +186,9 @@ test "02 B5 B6 close on oversized and malformed frames without waiting for more 
 test "02 B6 refuse an unmasked text header before its declared payload" {
     provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, ws) = upgrade_pair(MAX_FRAME_BYTES)?
-        defer client.close()
+        defer close_channel(move client)
         defer ws.abort()
-        client.write_all([0x81, 0x7e, 0x01, 0x00], test_deadline())?
+        channel_write(mut client, [0x81, 0x7e, 0x01, 0x00], test_deadline())?
         let refused = try {
             let _ = ws.next_frame(http.read_deadline(std.sys.Clock.now(), 300))?
             false
@@ -203,12 +203,12 @@ test "02 B6 refuse an unmasked text header before its declared payload" {
 test "02 B168 B170 use the control limit independently of the text limit" {
     provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, ws) = upgrade_pair(1)?
-        defer client.close()
+        defer close_channel(move client)
         defer ws.abort()
         let deadline = test_deadline()
         let payload: [u8; 125] = [4; 125]
         let frame = http.ws_encode_frame(true, http.WS_OPCODE_PING, payload, .Some(TEST_MASK))
-        client.write_all(frame.view_of(), deadline)?
+        channel_write(mut client, frame.view_of(), deadline)?
         assert ws.next_frame(deadline)?.opcode == http.WS_OPCODE_PING
         read_control(mut client, http.WS_OPCODE_PONG, payload, deadline)?
     }
@@ -217,11 +217,11 @@ test "02 B168 B170 use the control limit independently of the text limit" {
 test "02 B5 accept a split masked text frame at the cap and retain the next frame" {
     provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, ws) = upgrade_pair(4)?
-        defer client.close()
+        defer close_channel(move client)
         defer ws.abort()
         let deadline = test_deadline()
         let frame = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, b"four", .Some(TEST_MASK))
-        client.write_all(frame.view_range(0, 5), deadline)?
+        channel_write(mut client, frame.view_range(0, 5), deadline)?
         let partial = try {
             let _ = ws.next_frame(http.read_deadline(std.sys.Clock.now(), 40))?
             false
@@ -231,7 +231,7 @@ test "02 B5 accept a split masked text frame at the cap and retain the next fram
         }
         assert partial && !ws.is_closed()
         http.ws_encode_frame_into(mut frame, true, http.WS_OPCODE_TEXT, b"next", .Some(TEST_MASK))
-        client.write_all(frame.view_range(5, frame.len()), deadline)?
+        channel_write(mut client, frame.view_range(5, frame.len()), deadline)?
         assert std.bytes.eq(ws.next_frame(deadline)?.payload.view_of(), b"four")
         assert std.bytes.eq(ws.next_frame(deadline)?.payload.view_of(), b"next")
     }

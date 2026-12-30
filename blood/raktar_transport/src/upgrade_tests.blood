@@ -54,7 +54,7 @@ test "the upgrade buffer clears after a write and after a write timeout" {
         std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
     } {
         let (socket, peer) = socket_pair()?
-        defer socket.close()
+        defer close_channel(move socket)
         defer peer.close()
         let url = http.ws_parse_url("ws://127.0.0.1/v1/socket?pass=test")?
         let headers = [("Authorization", "Bearer test"), ("DPoP", "proof")]

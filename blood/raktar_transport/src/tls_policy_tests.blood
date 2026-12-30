@@ -5,7 +5,7 @@ priv const TLS_STEPS: u64 = 24
 // Use the actual client and server engines. A short drain exercises record fragmentation.
 priv fn deliver(source: u64, peer: u64) needs { Tls } fails { TlsError } {
     let bytes: [u8; 113] = [0; 113]
-    defer std.crypto.Wipe.wipe_in_place(mut bytes)
+    defer std.mem.volatile_zero(mut bytes)
     loop {
         let count = NativeTls.drain(source, mut bytes)
         if count == 0 { return }
@@ -27,9 +27,13 @@ priv fn negotiate(client: u64, server: u64) needs { Tls } fails { TlsError } {
     fail .Backend
 }
 
-priv fn verify_peer(host: str, leaf: str, ocsp: [u8], crl: [u8], denied: [u8] = [])
+priv fn verify_peer(host: str, leaf: str, ocsp: [u8], crl: [u8]) needs { Tls } fails { TlsError } {
+    check_peer(host, leaf, ocsp, crl, b"")?
+}
+
+priv fn check_peer(host: str, leaf: str, ocsp: [u8], crl: [u8], denied: [u8])
     needs { Tls } fails { TlsError } {
-    let (identity, root) = credentials(leaf, ocsp)?
+    let (identity, root) = test_identity(leaf, ocsp)?
     defer identity.close()
     let roots = TrustStore.new()
     roots.insert_der(root.view_of())?
@@ -55,7 +59,7 @@ test "TLS checks DNS and IP SANs and rejects a common name without a SAN" {
         assert (try verify_peer(HOST, EXPIRED_DER, [], [])) is .Err(.Expired)
         for denied in [ROOT_DER, LEAF_DER] {
             let bytes = vector(denied)?
-            assert (try verify_peer(HOST, LEAF_DER, [], [], bytes.view_of())) is .Err(.Untrusted)
+            assert (try check_peer(HOST, LEAF_DER, [], [], bytes.view_of())) is .Err(.Untrusted)
         }
     }
 }

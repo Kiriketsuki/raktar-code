@@ -33,7 +33,7 @@ priv fn socket_pair() -> (Channel, ServerConnection)
             fail e
         },
     }
-    let client = try { Channel.from_fd(move fd)? } catch {
+    let client = try { channel_from_fd(move fd)? } catch {
         e => {
             server.close()
             fail e
@@ -47,7 +47,7 @@ priv fn read_test_response(mut client: Channel, deadline: u64) -> std.bytes.Byte
     fails { std.sys.IoError, TlsError, http.BadReply } {
     let raw = std.bytes.Bytes.new()
     let scan = 0u64
-    while client.read(mut raw, 1024, deadline)? != 0 {
+    while channel_read(mut client, mut raw, 1024, deadline)? != 0 {
         assert raw.len() < 1024
         if (try http.scan_head(raw.view_of(), mut scan)) is .Ok(end) {
             let head = http.parse_reply_head(raw.view_of(), false)?
@@ -96,11 +96,11 @@ test "02 B1 B5 parse consecutive HTTP requests and preserve headers and the exac
     provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, server) = socket_pair()?
         defer server.close()
-        defer client.close()
+        defer close_channel(move client)
         let deadline = test_deadline()
         let post = "POST /v1/commands?q=1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test"
-        client.write_all(post, deadline)?
-        client.write_all("\r\nContent-Length: 4\r\n\r\nabcd$CARD", deadline)?
+        channel_write(mut client, post, deadline)?
+        channel_write(mut client, "\r\nContent-Length: 4\r\n\r\nabcd$CARD", deadline)?
         let request = server.read_request(deadline, 4)?
         assert !server.is_tls()
         assert request.method() is .Post
@@ -116,11 +116,11 @@ test "02 B5 reject the declared request size before the body and write a 413 res
     provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         assert MAX_REQUEST_BYTES == 1_048_576
         let (client, server) = socket_pair()?
-        defer client.close()
+        defer close_channel(move client)
         let deadline = test_deadline()
         defer server.close()
         let request = "POST /v1/commands HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 1048577\r\n\r\n"
-        client.write_all(request, deadline)?
+        channel_write(mut client, request, deadline)?
         let over = try {
             let _ = server.read_request(deadline)?
             false
@@ -143,9 +143,9 @@ test "02 B1 refuse HTTP 1.0 and invalid request lines" {
         for head in ["GET / HTTP/1.0\r\n\r\n", "BAD REQUEST\r\n\r\n"] {
             let (client, server) = socket_pair()?
             defer server.close()
-            defer client.close()
+            defer close_channel(move client)
             let deadline = test_deadline()
-            client.write_all(head, deadline)?
+            channel_write(mut client, head, deadline)?
             let invalid = try {
                 let _ = server.read_request(deadline)?
                 false
@@ -162,8 +162,8 @@ test "02 B1 expire a partial request at the read deadline" {
     provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, server) = socket_pair()?
         defer server.close()
-        defer client.close()
-        client.write_all(b"GET /", test_deadline())?
+        defer close_channel(move client)
+        channel_write(mut client, b"GET /", test_deadline())?
         let expired = try {
             let _ = server.read_request(http.read_deadline(std.sys.Clock.now(), 50))?
             false
@@ -178,7 +178,7 @@ test "02 B1 expire a partial request at the read deadline" {
 test "02 B3 write status 426 and reject injected or conflicting response headers" {
     provide { std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live } {
         let (client, server) = socket_pair()?
-        defer client.close()
+        defer close_channel(move client)
         let deadline = test_deadline()
         defer server.close()
         for header in [("X-Test", "a\r\nExtra: b"), ("Content-Length", "0"), ("Transfer-Encoding", "chunked")] {

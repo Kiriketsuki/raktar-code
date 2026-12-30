@@ -305,13 +305,22 @@ uint64_t rk_tls_client(const uint8_t *host, size_t size, int ip) {
     return (uint64_t)(uintptr_t)s;
 }
 
+// System roots never need a password. The default PEM callback can prompt on a terminal.
+static int reject_password(char *buffer, int size, int writing, void *user) {
+    (void)buffer;
+    (void)size;
+    (void)writing;
+    (void)user;
+    return -1;
+}
+
 static int load_bundle(X509_STORE *store, const uint8_t *data, size_t len) {
     BIO *bio = BIO_new_mem_buf(data, (int)len);
     if (!bio) return 0;
     int loaded = 0;
     for (;;) {
         ERR_clear_error();
-        X509 *cert = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+        X509 *cert = PEM_read_bio_X509(bio, NULL, reject_password, NULL);
         if (!cert) {
             uint32_t error = ERR_peek_last_error();
             if (ERR_GET_LIB(error) != ERR_LIB_PEM || ERR_GET_REASON(error) != PEM_R_NO_START_LINE) loaded = 0;

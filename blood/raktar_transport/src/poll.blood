@@ -31,7 +31,7 @@ pub fn ServerConnection.disconnected(mut server: ServerConnection, deadline: u64
     needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { ProtocolError } {
     if !server.rx.is_empty() { return false }
     try {
-        server.socket.read(mut server.rx, 1, deadline)? == 0
+        channel_read(mut server.socket, mut server.rx, 1, deadline)? == 0
     } catch {
         std.sys.IoError { kind: .TimedOut, .. } => false,
         _ => fail .Closed,

@@ -9,7 +9,11 @@ priv layer TestLookup: http.HostLookup {
     }
 }
 
-priv fn credentials(leaf: str = LEAF_DER, staple: [u8] = []) -> (TlsServer, Vec<u8>)
+priv fn credentials() -> (TlsServer, Vec<u8>) needs { Tls } fails { TlsError } {
+    test_identity(LEAF_DER, b"")?
+}
+
+priv fn test_identity(leaf: str, staple: [u8]) -> (TlsServer, Vec<u8>)
     needs { Tls } fails { TlsError } {
     let root = vector(ROOT_DER)?
     let key = vector(LEAF_KEY)?
@@ -86,7 +90,7 @@ test "02 B1 serve WSS after endpoint checks and a TLS 1.3 handshake" {
             wait_for_client(listener)?
             let peer = accepted_client(listener)?
             let server = peer.secure(identity, test_deadline())?
-            assert server.socket.alpn() == .Some(HTTP_11)
+            assert channel_alpn(server.socket) == .Some(HTTP_11)
             ws_peer(move server, true)?
         }
     }

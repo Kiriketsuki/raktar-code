@@ -4,12 +4,12 @@ test "the server can inspect duplicate and empty request headers in wire order" 
     provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
         let listener = listen(.One, "127.0.0.1", 0)?
         defer listener.close()
-        let client = Channel.from_fd(std.sys.Net.connect(listener.local, .None)?)?
-        defer client.close()
+        let client = channel_from_fd(std.sys.Net.connect(listener.local, .None)?)?
+        defer close_channel(move client)
         let server = accepted_client(listener)?.plain()?
         defer server.close()
         let text = "POST /mcp HTTP/1.1\r\nHost: localhost\r\nX-Flag:\r\nx-flag:  next\r\nContent-Length: 0\r\n\r\n"
-        client.write_all(text, test_deadline())?
+        channel_write(mut client, text, test_deadline())?
         let request = server.read_request(test_deadline())?
         let headers = request.headers()?
         assert headers.len() == 4

@@ -55,7 +55,7 @@ pub fn ServerConnection.upgrade(move server: ServerConnection, request: Request,
     errdefer server.close()
     let reply = upgrade_reply(request)?
     defer reply.zeroize()
-    server.socket.write_all(reply.view_of(), deadline)?
+    channel_write(mut server.socket, reply.view_of(), deadline)?
     WebSocket {
         socket: .Some(move server.socket), rx: server.rx,
         max_frame: std.num.min(max_frame, MAX_FRAME_BYTES),
@@ -67,12 +67,12 @@ pub fn WebSocket.is_closed(ws: WebSocket) -> bool { ws.socket.is_none() }
 
 priv fn disconnect(mut ws: WebSocket) needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
     ws.rx.zeroize()
-    if move ws.socket.take() is .Some(socket) { socket.close_before(0) }
+    if move ws.socket.take() is .Some(socket) { close_channel_before(move socket, 0) }
 }
 
 pub fn WebSocket.abort(move ws: WebSocket) needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
     ws.rx.zeroize()
-    if move ws.socket is .Some(socket) { socket.close_before(0) }
+    if move ws.socket is .Some(socket) { close_channel_before(move socket, 0) }
 }
 
 priv fn send_frame(mut ws: WebSocket, opcode: u8, data: [u8], deadline: u64)
@@ -86,11 +86,11 @@ priv fn send_frame(mut ws: WebSocket, opcode: u8, data: [u8], deadline: u64)
     }
     errdefer {
         ws.socket = .None
-        socket.close_before(0)
+        close_channel_before(move socket, 0)
     }
     let frame = http.ws_encode_frame(true, opcode, data, .None)
     defer frame.zeroize()
-    socket.write_all(frame.view_of(), deadline)?
+    channel_write(mut socket, frame.view_of(), deadline)?
     ws.socket = .Some(move socket)
     ws.last_write = std.sys.Clock.now()
 }
@@ -130,7 +130,7 @@ priv fn receive_bytes(mut ws: WebSocket, deadline: u64) -> u64
         fail .Closed
     }
     defer { ws.socket = .Some(move socket) }
-    socket.read(mut ws.rx, READ_BYTES, deadline)?
+    channel_read(mut socket, mut ws.rx, READ_BYTES, deadline)?
 }
 
 priv fn handle_frame(mut ws: WebSocket, frame: http.WsFrame, deadline: u64)

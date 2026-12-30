@@ -7,10 +7,10 @@ priv fn check_boundary(prefix: str, expected: str, overflow: bool, extra: str = 
     needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.os.Libc, SocketNames }
     fails { ListenError, std.sys.IoError, std.os.Errno, TlsError } {
     let (client, server) = socket_pair()?
-    defer client.close()
+    defer close_channel(move client)
     defer server.close()
     let deadline = test_deadline()
-    server.socket.write_all("$prefix$extra", deadline)?
+    channel_write(mut server.socket, "$prefix$extra", deadline)?
     let result = try read_reply(mut client, false, prefix.len(), deadline)
     if overflow {
         assert result is .Err(.ReplyTooLarge)
@@ -19,7 +19,7 @@ priv fn check_boundary(prefix: str, expected: str, overflow: bool, extra: str = 
     }
     let rest = std.bytes.Bytes.new()
     while rest.len() < extra.len() {
-        assert client.read(mut rest, extra.len() - rest.len(), deadline)? > 0
+        assert channel_read(mut client, mut rest, extra.len() - rest.len(), deadline)? > 0
     }
     assert std.bytes.eq(rest.view_of(), extra)
 }

@@ -37,7 +37,7 @@ priv fn start_handshake(url: http.Url, headers: [(str, str)], config: http.WsCli
 priv fn flush_upgrade(mut socket: Channel, mut tx: std.bytes.Bytes, deadline: u64)
     needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { UpgradeError } {
     defer tx.zeroize()
-    try { socket.write_all(tx.view_of(), deadline)? } catch {
+    try { channel_write(mut socket, tx.view_of(), deadline)? } catch {
         std.sys.IoError { kind, path } => fail .Transport(network_fault(std.sys.io(kind, path))),
         error => fail .Transport(.Tls(error)),
     }
@@ -51,7 +51,7 @@ priv fn read_handshake_prefix(mut socket: Channel, mut client: http.WsClient, de
     try {
         while bytes.len() < SWITCH_PREFIX.len() {
             let size = SWITCH_PREFIX.len() - bytes.len()
-            if socket.read(mut bytes, size, deadline)? == 0 { break }
+            if channel_read(mut socket, mut bytes, size, deadline)? == 0 { break }
         }
     } catch {
         std.sys.IoError { kind, path } => fail .Transport(network_fault(std.sys.io(kind, path))),
@@ -85,11 +85,11 @@ priv fn dial_upgrade(url: http.Url, headers: [(str, str)], roots: TrustStore, de
         }
     } catch {
         error => {
-            socket.close_before(0)
+            close_channel_before(move socket, 0)
             fail error
         },
     }
-    let conn = try { WsStream.open(move socket, move client, deadline)? }
+    let conn = try { open_stream(move socket, move client, deadline)? }
         catch { error => fail .Socket(error) }
     WebSocketClient { connection: .Some(move conn), max_frame: cap }
 }

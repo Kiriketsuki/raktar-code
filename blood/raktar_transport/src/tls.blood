@@ -13,7 +13,7 @@ pub linear struct TlsServer {
 
 /// Supply the leaf first, then any intermediate DER certificates, an unencrypted PKCS#8 key and an optional DER staple.
 /// The caller owns the key bytes and must wipe them after this call.
-pub fn TlsServer.new(chain: [u8], key: [u8], staple: [u8] = []) -> TlsServer
+pub fn TlsServer.new(chain: [u8], key: [u8], staple: [u8]) -> TlsServer
     needs { Tls } fails { TlsError } {
     let handle = NativeTls.identity(chain, key, staple)
     if handle == 0 { fail .Material }
@@ -78,8 +78,8 @@ priv fn client_session(host: str, roots: TrustStore) -> u64 needs { Tls } fails 
 
 pub fn Accepted.secure(move connection: Accepted, identity: TlsServer, deadline: u64) -> ServerConnection
     needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError } {
-    let socket = Channel.from_fd(move connection.fd)?
-    errdefer socket.close_before(0)
-    socket.handshake(NativeTls.accept(identity.handle), deadline)?
+    let socket = channel_from_fd(move connection.fd)?
+    errdefer close_channel_before(move socket, 0)
+    channel_handshake(mut socket, NativeTls.accept(identity.handle), deadline)?
     ServerConnection { socket }
 }

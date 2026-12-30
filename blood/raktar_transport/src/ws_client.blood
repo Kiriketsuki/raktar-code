@@ -60,7 +60,7 @@ pub fn connect_websocket_with_roots(url: str, headers: [(str, str)], timeout_ms:
 }
 
 pub fn WebSocketClient.is_tls(client: WebSocketClient) -> bool {
-    if client.connection is .Some(conn) { return conn.is_tls() }
+    if client.connection is .Some(conn) { return stream_is_tls(conn) }
     false
 }
 
@@ -70,10 +70,10 @@ pub fn WebSocketClient.next_event(mut client: WebSocketClient, deadline: u64) ->
         client.connection = .None
         return .None
     }
-    let event = try { conn.next_event(deadline)? } catch {
+    let event = try { stream_event(mut conn, deadline)? } catch {
         http.WsConnError.Transport(.Timeout {}) => {
             if conn.failed || conn.socket.failed {
-                conn.abort()
+                abort_stream(move conn)
                 client.connection = .None
             } else {
                 client.connection = .Some(move conn)
@@ -81,13 +81,13 @@ pub fn WebSocketClient.next_event(mut client: WebSocketClient, deadline: u64) ->
             fail .Transport(.Timeout {})
         },
         error => {
-            conn.abort()
+            abort_stream(move conn)
             client.connection = .None
             fail error
         },
     }
     if event is .Some(.Message(.Binary(_))) {
-        conn.abort()
+        abort_stream(move conn)
         client.connection = .None
         fail .Protocol(.MalformedFrame)
     }
@@ -102,13 +102,13 @@ priv fn client_write(mut client: WebSocketClient, opcode: u8, data: str, payload
         fail .Protocol(.InvalidState)
     }
     errdefer {
-        conn.abort()
+        abort_stream(move conn)
         client.connection = .None
     }
     if opcode == http.WS_OPCODE_TEXT {
-        conn.send_text(data, deadline)?
+        stream_text(mut conn, data, deadline)?
     } else {
-        conn.control(opcode, payload, deadline)?
+        stream_control(mut conn, opcode, payload, deadline)?
     }
     client.connection = .Some(move conn)
 }
@@ -133,10 +133,10 @@ pub fn WebSocketClient.send_pong(mut client: WebSocketClient, data: [u8], deadli
 
 pub fn WebSocketClient.close(move client: WebSocketClient, timeout_ms: u64)
     needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random } {
-    if move client.connection is .Some(conn) { conn.close(timeout_ms) }
+    if move client.connection is .Some(conn) { close_stream(move conn, timeout_ms) }
 }
 
 pub fn WebSocketClient.abort(move client: WebSocketClient)
     needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
-    if move client.connection is .Some(conn) { conn.abort() }
+    if move client.connection is .Some(conn) { abort_stream(move conn) }
 }

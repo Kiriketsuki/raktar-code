@@ -36,11 +36,11 @@ priv fn stream_page(mut server: ServerConnection, deadline: u64, bytes: u64)
     let body = std.bytes.Bytes.new()
     body.resize(BLOCK_SIZE, 'x')
     let head = if bytes == MAX_REPLY_BYTES { EXACT_HEAD } else { CLOSE_HEAD }
-    server.socket.write_all(head, deadline)?
+    channel_write(mut server.socket, head, deadline)?
     let sent = head.len()
     while sent < bytes {
         let end = std.num.min(sent + BLOCK_SIZE, bytes)
-        try { server.socket.write_all(body.view_range(0, end - sent), deadline)? } catch {
+        try { channel_write(mut server.socket, body.view_range(0, end - sent), deadline)? } catch {
             std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ECONNRESET
                 && end >= MAX_REPLY_BYTES && bytes == OVERSIZE_REPLY => return,
             std.sys.IoError { kind: .BrokenPipe, .. } if end >= MAX_REPLY_BYTES && bytes == OVERSIZE_REPLY => return,
@@ -50,7 +50,7 @@ priv fn stream_page(mut server: ServerConnection, deadline: u64, bytes: u64)
     }
     if bytes == OVERSIZE_REPLY {
         let rx = std.bytes.Bytes.new()
-        let count = try { server.socket.read(mut rx, 1, deadline)? } catch {
+        let count = try { channel_read(mut server.socket, mut rx, 1, deadline)? } catch {
             std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ECONNRESET => 0u64,
             _ => ?,
         }
@@ -80,11 +80,11 @@ priv fn serve_fixture(move server: ServerConnection, example: Scenario)
         server.write_response(deadline, 200, [("X-Page", "1")], body.view_of())?
         return
     }
-    server.socket.write_all(fixture(example), deadline)?
+    channel_write(mut server.socket, fixture(example), deadline)?
     if example is .DeclaredOver | .ChunkOver | .UntilOver | .Huge | .Slow | .Redirect {
         // Keep the reply open. Only a client that stops reading can finish this exchange.
         let data = std.bytes.Bytes.new()
-        let count = try { server.socket.read(mut data, 1, deadline)? } catch {
+        let count = try { channel_read(mut server.socket, mut data, 1, deadline)? } catch {
             // A reset is valid when the client closes with unread data.
             std.sys.IoError { kind: .Other { code }, .. }
                 if (example is .ChunkOver | .UntilOver) && code == std.os.ECONNRESET => 0u64,

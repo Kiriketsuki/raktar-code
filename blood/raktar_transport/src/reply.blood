@@ -15,7 +15,7 @@ priv fn ReplyBudget.read(mut budget: ReplyBudget, mut socket: Channel, mut bytes
     if budget.remaining == 0 { fail .ReplyTooLarge }
     if std.sys.Clock.now() >= budget.deadline { fail .Timeout }
     let size = std.num.min(budget.remaining, std.num.min(READ_BYTES, room))
-    let count = try { socket.read(mut bytes, size, budget.deadline)? } catch {
+    let count = try { channel_read(mut socket, mut bytes, size, budget.deadline)? } catch {
         std.sys.IoError { kind, path } => fail network_fault(std.sys.io(kind, path)),
         error => fail .Tls(error),
     }

@@ -26,17 +26,17 @@ pub struct ServerConnection {
 
 pub fn Accepted.plain(move connection: Accepted) -> ServerConnection
     needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    ServerConnection { socket: Channel.from_fd(move connection.fd)? }
+    ServerConnection { socket: channel_from_fd(move connection.fd)? }
 }
 
 pub fn ServerConnection.is_tls(server: ServerConnection) -> bool {
-    server.socket.is_tls()
+    channel_is_tls(server.socket)
 }
 
 pub fn ServerConnection.close(move server: ServerConnection)
     needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
     server.rx.zeroize()
-    server.socket.close()
+    close_channel(move server.socket)
 }
 
 pub struct Request {
@@ -96,7 +96,7 @@ priv fn read_head(mut server: ServerConnection, deadline: u64) -> (http.RequestH
             },
             .Refused { status, .. } => fail .InvalidRequest(status),
             .More => {
-                if server.socket.read(mut server.rx, http.MAX_HEAD, deadline)? == 0 { fail .Closed }
+                if channel_read(mut server.socket, mut server.rx, http.MAX_HEAD, deadline)? == 0 { fail .Closed }
             },
         }
     }
@@ -126,7 +126,7 @@ priv fn chunked_request(mut server: ServerConnection, head: http.RequestHead, en
         }
         consume_request(mut server.rx, count)
         if decoder.is_done() { break }
-        if server.socket.read(mut server.rx, READ_BYTES, deadline)? == 0 { fail .Closed }
+        if channel_read(mut server.socket, mut server.rx, READ_BYTES, deadline)? == 0 { fail .Closed }
     }
     let body = std.bytes.Span { off: end.to_u32(), len: (bytes.len() - end).to_u32() }
     Request { wire: http.WireRequest { head, body }, bytes }
@@ -140,13 +140,13 @@ pub fn ServerConnection.read_request(mut server: ServerConnection, deadline: u64
     let (head, end) = read_head(mut server, deadline)?
     if head.content_length > cap { fail .PayloadTooLarge }
     if head.expect_continue && (head.chunked || server.rx.len() - end < head.content_length) {
-        server.socket.write_all(b"HTTP/1.1 100 Continue\r\n\r\n", deadline)?
+        channel_write(mut server.socket, b"HTTP/1.1 100 Continue\r\n\r\n", deadline)?
     }
     if head.chunked { return chunked_request(mut server, head, end, cap, deadline)? }
     let need = end + head.content_length
     while server.rx.len() < need {
         let room = std.num.min(READ_BYTES, need - server.rx.len())
-        if server.socket.read(mut server.rx, room, deadline)? == 0 { fail .Closed }
+        if channel_read(mut server.socket, mut server.rx, room, deadline)? == 0 { fail .Closed }
     }
     let scan = 0u64
     match http.next_request(server.rx.view_of(), mut scan, cap) {
@@ -177,5 +177,5 @@ pub fn ServerConnection.write_response(mut server: ServerConnection, deadline: u
     let slot = writer.begin_body_sized(mut tx, body.len())
     tx.push_bytes(body)
     slot.finish(mut tx)
-    server.socket.write_all(tx.view_of(), deadline)?
+    channel_write(mut server.socket, tx.view_of(), deadline)?
 }

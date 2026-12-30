@@ -120,7 +120,9 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
         let id = form.variables[i].id
         if !save.variables.ids.contains(id) || save.held.contains(id) { continue }
         if row_at(save.variables.carried, id) is .Some(_) { continue }
-        form.variables[i].field_tickets = submitted_edit(save, id).fields
+        let fields = submitted_edit(save, id).fields
+        form.variables[i].field_tickets = fields
+        if fields.value == ticket { form.variables[i].plain_draft = ticket }
         form.variables[i].retrying = has_field_tickets(form.variables[i].failed_fields)
         form.variables[i].name_changed = false
         form.variables[i].value_changed = false
@@ -131,7 +133,8 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
         if save.private_rows.contains(id) {
             let input = form.lists.variables[i].value.clone()
             form.variables[i].replacement = PrivateSubmission { ticket, text: move input }
-            if form.relabel != .Some(i) && form.variables[i].failed_fields.value == NO_WRITE {
+            if form.relabel != .Some(i) && !retains_refused_value(form.variables[i]) {
+                form.variables[i].plain_draft = NO_WRITE
                 form.lists.variables[i].value = ""
             }
         } else { form.variables[i].replacement = PrivateSubmission {} }

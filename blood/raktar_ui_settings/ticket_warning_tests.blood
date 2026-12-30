@@ -16,6 +16,28 @@ priv fn warning_during_input(scene: ui.Scene<SettingsEvent>, app: Fixture, renam
     assert app.sent.len() == 2 && app.screen.deferred.is_empty()
 }
 
+// The top notice can cover a field that scrolls up to the edge of a compact page.
+priv fn leave_transient(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, how: LeaveVariable,
+    rename: bool) {
+    if how != .Pointer {
+        leave_variable(mut scene, mut app, how)
+        return
+    }
+    let key = maple_text_key(!rename)
+    let id = id_of(app, key)
+    if raktar_ui_base.reveal_input(scene, viewport(page_area(root())), id) is .Some(wheel) {
+        deliver(mut scene, mut app, move wheel)
+    }
+    let (x, y) = center(scene, id)
+    for notice in app.screen.notices() {
+        if scene.rect_of(notice_area(root()).child(notice.id)) is .Some(box) {
+            assert !contains_point(box, x, y)
+        }
+    }
+    click(mut scene, mut app, key)
+    assert scene.focused() == id
+}
+
 priv fn transient_direct(rename: bool, early: bool, saved: bool, how: LeaveVariable, compact: bool) {
     let width = if compact { PHONE } else { WIDE }
     let height = if compact { SHORT } else { TALL }
@@ -33,7 +55,7 @@ priv fn transient_direct(rename: bool, early: bool, saved: bool, how: LeaveVaria
         warning_during_input(scene, app, rename, true)
     }
     edit(mut scene, mut app, key, draft)
-    leave_variable(mut scene, mut app, how)
+    leave_transient(mut scene, mut app, how, rename)
     direct_second_draft(scene, app, rename, true)
     if !early { dismiss_save_reason(mut scene, mut app, "Second refused.") }
     direct_second_draft(scene, app, rename, true)
@@ -134,6 +156,17 @@ priv fn masked_flag_result(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture,
     hidden_orchid(scene, app)
 }
 
+priv fn undo_mask_after_refusals(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    set_maple_flag(mut scene, mut app, 0)
+    assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", "dawn")
+    assert !speaks(scene, app, "value-0", "rose-73") && app.sent.len() == 4
+    check_carried_pair(app, 3, "dawn", "snow")
+    finish(mut scene, mut app, 3, .Saved)
+    assert id_of(app, "variable-error").is_none() && speaks(scene, app, "value-0", "dawn")
+    press(mut scene, mut app, .Escape)
+    reopen_pair(mut scene, mut app, "dawn", "snow")
+}
+
 priv fn masked_plain_result(saved: bool, later_first: bool, queued: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
@@ -165,6 +198,7 @@ priv fn masked_plain_result(saved: bool, later_first: bool, queued: bool) {
     else {
         assert speaks(scene, app, "variable-error", "Plain refused.")
         assert speaks(scene, app, "variable-error", "sensitive")
+        undo_mask_after_refusals(mut scene, mut app)
     }
 }
 

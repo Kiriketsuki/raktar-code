@@ -27,6 +27,8 @@ priv struct RowDraft {
     origin: ValueOrigin = .Inherited,
     refusal: RowRefusal = .None,
     field_tickets: FieldTickets = FieldTickets {},
+    // A private save can discard the plain draft while its request still owns a possible warning.
+    plain_draft: u64 = NO_WRITE,
     failed_fields: FieldTickets = FieldTickets {},
     reasons: Vec<FieldReason> = [],
     retrying: bool = false,

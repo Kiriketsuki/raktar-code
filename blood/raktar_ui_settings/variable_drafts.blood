@@ -40,7 +40,7 @@ priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_vi
     let name = row.name_changed || row.failed_fields.name != NO_WRITE || (active && form.editing == .Some(.Name(i)))
     let converted = row.origin == .Replacement && !form.lists.variables[i].sensitive
     let flag = converted || row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
-    let value = converted || row.value_changed || row.failed_fields.value != NO_WRITE ||
+    let value = converted || row.value_changed || retains_refused_value(row) ||
         (active && form.editing == .Some(.Value(i)))
     if !name { form.lists.variables[i].name = incoming.name.clone() }
     if !value {

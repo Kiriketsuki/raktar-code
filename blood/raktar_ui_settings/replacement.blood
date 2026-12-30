@@ -43,7 +43,7 @@ priv fn use_replacement(mut form: ProviderForm, i: u64) {
 priv fn restore_refused_value(mut form: ProviderForm, i: u64, agent: Agent, profile: ProfileRevision) {
     // A refused private input cannot become the draft for a later save.
     let row = form.variables[i]
-    if row.failed_fields.value != NO_WRITE { return }
+    if retains_refused_value(row) { return }
     let .Some(at) = row_at(profile.variables, row.id) else {
         form.lists.variables[i].value = ""
         return
@@ -84,7 +84,7 @@ priv fn release_finished_replacements(mut s: Settings) {
         s.form.variables[i].origin = .Inherited
         s.form.variables[i].field_tickets = failed
         s.form.variables[i].retrying = false
-        if failed.value == NO_WRITE { s.form.lists.variables[i].value = "" }
+        if !retains_refused_value(row) { s.form.lists.variables[i].value = "" }
         changed = true
     }
     if changed && index_of(s, s.form.target) is .Some(index) { reconcile_form(mut s, index) }

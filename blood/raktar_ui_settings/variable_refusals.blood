@@ -31,6 +31,16 @@ priv fn may_replace_stored(item: raktar_view.VariableField, origin: ValueOrigin)
     !item.redacted && origin == .Replacement
 }
 
+priv fn retains_refused_value(row: RowDraft) -> bool {
+    row.plain_draft != NO_WRITE && row.plain_draft == row.failed_fields.value
+}
+
+priv fn release_value_ticket(mut form: ProviderForm, i: u64) {
+    form.variables[i].plain_draft = NO_WRITE
+    form.variables[i].field_tickets.value = NO_WRITE
+    form.variables[i].failed_fields.value = NO_WRITE
+}
+
 priv fn has_field_tickets(fields: FieldTickets) -> bool {
     fields.name != NO_WRITE || fields.value != NO_WRITE || fields.sensitive != NO_WRITE
 }
@@ -177,8 +187,7 @@ priv fn confirm_variable_fields(mut form: ProviderForm, save: ProviderSave) {
             form.variables[i].failed_fields.name = NO_WRITE
         }
         if confirms_field(active.value, fields.value, confirmed) {
-            form.variables[i].field_tickets.value = NO_WRITE
-            form.variables[i].failed_fields.value = NO_WRITE
+            release_value_ticket(mut form, i)
         }
         if confirmed_flag {
             form.variables[i].field_tickets.sensitive = NO_WRITE

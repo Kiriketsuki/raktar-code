@@ -77,6 +77,10 @@ test "18 B19 only a bridge with a port that reaches hardware survives" {
         std.sys.Fs.make_dir_all("/sys/devices/pci0")?
         std.sys.Fs.symlink("/sys/devices/pci0", "/sys/class/net/lan0/device")?
         assert bridge_port("br-home") == .Some(true)
+        std.sys.Fs.make_dir_all("/sys/devices/pci0/net/lan1")?
+        std.sys.Fs.symlink("../../devices/pci0/net/lan1", "/sys/class/net/lan1")?
+        std.sys.Fs.symlink("../..", "/sys/devices/pci0/net/lan1/device")?
+        assert sysfs_directory("/sys/class/net/lan1/device") == .Some("/sys/devices/pci0")
     }
 }
 
@@ -89,6 +93,11 @@ test "18 B19 a stacked port can reach hardware without a walk through arbitrary 
         std.sys.Fs.symlink("../bond0", "/sys/class/net/vlan0/lower_bond0")?
         std.sys.Fs.symlink("../vlan0", "/sys/class/net/bond0/lower_vlan0")?
         std.sys.Fs.symlink("missing", "/sys/class/net/bond0/device")?
+        assert bridge_port("br0") == .Some(false)
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.Fs.symlink("/outside", "/sys/class/net/vlan0/device")?
+        std.sys.Fs.symlink("loop", "/sys/class/net/loop")?
+        assert sysfs_directory("/sys/class/net/loop").is_none()
         assert bridge_port("br0") == .Some(false)
         std.sys.Fs.make_dir_all("/sys/class/net/lan0/device")?
         std.sys.Fs.symlink("../lan0", "/sys/class/net/bond0/lower_lan0")?

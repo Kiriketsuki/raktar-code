@@ -343,6 +343,7 @@ If discovery fails, the server logs a warning and reports an empty list for that
 
 Linux link records establish interface order before the reader groups IP addresses by name.
 The [bridge check](../blood/raktar_interfaces/bridges.blood) reads port names from `brif` and checks each port for a `device` directory.
+It resolves links inside sysfs and ignores missing targets, cycles and links that leave sysfs.
 For stacked ports it follows `lower_` names through `/sys/class/net`. It visits each name once and stops at 4096 names per bridge.
 Windows uses the friendly name, the optional physical address and the unicast list of each active adapter.
 Blood owns the Windows buffer and releases it after each attempt. The reader allows four attempts and at most 16 MiB.

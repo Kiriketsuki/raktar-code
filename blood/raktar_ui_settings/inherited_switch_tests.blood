@@ -159,3 +159,54 @@ test "a value in the visit that chose Sensitive retries its own switch after ref
     finish(mut scene, mut app, last, .Saved)
     check_first_again(mut scene, mut app, "ORCHID", "", true)
 }
+
+priv fn unsent_choice(path: ReturnPath, saved: bool, blocked: bool, retry: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let _ = start_projection(mut scene, mut app, .Direct)
+    revisit(mut scene, mut app, path)
+    if blocked { submit_field(mut scene, mut app, "name-1", "9BAD") }
+    edit(mut scene, mut app, "value-0", "FRESH")
+    if blocked { press(mut scene, mut app, .Enter) }
+    let at = app.sent.len()
+    assert app.screen.deferred.is_empty() && !speaks(scene, app, "value-0", "FRESH")
+    resolve_first_choice(mut scene, mut app, 0, saved)
+    assert app.sent.len() == at
+    if blocked { submit_field(mut scene, mut app, "name-1", "LILY") }
+    else {
+        assert !speaks(scene, app, "value-0", "FRESH")
+        press(mut scene, mut app, .Enter)
+    }
+    assert app.sent.len() == at + 1
+    check_first_choice(app, at, "ORCHID", "FRESH", saved)
+    if retry {
+        let _ = app.screen.announcements()
+        finish(mut scene, mut app, at, .Failed("Rejected FRESH."))
+        check_delimited_notice(mut app, "Rejected FRESH.", true)
+        dismiss_one(mut scene, mut app)
+        exact_list_warning(scene, app, PRIVATE_REFUSAL)
+        revisit(mut scene, mut app, .Page)
+    } else { finish(mut scene, mut app, at, .Saved) }
+    let text = if retry { "dawn" } else { "FRESH" }
+    check_first_again(mut scene, mut app, "ORCHID", text, saved)
+}
+
+priv fn unsent_orders(path: ReturnPath, blocked: bool) {
+    for saved in [false, true] {
+        unsent_choice(path, saved, blocked, false)
+        unsent_choice(path, saved, blocked, true)
+    }
+}
+
+test "a reply before Enter settles the original switch without exposing temporary input" {
+    unsent_orders(.Page, false)
+    unsent_orders(.Window, false)
+    unsent_orders(.Environment, false)
+}
+
+test "an invalid name cannot change which switch owns the waiting value" {
+    unsent_orders(.Page, true)
+    unsent_orders(.Window, true)
+    unsent_orders(.Environment, true)
+}

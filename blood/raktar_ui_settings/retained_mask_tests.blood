@@ -77,6 +77,7 @@ test "different plain text on the same row does not inherit a refused draft mask
 }
 
 test "quotation marks and symbols delimit a whole value in early and late reasons" {
+    assert quotes_value("❝use❞", "use") && quotes_value("﹁use﹂", "use")
     warning_orders("use", "Rejected ❝use❞.", true)
     warning_orders("use", "Rejected ﹁use﹂.", true)
     warning_orders("use", "Rejected ⸢use⸣.", true)
@@ -85,6 +86,7 @@ test "quotation marks and symbols delimit a whole value in early and late reason
 }
 
 test "letters marks numbers and connector punctuation keep a substring inside a word" {
+    assert !quotes_value("refused", "use") && !quotes_value("use‿again", "use")
     warning_orders("use", "Plain refused.", false)
     warning_orders("use", "Check éuse.", false)
     warning_orders("use", "Check useⅫ.", false)
@@ -104,6 +106,7 @@ test "supplementary letters and marks join words while supplementary symbols sep
     let mark = std.text.from_scalar(0x1D165)
     let digit = std.text.from_scalar(0x1D7D9)
     let sign = std.text.from_scalar(0x1D11E)
+    assert !quotes_value("use$mark", "use") && quotes_value("${sign}use$sign", "use")
     warning_orders("use", "Check ${letter}use.", false)
     warning_orders("use", "Check use$mark.", false)
     warning_orders("use", "Check ${digit}use.", false)

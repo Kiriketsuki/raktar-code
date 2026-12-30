@@ -6,11 +6,10 @@ priv fn add_then_return(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, pa
     local.agent.lists.arguments = ["original"]
     projection_servers(mut app, local)
     providers(mut scene, mut app)
-    if argument { activate(mut scene, mut app, "add-argument") }
-    else {
-        activate(mut scene, mut app, "add-variable")
-        submit_field(mut scene, mut app, "name-2", "FIRST")
-    }
+    let key = if argument { "add-argument" } else { "add-variable" }
+    focus(mut scene, mut app, key)
+    press(mut scene, mut app, .Enter)
+    if !argument { submit_field(mut scene, mut app, "name-2", "FIRST") }
     assert app.sent.len() == 1
     revisit(mut scene, mut app, path)
     if argument { return app.screen.form.arguments[1].id }
@@ -141,6 +140,10 @@ test "a press on a canceled row cannot remove or toggle the row that takes its p
         defer scene.close()
         let app = fixture(true)
         let last = unrelated_after_return(mut scene, mut app)
+        let id = id_of(app, key)
+        if raktar_ui_base.reveal_input(scene, viewport(page_area(root())), id) is .Some(wheel) {
+            deliver(mut scene, mut app, move wheel)
+        }
         activate(mut scene, mut app, key)
         assert app.sent.len() == 1 && app.screen.form.variables.len() == 3
         assert app.screen.form.variables[2].id == last && !app.screen.variable_sensitive(2)

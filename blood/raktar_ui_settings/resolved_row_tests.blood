@@ -1,6 +1,6 @@
 namespace raktar_ui_settings
 
-priv fn check_orchard_rows(app: Fixture, at: u64, stored: bool, pear: str, plum: bool) {
+priv fn check_orchard_rows(app: Fixture, at: u64, stored: bool, pear: str, plum: bool, replacement: str = "") {
     let .SaveProviderConfig { config } = provider_config(app, at).body else {
         assert false
         return
@@ -16,8 +16,9 @@ priv fn check_orchard_rows(app: Fixture, at: u64, stored: bool, pear: str, plum:
             if stored { assert item.value is .None }
             else { assert item.value == .Some("server-fig") }
         } else {
-            assert item.name == "PLUM" && item.sensitive == plum && item.redacted == plum
-            if plum { assert item.value is .None }
+            assert item.name == "PLUM" && item.sensitive == plum
+            if !replacement.is_empty() { assert !item.redacted && item.value == .Some(replacement.clone()) }
+            else if plum { assert item.redacted && item.value is .None }
             else { assert item.value == .Some("old-b") }
         }
     }
@@ -91,11 +92,11 @@ priv fn refused_collision_sibling(stored: bool, first: bool) {
     resolve_first_choice(mut scene, mut app, rename, false)
     let plum = orchard_row(mut scene, mut app, "PLUM")
     submit_field(mut scene, mut app, "value-$plum", "chosen")
-    check_fig_request(app, 2, stored, "chosen", "server-fig", "old-a")
+    check_orchard_rows(app, 2, stored, "old-a", true, "chosen")
     finish(mut scene, mut app, 2, .Saved)
     revisit(mut scene, mut app, .Window)
     let check = next_enable(mut scene, mut app)
-    check_fig_request(app, check, stored, "chosen", "server-fig", "old-a")
+    check_orchard_rows(app, check, stored, "old-a", true)
 }
 
 test "a sibling variable save cannot repeat the source removal of a refused queued rename" {

@@ -4,6 +4,7 @@ namespace raktar_ui_settings
 priv fn replacement(form: ProviderForm) -> Option<u64> {
     let .Some(.Value(i)) = form.editing else { return .None }
     if i >= form.lists.variables.len() || !field_changed(form) { return .None }
+    if form.plain_input == form.variables[i].id { return .None }
     if !form.lists.variables[i].sensitive || form.text.value.is_empty() { return .None }
     .Some(i)
 }

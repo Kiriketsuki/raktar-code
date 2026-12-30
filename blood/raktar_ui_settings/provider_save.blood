@@ -131,6 +131,7 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
         let fields = submitted_edit(save, id).fields
         form.variables[i].field_tickets = fields
         if fields.value == ticket { form.variables[i].plain_draft = ticket }
+        if form.variables[i].origin == .ReturnedPlain { form.variables[i].origin = .Inherited }
         form.variables[i].retrying = has_field_tickets(form.variables[i].failed_fields)
         form.variables[i].name_changed = false
         form.variables[i].value_changed = false

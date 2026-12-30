@@ -2,7 +2,7 @@ namespace raktar_ui_settings
 
 // The switch changes how to save a replacement. Its origin stays with the value for this visit.
 @derive(Copy, Eq)
-priv enum ValueOrigin { Inherited, Replacement }
+priv enum ValueOrigin { Inherited, Replacement, ReturnedPlain }
 
 // Another save can carry a refused plain edit. It must omit a refused switch or private write.
 priv enum RowRefusal { None, Carried(str), Held(str) }

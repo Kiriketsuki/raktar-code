@@ -209,6 +209,7 @@ priv fn resolve_switches(mut item: DeferredWrite, ticket: u64, agent: Agent, pro
 
 priv fn settle_switches(mut s: Settings, index: u64, ticket: u64) {
     let target = server_id(s.servers[index])
+    if s.form.target == target { settle_input_switch(mut s.form, ticket, s.servers[index].agent, s.profiles[index]) }
     for item in mut s.deferred {
         if item.target != target || item.edit.part != .Variables { continue }
         resolve_switches(mut item, ticket, s.servers[index].agent, s.profiles[index])

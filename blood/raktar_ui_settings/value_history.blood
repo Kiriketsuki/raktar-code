@@ -48,7 +48,8 @@ priv fn inherit_masks(s: Settings, index: u64, save: ProviderSave, mut marked: V
         let id = save.variables.ids[i]
         let value = save.lists.variables[i].value
         if value.is_empty() { continue }
-        let retained = earlier.contains(id) && !save.held.contains(id)
+        let returned = submitted_edit(save, id).origin == .ReturnedPlain
+        let retained = (earlier.contains(id) || returned) && !save.held.contains(id)
         if retained || inherited_mask(s, index, id, value) { marked.push(id) }
     }
 }

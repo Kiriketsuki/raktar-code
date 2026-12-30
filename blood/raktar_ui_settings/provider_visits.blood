@@ -109,6 +109,7 @@ priv fn current_removals(removed: Vec<u64>, rows: Vec<RowVersion>, revision: u64
     current
 }
 
+@derive(Copy)
 priv struct SwitchOwner {
     id: u64,
     ticket: u64,
@@ -135,6 +136,25 @@ priv fn prior_switches(s: Settings, index: u64, view: ProviderSnapshot, through:
         }
     }
     owners
+}
+
+// A switch can settle before the next field leaves the editor or while an invalid name delays its save.
+priv fn settle_input_switch(mut form: ProviderForm, ticket: u64, agent: Agent, profile: ProfileRevision) {
+    for owner in form.prior_switches {
+        if owner.ticket != ticket { continue }
+        let .Some(at) = row_at(profile.variables, owner.id) else { continue }
+        let .Some(i) = draft_index(form.variables, owner.id) else { continue }
+        if agent.lists.variables[at].sensitive || !form.lists.variables[i].sensitive { continue }
+        let row = form.variables[i]
+        if row.sensitivity_changed || row.field_tickets.sensitive != NO_WRITE || row.reference { continue }
+        if form.editing == .Some(.Value(i)) && field_changed(form) {
+            // The editor must keep temporary input masked until the user commits it.
+            form.plain_input = owner.id
+        } else if row.value_changed && row.origin == .Replacement {
+            form.lists.variables[i].sensitive = false
+            form.variables[i].origin = .ReturnedPlain
+        }
+    }
 }
 
 priv fn load_agent(mut s: Settings) {

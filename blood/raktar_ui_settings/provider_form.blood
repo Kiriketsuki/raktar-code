@@ -30,6 +30,7 @@ priv struct ProviderForm {
     relabel_saved: bool = false,
     editing: Option<Field> = .None,
     detached: Option<DetachedInput> = .None,
+    plain_input: u64 = NO_WRITE,
     input: EditStatus = .Selection,
     text: ui.TextField = ui.TextField {},
     pristine: Option<u64> = .None,
@@ -185,6 +186,7 @@ priv fn field_changed(form: ProviderForm) -> bool {
 priv fn end_edit(mut form: ProviderForm) {
     form.editing = .None
     form.detached = .None
+    form.plain_input = NO_WRITE
     form.text = ui.TextField {}
     form.input = .Selection
 }
@@ -218,7 +220,11 @@ priv fn commit_variable_text(mut form: ProviderForm, changed: bool) {
         if item.sensitive {
             form.lists.variables[i] = item.replace_value(form.text.value)
             form.variables[i].origin = if form.text.value.is_empty() { .Inherited } else { .Replacement }
-        }
+            if form.plain_input == form.variables[i].id && !form.variables[i].reference {
+                form.lists.variables[i].sensitive = false
+                form.variables[i].origin = .ReturnedPlain
+            }
+        } else if form.variables[i].origin == .ReturnedPlain { form.variables[i].origin = .Inherited }
     }
 }
 

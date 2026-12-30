@@ -22,7 +22,8 @@ priv fn has_field_tickets(fields: FieldTickets) -> bool {
 priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar_view.VariableField,
     agent: Agent, profile: ProfileRevision, ticket: u64) {
     let fields = row.failed_fields
-    if row_at(profile.variables, row.id) is .Some(at) {
+    let position = row_at(profile.variables, row.id)
+    if position is .Some(at) {
         let stored = agent.lists.variables[at]
         if fields.name == NO_WRITE && item.name != stored.name { fields.name = ticket }
         if fields.value == NO_WRITE && !item.sensitive && !item.redacted && item.value != stored.value {
@@ -34,7 +35,9 @@ priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar
         save.changed_flags.push(row.id)
     }
     if has_field_tickets(fields) { save.variable_edits.push(VariableEdit { id: row.id, fields }) }
-    if fields.sensitive != NO_WRITE { save.barrier = true }
+    // A new plain variable has no stored flag to change when the user retries its first value.
+    let new_plain = position is .None && !item.sensitive
+    if row.sensitivity_changed || (fields.sensitive != NO_WRITE && !new_plain) { save.barrier = true }
     if item.sensitive && !item.redacted && !item.value.is_empty() {
         save.private_rows.push(row.id)
         save.barrier = true

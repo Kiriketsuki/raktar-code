@@ -41,19 +41,30 @@ Keep parallel build jobs low on a shared host.
 
 ### Blood changes
 
-Run these commands in `blood/` for changes to the Blood workspace.
-Give each workspace and each staged copy its own `BLOOD_DB` and `BLOOD_CACHE_DIR` outside the checkout.
-Start a run with fresh folders. Keep them for all commands in that run.
-Use `BLOOD_NO_VERDICT_CACHE=1`.
+In each new worktree, [prepare static AWS-LC](docs/toolchain.md#static-aws-lc) from the repository root.
+Use `python3` on Linux or `python` in x64 Developer PowerShell on Windows.
+Run `blood/raktar_crypto/bootstrap.py` first, then `blood/raktar_transport/prepare.py`.
+For the link proof, pass `--prove` to the first script.
+
+Give each worktree and each staged copy its own `BLOOD_DB` and `BLOOD_CACHE_DIR` outside the checkout.
+Reuse both folders across local runs while you edit.
+For the final proof, start with two fresh folders and keep them for the whole run.
+Always set `BLOOD_NO_VERDICT_CACHE=1`, even with fresh folders.
+
+For Blood changes, run these commands in `blood/`.
 
 ```sh
+blood pkg fetch
 blood check
-blood lint
-blood test
+blood lint --frozen
 ```
 
-Run the native tests for each target package. Use the target list in CI when a test needs a specific host.
-For each test run, require `executed >= expected > 0`. A cached pass does not count.
+Require `ok: 0 lint findings` and an unchanged `package.lock`.
+Follow the [local setup](docs/toolchain.md#local-blood-checks) for tests that need a peer, server or staged UI workspace.
+Run `blood test` for each target in the [Blood workflow](docs/toolchain.md#blood-workflow) on the appropriate platform.
+Include the native tests for each target package.
+Require `executed >= expected > 0` for each test run. Match exact counts where CI requires them.
+A cached pass does not count.
 Run the relevant platform proofs when a pin, capability or native boundary changes.
 
 ### Changes to `crates/` during the transition

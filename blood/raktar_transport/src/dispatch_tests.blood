@@ -3,7 +3,7 @@ namespace raktar_transport
 test "dispatch writes a complete sign out POST without waiting for the reply" {
     provide {
         std.sys.Net.Live, std.os.Libc, SocketNames, Tls, std.sys.Poll.Live, std.sys.Clock.Live,
-        std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = listen(.One, "127.0.0.1", 0)?
         defer listener.close()

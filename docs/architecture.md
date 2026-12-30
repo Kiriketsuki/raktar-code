@@ -327,7 +327,7 @@ Persist access sessions, invitation digests and unexpired passes. Keep raw crede
 
 **Security gate.** Require independent review, fixes and native proofs on both targets before production remote use.
 Blood 0.0.23 still resolves its own TLS packages through `pkg/http`.
-The transport uses only the plain descriptor path of `http.Socket`. AWS-LC handles every secure connection.
+The transport reads and writes nonblocking descriptors through `std.sys.Net`. AWS-LC handles every secure connection.
 
 ### Native TLS and cryptography
 

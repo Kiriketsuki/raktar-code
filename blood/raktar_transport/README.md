@@ -12,7 +12,8 @@ Provide `raktar_transport.Tls` at the client and server entry points.
 
 Create a server identity with `TlsServer.new(chain, key, staple)`.
 Concatenate DER certificates with the leaf first. Use an unencrypted PKCS#8 key and wipe the input bytes after the call.
-The optional third argument holds one DER OCSP response. Call `identity.close()` after the last accept.
+Pass one DER OCSP response or an empty slice as the third argument.
+Call `identity.close()` after the last accept.
 
 Use `TrustStore.system()` for OS roots or `TrustStore.new()` for an empty store.
 Call `insert_der` for each custom root and `insert_crl` for each signed DER revocation list.

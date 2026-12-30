@@ -29,7 +29,7 @@ priv fn reap(mut client: Driver) {
 
 priv fn start_http(mut client: Driver, move job: HttpJob, now: Time)
     needs { raktar_crypto.Crypto,
-        std.sys.Threads, std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+        std.sys.Threads, std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots, http.HostLookup } {
     let stop = std.sync.Shared.new_atomic(false)
     client.flights.push(Flight { id: job.id, stop: stop.share() })
     let transfer = Transfer { job, results: client.results.sink(), stop }

@@ -80,6 +80,10 @@ test "transport requires each reviewed service and its exact operation signature
             source("raktar_transport", body)?
             assert (try inspect(FIXTURE)) is .Err(_)
         }
+        for binding in ["http.Socket", "http.WsConn", "http.Client", "http.accept_tls", "http.tls", "tls.io.Stream"] {
+            source("raktar_transport", "$services\npriv fn other() { ${binding}() }")?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
         let unused = r#"extern service Other { fn unused() = "elsewhere"; }"#
         source("raktar_transport", "$services\n// $unused")?
         inspect(FIXTURE)?

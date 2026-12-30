@@ -37,3 +37,28 @@ test "the server can stop an idle listener and detect a caller that left before 
         assert connection.disconnected(test_deadline())?
     }
 }
+
+test "a timed out channel read leaves queued bytes available for the next poll" {
+    provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+        let (client, peer) = socket_pair()?
+        defer close_channel(move client)
+        defer peer.close()
+        let data = std.bytes.Bytes.new()
+        channel_write(mut peer.socket, b"ab", test_deadline())?
+        let expired = try {
+            let _ = channel_read(mut client, mut data, 1, 0)?
+            false
+        } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => true,
+            _ => ?,
+        }
+        assert expired && data.is_empty()
+        assert channel_read(mut client, mut data, 1, test_deadline())? == 1
+        assert std.bytes.eq(data.view_of(), b"a")
+        assert channel_read(mut client, mut data, 1, test_deadline())? == 1
+        assert std.bytes.eq(data.view_of(), b"ab")
+        assert retry_tcp(std.sys.io(.WouldBlock, "test"))
+        assert retry_tcp(std.sys.io_of(std.os.EINTR, "test"))
+        assert !retry_tcp(std.sys.io(.BrokenPipe, "test"))
+    }
+}

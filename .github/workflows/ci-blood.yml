@@ -188,7 +188,7 @@ jobs:
           set -euo pipefail
           log="$RUNNER_TEMP/transport.log"
           blood test raktar_transport --slowest 64 2>&1 | tee "$log"
-          grep -Eq '^ok .* executed=63 passed=63 failed=0 ' "$log"
+          grep -Eq '^ok .* executed=64 passed=64 failed=0 ' "$log"
       - name: Run raktar_checks on Linux
         if: matrix.shard == 'checks'
         working-directory: blood
@@ -619,8 +619,8 @@ jobs:
         working-directory: blood
         run: |
           blood test raktar_transport --slowest 64 2>&1 | Tee-Object -Variable lines
-          if ($LASTEXITCODE -ne 0 -or !($lines -match '^ok .* executed=63 passed=63 failed=0 ')) {
-            throw 'Expected all 63 transport tests to pass'
+          if ($LASTEXITCODE -ne 0 -or !($lines -match '^ok .* executed=64 passed=64 failed=0 ')) {
+            throw 'Expected all 64 transport tests to pass'
           }
       - name: Run raktar_checks on Windows
         if: matrix.shard == 'checks'

@@ -9,6 +9,19 @@ priv layer TestLookup: http.HostLookup {
     }
 }
 
+priv const SHORT_SEND: u64 = 73
+
+priv layer ShortWrites: std.sys.Net needs { std.sys.Net } {
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        let part = std.bytes.Bytes.new()
+        defer part.zeroize()
+        let size = std.num.min(tx.len() - from, SHORT_SEND)
+        part.push_bytes(tx.view_range(from, from + size))
+        std.sys.Net.send_from(fd, part, 0)?
+    }
+    ..
+}
+
 priv fn credentials() -> (TlsServer, Vec<u8>) needs { Tls } fails { TlsError } {
     test_identity(LEAF_DER, b"")?
 }
@@ -65,7 +78,7 @@ test "02 B1 WSS verifies an IPv6 loopback literal with system and explicit roots
     }
 }
 
-test "02 B1 serve WSS after endpoint checks and a TLS 1.3 handshake" {
+test "02 B1 serve WSS with short writes throughout the TLS 1.3 handshake" {
     provide {
         std.os.Libc, SocketNames, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live,
         Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, TestLookup,
@@ -89,9 +102,11 @@ test "02 B1 serve WSS after endpoint checks and a TLS 1.3 handshake" {
             }
             wait_for_client(listener)?
             let peer = accepted_client(listener)?
-            let server = peer.secure(identity, test_deadline())?
-            assert channel_alpn(server.socket) == .Some(HTTP_11)
-            ws_peer(move server, true)?
+            provide { ShortWrites } {
+                let server = peer.secure(identity, test_deadline())?
+                assert channel_alpn(server.socket) == .Some(HTTP_11)
+                ws_peer(move server, true)?
+            }
         }
     }
 }
@@ -116,7 +131,7 @@ priv fn refused_ws(port: u16, wrong_name: bool, root: [u8]) -> bool
 }
 
 priv fn expect_tls_rejection(listener: Listener, identity: TlsServer)
-    needs { std.os.Libc, SocketNames, std.sys.Net, std.sys.Clock, Tls, std.sys.Poll, std.sys.Random }
+    needs { std.os.Libc, SocketNames, std.sys.Net, std.sys.Clock, Tls, std.sys.Poll }
     fails { std.sys.IoError, std.os.Errno } {
     wait_for_client(listener)?
     let peer = accepted_client(listener)?
@@ -165,7 +180,7 @@ test "02 B1 load the live system trust roots into a native client" {
 test "02 B1 expire a silent TLS handshake before any HTTP exchange" {
     provide {
         std.os.Libc, SocketNames, std.sys.Net.Live, Tls, std.sys.Poll.Live,
-        std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Clock.Live,
     } {
         let (identity, _) = credentials()?
         defer identity.close()

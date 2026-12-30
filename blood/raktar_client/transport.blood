@@ -88,7 +88,7 @@ priv linear struct SocketTask {
 }
 
 priv fn perform_http(move transfer: Transfer)
-    needs { std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    needs { std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots, http.HostLookup } {
     let Transfer { job, results, stop } = move transfer
     defer results.release()
     let id = job.id

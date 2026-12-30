@@ -126,7 +126,7 @@ priv fn check_result(result: Result<http.Reply, ClientError>, example: Scenario)
 }
 
 priv fn run_call(port: u16, example: Scenario) -> str
-    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots, http.HostLookup } {
     let call = test_call("http://127.0.0.1:$port/v1/commands")
     call.max_reply_bytes = match example {
         .Exact | .Chunked => fixture(example).len(),
@@ -141,7 +141,7 @@ priv fn run_call(port: u16, example: Scenario) -> str
 }
 
 priv fn run_scenario(listener: Listener, example: Scenario)
-    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots,
         std.os.Libc, SocketNames, http.HostLookup, std.tasks.Tasks }
     fails { std.sys.IoError, std.os.Errno, TlsError, ProtocolError } {
     let port = listener.local.port()
@@ -160,7 +160,7 @@ priv fn run_scenario(listener: Listener, example: Scenario)
 test "02 B223 enforce the exact cap for sized, chunked and close delimited replies" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
-        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = listen(.One, "localhost", 0)?
         defer listener.close()
@@ -173,7 +173,7 @@ test "02 B223 enforce the exact cap for sized, chunked and close delimited repli
 test "02 A60 close a declared 65 MiB reply at once and accept the next 3 MiB page" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
-        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         assert MAX_REPLY_BYTES == 67_108_864
         assert test_call("http://localhost/").max_reply_bytes == MAX_REPLY_BYTES
@@ -187,7 +187,7 @@ test "02 A60 close a declared 65 MiB reply at once and accept the next 3 MiB pag
 test "02 A60 accept 64 MiB with headers and stop a 65 MiB stream without a length" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
-        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = listen(.One, "localhost", 0)?
         defer listener.close()
@@ -199,7 +199,7 @@ test "02 A60 accept 64 MiB with headers and stop a 65 MiB stream without a lengt
 test "02 B223 stop on a redirect, a timeout or an invalid reply" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.os.Libc, SocketNames,
-        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let listener = listen(.One, "localhost", 0)?
         defer listener.close()
@@ -212,7 +212,7 @@ test "02 B223 stop on a redirect, a timeout or an invalid reply" {
 test "02 B5 check URL, framing and timeout before opening the client socket" {
     provide {
         std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live,
-        std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+        std.sys.TlsRoots.Empty, http.LiteralLookup,
     } {
         let call = test_call("http://127.0.0.1:1/")
         for header in [("X", "a\r\nY: b"), ("Host", "other.test"), ("Content-Length", "0"),

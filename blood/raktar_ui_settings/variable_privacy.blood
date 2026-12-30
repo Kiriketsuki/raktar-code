@@ -9,18 +9,17 @@ priv struct QuotedReply {
     end: u64,
 }
 
-// Delimiters can surround a whole value. Letters, digits and underscores inside a word cannot.
+// A value inside a word must not hide an unrelated reason.
 priv fn quote_boundary(ch: u32) -> bool {
-    if provider_space(ch) { return true }
-    if ch <= 0x007F {
-        return !((ch >= 0x0041 && ch <= 0x005A) || (ch >= 0x0061 && ch <= 0x007A) ||
-            (ch >= 0x0030 && ch <= 0x0039) || ch == 0x005F)
+    let low: u64 = 0
+    let high = WORD_RANGES.len() / 2
+    while low < high {
+        let middle = (low + high) / 2
+        if ch < WORD_RANGES[middle * 2] { high = middle }
+        else if ch > WORD_RANGES[middle * 2 + 1] { low = middle + 1 }
+        else { return false }
     }
-    return ch == 0x00AB || ch == 0x00BB || (ch >= 0x2010 && ch <= 0x2027) ||
-        (ch >= 0x2039 && ch <= 0x203A) || (ch >= 0x3001 && ch <= 0x3002) ||
-        (ch >= 0x3008 && ch <= 0x301F) || (ch >= 0xFF01 && ch <= 0xFF0F) ||
-        (ch >= 0xFF1A && ch <= 0xFF20) || (ch >= 0xFF3B && ch <= 0xFF3D) ||
-        (ch >= 0xFF5B && ch <= 0xFF5E)
+    true
 }
 
 priv fn matches_quote(reason: str, start: u64, value: str) -> bool {
@@ -182,6 +181,10 @@ priv fn needs_mask(call: Pending, id: u64) -> bool {
 // The request outlives the form. Its error must stay safe even if the switch fails or the row disappears.
 priv fn mask_variable(mut s: Settings, id: u64) {
     mask_confirmed(mut s, id)
+    if draft_index(s.form.variables, id) is .Some(i) {
+        let owner = s.form.variables[i].plain_draft
+        s.form.variables[i].masked_value = owner
+    }
     for i in 0..s.pending.len() {
         if needs_mask(s.pending[i], id) { s.pending[i].masked_rows.push(id) }
     }

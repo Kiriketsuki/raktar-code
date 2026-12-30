@@ -8,6 +8,8 @@ priv struct RowVersion {
     accepted_seq: u64 = NO_WRITE,
     // A full save can carry this row without a deliberate edit to it.
     edited_seq: u64 = NO_WRITE,
+    // Only a projected row can depend on an earlier switch.
+    switch_ticket: u64 = NO_WRITE,
 }
 
 priv struct ProfileRevision {

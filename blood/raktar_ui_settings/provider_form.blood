@@ -11,7 +11,7 @@ priv enum FormAction { Switch, AddArgument, RemoveArgument(u64), AddVariable, Re
 priv struct ProviderForm {
     target: str = "",
     prior_ticket: u64 = NO_WRITE,
-    prior_switches: Vec<u64> = [],
+    prior_switches: Vec<SwitchOwner> = [],
     name: str = "",
     executable: str = "",
     enabled: bool = false,
@@ -29,6 +29,7 @@ priv struct ProviderForm {
     relabel: Option<u64> = .None,
     relabel_saved: bool = false,
     editing: Option<Field> = .None,
+    detached: Option<DetachedInput> = .None,
     input: EditStatus = .Selection,
     text: ui.TextField = ui.TextField {},
     pristine: Option<u64> = .None,
@@ -156,7 +157,9 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
         return
     }
     if s.form.editing != .Some(field) {
+        let target = field_identity(s.form, field)
         save_field(mut s, mut out)
+        if target != field_identity(s.form, field) { return }
         begin_field(mut s, field)
     }
     let input = change.clone()
@@ -181,6 +184,7 @@ priv fn field_changed(form: ProviderForm) -> bool {
 
 priv fn end_edit(mut form: ProviderForm) {
     form.editing = .None
+    form.detached = .None
     form.text = ui.TextField {}
     form.input = .Selection
 }
@@ -222,6 +226,7 @@ priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
     if !s.form.text.marked_line.is_empty() { return }
     refresh_edit(mut s)
     let changed = field_changed(s.form)
+    if s.form.detached is .Some(_) { finish_detached(mut s, changed) }
     if changed || (s.form.input == .Restored && matches_saved_field(s)) {
         commit_variable_text(mut s.form, changed)
     }
@@ -315,21 +320,37 @@ priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: 
     write_variables(mut s, mut out)
 }
 
+priv fn plain_source(s: Settings, index: u64, id: u64) -> Option<str> {
+    let base = provider_base(s, index, .Variables)
+    let position = if base.variables.ticket == NO_WRITE { row_at(s.profiles[index].variables, id) }
+        else { submitted_index(base.variables.ids, id) }
+    let .Some(at) = position else { return .None }
+    let item = base.lists.variables[at]
+    if item.sensitive || item.redacted { return .None }
+    .Some(item.value.clone())
+}
+
+// A projected mask has no editable text. Only an untouched field can inherit the resolved plain value.
+priv fn inherit_plain_text(s: Settings, index: u64, mut save: ProviderSave) {
+    for (id, edit) in save.variable_edits {
+        if edit.follow_switch == NO_WRITE || edit.choice != .Inherited { continue }
+        let .Some(i) = submitted_index(save.variables.ids, id) else { continue }
+        if save.lists.variables[i].sensitive { continue }
+        if plain_source(s, index, id) is .Some(text) { save.lists.variables[i].value = text.clone() }
+    }
+}
+
 priv fn restore_plain_value(mut s: Settings, i: u64) {
     let row = s.form.variables[i]
-    if !(row.refusal is .Held(_)) || row.dirty || row.reference { return }
+    if (!(row.refusal is .Held(_)) || row.dirty) && prior_switch(s.form, row.id) == NO_WRITE { return }
+    if row.value_changed || row.origin == .Replacement || row.reference { return }
     if !s.variable_sensitive(i) || s.form.relabel == .Some(i) { return }
     if retains_refused_value(row) { return }
     let .Some(index) = index_of(s, s.form.target) else { return }
     // The original edit or a sibling can confirm a new value while the refused flag stays on.
-    let base = provider_base(s, index, .Variables)
-    let position = if base.variables.ticket == NO_WRITE { row_at(s.profiles[index].variables, row.id) }
-        else { submitted_index(base.variables.ids, row.id) }
-    let .Some(at) = position else { return }
-    let item = base.lists.variables[at]
-    if item.sensitive || item.redacted { return }
+    let .Some(text) = plain_source(s, index, row.id) else { return }
     let refused = row.failed_fields.value != NO_WRITE
-    s.form.lists.variables[i].value = item.value.clone()
+    s.form.lists.variables[i].value = move text
     if refused {
         release_value_ticket(mut s.form, i)
         release_refusal(mut s.form, i)

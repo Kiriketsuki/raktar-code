@@ -1,0 +1,136 @@
+namespace raktar_ui_settings
+
+priv fn next_enable(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) -> u64 {
+    let at = app.sent.len()
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    assert app.sent.len() == at + 1 && provider_config(app, at).environment_id == "local"
+    at
+}
+
+priv fn away_from_local(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, path: ReturnPath) {
+    match path {
+        .Page => click(mut scene, mut app, "basic"),
+        .Window => press(mut scene, mut app, .Escape),
+        .Environment => {
+            focus(mut scene, mut app, "environment")
+            choose(mut scene, mut app, "target-second")
+        },
+    }
+}
+
+priv fn back_to_local(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, path: ReturnPath) {
+    match path {
+        .Page => click(mut scene, mut app, "providers"),
+        .Window => {
+            app.screen.open(opener(), composer(), .Some("local"))
+            redraw(mut scene, mut app)
+        },
+        .Environment => {
+            focus(mut scene, mut app, "environment")
+            choose(mut scene, mut app, "target-local")
+        },
+    }
+    assert app.screen.form.target == "local" && id_of(app, "variable-error").is_none()
+}
+
+priv fn carry_away(path: ReturnPath, first: bool, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    start_carry(mut scene, mut app)
+    projection_servers(mut app, carry_pair())
+    redraw(mut scene, mut app)
+    away_from_local(mut scene, mut app, path)
+    let sibling = release_returned(mut scene, mut app, 1, false)
+    assert provider_config(app, sibling).environment_id == "local"
+    check_carried_pair(app, sibling, "rose-73", "snow")
+    if path == .Environment {
+        assert app.screen.form.target == "second" && speaks(scene, app, "value-0", "elsewhere")
+    }
+    if first { finish(mut scene, mut app, 0, .Saved) }
+    resolve_first_choice(mut scene, mut app, sibling, saved)
+    if !first { finish(mut scene, mut app, 0, .Saved) }
+    back_to_local(mut scene, mut app, path)
+    let expected = if saved { "snow" } else { "cloud" }
+    assert speaks(scene, app, "value-0", "rose-73") && speaks(scene, app, "value-1", expected)
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    check_carried_pair(app, check, "rose-73", expected)
+    finish(mut scene, mut app, check, .Saved)
+    assert app.screen.pending.is_empty() && app.screen.deferred.is_empty()
+}
+
+test "a queued variable save keeps the pending plain value while Basic or another environment is open" {
+    for first in [false, true] {
+        for saved in [false, true] {
+            carry_away(.Page, first, saved)
+            carry_away(.Environment, first, saved)
+            carry_away(.Window, first, saved)
+        }
+    }
+}
+
+priv fn return_generation(disappear: bool, old_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    set_maple_flag(mut scene, mut app, 0)
+    let replacement = carry_pair()
+    replacement.agent.provider_id = "interim"
+    if disappear { app.screen.observe([]) }
+    else { app.screen.observe([replacement]) }
+    app.screen.observe([carry_pair("new", "rain")])
+    redraw(mut scene, mut app)
+    set_maple_flag(mut scene, mut app, 1)
+    assert app.sent.len() == 2 && app.screen.deferred.is_empty()
+    submit_field(mut scene, mut app, "value-0", "chosen")
+    assert app.screen.deferred.len() == 1
+    if old_first {
+        finish(mut scene, mut app, 0, .Saved)
+        assert app.sent.len() == 2 && app.screen.deferred.len() == 1
+    }
+    let edit = release_returned(mut scene, mut app, 1, false)
+    check_carried_pair(app, edit, "chosen", "rain")
+    if !old_first { finish(mut scene, mut app, 0, .Failed("Old profile.")) }
+    finish(mut scene, mut app, edit, .Saved)
+    assert app.screen.pending.is_empty() && app.screen.notices().is_empty()
+    revisit(mut scene, mut app, .Page)
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    check_carried_pair(app, check, "chosen", "rain")
+}
+
+test "a previous profile cannot block or release changes for a returning provider with the same ID" {
+    for first in [false, true] {
+        return_generation(false, first)
+        return_generation(true, first)
+    }
+}
+
+test "leaving Providers cannot authorize a queued save after the destination loses access" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    start_carry(mut scene, mut app)
+    away_from_local(mut scene, mut app, .Page)
+    let locked = carry_pair()
+    locked.catalog.environment.scopes = .Some(["state-read"])
+    projection_servers(mut app, locked)
+    redraw(mut scene, mut app)
+    assert app.screen.deferred.is_empty()
+    dismiss_one(mut scene, mut app)
+    resolve_first_choice(mut scene, mut app, 1, false)
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    let restored = app.screen.servers[0].clone()
+    restored.catalog = server().catalog
+    projection_servers(mut app, restored)
+    redraw(mut scene, mut app)
+    back_to_local(mut scene, mut app, .Page)
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    check_carried_pair(app, check, "rose-73", "cloud")
+}

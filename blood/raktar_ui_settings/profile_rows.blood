@@ -19,7 +19,9 @@ priv fn references_row(s: Settings, target: str, last: u64, id: u64) -> bool {
     for call in s.pending {
         if call.target != target || call.ticket <= last { continue }
         let .Provider(save) = call.kind else { continue }
-        if save.arguments.ids.contains(id) || save.variables.ids.contains(id) { return true }
+        if save.arguments.ids.contains(id) || save.variables.ids.contains(id) ||
+            save.arguments.removed.contains(id) || save.variables.removed.contains(id) ||
+            row_at(save.variables.omitted, id) is .Some(_) { return true }
     }
     for item in s.deferred {
         if item.target != target { continue }

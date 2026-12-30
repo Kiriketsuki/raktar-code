@@ -59,7 +59,9 @@ priv fn owns_replacement(s: Settings, ticket: u64, id: u64) -> bool {
         if call.ticket == ticket && call.kind is .Provider(save) { return save.private_rows.contains(id) }
     }
     for item in s.deferred {
-        if item.ticket == ticket { return item.edit.private_rows.contains(id) }
+        if item.ticket == ticket {
+            return item.edit.private_rows.contains(id) || submitted_edit(item.edit, id).choice == .Replacement
+        }
     }
     false
 }

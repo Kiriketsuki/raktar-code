@@ -83,10 +83,14 @@ priv fn server_page(s: Settings) -> bool {
     s.modal.page is .Providers | .KeyboardBindings
 }
 
-priv fn can_edit(s: Settings, server: Server) -> bool {
+priv fn can_save_provider(server: Server) -> bool {
     if !connected(server) || server.agent.provider_id.is_empty() { return false }
-    if s.modal.page != .Providers || current_target(s) != .One(server_id(server)) { return false }
     raktar_view.provider_controls(server.catalog, server.agent.provider_id, server.agent.checking).edit
+}
+
+priv fn can_edit(s: Settings, server: Server) -> bool {
+    s.modal.open && s.modal.page == .Providers && current_target(s) == .One(server_id(server)) &&
+        can_save_provider(server)
 }
 
 priv fn check_pending(s: Settings, server: Server) -> bool {

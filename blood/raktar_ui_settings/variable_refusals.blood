@@ -13,10 +13,22 @@ priv struct FieldReason {
     reason: str,
 }
 
+@derive(Copy, Eq)
+priv enum ValueChoice { Inherited, Empty, Text, Replacement, Stored }
+
+priv fn value_choice(row: RowDraft, item: raktar_view.VariableField) -> ValueChoice {
+    if item.redacted { return .Stored }
+    if !row.value_changed && row.field_tickets.value == NO_WRITE && row.origin != .Replacement { return .Inherited }
+    if item.value.is_empty() { return .Empty }
+    if item.sensitive { .Replacement } else { .Text }
+}
+
 @derive(Copy)
 priv struct VariableEdit {
     fields: FieldTickets = FieldTickets {},
     origin: ValueOrigin = .Inherited,
+    choice: ValueChoice = .Inherited,
+    follow_switch: u64 = NO_WRITE,
 }
 
 priv fn submitted_edit(save: ProviderSave, id: u64) -> VariableEdit {
@@ -51,6 +63,7 @@ priv fn retains_refused_value(row: RowDraft) -> bool {
 
 priv fn release_value_ticket(mut form: ProviderForm, i: u64) {
     form.variables[i].plain_draft = NO_WRITE
+    form.variables[i].masked_value = NO_WRITE
     form.variables[i].field_tickets.value = NO_WRITE
     form.variables[i].failed_fields.value = NO_WRITE
 }
@@ -61,7 +74,7 @@ priv fn has_field_tickets(fields: FieldTickets) -> bool {
 
 // A full request can repeat fields whose original replies have not arrived.
 priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar_view.VariableField,
-    profile: ProfileRevision, ticket: u64) {
+    profile: ProfileRevision, ticket: u64, follow: u64) {
     let fields = row.field_tickets
     if row.name_changed && fields.name == NO_WRITE { fields.name = ticket }
     let plain = !item.sensitive && !item.redacted
@@ -70,8 +83,9 @@ priv fn record_variable_edit(mut save: ProviderSave, row: RowDraft, item: raktar
         fields.value = ticket
     }
     if row.sensitivity_changed { fields.sensitive = ticket }
-    if has_field_tickets(fields) || row.origin != .Inherited {
-        save.variable_edits.push((row.id, VariableEdit { fields, origin: row.origin }))
+    if has_field_tickets(fields) || row.origin != .Inherited || follow != NO_WRITE {
+        let choice = value_choice(row, item)
+        save.variable_edits.push((row.id, VariableEdit { fields, origin: row.origin, choice, follow_switch: follow }))
     }
     // A new plain variable has no stored flag to change when the user retries its first value.
     let new_plain = !item.sensitive && row_at(profile.variables, row.id) is .None

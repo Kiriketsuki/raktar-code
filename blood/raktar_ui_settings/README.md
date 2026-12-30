@@ -57,6 +57,9 @@ Later saves keep pending additions and removals. A refusal from an earlier visit
 The form never shows a pending private replacement on a new visit.
 The editor uses the same row and switch as the form. Erase temporary text to leave the pending save unchanged.
 If a previous visit turned on Sensitive, the field explains that new text follows the result of that switch.
+Later value edits follow the same switch until its reply arrives.
+An untouched mask keeps the earlier plain value if the switch fails.
+If an earlier addition fails while you type, erase your temporary input to discard that row.
 Wait for the stored mark before you enter private text.
 
 Direct and queued saves can include a pending plain variable edit.
@@ -65,6 +68,8 @@ The form keeps a refused Sensitive flag change separate from the confirmed value
 
 When a save changes a sensitive value or flag, the screen queues later edits for that provider in that environment.
 After each reply, the screen checks access and builds the next request from the confirmed configuration.
+The queue uses the original environment and provider even when you open another page.
+A replacement provider has its own queue, even if it uses the same ID.
 The screen checks the stored mark again before it sends a waiting rename.
 Other environments can still save changes.
 
@@ -83,6 +88,7 @@ It also removes the copy action and replaces unread announcements for that warni
 The same rule applies to late replies after you close Settings or remove the row.
 A later request that repeats the same text for that row keeps this protection.
 The screen checks whole values, including values inside quotation marks. It keeps other reasons and their copy actions.
+The word ranges use Unicode 17 letters, marks, numbers and connector punctuation.
 
 If you undo a refused edit, only its warning clears.
 Restoring a submitted draft before a refusal keeps the warning when the draft differs from the saved value.
@@ -187,7 +193,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 756 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 782 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

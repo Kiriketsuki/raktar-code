@@ -87,6 +87,10 @@ priv fn differs_from_private(mut form: ProviderForm, i: u64) -> bool {
 }
 
 priv fn differs_from_submission(mut s: Settings, field: Field) -> bool {
+    if s.form.detached is .Some(input) && input.id == field_identity(s.form, field) {
+        if field is .Name(_) { return provider_text(s.form.text.value) != input.original }
+        return s.form.text.value != input.original
+    }
     let .Some(index) = index_of(s, s.form.target) else { return false }
     let view = provider_snapshot(s, index, s.next, .Editor)
     if field is .Name(i) {

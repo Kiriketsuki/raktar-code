@@ -29,6 +29,7 @@ priv struct RowDraft {
     field_tickets: FieldTickets = FieldTickets {},
     // A private save can discard the plain draft while its request still owns a possible warning.
     plain_draft: u64 = NO_WRITE,
+    masked_value: u64 = NO_WRITE,
     failed_fields: FieldTickets = FieldTickets {},
     reasons: Vec<FieldReason> = [],
     retrying: bool = false,
@@ -81,7 +82,7 @@ priv fn sync_arguments(mut form: ProviderForm, incoming: Vec<str>, profile: Prof
     for i in 0..form.arguments.len() {
         if positions[i] is .Some(_) { continue }
         let state = form.arguments[i]
-        if state.stored || profile.retired.contains(state.id) { continue }
+        if (state.stored && !detached_row(form, state.id)) || profile.retired.contains(state.id) { continue }
         positions[i] = .Some(rows.len())
         rows.push(form.lists.arguments[i].clone())
         states.push(state.clone())

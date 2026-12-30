@@ -26,7 +26,8 @@ priv fn provider_snapshot(s: Settings, index: u64, argument_limit: u64, purpose:
     let server = s.servers[index]
     let profile = s.profiles[index]
     let view = ProviderSnapshot { agent: server.agent.clone(), profile: profile.clone() }
-    if !can_edit(s, server) { return view }
+    let allowed = if purpose == .Dispatch { can_save_provider(server) } else { can_edit(s, server) }
+    if !allowed { return view }
     let target = server_id(server)
     let args: Option<u64> = .None
     let vars: Option<u64> = .None
@@ -86,10 +87,8 @@ priv fn project_queue(mut view: ProviderSnapshot, s: Settings, target: str, argu
 priv fn project_variables(mut view: ProviderSnapshot, save: ProviderSave, purpose: VariableUse) {
     let prior = view.profile.variables.clone()
     apply_variables(mut view.agent.lists, mut view.profile, save.variables.ticket, save, purpose)
-    let next = pending_variables(view.profile.variables, save)
+    let next = pending_variables(prior, view.profile.variables, save)
     keep_removals(mut next, view.variables)
-    // A newer target can win a rename. Later saves still carry the removal of the old name.
-    retire_missing(mut next.removed, prior, view.profile.variables)
     view.variables = move next
     if purpose != .Dispatch { return }
     // A server row must keep its own revision on every subsequent save.
@@ -110,18 +109,32 @@ priv fn current_removals(removed: Vec<u64>, rows: Vec<RowVersion>, revision: u64
     current
 }
 
-// A new visit can edit a value before the earlier switch settles. The switch still owns its own reply.
-priv fn prior_switches(s: Settings, index: u64, view: ProviderSnapshot, through: u64) -> Vec<u64> {
-    let ids: Vec<u64> = []
+priv struct SwitchOwner {
+    id: u64,
+    ticket: u64,
+}
+
+priv fn prior_switch(form: ProviderForm, id: u64) -> u64 {
+    for owner in form.prior_switches {
+        if owner.id == id { return owner.ticket }
+    }
+    NO_WRITE
+}
+
+// A later value can replace the projected row without replacing the switch that owns the decision.
+priv fn prior_switches(s: Settings, index: u64, view: ProviderSnapshot, through: u64) -> Vec<SwitchOwner> {
+    let owners: Vec<SwitchOwner> = []
     for i in 0..view.profile.variables.len() {
         let row = view.profile.variables[i]
-        if row.accepted_seq == NO_WRITE || row.accepted_seq > through { continue }
+        if row.switch_ticket == NO_WRITE || row.switch_ticket > through { continue }
         let item = view.agent.lists.variables[i]
         if !item.sensitive || item.redacted { continue }
         let .Some(j) = row_at(s.profiles[index].variables, row.id) else { continue }
-        if !s.servers[index].agent.lists.variables[j].sensitive { ids.push(row.id) }
+        if !s.servers[index].agent.lists.variables[j].sensitive {
+            owners.push(SwitchOwner { id: row.id, ticket: row.switch_ticket })
+        }
     }
-    ids
+    owners
 }
 
 priv fn load_agent(mut s: Settings) {
@@ -140,24 +153,27 @@ priv fn load_agent(mut s: Settings) {
     }
 }
 
-priv fn keep_new_edit(row: RowDraft, source: SentRows, confirmed: Vec<RowVersion>, active: bool) -> bool {
-    if !active && !row.dirty && row.ticket == NO_WRITE { return false }
-    source.ids.contains(row.id) && row_at(confirmed, row.id) is .None
-}
-
 // A refresh or a new visit can display an addition before the server refuses it.
 priv fn keep_later_edits(mut form: ProviderForm, save: ProviderSave, profile: ProfileRevision) {
     let changed = field_changed(form)
     for i in 0..form.arguments.len() {
-        let active = changed && form.editing == .Some(.Argument(i))
-        if keep_new_edit(form.arguments[i], save.arguments, profile.arguments, active) {
-            form.arguments[i].stored = false
+        let row = form.arguments[i]
+        if row_at(profile.arguments, row.id) is .Some(_) { continue }
+        let .Some(at) = submitted_index(save.arguments.ids, row.id) else { continue }
+        if row.dirty || row.ticket != NO_WRITE { form.arguments[i].stored = false }
+        else if changed && form.editing == .Some(.Argument(i)) {
+            form.detached = .Some(DetachedInput { id: row.id, original: save.lists.arguments[at].clone() })
         }
     }
     for i in 0..form.variables.len() {
-        let active = changed && editing_variable(form, i)
-        if keep_new_edit(form.variables[i], save.variables, profile.variables, active) {
-            form.variables[i].stored = false
+        let row = form.variables[i]
+        if row_at(profile.variables, row.id) is .Some(_) { continue }
+        let .Some(at) = submitted_index(save.variables.ids, row.id) else { continue }
+        if row.dirty || row.ticket != NO_WRITE { form.variables[i].stored = false }
+        else if changed && editing_variable(form, i) {
+            let value = save.lists.variables[at]
+            let original = if form.editing == .Some(.Name(i)) { value.name.clone() } else { value.value.clone() }
+            form.detached = .Some(DetachedInput { id: row.id, original: move original })
         }
     }
 }

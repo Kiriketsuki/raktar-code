@@ -34,7 +34,10 @@ priv fn Settings.activate(mut s: Settings, key: str, mut out: Vec<Request>) {
     }
     let .Some(row) = active_row(s, key) else { return }
     if row.kind is .Field(_) { return }
+    let target = action_identity(s.form, row.action)
     save_field(mut s, mut out)
+    if target != action_identity(s.form, row.action) { return }
+    if target != NO_WRITE && active_row(s, key) is .None { return }
     match row.action {
         .Close => close_modal(mut s, mut out),
         .OpenSearch => find_settings(mut s),
@@ -85,8 +88,9 @@ pub fn Settings.handle(mut s: Settings, move event: SettingsEvent) -> Vec<Reques
     match move event {
         .Tab(reverse) => {
             allow_relabel(mut s.form)
+            let revision = s.revision
             save_field(mut s, mut out)
-            cycle_focus(mut s, reverse)
+            if revision == s.revision { cycle_focus(mut s, reverse) }
         },
         .Escape => s.escape(mut out),
         .Scroll(request) => { s.scroll.request = .Some(request) },

@@ -181,7 +181,7 @@ pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) -> 
         .Binding(save) => binding_reply(mut s, call.target, save, result),
         .Provider(save) => {
             provider_reply(mut s, call, save, result)
-            release_write(mut s, mut out, call.target, save.provider_id)
+            release_write(mut s, mut out, call.target, save)
             release_finished_replacements(mut s)
         },
         .Check => {

@@ -8,6 +8,7 @@ priv struct Pointer {
     suppress: bool = false,
     moved: bool = false,
     control: ui.Id = ui.Id.none(),
+    field: Option<Field> = .None,
     bounds: ui.Rect = ui.Rect.zero(),
     blur: u64 = NO_WRITE,
 }
@@ -17,7 +18,10 @@ priv fn pressed_control<Msg>(mut s: Settings, scene: ui.Scene<Msg>, x: f32, y: f
         let .Some(rect) = scene.rect_of(stop.id) else { continue }
         if !contains_point(rect, x, y) || !in_view(scene, stop) { continue }
         let .Some(row) = active_row(s, stop.key) else { continue }
-        if row.kind is .Field(_) { continue }
+        if row.kind is .Field(field) {
+            s.pointer.field = .Some(field)
+            return
+        }
         s.pointer.control = stop.id
         s.pointer.bounds = rect
         return

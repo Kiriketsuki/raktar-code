@@ -4,11 +4,14 @@ priv struct SentRows {
     ticket: u64 = NO_WRITE,
     ids: Vec<u64> = [],
     removed: Vec<u64> = [],
+    // The sent list can omit a rename source even when the user never pressed Remove.
+    omitted: Vec<RowVersion> = [],
     carried: Vec<RowVersion> = [],
 }
 
 priv fn sent_version(sent: SentRows, id: u64, revision: u64, ticket: u64) -> RowVersion {
     if row_at(sent.carried, id) is .Some(i) { return sent.carried[i] }
+    if row_at(sent.omitted, id) is .Some(i) { return sent.omitted[i] }
     RowVersion { id, confirmed_rev: revision, accepted_seq: ticket }
 }
 
@@ -54,7 +57,7 @@ priv fn resolved_rows(current: Vec<RowVersion>, retired: Vec<u64>, sent: SentRow
         let row = current[i]
         let version = sent_version(sent, row.id, sent_rev, req_seq)
         if may_apply(row, version.confirmed_rev, version.accepted_seq) && !held.contains(row.id) {
-            if sent.removed.contains(row.id) { continue }
+            if sent.removed.contains(row.id) || row_at(sent.omitted, row.id) is .Some(_) { continue }
             if submitted_index(sent.ids, row.id) is .Some(index) {
                 let next = RowVersion { id: row.id, confirmed_rev: row.confirmed_rev,
                     accepted_seq: version.accepted_seq, edited_seq: row.edited_seq }
@@ -129,7 +132,7 @@ priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: Profi
         let entry = variable_owner(candidate, source, lists.variables, save)
         let value = projected_item(entry, save, lists.variables, profile.variables, purpose)
         if named_row(items, value.name) is .Some(_) { continue }
-        rows.push(variable_version(entry, save))
+        rows.push(variable_version(entry, save, purpose))
         items.push(move value)
     }
     retire_missing(mut profile.retired, profile.variables, rows)
@@ -138,13 +141,20 @@ priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: Profi
 }
 
 // A later full save can confirm a deliberate edit or merely repeat a server value.
-priv fn variable_version(entry: RowSource, save: ProviderSave) -> RowVersion {
+priv fn variable_version(entry: RowSource, save: ProviderSave, purpose: VariableUse) -> RowVersion {
     let row = entry.row
     if !entry.submitted { return row }
+    let edit = submitted_edit(save, row.id)
+    if purpose == .Project {
+        if edit.follow_switch != NO_WRITE { row.switch_ticket = edit.follow_switch }
+        else if edit.fields.sensitive != NO_WRITE || save.private_rows.contains(row.id) {
+            row.switch_ticket = save.variables.ticket
+        }
+    }
     if row_at(save.variables.carried, row.id) is .Some(i) {
         let previous = save.variables.carried[i].edited_seq
         if previous > row.edited_seq { row.edited_seq = previous }
-    } else if has_field_tickets(submitted_edit(save, row.id).fields) || save.private_rows.contains(row.id) {
+    } else if has_field_tickets(edit.fields) || save.private_rows.contains(row.id) {
         row.edited_seq = row.accepted_seq
     }
     row
@@ -155,6 +165,10 @@ priv fn keep_removals(mut sent: SentRows, previous: SentRows) {
         // A newer server change can keep a row that the earlier request removed.
         if !sent.ids.contains(id) && !sent.removed.contains(id) { sent.removed.push(id) }
     }
+    for row in previous.omitted {
+        if sent.ids.contains(row.id) || row_at(sent.omitted, row.id) is .Some(_) { continue }
+        sent.omitted.push(row)
+    }
 }
 
 priv fn carried_rows(rows: Vec<RowVersion>, sent: SentRows) -> SentRows {
@@ -164,9 +178,20 @@ priv fn carried_rows(rows: Vec<RowVersion>, sent: SentRows) -> SentRows {
     next
 }
 
-priv fn pending_variables(rows: Vec<RowVersion>, earlier: ProviderSave) -> SentRows {
-    let sent = earlier.variables
+// Keep the source version that lost a name collision. It must never become a new removal in the form.
+priv fn resolved_variable_rows(previous: Vec<RowVersion>, rows: Vec<RowVersion>, save: ProviderSave) -> SentRows {
+    let sent = save.variables
     let next = carried_rows(rows, sent)
+    for row in previous {
+        if next.ids.contains(row.id) || row_at(next.omitted, row.id) is .Some(_) { continue }
+        next.omitted.push(sent_version(sent, row.id, save.sent_rev, sent.ticket))
+    }
+    next
+}
+
+priv fn pending_variables(previous: Vec<RowVersion>, rows: Vec<RowVersion>, earlier: ProviderSave) -> SentRows {
+    let sent = earlier.variables
+    let next = resolved_variable_rows(previous, rows, earlier)
     for row in rows {
         if earlier.held.contains(row.id) || earlier.private_rows.contains(row.id) { continue }
         // A newer server row can replace a pending value in the preview.

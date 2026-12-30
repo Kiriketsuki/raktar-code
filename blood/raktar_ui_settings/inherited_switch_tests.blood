@@ -1,0 +1,161 @@
+namespace raktar_ui_settings
+
+priv fn check_first_choice(app: Fixture, at: u64, name: str, value: str, sensitive: bool, stored: bool = false) {
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    let first = config.variables[0]
+    assert first.name == name && first.sensitive == sensitive && first.redacted == stored
+    if stored { assert first.value is .None }
+    else { assert first.value == .Some(value.clone()) }
+}
+
+priv fn check_first_again(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture,
+    name: str, value: str, stored: bool) {
+    assert app.screen.pending.is_empty() && app.screen.deferred.is_empty()
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "name-0", name) && app.screen.variable_sensitive(0) == stored
+    revisit(mut scene, mut app, .Window)
+    if stored { assert speaks(scene, app, "value-0", "Stored") }
+    else if !value.is_empty() { assert speaks(scene, app, "value-0", value) }
+    let check = next_enable(mut scene, mut app)
+    check_first_choice(app, check, name, value, stored, stored)
+    finish(mut scene, mut app, check, .Saved)
+}
+
+priv fn inherited_text(stage: EditStage, path: ReturnPath, rename: bool, undo: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let id = start_projection(mut scene, mut app, stage)
+    revisit(mut scene, mut app, path)
+    check_projected_mask(scene, app, id)
+    if undo { erase_and_leave(mut scene, mut app, .Enter) }
+    let name = if rename { "IRIS" } else { "ORCHID" }
+    if rename { submit_field(mut scene, mut app, "name-0", name) }
+    else { set_maple_flag(mut scene, mut app, 0) }
+    let flag = if stage == .Released { 1u64 } else { 0u64 }
+    if stage == .Queued { flag = release_returned(mut scene, mut app, 0, true) }
+    let edit = release_returned(mut scene, mut app, flag, false)
+    check_first_choice(app, edit, name, "dawn", false)
+    assert app.screen.form.variables[0].id == id && speaks(scene, app, "value-0", "dawn")
+    finish(mut scene, mut app, edit, .Saved)
+    check_first_again(mut scene, mut app, name, "dawn", false)
+}
+
+priv fn inherited_text_orders(path: ReturnPath, rename: bool) {
+    for undo in [false, true] {
+        inherited_text(.Direct, path, rename, undo)
+        inherited_text(.Queued, path, rename, undo)
+        inherited_text(.Released, path, rename, undo)
+    }
+}
+
+test "turning off a pending mask on return preserves unedited plain text after refusal" {
+    inherited_text_orders(.Page, false)
+    inherited_text_orders(.Window, false)
+    inherited_text_orders(.Environment, false)
+}
+
+test "a rename on return follows the switch without submitting the blank display as a value" {
+    inherited_text_orders(.Page, true)
+    inherited_text_orders(.Window, true)
+    inherited_text_orders(.Environment, true)
+}
+
+priv fn chosen_plain_after_return(path: ReturnPath, value: str) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let _ = start_projection(mut scene, mut app, .Direct)
+    revisit(mut scene, mut app, path)
+    set_maple_flag(mut scene, mut app, 0)
+    assert speaks(scene, app, "value-0", "dawn")
+    submit_field(mut scene, mut app, "value-0", value)
+    assert app.screen.deferred.len() == 2
+    let reversed = release_returned(mut scene, mut app, 0, false)
+    check_first_choice(app, reversed, "ORCHID", "dawn", false)
+    let changed = release_returned(mut scene, mut app, reversed, true)
+    check_first_choice(app, changed, "ORCHID", value, false)
+    finish(mut scene, mut app, changed, .Saved)
+    check_first_again(mut scene, mut app, "ORCHID", value, false)
+}
+
+test "an explicit clear or new text after reversing the mask takes precedence over the inherited value" {
+    for text in ["", "typed"] {
+        chosen_plain_after_return(.Page, text)
+        chosen_plain_after_return(.Window, text)
+        chosen_plain_after_return(.Environment, text)
+    }
+}
+
+test "an earlier stored success blocks a reversal that supplied no replacement" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let _ = start_projection(mut scene, mut app, .Direct)
+    revisit(mut scene, mut app, .Page)
+    set_maple_flag(mut scene, mut app, 0)
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 1 && app.screen.deferred.is_empty()
+    assert !speaks(scene, app, "value-0", "dawn") && !can_relabel(app.screen.form, 0)
+    dismiss_one(mut scene, mut app)
+    check_first_again(mut scene, mut app, "ORCHID", "", true)
+}
+
+priv fn later_value(path: ReturnPath, early: bool, saved: bool, first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let id = start_projection(mut scene, mut app, .Queued)
+    revisit(mut scene, mut app, path)
+    submit_field(mut scene, mut app, "value-0", "FRESH")
+    let flag = app.sent.len()
+    if early { let _ = release_returned(mut scene, mut app, 0, true) }
+    assert speaks(scene, app, "value-0", "New text is plain if the switch fails.")
+    submit_field(mut scene, mut app, "value-0", "LATER")
+    if !early { let _ = release_returned(mut scene, mut app, 0, true) }
+    assert app.screen.form.variables[0].id == id && app.screen.deferred.len() == 2
+    assert speaks(scene, app, "value-0", "New text is plain if the switch fails.")
+    let fresh = release_returned(mut scene, mut app, flag, saved)
+    check_first_choice(app, fresh, "ORCHID", "FRESH", saved)
+    assert !speaks(scene, app, "value-0", "New text is plain if the switch fails.")
+    let later = release_returned(mut scene, mut app, fresh, first)
+    check_first_choice(app, later, "ORCHID", "LATER", saved)
+    assert app.screen.variable_sensitive(0) == saved
+    finish(mut scene, mut app, later, .Saved)
+    check_first_again(mut scene, mut app, "ORCHID", "LATER", saved)
+}
+
+priv fn later_orders(path: ReturnPath) {
+    for early in [false, true] {
+        for saved in [false, true] {
+            later_value(path, early, saved, false)
+            later_value(path, early, saved, true)
+        }
+    }
+}
+
+test "both values keep the original switch ticket when the other row replies between submissions" {
+    later_orders(.Page)
+    later_orders(.Window)
+    later_orders(.Environment)
+}
+
+test "a value in the visit that chose Sensitive retries its own switch after refusal" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let _ = start_projection(mut scene, mut app, .Queued)
+    submit_field(mut scene, mut app, "value-0", "FRESH")
+    let flag = release_returned(mut scene, mut app, 0, true)
+    assert !speaks(scene, app, "value-0", "New text is plain if the switch fails.")
+    submit_field(mut scene, mut app, "value-0", "LATER")
+    let first = release_returned(mut scene, mut app, flag, false)
+    check_first_choice(app, first, "ORCHID", "FRESH", true)
+    let last = release_returned(mut scene, mut app, first, true)
+    check_first_choice(app, last, "ORCHID", "LATER", true)
+    finish(mut scene, mut app, last, .Saved)
+    check_first_again(mut scene, mut app, "ORCHID", "", true)
+}

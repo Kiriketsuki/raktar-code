@@ -13,7 +13,6 @@ priv struct ProviderSave {
     arguments: SentRows = SentRows {},
     variables: SentRows = SentRows {},
     private_rows: Vec<u64> = [],
-    follow_switch: Vec<u64> = [],
     variable_edits: Vec<(u64, VariableEdit)> = [],
     held: Vec<u64> = [],
 }
@@ -96,9 +95,9 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
                 item = agent.lists.variables[at].clone()
             }
         } else {
-            record_variable_edit(mut save, row, item, profile, ticket)
-            if defer_write && row.value_changed && !row.sensitivity_changed && item.sensitive &&
-                form.prior_switches.contains(row.id) { save.follow_switch.push(row.id) }
+            let own = row.field_tickets.sensitive != NO_WRITE || (row.sensitivity_changed && item.sensitive)
+            let follow = if defer_write && !own { prior_switch(form, row.id) } else { NO_WRITE }
+            record_variable_edit(mut save, row, item, profile, ticket, follow)
         }
         sent.ids.push(row.id)
         items.push(move item)
@@ -234,13 +233,14 @@ priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {
     let server = s.servers[i]
     if !can_edit(s, server) || s.form.target != server_id(server) { return }
     let target = server_id(server)
-    let blocked = write_blocked(s, target, server.agent.provider_id)
+    let blocked = write_blocked(s, i)
     let save = provider_save(s, i, part, blocked)
     s.next += 1
     let item = DeferredWrite { target, visit: s.visit, ticket: s.next, edit: move save }
     if blocked {
         inherit_masks(s, i, item.edit, mut item.masked_rows)
         track_submission(mut s.form, item.edit, item.ticket)
+        remember_draft_masks(mut s.form, item.edit, item.masked_rows)
         s.deferred.push(move item)
         return
     }
@@ -279,6 +279,7 @@ priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move i
     inherit_masks(s, index, save, mut item.masked_rows)
     if !queued { track_submission(mut s.form, save, item.ticket) }
     else if item.visit == s.visit && item.target == s.form.target { track_released(mut s.form, save) }
+    remember_draft_masks(mut s.form, save, item.masked_rows)
     s.pending.push(Pending { ticket: item.ticket, target: command.environment_id.clone(), visit: item.visit,
         kind: .Provider(move save), masked_rows: move item.masked_rows })
     out.push(Request { ticket: item.ticket, intent: move intent })

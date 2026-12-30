@@ -215,21 +215,21 @@ priv fn commit_variable_text(mut form: ProviderForm, changed: bool) {
         let item = form.lists.variables[i]
         let row = form.variables[i]
         let keep = !changed && (row.retrying || row.failed_fields.value == NO_WRITE)
-        if !item.sensitive {
-            if !keep && row.origin != .Replacement {
-                let retry = changed && masked_draft(row) && item.value == form.text.value
-                form.variables[i].origin = if retry { .ReturnedPlain } else { .Inherited }
-            }
-            form.lists.variables[i] = item.replace_value(form.text.value)
-        } else if changed {
-            form.lists.variables[i] = item.replace_value(form.text.value)
+        let sensitive = item.sensitive
+        let retry = changed && masked_draft(row) && item.value == form.text.value
+        let replacement = row.origin == .Replacement
+        let returned = form.plain_input == row.id && !row.reference
+        if !sensitive || changed { form.lists.variables[i] = item.replace_value(form.text.value) }
+        if keep { return }
+        if !sensitive && !replacement {
+            form.variables[i].origin = if retry { .ReturnedPlain } else { .Inherited }
+        } else if sensitive && changed {
             form.variables[i].origin = if form.text.value.is_empty() { .Inherited } else { .Replacement }
-            if form.plain_input == row.id && !row.reference {
+            if returned {
                 form.lists.variables[i].sensitive = false
                 form.variables[i].origin = .ReturnedPlain
             }
         }
-        if keep { return }
         release_value_ticket(mut form, i)
         if !changed { release_refusal(mut form, i) }
     }

@@ -9,12 +9,14 @@ pub fn read_command(command_id: str) -> Option<CommandRecord> needs { sql.Db } f
     } catch { e => fail database_error(e) }
 }
 
-priv fn outcome(move record: CommandRecord, repeated: bool, cancelled_count: i64, return_events: bool = false)
-    -> Outcome needs { sql.Db } fails { sql.Error } {
+priv fn outcome(
+    move record: CommandRecord, repeated: bool, cancelled_count: i64,
+    return_events: bool = false, latest: Option<i64> = .None,
+) -> Outcome needs { sql.Db } fails { sql.Error } {
     let events: Vec<Event> = if record.status == "accepted" && (record.target_kind == "thread" || return_events) {
         sql.query_as<Event>("SELECT * FROM events WHERE command_id=? ORDER BY seq", [sql.text(record.command_id)])?
     } else { [] }
-    Outcome { record, events, cancelled_count, repeated, cursor: cursor()? }
+    Outcome { record, events, cancelled_count, repeated, cursor: cursor_with_latest(latest)? }
 }
 
 priv const INSERT_COMMAND: str = """
@@ -23,10 +25,17 @@ priv const INSERT_COMMAND: str = """
     VALUES(?,?,?,?,?,?,?,?,?)
     """
 
-priv fn insert_command(id: str, input: Commit, rejection: Option<str>) needs { sql.Db } fails { sql.Error } {
+priv fn insert_command(
+    id: str, input: Commit, rejection: Option<str>, cache: WriteCache, mut staged: StagedWrite,
+) needs { sql.Db } fails { sql.Error } {
     let cmd = input.command
     let status = if rejection.is_some() { "rejected" } else { "accepted" }
-    let sequence = latest_stream_sequence(cmd.target)?
+    // Accepted commits with events overwrite outcome_sequence in advance within this transaction.
+    let sequence = if rejection.is_none() && !input.events.is_empty() {
+        0i64
+    } else {
+        resolve_staged_stream_seq(mut staged, cache, cmd.target)?
+    }
     let _ = sql.exec(INSERT_COMMAND, [
         sql.text(id), sql.text(cmd.target_kind), sql.text(cmd.target), sql.text(cmd.command_name),
         sql.int(cmd.accepted_at), sql.text(status), sql.int(sequence), text_param(rejection),
@@ -34,27 +43,37 @@ priv fn insert_command(id: str, input: Commit, rejection: Option<str>) needs { s
     ])?
 }
 
-priv fn advance(id: str, input: Commit) needs { sql.Db } fails { sql.Error } {
+priv fn advance(id: str, input: Commit, last_event_seq: Option<i64>) needs { sql.Db } fails { sql.Error } {
     let applies = input.command.target_kind == "thread" && !input.events.is_empty()
-    if !input.events.is_empty() {
-        let last = latest_sequence()?
+    let resolved: Option<i64> = if !input.events.is_empty() {
+        let last = match last_event_seq {
+            .Some(seq) => seq,
+            .None => latest_sequence()?,
+        }
         let _ = sql.exec("UPDATE command_records SET outcome_sequence=? WHERE command_id=?", [
             sql.int(last), sql.text(id),
         ])?
+        .Some(last)
+    } else {
+        .None
     }
-    if applies {
+    if applies && resolved is .Some(last) {
         let _ = sql.exec("UPDATE projection_meta SET generation=generation+1,projection_position=? WHERE id=1", [
-            sql.int(latest_sequence()?),
+            sql.int(last),
         ])?
     } else {
         let _ = sql.exec("UPDATE projection_meta SET generation=generation+1 WHERE id=1", [])?
     }
 }
 
-priv fn write_changes(id: str, input: Commit) -> i64 needs { sql.Db } fails { sql.Error } {
-    for event in input.events { append_event(id, event)? }
+priv fn write_changes(id: str, input: Commit, cache: WriteCache, mut staged: StagedWrite)
+    -> i64 needs { sql.Db } fails { sql.Error } {
+    let last_event_seq: Option<i64> = .None
+    for event in input.events {
+        last_event_seq = .Some(append_event(id, event, cache, mut staged)?)
+    }
     for change in input.changes { apply_change(change)? }
-    advance(id, input)?
+    advance(id, input, last_event_seq)?
     for action in input.actions { enqueue(id, input.command, action)? }
     let cancelled = 0i64
     for selection in input.cancellations {
@@ -63,8 +82,13 @@ priv fn write_changes(id: str, input: Commit) -> i64 needs { sql.Db } fails { sq
     cancelled
 }
 
-priv fn record_once(id: str, input: Commit, rejection: Option<str>)
-    -> Outcome needs { sql.Db } fails { sql.Error, Refusal } {
+priv struct RecordedOutcome {
+    result: Outcome,
+    staged: StagedWrite,
+}
+
+priv fn record_once(id: str, input: Commit, rejection: Option<str>, cache: WriteCache)
+    -> RecordedOutcome needs { sql.Db } fails { sql.Error, Refusal } {
     let existing = sql.query_opt<CommandRecord>(COMMAND_LOOKUP, [sql.text(id)])?
     if move existing is .Some(record) {
         let c = input.command
@@ -72,28 +96,50 @@ priv fn record_once(id: str, input: Commit, rejection: Option<str>)
             (record.status == "accepted" && record.command_name != c.command_name) {
             fail Refusal { reason: .Conflict }
         }
-        return outcome(move record, true, 0)?
+        let result = outcome(move record, true, 0, false, cache.latest_sequence)?
+        return RecordedOutcome { result: move result, staged: empty_staged() }
     }
     if rejection.is_none() { validate_batch(input)? }
-    insert_command(id, input, rejection)?
-    let cancelled = if rejection.is_none() { write_changes(id, input)? } else { 0 }
+    let staged = empty_staged()
+    insert_command(id, input, rejection, cache, mut staged)?
+    let cancelled = if rejection.is_none() { write_changes(id, input, cache, mut staged)? } else { 0 }
     for write in input.linked { apply_linked(write)? }
     let saved = sql.query_one<CommandRecord>(COMMAND_LOOKUP, [sql.text(id)])?
-    outcome(move saved, false, cancelled, input.return_events)?
+    let known_latest = staged_known_latest(staged, cache)
+    let result = outcome(move saved, false, cancelled, input.return_events, known_latest)?
+    RecordedOutcome { result: move result, staged: move staged }
 }
 
-priv fn submit(input: Commit, rejection: Option<str>) -> Outcome needs { sql.Db } fails { StoreError } {
+priv fn submit_with_cache(input: Commit, rejection: Option<str>, mut cache: WriteCache)
+    -> Outcome needs { sql.Db } fails { StoreError } {
     let id = validate_command(input.command)?
-    try {
+    let recorded = try {
         sql.tx_write { mut tx: sql.Tx =>
             provide { sql.InTx(tx.id()) } {
-                record_once(id, input, rejection)?
+                record_once(id, input, rejection, cache)?
             }
         }?
     } catch {
-        Refusal { reason } => fail reason,
-        e => fail database_error(e),
+        Refusal { reason } => {
+            invalidate_cache(mut cache)
+            fail reason
+        },
+        e => {
+            invalidate_cache(mut cache)
+            fail database_error(e)
+        },
     }
+    let RecordedOutcome { result, staged } = move recorded
+    apply_staged(mut cache, move staged)
+    if cache.latest_sequence.is_none() {
+        cache.latest_sequence = .Some(result.cursor.latest_sequence)
+    }
+    move result
+}
+
+priv fn submit(input: Commit, rejection: Option<str>) -> Outcome needs { sql.Db } fails { StoreError } {
+    let cache = empty_cache()
+    submit_with_cache(input, rejection, mut cache)?
 }
 
 pub fn commit(input: Commit) -> Outcome needs { sql.Db } fails { StoreError } {

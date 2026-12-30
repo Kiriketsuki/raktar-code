@@ -8,14 +8,37 @@ pub struct Cursor {
     pub replay_boundary: i64,
 }
 
+@derive(Copy, sql.Row)
+priv struct MetaRow {
+    generation: i64,
+    projection_position: i64,
+    replay_boundary: i64,
+}
+
 priv const CURSOR_SQL: str = """
     SELECT generation, (SELECT coalesce(max(seq),0) FROM events) AS latest_sequence,
            projection_position, replay_boundary
     FROM projection_meta WHERE id=1
     """
 
+priv const META_SQL: str = """
+    SELECT generation, projection_position, replay_boundary
+    FROM projection_meta WHERE id=1
+    """
+
 priv fn cursor() -> Cursor needs { sql.Db } fails { sql.Error } {
     sql.query_one<Cursor>(CURSOR_SQL, [])?
+}
+
+priv fn cursor_with_latest(latest: Option<i64>) -> Cursor needs { sql.Db } fails { sql.Error } {
+    let .Some(latest_sequence) = latest else { return cursor()? }
+    let meta = sql.query_one<MetaRow>(META_SQL, [])?
+    Cursor {
+        generation: meta.generation,
+        latest_sequence,
+        projection_position: meta.projection_position,
+        replay_boundary: meta.replay_boundary,
+    }
 }
 
 priv fn projection_position() -> i64 needs { sql.Db } fails { sql.Error } {

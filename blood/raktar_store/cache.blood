@@ -1,0 +1,108 @@
+namespace raktar_store
+
+// Holds committed sequence counters for one open store session.
+priv struct WriteCache {
+    latest_sequence: Option<i64>,
+    positions: Map<str, i64>,
+    stream_sequences: Map<str, i64>,
+}
+
+// Buffers sequence updates inside one write transaction until SQLite commits.
+priv struct StagedWrite {
+    latest_sequence: Option<i64>,
+    positions: Map<str, i64>,
+    stream_sequences: Map<str, i64>,
+}
+
+priv fn empty_cache() -> WriteCache {
+    WriteCache {
+        latest_sequence: .None,
+        positions: Map.new(),
+        stream_sequences: Map.new(),
+    }
+}
+
+priv fn cache_from_latest(latest: i64) -> WriteCache {
+    WriteCache {
+        latest_sequence: .Some(latest),
+        positions: Map.new(),
+        stream_sequences: Map.new(),
+    }
+}
+
+priv fn invalidate_cache(mut cache: WriteCache) {
+    cache.latest_sequence = .None
+    cache.positions.clear()
+    cache.stream_sequences.clear()
+}
+
+priv fn apply_staged(mut cache: WriteCache, move staged: StagedWrite) {
+    let StagedWrite { latest_sequence, positions, stream_sequences } = move staged
+    if latest_sequence is .Some(seq) { cache.latest_sequence = .Some(seq) }
+    let pos_entries = Map.into_entries(move positions)
+    for entry in move pos_entries {
+        let (stream, position) = move entry
+        cache.positions.insert(move stream, position)
+    }
+    let seq_entries = Map.into_entries(move stream_sequences)
+    for entry in move seq_entries {
+        let (stream, seq) = move entry
+        cache.stream_sequences.insert(move stream, seq)
+    }
+}
+
+priv fn resolve_cached_latest(mut cache: WriteCache) -> i64 needs { sql.Db } fails { sql.Error } {
+    if cache.latest_sequence is .Some(seq) { return seq }
+    let seq = latest_sequence()?
+    cache.latest_sequence = .Some(seq)
+    seq
+}
+
+priv fn resolve_cached_stream_seq(mut cache: WriteCache, stream: str)
+    -> i64 needs { sql.Db } fails { sql.Error } {
+    if cache.stream_sequences.lookup_str(stream) is .Some(seq) { return seq }
+    let seq = latest_stream_sequence(stream)?
+    cache.stream_sequences.insert(stream.clone(), seq)
+    seq
+}
+
+priv fn empty_staged() -> StagedWrite {
+    StagedWrite {
+        latest_sequence: .None,
+        positions: Map.new(),
+        stream_sequences: Map.new(),
+    }
+}
+
+priv fn staged_known_latest(staged: StagedWrite, cache: WriteCache) -> Option<i64> {
+    if staged.latest_sequence is .Some(seq) { return .Some(seq) }
+    cache.latest_sequence
+}
+
+priv fn next_stream_position(staged: StagedWrite, cache: WriteCache, stream: str)
+    -> i64 needs { sql.Db } fails { sql.Error } {
+    let previous = if staged.positions.lookup_str(stream) is .Some(pos) {
+        pos
+    } else if cache.positions.lookup_str(stream) is .Some(pos) {
+        pos
+    } else {
+        latest_stream_position(stream)?
+    }
+    if previous == std.i64.MAX { fail .Constraint }
+    previous + 1
+}
+
+priv fn record_staged_event(mut staged: StagedWrite, stream: str, position: i64, seq: i64) {
+    staged.positions.insert(stream.clone(), position)
+    staged.stream_sequences.insert(stream.clone(), seq)
+    staged.latest_sequence = .Some(seq)
+}
+
+priv fn resolve_staged_stream_seq(mut staged: StagedWrite, cache: WriteCache, stream: str)
+    -> i64 needs { sql.Db } fails { sql.Error } {
+    if staged.stream_sequences.lookup_str(stream) is .Some(seq) { return seq }
+    if cache.stream_sequences.lookup_str(stream) is .Some(seq) { return seq }
+    let seq = latest_stream_sequence(stream)?
+    staged.stream_sequences.insert(stream.clone(), seq)
+    seq
+}

@@ -16,12 +16,21 @@ pub struct EventPage {
     pub replay_boundary: i64,
 }
 
+@derive(Copy, sql.Row)
+priv struct EventSeq {
+    seq: i64,
+}
+
 priv fn latest_sequence() -> i64 needs { sql.Db } fails { sql.Error } {
     sql.scalar_opt<i64>("SELECT max(seq) FROM events", [])? ?? 0
 }
 
 priv fn latest_stream_sequence(stream: str) -> i64 needs { sql.Db } fails { sql.Error } {
     sql.scalar_opt<i64>("SELECT max(seq) FROM events WHERE stream=?", [sql.text(stream)])? ?? 0
+}
+
+priv fn latest_stream_position(stream: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.scalar_opt<i64>("SELECT max(stream_position) FROM events WHERE stream=?", [sql.text(stream)])? ?? 0
 }
 
 priv fn event_query(filter: EventRange) -> (str, Vec<sql.Val>) fails { StoreError } {
@@ -56,35 +65,49 @@ priv fn event_query(filter: EventRange) -> (str, Vec<sql.Val>) fails { StoreErro
     (move statement, move values)
 }
 
-pub fn read_events(filter: EventRange) -> EventPage needs { sql.Db } fails { StoreError } {
+priv fn read_events_with_cache(filter: EventRange, mut cache: WriteCache)
+    -> EventPage needs { sql.Db } fails { StoreError } {
     let (statement, values) = event_query(filter)?
-    try {
+    let cached_latest = cache.latest_sequence
+    let page = try {
         sql.tx { mut tx: sql.Tx =>
             provide { sql.InTx(tx.id()) } {
+                let latest = match cached_latest {
+                    .Some(seq) => seq,
+                    .None => latest_sequence()?,
+                }
                 EventPage {
                     events: sql.query_as<Event>(statement, values.view_of())?,
-                    latest_sequence: latest_sequence()?,
+                    latest_sequence: latest,
                     replay_boundary: replay_boundary()?,
                 }
             }
         }?
     } catch { e => fail database_error(e) }
+    cache.latest_sequence = .Some(page.latest_sequence)
+    move page
+}
+
+pub fn read_events(filter: EventRange) -> EventPage needs { sql.Db } fails { StoreError } {
+    let cache = empty_cache()
+    read_events_with_cache(filter, mut cache)?
 }
 
 priv const INSERT_EVENT: str = """
     INSERT INTO events
         (event_id,command_id,stream,stream_position,event_type,schema_version,occurred_at,run_id,turn_step_id,payload)
     VALUES(?,?,?,?,?,?,?,?,?,?)
+    RETURNING seq
     """
 
-priv fn append_event(id: str, event: NewEvent) needs { sql.Db } fails { sql.Error } {
-    let previous = sql.scalar_opt<i64>("SELECT max(stream_position) FROM events WHERE stream=?", [
-        sql.text(event.stream),
-    ])? ?? 0
-    if previous == std.i64.MAX { fail .Constraint }
-    let _ = sql.exec(INSERT_EVENT, [
-        sql.text(event.event_id), sql.text(id), sql.text(event.stream), sql.int(previous + 1),
+priv fn append_event(id: str, event: NewEvent, cache: WriteCache, mut staged: StagedWrite)
+    -> i64 needs { sql.Db } fails { sql.Error } {
+    let position = next_stream_position(staged, cache, event.stream)?
+    let row = sql.returning_one<EventSeq>(INSERT_EVENT, [
+        sql.text(event.event_id), sql.text(id), sql.text(event.stream), sql.int(position),
         sql.text(event.event_type), sql.int(event.schema_version), sql.int(event.occurred_at),
         text_param(event.run_id), text_param(event.turn_step_id), sql.text(event.payload),
     ])?
+    record_staged_event(mut staged, event.stream, position, row.seq)
+    row.seq
 }

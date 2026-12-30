@@ -1,0 +1,414 @@
+namespace raktar_store
+
+priv layer TraceSql(move queries: std.sync.Shared<std.sync.Mutex<Vec<str>>>): sql.Db
+    needs { sql.Db }
+{
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64)
+        -> sql.BatchOut fails { sql.Error }
+    {
+        queries.with_mutex({ mut list => list.push(s.clone()) })
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        queries.with_mutex({ mut list =>
+            for op in ops { list.push(op.sql.clone()) }
+        })
+        sql.Db.run_batch(tx, ops)?
+    }
+    ..
+}
+
+priv fn test_settings() -> Settings {
+    Settings { journal_mode: "wal", foreign_keys: 1, busy_timeout: BUSY_MS }
+}
+
+priv fn count_sql(queries: Vec<str>, needle: str) -> u64 {
+    let total = 0u64
+    for statement in queries {
+        if statement.contains(needle) { total += 1 }
+    }
+    total
+}
+
+priv fn interleaved_batch(prefix: str, streams: [str]) -> Commit {
+    let events: Vec<NewEvent> = []
+    for i in 0..streams.len() {
+        events.push(event("${prefix}-e${i}", streams[i]))
+    }
+    Commit {
+        command: command(prefix),
+        events,
+        changes: [.Upsert(model(prefix, "one", 10))],
+    }
+}
+
+priv fn snapshot_queries(queries: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Vec<str> {
+    queries.with_mutex({ mut list => list.clone() })
+}
+
+test "standalone commit eliminates duplicate sequence scans and caches positions within a batch" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let queries = std.sync.Shared.new_mutex(Vec.new<str>())
+        defer queries.release_mutex()
+        let saved = provide { TraceSql(queries.share()) } {
+            commit(interleaved_batch("b1", ["one", "two", "one", "one", "two", "one"]))?
+        }
+        let log = snapshot_queries(queries)
+        assert count_sql(log, "INSERT INTO events") == 6
+        assert count_sql(log, "max(stream_position)") == 2
+        assert count_sql(log, "max(seq)") == 0
+        assert saved.record.outcome_sequence == 6
+        assert saved.cursor.latest_sequence == 6
+        assert saved.cursor.projection_position == 6
+        assert saved.events.len() == 6
+        assert saved.events[0].stream == "one" && saved.events[0].stream_position == 1
+        assert saved.events[1].stream == "two" && saved.events[1].stream_position == 1
+        assert saved.events[2].stream == "one" && saved.events[2].stream_position == 2
+        assert saved.events[3].stream == "one" && saved.events[3].stream_position == 3
+        assert saved.events[4].stream == "two" && saved.events[4].stream_position == 2
+        assert saved.events[5].stream == "one" && saved.events[5].stream_position == 4
+    }
+}
+
+priv fn multi_stream_requests() -> Vec<Request> {
+    let streams = ["alpha", "beta", "gamma", "alpha", "beta", "gamma"]
+    let requests: Vec<Request> = []
+    for i in 0..6 {
+        requests.push(.Commit(interleaved_batch("turn-$i", streams)))
+    }
+    requests.push(.LatestSequence)
+    requests.push(.LatestStreamSequence("alpha"))
+    requests.push(.LatestStreamSequence("beta"))
+    requests.push(.LatestStreamSequence("gamma"))
+    let quiet = Commit { command: command("quiet") }
+    quiet.command.target = "beta"
+    requests.push(.Commit(quiet))
+    let rejected = command("denied")
+    rejected.target = "gamma"
+    requests.push(.Reject { command: rejected, error_text: "blocked" })
+    requests.push(.Cursor)
+    move requests
+}
+
+test "session caches stream positions and sequences across multi-commit multi-stream appends" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let session = Observe { requests: multi_stream_requests() }
+        let queries = std.sync.Shared.new_mutex(Vec.new<str>())
+        defer queries.release_mutex()
+        provide { TraceSql(queries.share()) } {
+            serve(mut session, test_settings(), 1)?
+        }
+        let log = snapshot_queries(queries)
+        assert count_sql(log, "INSERT INTO events") == 36
+        assert count_sql(log, "max(stream_position)") == 3
+        // Startup load_snapshot runs CURSOR_SQL once. Every later request reuses cached sequences.
+        assert count_sql(log, "max(seq)") == 1
+        assert session.results[6] is .Ok(.Number(36))
+        assert session.results[7] is .Ok(.Number(34))
+        assert session.results[8] is .Ok(.Number(35))
+        assert session.results[9] is .Ok(.Number(36))
+        assert session.results[10] is .Ok(.Outcome(ev_none)) && ev_none.record.outcome_sequence == 35
+        assert session.results[11] is .Ok(.Outcome(rej)) && rej.record.outcome_sequence == 36
+        assert session.results[12] is .Ok(.Cursor(cur)) && cur.latest_sequence == 36
+        let all = read_events(EventRange {})?
+        assert all.events.len() == 36 && all.latest_sequence == 36
+        assert all.events[33].stream == "alpha" && all.events[33].stream_position == 12
+        assert all.events[34].stream == "beta" && all.events[34].stream_position == 12
+        assert all.events[35].stream == "gamma" && all.events[35].stream_position == 12
+    }
+}
+
+priv fn rollback_requests() -> Vec<Request> {
+    let dup_event = Commit {
+        command: command("dup"),
+        events: [event("d1", "one"), event("d2", "two"), event("first-ok1", "one")],
+    }
+    let late_fail = sample("late")
+    late_fail.actions.push(action("second-action", "answer_request"))
+    let after_rollback = Commit {
+        command: command("ok2"),
+        events: [event("ok2-1", "one"), event("ok2-2", "one"), event("ok2-3", "two")],
+    }
+    let warm_next = Commit {
+        command: command("ok3"),
+        events: [event("ok3-1", "one"), event("ok3-2", "one"), event("ok3-3", "two")],
+    }
+    [
+        .Commit(sample("ok1")), .Commit(dup_event), .Commit(late_fail),
+        .LatestSequence, .LatestStreamSequence("one"), .LatestStreamSequence("two"),
+        .Commit(after_rollback), .Commit(warm_next),
+    ]
+}
+
+test "rolled back commits never advance cached stream positions or sequences" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let _ = sql.exec("CREATE UNIQUE INDEX reject_action_kind ON follow_up_actions(kind)", [])?
+        let session = Observe { requests: rollback_requests() }
+        let queries = std.sync.Shared.new_mutex(Vec.new<str>())
+        defer queries.release_mutex()
+        provide { TraceSql(queries.share()) } {
+            serve(mut session, test_settings(), 1)?
+        }
+        assert session.results[0] is .Ok(.Outcome(first)) && first.record.outcome_sequence == 2
+        assert session.results[1] is .Err(.Database(.UniqueViolation | .Constraint))
+        assert session.results[2] is .Err(.Database(.UniqueViolation | .Constraint))
+        assert session.results[3] is .Ok(.Number(2))
+        assert session.results[4] is .Ok(.Number(2))
+        assert session.results[5] is .Ok(.Number(0))
+        assert session.results[6] is .Ok(.Outcome(ok2)) && ok2.record.outcome_sequence == 5
+        assert session.results[7] is .Ok(.Outcome(ok3)) && ok3.record.outcome_sequence == 8
+        let log = snapshot_queries(queries)
+        // Cold misses: ok1(1), dup(1), late(1), ok2(2), warm_next(0).
+        assert count_sql(log, "max(stream_position)") == 5
+        let all = read_events(EventRange {})?
+        assert all.events.len() == 8
+        assert all.events[2].stream == "one" && all.events[2].stream_position == 3 && all.events[2].seq == 3
+        assert all.events[3].stream == "one" && all.events[3].stream_position == 4 && all.events[3].seq == 4
+        assert all.events[4].stream == "two" && all.events[4].stream_position == 1 && all.events[4].seq == 5
+        assert all.events[5].stream == "one" && all.events[5].stream_position == 5 && all.events[5].seq == 6
+        assert all.events[7].stream == "two" && all.events[7].stream_position == 2 && all.events[7].seq == 8
+    }
+}
+
+priv layer ToggleFaultWrites(move blocked: std.sync.Shared<std.sync.Atomic<bool>>): std.sys.Fs
+    needs { std.sys.Fs }
+{
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeFileFd> { .None }
+
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if blocked.with({ flag => flag.load(.SeqCst) }) {
+            fail std.sys.IoError { kind: .Denied, path: "write" }
+        }
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if blocked.with({ flag => flag.load(.SeqCst) }) {
+            fail std.sys.IoError { kind: .Denied, path: "write" }
+        }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+priv linear struct FaultSession {
+    blocked: std.sync.Shared<std.sync.Atomic<bool>>,
+    step: u64 = 0,
+    results: Vec<Result<Reply, StoreError>> = [],
+}
+
+impl Session for FaultSession {
+    fn report(mut _s: Self, _step: MigrationReport) {}
+    fn action_error(_s: Self, _action: Action) -> Option<str> { .None }
+    fn publish(mut _s: Self, _snapshot: Snapshot) {}
+    fn ready(mut _s: Self, _settings: Settings, _recovery: Recovery) {}
+
+    fn next(mut s: Self) -> Option<Request> {
+        let index = s.step
+        s.step += 1
+        if index == 0 { return .Some(.Commit(sample("first"))) }
+        if index == 1 {
+            s.blocked.with({ flag => flag.store(true, .SeqCst) })
+            return .Some(.Commit(sample("faulted")))
+        }
+        .None
+    }
+
+    fn reply(mut s: Self, move result: Result<Reply, StoreError>) {
+        if s.results.len() == 1 { s.blocked.with({ flag => flag.store(false, .SeqCst) }) }
+        s.results.push(move result)
+    }
+}
+
+priv fn close_fault_session(move s: FaultSession) {
+    let FaultSession { blocked, .. } = move s
+    blocked.release_atomic()
+}
+
+test "io fault rollback invalidates session cache and preserves disk continuity" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("fault-cache.db")?
+        let init = Observe {}
+        open(path, 1, mut init)?
+        let fault_flag = std.sync.Shared.new_atomic(false)
+        defer fault_flag.release_atomic()
+        let session = FaultSession { blocked: fault_flag.share() }
+        defer close_fault_session(move session)
+        provide { ToggleFaultWrites(fault_flag.share()) } {
+            provide { sql.sqlite.Open(path, options()) } {
+                serve(mut session, test_settings(), 2)?
+            }
+        }
+        assert session.results.len() == 2
+        assert session.results[0] is .Ok(.Outcome(a)) && a.record.outcome_sequence == 2
+        assert session.results[1] is .Err(.Database(_))
+        let reopen = Observe { requests: [
+            .Events(EventRange {}),
+            .Commit(sample("recovered")),
+            .Commit(sample("warm")),
+            .Events(EventRange {}),
+        ] }
+        open(path, 3, mut reopen)?
+        assert reopen.results[0] is .Ok(.Events(before)) && before.events.len() == 2
+        assert reopen.results[1] is .Ok(.Outcome(rec)) && rec.record.outcome_sequence == 4
+        assert reopen.results[2] is .Ok(.Outcome(warm)) && warm.record.outcome_sequence == 6
+        if reopen.results[3] is .Ok(.Events(page)) {
+            assert page.events.len() == 6
+            assert page.events[2].stream_position == 3 && page.events[3].stream_position == 4
+            assert page.events[4].stream_position == 5 && page.events[5].stream_position == 6
+        } else {
+            assert false
+        }
+    }
+}
+
+test "reopen hydrates exact sequence and per-stream positions from disk" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("reopen-cache.db")?
+        let proj = Commit { command: command("proj"), events: [event("p1", "two")] }
+        proj.command.target_kind = "project"
+        proj.command.target = "two"
+        let first = Observe { requests: [
+            .Commit(interleaved_batch("s1", ["one", "two", "one"])),
+            .Commit(proj),
+            .Commit(Commit { command: command("quiet") }),
+        ] }
+        open(path, 1, mut first)?
+        assert first.results[2] is .Ok(.Outcome(q)) && q.record.outcome_sequence == 3
+        let second = Observe { requests: [
+            .Commit(interleaved_batch("s2", ["one", "two", "three", "one"])),
+            .LatestSequence,
+            .LatestStreamSequence("one"),
+            .LatestStreamSequence("two"),
+            .LatestStreamSequence("three"),
+            .Cursor,
+            .Events(EventRange {}),
+        ] }
+        open(path, 2, mut second)?
+        assert second.results[0] is .Ok(.Outcome(res)) && res.record.outcome_sequence == 8
+        assert second.results[1] is .Ok(.Number(8))
+        assert second.results[2] is .Ok(.Number(8))
+        assert second.results[3] is .Ok(.Number(6))
+        assert second.results[4] is .Ok(.Number(7))
+        assert second.results[5] is .Ok(.Cursor(cur)) && cur.latest_sequence == 8 && cur.projection_position == 8
+        if second.results[6] is .Ok(.Events(page)) {
+            assert page.events.len() == 8
+            assert page.events[4].stream == "one" && page.events[4].stream_position == 3
+            assert page.events[5].stream == "two" && page.events[5].stream_position == 3
+            assert page.events[6].stream == "three" && page.events[6].stream_position == 1
+            assert page.events[7].stream == "one" && page.events[7].stream_position == 4
+        } else {
+            assert false
+        }
+    }
+}
+
+priv fn parity_workload() -> (Vec<Commit>, Command) {
+    let proj = Commit { command: command("c2"), events: [event("p1", "two")] }
+    proj.command.target_kind = "project"
+    proj.command.target = "two"
+    let quiet = Commit { command: command("c4") }
+    quiet.command.target = "two"
+    let commits: Vec<Commit> = [
+        interleaved_batch("c1", ["one", "two", "one"]),
+        proj,
+        interleaved_batch("c3", ["two", "one", "three"]),
+        quiet,
+        interleaved_batch("c1", ["one", "two", "one"]),
+    ]
+    (commits, command("c5"))
+}
+
+priv fn dump_store() -> (Vec<Event>, Vec<CommandRecord>, Vec<ReadModel>, Cursor)
+    needs { sql.Db } fails { sql.Error, StoreError }
+{
+    let events = read_events(EventRange {})?.events
+    let commands = sql.query_as<CommandRecord>("SELECT * FROM command_records ORDER BY command_id", [])?
+    let models = sql.query_as<ReadModel>("SELECT * FROM read_models ORDER BY kind, key", [])?
+    (events, commands, models, cursor()?)
+}
+
+test "cached session commits produce byte-identical persisted rows to standalone commits" {
+    provide { std.sys.Clock.Live } {
+        let (commits_a, rej_a) = parity_workload()
+        let requests: Vec<Request> = []
+        for item in move commits_a { requests.push(.Commit(move item)) }
+        requests.push(.Reject { command: move rej_a, error_text: "refused" })
+        let session = Observe { requests }
+        let (events_a, commands_a, models_a, cursor_a) = provide { sql.sqlite.Memory } {
+            create_tables()?
+            serve(mut session, test_settings(), 1)?
+            dump_store()?
+        }
+        let (commits_b, rej_b) = parity_workload()
+        let (events_b, commands_b, models_b, cursor_b) = provide { sql.sqlite.Memory } {
+            create_tables()?
+            for item in commits_b { let _ = commit(item)? }
+            let _ = commit_rejection(rej_b, "refused")?
+            dump_store()?
+        }
+        assert events_a == events_b
+        assert commands_a == commands_b
+        assert models_a == models_b
+        assert cursor_a == cursor_b
+    }
+}
+
+test "external writes between standalone commits and max stream position stay safe" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let _ = commit(sample("first"))?
+        let _ = sql.exec("""
+            INSERT INTO events(event_id,stream,stream_position,event_type,schema_version,occurred_at,payload)
+            VALUES('ext','one',3,'external',1,80,'outside')
+            """, [])?
+        let next = commit(sample("second"))?
+        assert next.events[0].stream_position == 4 && next.events[1].stream_position == 5
+        assert next.record.outcome_sequence == 5
+        let _ = sql.exec("""
+            INSERT INTO events(event_id,stream,stream_position,event_type,schema_version,occurred_at,payload)
+            VALUES('cap','capped',?,'external',1,80,'max')
+            """, [sql.int(std.i64.MAX)])?
+        let overflow = Commit { command: command("over"), events: [event("bump", "capped")] }
+        assert (try commit(overflow)) is .Err(.Database(.Constraint))
+        assert latest_sequence()? == 6
+    }
+}
+
+test "repeated commits and linked conflicts preserve session cache accuracy" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        create_tables()?
+        let conflict = sample("a")
+        conflict.command.target = "other"
+        let linked_fail = sample("b")
+        linked_fail.link(.SpendProof { proof_id: "used-proof", now_secs: 10 })?
+        let session = Observe { requests: [
+            .SpendProof { proof_id: "used-proof", now_secs: 10 },
+            .Commit(sample("a")),
+            .Commit(sample("a")),
+            .Commit(conflict),
+            .Commit(linked_fail),
+            .Commit(sample("c")),
+        ] }
+        serve(mut session, test_settings(), 1)?
+        assert session.results[0] is .Ok(.Spent(true))
+        assert session.results[1] is .Ok(.Outcome(first)) && !first.repeated
+        assert session.results[2] is .Ok(.Outcome(rep)) && rep.repeated && rep.record.outcome_sequence == 2
+        assert session.results[3] is .Err(.Conflict)
+        assert session.results[4] is .Err(.Conflict)
+        if session.results[5] is .Ok(.Outcome(last)) {
+            assert last.record.outcome_sequence == 4
+            assert last.events[0].stream_position == 3 && last.events[1].stream_position == 4
+        } else {
+            assert false
+        }
+    }
+}

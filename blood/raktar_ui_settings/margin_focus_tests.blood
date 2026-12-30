@@ -41,7 +41,7 @@ test "a drag from the dim margin into the page and back cancels the press" {
 }
 
 test "a release beyond the window misses the dim margin" {
-    margin_reply(-1.0, 200.0, false)
-    margin_reply(WIDE, 200.0, false)
-    margin_reply(10.0, TALL, false)
+    margin_during_reveal(-1.0, 200.0, false, false)
+    margin_during_reveal(WIDE, 200.0, false, false)
+    margin_during_reveal(10.0, TALL, false, false)
 }

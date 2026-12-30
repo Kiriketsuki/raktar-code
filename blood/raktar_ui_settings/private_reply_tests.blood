@@ -244,6 +244,21 @@ test "a private value queued behind a refused empty flag keeps the flag after bo
     maple_request(app, 2, true)
 }
 
+priv fn finish_superseded_maple(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, saved: bool) {
+    if saved {
+        finish(mut scene, mut app, 1, .Saved)
+        return
+    }
+    finish(mut scene, mut app, 1, .Failed("Rejected manual-Y."))
+    let notices = app.screen.notices()
+    assert notices.len() == 1 && notices[0].message == PRIVATE_REFUSAL && notices[0].copy is .None
+    let lines = app.screen.announcements()
+    assert !lines.is_empty() && lines[lines.len() - 1].contains(PRIVATE_REFUSAL)
+    for line in lines { assert !line.contains("manual-Y") }
+    assert speaks(scene, app, "variable-error", "Variable refused.")
+    dismiss_one(mut scene, mut app)
+}
+
 priv fn check_superseded_maple(scene: ui.Scene<SettingsEvent>, app: Fixture) {
     let row = app.screen.form.variables[1]
     assert row.replacement.ticket == NO_WRITE && !row.reference
@@ -268,8 +283,7 @@ priv fn superseded_maple(saved: bool, queued: bool, compact: bool) {
     app.screen.observe([maple_server(true, "external-Y")])
     redraw(mut scene, mut app)
     assert app.sent.len() == 2 && !speaks(scene, app, "value-1", "manual-Y")
-    if saved { finish(mut scene, mut app, 1, .Saved) }
-    else { finish(mut scene, mut app, 1, .Failed("Rejected manual-Y.")) }
+    finish_superseded_maple(mut scene, mut app, saved)
     check_superseded_maple(scene, app)
     if !queued { submit_field(mut scene, mut app, "value-0", "local-X") }
     maple_request(app, 2, true)

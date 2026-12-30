@@ -111,8 +111,7 @@ priv fn newer_stored_maple(saved: bool, compact: bool, queued: bool) {
     if queued { submit_field(mut scene, mut app, "value-0", "local-X") }
     app.screen.observe([maple_server(true, "external-Y")])
     redraw(mut scene, mut app)
-    if saved { finish(mut scene, mut app, 1, .Saved) }
-    else { finish(mut scene, mut app, 1, .Failed("Rejected manual-Y.")) }
+    finish_superseded_maple(mut scene, mut app, saved)
     if queued { finish(mut scene, mut app, 2, .Saved) }
     check_superseded_maple(scene, app)
     let count = app.sent.len()
@@ -241,8 +240,7 @@ priv fn stored_during_masked_rename(saved: bool) {
     set_maple_flag(mut scene, mut app, 1)
     app.screen.observe([maple_server(true, "external-Y")])
     redraw(mut scene, mut app)
-    if saved { finish(mut scene, mut app, 1, .Saved) }
-    else { finish(mut scene, mut app, 1, .Failed("Rejected manual-Y.")) }
+    finish_superseded_maple(mut scene, mut app, saved)
     check_superseded_maple(scene, app)
     edit(mut scene, mut app, "name-1", "LARCH")
     echo_private_maple(mut scene, mut app)

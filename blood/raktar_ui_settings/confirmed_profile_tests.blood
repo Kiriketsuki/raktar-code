@@ -85,12 +85,50 @@ test "a refusal restores the trimmed executable before the next server snapshot"
     confirmed_path("   ", "")
 }
 
-test "the confirmed executable trims separators and preserves the next line character" {
+test "the confirmed executable trims Unicode separators before another refusal" {
+    let mark = std.text.from_scalar(0xFEFF)
+    let pad = std.text.from_scalar(0x3000)
+    confirmed_path("${mark}one two$pad", "one two")
+}
+
+test "confirmation preserves next line characters already present in a submitted path" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let next = std.text.from_scalar(0x85)
+    let path = "${next}one two$next"
+    let local = server()
+    local.agent.executable = path.clone()
+    let app = provider_fixture(mut scene, move local)
+    focus(mut scene, mut app, "executable")
+    press(mut scene, mut app, .End)
+    deliver(mut scene, mut app, .Commit { text: "  " })
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.executable == "${path}  "
+    finish(mut scene, mut app, 0, .Saved)
+    assert display_field(app.screen, .Executable).value == path
+    submit_path(mut scene, mut app, "refused-path")
+    finish(mut scene, mut app, 1, .Failed("Path refused."))
+    assert display_field(app.screen, .Executable).value == path
+}
+
+test "a pasted path confirms the submitted text with the server trim set" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
     let next = std.text.from_scalar(0x85)
     let mark = std.text.from_scalar(0xFEFF)
     let pad = std.text.from_scalar(0x3000)
-    let path = "${next}one two$next"
-    confirmed_path("$mark$path$pad", path)
+    submit_path(mut scene, mut app, "$mark${next}one two$next$pad")
+    let .SaveProviderConfig { config } = provider_config(app, 0).body else {
+        assert false
+        return
+    }
+    let expected = provider_text(config.executable)
+    assert expected.contains("one two")
+    finish(mut scene, mut app, 0, .Saved)
+    assert display_field(app.screen, .Executable).value == expected
 }
 
 test "a closed name save uses the trimmed confirmed executable in the next request" {

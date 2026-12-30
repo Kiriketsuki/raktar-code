@@ -195,19 +195,7 @@ jobs:
           set -euo pipefail
           log="$RUNNER_TEMP/blood-checks.log"
           blood test raktar_checks --slowest 24 2>&1 | tee "$log"
-          executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ "${executed:-0}" -ne 187 ]; then
-            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 187." >&2
-            exit 1
-          fi
-      - name: Test native interface discovery on Linux
-        if: matrix.shard == 'workspace'
-        working-directory: blood
-        run: |
-          set -euo pipefail
-          log="$RUNNER_TEMP/blood-interfaces.log"
-          blood test raktar_interfaces 2>&1 | tee "$log"
-          grep -Eq '^ok .* executed=13 passed=13 failed=0 ' "$log"
+          grep -Eq '^ok .* executed=187 passed=187 failed=0 ' "$log"
       - name: Run batched workspace tests on Linux
         if: matrix.shard == 'workspace'
         working-directory: blood
@@ -247,7 +235,7 @@ jobs:
           "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
           "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
-      - name: Run onboarding and provider tests on Linux
+      - name: Run interface, onboarding and provider tests on Linux
         if: matrix.shard == 'provider'
         working-directory: blood
         run: |
@@ -262,6 +250,7 @@ jobs:
               exit 1
             fi
           }
+          run_exact 13 raktar_interfaces
           run_exact 129 raktar_onboarding
           export RAKTAR_PROVIDER_REPORT="$RUNNER_TEMP/provider-cases.txt"
           run_exact 120 raktar_provider
@@ -629,14 +618,6 @@ jobs:
           if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 187) {
             throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 187."
           }
-      - name: Test native interface discovery on Windows
-        if: matrix.shard == 'workspace-rest'
-        working-directory: blood
-        run: |
-          blood test raktar_interfaces 2>&1 | Tee-Object -Variable lines
-          if ($LASTEXITCODE -ne 0 -or !($lines -match '^ok .* executed=13 passed=13 failed=0 ')) {
-            throw 'Expected all 13 interface tests to pass'
-          }
       - name: Run heavy workspace tests on Windows
         if: matrix.shard == 'workspace-heavy'
         working-directory: blood
@@ -688,7 +669,7 @@ jobs:
           "RAKTAR_ONBOARDING_PEER=$peer" >> $env:GITHUB_ENV
           "RAKTAR_PROVIDER_TEST_DIR=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           ./raktar_fake_agent/smoke.ps1 -Binary $peer
-      - name: Run windows_host, onboarding, and provider tests on Windows
+      - name: Run host, interface, onboarding and provider tests on Windows
         if: matrix.shard == 'provider'
         working-directory: blood
         run: |
@@ -706,6 +687,7 @@ jobs:
             }
           }
           Test-BloodPackage windows_host 8 $false
+          Test-BloodPackage raktar_interfaces 13 $true
           Test-BloodPackage raktar_onboarding 129 $true
           $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'
           Test-BloodPackage raktar_provider 119 $true

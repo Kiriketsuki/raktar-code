@@ -80,6 +80,9 @@ priv fn next_revision(mut s: Settings, server: Server) -> ProfileRevision {
     if previous.executable != next.executable { profile.path = s.revision }
     if previous.lists.arguments != next.lists.arguments {
         let rows = observed_arguments(mut s, target, profile, previous.lists.arguments, next.lists.arguments)
+        for row in mut rows {
+            if row_at(profile.arguments, row.id) is .Some(j) { row.edited_seq = profile.arguments[j].edited_seq }
+        }
         retire_missing(mut profile.retired, profile.arguments, rows)
         profile.arguments = move rows
     }

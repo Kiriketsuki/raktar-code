@@ -4,6 +4,7 @@ priv struct SentRows {
     ticket: u64 = NO_WRITE,
     ids: Vec<u64> = [],
     removed: Vec<u64> = [],
+    argument_edits: Vec<u64> = [],
     // The sent list can omit a rename source even when the user never pressed Remove.
     omitted: Vec<RowVersion> = [],
     carried: Vec<RowVersion> = [],
@@ -82,7 +83,9 @@ priv fn apply_arguments(mut lists: raktar_view.ProviderLists, mut profile: Profi
     let rows: Vec<RowVersion> = []
     let items: Vec<str> = []
     for entry in source {
-        rows.push(entry.row)
+        let row = entry.row
+        if entry.submitted && save.arguments.argument_edits.contains(row.id) { row.edited_seq = save.arguments.ticket }
+        rows.push(row)
         if entry.submitted { items.push(save.lists.arguments[entry.index].clone()) }
         else { items.push(lists.arguments[entry.index].clone()) }
     }
@@ -173,7 +176,10 @@ priv fn keep_removals(mut sent: SentRows, previous: SentRows) {
 
 priv fn carried_rows(rows: Vec<RowVersion>, sent: SentRows) -> SentRows {
     let next = SentRows { ticket: sent.ticket }
-    for row in rows { next.ids.push(row.id) }
+    for row in rows {
+        next.ids.push(row.id)
+        if row.accepted_seq == sent.ticket && sent.argument_edits.contains(row.id) { next.argument_edits.push(row.id) }
+    }
     keep_removals(mut next, sent)
     next
 }

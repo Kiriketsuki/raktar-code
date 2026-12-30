@@ -248,3 +248,88 @@ test "a failed argument addition and removal leave no warning for a row that nev
         failed_argument_add_and_remove(first, true)
     }
 }
+
+@derive(Copy, Eq)
+priv enum ArgumentFollowup { Enable, Sibling, Edit, Remove }
+
+priv fn conflicting_argument_removal(early: bool, action: ArgumentFollowup) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_arguments(mut scene, mut app, ["old", "last"])
+    let id = app.screen.form.arguments[0].id
+    activate(mut scene, mut app, "remove-arg-0")
+    argument_snapshot(app, 0, ["last"])
+    observe_arguments_only(mut scene, mut app, ["external", "last"])
+    assert app.screen.form.arguments[0].id == id && app.screen.form.removed_arguments.is_empty()
+    if early {
+        finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+        check_delimited_notice(mut app, SAFE_FAILURE, false)
+        dismiss_one(mut scene, mut app)
+        argument_note(scene, app, true)
+    }
+    let expected: Vec<str> = ["external", "last"]
+    match action {
+        .Enable => { let _ = next_enable(mut scene, mut app) },
+        .Sibling => {
+            submit_field(mut scene, mut app, "arg-1", "other")
+            expected[1] = "other"
+        },
+        .Edit => {
+            submit_field(mut scene, mut app, "arg-0", "chosen")
+            expected[0] = "chosen"
+        },
+        .Remove => {
+            activate(mut scene, mut app, "remove-arg-0")
+            expected = ["last"]
+        },
+    }
+    argument_snapshot(app, 1, expected)
+    finish(mut scene, mut app, 1, .Saved)
+    if !early {
+        finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+        check_delimited_notice(mut app, SAFE_FAILURE, false)
+        dismiss_one(mut scene, mut app)
+    }
+    let unresolved = action == .Enable || action == .Sibling
+    argument_note(scene, app, unresolved)
+    let check = next_enable(mut scene, mut app)
+    argument_snapshot(app, check, expected)
+    finish(mut scene, mut app, check, .Saved)
+    argument_note(scene, app, unresolved)
+}
+
+test "a sibling or Enable save cannot settle a refused argument removal after a server edit" {
+    for early in [false, true] {
+        conflicting_argument_removal(early, .Enable)
+        conflicting_argument_removal(early, .Sibling)
+    }
+}
+
+test "editing or removing the changed argument resolves even a later removal refusal" {
+    for early in [false, true] {
+        conflicting_argument_removal(early, .Edit)
+        conflicting_argument_removal(early, .Remove)
+    }
+}
+
+test "removing a changed argument again gives the new refusal its own reason" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_arguments(mut scene, mut app, ["old", "last"])
+    activate(mut scene, mut app, "remove-arg-0")
+    finish(mut scene, mut app, 0, .Failed("First removal refused."))
+    dismiss_one(mut scene, mut app)
+    observe_arguments_only(mut scene, mut app, ["external", "last"])
+    assert speaks(scene, app, "argument-error", "First removal refused.")
+    activate(mut scene, mut app, "remove-arg-0")
+    argument_snapshot(app, 1, ["last"])
+    finish(mut scene, mut app, 1, .Failed(SAFE_FAILURE))
+    argument_note(scene, app, true)
+    assert app.screen.form.argument_failure_ticket == app.sent[1].ticket
+    assert app.screen.form.refused_argument_removals.len() == 1
+    dismiss_one(mut scene, mut app)
+    observe_arguments_only(mut scene, mut app, ["last"])
+    argument_note(scene, app, false)
+}

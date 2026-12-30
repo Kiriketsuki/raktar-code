@@ -41,16 +41,12 @@ priv fn refuse_arguments(mut form: ProviderForm, save: ProviderSave, profile: Pr
         row.refusal_ticket = sent.ticket
         row.refusal = .Carried(reason.clone())
     }
-    for id in sent.removed {
-        if !form.removed_arguments.contains(id) && row_at(profile.arguments, id) is .None { continue }
-        let known = false
-        for failure in form.refused_argument_removals {
-            if failure.id == id { known = true }
-        }
-        if !known {
-            form.refused_argument_removals.push(RefusedRemoval { id, ticket: sent.ticket, reason: reason.clone() })
-        }
-    }
+    refuse_argument_removals(mut form, sent, profile.arguments, reason)
+}
+
+priv fn refuse_argument_removals(mut form: ProviderForm, sent: SentRows, rows: Vec<RowVersion>, reason: str) {
+    let _ = record_removals(mut form.refused_argument_removals, form.removed_arguments, sent, rows, reason)
+    refresh_argument_warning(mut form)
 }
 
 priv fn confirm_arguments(mut form: ProviderForm, sent: SentRows, rows: Vec<RowVersion>) {
@@ -59,20 +55,11 @@ priv fn confirm_arguments(mut form: ProviderForm, sent: SentRows, rows: Vec<RowV
         if !sent.removed.contains(id) { remaining.push(id) }
     }
     form.removed_arguments = move remaining
-    let conflicts: Vec<RefusedRemoval> = []
-    for failure in form.refused_argument_removals {
-        let .Some(index) = row_at(rows, failure.id) else { continue }
-        if draft_index(form.arguments, failure.id) is .Some(at) {
-            let owner = form.arguments[at].field_tickets.value
-            if owner > failure.ticket && owner <= sent.ticket && rows[index].accepted_seq >= owner { continue }
-        }
-        conflicts.push(failure.clone())
-    }
-    form.refused_argument_removals = move conflicts
     for row in mut form.arguments {
         if !sent.ids.contains(row.id) || row.field_tickets.value > sent.ticket { continue }
         clear_argument_refusal(mut row)
     }
+    retain_argument_removals(mut form, rows)
 }
 
 priv fn reconcile_arguments(mut form: ProviderForm, save: ProviderSave, error: Option<str>, profile: ProfileRevision) {
@@ -81,13 +68,12 @@ priv fn reconcile_arguments(mut form: ProviderForm, save: ProviderSave, error: O
         if save.part != .Arguments { return }
         refuse_arguments(mut form, save, profile, reason)
     } else { confirm_arguments(mut form, save.arguments, profile.arguments) }
-    refresh_argument_warning(mut form)
 }
 
 priv fn retain_argument_removals(mut form: ProviderForm, rows: Vec<RowVersion>) {
     let retained: Vec<RefusedRemoval> = []
     for failure in form.refused_argument_removals {
-        if form.removed_arguments.contains(failure.id) || row_at(rows, failure.id) is .Some(_) {
+        if removal_unresolved(rows, form.removed_arguments, failure.id, failure.ticket) {
             retained.push(failure.clone())
         }
     }

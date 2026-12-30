@@ -16,35 +16,48 @@ priv fn refused_removal(form: ProviderForm, id: u64) -> bool {
 
 // A fresh removal of the restored row supersedes the conflict for its previous version.
 priv fn forget_removal(mut form: ProviderForm, id: u64) {
-    for i in 0..form.refused_removals.len() {
-        if form.refused_removals[i].id != id { continue }
-        let .Some(failure) = take_at(mut form.refused_removals, i) else { return }
-        clear_variable_error(mut form, failure.ticket)
-        return
+    let ticket = forget_removal_ticket(mut form.refused_removals, id)
+    clear_variable_error(mut form, ticket)
+}
+
+priv fn forget_removal_ticket(mut failures: Vec<RefusedRemoval>, id: u64) -> u64 {
+    for i in 0..failures.len() {
+        if failures[i].id != id { continue }
+        if take_at(mut failures, i) is .Some(failure) { return failure.ticket }
+        break
     }
+    NO_WRITE
 }
 
 priv fn refuse_removals(mut form: ProviderForm, sent: SentRows, rows: Vec<RowVersion>, reason: str) -> bool {
+    record_removals(mut form.refused_removals, form.removed_variables, sent, rows, reason)
+}
+
+priv fn record_removals(mut failures: Vec<RefusedRemoval>, removed: Vec<u64>, sent: SentRows,
+    rows: Vec<RowVersion>, reason: str) -> bool {
     let unresolved = false
     for id in sent.removed {
-        // A server change can restore the row before the refusal arrives. Only absence resolves the deletion.
-        let position = row_at(rows, id)
-        if !form.removed_variables.contains(id) && position is .None { continue }
-        if position is .Some(i) && rows[i].edited_seq > sent.ticket { continue }
+        if !removal_unresolved(rows, removed, id, sent.ticket) { continue }
         unresolved = true
-        if !refused_removal(form, id) {
-            form.refused_removals.push(RefusedRemoval { id, ticket: sent.ticket, reason: reason.clone() })
-            continue
-        }
+        let known = false
         // The original request can fail after a later request that included its removal.
-        for failure in mut form.refused_removals {
-            if failure.id == id && sent.ticket < failure.ticket {
+        for failure in mut failures {
+            if failure.id != id { continue }
+            known = true
+            if sent.ticket < failure.ticket {
                 failure.ticket = sent.ticket
                 failure.reason = reason.clone()
             }
         }
+        if !known { failures.push(RefusedRemoval { id, ticket: sent.ticket, reason: reason.clone() }) }
     }
     unresolved
+}
+
+// A server edit can restore a row. Only absence or a later deliberate edit resolves the conflict.
+priv fn removal_unresolved(rows: Vec<RowVersion>, removed: Vec<u64>, id: u64, ticket: u64) -> bool {
+    if row_at(rows, id) is .Some(i) { return rows[i].edited_seq <= ticket }
+    removed.contains(id)
 }
 
 priv fn retain_removal_errors(mut form: ProviderForm, rows: Vec<RowVersion>) {
@@ -52,9 +65,7 @@ priv fn retain_removal_errors(mut form: ProviderForm, rows: Vec<RowVersion>) {
     let retained: Vec<RefusedRemoval> = []
     let resolved = NO_WRITE
     for failure in form.refused_removals {
-        let at = row_at(rows, failure.id)
-        let present = at is .Some(i) && rows[i].edited_seq <= failure.ticket
-        if present || (at is .None && form.removed_variables.contains(failure.id)) {
+        if removal_unresolved(rows, form.removed_variables, failure.id, failure.ticket) {
             retained.push(failure.clone())
         } else if failure.ticket == form.variable_failure_ticket { resolved = failure.ticket }
     }

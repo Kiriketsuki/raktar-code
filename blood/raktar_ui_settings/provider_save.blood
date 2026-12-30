@@ -43,6 +43,7 @@ priv fn provider_save(s: Settings, index: u64, part: Part, defer_write: bool) ->
                 let row = s.form.arguments[i]
                 if defer_write && !row.dirty { continue }
                 sent.ids.push(row.id)
+                if row.dirty || row.field_tickets.value != NO_WRITE { sent.argument_edits.push(row.id) }
                 save.lists.arguments.push(s.form.lists.arguments[i].clone())
             }
             keep_removals(mut sent, save.arguments)

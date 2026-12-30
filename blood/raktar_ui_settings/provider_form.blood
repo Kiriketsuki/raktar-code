@@ -293,6 +293,8 @@ priv fn form_action(mut s: Settings, mut out: Vec<Request>, action: FormAction) 
         },
         .RemoveArgument(index) => {
             let .Some(row) = take_at(mut s.form.arguments, index) else { return }
+            let _ = forget_removal_ticket(mut s.form.refused_argument_removals, row.id)
+            refresh_argument_warning(mut s.form)
             s.form.removed_arguments.push(row.id)
             if take_at(mut s.form.lists.arguments, index) is .None { return }
             write_agent(mut s, mut out, .Arguments)
@@ -329,6 +331,7 @@ priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: 
         return
     }
     forget_removal(mut s.form, row.id)
+    recheck_variable_warning(mut s.form)
     s.form.removed_variables.push(row.id)
     if s.form.pristine is .Some(blank) && index < blank { s.form.pristine = .Some(blank - 1) }
     write_variables(mut s, mut out)

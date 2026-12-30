@@ -88,7 +88,18 @@ priv fn recheck_variable_warning(mut form: ProviderForm) {
     clear_variable_error(mut form, ticket)
 }
 
-priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Option<str>, profile: ProfileRevision) {
+priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Option<str>, profile: ProfileRevision,
+    latest: bool) {
+    // A later request can save a sibling without resolving this deletion.
+    if !latest {
+        let .Some(reason) = error else { return }
+        if save.part == .Variables {
+            let _ = refuse_removals(mut form, save.variables, profile.variables, reason)
+        } else if save.part == .Arguments {
+            refuse_argument_removals(mut form, save.arguments, profile.arguments, reason)
+        }
+        return
+    }
     reconcile_arguments(mut form, save, error, profile)
     let rows = profile.variables
     let vars = save.variables.ticket
@@ -155,12 +166,8 @@ priv fn provider_reply(mut s: Settings, call: Pending, submitted: ProviderSave, 
     }
     if !current { return }
     settle_absent_removals(mut s, i)
-    if same && latest && (error is .Some(_) || result is .Saved) {
-        reconcile_lists(mut s.form, save, error, s.profiles[i])
-    }
-    else if same && save.part == .Variables && error is .Some(reason) {
-        // A later request can save a sibling without resolving this deletion.
-        let _ = refuse_removals(mut s.form, save.variables, s.profiles[i].variables, reason)
+    if same && (error is .Some(_) || result is .Saved) {
+        reconcile_lists(mut s.form, save, error, s.profiles[i], latest)
     }
     // A refusal must remove the same projected changes that a refresh can display.
     let previewed = within_visit_limit(save.arguments, s.form.prior_ticket) || save.variables.ticket != NO_WRITE

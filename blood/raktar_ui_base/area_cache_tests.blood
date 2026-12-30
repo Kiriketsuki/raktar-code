@@ -1,0 +1,358 @@
+namespace raktar_ui_base
+
+priv const CACHE_SCENE_CAP: u64 = 1024
+priv const CACHE_SCENE_WIDTH: f32 = 360.0
+priv const CACHE_SCENE_HEIGHT: f32 = 2000.0
+priv const LARGE_ROW_MIN: u64 = 512
+priv const MAX_LOG_STEPS: u64 = 10
+priv const STEP_REDUCTION_FACTOR: u64 = 25
+
+priv struct CacheDraft {
+    pub area: TextArea = TextArea.new(""),
+    pub spec: AreaSpec = AreaSpec { width: 320.0 },
+}
+
+priv fn cache_edit(mut draft: CacheDraft, move event: ui.InputEvent,
+    move cmds: ui.Cmds<ui.InputEvent>) -> ui.Cmds<ui.InputEvent> {
+    let _ = draft.area.input(event, draft.spec)
+    move cmds
+}
+
+priv fn cache_draw_expect_hit(draft: CacheDraft, mut v: ui.View<ui.InputEvent>) {
+    let stats = WrapStats {}
+    multi_line_measured(mut v, "body", "Message", draft.area, light(), draft.spec,
+        FieldState {}, |move ev| move ev, mut stats)
+    assert stats.hits == 1 && stats.misses == 0
+}
+
+priv fn cache_frame_measured(mut scene: ui.Scene<ui.InputEvent>, draft: CacheDraft, mut stats: WrapStats) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(draft, mut shell, ui.OutlineText {}, |d, mut v| {
+        multi_line_measured(mut v, "body", "Message", d.area, light(), d.spec,
+            FieldState {}, |move ev| move ev, mut stats)
+    })
+}
+
+priv fn cache_input_measured(mut scene: ui.Scene<ui.InputEvent>, mut draft: CacheDraft,
+    move ev: ui.Input, mut stats: WrapStats) {
+    scene.input_with(mut draft, ev, cache_draw_expect_hit, cache_edit)
+    scene.invalidate()
+    cache_frame_measured(mut scene, draft, mut stats)
+}
+
+priv fn assert_rows_equal(actual: [ui.tokens.TextLine], expected: [ui.tokens.TextLine]) {
+    assert actual.len() == expected.len()
+    for i in 0..actual.len() {
+        assert actual[i].start == expected[i].start
+        assert actual[i].end == expected[i].end
+        assert actual[i].cols == expected[i].cols
+    }
+}
+
+priv fn assert_cache_parity(area: TextArea, spec: AreaSpec) {
+    assert wrap_cache_matches(area, wrap_columns(spec))
+    let expected = spec.lines(area.display())
+    assert_rows_equal(area.wrap.rows, expected)
+}
+
+priv fn linear_row_index(rows: [ui.tokens.TextLine], caret: u64, upstream: bool, mut steps: u64) -> u64 {
+    if rows.len() <= 1 { return 0 }
+    for i in 1..rows.len() {
+        steps += 1
+        if caret < rows[i].start { return i - 1 }
+        if upstream && caret == rows[i].start && caret == rows[i - 1].end { return i - 1 }
+    }
+    rows.len() - 1
+}
+
+priv fn assert_row_index_parity(rows: [ui.tokens.TextLine], limit: u64) {
+    for offset in 0..limit {
+        for upstream in [false, true] {
+            let lin_steps = 0u64
+            let bin_steps = 0u64
+            let expected = linear_row_index(rows, offset, upstream, mut lin_steps)
+            let actual = row_index_with_steps(rows, offset, upstream, mut bin_steps)
+            assert actual == expected
+        }
+    }
+}
+
+priv fn repeated_paragraphs(count: u64) -> str {
+    let out = ""
+    for i in 0..count {
+        out.push("row-$i alpha beta gamma delta\n")
+    }
+    out
+}
+
+priv fn drag_event(move kind: ui.InputKind, x: f32, y: f32) -> ui.InputEvent {
+    ui.InputEvent {
+        kind: move kind, x, y,
+        rect: ui.Rect.new(0.0, 0.0, 320.0, 400.0), mods: ui.Mods {}, time_ns: 0,
+    }
+}
+
+test "repeated draws cursor moves and selection drags reuse cached wrapped lines" {
+    let scene = ui.Scene.open<ui.InputEvent>(CACHE_SCENE_CAP, CACHE_SCENE_WIDTH, CACHE_SCENE_HEIGHT)
+    defer scene.close()
+    let draft = CacheDraft {
+        area: TextArea.new(repeated_paragraphs(20)),
+        spec: AreaSpec { width: 160.0, advance: 8.0 },
+    }
+    draft.area.sync_wrap(draft.spec)
+    assert draft.area.wrap.wraps == 1
+    assert_cache_parity(draft.area, draft.spec)
+    let stats = WrapStats {}
+    for _ in 0..10 {
+        scene.invalidate()
+        cache_frame_measured(mut scene, draft, mut stats)
+    }
+    assert stats.hits == 10 && stats.misses == 0 && draft.area.wrap.wraps == 1
+    cache_input_measured(mut scene, mut draft, .Key { key: .Tab }, mut stats)
+    for key in [ui.KeyIn.Up, .Up, .Home, .End, .Left, .Right, .Down, .Up] {
+        cache_input_measured(mut scene, mut draft, .Key { key }, mut stats)
+    }
+    let shift = ui.Mods { shift: true }
+    for key in [ui.KeyIn.Down, .Up, .Left, .Right] {
+        cache_input_measured(mut scene, mut draft, .Key { key, mods: shift }, mut stats)
+    }
+    let id = ui.key("body").child("editor").child("field")
+    let r = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    cache_input_measured(mut scene, mut draft, .Down { x: r.x + 20.0, y: r.y + 12.0 }, mut stats)
+    for step in 1..10 {
+        let y = r.y + 12.0 + step.to_f32() * 18.0
+        cache_input_measured(mut scene, mut draft, .Move { x: r.x + 48.0, y }, mut stats)
+    }
+    cache_input_measured(mut scene, mut draft, .Up { x: r.x + 48.0, y: r.y + 190.0 }, mut stats)
+    assert !draft.area.selected().is_empty()
+    cache_input_measured(mut scene, mut draft, .Resize { width: CACHE_SCENE_WIDTH, height: 1200.0 }, mut stats)
+    draft.spec.line_height = 24.0
+    scene.invalidate()
+    cache_frame_measured(mut scene, draft, mut stats)
+    assert draft.area.wrap.wraps == 1 && stats.misses == 0 && stats.hits == 36
+    assert_cache_parity(draft.area, draft.spec)
+}
+
+test "wrap cache invalidates on edits undo redo paste same length replace and reset" {
+    let spec = AreaSpec { width: 64.0, advance: 8.0 }
+    let area = TextArea.new("alpha\nbeta")
+    area.sync_wrap(spec)
+    assert area.wrap.wraps == 1
+    assert_cache_parity(area, spec)
+    let primary = ui.Mods { cmd: true }
+    let _ = area.key(.Char { ch: 'a' }, primary, spec)
+    assert area.wrap.wraps == 1
+    let target = area.target()
+    assert area.replace(target, "gamma\ndelt")
+    assert area.value() == "gamma\ndelt" && area.wrap.wraps == 2
+    assert_cache_parity(area, spec)
+    let _ = area.input(drag_event(.Text { text: "!" }, 0.0, 0.0), spec)
+    assert area.wrap.wraps == 3
+    assert_cache_parity(area, spec)
+    let _ = area.key(.Enter, ui.Mods {}, spec)
+    let _ = area.key(.Space, ui.Mods {}, spec)
+    let _ = area.key(.Backspace, ui.Mods {}, spec)
+    assert area.wrap.wraps == 6
+    assert_cache_parity(area, spec)
+    let _ = area.key(.Char { ch: 'z' }, primary, spec)
+    assert area.wrap.wraps == 7
+    assert_cache_parity(area, spec)
+    let _ = area.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, spec)
+    assert area.wrap.wraps == 8
+    assert_cache_parity(area, spec)
+    let reset = TextArea.new("0123456789")
+    assert !reset.wrap.valid && reset.wrap.wraps == 0
+    reset.sync_wrap(spec)
+    assert reset.wrap.wraps == 1
+    assert_cache_parity(reset, spec)
+}
+
+test "wrap cache invalidates on width and advance metric changes and falls back safely" {
+    let scene = ui.Scene.open<ui.InputEvent>(CACHE_SCENE_CAP, 400.0, 600.0)
+    defer scene.close()
+    let draft = CacheDraft {
+        area: TextArea.new("one two three four five six seven eight nine ten"),
+        spec: AreaSpec { width: 320.0, advance: 8.0 },
+    }
+    let id = ui.key("body").child("editor")
+    let cold_stats = WrapStats {}
+    cache_frame_measured(mut scene, draft, mut cold_stats)
+    assert cold_stats.misses == 1 && cold_stats.hits == 0
+    let wide_h = scene.rect_of(id).unwrap_or(ui.Rect.zero()).h
+    draft.area.sync_wrap(draft.spec)
+    assert draft.area.wrap.wraps == 1
+    let warm_stats = WrapStats {}
+    scene.invalidate()
+    cache_frame_measured(mut scene, draft, mut warm_stats)
+    assert warm_stats.hits == 1 && warm_stats.misses == 0
+    draft.spec.width = 96.0
+    let resize_stats = WrapStats {}
+    scene.invalidate()
+    cache_frame_measured(mut scene, draft, mut resize_stats)
+    assert resize_stats.misses == 1
+    let narrow_h = scene.rect_of(id).unwrap_or(ui.Rect.zero()).h
+    assert narrow_h > wide_h
+    draft.area.sync_wrap(draft.spec)
+    assert draft.area.wrap.wraps == 2
+    assert_cache_parity(draft.area, draft.spec)
+    draft.spec.advance = 12.0
+    draft.area.sync_wrap(draft.spec)
+    assert draft.area.wrap.wraps == 3
+    assert_cache_parity(draft.area, draft.spec)
+    draft.spec.advance = 8.0
+    draft.area.sync_wrap(draft.spec)
+    assert draft.area.wrap.wraps == 4
+    assert_cache_parity(draft.area, draft.spec)
+}
+
+test "wrap cache invalidates on preedit changes and preserves cache on clause moves" {
+    let scene = ui.Scene.open<ui.InputEvent>(CACHE_SCENE_CAP, 360.0, 360.0)
+    defer scene.close()
+    let draft = CacheDraft { area: TextArea.new("One\ntwo"), spec: AreaSpec { width: 80.0, advance: 8.0 } }
+    draft.area.sync_wrap(draft.spec)
+    assert draft.area.wrap.wraps == 1
+    let stats = WrapStats {}
+    let _ = draft.area.input(drag_event(.Composing { text: "あ", caret: 3 }, 0.0, 0.0), draft.spec)
+    assert draft.area.wrap.wraps == 2
+    assert_cache_parity(draft.area, draft.spec)
+    for _ in 0..3 {
+        scene.invalidate()
+        cache_frame_measured(mut scene, draft, mut stats)
+    }
+    assert stats.hits == 3 && stats.misses == 0 && draft.area.wrap.wraps == 2
+    let _ = draft.area.input(drag_event(.Composing { text: "あ", caret: 0 }, 0.0, 0.0), draft.spec)
+    assert draft.area.wrap.wraps == 2
+    let _ = draft.area.input(drag_event(.Composing { text: "い", caret: 3 }, 0.0, 0.0), draft.spec)
+    assert draft.area.wrap.wraps == 3
+    assert_cache_parity(draft.area, draft.spec)
+    let _ = draft.area.key(.Escape, ui.Mods {}, draft.spec)
+    assert !draft.area.composing() && draft.area.wrap.wraps == 4
+    assert_cache_parity(draft.area, draft.spec)
+    let _ = draft.area.input(drag_event(.Composing { text: "東", caret: 3 }, 0.0, 0.0), draft.spec)
+    assert draft.area.wrap.wraps == 5
+    let _ = draft.area.input(drag_event(.Blur, 0.0, 0.0), draft.spec)
+    assert !draft.area.composing() && draft.area.wrap.wraps == 6
+    assert_cache_parity(draft.area, draft.spec)
+    let _ = draft.area.input(drag_event(.Composing { text: "東", caret: 3 }, 0.0, 0.0), draft.spec)
+    assert draft.area.wrap.wraps == 7
+    let _ = draft.area.input(drag_event(.Text { text: "東京" }, 0.0, 0.0), draft.spec)
+    assert draft.area.value() == "One\ntwo東京" && draft.area.wrap.wraps == 8
+    assert_cache_parity(draft.area, draft.spec)
+    let _ = draft.area.input(drag_event(.Composing { text: "東", caret: 3 }, 0.0, 0.0), draft.spec)
+    draft.area.select(0, 0)
+    assert !draft.area.composing() && !draft.area.wrap.valid
+}
+
+test "row index binary search matches linear scan on every byte and edge case" {
+    let cases = [
+        ("", 40.0f32),
+        ("\n", 40.0f32),
+        ("\n\n\n", 40.0f32),
+        ("one\ntwo\n", 40.0f32),
+        ("abcdef\nxy\nghijklmno\n", 40.0f32),
+        ("red blue green yellow\nlast", 56.0f32),
+        ("zoo café\n東山東京\na東b京", 40.0f32),
+        ("東a京\n", 24.0f32),
+    ]
+    for item in cases {
+        let (text, width) = item
+        let spec = AreaSpec { width, advance: 8.0 }
+        let rows = spec.lines(text)
+        assert_row_index_parity(rows, text.len() + 5)
+    }
+    let synthetic = [
+        ui.tokens.TextLine { start: 0, end: 0, cols: 0 },
+        ui.tokens.TextLine { start: 0, end: 5, cols: 5 },
+        ui.tokens.TextLine { start: 5, end: 5, cols: 0 },
+        ui.tokens.TextLine { start: 5, end: 9, cols: 4 },
+    ]
+    assert_row_index_parity(synthetic, 12)
+}
+
+test "row index binary search reduces lookup steps logarithmically on large wrapped buffers" {
+    let text = repeated_paragraphs(160)
+    let spec = AreaSpec { width: 88.0, advance: 8.0 }
+    let rows = spec.lines(text)
+    assert rows.len() >= LARGE_ROW_MIN
+    let bin_total = 0u64
+    let lin_total = 0u64
+    let bin_max = 0u64
+    let lin_max = 0u64
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let mid = row.start + (row.end - row.start) / 2
+        for offset in [row.start, mid, row.end] {
+            for upstream in [false, true] {
+                let lin_steps = 0u64
+                let bin_steps = 0u64
+                let expected = linear_row_index(rows, offset, upstream, mut lin_steps)
+                let actual = row_index_with_steps(rows, offset, upstream, mut bin_steps)
+                assert actual == expected
+                lin_total += lin_steps
+                bin_total += bin_steps
+                lin_max = std.num.max(lin_max, lin_steps)
+                bin_max = std.num.max(bin_max, bin_steps)
+            }
+        }
+    }
+    for offset in [0u64, text.len(), text.len() + 64] {
+        for upstream in [false, true] {
+            let lin_steps = 0u64
+            let bin_steps = 0u64
+            assert row_index_with_steps(rows, offset, upstream, mut bin_steps) ==
+                linear_row_index(rows, offset, upstream, mut lin_steps)
+        }
+    }
+    assert bin_max <= MAX_LOG_STEPS
+    assert lin_max >= LARGE_ROW_MIN - 1
+    assert bin_total * STEP_REDUCTION_FACTOR < lin_total
+}
+
+test "large buffer cursor navigation and drag reduce wrap passes deterministically" {
+    let text = repeated_paragraphs(160)
+    let spec = AreaSpec { width: 88.0, advance: 8.0 }
+    let area = TextArea.new(text)
+    area.sync_wrap(spec)
+    assert area.wrap.rows.len() >= LARGE_ROW_MIN && area.wrap.wraps == 1
+    let mods = ui.Mods {}
+    for _ in 0..15 {
+        let _ = area.key(.Up, mods, spec)
+        let _ = area.key(.Home, mods, spec)
+        let _ = area.key(.End, mods, spec)
+    }
+    for _ in 0..15 { let _ = area.key(.Down, mods, spec) }
+    let _ = area.input(drag_event(.Down { button: .Left, clicks: 1 }, 24.0, 20.0), spec)
+    for step in 1..30 {
+        let _ = area.input(drag_event(.Move, 40.0, 20.0 + step.to_f32() * 20.0), spec)
+    }
+    let _ = area.input(drag_event(.Up { button: .Left }, 40.0, 620.0), spec)
+    let _ = area.input(drag_event(.Down { button: .Left, clicks: 3 }, 24.0, 20.0), spec)
+    let _ = area.input(drag_event(.Up { button: .Left }, 24.0, 20.0), spec)
+    assert area.wrap.wraps == 1 && !area.selected().is_empty()
+    assert_cache_parity(area, spec)
+}
+
+test "notice selection reuses cached wrapped lines across selection moves" {
+    let queue = raktar_view.NoticeQueue {}
+    let message = "First wrapped notice line\nSecond wrapped notice line"
+    queue = queue.post(raktar_view.Notice { id: "note", message: message.clone() })
+    let selection = NoticeSelection.new()
+    let down = ui.InputEvent {
+        kind: .Down { button: .Left, clicks: 1 }, x: 16.0, y: 12.0,
+        rect: ui.Rect.new(0.0, 0.0, 140.0, 100.0), mods: ui.Mods {}, time_ns: 0,
+    }
+    let _ = selection.handle(queue, .Select { id: "note", input: down.clone() })
+    for step in 1..6 {
+        let move_ev = ui.InputEvent { kind: .Move, y: 12.0 + step.to_f32() * 16.0, ..down.clone() }
+        let _ = selection.handle(queue, .Select { id: "note", input: move move_ev })
+    }
+    let up = ui.InputEvent { kind: .Up { button: .Left }, ..down.clone() }
+    let _ = selection.handle(queue, .Select { id: "note", input: move up })
+    let primary = ui.Mods { cmd: true }
+    let select_all = ui.InputEvent { kind: .Key { key: .Char { ch: 'a' }, repeat: false }, mods: primary, ..down.clone() }
+    let _ = selection.handle(queue, .Select { id: "note", input: move select_all })
+    let copy_ev = ui.InputEvent { kind: .Key { key: .Char { ch: 'c' }, repeat: false }, mods: primary, ..down }
+    let intent = selection.handle(queue, .Select { id: "note", input: move copy_ev })
+    assert selection.area.wrap.wraps == 1
+    assert intent is .Some(.Copy { text, .. }) && text == message
+}

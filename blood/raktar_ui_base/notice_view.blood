@@ -33,9 +33,8 @@ priv fn notice_message<Msg>(mut v: ui.View<Msg>, row: raktar_view.Notice, select
     p: Palette, width: f32, limit: f32, send: |move NoticeEvent| -> Msg from {}) {
     let spec = AreaSpec { mode: .Selectable, width }
     let area = if matches_notice(selection, row) { selection.area.clone() } else { notice_text(row.message) }
-    let text = area.document.text()
-    let rows = spec.lines(text)
-    let height = area_height(spec, rows.len())
+    ensure_wrap(mut area, spec)
+    let height = area_height(spec, area.wrap.rows.len())
     let box = ui.Box { w: .Fixed(width), max_h: limit }
     let group = if height > limit { v.open_scroll("message", box) } else { v.open_col("message", box) }
     defer v.end(move group)
@@ -51,7 +50,7 @@ priv fn notice_message<Msg>(mut v: ui.View<Msg>, row: raktar_view.Notice, select
             v.on_key(.PageUp, ui.Mods {}, send(.Scroll { id: row.id.clone(), request: up }))
             v.on_key(.PageDown, ui.Mods {}, send(.Scroll { id: row.id.clone(), request: down }))
         }
-        area_rows(mut v, area, text, rows, spec, FieldState {}, p)
+        area_rows(mut v, area, area.document.text(), area.wrap.rows, spec, FieldState {}, p)
         if height > limit && metrics.thumb() is .Some(_) {
             // The track lives in the editor. Cancel the content offset to keep it on the viewport.
             let pad = ui.Insets { top: metrics.offset }

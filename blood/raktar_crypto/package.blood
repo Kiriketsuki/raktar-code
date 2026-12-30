@@ -8,6 +8,7 @@ Package {
         symbols: [
             "rk_sha256", "rk_hmac_sha256", "rk_ct_equal", "rk_p256_scalar",
             "rk_p256_derive", "rk_p256_point", "rk_es256_sign", "rk_es256_verify",
+            "rk_aes_256_gcm_seal", "rk_aes_256_gcm_open",
         ]
         common: Link {
             c_sources: ["native/crypto.c"]

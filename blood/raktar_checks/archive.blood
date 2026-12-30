@@ -44,7 +44,7 @@ const SUM_SEPARATOR: str = "  "
 const MAX_RELEASE_BYTES: u64 = 1_073_741_824
 
 priv fn sha256_hex(bytes: [u8]) -> str {
-    std.enc.hex_32(std.crypto.sha256(bytes))
+    provide { raktar_crypto.Crypto } { raktar_crypto.sha256_hex(bytes) }
 }
 
 priv fn zero_block(bytes: [u8]) -> bool {

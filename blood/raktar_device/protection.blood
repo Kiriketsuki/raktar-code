@@ -25,26 +25,24 @@ priv fn protected_label(purpose: ProtectedRecord) -> str {
 }
 
 priv fn seal_record(key: [u8], nonce: [u8], purpose: ProtectedRecord, plain: [u8])
-    -> std.bytes.Bytes fails { DeviceError } {
-    if key.len != KEY_BYTES || nonce.len != NONCE_BYTES || plain.len == 0 { fail .ProtectionFailed }
-    let cipher = std.bytes.Bytes.new()
-    if (try std.crypto.aes_gcm_seal(key, nonce, protected_label(purpose), plain, mut cipher)) is .Err(_) {
+    -> std.bytes.Bytes needs { raktar_crypto.Crypto } fails { DeviceError } {
+    if plain.len == 0 { fail .ProtectionFailed }
+    let .Ok(cipher) = try raktar_crypto.aes_gcm_seal(key, nonce, protected_label(purpose), plain) else {
         fail .ProtectionFailed
     }
     let envelope = std.bytes.Bytes.new()
+    envelope.reserve(NONCE_BYTES + cipher.len())
     envelope.push_bytes(nonce)
     envelope.push_bytes(cipher.view_of())
     envelope
 }
 
 priv fn open_record(key: [u8], purpose: ProtectedRecord, sealed: [u8])
-    -> std.bytes.Bytes fails { DeviceError } {
-    if key.len != KEY_BYTES || sealed.len <= NONCE_BYTES + TAG_BYTES { fail .ProtectionFailed }
+    -> std.bytes.Bytes needs { raktar_crypto.Crypto } fails { DeviceError } {
+    if sealed.len <= NONCE_BYTES + TAG_BYTES { fail .ProtectionFailed }
     let nonce = sealed[0..NONCE_BYTES]
     let cipher = sealed[NONCE_BYTES..sealed.len]
-    let plain = std.bytes.Bytes.new()
-    errdefer plain.zeroize()
-    if (try std.crypto.aes_gcm_open(key, nonce, protected_label(purpose), cipher, mut plain)) is .Err(_) {
+    let .Ok(plain) = try raktar_crypto.aes_gcm_open(key, nonce, protected_label(purpose), cipher) else {
         fail .ProtectionFailed
     }
     plain

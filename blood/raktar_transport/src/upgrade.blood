@@ -21,10 +21,10 @@ priv fn start_handshake(url: http.Url, headers: [(str, str)], config: http.WsCli
     let raw = try { std.sys.Random.bytes(NONCE_SIZE)? } catch {
         error => fail .Transport(.Network(std.sys.io_of(error.code, "nonce"))),
     }
-    defer std.crypto.Wipe.wipe_in_place(mut raw)
+    defer std.mem.volatile_zero(mut raw[0..raw.len()])
     if raw.len() != NONCE_SIZE { fail .Transport(.Network(std.sys.io_of(std.os.EIO, "nonce"))) }
     let nonce: [u8; 16] = [0; 16]
-    defer std.crypto.Wipe.wipe_in_place(mut nonce)
+    defer std.mem.volatile_zero_slice(mut nonce)
     for i in 0..NONCE_SIZE { nonce[i] = raw[i] }
     // Reserve once so a growing request cannot leave credentials in an old allocation.
     let size = UPGRADE_OVERHEAD + host.len() + url.target.len()

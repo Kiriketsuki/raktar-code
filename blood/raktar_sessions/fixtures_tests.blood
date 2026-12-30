@@ -11,8 +11,12 @@ priv fn session_draw(id: str) -> FreshSession needs { Crypto } {
     FreshSession { id: id.clone(), token: token_draw(id) }
 }
 
+pub fn fixture_startup_token(secret: str, seconds: i64) -> str needs { Crypto } fails { raktar_crypto.StartupError } {
+    raktar_crypto.startup_token(secret, seconds)?
+}
+
 priv fn desktop() -> Decision<LocalReply> needs { Crypto } fails { raktar_crypto.StartupError } {
-    let token = raktar_crypto.startup_token(SECRET, NOW)?
+    let token = fixture_startup_token(SECRET, NOW)?
     session_start(AccessState {}, NOW, SECRET, token, session_draw("desktop"))
 }
 

@@ -1,0 +1,112 @@
+namespace raktar_crypto
+
+test "AES-256-GCM matches NIST example five with associated data and a partial block" {
+    provide { Crypto } {
+        let key = std.enc.hex_decode_vec("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")?
+        let nonce = std.enc.hex_decode_vec("cafebabefacedbaddecaf888")?
+        let aad = std.enc.hex_decode_vec("3ad77bb40d7a3660a89ecaf32466ef97f5d3d585")?
+        let input = std.enc.hex_decode_vec(
+            "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"
+        )?
+        let expected = std.enc.hex_decode_vec(
+            "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662e097195f4532da895fb917a5a55c6aa0"
+        )?
+        let sealed = aes_gcm_seal(key.view_of(), nonce.view_of(), aad.view_of(), input.view_of())?
+        assert ct_eq(sealed.view_of(), expected.view_of())
+        let plain = aes_gcm_open(key.view_of(), nonce.view_of(), aad.view_of(), expected.view_of())?
+        defer plain.zeroize()
+        assert ct_eq(plain.view_of(), input.view_of())
+    }
+}
+
+test "AES-256-GCM authenticates an empty message with a full tag" {
+    provide { Crypto } {
+        let key: [u8; 32] = [0; 32]
+        let nonce: [u8; 12] = [0; 12]
+        let tag = aes_gcm_seal(key, nonce, "", "")?
+        assert std.enc.hex_str(tag.view_of()) == "530f8afbc74536b9a963b4f1c4cb738b"
+        let plain = aes_gcm_open(key, nonce, "", tag.view_of())?
+        assert plain.len() == 0
+        assert (try aes_gcm_open(key, nonce, "changed", tag.view_of())) is .Err(.OpenFailed)
+    }
+}
+
+test "AES-256-GCM rejects a different key, nonce or record label" {
+    provide { Crypto } {
+        let key: [u8; 32] = [1; 32]
+        let nonce: [u8; 12] = [2; 12]
+        let sealed = aes_gcm_seal(key, nonce, "label", "record")?
+        let bytes = sealed.view_of()
+        assert (try aes_gcm_open([3u8; 32], nonce, "label", bytes)) is .Err(.OpenFailed)
+        assert (try aes_gcm_open(key, [4u8; 12], "label", bytes)) is .Err(.OpenFailed)
+        assert (try aes_gcm_open(key, nonce, "other", bytes)) is .Err(.OpenFailed)
+        assert (try aes_gcm_open(key, nonce, "", bytes)) is .Err(.OpenFailed)
+    }
+}
+
+test "AES-256-GCM refuses changes to the ciphertext and every tag byte" {
+    provide { Crypto } {
+        let key: [u8; 32] = [5; 32]
+        let nonce: [u8; 12] = [6; 12]
+        let sealed = aes_gcm_seal(key, nonce, "", "secret")?
+        let bytes = sealed.into_vec()
+        for i in 0..bytes.len() {
+            bytes[i] ^= 1
+            assert (try aes_gcm_open(key, nonce, "", bytes.view_of())) is .Err(.OpenFailed)
+            bytes[i] ^= 1
+        }
+        let short = bytes.len() - 1
+        assert (try aes_gcm_open(key, nonce, "", bytes.view_of()[0..short])) is .Err(.OpenFailed)
+        bytes.push(0)
+        assert (try aes_gcm_open(key, nonce, "", bytes.view_of())) is .Err(.OpenFailed)
+    }
+}
+
+test "AES-256-GCM requires a 32 byte key, a 12 byte nonce and a complete tag" {
+    provide { Crypto } {
+        let key: [u8; 33] = [7; 33]
+        let nonce: [u8; 13] = [8; 13]
+        let tag: [u8; 16] = [0; 16]
+        for size in [0u64, 16, 24, 31, 33] {
+            assert (try aes_gcm_seal(key[0..size], nonce[0..12], "", "a")) is .Err(.InvalidLength)
+            assert (try aes_gcm_open(key[0..size], nonce[0..12], "", tag)) is .Err(.InvalidLength)
+        }
+        for size in [0u64, 11, 13] {
+            assert (try aes_gcm_seal(key[0..32], nonce[0..size], "", "a")) is .Err(.InvalidLength)
+            assert (try aes_gcm_open(key[0..32], nonce[0..size], "", tag)) is .Err(.InvalidLength)
+        }
+        for size in 0..tag.len {
+            assert (try aes_gcm_open(key[0..32], nonce[0..12], "", tag[0..size])) is .Err(.InvalidLength)
+        }
+    }
+}
+
+test "AES-256-GCM checks the message limit before adding the tag or allocating a buffer" {
+    let key: [u8; 32] = [0; 32]
+    let nonce: [u8; 12] = [0; 12]
+    check_gcm_lengths(key, nonce, "", GCM_MAX_PLAIN)?
+    assert (try check_gcm_lengths(key, nonce, "", GCM_MAX_PLAIN + 1)) is .Err(.InvalidLength)
+    assert (try check_gcm_lengths(key, nonce, "", std.u64.MAX)) is .Err(.InvalidLength)
+}
+
+test "the native AES boundary rejects invalid widths and clears unauthenticated output" {
+    provide { Crypto } {
+        let key: [u8; 32] = [9; 32]
+        let nonce: [u8; 12] = [10; 12]
+        let cipher: [u8; 20] = [0; 20]
+        let plain: [u8; 4] = [1; 4]
+        assert AwsLc.seal(key[0..31], nonce, "", "data", mut cipher) == 0
+        assert AwsLc.seal(key, nonce[0..11], "", "data", mut cipher) == 0
+        assert AwsLc.seal(key, nonce, "", "data", mut cipher[0..19]) == 0
+        assert AwsLc.seal(key, nonce, "", "abc", mut cipher) == 0
+        assert AwsLc.seal(key, nonce, "", "data", mut cipher) == 1
+        assert AwsLc.open(key[0..31], nonce, "", cipher, mut plain) == 0
+        assert AwsLc.open(key, nonce[0..11], "", cipher, mut plain) == 0
+        assert AwsLc.open(key, nonce, "", cipher[0..15], mut plain) == 0
+        assert AwsLc.open(key, nonce, "", cipher, mut plain[0..3]) == 0
+        assert AwsLc.open(key, nonce, "", cipher[0..19], mut plain) == 0
+        cipher[19] ^= 1
+        assert AwsLc.open(key, nonce, "", cipher, mut plain) == 0
+        assert ct_eq(plain, [0u8; 4])
+    }
+}

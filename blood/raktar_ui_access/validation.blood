@@ -72,9 +72,7 @@ priv fn valid_code(value: str) -> bool {
 
 // Digests let public text stay safe after the page releases the shareable code.
 priv fn code_digest(code: str) -> str {
-    let bytes = std.bytes.of_str(code)
-    let digest = std.crypto.sha256(bytes)
-    std.enc.hex_str(digest)
+    provide { raktar_crypto.Crypto } { raktar_crypto.sha256_hex(code) }
 }
 
 priv fn remember_code(mut state: AccessPages, value: str) {

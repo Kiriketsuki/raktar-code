@@ -43,14 +43,14 @@ Keep `capture`, `group_signal`, `windows_host` and capability proofs outside the
 | --- | --- | --- |
 | `raktar_messages` | - | Own domain values and the versioned text codec. Use only proven pure library functions. |
 | `raktar_wire` | - | Define HTTP routes, frame envelopes, cursors, limits and error tags with `std/json`. |
-| `raktar_crypto` | - | Provide entropy and IDs. Use AWS-LC for hashes, HMAC and ES256, with `pkg/jwt` for framing. |
+| `raktar_crypto` | - | Provide entropy and IDs. Use AWS-LC for hashes, HMAC, AES-256-GCM and ES256. Use `pkg/jwt` for framing. |
 | `raktar_host` | - | Own locks, private streams, process trees, time and exit status through `std/sys` and host clock calls. |
 | `raktar_paths` | - | Use `std/sys` to check identities, links, roots, permissions and atomic replacements. |
 | `raktar_addresses` | - | Classify supplied network facts. Decide which addresses to report and which routes to allow. |
 | `raktar_store` | - | Own the database, migration steps, ordered reads, commits and claims through `pkg/bsqlite` and `pkg/sql.sqlite`. |
 | `raktar_provider_acp` | - | Parse and encode ACP v1 requests, replies and notifications through `pkg/jsonrpc` and `std/json`. |
 | `raktar_fake_agent` | - | Act as an independent scripted ACP peer over standard streams. Use `std/json`. Tests only. |
-| `raktar_checks` | - | Check package boundaries, run black-box tests and inspect archives. Tests only. |
+| `raktar_checks` | `crypto` | Check package boundaries, run black-box tests and inspect archives. Tests only. |
 | `raktar_core` | `messages` | Decide commands and action eligibility. Fold events into decision state and read model changes. |
 | `raktar_launch` | `crypto` | Encode private launch, progress, readiness and stop messages. Derive and verify startup tokens. |
 | `raktar_transport` | `addresses` | Own listeners and socket checks. Use `pkg/http` for parsing and AWS-LC for TLS 1.3. |
@@ -69,7 +69,7 @@ Keep `capture`, `group_signal`, `windows_host` and capability proofs outside the
 | `raktar_engine` | `messages`, `core`, `store`, `values`, `sessions` | Order commands, access changes and observed facts. Commit results, recover work and dispatch actions. |
 | `raktar_streams` | `messages`, `queries`, `wire` | Cut consistent snapshots. Order replay, markers and live changes. Account for waiting frames. |
 | `raktar_client` | `messages`, `wire`, `transport`, `addresses`, `crypto`, `device` | Supervise each environment. Check identity, maintain subscriptions and manage reconnect, retries and remote proofs. |
-| `raktar_shell` | `host`, `launch`, `addresses`, `device` | Launch the local server. Handle activation, native windows, OS preferences, dialogs and logs through `pkg/ui` and `pkg/ui.desktop`. |
+| `raktar_shell` | `host`, `launch`, `addresses`, `device`, `crypto` | Launch the local server. Handle activation, native windows, OS preferences, dialogs and logs through `pkg/ui` and `pkg/ui.desktop`. |
 | `raktar_ui_base` | `view` | Build shared controls, keyboard handling, accessibility, layout and rendering with `pkg/ui`. |
 | `raktar_tools` (Slice 2) | `tool_keys`, `messages` | Map `/mcp` requests to read and command intents through `pkg/mcp` and `pkg/jsonrpc`. Apply endpoint policy. |
 | `raktar_ui_welcome` | `view`, `ui_base` | Present provider readiness, folder entry, project creation and recovery. |
@@ -80,7 +80,7 @@ Keep `capture`, `group_signal`, `windows_host` and capability proofs outside the
 | `raktar_ui_composer` | `view`, `ui_base` | Edit drafts, select modes, send, queue and steer. |
 | `raktar_ui_timeline` | `view`, `ui_base` | Render streamed items, Markdown, folds, links and older pages with `pkg/md`. |
 | `raktar_ui_files` | `view`, `ui_base` | Show thread tabs, previews and patches with `pkg/diff`. |
-| `raktar_ui_access` (Slice 2) | `view`, `ui_base` | Manage routes, exposure, invitations, access sessions and revocation. |
+| `raktar_ui_access` (Slice 2) | `view`, `ui_base`, `crypto` | Manage routes, exposure, invitations, access sessions and revocation. |
 | `raktar_server` | `runtime`, `engine`, `streams`, `queries`, `sessions`, `wire`, `transport`, `messages`, `provider`, `onboarding`, `files`, `git`, `host`, `crypto`, `tool_keys`, `tools` | Compose the environment process. Route owned requests, replies, facts and action results. |
 | `raktar_app` | `shell`, `client`, `device`, `view`, `ui_base`, `ui_welcome`, `ui_settings`, `ui_requests`, `ui_operations`, `ui_sidebar`, `ui_composer`, `ui_timeline`, `ui_files`, `ui_access` | Compose the native desktop. Dispatch intents and apply results on the UI thread. |
 
@@ -335,7 +335,9 @@ The transport reads and writes nonblocking descriptors through `std.sys.Net`. AW
 The [build recipe](../blood/raktar_crypto/bootstrap.py) pins [AWS-LC v5.19.0](https://github.com/aws/aws-lc/releases/tag/v5.19.0) at `99ba05918ab9a80159d7404f8aefc2c21fb668ed`.
 Both packages use the same verified static archives. The release contains no separate SSL or crypto library.
 The Linux server requires GLIBC 2.35 or earlier. CI checks Linux and Windows imports.
-The [workspace checks](../blood/raktar_checks/transport.blood) reserve the native symbols and check the transport service signatures, including unused declarations.
+The workspace checks reserve the native symbols and verify the [transport](../blood/raktar_checks/transport.blood) and [crypto](../blood/raktar_checks/crypto.blood) service signatures.
+They reject direct `std.crypto` imports and calls in every workspace package, including tests.
+Use `raktar_crypto` for cryptography and `std.mem` to clear temporary buffers.
 
 The [transport adapter](../blood/raktar_transport/src/native.blood) transfers records through memory BIOs.
 Blood owns the socket, cancellation and the absolute deadline. It wipes temporary plaintext after each read.
@@ -360,13 +362,15 @@ The [policy tests](../blood/raktar_transport/src/tls_policy_tests.blood) and [ch
 | `WSAGetLastError` | Windows x64 | Report a failed address lookup. | Return a nonzero code for both invalid calls. |
 
 The [crypto adapter](../blood/raktar_crypto/native.blood) owns these operations.
-The [primitive tests](../blood/raktar_crypto/primitives_tests.blood) and [P-256 tests](../blood/raktar_crypto/p256_tests.blood) cover failures.
+The [primitive tests](../blood/raktar_crypto/primitives_tests.blood), [AES tests](../blood/raktar_crypto/aes_gcm_tests.blood) and [P-256 tests](../blood/raktar_crypto/p256_tests.blood) cover failures.
 
 | Crypto symbol | Target | Purpose | Failure test |
 | --- | --- | --- | --- |
 | `rk_sha256` | Linux and Windows x64 | Hash bytes. | Reject an incorrect output length. |
 | `rk_hmac_sha256` | Linux and Windows x64 | Authenticate startup data. | Issue no token on backend failure. |
 | `rk_ct_equal` | Linux and Windows x64 | Compare equal lengths in constant time. | Reject different lengths and a change at each position. |
+| `rk_aes_256_gcm_seal` | Linux and Windows x64 | Encrypt a record and append its authentication tag. | Reject the wrong key, nonce or output length. |
+| `rk_aes_256_gcm_open` | Linux and Windows x64 | Authenticate a record and its purpose before returning plaintext. | Reject altered inputs and clear the output on authentication failure. |
 | `rk_p256_scalar` | Linux and Windows x64 | Validate a private scalar. | Reject zero and the group order. |
 | `rk_p256_derive` | Linux and Windows x64 | Derive an uncompressed public key. | Refuse an invalid scalar. |
 | `rk_p256_point` | Linux and Windows x64 | Check a public point. | Reject compressed, short and invalid points. |

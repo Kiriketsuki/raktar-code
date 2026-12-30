@@ -129,6 +129,9 @@ priv fn dependencies(doc: Document, record: Map<str, u64>, key: str) -> Vec<Depe
         let dep = fields(doc, i, "Dep")?
         let name = text_field(doc, dep, "name")?
         if !simple_name(name) { fail invalid(doc, "name") }
+        if name == "std.crypto" || name.starts_with("std.crypto.") {
+            fail Violation.ForbiddenModule { path: doc.path.clone(), at: doc.tokens[i].at, module: "std.crypto" }
+        }
         let external = external_source(doc, dep, name)?
         let caps = dep.contains("caps") && !empty_list(doc, dep, "caps")?
         let ffi = dep.contains("allow_ffi") && token(doc, required(doc, dep, "allow_ffi")?) != "false"

@@ -38,7 +38,7 @@ priv fn frame_mask() -> [u8; 4] needs { std.sys.Random } fails { http.WsConnErro
     let raw = try { std.sys.Random.bytes(MASK_SIZE)? } catch {
         e => fail ws_io_error(std.sys.io_of(e.code, "WebSocket mask")),
     }
-    defer std.crypto.Wipe.wipe_in_place(mut raw)
+    defer std.mem.volatile_zero(mut raw[0..raw.len()])
     if raw.len() != MASK_SIZE { fail ws_io_error(std.sys.io_of(std.os.EIO, "WebSocket mask")) }
     [raw[0], raw[1], raw[2], raw[3]]
 }

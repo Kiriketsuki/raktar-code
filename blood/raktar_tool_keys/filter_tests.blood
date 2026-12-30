@@ -1,5 +1,18 @@
 namespace raktar_tool_keys
 
+test "the filter matches a complete SHA-256 digest inside a longer field" {
+    provide { Crypto } {
+        let filter = CredentialFilter { digests: Map.new() }
+        let sample = "A".repeat(SECRET_WIDTH)
+        let digest = raktar_crypto.sha256(sample)
+        assert std.enc.hex_32(digest) == "0f007385b6f9d4b7eeb2748605afe1a984a0a3bfa3f014d09e2a784ce9e5cd1a"
+        remember_digest(mut filter, digest)
+        assert filter.detects("prefix${sample}suffix")
+        assert !filter.detects(sample[0..SECRET_WIDTH - 1])
+        assert !filter.detects("B${sample[1..SECRET_WIDTH]}")
+    }
+}
+
 test "credential filters compare the full digest when two prefixes match" {
     provide { Crypto } {
         let filter = CredentialFilter { digests: Map.new() }

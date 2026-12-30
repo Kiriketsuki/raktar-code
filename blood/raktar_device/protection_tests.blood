@@ -102,6 +102,23 @@ test "Windows wipes and releases each native output once despite a copy, wipe or
     }
 }
 
+test "version one records preserve the nonce prefix, label and tag" {
+    provide { raktar_crypto.Crypto } {
+        let key = std.enc.hex_decode_vec("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?
+        let expected = std.enc.hex_decode_vec("000102030405060708090a0b4713b51b0c1a6499ca3a18c61513e2eafbbb0958c736")?
+        let bytes = expected.view_of()
+        let input: [u8; 6] = [0, 17, 99, 0, 201, 255]
+        let sealed = seal_record(key.view_of(), bytes[0..12], .Possession, input)?
+        assert raktar_crypto.ct_eq(sealed.view_of(), bytes)
+        let plain = open_record(key.view_of(), .Possession, bytes)?
+        defer plain.zeroize()
+        assert raktar_crypto.ct_eq(plain.view_of(), input)
+        assert (try open_record(key.view_of(), .Environments, bytes)) is .Err(.ProtectionFailed)
+        assert (try open_record(key.view_of(), .Possession, bytes[0..28])) is .Err(.ProtectionFailed)
+        assert (try seal_record(key.view_of(), bytes[0..12], .Possession, "")) is .Err(.ProtectionFailed)
+    }
+}
+
 test "the memory backend authenticates protected records" {
     provide { raktar_crypto.Crypto, SecureBackend.Memory } {
         check_protection()?

@@ -3,4 +3,6 @@ Package {
     version: "0.1.0"
     caps: []
     test_caps: [.Fs, .Process, .Env]
+    ffi: Ffi {}
+    deps: [Dep { name: "raktar_crypto", allow_ffi: true }]
 }

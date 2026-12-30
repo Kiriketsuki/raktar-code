@@ -53,11 +53,12 @@ priv fn inspect_package(pkg: PackageInfo, dir: str) needs { std.sys.Fs } fails {
     let files: Vec<Source> = []
     // Peer declarations are visible even when the caller sorts before the defining file.
     scan_directory(pkg.name, dir, true, mut names, mut files)?
+    if pkg.name == CRYPTO_PACKAGE { check_crypto_declarations(files)? }
     if pkg.name == TRANSPORT_PACKAGE { check_transport_declarations(files)? }
     let symbols = adapter_symbols()
     for file in files {
         if pkg.name != CRYPTO_PACKAGE && pkg.name != TRANSPORT_PACKAGE { check_other_bindings(file, symbols)? }
-        if pkg.name.starts_with("raktar_") { check_source(pkg, file, names)? }
+        check_source(pkg, file, names)?
     }
 }
 

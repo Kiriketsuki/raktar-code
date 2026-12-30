@@ -30,7 +30,7 @@ priv fn test_identity(leaf: str, staple: [u8]) -> (TlsServer, Vec<u8>)
     needs { Tls } fails { TlsError } {
     let root = vector(ROOT_DER)?
     let key = vector(LEAF_KEY)?
-    defer std.crypto.Wipe.wipe_in_place(mut key)
+    defer std.mem.volatile_zero(mut key[0..key.len()])
     let certificate = vector(leaf)?
     (TlsServer.new(certificate.view_of(), key.view_of(), staple)?, root)
 }

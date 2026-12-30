@@ -30,7 +30,8 @@ priv layer PartialWrite: std.sys.Fs needs { std.sys.Fs, Interrupt } {
 }
 
 priv fn sample(seed: str, phase: str) -> str {
-    std.enc.base64_str(std.crypto.sha256("$seed-$phase"), .UrlNoPad)
+    // The partial write must distinguish the two values within its first few bytes.
+    "$phase-$seed"
 }
 
 priv fn stop_before_cleanup(mut writer: Engine) needs { raktar_values.Storage, std.sys.Process }
@@ -120,7 +121,7 @@ priv fn check_restart(root: str, seed_: str, point: StopAt)
             assert writer.state.configs[0].variables.len() == 1
             assert values.len() == 1 && values[0].name == "KEY"
             let expected = if point == .Replace { next.clone() } else { first.clone() }
-            assert std.crypto.sha256(values[0].value) == std.crypto.sha256(expected)
+            if values[0].value != expected { fail EngineError.InvalidRecord }
         }
     }
     if point != .Replace { assert !holds_bytes(root, next[0..PIECE])? }

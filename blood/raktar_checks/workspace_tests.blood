@@ -3,7 +3,7 @@ namespace raktar_checks
 const FIXTURE: str = "/workspace"
 const EMPTY_CAPS: str = "caps: [], test_caps: []"
 const PACKAGE_COUNT: u64 = 42
-const IMPORT_COUNT: u64 = 96
+const IMPORT_COUNT: u64 = 99
 
 priv fn write_package(name: str, fields: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$FIXTURE/$name")?

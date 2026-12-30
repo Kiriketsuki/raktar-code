@@ -96,6 +96,7 @@ A late failure still shows a notice. A late success leaves a newer form alone.
 ## Checks
 
 Use the [native desktop setup](../../docs/architecture.md#native-desktop-gates) with Blood 0.0.23.
+Prepare [static AWS-LC](../raktar_crypto/README.md) for the invitation code digests.
 The tests use a headless scene and a fake shell.
 Run `blood pkg fetch`, `blood check` and `blood lint --frozen` in the Blood workspace.
 Then run `./test-ui.ps1 -Expected @{ raktar_ui_access = 256 }` with fresh stores outside the checkout.

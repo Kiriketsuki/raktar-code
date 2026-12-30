@@ -1,0 +1,129 @@
+namespace raktar_ui_settings
+
+priv fn named_agent(name: str) -> Server {
+    let local = server()
+    local.agent.display_name = name.clone()
+    local.agent.record = .Some(.{ provider_id: "acp", name: name.clone(), status: .Ready,
+        message: "Last check passed.", sign_in: .Authenticated })
+    local
+}
+
+priv fn expect_agent_name(scene: ui.Scene<SettingsEvent>, app: Fixture, name: str) {
+    let heading = if name.is_empty() { "Local agent" } else { name.clone() }
+    assert display_field(app.screen, .DisplayName).value == name
+    assert app.screen.servers[0].agent.display_name == name
+    assert app.screen.servers[0].agent.record is .Some(record) && record.name == heading
+    assert speaks(scene, app, "agent-name", heading)
+    assert speaks(scene, app, "status", "Ready") && speaks(scene, app, "message", "Last check passed.")
+    assert speaks(scene, app, "sign-in", "Signed in")
+}
+
+priv fn saved_agent_name(input: str, expected: str) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, named_agent("Previous"))
+    expect_agent_name(scene, app, "Previous")
+    submit_field(mut scene, mut app, "display-name", input)
+    assert app.sent.len() == 1 && speaks(scene, app, "agent-name", "Previous")
+    if expected.is_empty() {
+        assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.display_name is .None
+    }
+    finish(mut scene, mut app, 0, .Saved)
+    expect_agent_name(scene, app, expected)
+    revisit(mut scene, mut app, .Page)
+    expect_agent_name(scene, app, expected)
+    submit_field(mut scene, mut app, "display-name", "Refused")
+    finish(mut scene, mut app, 1, .Failed("Name refused."))
+    check_delimited_notice(mut app, "Name refused.", false)
+    dismiss_one(mut scene, mut app)
+    expect_agent_name(scene, app, expected)
+    revisit(mut scene, mut app, .Window)
+    expect_agent_name(scene, app, expected)
+}
+
+test "a confirmed name updates the record and survives another refusal before a snapshot" {
+    saved_agent_name("Next", "Next")
+    saved_agent_name("  New name  ", "New name")
+}
+
+test "clearing the confirmed display name restores the default record heading" {
+    saved_agent_name("", "")
+    saved_agent_name("   ", "")
+}
+
+test "the display name and heading trim Unicode separators together" {
+    let mark = std.text.from_scalar(0xFEFF)
+    let pad = std.text.from_scalar(0x202F)
+    saved_agent_name("${mark}Next agent$pad", "Next agent")
+}
+
+priv fn confirmed_path(input: str, expected: str) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_path(mut scene, mut app, input)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert display_field(app.screen, .Executable).value == expected
+    submit_path(mut scene, mut app, "refused-path")
+    finish(mut scene, mut app, 1, .Failed("Path refused."))
+    check_delimited_notice(mut app, "Path refused.", false)
+    dismiss_one(mut scene, mut app)
+    assert display_field(app.screen, .Executable).value == expected
+    revisit(mut scene, mut app, .Page)
+    assert app.screen.form.executable == expected
+    activate(mut scene, mut app, "enabled")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } && config.executable == expected
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.pending.is_empty()
+}
+
+test "a refusal restores the trimmed executable before the next server snapshot" {
+    confirmed_path("  agent  ", "agent")
+    confirmed_path("  my tool  ", "my tool")
+    confirmed_path("   ", "")
+}
+
+test "the confirmed executable trims separators and preserves the next line character" {
+    let next = std.text.from_scalar(0x85)
+    let mark = std.text.from_scalar(0xFEFF)
+    let pad = std.text.from_scalar(0x3000)
+    let path = "${next}one two$next"
+    confirmed_path("$mark$path$pad", path)
+}
+
+test "a closed name save uses the trimmed confirmed executable in the next request" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, named_agent("Previous"))
+    submit_path(mut scene, mut app, "  next tool  ")
+    edit(mut scene, mut app, "display-name", "  Next  ")
+    close_waiting_form(mut scene, mut app, .Escape)
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        config.executable == "next tool"
+    finish(mut scene, mut app, 2, .Saved)
+    back_to_local(mut scene, mut app, .Window)
+    expect_agent_name(scene, app, "Next")
+    assert display_field(app.screen, .Executable).value == "next tool"
+}
+
+test "a newer provider record and executable survive an older success" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, named_agent("Previous"))
+    activate(mut scene, mut app, "enabled")
+    submit_field(mut scene, mut app, "display-name", " Earlier ")
+    submit_path(mut scene, mut app, " previous-path ")
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    let update = named_agent("Latest")
+    update.agent.enabled = false
+    update.agent.executable = "latest-path"
+    app.screen.observe([update])
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Page)
+    expect_agent_name(scene, app, "Latest")
+    assert display_field(app.screen, .Executable).value == "latest-path"
+}

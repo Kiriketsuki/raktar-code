@@ -18,19 +18,44 @@ test "a stored value that arrives after rename submission wins over its late suc
     check_variable_pair(app, 2)
 }
 
-test "a private refusal stays stale when the server restores the previous name" {
+priv fn superseded_private_refusal(reason: str, quoted: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = fixture()
-    app.screen.observe([variable_pair()])
-    providers(mut scene, mut app)
+    let app = provider_fixture(mut scene, variable_pair())
     submit_field(mut scene, mut app, "value-0", SAMPLE)
     app.screen.observe([plain_pair()])
     app.screen.observe([variable_pair()])
-    finish(mut scene, mut app, 0, .Failed("Private refusal."))
-    assert scene.rect_of(id_of(app, "variable-error")) is .None && app.screen.notices().is_empty()
+    finish(mut scene, mut app, 0, .Failed(reason.clone()))
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", SAMPLE)
+    check_delimited_notice(mut app, reason, quoted)
+    dismiss_one(mut scene, mut app)
+    assert id_of(app, "variable-error").is_none() && !can_relabel(app.screen.form, 0)
     submit_field(mut scene, mut app, "value-1", "updated")
     check_reference(app, 1, "updated")
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.screen.notices().is_empty() && app.screen.pending.is_empty()
+}
+
+test "a newer stored value keeps its mark and the refused save still gives a notice" {
+    superseded_private_refusal("Private refusal.", false)
+    superseded_private_refusal("settings-file-rejected", false)
+}
+
+test "a superseded private refusal scrubs the quoted value without an obsolete list note" {
+    superseded_private_refusal("Cannot save ❝$SAMPLE❞.", true)
+}
+
+test "a replacement profile receives no refusal notice from the discarded provider" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, variable_pair())
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    app.screen.observe([])
+    app.screen.observe([variable_pair()])
+    finish(mut scene, mut app, 0, .Failed("Old save refused."))
+    assert app.screen.notices().is_empty() && app.screen.announcements().is_empty()
+    assert id_of(app, "variable-error").is_none() && speaks(scene, app, "value-0", "Stored")
 }
 
 test "turning off a refused Sensitive flag can save the confirmed plain value again" {

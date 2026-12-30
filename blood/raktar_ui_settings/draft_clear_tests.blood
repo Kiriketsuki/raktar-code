@@ -1,0 +1,55 @@
+namespace raktar_ui_settings
+
+priv fn clear_before_name(masked: bool, how: LeaveVariable, waiting: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    if waiting { activate(mut scene, mut app, "enabled") }
+    let before = app.sent.len()
+    activate(mut scene, mut app, "add-variable")
+    if !masked { set_maple_flag(mut scene, mut app, 0) }
+    assert app.screen.variable_sensitive(0) == masked
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    assert app.sent.len() == before && app.screen.form.variables_blocked
+    assert app.screen.form.lists.variables[0].value == SAMPLE
+    if masked { assert !speaks(scene, app, "value-0", SAMPLE) }
+    edit(mut scene, mut app, "value-0", "")
+    leave_variable(mut scene, mut app, how)
+    assert app.sent.len() == before && speaks(scene, app, "invalid-0", "name")
+    assert app.screen.form.lists.variables[0].value.is_empty()
+    assert display_field(app.screen, .Value(0)).value.is_empty()
+    submit_field(mut scene, mut app, "name-0", "READY")
+    if waiting {
+        assert app.sent.len() == before
+        press(mut scene, mut app, .Escape)
+        assert app.sent.len() == 2 && app.sent[1].intent == .CloseSettings
+        finish(mut scene, mut app, 0, .Saved)
+    }
+    let at = if waiting { 2u64 } else { 0u64 }
+    assert app.sent.len() == at + 1
+    check_first_choice(app, at, "READY", "", masked)
+    finish(mut scene, mut app, at, .Saved)
+    if waiting { back_to_local(mut scene, mut app, .Window) }
+    else { revisit(mut scene, mut app, .Page) }
+    assert app.screen.variable_sensitive(0) == masked
+    assert app.screen.form.lists.variables[0].value.is_empty() && !speaks(scene, app, "value-0", "Stored")
+    assert app.screen.pending.is_empty()
+}
+
+test "a masked value erased before its name stays empty on Enter, Tab and pointer blur" {
+    clear_before_name(true, .Enter, false)
+    clear_before_name(true, .Tab, false)
+    clear_before_name(true, .Pointer, false)
+}
+
+test "a plain value erased before its name stays empty on Enter, Tab and pointer blur" {
+    clear_before_name(false, .Enter, false)
+    clear_before_name(false, .Tab, false)
+    clear_before_name(false, .Pointer, false)
+}
+
+test "the next save after close cannot restore an erased value from an unnamed row" {
+    clear_before_name(true, .Enter, true)
+    clear_before_name(false, .Tab, true)
+}

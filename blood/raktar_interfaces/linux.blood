@@ -44,7 +44,7 @@ priv fn linux_name(pointer: u64) -> str needs { AdapterLinux } fails { Discovery
     name
 }
 
-priv layer LinuxList.System: LinuxList needs { AdapterLinux } {
+priv layer SystemLinuxList: LinuxList needs { AdapterLinux } {
     fn acquire(mut first: u64) -> i32 { AdapterLinux.enumerate(mut first) }
     fn release(first: u64) { AdapterLinux.release(first) }
 

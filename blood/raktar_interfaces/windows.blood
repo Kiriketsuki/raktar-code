@@ -30,7 +30,7 @@ priv service AdapterQuery {
     fn base(data: [u8]) -> u64;
 }
 
-priv layer AdapterQuery.System: AdapterQuery needs { AdapterWin } {
+priv layer SystemAdapterQuery: AdapterQuery needs { AdapterWin } {
     fn query(mut data: [u8], mut size: u32) -> u32 {
         AdapterWin.enumerate(0, UNICAST_ONLY, 0, mut data, mut size)
     }

@@ -32,9 +32,9 @@ pub fn platform() -> raktar_addresses.Os {
 priv layer Discovery.System: Discovery needs { AdapterWin, AdapterLinux, std.sys.Fs } {
     fn read() -> Vec<raktar_addresses.Interface> fails { DiscoveryError } {
         if std.os.target() is .Windows {
-            provide { AdapterQuery.System } { windows_interfaces()? }
+            provide { SystemAdapterQuery } { windows_interfaces()? }
         } else if std.os.target() is .Linux {
-            provide { LinuxList.System } { linux_interfaces()? }
+            provide { SystemLinuxList } { linux_interfaces()? }
         } else {
             fail .Unavailable
         }

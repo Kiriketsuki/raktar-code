@@ -1,7 +1,5 @@
 namespace raktar_server
 
-priv const NETWORK_BIND: str = "0.0.0.0"
-
 // A network adapter supplies the filtered IPv4 list in interface order.
 pub shareable service AddressLookup default AddressLookup.Empty {
     fn reported(port: u16) -> Vec<raktar_streams.ReportedAddress>;
@@ -32,8 +30,10 @@ pub layer AddressLookup.Live: AddressLookup needs { raktar_interfaces.Discovery,
 }
 
 priv fn addresses(launch: raktar_runtime.Launch) -> Vec<raktar_streams.ReportedAddress> needs { AddressLookup } {
-    // Only the wildcard launch enables Network mode. A loopback fallback must skip both lookups.
-    if launch.bind_host != NETWORK_BIND { return [] }
+    let host = launch.bind_host
+    if host.eq_ignore_ascii_case("localhost") || host == "[::1]" { return [] }
+    if host.starts_with("127.") && (try std.sys.Ipv4Addr.parse(host)).is_ok() { return [] }
+    if (try std.sys.Ipv6Addr.parse(host)) is .Ok(ip) && ip == std.sys.Ipv6Addr.LOCALHOST { return [] }
     AddressLookup.reported(launch.port.to_u16())
 }
 

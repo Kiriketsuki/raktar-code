@@ -9,7 +9,7 @@ test "a settings reset requires both edit scopes independently of other rights" 
 }
 
 test "a queued revoke waits for the new session scopes before it can use a renewed token" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let renewal = http_job(mut client, at(10, 3540))?
         let ticket = client.submit(.RevokeOthers, at(11, 3540))?
@@ -25,7 +25,7 @@ test "a queued revoke waits for the new session scopes before it can use a renew
 }
 
 test "a reset cannot replay with only the settings scope after rotation" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let session = OWN.replace("state-operate", "settings-update\",\"providers-configure")
         accept_own(mut client, session, at(5))?
@@ -43,7 +43,7 @@ test "a reset cannot replay with only the settings scope after rotation" {
 }
 
 test "a queued invitation cannot grant a scope absent from a replacement session" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let ticket = client.submit(.CreateInvitation { scopes: .Some([.StateOperate]) }, at(6))?
         let job = http_job(mut client, at(6))?
@@ -58,7 +58,7 @@ test "a queued invitation cannot grant a scope absent from a replacement session
 }
 
 test "a proof refusal on a connected request fails the connection without renewal" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for name in ["wrong-proof", "proof-required", "proof-replayed", "proof-time-window"] {
             let client = live_remote()?
             let ticket = client.submit(.Providers, at(5))?
@@ -74,7 +74,7 @@ test "a proof refusal on a connected request fails the connection without renewa
 }
 
 test "correcting the clock and pressing retry unlocks only a clock denial" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let job = http_job(mut client, at(10, 3540))?
         refuse(mut client, job, .Unauthenticated, "proof-time-window", at(11, 3540))?
@@ -92,7 +92,7 @@ test "correcting the clock and pressing retry unlocks only a clock denial" {
 }
 
 test "a refused session cannot gain another renewal from a clock retry" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let job = http_job(mut client, at(10, 3540))?
         refuse(mut client, job, .Unauthenticated, "revoked-access", at(11, 3540))?
@@ -117,7 +117,7 @@ test "only content paths have the 4096 unit limit" {
 }
 
 priv fn path_error(mut client: Supervisor, call: Call) -> Refusal
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let ticket = client.submit(call, at(6))?
     let job = http_job(mut client, at(6))?
     let info = r#"{"reason":"path-resolves-outside-folder","resolved_path":"//host/share/path"}"#
@@ -129,7 +129,7 @@ priv fn path_error(mut client: Supervisor, call: Call) -> Refusal
 }
 
 test "only a local file read can expose the resolved path of an outside link" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let local = live_local()?
         let remote_client = live_remote()?
         let own = OWN.replace("state-operate", "files-read")
@@ -147,7 +147,7 @@ test "only a local file read can expose the resolved path of an outside link" {
 }
 
 priv fn checked_dial(mut client: Supervisor, now: Time) -> u64
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let pass = http_job(mut client, now)?
     assert pass.name == "connection-pass"
     reply(mut client, pass, PASS, now)?
@@ -155,7 +155,7 @@ priv fn checked_dial(mut client: Supervisor, now: Time) -> u64
     job.id
 }
 
-priv fn denied_upgrade(mut client: Supervisor, id: u64, reason: str, now: Time) {
+priv fn denied_upgrade(mut client: Supervisor, id: u64, reason: str, now: Time) needs { raktar_crypto.Crypto } {
     let error = raktar_wire.ErrorPayload {
         tag: .Unauthenticated, message: "Refused", details: raktar_wire.ErrorDetails { reason: .Some(reason.clone()) },
     }
@@ -163,7 +163,7 @@ priv fn denied_upgrade(mut client: Supervisor, id: u64, reason: str, now: Time) 
 }
 
 test "a socket session refusal gets one renewal and a fresh pass" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for reason in ["expired-session", "invalid-session"] {
             let client = remote()?
             let card = http_job(mut client, at(0))?
@@ -184,7 +184,7 @@ test "a socket session refusal gets one renewal and a fresh pass" {
 }
 
 test "a refused socket proof or revoked session stops before renewal" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for reason in ["revoked-access", "proof-required", "wrong-proof", "proof-replayed", "proof-time-window"] {
             let client = remote()?
             let card = http_job(mut client, at(0))?

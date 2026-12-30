@@ -3,31 +3,40 @@ namespace raktar_tool_keys
 // The unpadded base64url encoding of 32 random bytes has 43 characters.
 priv const SECRET_WIDTH: u64 = 43
 
-@derive(Copy)
-priv struct Digest { bytes: [u8; 32] }
-
-impl std.Hash for Digest {
-    fn hash(value: Digest) -> u64 { std.bytes.load_u64_le(value.bytes, 0) }
-}
-
-impl std.Eq for Digest {
-    fn eq(a: Digest, b: Digest) -> bool { raktar_crypto.ct_eq_fixed(a.bytes, b.bytes) }
-}
-
 pub struct CredentialFilter {
-    priv digests: Set<Digest>,
+    priv digests: Map<u64, Vec<[u8; 32]>>,
+}
+
+// The map uses the same prefix as before. Its pure equality method cannot call the native service.
+priv fn CredentialFilter.remember_digest(mut filter: CredentialFilter, digest: [u8; 32]) {
+    let prefix = std.bytes.load_u64_le(digest, 0)
+    if (try filter.digests.index_of(prefix)) is .Ok(i) {
+        let groups = filter.digests.values_view_mut()
+        groups[i].push(digest)
+    } else {
+        filter.digests.insert(prefix, [digest])
+    }
+}
+
+priv fn CredentialFilter.has_digest(filter: CredentialFilter, digest: [u8; 32]) -> bool needs { Crypto } {
+    let prefix = std.bytes.load_u64_le(digest, 0)
+    let .Ok(i) = try filter.digests.index_of(prefix) else { return false }
+    for candidate in filter.digests.values_view()[i] {
+        if raktar_crypto.ct_eq_fixed(digest, candidate) { return true }
+    }
+    false
 }
 
 // An admitted call may outlive a worker. The snapshot holds no secret or store reference.
 pub fn CredentialStore.credential_filter(store: CredentialStore) -> CredentialFilter {
-    let digests = Set.new<Digest>()
+    let filter = CredentialFilter { digests: Map.new() }
     for session in store.threads.values_view() {
-        let _ = digests.insert(Digest { bytes: session.record.digest })
+        filter.remember_digest(session.record.digest)
     }
-    CredentialFilter { digests }
+    filter
 }
 
-pub fn CredentialFilter.detects(filter: CredentialFilter, bytes: [u8]) -> bool {
+pub fn CredentialFilter.detects(filter: CredentialFilter, bytes: [u8]) -> bool needs { Crypto } {
     if bytes.len() < SECRET_WIDTH || filter.digests.is_empty() { return false }
     let count: u64 = 0
     for index in 0..bytes.len() {
@@ -39,8 +48,8 @@ pub fn CredentialFilter.detects(filter: CredentialFilter, bytes: [u8]) -> bool {
         count += 1
         if count < SECRET_WIDTH { continue }
         let end = index + 1
-        let digest = Digest { bytes: std.crypto.sha256(bytes[end - SECRET_WIDTH..end]) }
-        if filter.digests.contains(digest) { return true }
+        let digest = raktar_crypto.sha256(bytes[end - SECRET_WIDTH..end])
+        if filter.has_digest(digest) { return true }
     }
     false
 }

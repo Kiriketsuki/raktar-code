@@ -1,6 +1,7 @@
 namespace raktar_device
 
-priv fn check_native_records() needs { std.sys.Fs, std.sys.Env, std.sys.Random, SecureBackend }
+priv fn check_native_records()
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Env, std.sys.Random, SecureBackend }
     fails { std.sys.IoError, DeviceError } {
     let dir = std.test.TempDir.with_prefix("raktar-device")?
     defer std.test.TempDir.close_quiet(move dir)
@@ -37,14 +38,14 @@ priv fn check_native_records() needs { std.sys.Fs, std.sys.Env, std.sys.Random, 
 
 @target(os: "windows")
 test "Windows reopens protected entries and the possession key on disk" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, WindowsStorage } {
+    provide { raktar_crypto.Crypto, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, WindowsStorage } {
         check_native_records()?
     }
 }
 
 @target(os: "linux")
 test "Linux reopens authenticated entries and the possession key on disk" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+    provide { raktar_crypto.Crypto, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
         if std.sys.Env.var("RAKTAR_PRIVATE_TEST_KEYRING") == .Some("1") {
             provide { std.sys.SystemProcess, LinuxStorage } { check_native_records()? }
         } else {

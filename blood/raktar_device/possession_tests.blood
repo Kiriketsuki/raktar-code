@@ -13,7 +13,7 @@ priv layer RefusedEntropy: std.sys.Random {
 }
 
 test "the possession key is created once and reopens without a new random draw" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let thumbprint = provide { std.sys.Random.Live } {
             device().jwk_thumbprint()?
         }
@@ -30,7 +30,7 @@ test "the possession key is created once and reopens without a new random draw" 
 }
 
 test "proofs bind to the persisted key target and credential" {
-    provide { std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
         let target = proof_target()
         let proof = device().sign_proof(target, "command", PROOF_TIME, .Some("fixture"))?
         let jkt = device().jwk_thumbprint()?
@@ -47,7 +47,7 @@ test "proofs bind to the persisted key target and credential" {
 }
 
 test "missing entropy and unavailable secure storage cannot create a private key" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         provide { RefusedEntropy, SecureBackend.Memory } {
             assert (try device().public_jwk()) is .Err(.EntropyFailed)
         }
@@ -62,7 +62,7 @@ test "missing entropy and unavailable secure storage cannot create a private key
 }
 
 test "a damaged key or invalid scalar cannot silently change the device identity" {
-    provide { std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
         let path = "/state/possession.bin"
         std.sys.Fs.make_dir_all("/state")?
         std.sys.write_text(path, "broken")?
@@ -79,7 +79,7 @@ test "a damaged key or invalid scalar cannot silently change the device identity
 }
 
 test "removing all environments preserves the possession key and its file" {
-    provide { std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
         let jkt = device().jwk_thumbprint()?
         let bytes = std.sys.Fs.read("/state/possession.bin")?
         let saved = device().load_environments()?.put_entry(entry("a")?)?
@@ -90,7 +90,7 @@ test "removing all environments preserves the possession key and its file" {
 }
 
 test "a failed atomic key save never returns a transient identity" {
-    provide { std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
         provide { FailWrite } {
             assert (try device().public_jwk()) is .Err(.WriteFailed)
         }
@@ -101,7 +101,7 @@ test "a failed atomic key save never returns a transient identity" {
 }
 
 test "a competing first creator cannot replace a possession key" {
-    provide { std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, SecureBackend.Memory, std.sys.Random.Live } {
         let lock = record_lock("/state", "possession.bin")?
         let result = try device().public_jwk()
         std.sys.Fs.Lock.release(move lock)

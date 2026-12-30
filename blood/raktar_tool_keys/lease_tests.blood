@@ -1,7 +1,7 @@
 namespace raktar_tool_keys
 
 test "a late start cannot keep a replacement alive after a provider change" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let old = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Claim("first"))?
@@ -20,7 +20,7 @@ test "a late start cannot keep a replacement alive after a provider change" {
 }
 
 test "a late start cannot keep a replacement alive after same provider idle expiry" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let old = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Claim("first"))?
@@ -38,7 +38,7 @@ test "a late start cannot keep a replacement alive after same provider idle expi
 }
 
 test "repeated issue and release cycles retain no records or valid secrets" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         for i in 0..512 {
@@ -57,7 +57,7 @@ test "repeated issue and release cycles retain no records or valid secrets" {
 }
 
 test "a second live worker protects the credential until both workers release it" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let a = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Worker("one"))?
@@ -73,7 +73,7 @@ test "a second live worker protects the credential until both workers release it
 }
 
 test "claims protect a credential through handoff to a new worker" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
@@ -93,7 +93,7 @@ test "claims protect a credential through handoff to a new worker" {
 }
 
 test "a cancelled start drops the last claim even when its name matches a worker" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let key = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Claim("same"))?
@@ -107,7 +107,7 @@ test "a cancelled start drops the last claim even when its name matches a worker
 }
 
 test "only one worker can take a start claim and promotion does not renew idle time" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let key = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Claim("start"))?
@@ -126,7 +126,7 @@ test "only one worker can take a start claim and promotion does not renew idle t
 }
 
 test "a worker ID conflict leaves the claim available for another worker" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
@@ -141,7 +141,7 @@ test "a worker ID conflict leaves the claim available for another worker" {
 }
 
 test "a start that reaches the idle deadline cannot promote its claim" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let issued = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Claim("start"))?
@@ -157,7 +157,7 @@ test "a start that reaches the idle deadline cannot promote its claim" {
 }
 
 test "late callbacks cannot alter a new credential with the same holder names" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let old = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Claim("shared"))?
@@ -178,7 +178,7 @@ test "late callbacks cannot alter a new credential with the same holder names" {
 }
 
 test "unknown and blank lease IDs cannot change the credential" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         assert !store.attach_worker(THREAD, "unknown", "one", at(0))
@@ -198,7 +198,7 @@ test "unknown and blank lease IDs cannot change the credential" {
 }
 
 test "a worker can release an expired credential but nobody can claim it" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
@@ -212,7 +212,7 @@ test "a worker can release an expired credential but nobody can claim it" {
 }
 
 test "revocation by ID or thread isolates workers on other threads" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let one = issue(mut store)?
@@ -231,7 +231,7 @@ test "revocation by ID or thread isolates workers on other threads" {
 }
 
 test "restart discards all remaining records and leases" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let expired = issue(mut store)?
@@ -255,7 +255,7 @@ test "restart discards all remaining records and leases" {
 }
 
 test "map growth and worker releases preserve each remaining thread binding" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let ids = Vec.new<str>()

@@ -1,6 +1,6 @@
 namespace raktar_device
 
-priv fn check_protection() needs { SecureBackend } fails { DeviceError } {
+priv fn check_protection() needs { raktar_crypto.Crypto, SecureBackend } fails { DeviceError } {
     let plain: [u8; 6] = [0, 17, 99, 0, 201, 255]
     SecureBackend.probe("/state")?
     let cipher = SecureBackend.protect("/state", .Possession, plain)?
@@ -14,14 +14,14 @@ priv fn check_protection() needs { SecureBackend } fails { DeviceError } {
 
 @target(os: "windows")
 test "Windows protects binary data and refuses damaged or misplaced data" {
-    provide { WindowsStorage } {
+    provide { raktar_crypto.Crypto, WindowsStorage } {
         check_protection()?
     }
 }
 
 @target(os: "windows")
 test "Windows rejects empty input and damaged ciphertext" {
-    provide { WindowsStorage } {
+    provide { raktar_crypto.Crypto, WindowsStorage } {
         assert (try SecureBackend.protect("/state", .Possession, "")) is .Err(.ProtectionFailed)
         for _ in 0..3 {
             assert (try SecureBackend.unprotect("/state", .Possession, "bad")) is .Err(.ProtectionFailed)
@@ -76,7 +76,7 @@ priv fn check_rejected_output(releases: std.cell.Cell<u64>)
 }
 
 priv fn check_output(fault: OutputFault, releases: std.cell.Cell<u64>, cipher: [u8])
-    needs { Dpapi, BlobMemory } {
+    needs { raktar_crypto.Crypto, Dpapi, BlobMemory } {
     provide { TraceOutput(fault, releases) } {
         let result = try transform(cipher, .Possession, false)
         assert releases.get() == 1
@@ -90,18 +90,20 @@ priv fn check_output(fault: OutputFault, releases: std.cell.Cell<u64>, cipher: [
 
 @target(os: "windows")
 test "Windows wipes and releases each native output once despite a copy, wipe or release failure" {
-    assert std.mem.size_of<DataBlob>() == 16
-    provide { WindowsStorage } {
-        let cipher = transform("private sample", .Possession, true)?
-        for fault in [OutputFault.None, .Copy, .Wipe, .Release] {
-            check_output(fault, std.cell.Cell.new(0u64), cipher.view_of())
+    provide { raktar_crypto.Crypto } {
+        assert std.mem.size_of<DataBlob>() == 16
+        provide { WindowsStorage } {
+            let cipher = transform("private sample", .Possession, true)?
+            for fault in [OutputFault.None, .Copy, .Wipe, .Release] {
+                check_output(fault, std.cell.Cell.new(0u64), cipher.view_of())
+            }
+            check_rejected_output(std.cell.Cell.new(0u64))?
         }
-        check_rejected_output(std.cell.Cell.new(0u64))?
     }
 }
 
 test "the memory backend authenticates protected records" {
-    provide { SecureBackend.Memory } {
+    provide { raktar_crypto.Crypto, SecureBackend.Memory } {
         check_protection()?
     }
 }

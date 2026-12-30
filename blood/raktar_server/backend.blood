@@ -141,7 +141,7 @@ priv fn submit_service(mut service: Service, move request: raktar_engine.Work) -
 }
 
 priv fn result_service(mut service: Service, ticket: u64) -> raktar_engine.Response
-    needs { raktar_engine.Storage, std.sys.Stdio } fails { raktar_engine.EngineError } {
+    needs { raktar_crypto.Crypto, raktar_engine.Storage, std.sys.Stdio } fails { raktar_engine.EngineError } {
     loop {
         if service.log.replies.remove(ticket) is .Some(result) { return result? }
         if !service.engine.step(mut service.inbox, mut service.log) { fail .WorkerUnavailable }
@@ -150,7 +150,7 @@ priv fn result_service(mut service: Service, ticket: u64) -> raktar_engine.Respo
 }
 
 priv fn work_service(mut service: Service, move request: raktar_engine.Work) -> raktar_engine.Response
-    needs { raktar_engine.Storage, std.sys.Stdio } fails { raktar_engine.EngineError } {
+    needs { raktar_crypto.Crypto, raktar_engine.Storage, std.sys.Stdio } fails { raktar_engine.EngineError } {
     let ticket = submit_service(mut service, move request)?
     let result = result_service(mut service, ticket)?
     if result is .Command(outcome) && !outcome.repeated { track_replacements(mut service, outcome.events) }

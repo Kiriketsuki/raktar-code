@@ -1,7 +1,7 @@
 namespace raktar_client
 
 test "own session timeouts double to a minute and only missing state read blocks the connection" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = local_ready()?
         local_start(mut client, at(0))?
         let id = dial(mut client, at(1))?
@@ -30,7 +30,7 @@ test "own session timeouts double to a minute and only missing state read blocks
 }
 
 test "send retries a broken request twice with the same body and a fresh proof" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let ticket = client.submit(send_input(), at(10))?
         let first = http_job(mut client, at(10))?
@@ -48,7 +48,7 @@ test "send retries a broken request twice with the same body and a fresh proof" 
 }
 
 test "a reply beyond the byte limit retries only a public card in the next attempt" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = local_ready()?
         let card = http_job(mut client, at(0))?
         failed_job(mut client, card.id, .TooLarge, at(1))
@@ -65,7 +65,7 @@ test "a reply beyond the byte limit retries only a public card in the next attem
 }
 
 test "a send timeout ends just that command while other commands live until socket failure" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_local()?
         let ticket = client.submit(send_input(), at(10))?
         let stop = client.submit(.Command(raktar_messages.Command {
@@ -84,7 +84,7 @@ test "a send timeout ends just that command while other commands live until sock
 }
 
 test "a refused remote call renews once and repeats with the new proof and token" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let ticket = client.submit(.RevokeOthers, at(5))?
         let first = http_job(mut client, at(5))?
@@ -106,7 +106,7 @@ test "a refused remote call renews once and repeats with the new proof and token
 }
 
 test "an invitation loss or a non-retryable command refusal never creates a second HTTP job" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_local()?
         let invite = client.submit(.CreateInvitation { scopes: .Some([.StateRead]) }, at(5))?
         let issue = http_job(mut client, at(5))?
@@ -121,7 +121,7 @@ test "an invitation loss or a non-retryable command refusal never creates a seco
 }
 
 test "history request is unique and a snapshot invalidates a delayed page with the same cursor" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_local()?
         let topic = Topic.Thread("t")
         client.streams.watch(topic, 5)?

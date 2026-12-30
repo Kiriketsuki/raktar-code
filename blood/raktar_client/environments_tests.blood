@@ -8,7 +8,7 @@ priv fn join_input() -> Join {
 }
 
 priv fn stored(entry: raktar_device.EnvironmentEntry)
-    needs { std.sys.Fs, raktar_device.SecureBackend } fails { raktar_device.DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { raktar_device.DeviceError } {
     let _ = device().load_environments()?.put_entry(entry)?
 }
 
@@ -19,7 +19,7 @@ test "a join checks storage before even a public request" {
 }
 
 test "join reports an empty address then a bad code then a malformed address" {
-    provide { raktar_device.SecureBackend.Memory } {
+    provide { raktar_crypto.Crypto, raktar_device.SecureBackend.Memory } {
         let blank = Join { address: " ", code: "", ..join_input() }
         assert (try start_join(device(), blank)) is .Err(.InvalidAddress)
         let bad = Join { address: "https://user@host/path", code: "", ..join_input() }
@@ -30,7 +30,7 @@ test "join reports an empty address then a bad code then a malformed address" {
 }
 
 test "typed invitation and link forms both normalize before the public card" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, raktar_device.SecureBackend.Memory } {
         let check = start_join(device(), join_input())?
         assert check.address == BASE && check.card.timeout == 10_000
         assert check.card.target == CARD_PATH && check.card.body.is_empty()
@@ -47,7 +47,7 @@ test "typed invitation and link forms both normalize before the public card" {
 }
 
 test "a bad address or invitation cannot create a join" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, raktar_device.SecureBackend.Memory } {
         let bad = Join { address: "https://user@host/path", code: "abcd-2345-wxyz", ..join_input() }
         assert (try start_join(device(), bad)) is .Err(.InvalidAddress)
         assert (try start_join(device(), Join { address: "desk.example", ..join_input() })) is .Err(.InvalidCode)
@@ -55,7 +55,7 @@ test "a bad address or invitation cannot create a join" {
 }
 
 test "a local card or an existing entry at a different address cannot spend the invitation" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, raktar_device.SecureBackend.Memory } {
         let local = start_join(device(), Join { local_id: "east", ..join_input() })?
         assert (try redeem(device(), local, PROFILE)) is .Err(.LocalEnvironment)
         let original = saved(machine(), "office", "https://office.example")?
@@ -69,7 +69,7 @@ test "a local card or an existing entry at a different address cannot spend the 
 }
 
 test "a join commits only a valid grant and a same address reuses its token entry" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let check = start_join(device(), join_input())?
         let selected = redeem(device(), check, PROFILE)?
         assert (try save_join(device(), selected, "{}", 100)) is .Err(.InvalidReply)
@@ -85,7 +85,7 @@ test "a join commits only a valid grant and a same address reuses its token entr
 }
 
 test "a new route keeps the old credential and a changed store prevents a stale join" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let old = saved(machine(), "home", "http://home.lan")?
         stored(old)?
         let input = Join { add_to: .Some("east"), ..join_input() }
@@ -105,7 +105,7 @@ priv fn reports() -> Vec<Report> {
 }
 
 test "profile reports obey token restrictions and an omitted list preserves routes" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, raktar_device.SecureBackend.Memory } {
         let initial = saved(machine(), "web", BASE)?
         stored(initial)?
         let binding = bind_route(initial, 0)?
@@ -120,7 +120,7 @@ test "profile reports obey token restrictions and an omitted list preserves rout
 }
 
 test "a pruned reported route still renews through its owner and never recreates itself" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, raktar_device.SecureBackend.Memory } {
         let first = saved(machine(), "office", "http://office.local")?
         stored(first)?
         let all = save_profile(device(), bind_route(first, 0)?, "Machine", .Some(reports()), true)?
@@ -135,7 +135,7 @@ test "a pruned reported route still renews through its owner and never recreates
 }
 
 test "renewal and profile updates cannot overwrite a newly replaced credential" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, raktar_device.SecureBackend.Memory } {
         let first = saved(machine(), "web", BASE)?
         let active = bind_route(first, 0)?
         let changed = saved(first, "replaced", BASE)?

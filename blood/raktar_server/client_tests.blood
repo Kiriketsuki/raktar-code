@@ -27,7 +27,7 @@ priv fn reply(response: http.Reply, status: u16 = 200) -> raktar_wire.Envelope
     result
 }
 
-priv fn desktop(port: u16) -> str needs { ClientHost }
+priv fn desktop(port: u16) -> str needs { raktar_crypto.Crypto, ClientHost }
     fails { raktar_crypto.StartupError, std.Malformed, std.json.Bad, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let token = raktar_crypto.startup_token(TEST_SECRET, raktar_host.unix_seconds())?
     let input = body("session-start", "{\"startup_token\":\"$token\"}")?
@@ -81,7 +81,7 @@ priv fn signed_call(port: u16, path: str, data: str, token: str, proof: str) -> 
 }
 
 priv fn sign(method: str, path: str, token: Option<str> = .None) -> str
-    needs { std.sys.Clock, std.sys.Random } fails { raktar_crypto.ProofError, std.os.Errno } {
+    needs { raktar_crypto.Crypto, std.sys.Clock, std.sys.Random } fails { raktar_crypto.ProofError, std.os.Errno } {
     let key: [u8; 32] = [0; 32]
     key[31] = 3
     let target = raktar_crypto.ProofTarget { htm: method.clone(), htu: "http://example.local$path" }

@@ -79,7 +79,8 @@ priv fn invite(caller: raktar_sessions.Credentials, payload: str)
 }
 
 priv fn access_request(launch: raktar_runtime.Launch, request: Request, route: raktar_wire.RouteMatch, payload: str)
-    -> raktar_engine.AccessRequest needs { std.sys.Random, std.sys.Clock } fails { raktar_wire.ErrorPayload } {
+    -> raktar_engine.AccessRequest
+    needs { raktar_crypto.Crypto, std.sys.Random, std.sys.Clock } fails { raktar_wire.ErrorPayload } {
     let caller = credentials(request, route.route == .Socket)?
     match route.route {
         .SessionStart => {

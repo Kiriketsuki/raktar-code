@@ -1,0 +1,73 @@
+namespace raktar_checks
+
+priv const CRYPTO_FIELDS: str = r#"
+    caps: []
+    test_caps: [.Random]
+    deps: [Dep { name: "jwt", source: .Blood }]
+    ffi: Ffi {
+        symbols: [
+            "rk_sha256", "rk_hmac_sha256", "rk_ct_equal", "rk_p256_scalar",
+            "rk_p256_derive", "rk_p256_point", "rk_es256_sign", "rk_es256_verify",
+        ]
+        common: Link {
+            c_sources: ["native/crypto.c"]
+            include_dirs: ["aws-lc/include"]
+            lib_dirs: ["aws-lc/lib"]
+            libs: ["raktar_aws_crypto"]
+        }
+        windows: Link { libs: ["ws2_32"] }
+    }
+"#
+
+test "crypto grants only the reviewed native symbols and static library" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_crypto"])?
+        write_package("raktar_crypto", CRYPTO_FIELDS)?
+        inspect(FIXTURE)?
+        for (old, changed) in [
+            ("rk_sha256", "rk_*"), ("rk_ct_equal", "rk_sha256"), ("rk_p256_point", "other"),
+            ("rk_es256_sign", "rk_es256_sign\", \"extra"), ("native/crypto.c", "other.c"),
+            ("aws-lc/lib", "system"), ("aws-lc/include", "include"), ("raktar_aws_crypto", "crypto"),
+            ("ws2_32", "other"), ("common:", "linux: Link { libs: [\"extra\"] }, common:"),
+            ("c_sources:", "ld_flags: [\"-pthread\"], c_sources:"),
+        ] {
+            write_package("raktar_crypto", CRYPTO_FIELDS.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { name: "raktar_crypto" })
+        }
+    }
+}
+
+test "crypto accepts only JWT framing and test entropy" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_crypto"])?
+        for (old, changed) in [
+            ("caps: []", "caps: [.Fs]"), (".Random", ".Process"), ("jwt", "tls"),
+            ("source: .Blood", "source: .Blood, allow_ffi: true"),
+            ("deps:", "test_deps: [Dep { name: \"tls\", source: .Blood }], deps:"),
+        ] {
+            write_package("raktar_crypto", CRYPTO_FIELDS.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(_)
+        }
+        write_package("raktar_crypto", CRYPTO_FIELDS)?
+        source("raktar_crypto", "pub fn hash(data: [u8]) -> [u8; 32] { std.crypto.sha256(data) }")?
+        assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { module: "std.crypto", .. })
+    }
+}
+
+test "crypto callers need an explicit native grant without extra capabilities" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_crypto", "raktar_launch"])?
+        write_package("raktar_crypto", CRYPTO_FIELDS)?
+        let caller = r#"caps: [], test_caps: [.Random], ffi: Ffi {}, deps: [Dep { name: "raktar_crypto", allow_ffi: true }]"#
+        write_package("raktar_launch", caller)?
+        inspect(FIXTURE)?
+        for (old, changed) in [
+            ("true", "false"), (".Random", ".Fs"), ("allow_ffi:", "caps: [.Fs], allow_ffi:"),
+            ("allow_ffi:", "source: .Blood, allow_ffi:"), ("allow_ffi:", "allow_callbacks: [], allow_ffi:"),
+            ("Ffi {}", "Ffi { symbols: [\"rk_sha256\"] }"),
+        ] {
+            write_package("raktar_launch", caller.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(_)
+        }
+    }
+}

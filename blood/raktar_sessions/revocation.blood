@@ -22,7 +22,7 @@ priv fn end_session(mut changes: Changes, index: u64, status: SessionStatus) {
     emit(mut changes, .SessionRemoved(id))
 }
 
-priv fn selected(targets: Targets, session: Session, index: u64) -> bool {
+priv fn selected(targets: Targets, session: Session, index: u64) -> bool needs { Crypto } {
     if session.status is .Revoked | .Replaced { return false }
     match targets {
         .One(target) => index == target
@@ -31,7 +31,8 @@ priv fn selected(targets: Targets, session: Session, index: u64) -> bool {
     }
 }
 
-priv fn revoke_targets(mut changes: Changes, targets: Targets) -> EndReply fails { raktar_wire.ErrorPayload } {
+priv fn revoke_targets(mut changes: Changes, targets: Targets) -> EndReply
+    needs { Crypto } fails { raktar_wire.ErrorPayload } {
     let sessions: Vec<u64> = []
     let invitations: Vec<u64> = []
     for i in 0u64..changes.state.sessions.len() {
@@ -50,7 +51,7 @@ priv fn revoke_targets(mut changes: Changes, targets: Targets) -> EndReply fails
 
 priv fn revoke_session(
     mut changes: Changes, now_seconds: i64, caller: Credentials, access_session_id: str,
-) -> RevokeReply fails { raktar_wire.ErrorPayload } {
+) -> RevokeReply needs { Crypto } fails { raktar_wire.ErrorPayload } {
     let viewer = manager(mut changes.state, now_seconds, caller, .AccessSessionRevoke)?
     let id = raktar_wire.validate_id(access_session_id)?
     let .Some(index) = session_index(changes.state, id) else { return RevokeReply { revoked: false } }
@@ -68,7 +69,7 @@ priv fn revoke_session(
 
 pub fn access_session_revoke(
     move state: AccessState, now_seconds: i64, caller: Credentials, access_session_id: str,
-) -> Decision<RevokeReply> {
+) -> Decision<RevokeReply> needs { Crypto } {
     let changes = Changes { state }
     let reply = try revoke_session(mut changes, now_seconds, caller, access_session_id)
     finish(move changes, move reply)
@@ -76,7 +77,7 @@ pub fn access_session_revoke(
 
 pub fn other_access_sessions_revoke(
     move state: AccessState, now_seconds: i64, caller: Credentials,
-) -> Decision<EndReply> {
+) -> Decision<EndReply> needs { Crypto } {
     let changes = Changes { state }
     let reply = try {
         let index = manager(mut changes.state, now_seconds, caller, .OtherAccessSessionsRevoke)?
@@ -85,7 +86,8 @@ pub fn other_access_sessions_revoke(
     finish(move changes, move reply)
 }
 
-pub fn own_session_end(move state: AccessState, now_seconds: i64, caller: Credentials) -> Decision<EndReply> {
+pub fn own_session_end(move state: AccessState, now_seconds: i64, caller: Credentials) -> Decision<EndReply>
+    needs { Crypto } {
     let changes = Changes { state }
     let reply = try {
         let found = authorize(mut changes.state, now_seconds, caller, "POST", .Some(.OwnSessionEnd), .None)?

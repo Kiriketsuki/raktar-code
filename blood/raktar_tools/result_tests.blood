@@ -26,7 +26,7 @@ test "22 A21 all eleven failure labels have one safe block and no structured res
 }
 
 test "22 A14 and A23 a dispatch carries the authenticated caller and an argument free trace" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?
@@ -53,7 +53,7 @@ test "22 A14 and A23 a dispatch carries the authenticated caller and an argument
 }
 
 test "22 E49 the endpoint admits two history calls and wakes the oldest remaining reader" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?

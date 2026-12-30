@@ -6,6 +6,11 @@ on:
       - main
     paths:
       - "blood/**"
+      - "packaging/licenses/aws-lc.txt"
+      - "packaging/check-linux-elf.sh"
+      - "packaging/package_archive.py"
+      - "packaging/test_packaging.py"
+      - ".github/actions/aws-lc/**"
       - "docs/specs/cases/approval-cases.json"
       - ".github/actions/windows-build-toolchain/**"
       - ".github/workflows/ci-blood.yml"
@@ -14,6 +19,11 @@ on:
       - main
     paths:
       - "blood/**"
+      - "packaging/licenses/aws-lc.txt"
+      - "packaging/check-linux-elf.sh"
+      - "packaging/package_archive.py"
+      - "packaging/test_packaging.py"
+      - ".github/actions/aws-lc/**"
       - "docs/specs/cases/approval-cases.json"
       - ".github/actions/windows-build-toolchain/**"
       - ".github/workflows/ci-blood.yml"
@@ -48,9 +58,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  blood-linux-shard:
+  aws-lc-linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/aws-lc
+        with:
+          prepare: "true"
+
+  aws-lc-windows:
     if: inputs.test_filter == ''
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/aws-lc
+        with:
+          prepare: "true"
+
+  blood-linux-shard:
+    needs: aws-lc-linux
+    if: inputs.test_filter == ''
+    runs-on: ${{ matrix.shard == 'server' && 'ubuntu-22.04' || 'ubuntu-latest' }}
     timeout-minutes: 25
     env:
       BLOOD_JOBS: "4"
@@ -64,6 +98,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore static AWS-LC
+        uses: ./.github/actions/aws-lc
       - name: Cache Blood for Linux
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -83,6 +119,12 @@ jobs:
       - name: Check Clang and set up Blood for Linux
         run: |
           set -euo pipefail
+          # The Swift toolchain includes a recent Clang on Ubuntu 22.04.
+          if [ "$(clang -dumpversion | cut -d. -f1)" -lt 16 ]; then
+            toolchain=$(dirname "$(readlink -f "$(command -v swiftc)")")
+            export PATH="$toolchain:$PATH"
+            echo "$toolchain" >> "$GITHUB_PATH"
+          fi
           clang --version | head -n 1
           major=$(clang -dumpversion | cut -d. -f1)
           if [ "$major" -lt 16 ]; then
@@ -130,6 +172,15 @@ jobs:
             exit 1
           fi
           git diff --exit-code -- package.lock
+      - name: Check the static crypto adapter and archive notices on Linux
+        if: matrix.shard == 'provider'
+        working-directory: blood
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/crypto.log"
+          blood test raktar_crypto 2>&1 | tee "$log"
+          grep -Eq '^ok .* executed=59 passed=59 failed=0 ' "$log"
+          python3 ../packaging/test_packaging.py
       - name: Run raktar_checks on Linux
         if: matrix.shard == 'checks'
         working-directory: blood
@@ -142,8 +193,8 @@ jobs:
           log="$RUNNER_TEMP/blood-checks.log"
           blood test raktar_checks --slowest 24 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ "${executed:-0}" -ne 169 ]; then
-            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 169." >&2
+          if [ "${executed:-0}" -ne 172 ]; then
+            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 172." >&2
             exit 1
           fi
       - name: Run batched workspace tests on Linux
@@ -152,7 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           # Expected minimum sum across the 29 non-gated, non-runtime, non-UI packages on Linux.
-          expected_tests=2534
+          expected_tests=2539
           excluded=" $UI_PACKAGES raktar_checks raktar_onboarding raktar_provider raktar_server "
           targets=()
           for manifest in */package.blood; do
@@ -258,6 +309,7 @@ jobs:
           set -euo pipefail
           server="$RUNNER_TEMP/raktar-server"
           blood build raktar_server.main -o "$server"
+          python3 raktar_crypto/bootstrap.py --check-binary "$server"
           export RAKTAR_SERVER_BIN="$server"
           log="$RUNNER_TEMP/blood-raktar_server.log"
           blood test raktar_server 2>&1 | tee "$log"
@@ -335,6 +387,7 @@ jobs:
           xvfb-run -a pwsh -NoProfile -NonInteractive -File "$RUNNER_TEMP/run-ui.ps1"
 
   blood-linux-filter:
+    needs: aws-lc-linux
     if: inputs.test_filter != ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -346,6 +399,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore static AWS-LC
+        uses: ./.github/actions/aws-lc
       - name: Cache Blood for Linux
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -441,6 +496,7 @@ jobs:
           fi
 
   blood-windows-shard:
+    needs: aws-lc-windows
     if: inputs.test_filter == ''
     runs-on: windows-latest
     timeout-minutes: 25
@@ -461,6 +517,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore static AWS-LC
+        uses: ./.github/actions/aws-lc
       - name: Set up MSVC and LLVM
         uses: ./.github/actions/windows-build-toolchain
         with:
@@ -535,6 +593,14 @@ jobs:
           Assert-ZeroLintFindings @('--frozen')
           git diff --exit-code -- package.lock
           if ($LASTEXITCODE -ne 0) { throw 'The package lock file changed' }
+      - name: Check the static crypto adapter on Windows
+        if: matrix.shard == 'provider'
+        working-directory: blood
+        run: |
+          blood test raktar_crypto 2>&1 | Tee-Object -Variable lines
+          if ($LASTEXITCODE -ne 0 -or !($lines -match '^ok .* executed=59 passed=59 failed=0 ')) {
+            throw 'Expected all 59 crypto tests to pass'
+          }
       - name: Run raktar_checks on Windows
         if: matrix.shard == 'checks'
         working-directory: blood
@@ -542,8 +608,8 @@ jobs:
           blood test raktar_checks --slowest 24 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_checks' }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 169) {
-            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 169."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 172) {
+            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 172."
           }
       - name: Run heavy workspace tests on Windows
         if: matrix.shard == 'workspace-heavy'
@@ -565,7 +631,7 @@ jobs:
         working-directory: blood
         run: |
           # Expected minimum sum across the 23 remaining non-gated, non-runtime, non-UI packages on Windows.
-          $expectedTests = 2144
+          $expectedTests = 2149
           $excluded = @($env:UI_PACKAGES -split '\s+' | Where-Object { $_ }) +
             @($env:WINDOWS_HEAVY_PACKAGES -split '\s+' | Where-Object { $_ }) + @(
               'raktar_checks', 'windows_host', 'raktar_onboarding', 'raktar_provider', 'raktar_server'
@@ -672,6 +738,8 @@ jobs:
           $server = Join-Path $env:RUNNER_TEMP 'raktar-server.exe'
           blood build raktar_server.main -o $server
           if ($LASTEXITCODE -ne 0) { throw 'Server build failed' }
+          python raktar_crypto/bootstrap.py --check-binary $server
+          if ($LASTEXITCODE -ne 0) { throw 'Server dependency check failed' }
           $env:RAKTAR_SERVER_BIN = $server
           blood test raktar_server 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_server' }

@@ -169,7 +169,7 @@ test "history requires both a request ID and a request kind" {
 }
 
 test "a malformed HTTP history reply leaves its token available for a valid request row" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_local()?
         let first = user_starts(2)
         first.projection.items = [first.projection.items[1].clone()]

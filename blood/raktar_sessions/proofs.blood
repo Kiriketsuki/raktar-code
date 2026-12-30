@@ -22,7 +22,7 @@ priv fn proof_target(
 priv fn verify(
     compact: str, method: str, url: str, route: Option<raktar_wire.Route>,
     now_seconds: i64, binding: raktar_crypto.ProofBinding,
-) -> raktar_crypto.VerifiedProof fails { raktar_wire.ErrorPayload } {
+) -> raktar_crypto.VerifiedProof needs { Crypto } fails { raktar_wire.ErrorPayload } {
     let target = proof_target(method, url, route)?
     try { raktar_crypto.verify_proof(compact, target, now_seconds, binding)? } catch {
         raktar_crypto.ProofError.WrongProof => fail unauthenticated(raktar_wire.WRONG_PROOF)
@@ -31,7 +31,8 @@ priv fn verify(
     }
 }
 
-priv fn spend_proof(mut state: AccessState, jti: str, now_seconds: i64) fails { raktar_wire.ErrorPayload } {
+priv fn spend_proof(mut state: AccessState, jti: str, now_seconds: i64)
+    needs { Crypto } fails { raktar_wire.ErrorPayload } {
     prune_for_transition(mut state, now_seconds)
     let id = raktar_crypto.sha256_base64url(jti)
     if state.proofs.lookup(id) is .Some(used_at) && proof_retained(used_at, now_seconds) {
@@ -43,7 +44,7 @@ priv fn spend_proof(mut state: AccessState, jti: str, now_seconds: i64) fails { 
 priv fn protected_proof(
     mut state: AccessState, now_seconds: i64, index: u64, proof: Option<str>,
     credential: str, method: str, url: str, route: Option<raktar_wire.Route>,
-) fails { raktar_wire.ErrorPayload } {
+) needs { Crypto } fails { raktar_wire.ErrorPayload } {
     let .Some(key) = state.sessions[index].jkt else {
         prune_for_transition(mut state, now_seconds)
         return

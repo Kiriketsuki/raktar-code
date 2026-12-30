@@ -1,0 +1,51 @@
+name: "Static AWS-LC"
+description: "Build once on each release target and verify the exact cache in each Blood job"
+
+inputs:
+  prepare:
+    description: "Allow the release target to populate its cache"
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Restore the pinned AWS-LC archives and headers
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: blood/raktar_crypto/aws-lc
+        key: aws-lc-jammy-msvc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('blood/raktar_crypto/bootstrap.py', 'packaging/licenses/aws-lc.txt') }}
+        fail-on-cache-miss: ${{ inputs.prepare != 'true' }}
+
+    - name: Verify the restored build
+      if: inputs.prepare != 'true'
+      shell: pwsh
+      run: |
+        $python = if ($IsWindows) { 'python' } else { 'python3' }
+        & $python blood/raktar_crypto/bootstrap.py --verify
+        if ($LASTEXITCODE -ne 0) { throw 'AWS-LC verification failed' }
+
+    - name: Link both Linux archives and check the GLIBC requirement
+      if: inputs.prepare == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: python3 blood/raktar_crypto/bootstrap.py --jobs 4 --prove
+
+    - name: Link both Windows archives with the static MSVC runtime
+      if: inputs.prepare == 'true' && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'Visual Studio Build Tools not found' }
+        Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+        Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+        python blood/raktar_crypto/bootstrap.py --jobs 4 --prove
+        if ($LASTEXITCODE -ne 0) { throw 'AWS-LC build or link check failed' }
+
+    - name: Save both verified static archives
+      if: inputs.prepare == 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: blood/raktar_crypto/aws-lc
+        key: ${{ steps.cache.outputs.cache-primary-key }}

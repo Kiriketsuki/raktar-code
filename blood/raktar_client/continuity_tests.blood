@@ -6,7 +6,7 @@ priv fn fixture_lock(name: str) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { 
 }
 
 priv fn failed_downgrade() -> (Supervisor, raktar_device.EnvironmentEntry)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
     fails { Failure, std.sys.IoError, raktar_device.DeviceError, raktar_wire.ErrorPayload } {
     let owner = saved(machine(), "web", BASE)?
     let vpn = Report { address: "http://100.70.2.1:8090", class: "tailnet" }
@@ -34,7 +34,7 @@ priv fn failed_downgrade() -> (Supervisor, raktar_device.EnvironmentEntry)
 }
 
 test "retry checks the stored routes after a failed save of a tailnet downgrade" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let (client, owner) = failed_downgrade()?
         stored(owner)?
         client.retry()?
@@ -48,7 +48,7 @@ test "retry checks the stored routes after a failed save of a tailnet downgrade"
 }
 
 test "retry avoids a withdrawn route even while storage still holds the previous report" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let (client, _) = failed_downgrade()?
         assert device().load_environments()?.entries[0].routes.len() == 2
         client.retry()?
@@ -62,7 +62,7 @@ test "retry avoids a withdrawn route even while storage still holds the previous
 }
 
 test "retry respects a disabled or removed entry and ignores the former credentials" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = remote()?
         let card = http_job(mut client, at(0))?
         failed_job(mut client, card.id, .Network, at(1))
@@ -77,6 +77,7 @@ test "retry respects a disabled or removed entry and ignores the former credenti
 
 test "a blocked signing key keeps the connected entry until removal can dispatch one session end" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Net.Live, std.os.Libc,
         raktar_transport.SocketNames, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.TlsRoots.Empty, http.LiteralLookup,
@@ -103,7 +104,7 @@ test "a blocked signing key keeps the connected entry until removal can dispatch
 }
 
 test "a locked signing key delays renewal without denying the credential" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let lock = fixture_lock("possession")?
         let action = try next_action(mut client, at(10, 3540))
@@ -132,6 +133,7 @@ priv layer BusyProof(move events: std.sync.Shared<std.sync.Mutex<Vec<str>>>):
 
 test "a transient proof conflict retries signing before dispatching one removal request" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Net.Live, std.os.Libc,
         raktar_transport.SocketNames, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.TlsRoots.Empty, http.LiteralLookup,
@@ -151,7 +153,7 @@ test "a transient proof conflict retries signing before dispatching one removal 
 }
 
 test "manual retry checks a replacement credential before it reconnects" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = remote()?
         let first = http_job(mut client, at(0))?
         failed_job(mut client, first.id, .Network, at(1))
@@ -166,7 +168,7 @@ test "manual retry checks a replacement credential before it reconnects" {
 }
 
 test "replacement during a card check blocks a request with the previous credential" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = remote()?
         client.retry()?
         let check = http_job(mut client, at(0))?
@@ -178,7 +180,7 @@ test "replacement during a card check blocks a request with the previous credent
 }
 
 test "manual retry can renew immediately after a signing lock clears" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let lock = fixture_lock("possession")?
         let action = try next_action(mut client, at(10, 3540))
@@ -194,7 +196,7 @@ test "manual retry can renew immediately after a signing lock clears" {
 }
 
 priv fn restart_local(mut client: Supervisor, port: u16, now: Time)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     client.process_ended()
     assert next_action(mut client, now)? is .Some(.Close(_))
     assert next_action(mut client, now)?.is_none()
@@ -217,7 +219,7 @@ priv fn restart_local(mut client: Supervisor, port: u16, now: Time)
 }
 
 test "same identity restarts preserve create for two retries even after a minute" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_local()?
         let ticket = client.submit(promotion(), at(10))?
         let first = http_job(mut client, at(10))?
@@ -234,7 +236,7 @@ test "same identity restarts preserve create for two retries even after a minute
 }
 
 test "send survives a local port change and expires while waiting for the next startup" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_local()?
         let ticket = client.submit(send_input(), at(10))?
         let first = http_job(mut client, at(10))?
@@ -251,7 +253,7 @@ test "send survives a local port change and expires while waiting for the next s
 }
 
 test "pending sends cannot cross a change of local identity" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_local()?
         let ticket = client.submit(send_input(), at(10))?
         let _ = http_job(mut client, at(10))?
@@ -267,7 +269,7 @@ test "pending sends cannot cross a change of local identity" {
 }
 
 test "a route report during reconnect preserves send until the new route has scopes" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let ticket = client.submit(send_input(), at(10))?
         let first = http_job(mut client, at(10))?
@@ -296,6 +298,7 @@ test "a route report during reconnect preserves send until the new route has sco
 
 test "stop interrupts a silent WebSocket upgrade before its five second deadline" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
@@ -324,6 +327,7 @@ test "stop interrupts a silent WebSocket upgrade before its five second deadline
 
 test "public close interrupts an upgrade after the peer has remained silent through multiple polls" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.Process.Test, raktar_device.LinuxWorkerStorage, std.sys.Fs.Empty, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,

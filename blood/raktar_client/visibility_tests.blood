@@ -308,7 +308,7 @@ priv fn stopped_stream(status: raktar_messages.ActivityItemStatus) -> ServerOrde
 }
 
 test "a stopped blank stream reveals an earlier blank even when the old history reply arrives last" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let states: Vec<raktar_messages.ActivityItemStatus> = [.Interrupted, .Failed, .Cancelled, .Completed]
         for status in states {
             let order = stopped_stream(status)

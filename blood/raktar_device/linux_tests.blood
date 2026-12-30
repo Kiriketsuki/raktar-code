@@ -15,7 +15,7 @@ pub layer Keyring.Memory: Keyring {
 }
 
 test "the keyring backend protects each file and saves only a lookup identifier" {
-    provide { std.sys.MemFs, std.sys.Random.Live, Keyring.Memory, SecureBackend.Linux } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, std.sys.Random.Live, Keyring.Memory, SecureBackend.Linux } {
         check_protection()?
         let stored = std.sys.Fs.read_text("/state/keyring-id")?
         assert raktar_crypto.valid_uuid_v4(stored)
@@ -27,7 +27,7 @@ test "the keyring backend protects each file and saves only a lookup identifier"
 }
 
 test "a damaged key reference cannot select or replace a keyring entry" {
-    provide { std.sys.MemFs, std.sys.Random.Live, Keyring.Memory, SecureBackend.Linux } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, std.sys.Random.Live, Keyring.Memory, SecureBackend.Linux } {
         std.sys.Fs.make_dir_all("/state")?
         std.sys.write_text("/state/keyring-id", "invalid")?
         assert (try device().check_secure_storage()) is .Err(.SecureStorageUnavailable)
@@ -61,7 +61,7 @@ test "keyring reads and writes bound the wait for a child that never replies" {
 
 @target(os: "linux")
 test "the Linux probe handles a refused child without creating a key reference" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Process.Test, LinuxStorage } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs, std.sys.Random.Live, std.sys.Process.Test, LinuxStorage } {
         assert (try device().check_secure_storage()) is .Err(.SecureStorageUnavailable)
         assert !std.sys.Fs.exists("/state/keyring-id")?
     }

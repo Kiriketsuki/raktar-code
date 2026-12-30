@@ -10,12 +10,14 @@ priv fn generator_jwk() -> PublicJwk {
 }
 
 test "RFC 7638 thumbprint matches the P-256 generator" {
-    let jwk = generator_jwk()
-    assert jwk_thumbprint(jwk)? == "xx0BcA-wMohw8atYDJOe6peGModklG2wRHBlXHMvl0M"
-    let scalar: [u8; 32] = [0; 32]
-    defer std.mem.volatile_zero_slice(mut scalar)
-    scalar[31] = 1
-    assert std.json.encode(public_jwk(scalar)?) == std.json.encode(jwk)
+    provide { Crypto } {
+        let jwk = generator_jwk()
+        assert jwk_thumbprint(jwk)? == "xx0BcA-wMohw8atYDJOe6peGModklG2wRHBlXHMvl0M"
+        let scalar: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut scalar)
+        scalar[31] = 1
+        assert std.json.encode(public_jwk(scalar)?) == std.json.encode(jwk)
+    }
 }
 
 test "a public JWK refuses private and unknown fields" {
@@ -26,69 +28,120 @@ test "a public JWK refuses private and unknown fields" {
 }
 
 test "a thumbprint needs a canonical on-curve P-256 point" {
-    let key = generator_jwk()
-    for x in ["", "AQ", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "${key.x}=",
-              "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZ"] {
-        let invalid = PublicJwk { x: x.clone(), ..generator_jwk() }
-        assert (try jwk_thumbprint(invalid)) is .Err(.WrongProof)
+    provide { Crypto } {
+        let key = generator_jwk()
+        for x in ["", "AQ", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "${key.x}=",
+                  "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZ"] {
+            let invalid = PublicJwk { x: x.clone(), ..generator_jwk() }
+            assert (try jwk_thumbprint(invalid)) is .Err(.WrongProof)
+        }
+        let wrong_curve = PublicJwk { crv: "P-384", ..generator_jwk() }
+        let wrong_type = PublicJwk { kty: "RSA", ..generator_jwk() }
+        assert (try jwk_thumbprint(wrong_curve)) is .Err(.WrongProof)
+        assert (try jwk_thumbprint(wrong_type)) is .Err(.WrongProof)
     }
-    let wrong_curve = PublicJwk { crv: "P-384", ..generator_jwk() }
-    let wrong_type = PublicJwk { kty: "RSA", ..generator_jwk() }
-    assert (try jwk_thumbprint(wrong_curve)) is .Err(.WrongProof)
-    assert (try jwk_thumbprint(wrong_type)) is .Err(.WrongProof)
 }
 
 test "invalid scalars fail before signing or public key extraction" {
-    let zero: [u8; 32] = [0; 32]
-    let high: [u8; 32] = [0xff; 32]
-    let target = ProofTarget { htm: "GET", htu: "https://example.test/v1/socket" }
-    assert (try public_jwk(zero)) is .Err(.WrongProof)
-    assert (try public_jwk(high)) is .Err(.WrongProof)
-    assert ct_eq_fixed(high, [0xffu8; 32])
-    assert (try sign_proof(zero, target, "id", 0, .None)) is .Err(.WrongProof)
-    assert (try sign_proof(high, target, "id", 0, .None)) is .Err(.WrongProof)
-    assert ct_eq_fixed(high, [0xffu8; 32])
+    provide { Crypto } {
+        let zero: [u8; 32] = [0; 32]
+        let high: [u8; 32] = [0xff; 32]
+        let target = ProofTarget { htm: "GET", htu: "https://example.test/v1/socket" }
+        assert (try public_jwk(zero)) is .Err(.WrongProof)
+        assert (try public_jwk(high)) is .Err(.WrongProof)
+        assert ct_eq_fixed(high, [0xffu8; 32])
+        assert (try sign_proof(zero, target, "id", 0, .None)) is .Err(.WrongProof)
+        assert (try sign_proof(high, target, "id", 0, .None)) is .Err(.WrongProof)
+        assert ct_eq_fixed(high, [0xffu8; 32])
+    }
 }
 
 test "generated scalars yield distinct public keys" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let key: [u8; 32] = [0; 32]
         defer std.mem.volatile_zero_slice(mut key)
         generate_key(mut key)?
-        assert tls.p256_scalar_valid(key)
+        assert AwsLc.scalar(key) == 1
         let original = key
         defer std.mem.volatile_zero_slice(mut original)
         let first = jwk_thumbprint(public_jwk(key)?)?
         assert ct_eq_fixed(key, original)
         generate_key(mut key)?
-        assert tls.p256_scalar_valid(key)
+        assert AwsLc.scalar(key) == 1
         assert jwk_thumbprint(public_jwk(key)?)? != first
     }
 }
 
-test "signature conversion pads DER signs and restores both JOSE widths" {
-    let expected = std.enc.hex_decode_vec("300702020080020101")?
-    let raw: [u8; 64] = [0; 64]
-    raw[31] = 0x80
-    raw[63] = 1
-    let der = jose_to_der(raw)?
-    assert ct_eq(der.view_of(), expected.view_of())
-    assert ct_eq_fixed(der_to_jose(expected.view_of())?, raw)
-    raw[0] = 0x80
-    raw[32] = 0x80
-    let wide = jose_to_der(raw)?
-    assert wide.len() == 72
-    assert ct_eq_fixed(der_to_jose(wide.view_of())?, raw)
+test "P-256 accepts the last valid scalar and refuses the order without reduction" {
+    provide { Crypto } {
+        let bytes = std.enc.hex_decode_vec("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")?
+        let key: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        for i in 0..COORD_BYTES { key[i] = bytes[i] }
+        assert AwsLc.scalar(key) == 0
+        assert (try public_jwk(key)) is .Err(.WrongProof)
+        assert (try sign_es256(key, "sample")) is .Err(.WrongProof)
+        key[31] -= 1
+        assert AwsLc.scalar(key) == 1
+        let jwk = public_jwk(key)?
+        assert jwk.x == generator_jwk().x && jwk.y != generator_jwk().y
+        let raw = sign_es256(key, "sample")?
+        assert verify_es256(decode_point(jwk)?, "sample", raw)
+    }
 }
 
-test "signature conversion rejects malformed DER and the wrong JOSE width" {
-    for hex in ["", "3000", "3006020180020101", "300702020001020101",
-                "300602010102010100", "3009020101020101020101",
-                "30260221010101010101010101010101010101010101010101010101010101010101010101020101"] {
-        let bytes = std.enc.hex_decode_vec(hex)?
-        assert (try der_to_jose(bytes.view_of())) is .Err(_)
+test "ES256 binds both signature halves to the key and message" {
+    provide { Crypto } {
+        let key: [u8; 32] = [1; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        let point = decode_point(public_jwk(key)?)?
+        let raw = sign_es256(key, "sample")?
+        assert verify_es256(point, "sample", raw)
+        assert !verify_es256(point, "changed", raw)
+        assert !verify_es256(decode_point(generator_jwk())?, "sample", raw)
+        assert !verify_es256(point, "sample", raw[0..63])
+        assert !verify_es256(point, "sample", [1u8; 65])
+        assert !verify_es256(point, "sample", [0u8; 64])
+        assert !verify_es256(point, "sample", [0xffu8; 64])
+        for index in [0u64, 31, 32, 63] {
+            raw[index] ^= 1
+            assert !verify_es256(point, "sample", raw)
+            raw[index] ^= 1
+        }
     }
-    let wrong: [u8; 65] = [1; 65]
-    assert (try jose_to_der(wrong)) is .Err(_)
-    assert (try jose_to_der(wrong[0..63])) is .Err(_)
+}
+
+test "the native adapter rejects compressed, truncated and off-curve points" {
+    provide { Crypto } {
+        let point = decode_point(generator_jwk())?
+        assert AwsLc.point(point) == 1
+        assert AwsLc.point(point[0..64]) == 0
+        assert AwsLc.point([0u8; 65]) == 0
+        point[0] = 2
+        assert AwsLc.point(point) == 0 && AwsLc.point(point[0..33]) == 0
+        point[0] = UNCOMPRESSED
+        point[64] ^= 1
+        assert AwsLc.point(point) == 0
+        assert !verify_es256(point, "sample", [1u8; 64])
+    }
+}
+
+test "the native adapter rejects the wrong buffer sizes before use" {
+    provide { Crypto } {
+        let key: [u8; 32] = [1; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        let short = key[0..31]
+        let point = decode_point(generator_jwk())?
+        let out: [u8; 64] = [0; 64]
+        assert AwsLc.scalar(short) == 0
+        assert AwsLc.derive(key, mut out) == 0
+        assert AwsLc.sign(key, short, mut out) == 0
+        assert AwsLc.sign(short, key, mut out) == 0
+        assert AwsLc.sign(key, key, mut out[0..63]) == 0
+        assert AwsLc.verify(point, short, out) == 0
+        assert AwsLc.verify(point, key, out[0..63]) == 0
+        assert AwsLc.sha256(key, mut out) == 0
+        assert AwsLc.hmac(key, key, mut out) == 0
+        assert ct_eq_fixed(out, [0u8; 64])
+    }
 }

@@ -122,6 +122,9 @@ priv fn dependencies(doc: Document, record: Map<str, u64>, key: str) -> Vec<Depe
         let external = external_source(doc, dep, name)?
         let caps = dep.contains("caps") && !empty_list(doc, dep, "caps")?
         let ffi = dep.contains("allow_ffi") && token(doc, required(doc, dep, "allow_ffi")?) != "false"
+        if (name == CRYPTO_PACKAGE || crypto_wrapper(name)) && (external || !ffi || caps || dep.contains("allow_callbacks")) {
+            fail Violation.Grant { name: text_field(doc, record, "name")?, target: name }
+        }
         let grant = caps || ffi || dep.contains("allow_callbacks")
         deps.push(Dependency { name, external, grant })
     }
@@ -133,6 +136,8 @@ priv fn package_info(doc: Document, directory: str) -> PackageInfo fails { Viola
     let name = text_field(doc, record, "name")?
     if name != directory { fail Violation.NameMismatch { name: directory.clone(), found: name } }
     if pure(name) { check_pure_manifest(doc, record, name)? }
+    if name == CRYPTO_PACKAGE { check_crypto_manifest(doc, record)? }
+    if crypto_wrapper(name) { check_crypto_wrapper(doc, record, name)? }
     check_grants(doc, record, name)?
     let deps = dependencies(doc, record, "deps")?
     let test_deps = dependencies(doc, record, "test_deps")?

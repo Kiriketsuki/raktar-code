@@ -6,7 +6,7 @@ priv struct LocalRecord { name: str, data: Option<std.bytes.Bytes> }
 priv struct RemovedRecords { cache: LocalRecord, drafts: LocalRecord }
 
 priv fn snapshot_record(directory: str, kind: str, environment_id: str)
-    -> LocalRecord needs { std.sys.Fs } fails { DeviceError } {
+    -> LocalRecord needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     let name = environment_file(kind, environment_id)?
     let .Ok(data) = try read_record(directory, name) else { fail .WriteFailed }
     LocalRecord { name, data }
@@ -19,7 +19,7 @@ priv fn restore_record(directory: str, record: LocalRecord) needs { std.sys.Fs }
 }
 
 priv fn remove_local_records(directory: str, environment_id: str)
-    -> RemovedRecords needs { std.sys.Fs } fails { DeviceError } {
+    -> RemovedRecords needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     let cache = snapshot_record(directory, "cache", environment_id)?
     let drafts = snapshot_record(directory, "drafts", environment_id)?
     remove_record(directory, cache.name)?
@@ -30,7 +30,8 @@ priv fn remove_local_records(directory: str, environment_id: str)
     RemovedRecords { cache, drafts }
 }
 
-priv fn publish_removal(directory: str, environment_id: str) needs { std.sys.Fs } fails { DeviceError } {
+priv fn publish_removal(directory: str, environment_id: str)
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     let from = std.path.OsPath.from_str(record_path(directory, PENDING_REMOVAL)?)
     let to = std.path.OsPath.from_str(record_path(directory, ENTRY_FILE)?)
     let removed = remove_local_records(directory, environment_id)?
@@ -43,7 +44,7 @@ priv fn publish_removal(directory: str, environment_id: str) needs { std.sys.Fs 
 }
 
 priv fn commit_removal(directory: str, environment_id: str, cipher: [u8])
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     // Finish the protected write before deleting local data. Both locks stay held through publication.
     replace_record(directory, PENDING_REMOVAL, cipher)?
     if (try publish_removal(directory, environment_id)) is .Err(e) {

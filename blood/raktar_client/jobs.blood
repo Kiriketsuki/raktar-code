@@ -194,7 +194,7 @@ pub fn Supervisor.older(mut client: Supervisor, thread: str, now: Time) -> u64 f
 }
 
 priv fn accept_history(mut book: Streams, request: PageRequest, page: HistoryPage, payload: str, now: u64)
-    fails { Failure } {
+    needs { raktar_crypto.Crypto } fails { Failure } {
     let i = history_owner(book, request)?
     let .Some(p) = page_index(book, request.thread) else { fail .Cancelled }
     if book.pages[p].older_page_token != .Some(request.token.clone()) { fail .Cancelled }
@@ -209,7 +209,8 @@ priv fn accept_history(mut book: Streams, request: PageRequest, page: HistoryPag
     if !page.has_older_items { book.feeds[i].history_checks.clear() }
 }
 
-priv fn complete_call(mut client: Supervisor, job: Job, payload: str, now: u64) fails { Failure } {
+priv fn complete_call(mut client: Supervisor, job: Job, payload: str, now: u64)
+    needs { raktar_crypto.Crypto } fails { Failure } {
     let result = decode_output(job.request, payload)?
     if job.page is .Some(loading) && result is .History(page) {
         accept_history(mut client.streams, loading, page, payload, now)?
@@ -218,7 +219,7 @@ priv fn complete_call(mut client: Supervisor, job: Job, payload: str, now: u64) 
 }
 
 priv fn check_active(client: Supervisor, address: str)
-    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let .Some(entry) = client.entry else { return }
     let .Some(active) = client.active else { fail .NoCredential }
     let .Some(token) = client.token else { fail .NoCredential }
@@ -251,7 +252,7 @@ priv fn time_left(client: Supervisor, job: Job, now: Time) -> u64 {
 }
 
 priv fn prepare_job(client: Supervisor, job: Job, now: Time) -> HttpJob
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     if client.entry.is_none() && client.local.startup.is_none() { fail .Cancelled }
     if !(job.work is .Card(_) | .Probe(_) | .Start) { check_active(client, job.address)? }
     if job.work is .Call(_) {
@@ -265,7 +266,7 @@ priv fn prepare_job(client: Supervisor, job: Job, now: Time) -> HttpJob
 }
 
 priv fn ready_job(mut client: Supervisor, now: Time) -> Option<HttpJob>
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } {
     let i = for index in 0..client.jobs.len() {
         if !client.jobs[index].sent { break index }
     } else { return .None }

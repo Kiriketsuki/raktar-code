@@ -1,7 +1,8 @@
 namespace raktar_server
 
 priv fn secure_proof(path: str, token: Option<str> = .None)
-    -> str needs { std.sys.Clock, std.sys.Random } fails { raktar_crypto.ProofError, std.os.Errno } {
+    -> str
+    needs { raktar_crypto.Crypto, std.sys.Clock, std.sys.Random } fails { raktar_crypto.ProofError, std.os.Errno } {
     let key: [u8; 32] = [0; 32]
     key[31] = 3
     let target = raktar_crypto.ProofTarget {

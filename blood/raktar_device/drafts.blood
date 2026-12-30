@@ -70,12 +70,12 @@ priv fn valid_book(book: DraftBook, environment_id: str) -> bool {
 }
 
 priv fn environment_lock(directory: str, environment_id: str)
-    -> std.sys.Fs.Lock needs { std.sys.Fs } fails { DeviceError } {
+    -> std.sys.Fs.Lock needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     record_lock(directory, environment_file("drafts", environment_id)?)?
 }
 
 priv fn read_book(store: DeviceStore, environment_id: str) -> DraftBook
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     let name = environment_file("drafts", environment_id)?
     let book = load_record<DraftBook>(store, name)? ?? empty_book()
     if !valid_book(book, environment_id) { fail .Corrupt }
@@ -83,7 +83,7 @@ priv fn read_book(store: DeviceStore, environment_id: str) -> DraftBook
 }
 
 priv fn write_book(store: DeviceStore, environment_id: str, book: DraftBook)
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     if !valid_book(book, environment_id) { fail .InvalidRecord }
     if book.drafts.is_empty() && book.unsent.is_empty() {
         return remove_record(store.directory, environment_file("drafts", environment_id)?)?
@@ -91,12 +91,13 @@ priv fn write_book(store: DeviceStore, environment_id: str, book: DraftBook)
     save_record(store, environment_file("drafts", environment_id)?, book)?
 }
 
-pub fn DeviceStore.load_drafts(store: DeviceStore, environment_id: str) -> DraftBook needs { std.sys.Fs } {
+pub fn DeviceStore.load_drafts(store: DeviceStore, environment_id: str) -> DraftBook
+    needs { raktar_crypto.Crypto, std.sys.Fs } {
     read_book(store, environment_id) ?? empty_book()
 }
 
 pub fn DeviceStore.remove_environment_drafts(store: DeviceStore, environment_id: str)
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     let lock = environment_lock(store.directory, environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
     remove_record(store.directory, environment_file("drafts", environment_id)?)?
@@ -118,7 +119,7 @@ priv fn without_draft(move book: DraftBook, draft_id: str) -> DraftBook {
 }
 
 pub fn DeviceStore.save_draft(store: DeviceStore, item: SavedDraft)
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     if !valid_draft(item) { fail .InvalidRecord }
     let lock = environment_lock(store.directory, item.environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
@@ -128,7 +129,7 @@ pub fn DeviceStore.save_draft(store: DeviceStore, item: SavedDraft)
 }
 
 pub fn DeviceStore.remove_draft(store: DeviceStore, environment_id: str, draft_id: str)
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     if !valid_id(draft_id) { fail .InvalidRecord }
     let lock = environment_lock(store.directory, environment_id)?
     defer std.sys.Fs.Lock.release(move lock)

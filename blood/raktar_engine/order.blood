@@ -18,7 +18,8 @@ priv fn collect_waiting(mut inbox: Inbox) {
 }
 
 // Validate the revoke with the proposed proof already spent. A denied revoke cannot block a start.
-priv fn concurrent_revoke(mut engine: Engine, start: Work, revoke: Work) -> bool fails { EngineError } {
+priv fn concurrent_revoke(mut engine: Engine, start: Work, revoke: Work) -> bool
+    needs { raktar_sessions.Crypto } fails { EngineError } {
     let .Access(id, now, .Join(input, fresh, .Ordered)) = start else { return false }
     let .Access(other, at, .RevokeOthers(caller)) = revoke else { return false }
     let .Ok(start_id) = try checked_id(id) else { return false }
@@ -33,7 +34,7 @@ priv fn concurrent_revoke(mut engine: Engine, start: Work, revoke: Work) -> bool
 }
 
 // A read can spend a proof. A refused revoke without a proof leaves access unchanged.
-priv fn access_boundary(engine: Engine, item: Work) -> bool {
+priv fn access_boundary(engine: Engine, item: Work) -> bool needs { raktar_sessions.Crypto } {
     let .Access(_, at, request) = item else { return false }
     match request {
         .Own(caller) | .Authenticate(caller, _) => caller.proof.is_some(),
@@ -45,7 +46,8 @@ priv fn access_boundary(engine: Engine, item: Work) -> bool {
     }
 }
 
-priv fn order(mut engine: Engine, mut inbox: Inbox, mut first: Submission) fails { EngineError } {
+priv fn order(mut engine: Engine, mut inbox: Inbox, mut first: Submission)
+    needs { raktar_sessions.Crypto } fails { EngineError } {
     if !(first.request is .Access(_, _, .Join(_, _, .Ordered)) | .Access(_, _, .RevokeOthers(_))) { return }
     collect_waiting(mut inbox)
     let index = inbox.waiting.len()

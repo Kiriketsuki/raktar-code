@@ -1,7 +1,8 @@
 Package {
     name: "raktar_tool_keys"
     version: "0.1.0"
-    caps: [.Fs]
+    caps: []
     test_caps: [.Random]
-    deps: [Dep { name: "raktar_crypto", caps: [.Fs] }]
+    ffi: Ffi {}
+    deps: [Dep { name: "raktar_crypto", allow_ffi: true }]
 }

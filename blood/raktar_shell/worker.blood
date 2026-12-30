@@ -38,7 +38,7 @@ pub linear struct ServerWorker {
 
 priv fn handle_request(mut server: LocalServer, mut writer: LogSink, request: ServerRequest)
     -> ServerUpdate
-    needs { std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
+    needs { raktar_launch.Crypto, std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
     fails { ShellError } {
     let addresses: Vec<raktar_addresses.ReachableAddress> = []
     let event = match request {
@@ -97,7 +97,7 @@ priv fn release_queue(move queue: WorkQueue, bounds: Option<raktar_device.Window
 }
 
 priv fn run_worker(move queue: WorkQueue) -> bool
-    needs { std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost } {
+    needs { raktar_launch.Crypto, std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost } {
     let closing: Option<raktar_device.WindowPlacement> = .None
     loop {
         let .Ok(work) = try queue.input.recv() else { break }
@@ -117,7 +117,8 @@ priv fn run_worker(move queue: WorkQueue) -> bool
 }
 
 pub fn supervise(config: ServerConfig, writer: LogSink) -> ServerWorker
-    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
+    needs { raktar_launch.Crypto,
+        std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
     fails { ShellError } {
     let inbox = new_inbox<Result<ServerUpdate, ShellError>>(REQUEST_LIMIT)?
     errdefer inbox.close()

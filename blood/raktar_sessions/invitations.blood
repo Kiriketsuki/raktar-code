@@ -21,7 +21,7 @@ pub struct RevokeReply {
 
 priv fn create_invitation(
     mut changes: Changes, now_seconds: i64, caller: Credentials, input: InvitationInput, move fresh: FreshInvitation,
-) -> InvitationReply fails { raktar_wire.ErrorPayload } {
+) -> InvitationReply needs { Crypto } fails { raktar_wire.ErrorPayload } {
     let index = manager(mut changes.state, now_seconds, caller, .AccessInvitationCreate)?
     let scopes = raktar_wire.invitation_scopes(input.scopes, changes.state.sessions[index].scopes)?
     let label = optional_text(input.label)?
@@ -47,7 +47,7 @@ priv fn create_invitation(
 
 pub fn access_invitation_create(
     move state: AccessState, now_seconds: i64, caller: Credentials, input: InvitationInput, move fresh: FreshInvitation,
-) -> Decision<InvitationReply> {
+) -> Decision<InvitationReply> needs { Crypto } {
     let changes = Changes { state }
     let reply = try create_invitation(mut changes, now_seconds, caller, input, move fresh)
     finish(move changes, move reply)
@@ -61,7 +61,7 @@ priv fn remove_invitation(mut changes: Changes, index: u64, status: InvitationSt
 
 priv fn revoke_invitation(
     mut changes: Changes, now_seconds: i64, caller: Credentials, invitation_id: str,
-) -> RevokeReply fails { raktar_wire.ErrorPayload } {
+) -> RevokeReply needs { Crypto } fails { raktar_wire.ErrorPayload } {
     let _ = manager(mut changes.state, now_seconds, caller, .AccessInvitationRevoke)?
     let id = raktar_wire.validate_id(invitation_id)?
     for i in 0u64..changes.state.invitations.len() {
@@ -77,7 +77,7 @@ priv fn revoke_invitation(
 
 pub fn access_invitation_revoke(
     move state: AccessState, now_seconds: i64, caller: Credentials, invitation_id: str,
-) -> Decision<RevokeReply> {
+) -> Decision<RevokeReply> needs { Crypto } {
     let changes = Changes { state }
     let reply = try revoke_invitation(mut changes, now_seconds, caller, invitation_id)
     finish(move changes, move reply)

@@ -2,7 +2,8 @@ namespace raktar_device
 
 priv fn environment_path() -> str { "/state/environments.bin" }
 
-priv fn file_equals(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn file_equals(path: str, bytes: [u8]) -> bool
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { std.sys.IoError } {
     let actual = std.sys.Fs.read(path)?
     raktar_crypto.ct_eq(actual.view_of(), bytes)
 }
@@ -13,7 +14,7 @@ priv fn damaged_json(text: str) needs { std.sys.Fs, SecureBackend } fails { Devi
 }
 
 test "no environment file gives an empty store without a write" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let store = device().load_environments()?
         assert store.status() is .Empty && store.entries.is_empty()
         assert !std.sys.Fs.exists(environment_path())?
@@ -21,7 +22,7 @@ test "no environment file gives an empty store without a write" {
 }
 
 test "secure storage gates every environment read or save without blocking local work" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         let saved = provide { SecureBackend.Memory } {
             device().load_environments()?.put_entry(entry("one")?)?
         }
@@ -37,7 +38,7 @@ test "secure storage gates every environment read or save without blocking local
 }
 
 test "protected entries survive restart without storing credentials in plain text" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let first = entry("one")?
         let saved = device().load_environments()?.put_entry(first)?
         let more = saved.put_entry(entry("two")?)?
@@ -51,7 +52,7 @@ test "protected entries survive restart without storing credentials in plain tex
 }
 
 test "decryption failure preserves the original and numbers backups before replacement" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let initial = device().load_environments()?.put_entry(entry("one")?)?
         assert initial.entries.len() == 1
         for version in ["first", "second"] {
@@ -69,7 +70,7 @@ test "decryption failure preserves the original and numbers backups before repla
 }
 
 test "bad JSON and damaged entry graphs are corrupt even when decryption succeeds" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         for json in ["{", "null", "{}", r#"{"entries":[{}]}"#, r#"{"entries":[],"extra":1}"#] {
             damaged_json(json)?
             let failed = device().load_environments()?
@@ -86,7 +87,7 @@ test "bad JSON and damaged entry graphs are corrupt even when decryption succeed
 }
 
 test "the store rejects a reported tailnet class on public HTTP and HTTPS hosts" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let store = device().load_environments()?
         for address in ["http://198.51.100.20", "https://198.51.100.20"] {
             let forged = entry("one")?
@@ -103,7 +104,7 @@ test "the store rejects a reported tailnet class on public HTTP and HTTPS hosts"
 }
 
 test "new damage after a ready load requires a fresh recovery handle" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let initial = device().load_environments()?.put_entry(entry("one")?)?
         damaged_json("broken")?
         let before = std.sys.Fs.read(environment_path())?
@@ -119,7 +120,7 @@ test "new damage after a ready load requires a fresh recovery handle" {
 }
 
 test "a repair backs up corrupt JSON even if decryption also failed during load" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         provide { SecureBackend.Memory } { damaged_json("{")? }
         let before = std.sys.Fs.read(environment_path())?
         let failed = provide { SecureBackend.Failing } { device().load_environments()? }
@@ -135,7 +136,7 @@ test "a repair backs up corrupt JSON even if decryption also failed during load"
 }
 
 test "a recovery handle must reload even when the replacement keeps every live ID" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         let saved = provide { SecureBackend.Memory } {
             device().load_environments()?.put_entry(entry("one")?)?
         }
@@ -159,7 +160,7 @@ priv layer EmptyEntryView: SecureBackend needs { SecureBackend } {
 }
 
 test "a ready handle cannot omit IDs that the current backend reads under the lock" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let saved = removal_fixture()?
         let empty = provide { EmptyEntryView } { device().load_environments()? }
         assert empty.status() is .Ready && empty.entries.is_empty()
@@ -170,7 +171,7 @@ test "a ready handle cannot omit IDs that the current backend reads under the lo
 }
 
 test "an unreadable file fails closed when no backup can be made" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         std.sys.Fs.make_dir_all(environment_path())?
         let failed = device().load_environments()?
         assert failed.status() is .Issue(.Unreadable) && failed.entries.is_empty()
@@ -180,7 +181,7 @@ test "an unreadable file fails closed when no backup can be made" {
 }
 
 test "a failed backup cannot replace the original" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         std.sys.Fs.make_dir_all("/state")?
         std.sys.write_text(environment_path(), "broken")?
         let failed = device().load_environments()?
@@ -193,7 +194,7 @@ test "a failed backup cannot replace the original" {
 }
 
 test "failed protection keeps every previously saved byte" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         let saved = provide { SecureBackend.Memory } {
             device().load_environments()?.put_entry(entry("one")?)?
         }
@@ -206,7 +207,7 @@ test "failed protection keeps every previously saved byte" {
 }
 
 test "a stale save cannot clobber a different valid entry change" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let initial = device().load_environments()?
         let _ = initial.put_entry(entry("one")?)?
         assert (try initial.put_entry(entry("other")?)) is .Err(.Conflict)
@@ -216,7 +217,7 @@ test "a stale save cannot clobber a different valid entry change" {
 }
 
 test "two recovery handles cannot replace the first repair or back it up again" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         damaged_json("{")?
         let damaged = std.sys.Fs.read(environment_path())?
         let first = device().load_environments()?
@@ -231,7 +232,7 @@ test "two recovery handles cannot replace the first repair or back it up again" 
 }
 
 test "a recovery handle refuses changed or missing damaged bytes" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         std.sys.Fs.make_dir_all("/state")?
         std.sys.write_text(environment_path(), "bad")?
         let original = device().load_environments()?
@@ -247,7 +248,7 @@ test "a recovery handle refuses changed or missing damaged bytes" {
 }
 
 test "a handle with no readable revision cannot replace a later valid store" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         std.sys.Fs.make_dir_all(environment_path())?
         let failed = device().load_environments()?
         std.sys.Fs.remove_tree(environment_path())?
@@ -259,7 +260,7 @@ test "a handle with no readable revision cannot replace a later valid store" {
 }
 
 test "invalid entry relationships fail before any replacement" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let initial = device().load_environments()?
         let dangling = entry("one")?
         dangling.routes[0].token_entry_id = .Some("missing")

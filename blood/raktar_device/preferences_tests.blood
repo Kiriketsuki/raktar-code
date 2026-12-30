@@ -1,5 +1,7 @@
 namespace raktar_device
 
+priv bundle TestMemory = { raktar_crypto.Crypto, std.sys.MemFs, SecureBackend.Memory }
+
 priv fn device() -> DeviceStore { DeviceStore { directory: "/state" } }
 
 test "missing preferences give device defaults and no changes" {

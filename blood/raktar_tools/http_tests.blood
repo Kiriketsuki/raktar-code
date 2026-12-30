@@ -1,22 +1,24 @@
 namespace raktar_tools
 
 test "22 A3 missing malformed and unrelated credentials get the correct challenges" {
-    let keys = raktar_tool_keys.CredentialStore.new()
-    defer keys.close()
-    let endpoint = Endpoint.new()?
-    for value in ["", "Basic unrelated", "Bearer ", "Bearer x y", "Bearer"] {
-        auth_failure(reply(sample(mut endpoint, mut keys, value, peer_is_loopback: true, method: "GET"))?, true)
+    provide { raktar_tool_keys.Crypto } {
+        let keys = raktar_tool_keys.CredentialStore.new()
+        defer keys.close()
+        let endpoint = Endpoint.new()?
+        for value in ["", "Basic unrelated", "Bearer ", "Bearer x y", "Bearer"] {
+            auth_failure(reply(sample(mut endpoint, mut keys, value, peer_is_loopback: true, method: "GET"))?, true)
+        }
+        for value in ["Bearer invalid", "Bearer desktop", "Bearer remote"] {
+            auth_failure(reply(sample(mut endpoint, mut keys, value, peer_is_loopback: true, method: "GET"))?, false)
+        }
+        let request = Request { headers: [header("ORIGIN", "")], peer_is_loopback: false }
+        let denied = reply(sample(mut endpoint, mut keys, "Bearer invalid", move request))?
+        assert denied.status == 403 && denied.body.is_empty() && denied.warning is .None
     }
-    for value in ["Bearer invalid", "Bearer desktop", "Bearer remote"] {
-        auth_failure(reply(sample(mut endpoint, mut keys, value, peer_is_loopback: true, method: "GET"))?, false)
-    }
-    let request = Request { headers: [header("ORIGIN", "")], peer_is_loopback: false }
-    let denied = reply(sample(mut endpoint, mut keys, "Bearer invalid", move request))?
-    assert denied.status == 403 && denied.body.is_empty() && denied.warning is .None
 }
 
 test "22 A24 origin peer and proxy refusals never renew a live credential" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?
@@ -41,7 +43,7 @@ test "22 A24 origin peer and proxy refusals never renew a live credential" {
 }
 
 test "22 A26 media version and session checks precede JSON parsing" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?
@@ -66,7 +68,7 @@ test "22 A26 media version and session checks precede JSON parsing" {
 }
 
 test "22 A26 only an authenticated unknown stateless notification skips method and media checks" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?

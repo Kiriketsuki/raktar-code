@@ -43,7 +43,7 @@ pub fn DraftBook.send_text(book: DraftBook, thread_id: str, message_id: str) -> 
 }
 
 pub fn DeviceStore.save_unsent(store: DeviceStore, item: UnsentThreadText)
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     if !valid_id(item.thread_id) || !valid_optional_id(item.message_id) { fail .InvalidRecord }
     let lock = environment_lock(store.directory, item.environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
@@ -57,7 +57,7 @@ pub fn DeviceStore.save_unsent(store: DeviceStore, item: UnsentThreadText)
 }
 
 pub fn DeviceStore.prepare_send(store: DeviceStore, key: ThreadKey, message_id: str)
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     if !valid_id(message_id) { fail .InvalidRecord }
     let lock = environment_lock(store.directory, key.environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
@@ -70,7 +70,7 @@ pub fn DeviceStore.prepare_send(store: DeviceStore, key: ThreadKey, message_id: 
 
 pub fn DeviceStore.reconcile_send(
     store: DeviceStore, key: ThreadKey, message_id: str, server_has_message: bool,
-) -> SendRecovery needs { std.sys.Fs } fails { DeviceError } {
+) -> SendRecovery needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     if !valid_id(key.thread_id) || !valid_id(message_id) { fail .InvalidRecord }
     let lock = environment_lock(store.directory, key.environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
@@ -90,12 +90,12 @@ pub fn DeviceStore.reconcile_send(
 }
 
 pub fn DeviceStore.dismiss_send(store: DeviceStore, key: ThreadKey, message_id: str)
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     let _ = store.reconcile_send(key, message_id, true)?
 }
 
 pub fn DeviceStore.remove_thread_text(store: DeviceStore, key: ThreadKey)
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     if !valid_id(key.thread_id) { fail .InvalidRecord }
     let lock = environment_lock(store.directory, key.environment_id)?
     defer std.sys.Fs.Lock.release(move lock)

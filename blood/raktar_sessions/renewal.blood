@@ -2,7 +2,7 @@ namespace raktar_sessions
 
 priv fn renew(
     mut changes: Changes, now_seconds: i64, request: Credentials, scopes: Option<Vec<str>>, move fresh: FreshToken,
-) -> RemoteReply fails { raktar_wire.ErrorPayload } {
+) -> RemoteReply needs { Crypto } fails { raktar_wire.ErrorPayload } {
     if scopes is .Some(_) {
         fail raktar_wire.ErrorPayload {
             tag: .InvalidRequest
@@ -32,7 +32,7 @@ priv fn renew(
 
 pub fn session_renewal(
     move state: AccessState, now_seconds: i64, request: Credentials, scopes: Option<Vec<str>>, move fresh: FreshToken,
-) -> Decision<RemoteReply> {
+) -> Decision<RemoteReply> needs { Crypto } {
     let changes = Changes { state }
     let reply = try renew(mut changes, now_seconds, request, scopes, move fresh)
     finish(move changes, move reply)

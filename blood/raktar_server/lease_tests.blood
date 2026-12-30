@@ -1,7 +1,7 @@
 namespace raktar_server
 
 test "05 B56 an unattached claim dies on refusal and a live worker retains its own credential" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_crypto.Crypto, std.sys.Random.Live } {
         let keys = new_keys("environment")
         defer close_keys(move keys)
         let stamp = raktar_provider.Time { ms: 1, wall: 1 }

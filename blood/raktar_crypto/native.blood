@@ -1,0 +1,16 @@
+namespace raktar_crypto
+
+// Keep the raw slice interface private. Entry points grant the bundle to callers.
+priv shareable extern service AwsLc {
+    fn sha256(data: [u8], mut digest: [u8]) -> i32 = "rk_sha256";
+    fn hmac(key: [u8], data: [u8], mut tag: [u8]) -> i32 = "rk_hmac_sha256";
+    fn equal(a: [u8], b: [u8]) -> i32 = "rk_ct_equal";
+    fn scalar(key: [u8]) -> i32 = "rk_p256_scalar";
+    fn derive(key: [u8], mut point: [u8]) -> i32 = "rk_p256_derive";
+    fn point(bytes: [u8]) -> i32 = "rk_p256_point";
+    fn sign(key: [u8], digest: [u8], mut signature: [u8]) -> i32 = "rk_es256_sign";
+    fn verify(point: [u8], digest: [u8], signature: [u8]) -> i32 = "rk_es256_verify";
+}
+
+pub bundle Crypto = { AwsLc }
+priv const NATIVE_OK: i32 = 1

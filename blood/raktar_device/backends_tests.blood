@@ -1,6 +1,6 @@
 namespace raktar_device
 
-pub layer SecureBackend.Memory: SecureBackend {
+pub layer SecureBackend.Memory: SecureBackend needs { raktar_crypto.Crypto } {
     fn probe(_directory: str) {}
 
     fn protect(_directory: str, purpose: ProtectedRecord, plain: [u8]) -> std.bytes.Bytes fails { DeviceError } {

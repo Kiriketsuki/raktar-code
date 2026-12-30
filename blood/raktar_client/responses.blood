@@ -8,7 +8,7 @@ priv fn probe_result(mut client: Supervisor, index: u64, reason: Option<Failure>
 }
 
 priv fn successful(mut client: Supervisor, job: Job, payload: str, now: Time)
-    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     match job.work {
         .Probe(index) => {
             let reason: Option<Failure> = match try profile(payload, client.identity) {
@@ -37,7 +37,7 @@ priv fn successful(mut client: Supervisor, job: Job, payload: str, now: Time)
     }
 }
 
-priv fn rejected(mut client: Supervisor, job: Job, error: Refusal, now: Time) {
+priv fn rejected(mut client: Supervisor, job: Job, error: Refusal, now: Time) needs { raktar_crypto.Crypto } {
     let reason = error.reason
     if reason == .Version {
         finish(mut client, job, .Failed(error.clone()))
@@ -89,7 +89,7 @@ priv fn overdue(client: Supervisor, now: Time) -> bool {
     !(client.stage is .Waiting | .Online) && now.ms >= client.attempt.deadline
 }
 
-priv fn failed_job(mut client: Supervisor, id: u64, reason: Failure, now: Time) {
+priv fn failed_job(mut client: Supervisor, id: u64, reason: Failure, now: Time) needs { raktar_crypto.Crypto } {
     let .Some(index) = find_job(client, id) else { return }
     if overdue(client, now) { return stop_attempt(mut client, .Timeout, now) }
     let job = remove_job(mut client, index)
@@ -98,7 +98,7 @@ priv fn failed_job(mut client: Supervisor, id: u64, reason: Failure, now: Time) 
 }
 
 priv fn respond(mut client: Supervisor, id: u64, status: u16, bytes: [u8], now: Time)
-    needs { std.sys.Fs, raktar_device.SecureBackend } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } {
     let .Some(index) = find_job(client, id) else { return }
     if overdue(client, now) { return stop_attempt(mut client, .Timeout, now) }
     let job = remove_job(mut client, index)
@@ -133,7 +133,7 @@ priv fn expire_held(mut client: Supervisor, now: u64) {
     expire_queue(mut client.resend, mut client.results, now)
 }
 
-priv fn expire_jobs(mut client: Supervisor, now: Time) {
+priv fn expire_jobs(mut client: Supervisor, now: Time) needs { raktar_crypto.Crypto } {
     expire_held(mut client, now.ms)
     let ids: Vec<u64> = []
     for job in client.jobs {

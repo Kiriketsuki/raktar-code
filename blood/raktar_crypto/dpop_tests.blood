@@ -12,7 +12,7 @@ priv fn protected_call(jkt: str, credential: str) -> ProofBinding {
 }
 
 test "signing and fresh proofs leave the caller key unchanged" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let key: [u8; 32] = [1; 32]
         defer std.mem.volatile_zero_slice(mut key)
         let jkt = jwk_thumbprint(public_jwk(key)?)?
@@ -31,47 +31,51 @@ test "signing and fresh proofs leave the caller key unchanged" {
 }
 
 test "fresh proofs distinguish invalid keys from entropy errors" {
-    provide { std.sys.Random.Live } {
-        let high: [u8; 32] = [0xff; 32]
-        let rejected = try {
-            let _ = fresh_proof(high, start_target(), PROOF_TIME, .None)?
-            false
-        } catch {
-            ProofError.WrongProof => true,
-            error => fail error,
+    provide { Crypto } {
+        provide { std.sys.Random.Live } {
+            let high: [u8; 32] = [0xff; 32]
+            let rejected = try {
+                let _ = fresh_proof(high, start_target(), PROOF_TIME, .None)?
+                false
+            } catch {
+                ProofError.WrongProof => true,
+                error => fail error,
+            }
+            assert rejected
+            assert ct_eq_fixed(high, [0xffu8; 32])
         }
-        assert rejected
-        assert ct_eq_fixed(high, [0xffu8; 32])
-    }
-    provide { FailedDraw } {
-        let key: [u8; 32] = [1; 32]
-        defer std.mem.volatile_zero_slice(mut key)
-        let failed = try {
-            let _ = fresh_proof(key, start_target(), PROOF_TIME, .None)?
-            false
-        } catch {
-            std.os.Errno { code } => code == std.os.EIO,
-            error => fail error,
+        provide { FailedDraw } {
+            let key: [u8; 32] = [1; 32]
+            defer std.mem.volatile_zero_slice(mut key)
+            let failed = try {
+                let _ = fresh_proof(key, start_target(), PROOF_TIME, .None)?
+                false
+            } catch {
+                std.os.Errno { code } => code == std.os.EIO,
+                error => fail error,
+            }
+            assert failed
+            assert ct_eq_fixed(key, [1u8; 32])
         }
-        assert failed
-        assert ct_eq_fixed(key, [1u8; 32])
     }
 }
 
 test "an independent ES256 signature binds the public key regardless of field order" {
-    // An independent implementation signed these exact JSON bytes.
-    let header = r#"{"typ":"dpop+jwt","jwk":{"kty":"EC","x":"qKdjM3jFbk8KE_7W-BNL8ukUPacS21Zc-TEgHGhsbYo","y":"VjlXP8M0RLYF7cbCVueSM_SYqH1hMOXjm7v6LUTP73A","crv":"P-256"},"alg":"ES256"}"#
-    let payload = r#"{"htm":"POST","htu":"https://example.test/v1/session/remote-start","jti":"external","iat":1750000000,"extra":{"value":true}}"#
-    let signature = "kQUX-OrCn29videCg5ylB7jDawjEdL3Y67ai1tMk4GAhIBn76GhR1Z2EW74zzT7XhNZfcxgbnq1P8csuA-zw4w"
-    let compact = "${base64url(header)}.${base64url(payload)}.${signature}"
-    let proof = verify_proof(compact, start_target(), PROOF_TIME, .Start)?
-    assert proof.jkt == "yRCYC8V8ydRIJ_PWKsXxaOQ3Wna4-JwVyeo1yxCpS_o"
-    assert proof.jti == "external" && proof.iat == PROOF_TIME
-    assert proof.htm == "POST" && proof.htu == START_URL && proof.ath is .None
+    provide { Crypto } {
+        // An independent implementation signed these exact JSON bytes.
+        let header = r#"{"typ":"dpop+jwt","jwk":{"kty":"EC","x":"qKdjM3jFbk8KE_7W-BNL8ukUPacS21Zc-TEgHGhsbYo","y":"VjlXP8M0RLYF7cbCVueSM_SYqH1hMOXjm7v6LUTP73A","crv":"P-256"},"alg":"ES256"}"#
+        let payload = r#"{"htm":"POST","htu":"https://example.test/v1/session/remote-start","jti":"external","iat":1750000000,"extra":{"value":true}}"#
+        let signature = "kQUX-OrCn29videCg5ylB7jDawjEdL3Y67ai1tMk4GAhIBn76GhR1Z2EW74zzT7XhNZfcxgbnq1P8csuA-zw4w"
+        let compact = "${base64url(header)}.${base64url(payload)}.${signature}"
+        let proof = verify_proof(compact, start_target(), PROOF_TIME, .Start)?
+        assert proof.jkt == "yRCYC8V8ydRIJ_PWKsXxaOQ3Wna4-JwVyeo1yxCpS_o"
+        assert proof.jti == "external" && proof.iat == PROOF_TIME
+        assert proof.htm == "POST" && proof.htu == START_URL && proof.ath is .None
+    }
 }
 
 test "start and renewal omit ath and renewal checks the possession key" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let key: [u8; 32] = [0; 32]
         defer std.mem.volatile_zero_slice(mut key)
         generate_key(mut key)?
@@ -90,7 +94,7 @@ test "start and renewal omit ath and renewal checks the possession key" {
 }
 
 test "only a valid renewal from another key gets a distinct mismatch error" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let owner: [u8; 32] = [0; 32]
         let other: [u8; 32] = [0; 32]
         defer std.mem.volatile_zero_slice(mut owner)
@@ -117,7 +121,7 @@ test "only a valid renewal from another key gets a distinct mismatch error" {
 }
 
 test "protected HTTP and socket proofs bind the exact credential and possession key" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let key: [u8; 32] = [0; 32]
         defer std.mem.volatile_zero_slice(mut key)
         generate_key(mut key)?
@@ -142,7 +146,7 @@ test "protected HTTP and socket proofs bind the exact credential and possession 
 }
 
 test "proof time accepts each five minute edge and distinguishes stale proofs" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let key: [u8; 32] = [0; 32]
         defer std.mem.volatile_zero_slice(mut key)
         generate_key(mut key)?
@@ -166,7 +170,7 @@ test "proof time accepts each five minute edge and distinguishes stale proofs" {
 }
 
 test "the method and address must match the request exactly" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let key: [u8; 32] = [0; 32]
         defer std.mem.volatile_zero_slice(mut key)
         generate_key(mut key)?
@@ -185,8 +189,10 @@ test "the method and address must match the request exactly" {
 }
 
 test "malformed compact proofs always return wrong proof" {
-    for invalid in ["", "..", "bad", "not.a.jwt", "e30.e30.AA", "a.b.c.d", "e30=.e30.AA"] {
-        assert (try verify_proof(invalid, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+    provide { Crypto } {
+        for invalid in ["", "..", "bad", "not.a.jwt", "e30.e30.AA", "a.b.c.d", "e30=.e30.AA"] {
+            assert (try verify_proof(invalid, start_target(), PROOF_TIME, .Start)) is .Err(.WrongProof)
+        }
     }
 }
 
@@ -203,9 +209,11 @@ test "proof targets require a method and a request address" {
 }
 
 test "signing refuses a compact proof larger than the verifier accepts" {
-    let key: [u8; 32] = [1; 32]
-    defer std.mem.volatile_zero_slice(mut key)
-    let id = std.text.repeat("x", jwt.Limits.default().max_token_bytes)
-    assert (try sign_proof(key, start_target(), id, PROOF_TIME, .None)) is .Err(.WrongProof)
-    assert ct_eq_fixed(key, [1u8; 32])
+    provide { Crypto } {
+        let key: [u8; 32] = [1; 32]
+        defer std.mem.volatile_zero_slice(mut key)
+        let id = std.text.repeat("x", jwt.Limits.default().max_token_bytes)
+        assert (try sign_proof(key, start_target(), id, PROOF_TIME, .None)) is .Err(.WrongProof)
+        assert ct_eq_fixed(key, [1u8; 32])
+    }
 }

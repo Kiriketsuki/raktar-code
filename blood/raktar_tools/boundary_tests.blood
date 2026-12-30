@@ -1,7 +1,7 @@
 namespace raktar_tools
 
 test "22 A4 and A5 expiry revocation and a different environment give identical replies" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let endpoint = Endpoint.new()?
@@ -25,7 +25,7 @@ test "22 A4 and A5 expiry revocation and a different environment give identical 
 }
 
 test "22 A26 malformed UTF16 arguments fail at the schema even when the caller no longer exists" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let endpoint = Endpoint.new()?
@@ -51,7 +51,7 @@ test "22 A26 malformed UTF16 arguments fail at the schema even when the caller n
 }
 
 test "22 B21 prevent a client from reflecting the bearer secret in an id or argument" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let endpoint = Endpoint.new()?
@@ -72,7 +72,7 @@ test "22 B21 prevent a client from reflecting the bearer secret in an id or argu
 }
 
 test "22 B1 B6 B10 duplicate headers and requests outside the route fail closed" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let endpoint = Endpoint.new()?
@@ -124,7 +124,7 @@ test "22 A15 resolved defaults retain the distinction between named and inherite
 }
 
 test "22 A23 a failed stop exposes a typed internal category only to the server" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?

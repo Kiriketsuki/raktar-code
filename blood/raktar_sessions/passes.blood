@@ -17,7 +17,7 @@ priv fn check_capacity(state: AccessState, now_seconds: i64, id: str) fails { ra
 
 priv fn issue_pass(
     mut state: AccessState, now_seconds: i64, request: Credentials, move fresh: FreshToken,
-) -> PassReply fails { raktar_wire.ErrorPayload } {
+) -> PassReply needs { Crypto } fails { raktar_wire.ErrorPayload } {
     let found = authorize(mut state, now_seconds, request, "POST", .Some(.ConnectionPass), .None)?
     let session = state.sessions[found.index]
     check_capacity(state, now_seconds, session.access_session_id)?
@@ -35,12 +35,13 @@ priv fn issue_pass(
 
 pub fn connection_pass(
     move state: AccessState, now_seconds: i64, request: Credentials, move fresh: FreshToken,
-) -> Decision<PassReply> {
+) -> Decision<PassReply> needs { Crypto } {
     let reply = try issue_pass(mut state, now_seconds, request, move fresh)
     finish(Changes { state }, move reply)
 }
 
-priv fn pass_index(state: AccessState, now_seconds: i64, pass: str) -> u64 fails { raktar_wire.ErrorPayload } {
+priv fn pass_index(state: AccessState, now_seconds: i64, pass: str) -> u64
+    needs { Crypto } fails { raktar_wire.ErrorPayload } {
     if !pass.is_empty() {
         let digest = raktar_crypto.sha256(pass)
         for i in 0u64..state.passes.len() {

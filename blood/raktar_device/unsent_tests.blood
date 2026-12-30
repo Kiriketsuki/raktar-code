@@ -8,7 +8,7 @@ priv fn composer(environment: str, text: str) -> UnsentThreadText {
 }
 
 test "a thread keeps one composer and separate in flight copies" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         device().save_unsent(composer("a", "first"))?
         device().save_unsent(composer("a", "edited"))?
         device().prepare_send(thread("a"), "one")?
@@ -27,7 +27,7 @@ test "a thread keeps one composer and separate in flight copies" {
 }
 
 test "confirmed messages consume just their own saved copies" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         device().save_unsent(composer("a", "sent"))?
         device().prepare_send(thread("a"), "one")?
         device().save_unsent(composer("a", "new"))?
@@ -39,7 +39,7 @@ test "confirmed messages consume just their own saved copies" {
 }
 
 test "a missing message restores its text into an empty composer" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         device().save_unsent(composer("a", "sent"))?
         device().prepare_send(thread("a"), "one")?
         assert device().reconcile_send(thread("a"), "one", false)? is .Restored
@@ -52,7 +52,7 @@ test "a missing message restores its text into an empty composer" {
 }
 
 test "a newer composer keeps its text and a notice offers the older text until dismissal" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         device().save_unsent(composer("a", "first"))?
         device().prepare_send(thread("a"), "one")?
         device().save_unsent(composer("a", "newer"))?
@@ -67,7 +67,7 @@ test "a newer composer keeps its text and a notice offers the older text until d
 }
 
 test "a failed send copy write preserves the original composer" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         device().save_unsent(composer("a", "source"))?
         provide { FailReplace } {
             assert (try device().prepare_send(thread("a"), "id")) is .Err(.WriteFailed)
@@ -78,7 +78,7 @@ test "a failed send copy write preserves the original composer" {
 }
 
 test "thread removal clears its composer and send copies alone" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         device().save_unsent(composer("a", "sent"))?
         device().prepare_send(thread("a"), "id")?
         device().save_unsent(composer("a", "later"))?
@@ -90,7 +90,7 @@ test "thread removal clears its composer and send copies alone" {
 }
 
 test "environment removal clears drafts and send copies only in that environment" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         for id in ["a", "b"] {
             device().save_draft(draft(id))?
             device().save_unsent(composer(id, "sent"))?

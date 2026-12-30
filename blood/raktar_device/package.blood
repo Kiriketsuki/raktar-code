@@ -7,5 +7,5 @@ Package {
         symbols: ["CryptProtectData", "CryptUnprotectData", "LocalFree", "memchr", "memcpy", "raktar_device_wipe"]
         windows: Link { libs: ["crypt32", "kernel32"] }
     }
-    deps: [Dep { name: "raktar_crypto", caps: [.Fs] }]
+    deps: [Dep { name: "raktar_crypto", allow_ffi: true }]
 }

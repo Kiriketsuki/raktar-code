@@ -21,7 +21,7 @@ pub layer SecureBackend.Worker: SecureBackend needs { WorkerStorage } {
     }
 }
 
-priv layer WorkerStorage.Windows: WorkerStorage needs { Dpapi } {
+priv layer WorkerStorage.Windows: WorkerStorage needs { raktar_crypto.Crypto, Dpapi } {
     fn probe(directory: str) fails { DeviceError } {
         provide { WindowsStorage } {
             SecureBackend.probe(directory)?
@@ -41,7 +41,8 @@ priv layer WorkerStorage.Windows: WorkerStorage needs { Dpapi } {
     }
 }
 
-priv layer WorkerStorage.Linux: WorkerStorage needs { std.sys.Fs, std.sys.Random, std.sys.Process } {
+priv layer WorkerStorage.Linux: WorkerStorage
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Process } {
     fn probe(directory: str) fails { DeviceError } {
         provide { LinuxStorage } {
             SecureBackend.probe(directory)?

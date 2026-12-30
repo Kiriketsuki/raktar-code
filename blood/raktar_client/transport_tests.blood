@@ -15,7 +15,8 @@ priv fn accept_peer(listener: raktar_transport.Listener) -> raktar_transport.Ser
 }
 
 priv fn await_notice(mut client: Driver, deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.TlsRoots,
+    needs { raktar_crypto.Crypto,
+        std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.TlsRoots,
         http.HostLookup, raktar_device.SecureBackend, std.sys.Fs } fails { Failure } {
     let now = std.sys.Clock.now()
     if now >= deadline { fail .Timeout }
@@ -26,7 +27,8 @@ priv fn await_notice(mut client: Driver, deadline: u64)
 }
 
 priv fn await_work(mut client: Driver, work: Work)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.TlsRoots,
+    needs { raktar_crypto.Crypto,
+        std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.TlsRoots,
         http.HostLookup, raktar_device.SecureBackend, std.sys.Fs } fails { Failure } {
     let deadline = peer_deadline()
     driver_step(mut client)?
@@ -57,7 +59,8 @@ priv fn serve_call(listener: raktar_transport.Listener, path: str, name: str, pa
 }
 
 priv fn check_proof(request: raktar_transport.Request, method: str, url: str, credential: str)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto,
+        std.sys.Fs, std.sys.Random, std.sys.Clock, raktar_device.SecureBackend } fails { Failure } {
     let .Some(proof) = request.header("DPoP") else { fail .Rejected }
     let thumb = device().jwk_thumbprint() ?? fail Failure.Storage
     let target = raktar_crypto.ProofTarget { htm: method.clone(), htu: url.clone() }
@@ -66,7 +69,7 @@ priv fn check_proof(request: raktar_transport.Request, method: str, url: str, cr
 }
 
 priv fn serve_signed(listener: raktar_transport.Listener, path: str, name: str, payload: str)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, raktar_transport.SocketNames,
+    needs { raktar_crypto.Crypto, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, raktar_transport.SocketNames,
         std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let peer = try { accept_peer(listener)? } catch { _ => fail Failure.Network }
     defer peer.close()
@@ -80,7 +83,8 @@ priv fn serve_signed(listener: raktar_transport.Listener, path: str, name: str, 
 }
 
 priv fn serve_upgrade(listener: raktar_transport.Listener, mut client: Driver) -> raktar_transport.WebSocket
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, raktar_transport.SocketNames, std.sys.Random,
+    needs { raktar_crypto.Crypto,
+        std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, raktar_transport.SocketNames, std.sys.Random,
         std.sys.Threads, std.sys.TlsRoots, http.HostLookup, raktar_device.SecureBackend, std.sys.Fs } fails { Failure } {
     let deadline = peer_deadline()
     while client.supervisor.dial.is_none() {
@@ -118,6 +122,7 @@ test "a client can start a second worker after the first worker releases its sen
 
 test "loopback reaches connected through real HTTP requests and an authenticated socket" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
@@ -156,6 +161,7 @@ test "loopback reaches connected through real HTTP requests and an authenticated
 
 test "a stalled local card cannot block remote HTTP proofs or the signed socket" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,

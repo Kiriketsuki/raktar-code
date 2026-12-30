@@ -11,7 +11,8 @@ priv fn blank(text: str) -> bool {
     true
 }
 
-priv fn duplicate_secret(store: CredentialStore, digest: [u8; 32], previous: Option<view CredentialRecord>) -> bool {
+priv fn duplicate_secret(store: CredentialStore, digest: [u8; 32], previous: Option<view CredentialRecord>) -> bool
+    needs { Crypto } {
     // Check the credential that this call just retired without keeping a history of old secrets.
     if previous is .Some(old) && raktar_crypto.ct_eq_fixed(old.digest, digest) { return true }
     for session in store.threads.values_view() {
@@ -23,7 +24,7 @@ priv fn duplicate_secret(store: CredentialStore, digest: [u8; 32], previous: Opt
 priv fn fresh(
     mut store: CredentialStore, environment_id: str, thread_id: str, provider_id: str,
     now: ClockReading, move holders: Holders, previous: Option<view CredentialRecord>,
-) -> IssuedCredential needs { std.sys.Random } fails { IssueError } {
+) -> IssuedCredential needs { Crypto, std.sys.Random } fails { IssueError } {
     let .Ok(uuid) = try raktar_crypto.uuid_v4() else { fail .EntropyUnavailable }
     let id = uuid.text()
     if store.thread_by_id.contains(id) { fail .DuplicateCredential }
@@ -51,7 +52,7 @@ priv fn fresh(
 pub fn CredentialStore.issue_or_reuse(
     mut store: CredentialStore, environment_id: str, thread_id: str, provider_id: str,
     now: ClockReading, holder: Holder = .Unclaimed,
-) -> IssuedCredential needs { std.sys.Random } fails { IssueError } {
+) -> IssuedCredential needs { Crypto, std.sys.Random } fails { IssueError } {
     if blank(environment_id) || blank(thread_id) || blank(provider_id) { fail .InvalidBinding }
     if !valid_holder(holder) { fail .InvalidHolder }
     if store.threads.index_of_str_opt(thread_id) is .Some(index) {
@@ -73,7 +74,7 @@ pub fn CredentialStore.issue_or_reuse(
 
 pub fn CredentialStore.start_turn(
     mut store: CredentialStore, id: str, can_reactivate: bool, now: ClockReading,
-) -> TurnStart needs { std.sys.Random } fails { IssueError } {
+) -> TurnStart needs { Crypto, std.sys.Random } fails { IssueError } {
     let .Some(index) = session_index(store, id) else { fail .Unavailable }
     if refresh(mut store, index, now) { return .KeepLive }
     if !can_reactivate { return .KeepExpired }

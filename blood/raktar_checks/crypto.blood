@@ -1,0 +1,72 @@
+namespace raktar_checks
+
+priv const CRYPTO_PACKAGE: str = "raktar_crypto"
+
+priv fn reviewed_strings(
+    doc: Document, record: Map<str, u64>, key: str, expected: Vec<str>,
+) -> bool fails { Violation } {
+    let .Some(at) = record.lookup(key) else { return false }
+    let items = elements(doc, at)?
+    if items.len() != expected.len() { return false }
+    let seen = Set.new<str>()
+    for i in items {
+        let value = string_at(doc, i)?
+        if !expected.contains(value) || !seen.insert(move value) { return false }
+    }
+    true
+}
+
+priv fn reviewed_crypto_link(doc: Document, ffi: Map<str, u64>) -> bool fails { Violation } {
+    let symbols: Vec<str> = [
+        "rk_sha256", "rk_hmac_sha256", "rk_ct_equal", "rk_p256_scalar",
+        "rk_p256_derive", "rk_p256_point", "rk_es256_sign", "rk_es256_verify",
+    ]
+    if ffi.len() != 3 || !reviewed_strings(doc, ffi, "symbols", symbols)? { return false }
+    let .Some(shared) = ffi.lookup("common") else { return false }
+    let .Some(win) = ffi.lookup("windows") else { return false }
+    let common = fields(doc, shared, "Link")?
+    let windows = fields(doc, win, "Link")?
+    common.len() == 4 && windows.len() == 1 &&
+        reviewed_strings(doc, common, "c_sources", ["native/crypto.c"])? &&
+        reviewed_strings(doc, common, "include_dirs", ["aws-lc/include"])? &&
+        reviewed_strings(doc, common, "lib_dirs", ["aws-lc/lib"])? &&
+        reviewed_strings(doc, common, "libs", ["raktar_aws_crypto"])? &&
+        reviewed_strings(doc, windows, "libs", ["ws2_32"])?
+}
+
+priv fn check_crypto_caps(doc: Document, record: Map<str, u64>, name: str) fails { Violation } {
+    if !empty_list(doc, record, "caps")? { fail Violation.Caps { name: name.clone() } }
+    let tests = elements(doc, required(doc, record, "test_caps")?)?
+    if tests.len() != 1 || token(doc, tests[0] + 1) != "Random" {
+        fail Violation.TestCaps { name: name.clone() }
+    }
+}
+
+priv fn check_crypto_manifest(doc: Document, record: Map<str, u64>) fails { Violation } {
+    check_crypto_caps(doc, record, CRYPTO_PACKAGE)?
+    let ffi = fields(doc, required(doc, record, "ffi")?, "Ffi")?
+    if record.contains("symbols") || !reviewed_crypto_link(doc, ffi)? {
+        fail Violation.ForeignInterface { name: CRYPTO_PACKAGE }
+    }
+    let deps = elements(doc, required(doc, record, "deps")?)?
+    if deps.len() != 1 || record.contains("test_deps") || record.contains("grants") {
+        fail invalid(doc, "deps")
+    }
+    let jwt = fields(doc, deps[0], "Dep")?
+    if jwt.len() != 2 || text_field(doc, jwt, "name")? != "jwt" ||
+        token(doc, required(doc, jwt, "source")? + 1) != "Blood" {
+        fail invalid(doc, "deps")
+    }
+}
+
+priv fn crypto_wrapper(name: str) -> bool {
+    name is "raktar_launch" | "raktar_tool_keys" | "raktar_sessions" | "raktar_tools"
+}
+
+priv fn check_crypto_wrapper(doc: Document, record: Map<str, u64>, name: str) fails { Violation } {
+    check_crypto_caps(doc, record, name)?
+    let ffi = fields(doc, required(doc, record, "ffi")?, "Ffi")?
+    if !ffi.is_empty() || record.contains("symbols") {
+        fail Violation.ForeignInterface { name: name.clone() }
+    }
+}

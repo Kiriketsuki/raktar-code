@@ -1,7 +1,22 @@
 namespace raktar_tool_keys
 
+test "credential filters compare the full digest when two prefixes match" {
+    provide { Crypto } {
+        let filter = CredentialFilter { digests: Map.new() }
+        let a: [u8; 32] = [1; 32]
+        let b = a
+        b[31] = 2
+        filter.remember_digest(a)
+        assert filter.has_digest(a) && !filter.has_digest(b)
+        filter.remember_digest(b)
+        assert filter.has_digest(a) && filter.has_digest(b)
+        b[30] = 3
+        assert !filter.has_digest(b)
+    }
+}
+
 test "22 B21 the filter detects credentials across environments without renewing them" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let first = issue(mut store)?
@@ -25,7 +40,7 @@ test "22 B21 the filter detects credentials across environments without renewing
 }
 
 test "22 B21 repeated worker release leaves no digest history in the store" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         for i in 0..512 {

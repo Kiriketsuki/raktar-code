@@ -1,7 +1,7 @@
 namespace raktar_crypto
 
 // The JWT header view omits the JWK. Read it from the original signed bytes.
-priv fn signed_thumbprint(input: [u8], dot: u64, raw: [u8]) -> str fails { ProofError } {
+priv fn signed_thumbprint(input: [u8], dot: u64, raw: [u8]) -> str needs { Crypto } fails { ProofError } {
     let .Ok(bytes) = try std.enc.base64_decode_vec(input[0..dot], .UrlNoPad) else { fail .WrongProof }
     let .Ok(header) = try std.json.decode_bytes<ProofHeader>(bytes.view_of()) else { fail .WrongProof }
     if header.alg != ALGORITHM || header.typ != PROOF_TYPE { fail .WrongProof }
@@ -34,7 +34,7 @@ priv fn read_claims(json: std.json.DocNode, jkt: str) -> Option<VerifiedProof> {
     })
 }
 
-priv fn signed_claims(compact: str) -> VerifiedProof fails { ProofError } {
+priv fn signed_claims(compact: str) -> VerifiedProof needs { Crypto } fails { ProofError } {
     // Keep JWT framing and header checks. Its generic payload policy constrains unrelated claims.
     let .Ok(_) = try jwt.peek_raw_header_with(compact) else { fail .WrongProof }
     let bytes: [u8] = compact
@@ -53,7 +53,7 @@ priv fn signed_claims(compact: str) -> VerifiedProof fails { ProofError } {
     claims
 }
 
-priv fn matches_binding(proof: VerifiedProof, binding: ProofBinding) -> bool {
+priv fn matches_binding(proof: VerifiedProof, binding: ProofBinding) -> bool needs { Crypto } {
     match binding {
         .Start | .Renewal(_) => proof.ath is .None,
         .Protected { jkt, credential } => {
@@ -65,7 +65,7 @@ priv fn matches_binding(proof: VerifiedProof, binding: ProofBinding) -> bool {
 
 pub fn verify_proof(
     compact: str, target: ProofTarget, now_secs: i64, binding: ProofBinding,
-) -> VerifiedProof fails { ProofError } {
+) -> VerifiedProof needs { Crypto } fails { ProofError } {
     if !valid_target(target) { fail .WrongProof }
     let proof = signed_claims(compact)?
     if proof.htm != target.htm || proof.htu != target.htu || proof.jti.is_empty() { fail .WrongProof }

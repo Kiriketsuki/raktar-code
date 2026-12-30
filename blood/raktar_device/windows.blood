@@ -94,7 +94,7 @@ priv fn transform(data: [u8], purpose: ProtectedRecord, encrypt: bool)
     take_blob(output, ok != 0)?
 }
 
-priv layer SecureBackend.Windows: SecureBackend needs { Dpapi, BlobMemory } {
+priv layer SecureBackend.Windows: SecureBackend needs { raktar_crypto.Crypto, Dpapi, BlobMemory } {
     fn probe(_directory: str) fails { DeviceError } {
         let sample = "availability"
         let .Ok(cipher) = try transform(sample, .Environments, true) else { fail .SecureStorageUnavailable }

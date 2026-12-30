@@ -1,6 +1,7 @@
 namespace raktar_engine
 
 priv bundle TestHost = {
+    raktar_sessions.Crypto,
     std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Threads.Live, raktar_values.LiveStorage,
 }
 

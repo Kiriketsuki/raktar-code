@@ -1,10 +1,20 @@
 Package {
     name: "raktar_crypto"
     version: "0.1.0"
-    caps: [.Fs]
+    caps: []
     test_caps: [.Random]
-    deps: [
-        Dep { name: "jwt", source: .Blood }
-        Dep { name: "tls", source: .Blood, caps: [.Fs] }
-    ]
+    deps: [Dep { name: "jwt", source: .Blood }]
+    ffi: Ffi {
+        symbols: [
+            "rk_sha256", "rk_hmac_sha256", "rk_ct_equal", "rk_p256_scalar",
+            "rk_p256_derive", "rk_p256_point", "rk_es256_sign", "rk_es256_verify",
+        ]
+        common: Link {
+            c_sources: ["native/crypto.c"]
+            include_dirs: ["aws-lc/include"]
+            lib_dirs: ["aws-lc/lib"]
+            libs: ["raktar_aws_crypto"]
+        }
+        windows: Link { libs: ["ws2_32"] }
+    }
 }

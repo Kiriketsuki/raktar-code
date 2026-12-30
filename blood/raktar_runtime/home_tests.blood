@@ -1,6 +1,7 @@
 namespace raktar_runtime
 
 priv bundle HomeTests = {
+    raktar_launch.Crypto,
     raktar_paths.NativePaths, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess,
     std.sys.Random.Live, std.sys.Clock.Live, std.sys.SystemStdio,
 }

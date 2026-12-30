@@ -11,13 +11,14 @@ priv fn valid_id(id: str) -> bool {
 }
 
 // The digest prevents path traversal and preserves case on Windows.
-priv fn environment_file(kind: str, environment_id: str) -> str fails { DeviceError } {
+priv fn environment_file(kind: str, environment_id: str) -> str
+    needs { raktar_crypto.Crypto } fails { DeviceError } {
     if !valid_id(environment_id) { fail .InvalidRecord }
     "${kind}-${raktar_crypto.sha256_hex(environment_id)}.json"
 }
 
 pub fn EnvironmentCacheStore.load(cache: EnvironmentCacheStore, environment_id: str) -> Option<str>
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     let name = environment_file("cache", environment_id)?
     let .Some(data) = read_record(cache.directory, name)? else { return .None }
     let .Ok(text) = try data.into_str() else { fail .Corrupt }
@@ -25,14 +26,14 @@ pub fn EnvironmentCacheStore.load(cache: EnvironmentCacheStore, environment_id: 
 }
 
 pub fn EnvironmentCacheStore.save(cache: EnvironmentCacheStore, environment_id: str, payload: str)
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     let lock = environment_lock(cache.directory, environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
     replace_record(cache.directory, environment_file("cache", environment_id)?, payload)?
 }
 
 pub fn EnvironmentCacheStore.remove_environment(cache: EnvironmentCacheStore, environment_id: str)
-    needs { std.sys.Fs } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     let lock = environment_lock(cache.directory, environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
     remove_record(cache.directory, environment_file("cache", environment_id)?)?

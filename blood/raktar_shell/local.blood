@@ -33,14 +33,16 @@ pub fn local_server(config: ServerConfig) -> LocalServer needs { std.sys.Random,
     }
 }
 
-priv fn signed_message(server: LocalServer, now: i64) -> raktar_launch.LocalLaunchMessage fails { ShellError } {
+priv fn signed_message(server: LocalServer, now: i64) -> raktar_launch.LocalLaunchMessage
+    needs { raktar_launch.Crypto } fails { ShellError } {
     let .Ok(launch) = try raktar_launch.signed_launch(
         server.secret, server.config.home, server.binding.host, server.port.to_u64(), now, server.config.policy,
     ) else { fail .Launch }
     launch
 }
 
-priv fn session_at(server: LocalServer, now: i64) -> Option<LocalSession> fails { ShellError } {
+priv fn session_at(server: LocalServer, now: i64) -> Option<LocalSession>
+    needs { raktar_launch.Crypto } fails { ShellError } {
     if server.state.phase != .Running { return .None }
     let launch = signed_message(server, now)?
     .Some(LocalSession { host: LOCAL_HOST, port: server.port, token: launch.startup_token })
@@ -48,7 +50,7 @@ priv fn session_at(server: LocalServer, now: i64) -> Option<LocalSession> fails 
 
 // A reconnect can happen many twelve-hour windows after the original launch.
 pub fn LocalServer.session(server: LocalServer) -> Option<LocalSession>
-    needs { std.sys.Clock } fails { ShellError } {
+    needs { raktar_launch.Crypto, std.sys.Clock } fails { ShellError } {
     session_at(server, raktar_host.unix_seconds())?
 }
 
@@ -69,7 +71,7 @@ priv fn choose_binding(mut server: LocalServer, interfaces: [raktar_addresses.In
 }
 
 pub fn LocalServer.start(mut server: LocalServer, interfaces: [raktar_addresses.Interface]) -> ShellEvent
-    needs { std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock } fails { ShellError } {
+    needs { raktar_launch.Crypto, std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock } fails { ShellError } {
     if !server.children.is_empty() { fail .InvalidPhase }
     let state = server.state
     if !state.started(raktar_host.now_ns()) { fail .InvalidPhase }

@@ -1,7 +1,7 @@
 namespace raktar_client
 
 priv fn upgrade_job(mut client: Supervisor, now: Time) -> DialJob
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let .Some(pass) = move client.pending_pass else {
         client.pending_pass = .None
         fail .InvalidReply
@@ -21,7 +21,8 @@ priv fn upgrade_failed(mut client: Supervisor, id: u64, reason: Failure, now: Ti
     failed_route(mut client, failure, now)
 }
 
-priv fn upgrade_refused(mut client: Supervisor, id: u64, error: Refusal, now: Time) {
+priv fn upgrade_refused(mut client: Supervisor, id: u64, error: Refusal, now: Time)
+    needs { raktar_crypto.Crypto } {
     if client.dial != .Some(id) { return }
     if !overdue(client, now) && error.renew && client.entry.is_some() && !client.pass_renewed {
         // The new socket needs a pass for the replacement token. Keep one renewal budget for both steps.
@@ -62,7 +63,8 @@ priv fn dropped(mut client: Supervisor, id: u64, reason: Failure, now: Time) {
 }
 
 // A failed save must not restore permission to use an address the verified server just withdrew.
-priv fn remember_withdrawals(mut client: Supervisor, reports: Option<Vec<Report>>) {
+priv fn remember_withdrawals(mut client: Supervisor, reports: Option<Vec<Report>>)
+    needs { raktar_crypto.Crypto } {
     let .Some(items) = reports else { return }
     let .Some(active) = client.active else { return }
     let .Some(entry) = client.entry else { return }
@@ -75,7 +77,7 @@ priv fn remember_withdrawals(mut client: Supervisor, reports: Option<Vec<Report>
 }
 
 priv fn profile_arrived(mut client: Supervisor, first: bool, reports: Option<Vec<Report>>, now: Time)
-    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let .Some(environment) = client.streams.environment else { fail .InvalidReply }
     if client.active is .Some(active) {
         let name = environment.environment_profile.display_name
@@ -104,7 +106,7 @@ priv fn profile_arrived(mut client: Supervisor, first: bool, reports: Option<Vec
 }
 
 priv fn received(mut client: Supervisor, id: u64, text: str, now: Time)
-    needs { std.sys.Fs, raktar_device.SecureBackend } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } {
     if client.socket != .Some(id) { return }
     if overdue(client, now) { return failed_route(mut client, .Timeout, now) }
     heard(mut client, id, now)
@@ -121,7 +123,8 @@ priv fn received(mut client: Supervisor, id: u64, text: str, now: Time)
     }
 }
 
-priv fn advance(mut client: Supervisor, now: Time) needs { raktar_device.SecureBackend } fails { Failure } {
+priv fn advance(mut client: Supervisor, now: Time)
+    needs { raktar_crypto.Crypto, raktar_device.SecureBackend } fails { Failure } {
     if client.stage == .Waiting { start_attempt(mut client, now)? }
     if overdue(client, now) { return stop_attempt(mut client, .Timeout, now) }
     expire_jobs(mut client, now)
@@ -144,7 +147,7 @@ priv fn close_action(mut client: Supervisor) -> Option<Action> {
 }
 
 priv fn next_action(mut client: Supervisor, now: Time) -> Option<Action>
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     if client.closing.is_some() { return close_action(mut client) }
     advance(mut client, now)?
     if client.closing.is_some() { return close_action(mut client) }

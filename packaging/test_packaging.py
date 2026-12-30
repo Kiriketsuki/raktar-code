@@ -86,9 +86,15 @@ class Fixture(unittest.TestCase):
             path.write_bytes(b"\0\xff" + name.encode() + b"\r\n")
             path.chmod(0o755)
 
+    def expected_notices(self):
+        notice = (self.source / "licenses/aws-lc.txt").read_bytes()
+        self.assertIn(b"AWS Libcrypto (AWS-LC)", notice)
+        self.assertIn(b"Copyright Amazon.com", notice)
+        return self.notices.read_bytes() + b"\n\n" + notice
+
     def install_data(self):
         shutil.copyfile(self.root / "LICENSE", self.programs / "LICENSE")
-        shutil.copyfile(self.notices, self.programs / LICENSES)
+        (self.programs / LICENSES).write_bytes(self.expected_notices())
         for name in (DESKTOP, ICON):
             shutil.copyfile(self.source / "linux" / name, self.programs / name)
 
@@ -134,7 +140,7 @@ class PackageTests(Fixture):
         names = [name + (".exe" if self.windows else "") for name in PROGRAMS[:number + 1]]
         expected = {name: (self.programs / name).read_bytes() for name in names}
         expected["LICENSE"] = (self.root / "LICENSE").read_bytes()
-        expected[LICENSES] = self.notices.read_bytes()
+        expected[LICENSES] = self.expected_notices()
         if self.windows:
             with zipfile.ZipFile(path) as archive:
                 self.assertIsNone(archive.testzip())
@@ -167,6 +173,12 @@ class PackageTests(Fixture):
                     original = path.read_bytes()
                     self.build(*flags, self.option("work-dir"), self.work)
                     self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(self.notices.read_bytes(), b"Dependency licences\n")
+
+    def test_missing_native_notice_blocks_packaging(self):
+        (self.source / "licenses/aws-lc.txt").unlink()
+        self.build(status=None)
+        self.assertFalse(package_path(self.out, self.windows, False).exists())
 
     def test_invalid_versions_and_tags(self):
         self.build(self.option("tag"), TAG.upper(), status=None)
@@ -328,7 +340,8 @@ if ((Get-PackageDirectoryArgument 'mixed path/\/') -cne 'mixed path') { throw 'K
         self.build()
         path = package_path(self.out, True, False)
         files = {file.name: file for file in self.programs.iterdir()}
-        files.update({"LICENSE": self.root / "LICENSE", LICENSES: self.notices})
+        self.install_data()
+        files.update({"LICENSE": self.root / "LICENSE", LICENSES: self.programs / LICENSES})
         original = path.read_bytes()
         with zipfile.ZipFile(path) as archive:
             directory = archive.start_dir
@@ -345,7 +358,8 @@ if ((Get-PackageDirectoryArgument 'mixed path/\/') -cne 'mixed path') { throw 'K
         self.build()
         path = package_path(self.out, True, False)
         files = {file.name: file for file in self.programs.iterdir()}
-        files.update({"LICENSE": self.root / "LICENSE", LICENSES: self.notices})
+        self.install_data()
+        files.update({"LICENSE": self.root / "LICENSE", LICENSES: self.programs / LICENSES})
         plain = path.read_bytes()
         with zipfile.ZipFile(path, "a") as archive:
             archive.comment = b"release"

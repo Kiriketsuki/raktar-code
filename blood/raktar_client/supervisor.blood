@@ -142,7 +142,7 @@ pub fn Supervisor.process_ended(mut client: Supervisor) {
 }
 
 pub fn Supervisor.retry(mut client: Supervisor)
-    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     if client.entry.is_some() {
         retry_entry(mut client)?
         if client.state == .NotConnected { return }
@@ -239,7 +239,7 @@ priv fn start_attempt(mut client: Supervisor, now: Time) needs { raktar_device.S
     }
 }
 
-priv fn denied_token(client: Supervisor) -> Option<Failure> {
+priv fn denied_token(client: Supervisor) -> Option<Failure> needs { raktar_crypto.Crypto } {
     if client.denied.is_empty() { return .None }
     let .Some(token) = client.token else { return .None }
     let digest = raktar_crypto.sha256_hex(token.value)
@@ -248,7 +248,7 @@ priv fn denied_token(client: Supervisor) -> Option<Failure> {
 }
 
 priv fn accept_card(mut client: Supervisor, index: u64, card: Profile, now: Time)
-    needs { std.sys.Fs } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { Failure } {
     if client.entry.is_some() { return connect_checked(mut client, index, now)? }
     if client.local.startup.is_none() { fail .Cancelled }
     if client.local.previous is .Some(id) && id != card.environment_id {
@@ -268,7 +268,8 @@ priv fn accept_card(mut client: Supervisor, index: u64, card: Profile, now: Time
     }
 }
 
-priv fn connect_checked(mut client: Supervisor, index: u64, now: Time) fails { Failure } {
+priv fn connect_checked(mut client: Supervisor, index: u64, now: Time)
+    needs { raktar_crypto.Crypto } fails { Failure } {
     let .Some(entry) = client.entry else { fail .InvalidRequest }
     let selected = bind_route(entry, index)?
     if client.withdrawn.contains(selected.route) { fail .NoCredential }
@@ -281,7 +282,8 @@ priv fn connect_checked(mut client: Supervisor, index: u64, now: Time) fails { F
     else { request_pass(mut client, now)? }
 }
 
-priv fn begin_route(mut client: Supervisor, index: u64, now: Time) fails { Failure } {
+priv fn begin_route(mut client: Supervisor, index: u64, now: Time)
+    needs { raktar_crypto.Crypto } fails { Failure } {
     client.stage = .Checking
     let remaining = client.attempt.deadline - now.ms
     if client.entry is .Some(entry) {
@@ -297,7 +299,7 @@ priv fn begin_route(mut client: Supervisor, index: u64, now: Time) fails { Failu
     enqueue(mut client, .Card(index), base, get(CARD_PATH, limit)?, now)
 }
 
-priv fn choose_route(mut client: Supervisor, now: Time) {
+priv fn choose_route(mut client: Supervisor, now: Time) needs { raktar_crypto.Crypto } {
     while client.stage == .Choosing {
         match select_route(mut client.attempt, now.ms) {
             .Wait => return,

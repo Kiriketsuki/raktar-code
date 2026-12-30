@@ -29,7 +29,8 @@ pub fn FreshInvitation.generate() -> FreshInvitation needs { std.sys.Random } fa
     FreshInvitation { id: raktar_crypto.uuid_v4()?.text(), code: raktar_crypto.invitation_code()? }
 }
 
-priv fn fresh_digest(state: AccessState, token: FreshToken) -> [u8; 32] fails { raktar_wire.ErrorPayload } {
+priv fn fresh_digest(state: AccessState, token: FreshToken) -> [u8; 32]
+    needs { Crypto } fails { raktar_wire.ErrorPayload } {
     let digest = raktar_crypto.sha256(token.value)
     for entry in state.tokens {
         if raktar_crypto.ct_eq_fixed(digest, entry.digest) { fail internal_error() }
@@ -42,7 +43,7 @@ priv fn fresh_digest(state: AccessState, token: FreshToken) -> [u8; 32] fails { 
 
 priv fn new_token(
     state: AccessState, id: str, token: FreshToken, end: i64,
-) -> SessionToken fails { raktar_wire.ErrorPayload } {
+) -> SessionToken needs { Crypto } fails { raktar_wire.ErrorPayload } {
     SessionToken { digest: fresh_digest(state, token)?, access_session_id: id.clone(), expires_at: end }
 }
 

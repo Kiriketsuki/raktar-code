@@ -16,7 +16,7 @@ priv fn load_keyring_id(directory: str) -> Option<str> needs { std.sys.Fs } fail
 }
 
 priv fn create_keyring_key(directory: str, mut key: [u8; 32])
-    needs { std.sys.Fs, std.sys.Random, Keyring } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, Keyring } fails { DeviceError } {
     let .Ok(uuid) = try raktar_crypto.uuid_v4() else { fail .EntropyFailed }
     let id = uuid.text()
     let .Ok(draw) = try raktar_crypto.entropy(KEY_BYTES) else { fail .EntropyFailed }
@@ -28,7 +28,7 @@ priv fn create_keyring_key(directory: str, mut key: [u8; 32])
 }
 
 priv fn keyring_key(directory: str, mut key: [u8; 32])
-    needs { std.sys.Fs, std.sys.Random, Keyring } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, Keyring } fails { DeviceError } {
     errdefer std.mem.volatile_zero_slice(mut key)
     if load_keyring_id(directory)? is .Some(id) { return Keyring.lookup(id, mut key)? }
     let lock = try { record_lock(directory, KEYRING_REFERENCE)? } catch {
@@ -40,7 +40,7 @@ priv fn keyring_key(directory: str, mut key: [u8; 32])
     create_keyring_key(directory, mut key)?
 }
 
-pub layer SecureBackend.Linux: SecureBackend needs { std.sys.Fs, std.sys.Random, Keyring } {
+pub layer SecureBackend.Linux: SecureBackend needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, Keyring } {
     fn probe(directory: str) fails { DeviceError } {
         let key: [u8; 32] = [0; 32]
         defer std.mem.volatile_zero_slice(mut key)

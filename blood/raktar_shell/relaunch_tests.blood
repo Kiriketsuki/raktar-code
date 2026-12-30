@@ -1,7 +1,8 @@
 namespace raktar_shell
 
 test "an explicit network selection saves once and relaunches after the child exits" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+    provide { raktar_launch.Crypto,
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
         std.sys.Net.Live, raktar_host.ProcessHost } {
         let home = std.test.TempDir.with_prefix("shell-relaunch")?
         defer home.close_quiet()
@@ -25,7 +26,8 @@ test "an explicit network selection saves once and relaunches after the child ex
 }
 
 test "a failed network bind falls back for only the next launch" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+    provide { raktar_launch.Crypto,
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
         std.sys.Net.Live, raktar_host.ProcessHost } {
         let home = std.test.TempDir.with_prefix("shell-bind")?
         defer home.close_quiet()
@@ -55,7 +57,8 @@ test "a failed network bind falls back for only the next launch" {
 }
 
 test "the default server cannot sign or encode an exposed launch" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, raktar_host.ProcessHost } {
+    provide { raktar_launch.Crypto,
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, raktar_host.ProcessHost } {
         let home = std.test.TempDir.with_prefix("shell-policy")?
         defer home.close_quiet()
         let server = local_server(reporting_peer(home.path()))?
@@ -69,7 +72,8 @@ test "the default server cannot sign or encode an exposed launch" {
 }
 
 test "the first slice uses a loopback session and keeps the saved exposure" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+    provide { raktar_launch.Crypto,
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
         std.sys.Net.Live, raktar_host.ProcessHost } {
         let home = std.test.TempDir.with_prefix("shell-local")?
         defer home.close_quiet()

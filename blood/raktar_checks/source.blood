@@ -117,6 +117,12 @@ priv fn check_source(pkg: PackageInfo, file: Source, names: Declarations) fails 
             if field_name(file.code, i) || locally_defined(file.code, scopes, names, section.space, i) { continue }
             if restricted { check_pure_token(file.path, file.code, i)? }
             let word = file.code.tokens[i].text
+            if pkg.name == CRYPTO_PACKAGE && word == "std" {
+                let dot = following(file.code.tokens, i)
+                if at_word(file.code, dot, ".") && dot + 1 < file.code.tokens.len() && file.code.tokens[dot + 1].text == "crypto" {
+                    fail Violation.ForbiddenModule { path: file.path.clone(), at: file.code.tokens[i].at, module: "std.crypto" }
+                }
+            }
             if word == pkg.name || (!trial(word) && !word.starts_with("raktar_")) { continue }
             if !at_word(file.code, following(file.code.tokens, i), ".") { continue }
             check_reference(pkg, word, test_context(scopes, i), allowed)?

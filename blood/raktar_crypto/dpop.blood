@@ -65,7 +65,8 @@ priv fn valid_address(uri: [u8]) -> bool {
     true
 }
 
-priv fn encode_claims(target: ProofTarget, jti: str, iat: i64, credential: Option<str>) -> str fails { ProofError } {
+priv fn encode_claims(target: ProofTarget, jti: str, iat: i64, credential: Option<str>) -> str
+    needs { Crypto } fails { ProofError } {
     if !valid_target(target) || jti.is_empty() { fail .WrongProof }
     let json = std.json.Writer.new()
     json.begin_object()
@@ -84,19 +85,18 @@ priv fn encode_claims(target: ProofTarget, jti: str, iat: i64, credential: Optio
 // Borrow the key through derivation and signing so only the caller needs to wipe it.
 pub fn sign_proof(
     key: [u8; 32], target: ProofTarget, jti: str, iat: i64, credential: Option<str>,
-) -> str fails { ProofError } {
+) -> str needs { Crypto } fails { ProofError } {
     let claims = encode_claims(target, jti, iat, credential)?
     let header = ProofHeader { alg: ALGORITHM, typ: PROOF_TYPE, jwk: public_jwk(key)? }
     let input = "${base64url(std.json.encode(header))}.${base64url(claims)}"
     if input.len() + 1 + JOSE_CHARS > jwt.Limits.default().max_token_bytes { fail .WrongProof }
-    let der = tls.ecdsa_p256_sign(key, sha256(input))
-    let raw = der_to_jose(der.view_of())?
+    let raw = sign_es256(key, input)?
     "${input}.${base64url(raw)}"
 }
 
 // The caller must wipe the borrowed key even if UUID generation fails.
 pub fn fresh_proof(
     key: [u8; 32], target: ProofTarget, iat: i64, credential: Option<str>,
-) -> str needs { std.sys.Random } fails { std.os.Errno, ProofError } {
+) -> str needs { Crypto, std.sys.Random } fails { std.os.Errno, ProofError } {
     sign_proof(key, target, uuid_v4()?.text(), iat, credential)?
 }

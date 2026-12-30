@@ -1,0 +1,231 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum EditStage { Direct, Queued, Released, Combined }
+
+priv fn projection_servers(mut app: Fixture, local: Server) {
+    let other = carry_pair("elsewhere", "other")
+    other.catalog = server("second").catalog
+    app.screen.observe([local.clone(), other])
+}
+
+// Removing the invalid row also releases the pending switch on the other row.
+priv fn remove_invalid_mask(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, removed: u64) {
+    submit_field(mut scene, mut app, "name-$removed", "9BAD")
+    let survivor = if removed == 0 { 1u64 } else { 0u64 }
+    set_maple_flag(mut scene, mut app, survivor)
+    assert app.screen.form.variables_blocked && app.sent.is_empty()
+    focus(mut scene, mut app, "remove-var-$removed")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && !app.screen.form.variables_blocked
+    let .SaveProviderConfig { config } = provider_config(app, 0).body else {
+        assert false
+        return
+    }
+    let name = if removed == 0 { "LILY" } else { "ORCHID" }
+    let text = if removed == 0 { "cloud" } else { "dawn" }
+    assert config.variables.len() == 1 && config.variables[0].name == name
+    assert config.variables[0].sensitive && config.variables[0].value == .Some(text.clone())
+}
+
+priv fn start_projection(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, stage: EditStage) -> u64 {
+    visit_two_servers(mut scene, mut app)
+    let id = app.screen.form.variables[0].id
+    if stage == .Combined { remove_invalid_mask(mut scene, mut app, 1) }
+    else {
+        if stage != .Direct { set_maple_flag(mut scene, mut app, 1) }
+        set_maple_flag(mut scene, mut app, 0)
+        if stage == .Released { finish(mut scene, mut app, 0, .Saved) }
+    }
+    assert app.screen.pending.len() == 1
+    assert app.screen.deferred.is_empty() == (stage != .Queued)
+    id
+}
+
+priv fn check_projected_mask(scene: ui.Scene<SettingsEvent>, app: Fixture, id: u64) {
+    check_waiting_mask(scene, app)
+    assert app.screen.form.variables[0].id == id && speaks(scene, app, "name-0", "ORCHID")
+    assert speaks(scene, app, "value-0", "Sensitive value 1") && !speaks(scene, app, "value-0", "TEMP")
+    assert app.screen.form.text.value.is_empty() && app.screen.form.relabel is .None
+    assert id_of(app, "invalid-0").is_none() && id_of(app, "variable-error").is_none()
+}
+
+priv fn cancel_projected_edit(stage: EditStage, path: ReturnPath, how: LeaveVariable, saved: bool) {
+    let compact = how == .Pointer
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture(true)
+    let id = start_projection(mut scene, mut app, stage)
+    revisit(mut scene, mut app, path)
+    check_projected_mask(scene, app, id)
+    erase_and_leave(mut scene, mut app, how)
+    check_projected_mask(scene, app, id)
+    let ticket = if stage == .Released { 1u64 } else { 0u64 }
+    if stage == .Queued {
+        ticket = release_returned(mut scene, mut app, 0, !saved)
+        check_projected_mask(scene, app, id)
+    }
+    let count = app.sent.len()
+    resolve_first_choice(mut scene, mut app, ticket, saved)
+    assert app.sent.len() == count && app.screen.pending.is_empty() && app.screen.deferred.is_empty()
+    assert app.screen.variable_sensitive(0) == saved && speaks(scene, app, "value-0", "Stored") == saved
+    assert speaks(scene, app, "value-0", "dawn") != saved && !speaks(scene, app, "value-0", "TEMP")
+    assert id_of(app, "variable-error").is_none()
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    assert app.sent.len() == count + 1
+    let .SaveProviderConfig { config } = provider_config(app, count).body else {
+        assert false
+        return
+    }
+    assert config.variables[0].name == "ORCHID" && config.variables[0].sensitive == saved
+    if saved { assert config.variables[0].redacted && config.variables[0].value is .None }
+    else { assert config.variables[0].value == .Some("dawn") }
+}
+
+priv fn projected_exit_orders(stage: EditStage, path: ReturnPath) {
+    for saved in [false, true] {
+        cancel_projected_edit(stage, path, .Enter, saved)
+        cancel_projected_edit(stage, path, .Tab, saved)
+        cancel_projected_edit(stage, path, .Pointer, saved)
+    }
+}
+
+test "a pending mask remains the baseline across all three returns" {
+    projected_exit_orders(.Direct, .Page)
+    projected_exit_orders(.Direct, .Window)
+    projected_exit_orders(.Direct, .Environment)
+}
+
+test "erasing temporary input cannot cancel the second mask before dispatch" {
+    projected_exit_orders(.Queued, .Page)
+    projected_exit_orders(.Queued, .Window)
+    projected_exit_orders(.Queued, .Environment)
+}
+
+test "erasing temporary input cannot cancel a mask after dispatch" {
+    projected_exit_orders(.Released, .Page)
+    projected_exit_orders(.Released, .Window)
+    projected_exit_orders(.Released, .Environment)
+}
+
+test "a pending mask retains its baseline when the same save removes another row" {
+    projected_exit_orders(.Combined, .Page)
+    projected_exit_orders(.Combined, .Window)
+    projected_exit_orders(.Combined, .Environment)
+}
+
+priv fn pending_addition(scene: ui.Scene<SettingsEvent>, app: Fixture, id: u64) {
+    assert app.screen.form.variables.len() == 1 && app.screen.form.variables[0].id == id
+    assert speaks(scene, app, "name-0", "FIRST") && id_of(app, "name-1").is_none()
+    check_waiting_mask(scene, app)
+    masked_first(scene, app)
+}
+
+priv fn revisit_addition(path: ReturnPath, private_first: bool, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    projection_servers(mut app, server())
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    let id = app.screen.form.variables[0].id
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    assert app.sent.len() == 2 && app.screen.deferred.len() == 1
+    revisit(mut scene, mut app, path)
+    pending_addition(scene, app, id)
+    erase_and_leave(mut scene, mut app, .Enter)
+    pending_addition(scene, app, id)
+    if !private_first {
+        finish(mut scene, mut app, 0, .Saved)
+        pending_addition(scene, app, id)
+    }
+    let enabled = release_returned(mut scene, mut app, 1, saved)
+    if private_first { finish(mut scene, mut app, 0, .Saved) }
+    let .SaveProviderConfig { config } = provider_config(app, enabled).body else {
+        assert false
+        return
+    }
+    assert !config.enabled && config.variables.len() == 1 && config.variables[0].name == "FIRST"
+    assert config.variables[0].sensitive && config.variables[0].redacted == saved
+    if saved { assert config.variables[0].value is .None }
+    else { assert config.variables[0].value == .Some("") }
+    finish(mut scene, mut app, enabled, .Saved)
+    assert app.screen.form.variables.len() == 1 && app.screen.form.variables[0].id == id
+    assert speaks(scene, app, "value-0", "Stored") == saved
+    masked_first(scene, app)
+}
+
+priv fn revisit_addition_orders(path: ReturnPath) {
+    for saved in [false, true] {
+        revisit_addition(path, false, saved)
+        revisit_addition(path, true, saved)
+    }
+}
+
+test "a pending addition stays present before either the name or the private value reply" {
+    revisit_addition_orders(.Window)
+    revisit_addition_orders(.Page)
+    revisit_addition_orders(.Environment)
+}
+
+priv fn returned_replacement(stage: EditStage, path: ReturnPath, saved: bool, refused: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let id = start_projection(mut scene, mut app, stage)
+    revisit(mut scene, mut app, path)
+    check_projected_mask(scene, app, id)
+    assert speaks(scene, app, "value-0", "New text is plain if the switch fails.")
+    let count = app.sent.len()
+    submit_field(mut scene, mut app, "value-0", "FRESH")
+    assert !speaks(scene, app, "value-0", "FRESH") && app.sent.len() == count
+    let at = if stage == .Released { 1u64 } else { 0u64 }
+    if stage == .Queued { at = release_returned(mut scene, mut app, 0, true) }
+    let sent = release_returned(mut scene, mut app, at, saved)
+    let .SaveProviderConfig { config } = provider_config(app, sent).body else {
+        assert false
+        return
+    }
+    let first = config.variables[0]
+    assert first.name == "ORCHID" && first.value == .Some("FRESH") && !first.redacted
+    assert first.sensitive == saved && app.screen.variable_sensitive(0) == saved
+    assert speaks(scene, app, "value-0", "FRESH") != saved
+    assert !speaks(scene, app, "value-0", "dawn")
+    if refused {
+        let _ = app.screen.announcements()
+        finish(mut scene, mut app, sent, .Failed("Rejected FRESH."))
+        check_delimited_notice(mut app, "Rejected FRESH.", true)
+        assert speaks(scene, app, "variable-error", PRIVATE_REFUSAL)
+    } else {
+        finish(mut scene, mut app, sent, .Saved)
+        revisit(mut scene, mut app, path)
+        assert speaks(scene, app, "value-0", "Stored") == saved
+        assert speaks(scene, app, "value-0", "FRESH") != saved
+    }
+    assert app.screen.form.variables[0].id == id && app.screen.pending.is_empty()
+}
+
+priv fn returned_replacement_orders(stage: EditStage, path: ReturnPath) {
+    for accepted in [false, true] {
+        returned_replacement(stage, path, accepted, false)
+        returned_replacement(stage, path, accepted, true)
+    }
+}
+
+test "a new value on return follows the pending Sensitive choice without repeating it" {
+    returned_replacement_orders(.Direct, .Page)
+    returned_replacement_orders(.Direct, .Window)
+    returned_replacement_orders(.Direct, .Environment)
+}
+
+test "a new value after a queued or combined switch respects its result and protects quoted replies" {
+    returned_replacement_orders(.Queued, .Environment)
+    returned_replacement_orders(.Released, .Page)
+    returned_replacement_orders(.Combined, .Window)
+}

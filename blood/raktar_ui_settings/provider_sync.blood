@@ -39,6 +39,7 @@ priv fn update_text(mut form: ProviderForm, agent: Agent, part: Part) {
 
 priv fn reconcile_form(mut s: Settings, index: u64) {
     let view = visit_snapshot(s, index, s.form.prior_ticket)
+    s.form.prior_switches = prior_switches(s, index, view, s.form.prior_ticket)
     let agent = view.agent
     if !pending_write(s, .Enabled) { s.form.enabled = agent.enabled }
     if !pending_write(s, .Executable) { update_text(mut s.form, agent, .Executable) }
@@ -78,39 +79,58 @@ priv fn reconcile_lists(mut form: ProviderForm, save: ProviderSave, error: Optio
     }
 }
 
-priv fn stale_private(profile: ProfileRevision, ticket: u64, save: ProviderSave) -> bool {
-    if save.private_rows.is_empty() { return false }
-    for id in save.private_rows {
-        if profile.retired.contains(id) { continue }
-        let .Some(i) = row_at(profile.variables, id) else { return false }
-        if may_apply(profile.variables[i], save.sent_rev, ticket) { return false }
+// A full save can include a newer server row. Keep it out of all field and replacement updates.
+priv fn reply_rows(profile: ProfileRevision, submitted: ProviderSave) -> ProviderSave {
+    let save = submitted.clone()
+    if save.variables.ticket == NO_WRITE { return save }
+    for id in save.variables.ids {
+        if save.held.contains(id) { continue }
+        if !row_is_current(profile.variables, profile.retired, save.variables, save.sent_rev, id) {
+            save.held.push(id)
+        }
     }
-    true
+    save
 }
 
-priv fn provider_reply(mut s: Settings, call: Pending, save: ProviderSave, result: Outcome) {
+// An unchanged sibling does not own a warning. A removal still needs a reply when its row reappears.
+priv fn reportable_change(save: ProviderSave, profile: ProfileRevision) -> bool {
+    if save.private_rows.is_empty() { return true }
+    for id in save.variables.removed {
+        if !profile.retired.contains(id) { return true }
+    }
+    for id in save.variables.ids {
+        if save.held.contains(id) { continue }
+        if save.private_rows.contains(id) || has_field_tickets(submitted_edit(save, id).fields) { return true }
+        if row_at(profile.variables, id) is .None { return true }
+    }
+    false
+}
+
+priv fn provider_reply(mut s: Settings, call: Pending, submitted: ProviderSave, result: Outcome) {
     let .Some(i) = index_of(s, call.target) else { return }
     let profile = s.profiles[i].clone()
-    if s.servers[i].agent.provider_id != save.provider_id || save.sent_rev < profile.since { return }
-    if stale_private(profile, call.ticket, save) { return }
-    let error: Option<str> = if result is .Failed(reason) {
-        .Some(report_refusal(mut s, i, call, save, reason))
+    if s.servers[i].agent.provider_id != submitted.provider_id || submitted.sent_rev < profile.since { return }
+    let save = reply_rows(profile, submitted)
+    let error: Option<str> = if result is .Failed(reason) && reportable_change(save, profile) {
+        .Some(report_refusal(mut s, i, call, submitted, reason))
     } else { .None }
     let current = s.modal.open && s.modal.page == .Providers && s.form.target == call.target
     let same = current && s.visit == call.visit
     let latest = call.ticket > profile.latest_seq
     if latest && result is .Saved {
-        accept_config(mut s, i, call.ticket, save)
+        accept_config(mut s, i, call, save)
         if same { confirm_variable_fields(mut s.form, save) }
     }
     if same && latest && error is .Some(message) && save.part == .Variables {
         failed_variable_fields(mut s, call.ticket, save, message)
     }
     if same && !save.private_rows.is_empty() {
-        finish_replacements(mut s.form, call.ticket, result is .Saved, s.servers[i].agent, s.profiles[i])
+        finish_replacements(mut s.form, save, result is .Saved, s.servers[i].agent, s.profiles[i])
     }
     if !current { return }
-    if same && latest { reconcile_lists(mut s.form, save, error, s.profiles[i].variables) }
+    if same && latest && (error is .Some(_) || result is .Saved) {
+        reconcile_lists(mut s.form, save, error, s.profiles[i].variables)
+    }
     else if same && save.part == .Variables && error is .Some(reason) {
         // A later request can save a sibling without resolving this deletion.
         let _ = refuse_removals(mut s.form, save.variables, s.profiles[i].variables, reason)

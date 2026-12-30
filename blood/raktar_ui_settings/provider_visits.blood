@@ -9,44 +9,24 @@ priv struct ProviderSnapshot {
     held: Vec<u64> = [],
 }
 
-priv fn visit_snapshot(s: Settings, index: u64, argument_limit: u64) -> ProviderSnapshot {
-    if !can_edit(s, s.servers[index]) { return provider_snapshot(s, index, NO_WRITE, NO_WRITE) }
-    // A rename can leave the source without a draft. Its submitted value still belongs to that source.
-    let view = provider_snapshot(s, index, argument_limit, s.next, .Visit)
-    project_earlier_queue(mut view, s, index, argument_limit)
-    view
-}
+// The latest dispatched list includes preceding edits. The queue holds only changes after that list.
+// The form and the editor use the same row projection, including changes that still await dispatch.
+@derive(Copy, Eq)
+priv enum SnapshotUse { Dispatch, Form, Editor }
 
-// The current visit has its own drafts. Rebuild earlier visits from submitted edits in order.
-priv fn project_earlier_queue(mut view: ProviderSnapshot, s: Settings, index: u64, through: u64) {
-    let target = server_id(s.servers[index])
-    for queued in s.deferred {
-        if queued.ticket > through || queued.target != target || queued.ticket <= view.profile.latest_seq { continue }
-        let edit = queued.edit
-        if edit.provider_id != view.agent.provider_id || edit.sent_rev < view.profile.since { continue }
-        match edit.part {
-            .Arguments => apply_arguments(mut view.agent.lists, mut view.profile, queued.ticket, edit),
-            .Variables => apply_variables(mut view.agent.lists, mut view.profile, queued.ticket, edit, .Revisit),
-            .Enabled => { view.agent.enabled = edit.enabled },
-            .Name => { view.agent.display_name = edit.display_name.clone() },
-            .Executable => { view.agent.executable = edit.executable.clone() },
-        }
-    }
+priv fn visit_snapshot(s: Settings, index: u64, argument_limit: u64) -> ProviderSnapshot {
+    provider_snapshot(s, index, argument_limit, .Form)
 }
 
 priv fn within_visit_limit(sent: SentRows, through: u64) -> bool {
     sent.ticket != NO_WRITE && sent.ticket <= through
 }
 
-@derive(Copy, Eq)
-priv enum SnapshotUse { Preview, Comparison, Visit }
-
-priv fn provider_snapshot(s: Settings, index: u64, argument_limit: u64, variable_limit: u64,
-    purpose: SnapshotUse = .Preview) -> ProviderSnapshot {
+priv fn provider_snapshot(s: Settings, index: u64, argument_limit: u64, purpose: SnapshotUse) -> ProviderSnapshot {
     let server = s.servers[index]
     let profile = s.profiles[index]
     let view = ProviderSnapshot { agent: server.agent.clone(), profile: profile.clone() }
-    if argument_limit == NO_WRITE && variable_limit == NO_WRITE { return view }
+    if !can_edit(s, server) { return view }
     let target = server_id(server)
     let args: Option<u64> = .None
     let vars: Option<u64> = .None
@@ -55,42 +35,59 @@ priv fn provider_snapshot(s: Settings, index: u64, argument_limit: u64, variable
         if call.ticket <= profile.latest_seq || call.target != target { continue }
         let .Provider(save) = call.kind else { continue }
         if save.provider_id != server.agent.provider_id || save.sent_rev < profile.since { continue }
-        if current_part(profile, save) {
-            match save.part {
-                .Enabled => { view.agent.enabled = save.enabled },
-                .Name => { view.agent.display_name = save.display_name.clone() },
-                .Executable => { view.agent.executable = save.executable.clone() },
-                .Arguments | .Variables => {},
-            }
-        }
-        // A full request can carry a refused edit. Only a submission of the list can replace its comparison.
+        if current_part(profile, save) { project_scalar(mut view.agent, save) }
+        // A request that repeats refused arguments cannot count as a retry.
         if within_visit_limit(save.arguments, argument_limit) &&
-            (purpose != .Comparison || save.arguments.ticket == call.ticket) { args = .Some(i) }
-        if within_visit_limit(save.variables, variable_limit) &&
-            (purpose != .Comparison || save.variables.ticket == call.ticket) { vars = .Some(i) }
+            (purpose != .Editor || save.arguments.ticket == call.ticket) { args = .Some(i) }
+        if save.variables.ticket != NO_WRITE { vars = .Some(i) }
     }
     if args is .Some(at) && s.pending[at].kind is .Provider(save) {
         apply_arguments(mut view.agent.lists, mut view.profile, save.arguments.ticket, save)
         view.arguments = carried_rows(view.profile.arguments, save.arguments)
     }
     if vars is .Some(at) && s.pending[at].kind is .Provider(save) {
-        let revisit = purpose == .Visit && s.pending[at].queued && s.pending[at].ticket <= argument_limit
-        preview_rows(mut view, profile, save, revisit)
+        let use_rows: VariableUse = if purpose == .Dispatch { .Dispatch } else { .Project }
+        project_variables(mut view, save, use_rows)
     }
+    if purpose != .Dispatch { project_queue(mut view, s, target, argument_limit) }
     view
 }
 
-priv fn preview_rows(mut view: ProviderSnapshot, profile: ProfileRevision, save: ProviderSave, revisit: bool) {
-    let purpose: VariableUse = if revisit { .Revisit } else { .Preview }
+priv fn project_scalar(mut agent: Agent, save: ProviderSave) {
+    match save.part {
+        .Enabled => { agent.enabled = save.enabled },
+        .Name => { agent.display_name = save.display_name.clone() },
+        .Executable => { agent.executable = save.executable.clone() },
+        .Arguments | .Variables => {},
+    }
+}
+
+priv fn project_queue(mut view: ProviderSnapshot, s: Settings, target: str, argument_limit: u64) {
+    for queued in s.deferred {
+        if queued.target != target || queued.ticket <= view.profile.latest_seq { continue }
+        let edit = queued.edit
+        if edit.provider_id != view.agent.provider_id || edit.sent_rev < view.profile.since { continue }
+        if edit.part == .Variables { project_variables(mut view, edit, .Project) }
+        else if queued.ticket <= argument_limit {
+            if edit.part == .Arguments {
+                apply_arguments(mut view.agent.lists, mut view.profile, queued.ticket, edit)
+            } else { project_scalar(mut view.agent, edit) }
+        }
+    }
+}
+
+priv fn project_variables(mut view: ProviderSnapshot, save: ProviderSave, purpose: VariableUse) {
+    let prior = view.profile.variables.clone()
     apply_variables(mut view.agent.lists, mut view.profile, save.variables.ticket, save, purpose)
-    view.variables = pending_variables(view.profile.variables, save)
-    // When the newer target wins, later saves still carry the removal of the old name.
-    retire_missing(mut view.variables.removed, profile.variables, view.profile.variables)
-    view.held = save.held.clone()
-    for id in save.private_rows { view.held.push(id) }
-    // A row from the server must keep its own revision on every subsequent save.
+    let next = pending_variables(view.profile.variables, save)
+    keep_removals(mut next, view.variables)
+    // A newer target can win a rename. Later saves still carry the removal of the old name.
+    retire_missing(mut next.removed, prior, view.profile.variables)
+    view.variables = move next
+    if purpose != .Dispatch { return }
+    // A server row must keep its own revision on every subsequent save.
     for row in view.profile.variables {
-        if !view.variables.carried.contains(row) && !view.held.contains(row.id) { view.held.push(row.id) }
+        if !view.variables.carried.contains(row) { view.held.push(row.id) }
     }
 }
 
@@ -106,12 +103,28 @@ priv fn current_removals(removed: Vec<u64>, rows: Vec<RowVersion>, revision: u64
     current
 }
 
+// A new visit can edit a value before the earlier switch settles. The switch still owns its own reply.
+priv fn prior_switches(s: Settings, index: u64, view: ProviderSnapshot, through: u64) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in 0..view.profile.variables.len() {
+        let row = view.profile.variables[i]
+        if row.accepted_seq == NO_WRITE || row.accepted_seq > through { continue }
+        let item = view.agent.lists.variables[i]
+        if !item.sensitive || item.redacted { continue }
+        let .Some(j) = row_at(s.profiles[index].variables, row.id) else { continue }
+        if !s.servers[index].agent.lists.variables[j].sensitive { ids.push(row.id) }
+    }
+    ids
+}
+
 priv fn load_agent(mut s: Settings) {
     let .Some(i) = selected_server(s) else { return }
     let server = s.servers[i]
     if !connected(server) { return }
     let view = visit_snapshot(s, i, s.next)
+    let switches = prior_switches(s, i, view, s.next)
     s.form = ProviderForm { target: server_id(server), enabled: view.agent.enabled, prior_ticket: s.next,
+        prior_switches: move switches,
         name: move view.agent.display_name, executable: move view.agent.executable, lists: move view.agent.lists }
     for row in view.profile.arguments { s.form.arguments.push(RowDraft { id: row.id, stored: true }) }
     for j in 0..view.profile.variables.len() {

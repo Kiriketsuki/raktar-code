@@ -12,6 +12,14 @@ priv fn sent_version(sent: SentRows, id: u64, revision: u64, ticket: u64) -> Row
     RowVersion { id, confirmed_rev: revision, accepted_seq: ticket }
 }
 
+// Apply the same version check to a queued edit, a projected row and the final reply.
+priv fn row_is_current(rows: Vec<RowVersion>, retired: Vec<u64>, sent: SentRows, revision: u64, id: u64) -> bool {
+    if retired.contains(id) { return false }
+    let .Some(i) = row_at(rows, id) else { return true }
+    let version = sent_version(sent, id, revision, sent.ticket)
+    may_apply(rows[i], version.confirmed_rev, version.accepted_seq)
+}
+
 @derive(Copy)
 priv struct RowSource {
     row: RowVersion,
@@ -95,14 +103,14 @@ priv fn variable_owner(entry: RowSource, source: Vec<RowSource>, current: Vec<ra
 }
 
 @derive(Copy, Eq)
-priv enum VariableUse { Apply, Preview, Revisit }
+priv enum VariableUse { Apply, Dispatch, Project }
 
-// A return can show the queued choice without granting access to its text or claiming a successful save.
+// A pending write can change the switch. Only a confirmed value can set the stored mark.
 priv fn projected_item(entry: RowSource, save: ProviderSave, current: Vec<raktar_view.VariableField>,
     rows: Vec<RowVersion>, purpose: VariableUse) -> raktar_view.VariableField {
     if !entry.submitted { return current[entry.index].clone() }
     let item = save.lists.variables[entry.index]
-    if purpose != .Revisit || !save.private_rows.contains(entry.row.id) { return item.clone() }
+    if purpose != .Project || !save.private_rows.contains(entry.row.id) { return item.clone() }
     let stored = row_at(rows, entry.row.id) is .Some(i) && current[i].redacted && current[i].name == item.name
     raktar_view.VariableField { name: item.name.clone(), sensitive: true, redacted: stored }
 }
@@ -110,7 +118,7 @@ priv fn projected_item(entry: RowSource, save: ProviderSave, current: Vec<raktar
 priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: ProfileRevision,
     ticket: u64, save: ProviderSave, purpose: VariableUse) {
     let held = save.held.clone()
-    if purpose == .Preview {
+    if purpose == .Dispatch {
         for id in save.private_rows { held.push(id) }
     }
     let source = resolved_rows(profile.variables, profile.retired, save.variables, save.sent_rev, ticket, held)

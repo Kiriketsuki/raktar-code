@@ -55,6 +55,9 @@ When you return to Providers, the form shows pending and queued edits for that e
 A queued name or empty sensitive value takes precedence over earlier text.
 Later saves keep pending additions and removals. A refusal from an earlier visit cannot discard a new edit.
 The form never shows a pending private replacement on a new visit.
+The editor uses the same row and switch as the form. Erase temporary text to leave the pending save unchanged.
+If a previous visit turned on Sensitive, the field explains that new text follows the result of that switch.
+Wait for the stored mark before you enter private text.
 
 Direct and queued saves can include a pending plain variable edit.
 If either save succeeds first, it confirms that value before the original reply.
@@ -62,12 +65,14 @@ The form keeps a refused Sensitive flag change separate from the confirmed value
 
 When a save changes a sensitive value or flag, the screen queues later edits for that provider in that environment.
 After each reply, the screen checks access and builds the next request from the confirmed configuration.
+The screen checks the stored mark again before it sends a waiting rename.
 Other environments can still save changes.
 
 The screen assigns each row a local ID and tracks the server revision for each save.
 It matches arguments by value and launch position. A removal keeps the identity of each remaining argument.
 An earlier save can update an unchanged row. It cannot replace a later change to that row.
 New rows stay visible while the user edits another row.
+If the server changes one row, the form still applies replies and warnings for the other rows in that save.
 
 Each refused field keeps its reason while another request waits for a reply.
 If that request saves the same edit, the warning clears.
@@ -76,7 +81,8 @@ Temporary text and the mask on a sensitive value cannot hide that reason.
 If you make a value sensitive, the screen replaces any warning that quotes it with a general warning.
 It also removes the copy action and replaces unread announcements for that warning.
 The same rule applies to late replies after you close Settings or remove the row.
-The screen keeps other reasons and their copy actions.
+A later request that repeats the same text for that row keeps this protection.
+The screen checks whole values, including values inside quotation marks. It keeps other reasons and their copy actions.
 
 If you undo a refused edit, only its warning clears.
 Restoring a submitted draft before a refusal keeps the warning when the draft differs from the saved value.
@@ -181,7 +187,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 727 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 756 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

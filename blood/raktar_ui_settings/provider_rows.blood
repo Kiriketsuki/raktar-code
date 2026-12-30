@@ -127,7 +127,9 @@ priv fn variable_rows(s: Settings, mut rows: Vec<Row>, edit: bool) {
         }
         let locked = draft.reference && locked_ticket(draft) != NO_WRITE && form.relabel != .Some(i)
         let label = if (item.redacted || locked) && replacement(form) != .Some(i) { "Stored value · Enter a new value" }
-            else if item.sensitive { "Sensitive value $n" } else { "Value $n" }
+            else if item.sensitive && form.prior_switches.contains(draft.id) {
+                "Sensitive value $n · New text is plain if the switch fails."
+            } else if item.sensitive { "Sensitive value $n" } else { "Value $n" }
         rows.push(field_row(label, .Value(i), edit))
         rows.push(Row { key: "sensitive-$i", label: "Sensitive", kind: .Toggle(item.sensitive),
             action: .Provider(.Sensitive(i)), enabled: relabel })

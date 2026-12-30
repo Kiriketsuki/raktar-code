@@ -13,12 +13,13 @@ priv struct ProviderSave {
     arguments: SentRows = SentRows {},
     variables: SentRows = SentRows {},
     private_rows: Vec<u64> = [],
+    follow_switch: Vec<u64> = [],
     variable_edits: Vec<(u64, VariableEdit)> = [],
     held: Vec<u64> = [],
 }
 
 priv fn provider_base(s: Settings, index: u64, part: Part) -> ProviderSave {
-    let view = provider_snapshot(s, index, s.next, s.next)
+    let view = provider_snapshot(s, index, s.next, .Dispatch)
     let agent = move view.agent
     ProviderSave { provider_id: move agent.provider_id, part, sent_rev: view.profile.confirmed_rev,
         enabled: agent.enabled, display_name: move agent.display_name, executable: move agent.executable,
@@ -79,12 +80,13 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         let masked_draft = item.sensitive && row.failed_fields.value != NO_WRITE
         // An adjacent name or flag can still use a saved replacement until focus leaves it.
         let adjacent = form.relabel_saved && form.relabel == .Some(i)
-        if row_at(profile.variables, row.id) is .Some(j) && agent.lists.variables[j].redacted &&
+        // A queued edit follows earlier changes to the stored mark. Check its reference at dispatch.
+        if !defer_write && row_at(profile.variables, row.id) is .Some(j) && agent.lists.variables[j].redacted &&
             agent.lists.variables[j] != item && !may_replace_stored(item, row.origin) {
             held.push(row.id)
             item = agent.lists.variables[j].clone()
-        } else if locked_ticket(row) != NO_WRITE || adjacent ||
-            ((row.refusal is .Held(_) || masked_draft) && !row.dirty) {
+        } else if !defer_write && (locked_ticket(row) != NO_WRITE || adjacent ||
+            ((row.refusal is .Held(_) || masked_draft) && !row.dirty)) {
             // A sibling can confirm a pending plain edit without confirming the refused flag.
             if pending_plain(save, row.id, mut sent) is .Some(plain) {
                 item = move plain
@@ -95,6 +97,8 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
             }
         } else {
             record_variable_edit(mut save, row, item, profile, ticket)
+            if defer_write && row.value_changed && !row.sensitivity_changed && item.sensitive &&
+                form.prior_switches.contains(row.id) { save.follow_switch.push(row.id) }
         }
         sent.ids.push(row.id)
         items.push(move item)
@@ -146,10 +150,12 @@ priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64
     }
 }
 
-priv fn finish_replacements(mut form: ProviderForm, ticket: u64, saved: bool,
+priv fn finish_replacements(mut form: ProviderForm, save: ProviderSave, saved: bool,
     agent: Agent, profile: ProfileRevision) {
     for i in 0..form.variables.len() {
-        if locked_ticket(form.variables[i]) != ticket { continue }
+        if locked_ticket(form.variables[i]) != save.variables.ticket || save.held.contains(form.variables[i].id) {
+            continue
+        }
         form.variables[i].replacement = PrivateSubmission {}
         form.variables[i].refusal = if saved { .None } else { .Held(PRIVATE_REFUSAL) }
         if form.relabel == .Some(i) {
@@ -177,13 +183,10 @@ priv fn compare_variable(prior: raktar_view.VariableField, current: raktar_view.
         value: private || prior.redacted != current.redacted || prior.value != current.value }
 }
 
-priv fn variable_delta(s: Settings, index: u64, view: ProviderSnapshot, id: u64, draft: Option<u64>) -> VariableDelta {
-    let source = submitted_variable(s, index, view, id)
-    let .Some(i) = draft else {
-        let present = source is .Present(_) || (source is .Missing && view.held.contains(id))
-        return VariableDelta { presence: present }
-    }
-    let .Present(prior) = source else { return VariableDelta { presence: true } }
+priv fn variable_delta(s: Settings, view: ProviderSnapshot, id: u64, draft: Option<u64>) -> VariableDelta {
+    let source = submitted_variable(s, view, id)
+    let .Some(i) = draft else { return VariableDelta { presence: source is .Some(_) } }
+    let .Some(prior) = source else { return VariableDelta { presence: true } }
     let item = s.form.lists.variables[i]
     if prior.replacement != NO_WRITE && prior.replacement == locked_ticket(s.form.variables[i]) {
         return VariableDelta { name: prior.item.name != item.name }
@@ -194,12 +197,12 @@ priv fn variable_delta(s: Settings, index: u64, view: ProviderSnapshot, id: u64,
 // Restoring a valid name can undo the only edit or release changes to other rows.
 priv fn blocked_changes(mut s: Settings) -> bool {
     let .Some(index) = selected_server(s) else { return false }
-    let view = provider_snapshot(s, index, s.next, s.next, .Comparison)
+    let view = provider_snapshot(s, index, s.next, .Editor)
     let changed = false
     for i in 0..s.form.variables.len() {
         let row = s.form.variables[i]
         if !row.dirty { continue }
-        let delta = variable_delta(s, index, view, row.id, .Some(i))
+        let delta = variable_delta(s, view, row.id, .Some(i))
         let name = delta.name && row.failed_fields.name == NO_WRITE
         let value = delta.value && row.failed_fields.value == NO_WRITE
         let flag = delta.sensitive && row.failed_fields.sensitive == NO_WRITE
@@ -214,7 +217,7 @@ priv fn blocked_changes(mut s: Settings) -> bool {
     }
     for id in s.form.removed_variables {
         if refused_removal(s.form, id) { continue }
-        if variable_delta(s, index, view, id, .None).presence { return true }
+        if variable_delta(s, view, id, .None).presence { return true }
     }
     changed
 }
@@ -236,6 +239,7 @@ priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {
     s.next += 1
     let item = DeferredWrite { target, visit: s.visit, ticket: s.next, edit: move save }
     if blocked {
+        inherit_masks(s, i, item.edit, mut item.masked_rows)
         track_submission(mut s.form, item.edit, item.ticket)
         s.deferred.push(move item)
         return
@@ -272,9 +276,10 @@ priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move i
     }
     // Only the outgoing intent receives a private value. Pending state keeps a sanitized copy.
     save.lists = stored_lists(save.lists)
+    inherit_masks(s, index, save, mut item.masked_rows)
     if !queued { track_submission(mut s.form, save, item.ticket) }
     else if item.visit == s.visit && item.target == s.form.target { track_released(mut s.form, save) }
     s.pending.push(Pending { ticket: item.ticket, target: command.environment_id.clone(), visit: item.visit,
-        kind: .Provider(move save), queued, masked_rows: move item.masked_rows })
+        kind: .Provider(move save), masked_rows: move item.masked_rows })
     out.push(Request { ticket: item.ticket, intent: move intent })
 }

@@ -1,0 +1,63 @@
+namespace raktar_ui_settings
+
+// A mask follows the same text on the same row. The history never stores another copy of that text.
+priv fn masked_copy(source: ProviderSave, masked: Vec<u64>, id: u64, value: str) -> bool {
+    if !masked.contains(id) { return false }
+    let .Some(i) = submitted_index(source.variables.ids, id) else { return false }
+    source.lists.variables[i].value == value
+}
+
+priv fn inherited_mask(s: Settings, index: u64, id: u64, value: str) -> bool {
+    let profile = s.profiles[index]
+    if profile.masked_rows.contains(id) && row_at(profile.variables, id) is .Some(i) &&
+        s.servers[index].agent.lists.variables[i].value == value { return true }
+    for call in s.pending {
+        if call.kind is .Provider(save) && masked_copy(save, call.masked_rows, id, value) { return true }
+    }
+    for queued in s.deferred {
+        if masked_copy(queued.edit, queued.masked_rows, id, value) { return true }
+    }
+    false
+}
+
+// A queue entry contains only its own edits. At dispatch, check the full list again.
+priv fn inherit_masks(s: Settings, index: u64, save: ProviderSave, mut marked: Vec<u64>) {
+    let earlier = std.mem.take(mut marked)
+    for i in 0..save.variables.ids.len() {
+        let id = save.variables.ids[i]
+        let value = save.lists.variables[i].value
+        if value.is_empty() { continue }
+        let retained = earlier.contains(id) && !save.held.contains(id)
+        if retained || inherited_mask(s, index, id, value) { marked.push(id) }
+    }
+}
+
+// An observation and a successful reply can both make a submitted value the next server value.
+priv fn confirmed_masks(s: Settings, index: u64, rows: Vec<RowVersion>, items: Vec<raktar_view.VariableField>) -> Vec<u64> {
+    let kept: Vec<u64> = []
+    for i in 0..rows.len() {
+        let id = rows[i].id
+        let value = items[i].value
+        if value.is_empty() { continue }
+        if inherited_mask(s, index, id, value) { kept.push(id) }
+    }
+    kept
+}
+
+priv fn accept_masks(mut profile: ProfileRevision, agent: Agent, save: ProviderSave, marked: Vec<u64>) {
+    for id in marked {
+        if profile.masked_rows.contains(id) { continue }
+        let .Some(i) = row_at(profile.variables, id) else { continue }
+        let value = agent.lists.variables[i].value
+        if !value.is_empty() && masked_copy(save, marked, id, value) { profile.masked_rows.push(id) }
+    }
+}
+
+priv fn mask_confirmed(mut s: Settings, id: u64) {
+    let .Some(i) = index_of(s, s.form.target) else { return }
+    let .Some(at) = row_at(s.profiles[i].variables, id) else { return }
+    let .Some(j) = draft_index(s.form.variables, id) else { return }
+    let text = s.servers[i].agent.lists.variables[at].value
+    if text.is_empty() || text != s.form.lists.variables[j].value || s.profiles[i].masked_rows.contains(id) { return }
+    s.profiles[i].masked_rows.push(id)
+}

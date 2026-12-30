@@ -80,15 +80,16 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     let same = row.id == confirmed.id
     let failed = row.failed_fields
     let retry = has_field_tickets(failed)
-    let pending = same && (!retry || row.retrying) && waiting(row, confirmed)
-    // A preview of this request still needs each edit ticket until the reply arrives.
-    let preview = row.ticket != NO_WRITE && row.ticket == confirmed.accepted_seq && has_field_tickets(row.field_tickets)
+    // Keep the draft and its field tickets until the server replies to the projected save.
+    let preview = row.ticket != NO_WRITE && row.ticket == confirmed.accepted_seq &&
+        (has_field_tickets(row.field_tickets) || locked_ticket(row) != NO_WRITE)
+    let pending = same && (!retry || row.retrying) && (waiting(row, confirmed) || preview)
     let stale = row.ticket != NO_WRITE && row.sent_rev < confirmed.confirmed_rev
     let adjacent = form.relabel == .Some(i)
     let editing = form.editing == .Some(.Value(i))
     let sensitive = form.lists.variables[i].sensitive
     // Draft values and write tickets belong to an identity, even when another field blocks submission.
-    let retain = same && (active || row.dirty || retry || pending || preview || echo || (adjacent && !stale))
+    let retain = same && (active || row.dirty || retry || pending || echo || (adjacent && !stale))
     let newly_stored = value.redacted && !row.reference && !echo && !keeps_private_input(form, i, active, pending)
     let reset = !retain || newly_stored
     let locked = locked_ticket(row) != NO_WRITE

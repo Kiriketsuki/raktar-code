@@ -29,15 +29,10 @@ priv fn write_destination(s: Settings, item: DeferredWrite) -> Option<u64> {
 
 priv fn current_rows(profile: ProfileRevision, rows: Vec<RowVersion>, sent: SentRows, rev: u64) -> bool {
     for id in sent.removed {
-        if profile.retired.contains(id) { continue }
-        // An earlier edit in this queue can still add this row.
-        let .Some(i) = row_at(rows, id) else { return true }
-        if may_apply(rows[i], rev, sent.ticket) { return true }
+        if row_is_current(rows, profile.retired, sent, rev, id) { return true }
     }
     for id in sent.ids {
-        if profile.retired.contains(id) { continue }
-        let .Some(at) = row_at(rows, id) else { return true }
-        if may_apply(rows[at], rev, sent.ticket) { return true }
+        if row_is_current(rows, profile.retired, sent, rev, id) { return true }
     }
     false
 }
@@ -55,10 +50,7 @@ priv fn queued_change_current(profile: ProfileRevision, edit: ProviderSave) -> b
 priv fn queued_removals(profile: ProfileRevision, edit: ProviderSave) -> Vec<u64> {
     let ids: Vec<u64> = []
     for id in edit.variables.removed {
-        if profile.retired.contains(id) { continue }
-        if row_at(profile.variables, id) is .Some(i) &&
-            !may_apply(profile.variables[i], edit.sent_rev, edit.variables.ticket) { continue }
-        ids.push(id)
+        if row_is_current(profile.variables, profile.retired, edit.variables, edit.sent_rev, id) { ids.push(id) }
     }
     ids
 }
@@ -101,7 +93,7 @@ priv fn rebase_variables(mut save: ProviderSave, edit: ProviderSave, current: Ag
     let lists = current.lists.clone()
     let prior = save.variables.ticket
     if prior != NO_WRITE {
-        apply_variables(mut lists, mut profile, prior, save, .Preview)
+        apply_variables(mut lists, mut profile, prior, save, .Dispatch)
     }
     apply_variables(mut lists, mut profile, edit.variables.ticket, edit, .Apply)
     let next = carried_rows(profile.variables, edit.variables)
@@ -153,12 +145,57 @@ priv fn track_rebased(mut rows: Vec<RowDraft>, mut removed: Vec<u64>, sent: Sent
     }
 }
 
+priv fn track_returned_value(mut form: ProviderForm, save: ProviderSave, at: u64) {
+    let id = save.variables.ids[at]
+    if save.held.contains(id) || save.lists.variables[at].sensitive { return }
+    let .Some(i) = draft_index(form.variables, id) else { return }
+    let ticket = save.variables.ticket
+    if locked_ticket(form.variables[i]) != ticket || form.variables[i].ticket != ticket { return }
+    if field_changed(form) && editing_variable(form, i) { return }
+    form.variables[i].replacement = PrivateSubmission {}
+    form.variables[i].origin = .Inherited
+    form.variables[i].field_tickets.value = ticket
+    form.variables[i].plain_draft = ticket
+    form.lists.variables[i] = save.lists.variables[at].clone()
+}
+
 priv fn track_released(mut form: ProviderForm, save: ProviderSave) {
     if save.part == .Arguments {
         track_rebased(mut form.arguments, mut form.removed_arguments, save.arguments, save.sent_rev, true)
     } else if save.part == .Variables {
         track_rebased(mut form.variables, mut form.removed_variables, save.variables, save.sent_rev, false)
+        for i in 0..save.variables.ids.len() { track_returned_value(mut form, save, i) }
     }
+}
+
+// The earlier switch settles separately from a new value. A refusal must still protect the text.
+priv fn resolve_switches(mut item: DeferredWrite, agent: Agent, profile: ProfileRevision) {
+    if item.edit.follow_switch.is_empty() { return }
+    let plain: Vec<u64> = []
+    for id in item.edit.follow_switch {
+        let .Some(at) = row_at(profile.variables, id) else { continue }
+        if agent.lists.variables[at].sensitive { continue }
+        let .Some(i) = submitted_index(item.edit.variables.ids, id) else { continue }
+        item.edit.lists.variables[i].sensitive = false
+        plain.push(id)
+        if !item.masked_rows.contains(id) { item.masked_rows.push(id) }
+    }
+    if plain.is_empty() { return }
+    let private_ids: Vec<u64> = []
+    for id in item.edit.private_rows {
+        if !plain.contains(id) { private_ids.push(id) }
+    }
+    let edits: Vec<(u64, VariableEdit)> = []
+    for (id, original) in item.edit.variable_edits {
+        let edit = original
+        if plain.contains(id) {
+            edit.fields.value = item.ticket
+            edit.origin = .Inherited
+        }
+        edits.push((id, edit))
+    }
+    item.edit.private_rows = move private_ids
+    item.edit.variable_edits = move edits
 }
 
 // A first value can become private while another visit edits the previously unlocked row.
@@ -194,6 +231,7 @@ priv fn release_write(mut s: Settings, mut out: Vec<Request>, target: str, provi
         }
         let .Some(i) = write_destination(s, s.deferred[at]) else { return }
         let .Some(item) = take_at(mut s.deferred, at) else { return }
+        resolve_switches(mut item, s.servers[i].agent, s.profiles[i])
         if !protect_references(mut s, i, mut item.edit) { continue }
         item.edit = rebase_write(s, i, item.edit)
         let previous = item.visit != s.visit && s.form.target == item.target

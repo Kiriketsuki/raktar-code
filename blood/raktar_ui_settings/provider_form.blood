@@ -11,6 +11,7 @@ priv enum FormAction { Switch, AddArgument, RemoveArgument(u64), AddVariable, Re
 priv struct ProviderForm {
     target: str = "",
     prior_ticket: u64 = NO_WRITE,
+    prior_switches: Vec<u64> = [],
     name: str = "",
     executable: str = "",
     enabled: bool = false,
@@ -96,30 +97,6 @@ priv fn field_value(form: ProviderForm, field: Field) -> str {
     }
 }
 
-// An earlier mask hides the previous text, but the user can choose a new plain value.
-priv fn hidden_preview(s: Settings, row: RowDraft) -> bool {
-    if row.value_changed || row.sensitivity_changed { return false }
-    let .Some(index) = index_of(s, s.form.target) else { return false }
-    for call in s.pending {
-        if call.ticket > s.form.prior_ticket || row.ticket > call.ticket { continue }
-        let .Provider(save) = call.kind else { continue }
-        if !save.private_rows.contains(row.id) { continue }
-        if !current_submission(s.profiles[index], row.id, save.sent_rev, call.ticket) { continue }
-        for queued in s.deferred {
-            if queued.ticket <= call.ticket || queued.edit.held.contains(row.id) { continue }
-            let fields = submitted_edit(queued.edit, row.id).fields
-            if fields.value > call.ticket || fields.sensitive > call.ticket { return false }
-        }
-        return true
-    }
-    false
-}
-
-priv fn editor_text(s: Settings, field: Field) -> str {
-    if field is .Value(i) && !s.variable_sensitive(i) && hidden_preview(s, s.form.variables[i]) { return "" }
-    field_value(s.form, field)
-}
-
 priv fn display_field(s: Settings, field: Field) -> ui.TextField {
     if field == .Search { return s.search.clone() }
     if field is .Value(i) && s.variable_sensitive(i) {
@@ -136,7 +113,7 @@ priv fn display_field(s: Settings, field: Field) -> ui.TextField {
         return display
     }
     if s.form.editing == .Some(field) { return s.form.text.clone() }
-    ui.TextField { value: editor_text(s, field) }
+    ui.TextField { value: field_value(s.form, field) }
 }
 
 priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str) {
@@ -160,7 +137,7 @@ priv fn ProviderForm.apply_value(mut form: ProviderForm, field: Field, text: str
 }
 
 priv fn begin_field(mut s: Settings, field: Field) {
-    let value = editor_text(s, field)
+    let value = field_value(s.form, field)
     s.form.text = ui.TextField { value: move value }
     s.form.editing = .Some(field)
     s.form.input = .Selection

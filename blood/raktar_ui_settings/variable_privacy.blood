@@ -9,11 +9,50 @@ priv struct QuotedReply {
     end: u64,
 }
 
+// Delimiters can surround a whole value. Letters, digits and underscores inside a word cannot.
+priv fn quote_boundary(ch: u32) -> bool {
+    if provider_space(ch) { return true }
+    if ch <= 0x007F {
+        return !((ch >= 0x0041 && ch <= 0x005A) || (ch >= 0x0061 && ch <= 0x007A) ||
+            (ch >= 0x0030 && ch <= 0x0039) || ch == 0x005F)
+    }
+    return ch == 0x00AB || ch == 0x00BB || (ch >= 0x2010 && ch <= 0x2027) ||
+        (ch >= 0x2039 && ch <= 0x203A) || (ch >= 0x3001 && ch <= 0x3002) ||
+        (ch >= 0x3008 && ch <= 0x301F) || (ch >= 0xFF01 && ch <= 0xFF0F) ||
+        (ch >= 0xFF1A && ch <= 0xFF20) || (ch >= 0xFF3B && ch <= 0xFF3D) ||
+        (ch >= 0xFF5B && ch <= 0xFF5E)
+}
+
+priv fn matches_quote(reason: str, start: u64, value: str) -> bool {
+    if value.len() > reason.len() - start { return false }
+    let offset: u64 = 0
+    while offset < value.len() {
+        let letter = std.text.decode_char(value, offset)
+        if std.text.decode_char(reason, start + offset).c != letter.c { return false }
+        offset += letter.len
+    }
+    let end = start + offset
+    end == reason.len() || quote_boundary(std.text.decode_char(reason, end).c)
+}
+
+priv fn quotes_value(reason: str, value: str) -> bool {
+    if value.is_empty() || !reason.contains(value) { return false }
+    let boundary = true
+    let at: u64 = 0
+    while at < reason.len() {
+        if boundary && matches_quote(reason, at, value) { return true }
+        let scalar = std.text.decode_char(reason, at)
+        boundary = quote_boundary(scalar.c)
+        at += scalar.len
+    }
+    false
+}
+
 priv fn quoted_rows(save: ProviderSave, reason: str) -> Vec<u64> {
     let ids: Vec<u64> = []
     for i in 0..save.variables.ids.len() {
         let value = save.lists.variables[i].value
-        if !value.is_empty() && reason.contains(value) { ids.push(save.variables.ids[i]) }
+        if quotes_value(reason, value) { ids.push(save.variables.ids[i]) }
     }
     ids
 }
@@ -142,6 +181,7 @@ priv fn needs_mask(call: Pending, id: u64) -> bool {
 
 // The request outlives the form. Its error must stay safe even if the switch fails or the row disappears.
 priv fn mask_variable(mut s: Settings, id: u64) {
+    mask_confirmed(mut s, id)
     for i in 0..s.pending.len() {
         if needs_mask(s.pending[i], id) { s.pending[i].masked_rows.push(id) }
     }

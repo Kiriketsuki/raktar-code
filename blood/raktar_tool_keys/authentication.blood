@@ -2,7 +2,7 @@ namespace raktar_tool_keys
 
 pub fn CredentialStore.authenticate(
     mut store: CredentialStore, environment_id: str, secret: str, now: ClockReading,
-) -> AuthenticatedCredential fails { AuthError } {
+) -> AuthenticatedCredential needs { Crypto } fails { AuthError } {
     let digest = raktar_crypto.sha256(secret)
     let found: Option<u64> = .None
     // Compare every current digest before returning, regardless of the matching position.

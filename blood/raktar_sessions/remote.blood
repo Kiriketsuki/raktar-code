@@ -36,7 +36,8 @@ priv fn requested_scopes(names: Option<Vec<str>>) -> Option<Vec<raktar_wire.Scop
     }
 }
 
-priv fn open_invitation(state: AccessState, now_seconds: i64, code: str) -> u64 fails { raktar_wire.ErrorPayload } {
+priv fn open_invitation(state: AccessState, now_seconds: i64, code: str) -> u64
+    needs { Crypto } fails { raktar_wire.ErrorPayload } {
     let .Ok(digest) = try raktar_crypto.invitation_digest(code) else {
         fail unauthenticated(raktar_wire.INVALID_INVITATION)
     }
@@ -49,7 +50,7 @@ priv fn open_invitation(state: AccessState, now_seconds: i64, code: str) -> u64 
 
 priv fn start_remote(
     mut changes: Changes, now_seconds: i64, request: RemoteStart, move fresh: FreshSession, order: StartOrder,
-) -> RemoteReply fails { raktar_wire.ErrorPayload } {
+) -> RemoteReply needs { Crypto } fails { raktar_wire.ErrorPayload } {
     let requested = requested_scopes(request.scopes)?
     let .Some(compact) = request.proof else { fail unauthenticated(raktar_wire.PROOF_REQUIRED) }
     let proof = verify(compact, "POST", request.url, .Some(.RemoteSessionStart), now_seconds, .Start)?
@@ -89,7 +90,7 @@ priv fn start_remote(
 pub fn remote_session_start(
     move state: AccessState, now_seconds: i64, request: RemoteStart,
     move fresh: FreshSession, order: StartOrder = .Ordered,
-) -> Decision<RemoteReply> {
+) -> Decision<RemoteReply> needs { Crypto } {
     let changes = Changes { state }
     let reply = try start_remote(mut changes, now_seconds, request, move fresh, order)
     finish(move changes, move reply)

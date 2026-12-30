@@ -19,22 +19,23 @@ pub struct PublicJwk {
 }
 
 // The caller owns the scalar and must wipe it after its last use.
-pub fn generate_key(mut key: [u8; 32]) needs { std.sys.Random } fails { std.os.Errno } {
+pub fn generate_key(mut key: [u8; 32]) needs { std.sys.Random, Crypto } fails { std.os.Errno } {
     errdefer std.mem.volatile_zero_slice(mut key)
     loop {
         let draw = entropy(COORD_BYTES)?
         for i in 0..COORD_BYTES { key[i] = draw[i] }
         std.mem.volatile_zero(mut draw[0..COORD_BYTES])
-        if tls.p256_scalar_valid(key) { break }
+        let status = AwsLc.scalar(key)
+        if status == NATIVE_OK { break }
+        if status != 0 { fail std.os.Errno { code: std.os.EIO } }
         std.mem.volatile_zero_slice(mut key)
     }
 }
 
 // Validation and derivation borrow the same key. The caller must wipe it after its last use.
-pub fn public_jwk(key: [u8; 32]) -> PublicJwk fails { ProofError } {
-    if !tls.p256_scalar_valid(key) { fail .WrongProof }
+pub fn public_jwk(key: [u8; 32]) -> PublicJwk needs { Crypto } fails { ProofError } {
     let point: [u8; 65] = [0; 65]
-    tls.p256_public_into(key, mut point)
+    if AwsLc.derive(key, mut point) != NATIVE_OK { fail .WrongProof }
     PublicJwk {
         crv: CURVE,
         kty: KEY_TYPE,
@@ -43,7 +44,7 @@ pub fn public_jwk(key: [u8; 32]) -> PublicJwk fails { ProofError } {
     }
 }
 
-priv fn decode_point(jwk: PublicJwk) -> [u8; 65] fails { ProofError } {
+priv fn decode_point(jwk: PublicJwk) -> [u8; 65] needs { Crypto } fails { ProofError } {
     if jwk.crv != CURVE || jwk.kty != KEY_TYPE { fail .WrongProof }
     if jwk.x.len() != COORD_CHARS || jwk.y.len() != COORD_CHARS { fail .WrongProof }
     let point: [u8; 65] = [0; 65]
@@ -54,15 +55,15 @@ priv fn decode_point(jwk: PublicJwk) -> [u8; 65] fails { ProofError } {
     let .Ok(y) = try std.enc.base64_decode_into(jwk.y, .UrlNoPad, mut point[Y_OFFSET..POINT_BYTES]) else {
         fail .WrongProof
     }
-    if x != COORD_BYTES || y != COORD_BYTES || !tls.ec_point_valid(.P256, point) { fail .WrongProof }
+    if x != COORD_BYTES || y != COORD_BYTES || AwsLc.point(point) != NATIVE_OK { fail .WrongProof }
     point
 }
 
-priv fn thumbprint(jwk: PublicJwk) -> str {
+priv fn thumbprint(jwk: PublicJwk) -> str needs { Crypto } {
     sha256_base64url(std.json.encode(jwk))
 }
 
-pub fn jwk_thumbprint(jwk: PublicJwk) -> str fails { ProofError } {
+pub fn jwk_thumbprint(jwk: PublicJwk) -> str needs { Crypto } fails { ProofError } {
     let _ = decode_point(jwk)?
     thumbprint(jwk)
 }

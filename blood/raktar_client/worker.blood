@@ -27,7 +27,7 @@ priv linear struct Worker {
 }
 
 priv fn manage_environment(mut client: Supervisor, change: Management)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
         std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
     match change {
         .Reload => client.reload()?,
@@ -47,7 +47,8 @@ priv fn release_worker(move worker: Worker) {
 }
 
 priv fn drive(move worker: Worker)
-    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { raktar_crypto.Crypto,
+        std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         http.HostLookup, std.sys.Fs, raktar_device.SecureBackend } {
     defer release_worker(move worker)
     loop {
@@ -76,13 +77,15 @@ priv fn drive(move worker: Worker)
 
 // SecureBackend belongs to a single thread. Install the platform layer inside its owner.
 priv fn drive_system(move worker: Worker)
-    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { raktar_crypto.Crypto,
+        std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         http.HostLookup, std.sys.Fs, raktar_device.WorkerStorage } {
     provide { raktar_device.SecureBackend.Worker } { drive(move worker) }
 }
 
 pub fn Client.new(move supervisor: Supervisor) -> Client
-    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { raktar_crypto.Crypto,
+        std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         http.HostLookup, std.sys.Fs, raktar_device.WorkerStorage } fails { Failure } {
     let (host, task) = open_client(move supervisor)
     let started = std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, drive_system)

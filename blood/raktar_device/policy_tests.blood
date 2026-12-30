@@ -34,7 +34,7 @@ test "an explicit server visit or absence takes priority over a device time" {
 }
 
 test "card checks keep invitation codes away from local or mismatched environments" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let stored = device().load_environments()?.put_entry(entry("a")?)?
         assert stored.check_card("home", "home", "http://localhost", .None)? is .LocalEnvironment
         assert stored.check_card("home", "a", "https://other.lan", .None)? is .AlreadySaved

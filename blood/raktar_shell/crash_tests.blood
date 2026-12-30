@@ -30,7 +30,8 @@ priv fn received_eof(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
 
 @timeout(secs: 60)
 test "a hard desktop exit releases activation and closes the private server stream" {
-    provide { ActivationHost, std.sys.SystemEnv, std.sys.Random.Live, std.sys.SystemStdio, raktar_host.ProcessHost } {
+    provide { raktar_launch.Crypto,
+        ActivationHost, std.sys.SystemEnv, std.sys.Random.Live, std.sys.SystemStdio, raktar_host.ProcessHost } {
         if std.sys.Env.var(PRIMARY_ROLE) == .Some("true") {
             let input = raktar_host.ControlInput.new()
             let .Message(line) = input.read_within(PEER_WAIT)? else { fail ShellError.Transport }

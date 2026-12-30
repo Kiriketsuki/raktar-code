@@ -18,7 +18,7 @@ priv fn replace_desktop(mut changes: Changes, now_seconds: i64) fails { raktar_w
 }
 
 priv fn start_desktop(mut changes: Changes, now_seconds: i64, move fresh: FreshSession)
-    -> LocalReply fails { raktar_wire.ErrorPayload } {
+    -> LocalReply needs { Crypto } fails { raktar_wire.ErrorPayload } {
     if session_index(changes.state, fresh.id) is .Some(_) { fail internal_error() }
     let end = deadline(now_seconds, SESSION_SECONDS)?
     let token = new_token(changes.state, fresh.id, fresh.token, end)?
@@ -36,7 +36,7 @@ priv fn start_desktop(mut changes: Changes, now_seconds: i64, move fresh: FreshS
 
 pub fn session_start(
     move state: AccessState, now_seconds: i64, secret: str, startup_token: str, move fresh: FreshSession,
-) -> Decision<LocalReply> {
+) -> Decision<LocalReply> needs { Crypto } {
     if !raktar_crypto.verify_startup_token(secret, startup_token, now_seconds) {
         let error = raktar_wire.ErrorPayload { tag: .Unauthenticated, message: "The startup token is invalid." }
         return finish(Changes { state }, .Err(error))
@@ -45,7 +45,8 @@ pub fn session_start(
 }
 
 // The launch owner can verify the token without copying its secret into the writer queue.
-pub fn verified_session_start(move state: AccessState, now_seconds: i64, move fresh: FreshSession) -> Decision<LocalReply> {
+pub fn verified_session_start(move state: AccessState, now_seconds: i64, move fresh: FreshSession) -> Decision<LocalReply>
+    needs { Crypto } {
     let changes = Changes { state }
     let reply = try start_desktop(mut changes, now_seconds, move fresh)
     finish(move changes, move reply)

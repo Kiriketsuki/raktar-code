@@ -13,7 +13,7 @@ priv fn at(ms: i64) -> ClockReading {
     ClockReading { wall_ms: ms, mono_ms: ms.to_u64() }
 }
 
-priv fn issue(mut store: CredentialStore) -> str needs { std.sys.Random } fails { IssueError } {
+priv fn issue(mut store: CredentialStore) -> str needs { Crypto, std.sys.Random } fails { IssueError } {
     let issued = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0))?
     move issued.credential_id
 }
@@ -55,7 +55,7 @@ priv layer FailedSecret: std.sys.Random {
 }
 
 test "issue binds one UUID to the caller and stores the digest of the encoded secret" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let now = ClockReading { wall_ms: -50, mono_ms: 71 }
@@ -75,7 +75,7 @@ test "issue binds one UUID to the caller and stores the digest of the encoded se
 }
 
 test "invalid bindings and holders leave the live credential untouched" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
@@ -92,27 +92,29 @@ test "invalid bindings and holders leave the live credential untouched" {
 }
 
 test "a matching worker reuses the secret across process restarts without renewing idle time" {
-    let store = CredentialStore.new()
-    defer store.close()
-    provide { std.sys.Random.Live } {
-        let id = issue(mut store)?
-        assert store.attach_worker(THREAD, id, "same", at(0))
-        let secret = request_secret(mut store, id, at(0))?
-        defer std.text.zeroize(mut secret)
-        provide { NoEntropy } {
-            let reuse = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(HOUR), .Worker("same"))?
-            assert reuse.reused && reuse.credential_id == id
+    provide { Crypto } {
+        let store = CredentialStore.new()
+        defer store.close()
+        provide { std.sys.Random.Live } {
+            let id = issue(mut store)?
+            assert store.attach_worker(THREAD, id, "same", at(0))
+            let secret = request_secret(mut store, id, at(0))?
+            defer std.text.zeroize(mut secret)
+            provide { NoEntropy } {
+                let reuse = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(HOUR), .Worker("same"))?
+                assert reuse.reused && reuse.credential_id == id
+            }
+            let .Some(entry) = store.injection_secret(id, at(HOUR)) else { fail FixtureError.NoSecret }
+            assert raktar_crypto.ct_eq_fixed(entry.expose(), secret)
+            assert snapshot(mut store, id, at(HOUR))?.last_live == at(0)
+            assert store.release_worker(THREAD, id, "same")
+            assert store.state(id, at(HOUR)) is .None
         }
-        let .Some(entry) = store.injection_secret(id, at(HOUR)) else { fail FixtureError.NoSecret }
-        assert raktar_crypto.ct_eq_fixed(entry.expose(), secret)
-        assert snapshot(mut store, id, at(HOUR))?.last_live == at(0)
-        assert store.release_worker(THREAD, id, "same")
-        assert store.state(id, at(HOUR)) is .None
     }
 }
 
 test "a new provider or environment replaces the credential and removes the old leases" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let first = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0), .Worker("old"))?
@@ -133,7 +135,7 @@ test "a new provider or environment replaces the credential and removes the old 
 }
 
 test "a worker opening after idle expiry gets a fresh credential" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
@@ -148,7 +150,7 @@ test "a worker opening after idle expiry gets a fresh credential" {
 }
 
 test "a live or expired credential reserves its UUID across threads and during replacement" {
-    provide { RepeatedDraw } {
+    provide { Crypto, RepeatedDraw } {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
@@ -162,50 +164,56 @@ test "a live or expired credential reserves its UUID across threads and during r
 }
 
 test "entropy failure prevents issuance and leaves no old provider credential after a switch" {
-    let store = CredentialStore.new()
-    defer store.close()
-    provide { NoEntropy } {
-        assert (try issue(mut store)) is .Err(.EntropyUnavailable)
-        assert store.revoke_thread(THREAD) is .None
-    }
-    provide { std.sys.Random.Live } {
-        let id = issue(mut store)?
+    provide { Crypto } {
+        let store = CredentialStore.new()
+        defer store.close()
         provide { NoEntropy } {
-            assert (try store.issue_or_reuse(ENV, THREAD, "next", at(1))) is .Err(.EntropyUnavailable)
+            assert (try issue(mut store)) is .Err(.EntropyUnavailable)
+            assert store.revoke_thread(THREAD) is .None
         }
-        assert store.state(id, at(1)) is .None
-        assert store.injection_secret(id, at(1)) is .None
+        provide { std.sys.Random.Live } {
+            let id = issue(mut store)?
+            provide { NoEntropy } {
+                assert (try store.issue_or_reuse(ENV, THREAD, "next", at(1))) is .Err(.EntropyUnavailable)
+            }
+            assert store.state(id, at(1)) is .None
+            assert store.injection_secret(id, at(1)) is .None
+        }
     }
 }
 
 test "a fresh UUID cannot reuse a live or expired secret even during replacement" {
-    let store = CredentialStore.new()
-    defer store.close()
-    provide { RepeatedDraw } {
-        let id = issue(mut store)?
-        provide { RepeatedSecret } {
-            assert (try store.issue_or_reuse(ENV, "second", PROVIDER, at(1))) is .Err(.DuplicateCredential)
-            assert store.state(id, at(DAY)) is .Some(.Expired)
-            assert (try store.issue_or_reuse(ENV, "second", PROVIDER, at(DAY))) is .Err(.DuplicateCredential)
-            assert (try store.start_turn(id, true, at(DAY))) is .Err(.DuplicateCredential)
+    provide { Crypto } {
+        let store = CredentialStore.new()
+        defer store.close()
+        provide { RepeatedDraw } {
+            let id = issue(mut store)?
+            provide { RepeatedSecret } {
+                assert (try store.issue_or_reuse(ENV, "second", PROVIDER, at(1))) is .Err(.DuplicateCredential)
+                assert store.state(id, at(DAY)) is .Some(.Expired)
+                assert (try store.issue_or_reuse(ENV, "second", PROVIDER, at(DAY))) is .Err(.DuplicateCredential)
+                assert (try store.start_turn(id, true, at(DAY))) is .Err(.DuplicateCredential)
+            }
+            assert store.state(id, at(DAY)) is .None
+            assert store.revoke_thread("second") is .None
         }
-        assert store.state(id, at(DAY)) is .None
-        assert store.revoke_thread("second") is .None
     }
 }
 
 test "a failed secret draw during reactivation leaves no replacement or old lease" {
-    let store = CredentialStore.new()
-    defer store.close()
-    provide { RepeatedDraw } {
-        let id = issue(mut store)?
-        assert store.attach_worker(THREAD, id, "worker", at(0))
-        provide { FailedSecret } {
-            assert (try store.start_turn(id, true, at(DAY))) is .Err(.EntropyUnavailable)
+    provide { Crypto } {
+        let store = CredentialStore.new()
+        defer store.close()
+        provide { RepeatedDraw } {
+            let id = issue(mut store)?
+            assert store.attach_worker(THREAD, id, "worker", at(0))
+            provide { FailedSecret } {
+                assert (try store.start_turn(id, true, at(DAY))) is .Err(.EntropyUnavailable)
+            }
+            assert store.state(id, at(DAY)) is .None
+            assert store.injection_secret(id, at(DAY)) is .None
+            assert !store.release_worker(THREAD, id, "worker")
+            assert store.revoke_thread(THREAD) is .None
         }
-        assert store.state(id, at(DAY)) is .None
-        assert store.injection_secret(id, at(DAY)) is .None
-        assert !store.release_worker(THREAD, id, "worker")
-        assert store.revoke_thread(THREAD) is .None
     }
 }

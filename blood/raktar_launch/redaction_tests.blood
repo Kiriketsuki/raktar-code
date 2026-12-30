@@ -7,19 +7,21 @@ priv fn check_redacted(text: str, secret: str, token: str) {
 }
 
 test "diagnostics omit both credentials even when a path repeats their values" {
-    let secret = StartupSecret { value: "fixture-secret" }
-    let signed = signed_launch(secret, "/home/test", "localhost", 28173, NOW)?
-    let token = signed.startup_token.expose().to_owned()
-    let path = "/fixture-secret/$token"
-    let local = LocalLaunchMessage { home_path: path, ..signed }
-    check_redacted(std.text.show(local.startup_secret), secret.value, token)
-    check_redacted(std.text.show(local.startup_token), secret.value, token)
-    check_redacted(std.text.show(local), secret.value, token)
-    let message = LaunchMessage.LocalLaunch(local)
-    check_redacted(std.text.show(message), secret.value, token)
-    let encoded = encode_launch(message)?
-    assert encoded.contains(secret.value) && encoded.contains(token)
-    check_redacted(std.text.show(decode_launch(encoded)?), secret.value, token)
+    provide { Crypto } {
+        let secret = StartupSecret { value: "fixture-secret" }
+        let signed = signed_launch(secret, "/home/test", "localhost", 28173, NOW)?
+        let token = signed.startup_token.expose().to_owned()
+        let path = "/fixture-secret/$token"
+        let local = LocalLaunchMessage { home_path: path, ..signed }
+        check_redacted(std.text.show(local.startup_secret), secret.value, token)
+        check_redacted(std.text.show(local.startup_token), secret.value, token)
+        check_redacted(std.text.show(local), secret.value, token)
+        let message = LaunchMessage.LocalLaunch(local)
+        check_redacted(std.text.show(message), secret.value, token)
+        let encoded = encode_launch(message)?
+        assert encoded.contains(secret.value) && encoded.contains(token)
+        check_redacted(std.text.show(decode_launch(encoded)?), secret.value, token)
+    }
 }
 
 test "errors never include input, even if the kind or bind host contains credentials" {
@@ -37,7 +39,7 @@ test "all private stream errors have a fixed safe description" {
     for error in [
         LaunchError.StreamClosed, .InvalidLine, .LineTooLong, .InvalidJson, .InvalidMessage,
         .InvalidHomePath, .InvalidBindHost, .InvalidPort, .EmptySecret, .EmptyToken, .InvalidStep,
-        .InvalidReadiness, .EntropyUnavailable,
+        .InvalidReadiness, .EntropyUnavailable, .SigningFailed,
     ] {
         check_redacted(std.text.show(error), "fixture-secret", "fixture-token")
     }

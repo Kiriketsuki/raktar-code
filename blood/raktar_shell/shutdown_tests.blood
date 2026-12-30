@@ -27,7 +27,8 @@ priv fn slow_peer(home: str) -> ServerConfig {
 }
 
 test "the shell sends stop and forces an unresponsive peer down at the quit deadline" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+    provide { raktar_launch.Crypto,
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
         std.sys.Net.Live, raktar_host.ProcessHost } {
         let home = std.test.TempDir.with_prefix("shell-force")?
         defer home.close_quiet()
@@ -48,7 +49,8 @@ test "the shell sends stop and forces an unresponsive peer down at the quit dead
 }
 
 test "loss of the private writer reaches a live child as EOF without a stop command" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
+    provide { raktar_launch.Crypto,
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live,
         std.sys.Net.Live, raktar_host.ProcessHost } {
         let home = std.test.TempDir.with_prefix("shell-parent-loss")?
         defer home.close_quiet()

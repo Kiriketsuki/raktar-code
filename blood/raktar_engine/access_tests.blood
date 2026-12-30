@@ -26,7 +26,7 @@ priv fn local_request(seed: u8) -> AccessRequest fails { EngineError } {
 }
 
 priv fn local(mut writer: Engine, mut log: Trace, seed: u8 = 1)
-    -> raktar_sessions.Credentials fails { EngineError } {
+    -> raktar_sessions.Credentials needs { raktar_sessions.Crypto } fails { EngineError } {
     let request = local_request(seed)?
     let .Local(reply) = writer.apply_access("local-$seed", NOW_MS, move request, mut log)? else {
         fail EngineError.InvalidRecord
@@ -35,7 +35,7 @@ priv fn local(mut writer: Engine, mut log: Trace, seed: u8 = 1)
 }
 
 priv fn invite(mut writer: Engine, caller: raktar_sessions.Credentials, mut log: Trace, seed: u8 = 5)
-    -> raktar_sessions.InvitationReply fails { EngineError } {
+    -> raktar_sessions.InvitationReply needs { raktar_sessions.Crypto } fails { EngineError } {
     let fresh = provide { Draw(seed) } {
         try { raktar_sessions.FreshInvitation.generate()? } catch { _ => fail EngineError.InvalidRequest }
     }
@@ -55,7 +55,7 @@ priv fn join_request(code: str, seed: u8 = 2, order: raktar_sessions.StartOrder 
 }
 
 priv fn joined(mut writer: Engine, manager: raktar_sessions.Credentials, mut log: Trace)
-    -> raktar_sessions.Credentials fails { EngineError } {
+    -> raktar_sessions.Credentials needs { raktar_sessions.Crypto } fails { EngineError } {
     let invitation = invite(mut writer, manager, mut log)?
     let request = join_request(invitation.invitation_code)?
     let .Remote(reply) = writer.apply_access("join", NOW_MS, move request, mut log)? else {
@@ -65,7 +65,7 @@ priv fn joined(mut writer: Engine, manager: raktar_sessions.Credentials, mut log
 }
 
 priv fn issue_pass(mut writer: Engine, caller: raktar_sessions.Credentials, mut log: Trace)
-    -> raktar_sessions.SocketRequest fails { EngineError } {
+    -> raktar_sessions.SocketRequest needs { raktar_sessions.Crypto } fails { EngineError } {
     let request = AccessRequest.Pass(caller.clone(), fresh_token(3)?)
     let .Pass(reply) = writer.apply_access("pass", NOW_MS, move request, mut log)? else {
         fail EngineError.InvalidRecord

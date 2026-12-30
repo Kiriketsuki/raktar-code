@@ -19,7 +19,7 @@ test "22 B84 hide a queued message by its message id until its run leaves the qu
 }
 
 test "22 E13 reject duplicate call targets and argument objects before dispatch" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?
@@ -37,7 +37,7 @@ test "22 E13 reject duplicate call targets and argument objects before dispatch"
 }
 
 test "22 B11 an unknown stateful notification with positional parameters has no reply body" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?
@@ -53,7 +53,7 @@ test "22 B11 an unknown stateful notification with positional parameters has no 
 }
 
 test "22 B6 explicit invalid metadata and an extra session cannot reach a stateless call" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?

@@ -1,13 +1,14 @@
 namespace raktar_client
 
 priv fn remote(id: str = "east") -> Supervisor
-    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure, raktar_device.DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure, raktar_device.DeviceError } {
     let entry = saved(machine(id), "web", BASE)?
     stored(entry)?
     Supervisor.remote(device(), entry)?
 }
 
-priv fn live_remote() -> Supervisor needs { std.sys.Fs, raktar_device.SecureBackend, std.sys.Random }
+priv fn live_remote() -> Supervisor
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend, std.sys.Random }
     fails { Failure, raktar_device.DeviceError } {
     let client = remote()?
     let card = http_job(mut client, at(0))?
@@ -20,7 +21,7 @@ priv fn live_remote() -> Supervisor needs { std.sys.Fs, raktar_device.SecureBack
 }
 
 test "a waiting remote leaves another environment free to finish login" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let first = remote("pending")?
         let pending = http_job(mut first, at(0))?
         let second = live_remote()?
@@ -33,7 +34,8 @@ test "a waiting remote leaves another environment free to finish login" {
 }
 
 test "unavailable secure storage blocks a saved remote before any probe and leaves the local card available" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Unavailable, std.sys.Random.Live } {
+    provide { raktar_crypto.Crypto,
+        std.sys.MemFs, raktar_device.SecureBackend.Unavailable, std.sys.Random.Live } {
         let client = Supervisor.remote(device(), routes()?)?
         assert next_action(mut client, at(1))?.is_none()
         assert client.state == .Failed && client.reason == .Some(.Storage)
@@ -43,7 +45,7 @@ test "unavailable secure storage blocks a saved remote before any probe and leav
 }
 
 test "an unauthenticated own read can renew once and cannot loop" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = remote()?
         let card = http_job(mut client, at(0))?
         reply(mut client, card, PROFILE, at(1))?
@@ -64,7 +66,7 @@ test "an unauthenticated own read can renew once and cannot loop" {
 }
 
 test "a late refusal waits for the new scopes before it repeats a command" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let ticket = client.submit(send_input(), at(5))?
         let send = http_job(mut client, at(5))?
@@ -81,7 +83,7 @@ test "a late refusal waits for the new scopes before it repeats a command" {
 }
 
 test "every probe starts together and the client uses the checked winning card without a second GET" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let entry = routes()?
         stored(entry)?
         let client = Supervisor.remote(device(), entry)?
@@ -109,7 +111,7 @@ test "every probe starts together and the client uses the checked winning card w
 }
 
 test "a mismatched first remote snapshot cannot update the name reports or route" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = remote()?
         let before = device().load_environments()?.entries[0].clone()
         let card = http_job(mut client, at(0))?
@@ -123,7 +125,7 @@ test "a mismatched first remote snapshot cannot update the name reports or route
 }
 
 test "a checked remote saves reports and its last route and renews sixty seconds early" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = remote()?
         let card = http_job(mut client, at(0))?
         reply(mut client, card, PROFILE, at(1))?
@@ -155,7 +157,7 @@ test "a checked remote saves reports and its last route and renews sixty seconds
 }
 
 test "temporary renewal failure keeps the old token and changes the retry delay at expiry" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let first = http_job(mut client, at(100, 3550))?
         failed_job(mut client, first.id, .Network, at(110, 3551))
@@ -172,7 +174,7 @@ test "temporary renewal failure keeps the old token and changes the retry delay 
 }
 
 test "a terminal renewal refusal keeps the live socket then blocks the same token on reconnect" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let renew = http_job(mut client, at(10, 3540))?
         refuse(mut client, renew, .Unauthenticated, "revoked-access", at(11, 3540))?
@@ -188,7 +190,7 @@ test "a terminal renewal refusal keeps the live socket then blocks the same toke
 }
 
 test "a proof refusal never falls back to bearer or renewal" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for reason in ["proof-time-window", "wrong-proof", "proof-replayed", "proof-required"] {
             let client = remote()?
             let card = http_job(mut client, at(0))?

@@ -1,13 +1,15 @@
 namespace raktar_tool_keys
 
 test "Bearer matches an ASCII scheme without changing the presented text" {
-    for scheme in ["Bearer", "bearer", "BEARER", "bEaReR"] {
-        let header = "${scheme} AbC_-09"
-        let parsed = parse_bearer_header(header)
-        assert parsed is .Presented(value) && raktar_crypto.ct_eq_fixed(value, "AbC_-09")
+    provide { Crypto } {
+        for scheme in ["Bearer", "bearer", "BEARER", "bEaReR"] {
+            let header = "${scheme} AbC_-09"
+            let parsed = parse_bearer_header(header)
+            assert parsed is .Presented(value) && raktar_crypto.ct_eq_fixed(value, "AbC_-09")
+        }
+        assert parse_bearer_header("Bearer unknown") is .Presented(_)
+        assert parse_bearer_header("Bearer a.b~c+/==") is .Presented(_)
     }
-    assert parse_bearer_header("Bearer unknown") is .Presented(_)
-    assert parse_bearer_header("Bearer a.b~c+/==") is .Presented(_)
 }
 
 test "missing empty and malformed headers have no presented value" {
@@ -24,7 +26,7 @@ test "missing empty and malformed headers have no presented value" {
 }
 
 test "multiple ASCII spaces after the scheme preserve a valid credential" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
@@ -40,7 +42,7 @@ test "multiple ASCII spaces after the scheme preserve a valid credential" {
 }
 
 test "multiple ASCII spaces before a wrong token still present it for authentication" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
@@ -52,7 +54,7 @@ test "multiple ASCII spaces before a wrong token still present it for authentica
 }
 
 test "a successful request renews only its own record before the tool runs" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
@@ -74,7 +76,7 @@ test "a successful request renews only its own record before the tool runs" {
 }
 
 test "unknown and wrong environment requests do not renew a credential" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
@@ -95,7 +97,7 @@ test "unknown and wrong environment requests do not renew a credential" {
 }
 
 test "one changed letter fails authentication and the original case succeeds" {
-    provide { RepeatedDraw } {
+    provide { Crypto, RepeatedDraw } {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
@@ -119,7 +121,7 @@ test "one changed letter fails authentication and the original case succeeds" {
 }
 
 test "expired and revoked requests stay invalid even after a clock rollback" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let id = issue(mut store)?
@@ -135,7 +137,7 @@ test "expired and revoked requests stay invalid even after a clock rollback" {
 }
 
 test "formatting never shows an injection secret or a presented value" {
-    provide { std.sys.Random.Live } {
+    provide { Crypto, std.sys.Random.Live } {
         let store = CredentialStore.new()
         defer store.close()
         let key = store.issue_or_reuse(ENV, THREAD, PROVIDER, at(0))?

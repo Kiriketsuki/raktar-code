@@ -1,7 +1,7 @@
 namespace raktar_device
 
 test "route edits enablement pins and display names persist together" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let initial = device().load_environments()?.put_entry(entry("a")?)?
         let token = sample_token("remote", TokenOrigin { route_class: .Public, is_https: true })
         let added = initial.add_route("a", "second", "https://host.org", token)?
@@ -25,7 +25,7 @@ test "route edits enablement pins and display names persist together" {
 }
 
 test "removing the last route clears only the selected environment files" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let initial = device().load_environments()?.put_entry(entry("a")?)?
         let stored = initial.put_entry(entry("b")?)?
         for id in ["a", "b"] {
@@ -51,7 +51,7 @@ test "removing the last route clears only the selected environment files" {
 }
 
 test "a failed removal keeps drafts and cache for a retry" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let saved = device().load_environments()?.put_entry(entry("a")?)?
         device().save_draft(draft("a"))?
         device().cache().save("a", "keep")?
@@ -65,7 +65,7 @@ test "a failed removal keeps drafts and cache for a retry" {
 }
 
 test "a local identity change removes views and drafts without a secure backend" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         device().save_draft(draft("a"))?
         device().cache().save("a", "old")?
         device().clear_environment_data("a")?

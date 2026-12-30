@@ -108,7 +108,7 @@ priv fn end_session(mut book: Sessions, headers: Vec<Header>, owner: str) -> Res
 priv fn authenticated_request(
     mut endpoint: Endpoint, request: Request, move caller: raktar_tool_keys.AuthenticatedCredential,
     fresh_id: str, move guard: raktar_tool_keys.CredentialFilter,
-) -> Action {
+) -> Action needs { raktar_tool_keys.Crypto } {
     let version = field_value(request.headers, "MCP-Protocol-Version")
     if version == STATELESS && unknown_notification(request.body) { return .Reply(Response { status: 202 }) }
     if request.method == "DELETE" {
@@ -133,7 +133,7 @@ priv fn authenticated_request(
 pub fn Endpoint.handle(
     mut endpoint: Endpoint, mut keys: raktar_tool_keys.CredentialStore, request: Request,
     environment_id: str, now: raktar_tool_keys.ClockReading, fresh_session_id: str = "",
-) -> Action {
+) -> Action needs { raktar_tool_keys.Crypto } {
     if request.path != ENDPOINT_PATH { return .Reply(Response { status: 404 }) }
     let headers = request.headers
     if field_count(headers, "Origin") != 0 { return .Reply(Response { status: 403 }) }

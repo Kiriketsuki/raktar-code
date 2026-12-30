@@ -2,6 +2,7 @@ namespace raktar_shell
 
 // The app wires one desktop bundle without importing the host or native services.
 pub bundle ShellHost = {
+    raktar_launch.Crypto,
     ActivationHost, std.sys.SystemEnv, std.sys.Random.Live, raktar_host.ProcessHost,
     InterfaceHost, PreferenceHost, DesktopHost, WindowWin, Xcb, ui.WindowHost,
 }
@@ -28,6 +29,7 @@ pub fn startup_error(error: ShellError, home: str) -> StartupReason needs { std.
         .NoPort => "No free port is available for the local server.",
         .ProbeFailed => "The app could not check the server port.",
         .InvalidPath => "The app could not find a valid startup path.",
+        .SigningFailed => "The app could not sign the local startup token.",
         .Preference => "The app could not read the saved exposure mode.",
         .ExposureUnavailable => "This version supports local access only.",
         .Display => "The app could not open the main display.",
@@ -62,7 +64,7 @@ priv fn record_event(mut writer: LogSink, event: ShellEvent, binding: raktar_add
 }
 
 pub fn LocalServer.launch(mut server: LocalServer, mut writer: LogSink) -> ShellEvent
-    needs { std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
+    needs { raktar_launch.Crypto, std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
     fails { ShellError } {
     // If enumeration fails, treat every external interface as unavailable for this launch.
     let interfaces: Vec<raktar_addresses.Interface> = []
@@ -73,7 +75,7 @@ pub fn LocalServer.launch(mut server: LocalServer, mut writer: LogSink) -> Shell
 }
 
 pub fn LocalServer.advance(mut server: LocalServer, mut writer: LogSink) -> ShellEvent
-    needs { std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
+    needs { raktar_launch.Crypto, std.sys.Fs, std.sys.Net, raktar_host.ProcessHost, std.sys.Clock, InterfaceHost }
     fails { ShellError } {
     let event = server.poll(mut writer)?
     if event is .Rescan { return server.launch(mut writer)? }

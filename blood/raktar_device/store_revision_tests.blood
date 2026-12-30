@@ -17,7 +17,7 @@ priv layer InvalidEntryJson: SecureBackend needs { SecureBackend } {
 }
 
 priv fn check_unchanged_store(expected: EnvironmentStore, before: [u8])
-    needs { std.sys.Fs, SecureBackend } fails { DeviceError, std.sys.IoError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, SecureBackend } fails { DeviceError, std.sys.IoError } {
     assert file_equals(environment_path(), before)?
     assert !std.sys.Fs.exists("/state/environments.bin.bak.1")?
     assert !std.sys.Fs.exists("/state/environments.bin.pending")?
@@ -26,7 +26,7 @@ priv fn check_unchanged_store(expected: EnvironmentStore, before: [u8])
 }
 
 test "a stale ready save cannot drop a concurrent entry when only decryption fails" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let first = device().load_environments()?.put_entry(entry("a")?)?
         let latest = device().load_environments()?.put_entry(entry("b")?)?
         device().cache().save("b", "view")?
@@ -48,7 +48,7 @@ test "a stale ready save cannot drop a concurrent entry when only decryption fai
 }
 
 test "a stale empty save cannot replace a first entry when only decryption fails" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let empty = device().load_environments()?
         let saved = removal_fixture()?
         let before = std.sys.Fs.read(environment_path())?
@@ -62,7 +62,7 @@ test "a stale empty save cannot replace a first entry when only decryption fails
 }
 
 test "a ready save cannot repair unchanged bytes after a decryption failure" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let saved = removal_fixture()?
         let before = std.sys.Fs.read(environment_path())?
         provide { FailUnprotect } {
@@ -75,7 +75,7 @@ test "a ready save cannot repair unchanged bytes after a decryption failure" {
 }
 
 test "a parse error on unchanged bytes cannot turn a ready save into a repair" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let saved = removal_fixture()?
         let before = std.sys.Fs.read(environment_path())?
         provide { InvalidEntryJson } {
@@ -87,7 +87,7 @@ test "a parse error on unchanged bytes cannot turn a ready save into a repair" {
 }
 
 test "normal saves reject a missing revision or an unreadable file at the same path" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let empty = device().load_environments()?
         let saved = empty.put_entry(entry("a")?)?
         std.sys.Fs.remove(environment_path())?
@@ -103,7 +103,7 @@ test "normal saves reject a missing revision or an unreadable file at the same p
 }
 
 test "each successful save returns the revision for the next change" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let first = device().load_environments()?.put_entry(entry("a")?)?
         let second = first.put_entry(entry("b")?)?
         let third = second.set_enabled("a", false)?

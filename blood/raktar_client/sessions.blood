@@ -28,7 +28,7 @@ priv fn request_own(mut client: Supervisor, now: Time) fails { Failure } {
     queue_job(mut client, move job, now)
 }
 
-priv fn should_renew(client: Supervisor, now: Time) -> bool {
+priv fn should_renew(client: Supervisor, now: Time) -> bool needs { raktar_crypto.Crypto } {
     if client.entry.is_none() || has_job(client, .Renew) || denied_token(client).is_some() { return false }
     let .Some(token) = client.token else { return false }
     if client.renew_at is .Some(due) { return now.ms >= due }
@@ -59,7 +59,7 @@ priv fn set_token(mut client: Supervisor, move token: Token) fails { Failure } {
 }
 
 priv fn renew_token(mut client: Supervisor, payload: str, now: Time)
-    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let token = decode_token(payload, true, now.seconds)?
     let .Some(active) = client.active.clone() else { fail .NoCredential }
     let entry = save_renewal(client.store, active, token)?
@@ -120,7 +120,7 @@ priv fn accept_own(mut client: Supervisor, payload: str, now: Time) fails { Fail
     replay_calls(mut client, resend, now)
 }
 
-priv fn retry_authorized(mut client: Supervisor, job: Job, now: Time) -> bool {
+priv fn retry_authorized(mut client: Supervisor, job: Job, now: Time) -> bool needs { raktar_crypto.Crypto } {
     if client.entry.is_none() || job.renewed || denied_token(client).is_some() { return false }
     let again = job.clone()
     again.renewed = true
@@ -137,7 +137,7 @@ priv fn retry_authorized(mut client: Supervisor, job: Job, now: Time) -> bool {
     true
 }
 
-priv fn renewal_failed(mut client: Supervisor, error: Refusal, now: Time) {
+priv fn renewal_failed(mut client: Supervisor, error: Refusal, now: Time) needs { raktar_crypto.Crypto } {
     let held = move client.waiting
     client.waiting = []
     for job in held { finish(mut client, job, .Failed(error.clone())) }
@@ -167,7 +167,7 @@ priv fn renewal_failed(mut client: Supervisor, error: Refusal, now: Time) {
     if client.stage != .Online { failed_route(mut client, reason, now) }
 }
 
-priv fn own_failed(mut client: Supervisor, error: Refusal, now: Time) {
+priv fn own_failed(mut client: Supervisor, error: Refusal, now: Time) needs { raktar_crypto.Crypto } {
     if error.reason == .Timeout {
         client.own_timeout = std.num.min(client.own_timeout * 2, MAX_OWN_MS)
         if (try request_own(mut client, now)) is .Err(reason) { failed_route(mut client, reason, now) }

@@ -131,7 +131,7 @@ test "restarting a recovered run asks for the position of its retained start" {
 }
 
 priv fn restore_notices(count: u64, fresh: bool, edited: bool)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
     fails { Failure, raktar_messages.CodecError, raktar_wire.ErrorPayload } {
     let replacement = queued_page()?
     replacement.projection.runs = [removed_run()]
@@ -178,7 +178,7 @@ priv fn restore_notices(count: u64, fresh: bool, edited: bool)
 }
 
 test "removing a recovered run restores conversation notices on existing and fresh subscriptions" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for count in 1..=2 {
             for fresh in [false, true] {
                 for edited in [false, true] { restore_notices(count, fresh, edited)? }

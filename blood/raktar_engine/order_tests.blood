@@ -1,7 +1,7 @@
 namespace raktar_engine
 
 priv fn overlapping(root: str, start_first: bool, authorized: bool)
-    needs { std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
+    needs { raktar_sessions.Crypto, std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
     let log = Trace {}
     let writer = open(boot(root), mut log)?
     defer writer.close(mut log)?
@@ -233,7 +233,7 @@ priv fn access_read(caller: raktar_sessions.Credentials, own: bool) -> AccessReq
 
 priv fn read_between(
     mut writer: Engine, manager: raktar_sessions.Credentials, read: AccessRequest, start_first: bool, mut log: Trace,
-) needs { Storage } fails { EngineError } {
+) needs { raktar_sessions.Crypto, Storage } fails { EngineError } {
     let invitation = invite(mut writer, manager, mut log, 6)?
     let join = join_request(invitation.invitation_code)?
     let start = Submission { ticket: 1, request: .Access("join", NOW_MS, join) }
@@ -251,7 +251,7 @@ priv fn read_between(
 }
 
 priv fn check_local_read(root: str, start_first: bool, own: bool)
-    needs { std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
+    needs { raktar_sessions.Crypto, std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
     let log = Trace {}
     let writer = open(boot(root), mut log)?
     defer writer.close(mut log)?
@@ -271,7 +271,7 @@ priv fn check_local_read(root: str, start_first: bool, own: bool)
 }
 
 priv fn remote_reader(mut writer: Engine, manager: raktar_sessions.Credentials, mut log: Trace)
-    -> raktar_sessions.Credentials fails { EngineError } {
+    -> raktar_sessions.Credentials needs { raktar_sessions.Crypto } fails { EngineError } {
     let invitation = invite(mut writer, manager, mut log)?
     let input = raktar_sessions.RemoteStart {
         invitation_code: invitation.invitation_code, proof: .Some(reader_start_proof()), url: JOIN_URL,
@@ -284,7 +284,7 @@ priv fn remote_reader(mut writer: Engine, manager: raktar_sessions.Credentials, 
 }
 
 priv fn check_remote_read(root: str, start_first: bool, own: bool)
-    needs { std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
+    needs { raktar_sessions.Crypto, std.sys.Clock, std.sys.Threads, Storage } fails { EngineError } {
     let log = Trace {}
     let writer = open(boot(root), mut log)?
     defer writer.close(mut log)?

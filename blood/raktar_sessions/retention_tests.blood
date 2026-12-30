@@ -1,98 +1,106 @@
 namespace raktar_sessions
 
 test "renewal rejects a proof through its last second and reclaims the previous day at expiry" {
-    let issued = remote_pass()?
-    let _ = issued.reply?
-    let end = NOW + 86_400
-    let request = signed_request(token_draw("remote").value, 1, RENEW, "issue", end - 1)?
-    let early = session_renewal(move issued.state, end - 1, request, .None, token_draw("early"))
-    assert denied(early, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
-    assert early.state.proofs.len() == 2
-    let next = session_renewal(move early.state, end, request, .None, token_draw("next"))
-    let _ = next.reply?
-    assert next.state.proofs.len() == 1 && next.state.passes.is_empty()
-    assert next.state.proofs.lookup(raktar_crypto.sha256_base64url("issue")) == .Some(end)
-    let again = session_renewal(move next.state, end, request, .None, token_draw("again"))
-    assert denied(again, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    provide { Crypto } {
+        let issued = remote_pass()?
+        let _ = issued.reply?
+        let end = NOW + 86_400
+        let request = signed_request(token_draw("remote").value, 1, RENEW, "issue", end - 1)?
+        let early = session_renewal(move issued.state, end - 1, request, .None, token_draw("early"))
+        assert denied(early, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+        assert early.state.proofs.len() == 2
+        let next = session_renewal(move early.state, end, request, .None, token_draw("next"))
+        let _ = next.reply?
+        assert next.state.proofs.len() == 1 && next.state.passes.is_empty()
+        assert next.state.proofs.lookup(raktar_crypto.sha256_base64url("issue")) == .Some(end)
+        let again = session_renewal(move next.state, end, request, .None, token_draw("again"))
+        assert denied(again, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    }
 }
 
 test "an equal or earlier clock keeps the proof of a later call" {
-    let started = remote()?
-    let token = started.reply?.session_token
-    let state = started.state
-    for now in [NOW, NOW - 1] {
-        let fresh = signed_request(token, 1, COMMANDS, "call-$now", now)?
-        let call = authenticate(move state, now, fresh, "POST", .None)
-        let _ = call.reply?
-        let repeated = signed_request(token, 1, COMMANDS, "start-remote", now)?
-        let replay = authenticate(move call.state, now, repeated, "POST", .None)
-        assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
-        state = replay.state
+    provide { Crypto } {
+        let started = remote()?
+        let token = started.reply?.session_token
+        let state = started.state
+        for now in [NOW, NOW - 1] {
+            let fresh = signed_request(token, 1, COMMANDS, "call-$now", now)?
+            let call = authenticate(move state, now, fresh, "POST", .None)
+            let _ = call.reply?
+            let repeated = signed_request(token, 1, COMMANDS, "start-remote", now)?
+            let replay = authenticate(move call.state, now, repeated, "POST", .None)
+            assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+            state = replay.state
+        }
+        assert state.proofs.len() == 3
     }
-    assert state.proofs.len() == 3
 }
 
 test "a scope refusal spends its proof and removes an expired pass and proof" {
-    let started = remote()?
-    started.state.sessions[1].scopes = [.StateRead]
-    let end = NOW + 86_400
-    let at = end - 300
-    let renew = signed_request(started.reply?.session_token, 1, RENEW, "renew", at)?
-    let renewed = session_renewal(move started.state, at, renew, .None, token_draw("next"))
-    let token = renewed.reply?.session_token
-    let issue = signed_request(token, 1, PASS, "pass", at)?
-    let issued = connection_pass(move renewed.state, at, issue, token_draw("pass"))
-    assert issued.reply?.expires_at == end && issued.state.proofs.len() == 3
-    let request = signed_request(token, 1, COMMANDS, "denied", end)?
-    let refused = authenticate(move issued.state, end, request, "POST", .Some(.FilesRead))
-    assert refused.reply is .Err(e) && e.tag is .ScopeDenied
-    assert refused.state.passes.is_empty() && refused.state.proofs.len() == 3
-    assert refused.state.proofs.lookup(raktar_crypto.sha256_base64url("start-remote")).is_none()
-    let replay = authenticate(move refused.state, end, request, "POST", .Some(.StateRead))
-    assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    provide { Crypto } {
+        let started = remote()?
+        started.state.sessions[1].scopes = [.StateRead]
+        let end = NOW + 86_400
+        let at = end - 300
+        let renew = signed_request(started.reply?.session_token, 1, RENEW, "renew", at)?
+        let renewed = session_renewal(move started.state, at, renew, .None, token_draw("next"))
+        let token = renewed.reply?.session_token
+        let issue = signed_request(token, 1, PASS, "pass", at)?
+        let issued = connection_pass(move renewed.state, at, issue, token_draw("pass"))
+        assert issued.reply?.expires_at == end && issued.state.proofs.len() == 3
+        let request = signed_request(token, 1, COMMANDS, "denied", end)?
+        let refused = authenticate(move issued.state, end, request, "POST", .Some(.FilesRead))
+        assert refused.reply is .Err(e) && e.tag is .ScopeDenied
+        assert refused.state.passes.is_empty() && refused.state.proofs.len() == 3
+        assert refused.state.proofs.lookup(raktar_crypto.sha256_base64url("start-remote")).is_none()
+        let replay = authenticate(move refused.state, end, request, "POST", .Some(.StateRead))
+        assert denied(replay, .Unauthenticated, raktar_wire.PROOF_REPLAYED)
+    }
 }
 
 test "daily remote calls keep a rolling day of proofs and store only live passes" {
-    let started = remote()?
-    let original = started.reply?.session_token
-    started.state.sessions[1].scopes = [.StateRead]
-    let offer = invitation(move started.state, "spare", SECOND_CODE)
-    let _ = offer.reply?
-    let state = offer.state
-    for day in 1i64..4 {
-        let now = NOW + day * PROOF_RETENTION_SECONDS
-        let renew = signed_request(original, 1, RENEW, "renew-$day", now)?
-        let renewed = session_renewal(move state, now, renew, .None, token_draw("token-$day"))
-        let token = renewed.reply?.session_token
-        assert renewed.state.passes.is_empty()
-        let request = signed_request(token, 1, COMMANDS, "call-$day", now + 1)?
-        let call = authenticate(move renewed.state, now + 1, request, "POST", .Some(.StateRead))
-        let _ = call.reply?
-        let issue = signed_request(token, 1, PASS, "issue-$day", now + 2)?
-        let issued = connection_pass(move call.state, now + 2, issue, token_draw("pass-$day"))
-        let pass = issued.reply?
-        let socket = signed_socket(pass.pass, "socket-$day", 1, now + 3)?
-        let opened = socket_open(move issued.state, now + 3, socket)
-        let _ = opened.reply?
-        let at = pass.expires_at
-        let denied_call = signed_request(token, 1, COMMANDS, "denied-$day", at)?
-        let refused = authenticate(move opened.state, at, denied_call, "POST", .Some(.FilesRead))
-        assert refused.reply is .Err(e) && e.tag is .ScopeDenied
-        assert refused.state.passes.is_empty() && refused.updates.is_empty()
-        let fresh = signed_request(token, 1, PASS, "fresh-$day", at)?
-        let next = connection_pass(move refused.state, at, fresh, token_draw("fresh-$day"))
-        let _ = next.reply?
-        assert next.state.proofs.len() == 6 && next.state.passes.len() == 1
-        state = next.state
+    provide { Crypto } {
+        let started = remote()?
+        let original = started.reply?.session_token
+        started.state.sessions[1].scopes = [.StateRead]
+        let offer = invitation(move started.state, "spare", SECOND_CODE)
+        let _ = offer.reply?
+        let state = offer.state
+        for day in 1i64..4 {
+            let now = NOW + day * PROOF_RETENTION_SECONDS
+            let renew = signed_request(original, 1, RENEW, "renew-$day", now)?
+            let renewed = session_renewal(move state, now, renew, .None, token_draw("token-$day"))
+            let token = renewed.reply?.session_token
+            assert renewed.state.passes.is_empty()
+            let request = signed_request(token, 1, COMMANDS, "call-$day", now + 1)?
+            let call = authenticate(move renewed.state, now + 1, request, "POST", .Some(.StateRead))
+            let _ = call.reply?
+            let issue = signed_request(token, 1, PASS, "issue-$day", now + 2)?
+            let issued = connection_pass(move call.state, now + 2, issue, token_draw("pass-$day"))
+            let pass = issued.reply?
+            let socket = signed_socket(pass.pass, "socket-$day", 1, now + 3)?
+            let opened = socket_open(move issued.state, now + 3, socket)
+            let _ = opened.reply?
+            let at = pass.expires_at
+            let denied_call = signed_request(token, 1, COMMANDS, "denied-$day", at)?
+            let refused = authenticate(move opened.state, at, denied_call, "POST", .Some(.FilesRead))
+            assert refused.reply is .Err(e) && e.tag is .ScopeDenied
+            assert refused.state.passes.is_empty() && refused.updates.is_empty()
+            let fresh = signed_request(token, 1, PASS, "fresh-$day", at)?
+            let next = connection_pass(move refused.state, at, fresh, token_draw("fresh-$day"))
+            let _ = next.reply?
+            assert next.state.proofs.len() == 6 && next.state.passes.len() == 1
+            state = next.state
+        }
+        let now = state.passes[0].expires_at - 1
+        assert state.sessions.len() == 2 && state.sessions[1].open_socket_count == 3
+        assert state.tokens.len() == 5 && state.tokens[1].expires_at < now
+        assert state.invitations[1].status_at(now) is .Expired
+        let text = encode_access(state)
+        assert std.json.decode<StoredAccess>(text)?.passes.len() == 1
+        let restored = decode_access(text, now)?
+        assert encode_access(restored) == text
+        let revoke = access_invitation_revoke(move restored, now, desktop_call(), "spare")
+        assert revoke.reply?.revoked && revoke.state.sessions.len() == 2
     }
-    let now = state.passes[0].expires_at - 1
-    assert state.sessions.len() == 2 && state.sessions[1].open_socket_count == 3
-    assert state.tokens.len() == 5 && state.tokens[1].expires_at < now
-    assert state.invitations[1].status_at(now) is .Expired
-    let text = encode_access(state)
-    assert std.json.decode<StoredAccess>(text)?.passes.len() == 1
-    let restored = decode_access(text, now)?
-    assert encode_access(restored) == text
-    let revoke = access_invitation_revoke(move restored, now, desktop_call(), "spare")
-    assert revoke.reply?.revoked && revoke.state.sessions.len() == 2
 }

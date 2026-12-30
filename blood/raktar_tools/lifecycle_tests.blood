@@ -8,7 +8,7 @@ priv fn legacy_request(body: str) -> Request {
 }
 
 test "22 A1 the initialized session can list and call tools with string request ids" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?
@@ -36,7 +36,7 @@ test "22 A1 the initialized session can list and call tools with string request 
 }
 
 test "22 A28 admitted waits finish after revocation and deletion while a new call fails" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?
@@ -61,7 +61,7 @@ test "22 A28 admitted waits finish after revocation and deletion while a new cal
 }
 
 test "22 B21 and B85 projected data cannot echo a secret even after revocation" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?

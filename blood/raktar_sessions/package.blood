@@ -1,10 +1,11 @@
 Package {
     name: "raktar_sessions"
     version: "0.1.0"
-    caps: [.Fs]
+    caps: []
     test_caps: [.Random]
+    ffi: Ffi {}
     deps: [
-        Dep { name: "raktar_crypto", caps: [.Fs] }
+        Dep { name: "raktar_crypto", allow_ffi: true }
         Dep { name: "raktar_wire", caps: [] }
     ]
 }

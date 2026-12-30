@@ -1,5 +1,7 @@
 namespace raktar_launch
 
+pub bundle Crypto = { raktar_crypto.Crypto }
+
 pub struct StartupSecret {
     priv value: str,
 }
@@ -32,9 +34,12 @@ pub fn new_startup_secret() -> StartupSecret needs { std.sys.Random } fails { La
 pub fn signed_launch(
     secret: StartupSecret, home_path: str, bind_host: str, port: u64, now_secs: i64,
     policy: BindPolicy = .Slice1,
-) -> LocalLaunchMessage fails { LaunchError } {
+) -> LocalLaunchMessage needs { Crypto } fails { LaunchError } {
     let host = validate_target(policy, home_path, bind_host, port)?
-    let .Ok(token) = try raktar_crypto.startup_token(secret.value, now_secs) else { fail .EmptySecret }
+    let token = try { raktar_crypto.startup_token(secret.value, now_secs)? } catch {
+        raktar_crypto.StartupError.EmptySecret => fail LaunchError.EmptySecret,
+        raktar_crypto.StartupError.SigningFailed => fail LaunchError.SigningFailed,
+    }
     LocalLaunchMessage {
         home_path: home_path.clone(),
         bind_host: host,
@@ -44,6 +49,6 @@ pub fn signed_launch(
     }
 }
 
-pub fn verify_startup_token(secret: StartupSecret, candidate: str, now_secs: i64) -> bool {
+pub fn verify_startup_token(secret: StartupSecret, candidate: str, now_secs: i64) -> bool needs { Crypto } {
     raktar_crypto.verify_startup_token(secret.value, candidate, now_secs)
 }

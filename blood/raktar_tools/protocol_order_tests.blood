@@ -1,7 +1,7 @@
 namespace raktar_tools
 
 priv fn endpoint_reply(move req: Request) -> Response
-    needs { std.sys.Random } fails { FixtureError, raktar_tool_keys.IssueError, mcp.Error }
+    needs { raktar_tool_keys.Crypto, std.sys.Random } fails { FixtureError, raktar_tool_keys.IssueError, mcp.Error }
 {
     let keys = raktar_tool_keys.CredentialStore.new()
     defer keys.close()
@@ -13,7 +13,7 @@ priv fn endpoint_reply(move req: Request) -> Response
 }
 
 test "22 B141 check headers, session and method before positional parameters" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         rpc_failure(endpoint_reply(stateless("tools/list", "[]"))?, 400, -32602)?
         rpc_failure(endpoint_reply(stateless("not/a/method", "[]"))?, 404, -32601)?
         let wrong = stateless("tools/list", "[]")
@@ -43,7 +43,7 @@ priv fn target_request(method: str, fields_text: str, target: str) -> Request {
 }
 
 test "22 B6 match name and URI targets before returning method not found" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         for key in ["name", "uri"] {
             let fields_text = "\"$key\":\"target\""
             rpc_failure(endpoint_reply(target_request("unknown", fields_text, "target"))?, 404, -32601)?
@@ -60,7 +60,7 @@ test "22 B6 match name and URI targets before returning method not found" {
 }
 
 test "22 E6 reject duplicate metadata, revision and client details in either order" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         for pair in ["\"_meta\":{},\"_meta\":$META", "\"_meta\":$META,\"_meta\":{}"] {
             rpc_failure(endpoint_reply(stateless("tools/list", "{$pair}"))?, 400, -32602)?
         }
@@ -89,7 +89,7 @@ test "22 E6 reject duplicate metadata, revision and client details in either ord
 }
 
 test "22 B6 reject duplicate targets and conflicting completion references before selection" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         for key in ["name", "uri"] {
             for pair in ["\"$key\":\"a\",\"$key\":\"b\"", "\"$key\":\"b\",\"$key\":\"a\""] {
                 rpc_failure(endpoint_reply(target_request("unknown", pair, "b"))?, 400, -32020)?

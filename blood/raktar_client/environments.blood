@@ -60,7 +60,7 @@ priv fn start_join(store: raktar_device.DeviceStore, input: Join) -> JoinCheck
 }
 
 priv fn load_store(store: raktar_device.DeviceStore) -> raktar_device.EnvironmentStore
-    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let .Ok(saved) = try store.load_environments() else { fail .Storage }
     saved
 }
@@ -73,7 +73,7 @@ priv fn find_entry(saved: raktar_device.EnvironmentStore, id: str) -> Option<rak
 }
 
 priv fn redeem(store: raktar_device.DeviceStore, check: JoinCheck, card: str)
-    -> Redemption needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    -> Redemption needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let remote = profile(card, .None)?
     let saved = load_store(store)?
     let id = remote.environment_id
@@ -104,14 +104,15 @@ priv fn new_entry(saved: raktar_device.EnvironmentStore, card: Profile) -> rakta
 }
 
 priv fn put_entry(saved: raktar_device.EnvironmentStore, move entry: raktar_device.EnvironmentEntry)
-    -> raktar_device.EnvironmentEntry needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    -> raktar_device.EnvironmentEntry
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     if (try saved.put_entry(entry)) is .Err(_) { fail .Storage }
     entry
 }
 
 priv fn save_join(store: raktar_device.DeviceStore, offer: Redemption, payload: str, now: i64)
     -> raktar_device.EnvironmentEntry
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let grant = decode_token(payload, true, now)?
     let saved = load_store(store)?
     let current = find_entry(saved, offer.profile.environment_id)
@@ -156,7 +157,8 @@ priv fn current_binding(saved: raktar_device.EnvironmentStore, active: Binding)
 }
 
 priv fn save_renewal(store: raktar_device.DeviceStore, active: Binding, renewed: Token)
-    -> raktar_device.EnvironmentEntry needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    -> raktar_device.EnvironmentEntry
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let saved = load_store(store)?
     let (entry, _) = current_binding(saved, active)?
     for i in 0..entry.token_entries.len() {
@@ -187,7 +189,7 @@ priv fn as_reports(reports: [Report]) -> Vec<raktar_device.ReportedAddress> {
 
 priv fn save_profile(store: raktar_device.DeviceStore, active: Binding, name: str,
     reports: Option<Vec<Report>>, first: bool) -> raktar_device.EnvironmentEntry
-    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let saved = load_store(store)?
     let (entry, owner) = current_binding(saved, active)?
     let before = entry.clone()

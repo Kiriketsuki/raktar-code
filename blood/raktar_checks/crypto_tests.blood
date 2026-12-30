@@ -1,0 +1,130 @@
+namespace raktar_checks
+
+priv const CRYPTO_FIELDS: str = r#"
+    caps: []
+    test_caps: [.Random]
+    deps: [Dep { name: "jwt", source: .Blood }]
+    ffi: Ffi {
+        symbols: [
+            "rk_sha256", "rk_hmac_sha256", "rk_ct_equal", "rk_p256_scalar",
+            "rk_p256_derive", "rk_p256_point", "rk_es256_sign", "rk_es256_verify",
+        ]
+        common: Link {
+            c_sources: ["native/crypto.c"]
+            include_dirs: ["aws-lc/include"]
+            lib_dirs: ["aws-lc/lib"]
+            libs: ["raktar_aws_crypto"]
+        }
+        windows: Link { libs: ["ws2_32"] }
+    }
+"#
+
+test "crypto grants only the reviewed native symbols and static library" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_crypto"])?
+        write_package("raktar_crypto", CRYPTO_FIELDS)?
+        inspect(FIXTURE)?
+        for (old, changed) in [
+            ("rk_sha256", "rk_*"), ("rk_ct_equal", "rk_sha256"), ("rk_p256_point", "other"),
+            ("rk_es256_sign", "rk_es256_sign\", \"extra"), ("native/crypto.c", "other.c"),
+            ("aws-lc/lib", "system"), ("aws-lc/include", "include"), ("raktar_aws_crypto", "crypto"),
+            ("ws2_32", "other"), ("common:", "linux: Link { libs: [\"extra\"] }, common:"),
+            ("c_sources:", "ld_flags: [\"-pthread\"], c_sources:"),
+        ] {
+            write_package("raktar_crypto", CRYPTO_FIELDS.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { name: "raktar_crypto" })
+        }
+    }
+}
+
+test "crypto accepts only JWT framing and test entropy" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_crypto"])?
+        for (old, changed) in [
+            ("caps: []", "caps: [.Fs]"), (".Random", ".Process"), ("jwt", "tls"),
+            ("source: .Blood", "source: .Blood, allow_ffi: true"),
+            ("deps:", "test_deps: [Dep { name: \"tls\", source: .Blood }], deps:"),
+        ] {
+            write_package("raktar_crypto", CRYPTO_FIELDS.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(_)
+        }
+        write_package("raktar_crypto", CRYPTO_FIELDS)?
+        source("raktar_crypto", "pub fn hash(data: [u8]) -> [u8; 32] { std.crypto.sha256(data) }")?
+        assert (try inspect(FIXTURE)) is .Err(.ForbiddenModule { module: "std.crypto", .. })
+    }
+}
+
+test "crypto callers need an explicit native grant without extra capabilities" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_crypto", "raktar_launch"])?
+        write_package("raktar_crypto", CRYPTO_FIELDS)?
+        let caller = r#"caps: [], test_caps: [.Random], ffi: Ffi {}, deps: [Dep { name: "raktar_crypto", allow_ffi: true }]"#
+        write_package("raktar_launch", caller)?
+        inspect(FIXTURE)?
+        for (old, changed) in [
+            ("true", "false"), (".Random", ".Fs"), ("allow_ffi:", "caps: [.Fs], allow_ffi:"),
+            ("allow_ffi:", "source: .Blood, allow_ffi:"), ("allow_ffi:", "allow_callbacks: [], allow_ffi:"),
+            ("Ffi {}", "Ffi { symbols: [\"rk_sha256\"] }"),
+        ] {
+            write_package("raktar_launch", caller.replace(old, changed))?
+            assert (try inspect(FIXTURE)) is .Err(_)
+        }
+    }
+}
+
+test "platform packages cannot claim crypto symbols or matching prefixes" {
+    provide { std.sys.MemFs } {
+        let packages: Vec<str> = ["raktar_transport", "raktar_client", "raktar_device", "group_signal"]
+        fixture(packages)?
+        let platform = r#"ffi: Ffi { symbols: ["getpeername", "WSA*", "rk_other*"] }"#
+        for name in packages {
+            write_package(name, platform)?
+            inspect(FIXTURE)?
+            for claim in [
+                "rk_sha256", "rk_hmac_sha256", "rk_ct_equal", "rk_p256_scalar",
+                "rk_p256_derive", "rk_p256_point", "rk_es256_sign", "rk_es256_verify",
+                "*", "r*", "rk*", "rk_*", "rk_es256_v*", "rk_sha256*", r#"r\x6b_*"#,
+            ] {
+                write_package(name, platform.replace("rk_other*", claim))?
+                assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { .. })
+            }
+            write_package(name, r#"symbols: ["rk_p256_*"]"#)?
+            assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { .. })
+            write_package(name, r##"ffi: Ffi { symbols: [r#"rk_p256_*"#] }"##)?
+            assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { .. })
+            write_package(name, r#"ffi: Ffi { symbols: ["""
+                rk_ct_equal
+                """] }"#)?
+            assert (try inspect(FIXTURE)) is .Err(.ForeignInterface { .. })
+            write_package(name, platform)?
+        }
+    }
+}
+
+test "crypto checks every foreign binding even when no code calls it" {
+    provide { std.sys.MemFs } {
+        fixture(["raktar_crypto"])?
+        write_package("raktar_crypto", CRYPTO_FIELDS)?
+        let service = r#"
+            priv shareable extern service Digests {
+                fn hash(data: [u8], mut out: [u8]) -> i32 = "rk_sha256";
+                fn equal(a: [u8], b: [u8]) -> i32 = "rk_ct_equal"
+            }
+        "#
+        source("raktar_crypto", service)?
+        inspect(FIXTURE)?
+        for symbol in ["unlisted", "rk_other", "rk_*", r#"\x6fther"#] {
+            source("raktar_crypto", service.replace("rk_ct_equal", symbol))?
+            assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        }
+        let unused = r#"extern service Other { fn unused() = "elsewhere"; }"#
+        source("raktar_crypto", "$service\n// $unused")?
+        inspect(FIXTURE)?
+        source("raktar_crypto", "$service\n$unused")?
+        assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        source("raktar_crypto", r##"extern service Other { fn unused() = r#"elsewhere"#; }"##)?
+        assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+        source("raktar_crypto", "extern service Other { @indirect fn unused() }")?
+        assert (try inspect(FIXTURE)) is .Err(.Foreign { .. })
+    }
+}

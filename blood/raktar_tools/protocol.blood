@@ -139,7 +139,8 @@ priv fn params_value(raw: Option<str>) -> std.json.Value fails { InvalidParams }
     value
 }
 
-priv fn malformed_body(request: Request, guard: raktar_tool_keys.CredentialFilter) -> Response {
+priv fn malformed_body(request: Request, guard: raktar_tool_keys.CredentialFilter) -> Response
+    needs { raktar_tool_keys.Crypto } {
     // The RPC decoder rejects lone surrogates at parse time. Recover only the
     // envelope to report an argument error. Never execute the repaired input.
     let malformed = protocol_error(200, .Null, PARSE_ERROR, "Malformed JSON.")
@@ -156,7 +157,7 @@ priv fn malformed_body(request: Request, guard: raktar_tool_keys.CredentialFilte
 priv fn dispatch_post(
     mut endpoint: Endpoint, request: Request, move caller: raktar_tool_keys.AuthenticatedCredential,
     fresh_id: str, move guard: raktar_tool_keys.CredentialFilter,
-) -> Action {
+) -> Action needs { raktar_tool_keys.Crypto } {
     let .Ok(incoming) = try jsonrpc.parse_incoming(request.body) else {
         return .Reply(malformed_body(request, guard))
     }

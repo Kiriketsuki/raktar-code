@@ -37,7 +37,7 @@ priv fn damaged_store(directory: str, issue: StoreLoadIssue, revision: str) -> E
 }
 
 priv fn decode_store(directory: str, data: [u8], expected: Option<str>) -> EnvironmentStore
-    needs { SecureBackend } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, SecureBackend } fails { DeviceError } {
     // A decryption failure can hide a concurrent write.
     let revision = raktar_crypto.sha256_hex(data)
     if expected is .Some(loaded) && loaded != revision { fail .Conflict }
@@ -60,7 +60,7 @@ priv fn decode_store(directory: str, data: [u8], expected: Option<str>) -> Envir
 }
 
 pub fn DeviceStore.load_environments(store: DeviceStore) -> EnvironmentStore
-    needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, SecureBackend } fails { DeviceError } {
     store.check_secure_storage()?
     match try read_record(store.directory, ENTRY_FILE) {
         .Ok(.None) => empty_store(store.directory, .Empty),
@@ -85,7 +85,7 @@ priv fn backup_store(directory: str, data: [u8]) needs { std.sys.Fs } fails { De
 }
 
 priv fn check_previous(store: EnvironmentStore, next: Set<str>, removed: Option<str>)
-    needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, SecureBackend } fails { DeviceError } {
     let .Ok(previous) = try read_record(store.directory, ENTRY_FILE) else {
         if store.load_status is .Issue(_) { fail .BackupFailed }
         fail .Conflict
@@ -117,7 +117,7 @@ priv fn encode_store(directory: str, entries: Vec<EnvironmentEntry>) -> std.byte
 }
 
 pub fn EnvironmentStore.save(store: EnvironmentStore, entries: Vec<EnvironmentEntry>) -> EnvironmentStore
-    needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, SecureBackend } fails { DeviceError } {
     save_entries(store, entries, .None)?
 }
 
@@ -127,7 +127,7 @@ priv fn valid_removal(previous: Set<str>, next: Set<str>, removed: Option<str>) 
 }
 
 priv fn save_entries(store: EnvironmentStore, entries: Vec<EnvironmentEntry>, removed: Option<str>)
-    -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+    -> EnvironmentStore needs { raktar_crypto.Crypto, std.sys.Fs, SecureBackend } fails { DeviceError } {
     SecureBackend.probe(store.directory)?
     let .Some(ids) = validated_ids(entries) else { fail .InvalidRecord }
     let cipher = encode_store(store.directory, entries)?

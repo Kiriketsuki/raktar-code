@@ -101,13 +101,14 @@ priv fn run_shift() -> HistoryShift {
 }
 
 priv fn push_row(mut client: Supervisor, stream: str, row: raktar_messages.ActivityItemRecord, seq: u64)
-    needs { std.sys.Fs, raktar_device.SecureBackend } fails { Failure, raktar_messages.CodecError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure, raktar_messages.CodecError } {
     let data = event_text(seq, .ActivityItemUpdated(row.clone()))?
     send_thread_frame(mut client, stream, .Update, data, 6)?
 }
 
 priv fn finish_shift(mut client: Supervisor, shift: HistoryShift, ticket: u64, before_notice: bool)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure, raktar_wire.ErrorPayload } {
+    needs { raktar_crypto.Crypto,
+        std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure, raktar_wire.ErrorPayload } {
     let topic = Topic.Thread("t")
     let outcome = client.take(ticket) ?? fail Failure.InvalidReply
     if client.streams.status(topic).phase == .WaitingForSnapshot {
@@ -135,7 +136,7 @@ priv fn finish_shift(mut client: Supervisor, shift: HistoryShift, ticket: u64, b
 }
 
 priv fn check_shift(shift: HistoryShift, http_first: bool, before_notice: bool = false)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
     fails { Failure, raktar_messages.CodecError, raktar_wire.ErrorPayload } {
     let client = live_local()?
     watch_page(mut client, shift.first)?
@@ -161,55 +162,55 @@ priv fn check_shift(shift: HistoryShift, http_first: bool, before_notice: bool =
 }
 
 test "a live notice keeps its slot before the last run after one late answer reaches the socket first" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         check_shift(short_shift(1), false)?
     }
 }
 
 test "a live notice keeps its slot before the last run when history delivers the late answer first" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         check_shift(short_shift(1), true)?
     }
 }
 
 test "ten late answers can move a live notice into the older page before the HTTP reply" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         check_shift(short_shift(10), false)?
     }
 }
 
 test "history can include the live notice before the socket delivers ten late answers" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         check_shift(short_shift(10), true)?
     }
 }
 
 test "a lone notice yields to a large run row when the late answer arrives first" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         check_shift(notice_shift(), false)?
     }
 }
 
 test "history before a lone notice can hide a large run row when HTTP wins the race" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         check_shift(notice_shift(), true)?
     }
 }
 
 test "a lone run row follows the late answer and live notice when the socket wins the race" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         check_shift(run_shift(), false)?
     }
 }
 
 test "a lone run row follows the late answer and live notice when the HTTP reply arrives first" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         check_shift(run_shift(), true)?
     }
 }
 
 test "history can arrive before both the live notice and the late answers" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         check_shift(short_shift(1), true, true)?
         check_shift(short_shift(10), true, true)?
         check_shift(run_shift(), true, true)?
@@ -217,7 +218,7 @@ test "history can arrive before both the live notice and the late answers" {
 }
 
 test "a new notice cannot turn reversed run order inside a history reply into a refresh" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_local()?
         let shift = short_shift(10)
         watch_page(mut client, shift.first)?
@@ -287,7 +288,7 @@ test "a late reply can exhaust the slots after a notice on an intermediate histo
 }
 
 test "a blank answer hidden after grouping cannot force the same history request to refresh forever" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_local()?
         let page = two_runs()
         let starts = move page.projection.items
@@ -318,7 +319,7 @@ test "a blank answer hidden after grouping cannot force the same history request
 }
 
 test "a different reply or snapshot cursor still needs a fresh order check" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for changed_reply in [true, false] {
             let client = live_local()?
             let shift = notice_shift()
@@ -380,7 +381,7 @@ priv fn hidden_slot(extra_notice: bool) -> (ThreadPage, HistoryPage) {
 }
 
 priv fn confirm_during_growth(mode: Growth, extra_notice: bool)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
     fails { Failure, raktar_messages.CodecError } {
     let (first, older) = hidden_slot(extra_notice)
     let client = live_local()?
@@ -416,19 +417,19 @@ priv fn confirm_during_growth(mode: Growth, extra_notice: bool)
 }
 
 test "full text updates preserve the second check of a history page with a hidden blank" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for extra in [false, true] { confirm_during_growth(.Full, extra)? }
     }
 }
 
 test "text chunks preserve the second history check while a reply grows beside a notice" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for extra in [false, true] { confirm_during_growth(.Chunk, extra)? }
     }
 }
 
 test "text append events preserve the second history check with notices on both pages" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         confirm_during_growth(.Append, true)?
     }
 }

@@ -20,7 +20,7 @@ priv layer RefuseRemoval(move events: std.sync.Shared<std.sync.Mutex<Vec<str>>>)
 }
 
 priv fn active_loopback(listener: raktar_transport.Listener) -> Supervisor
-    needs { std.sys.Fs, raktar_device.SecureBackend, std.sys.Random }
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend, std.sys.Random }
     fails { Failure, raktar_device.DeviceError } {
     let entry = saved(machine(), "web", "http://127.0.0.1:${listener.local.port()}")?
     stored(entry)?
@@ -35,7 +35,7 @@ priv fn active_loopback(listener: raktar_transport.Listener) -> Supervisor
 }
 
 priv fn check_end(listener: raktar_transport.Listener)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, raktar_transport.SocketNames,
+    needs { raktar_crypto.Crypto, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, raktar_transport.SocketNames,
         std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let peer = try { accept_peer(listener)? } catch { _ => fail Failure.Network }
     defer peer.close()
@@ -50,6 +50,7 @@ priv fn check_end(listener: raktar_transport.Listener)
 
 test "failed deletion still dispatches one session end before the local commit" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Net.Live, std.os.Libc,
         raktar_transport.SocketNames, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.TlsRoots.Empty, http.LiteralLookup,
@@ -71,6 +72,7 @@ test "failed deletion still dispatches one session end before the local commit" 
 
 test "last route removal dispatches once without a later pump or a reply" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Net.Live, std.os.Libc,
         raktar_transport.SocketNames, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live,
         std.sys.TlsRoots.Empty, http.LiteralLookup,
@@ -90,7 +92,8 @@ test "last route removal dispatches once without a later pump or a reply" {
 }
 
 priv fn pending_call(listener: raktar_transport.Listener) -> Driver
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.TlsRoots,
+    needs { raktar_crypto.Crypto,
+        std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.sys.TlsRoots,
         http.HostLookup, raktar_device.SecureBackend, std.sys.Fs } fails { Failure } {
     let supervisor = live_local()?
     supervisor.base = "http://127.0.0.1:${listener.local.port()}"
@@ -116,6 +119,7 @@ priv fn finished_soon(workers: Vec<std.sys.Thread<()>>) -> bool needs { std.sys.
 
 test "socket loss interrupts a worker blocked reading a command response" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
@@ -136,6 +140,7 @@ test "socket loss interrupts a worker blocked reading a command response" {
 
 test "stop releases a worker without waiting for a server response" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
@@ -175,7 +180,8 @@ priv linear struct BlockedDriver {
 }
 
 priv fn blocked_driver(move task: BlockedDriver)
-    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { raktar_crypto.Crypto,
+        std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         http.HostLookup } {
     let BlockedDriver { worker, gate, events } = move task
     defer gate.release()
@@ -186,7 +192,8 @@ priv fn blocked_driver(move task: BlockedDriver)
 }
 
 priv fn start_blocked(move gate: std.sync.Channel<()>, move events: std.sync.Sink<str>, move remote: Supervisor)
-    -> Client needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+    -> Client
+    needs { raktar_crypto.Crypto, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
         std.sys.TlsRoots, http.HostLookup } fails { Failure } {
     let (host, worker) = open_client(move remote)
     let task = BlockedDriver { worker, gate, events }
@@ -204,7 +211,8 @@ priv fn start_blocked(move gate: std.sync.Channel<()>, move events: std.sync.Sin
 }
 
 priv fn memory_driver(move worker: Worker)
-    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { raktar_crypto.Crypto,
+        std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         http.HostLookup } {
     provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
         let entry = worker.state.with_mutex { mut driver => driver.supervisor.entry.clone() }
@@ -217,6 +225,7 @@ priv fn memory_driver(move worker: Worker)
 
 test "a blocked keyring probe cannot prevent the next environment from starting" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.Process.Test, raktar_device.LinuxWorkerStorage,
         std.sys.Fs.Empty, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
@@ -251,6 +260,7 @@ test "a blocked keyring probe cannot prevent the next environment from starting"
 
 test "the socket write queue has a finite limit while the handshake is waiting" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
@@ -279,7 +289,8 @@ test "the socket write queue has a finite limit while the handshake is waiting" 
 }
 
 priv fn refused_socket(listener: raktar_transport.Listener, status: u16, reason: str)
-    -> Failure needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads,
+    -> Failure
+    needs { raktar_crypto.Crypto, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads,
         std.sys.TlsRoots, http.HostLookup, raktar_device.SecureBackend, std.sys.Fs,
         std.os.Libc, raktar_transport.SocketNames } fails { Failure } {
     let client = new_driver(Supervisor.local(device()))
@@ -305,6 +316,7 @@ priv fn refused_socket(listener: raktar_transport.Listener, status: u16, reason:
 
 test "the upgrade keeps the server reason from the socket error envelope" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
@@ -321,6 +333,7 @@ test "the upgrade keeps the server reason from the socket error envelope" {
 
 test "the environment worker sends a queued removal even when the host stops immediately" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
@@ -344,6 +357,7 @@ test "the environment worker sends a queued removal even when the host stops imm
 
 test "the host can collect a management refusal once and retry without blocking" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.Process.Test, raktar_device.LinuxWorkerStorage,
         std.sys.Fs.Empty, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
@@ -362,6 +376,7 @@ test "the host can collect a management refusal once and retry without blocking"
 
 test "failure to spawn an environment worker releases the queues" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.Process.Test, raktar_device.LinuxWorkerStorage,
         std.sys.Fs.Empty, std.sys.Threads.Denied,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
@@ -379,6 +394,7 @@ test "failure to spawn an environment worker releases the queues" {
 
 test "polling for cancellation leaves a slow command alive until its actual reply" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
@@ -402,6 +418,7 @@ test "polling for cancellation leaves a slow command alive until its actual repl
 
 test "stopping the public client interrupts the network wait and releases its environment worker" {
     provide {
+        raktar_crypto.Crypto,
         std.sys.Process.Test, raktar_device.LinuxWorkerStorage, std.sys.Fs.Empty, std.sys.Threads.Live,
         std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames, std.sys.Poll.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,

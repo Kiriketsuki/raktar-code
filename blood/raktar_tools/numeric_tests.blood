@@ -39,7 +39,7 @@ test "22 B106 compare decimal wait bounds before rounding and after checking the
 }
 
 test "22 B142 an out of range wait passes JSON RPC and returns a tool failure" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?

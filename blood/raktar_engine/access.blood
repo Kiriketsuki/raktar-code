@@ -42,7 +42,7 @@ priv fn wrap<T>(move decision: raktar_sessions.Decision<T>, convert: fn(T) -> Ac
 }
 
 priv fn transition(move state: raktar_sessions.AccessState, sec: i64, move request: AccessRequest)
-    -> raktar_sessions.Decision<AccessReply> {
+    -> raktar_sessions.Decision<AccessReply> needs { raktar_sessions.Crypto } {
     match move request {
         .Local(secret, token, fresh) => wrap(
             raktar_sessions.session_start(move state, sec, secret, token, move fresh), { v => .Local(v.clone()) }),
@@ -103,7 +103,7 @@ priv fn record_access(
 
 pub fn Engine.apply_access<O: ?Discard + Observer>(
     mut engine: Engine, id: str, now_ms: i64, move request: AccessRequest, mut observer: O,
-) -> AccessReply fails { EngineError } {
+) -> AccessReply needs { raktar_sessions.Crypto } fails { EngineError } {
     require_ready(engine.db)?
     let sec = std.i64.div_floor(now_ms, MS_PER_SECOND)
     let state = raktar_sessions.prune(engine.access.clone(), sec)

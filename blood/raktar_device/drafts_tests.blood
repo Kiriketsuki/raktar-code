@@ -18,7 +18,7 @@ priv fn blank() -> SavedDraft {
 }
 
 test "draft fields and all permission choices survive a restart" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         for permission in [PermissionMode.AskFirst, .AcceptEdits, .RoutineActions, .Unrestricted] {
             let saved = SavedDraft { permission_mode: .Some(permission), ..draft("a") }
             device().save_draft(saved)?
@@ -30,7 +30,7 @@ test "draft fields and all permission choices survive a restart" {
 }
 
 test "only a draft with no text and no choice is discarded" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         let initial = blank()
         let provider = SavedDraft { configured_provider: .Some("one"), ..initial.clone() }
         let model = SavedDraft { model: .Some("chosen"), ..initial.clone() }
@@ -48,7 +48,7 @@ test "only a draft with no text and no choice is discarded" {
 }
 
 test "a pending promotion keeps text and choices until live data arrives" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         let source = draft("a")
         let pending = source.promote("new-thread", "command", "first-message")?
         device().save_draft(pending)?
@@ -65,7 +65,7 @@ test "a pending promotion keeps text and choices until live data arrives" {
 }
 
 test "an invalid promotion cannot replace the last saved draft" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         let source = draft("a")
         device().save_draft(source)?
         let invalid = source.promote("thread", "command", "message")?
@@ -79,7 +79,7 @@ test "an invalid promotion cannot replace the last saved draft" {
 }
 
 test "a saved draft can change projects while a promotion stays in its first project" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         let source = draft("a")
         let empty = SavedDraft { draft_id: "empty", text: "", project_id: "next", ..source.clone() }
         let other = SavedDraft { draft_id: "other", project_id: "next", ..source.clone() }
@@ -103,7 +103,7 @@ test "a saved draft can change projects while a promotion stays in its first pro
 }
 
 test "a corrupt or unreadable draft book starts empty and cannot erase other drafts" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         device().save_draft(draft("a"))?
         device().save_draft(draft("b"))?
         let path = record_path("/state", environment_file("drafts", "a")?)?

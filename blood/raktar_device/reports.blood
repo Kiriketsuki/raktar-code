@@ -25,7 +25,7 @@ priv fn retained_report(entry: EnvironmentEntry, route: StoredRoute, kind: Route
 priv fn add_reports(
     mut routes: Vec<StoredRoute>, items: [ReportedAddress], classes: Map<str, RouteClass>,
     mut known: Set<str>, token: TokenEntry,
-) {
+) needs { raktar_crypto.Crypto } {
     for item in items {
         let .Ok(address) = try normalize_address(item.address) else { continue }
         let .Some(kind) = classes.lookup(address) else { continue }
@@ -40,7 +40,7 @@ priv fn add_reports(
 
 pub fn EnvironmentEntry.apply_reports(
     entry: EnvironmentEntry, active_route_id: str, reports: Option<Vec<ReportedAddress>>,
-) -> EnvironmentEntry fails { DeviceError } {
+) -> EnvironmentEntry needs { raktar_crypto.Crypto } fails { DeviceError } {
     let .Some(items) = reports else { return entry.clone() }
     let classes = reported_addresses(items)
     let routes: Vec<StoredRoute> = []

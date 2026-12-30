@@ -1,5 +1,9 @@
 namespace raktar_client
 
+priv bundle TestDevice = {
+    raktar_crypto.Crypto, std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live,
+}
+
 priv const BASE: str = "https://desk.example"
 priv const PROFILE: str = r#"{"environment_id":"east","display_name":"On site","platform":{"os":"linux","architecture":"arm64"},"server_version":"0.3","protocol_version":1,"capabilities":{"later":true},"extra":1}"#
 priv const TOKEN: str = r#"{"session_token":"fixture","scopes":["state-read"],"token_expires_at":3600}"#
@@ -92,7 +96,7 @@ test "session fields and pass values are validated before use" {
 }
 
 test "a card receives no credential and local calls carry no proof" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let card = prepare(device(), BASE, get(CARD_PATH, PROBE_MS)?, .Public, 100)?
         assert card.headers.is_empty()
         assert card.url == "https://desk.example/v1/environment/card"
@@ -106,7 +110,7 @@ test "a card receives no credential and local calls carry no proof" {
 }
 
 test "each remote HTTP try signs a fresh proof without the query" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let store = device()
         let read = get("/v1/threads/t/history?cursor=A%2BB", REMOTE_MS)?
         let a = prepare(store, BASE, read, .Remote("fixture"), 100)?
@@ -123,7 +127,7 @@ test "each remote HTTP try signs a fresh proof without the query" {
 }
 
 priv fn verify_device_call(request: raktar_transport.ClientRequest, thumbprint: str)
-    -> raktar_crypto.VerifiedProof fails { raktar_crypto.ProofError } {
+    -> raktar_crypto.VerifiedProof needs { raktar_crypto.Crypto } fails { raktar_crypto.ProofError } {
     let target = raktar_crypto.ProofTarget { htm: "POST", htu: request.url.clone() }
     let binding: raktar_crypto.ProofBinding = if request.url.ends_with(RENEW_PATH) {
         .Renewal(thumbprint.clone())
@@ -134,7 +138,7 @@ priv fn verify_device_call(request: raktar_transport.ClientRequest, thumbprint: 
 }
 
 test "renewal rejects a thumbprint from another device even when the signature is valid" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let store = device()
         let other = raktar_device.DeviceStore { directory: "another-fixture" }
         let request = prepare(store, BASE, post(RENEW_PATH, "{}", REMOTE_MS)?, .Device, 100)?
@@ -143,7 +147,7 @@ test "renewal rejects a thumbprint from another device even when the signature i
 }
 
 test "remote start and renewal bind the device without a credential digest" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let store = device()
         for path in [REMOTE_PATH, RENEW_PATH] {
             let request = prepare(store, BASE, post(path, "{}", REMOTE_MS)?, .Device, 100)?
@@ -155,7 +159,7 @@ test "remote start and renewal bind the device without a credential digest" {
 }
 
 test "the socket uses an escaped pass and signs the address without the pass" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let store = device()
         let socket = upgrade(store, BASE, "a+/= ?#", true, 100, 9000)?
         assert !socket.allow_insecure

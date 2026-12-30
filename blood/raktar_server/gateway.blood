@@ -76,7 +76,8 @@ priv fn abandon_tool(mut gateway: Gateway, move call: raktar_tools.Call) -> Repl
 }
 
 priv fn finish_tool(mut service: Service, move call: raktar_tools.Call,
-    move outcome: Result<std.json.Value, raktar_tools.Failure>) -> Reply needs { std.sys.Stdio } {
+    move outcome: Result<std.json.Value, raktar_tools.Failure>) -> Reply
+    needs { raktar_crypto.Crypto, std.sys.Stdio } {
     let guard = service.keys.store.credential_filter()
     let result = service.gateway.endpoint.complete(move call, outcome, .Some(move guard))
     wake_tool(mut service.gateway, move result.wake)

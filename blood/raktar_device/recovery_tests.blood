@@ -1,7 +1,7 @@
 namespace raktar_device
 
 test "a promotion requires its target and both identifiers on save and load" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         let pending = blank().promote("thread", "command", "message")?
         let untargeted = SavedDraft { promotion_target: .None, ..pending.clone() }
         let untracked = SavedDraft { pending_command_id: .None, ..pending.clone() }
@@ -19,7 +19,7 @@ test "a promotion requires its target and both identifiers on save and load" {
 }
 
 test "a failed first send restores the draft and offers its text beside newer composer text" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         let source = draft("a")
         device().save_draft(source.promote("same", "create", "first")?)?
         device().save_unsent(composer("a", "newer"))?
@@ -36,7 +36,7 @@ test "a failed first send restores the draft and offers its text beside newer co
 }
 
 test "a confirmed first send keeps newer composer text and independently reconciles a later copy" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         device().save_draft(draft("a").promote("same", "create", "first")?)?
         device().save_unsent(composer("a", "second message"))?
         device().prepare_send(thread("a"), "second")?
@@ -53,7 +53,7 @@ test "a confirmed first send keeps newer composer text and independently reconci
 }
 
 test "a pending draft write prevents partial environment removal" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let initial = device().load_environments()?.put_entry(entry("a")?)?
         device().save_draft(draft("a"))?
         device().cache().save("a", "keep")?
@@ -68,12 +68,14 @@ test "a pending draft write prevents partial environment removal" {
 }
 
 test "a missing reported credential cannot carry another owner token over plain HTTP" {
-    let env = add(empty_entry("secure"), "source", "https://host.org")?
-    let stored = env.apply_reports("source", .Some([report("http://host.ts.net")]))?
-    let missing = stored.clone()
-    missing.routes[0].token_entry_id = .None
-    assert missing.token_for(missing.routes[0].route_id) is .None
-    assert !valid_entry(missing)
+    provide { raktar_crypto.Crypto } {
+        let env = add(empty_entry("secure"), "source", "https://host.org")?
+        let stored = env.apply_reports("source", .Some([report("http://host.ts.net")]))?
+        let missing = stored.clone()
+        missing.routes[0].token_entry_id = .None
+        assert missing.token_for(missing.routes[0].route_id) is .None
+        assert !valid_entry(missing)
+    }
 }
 
 test "a stored route without a credential accepts its first replacement in place" {
@@ -87,7 +89,7 @@ test "a stored route without a credential accepts its first replacement in place
 }
 
 test "a failed final replacement preserves the original and its completed backup" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         std.sys.Fs.make_dir_all("/state")?
         std.sys.write_text(environment_path(), "broken")?
         let failed = device().load_environments()?

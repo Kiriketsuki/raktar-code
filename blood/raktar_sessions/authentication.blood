@@ -1,5 +1,7 @@
 namespace raktar_sessions
 
+pub bundle Crypto = { raktar_crypto.Crypto }
+
 pub struct Credentials {
     pub session_token: str = ""
     pub proof: Option<str> = .None
@@ -44,7 +46,7 @@ priv fn active_index(
 
 priv fn lookup_token(
     state: AccessState, now_seconds: i64, token: str, renewal: bool,
-) -> TokenMatch fails { raktar_wire.ErrorPayload } {
+) -> TokenMatch needs { Crypto } fails { raktar_wire.ErrorPayload } {
     if token.is_empty() { fail unauthenticated(raktar_wire.INVALID_SESSION) }
     let digest = raktar_crypto.sha256(token)
     for entry in state.tokens {
@@ -59,7 +61,7 @@ priv fn lookup_token(
 priv fn authorize(
     mut state: AccessState, now_seconds: i64, request: Credentials,
     method: str, route: Option<raktar_wire.Route>, required: Option<raktar_wire.Scope>,
-) -> TokenMatch fails { raktar_wire.ErrorPayload } {
+) -> TokenMatch needs { Crypto } fails { raktar_wire.ErrorPayload } {
     let found = lookup_token(state, now_seconds, request.session_token, false)?
     protected_proof(mut state, now_seconds, found.index, request.proof, request.session_token, method, request.url, route)?
     if required is .Some(scope) { check_scope(state.sessions[found.index].scopes, scope)? }
@@ -68,7 +70,7 @@ priv fn authorize(
 
 priv fn manager(
     mut state: AccessState, now_seconds: i64, request: Credentials, route: raktar_wire.Route,
-) -> u64 fails { raktar_wire.ErrorPayload } {
+) -> u64 needs { Crypto } fails { raktar_wire.ErrorPayload } {
     authorize(mut state, now_seconds, request, "POST", .Some(route), .Some(.SessionsManage))?.index
 }
 
@@ -83,7 +85,7 @@ priv fn principal(state: AccessState, found: TokenMatch) -> Principal {
 
 pub fn authenticate(
     move state: AccessState, now_seconds: i64, request: Credentials, method: str, required: Option<raktar_wire.Scope>,
-) -> Decision<Principal> {
+) -> Decision<Principal> needs { Crypto } {
     let reply = try {
         let found = authorize(mut state, now_seconds, request, method, .None, required)?
         principal(state, found)
@@ -91,7 +93,8 @@ pub fn authenticate(
     finish(Changes { state }, move reply)
 }
 
-pub fn own_session_read(move state: AccessState, now_seconds: i64, request: Credentials) -> Decision<OwnReply> {
+pub fn own_session_read(move state: AccessState, now_seconds: i64, request: Credentials) -> Decision<OwnReply>
+    needs { Crypto } {
     let found = try authorize(mut state, now_seconds, request, "GET", .Some(.OwnSessionRead), .None)
     let reply = match found {
         .Ok(token) => {

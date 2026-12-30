@@ -50,14 +50,14 @@ pub fn normalize_invitation(typed: str) -> str fails { InvitationError } {
     text
 }
 
-pub fn invitation_digest(typed: str) -> [u8; 32] fails { InvitationError } {
+pub fn invitation_digest(typed: str) -> [u8; 32] needs { Crypto } fails { InvitationError } {
     let code: [u8; 12] = [0; 12]
     defer std.mem.volatile_zero_slice(mut code)
     normalize_into(typed, mut code)?
     sha256(code)
 }
 
-pub fn verify_invitation(typed: str, stored: [u8]) -> bool {
+pub fn verify_invitation(typed: str, stored: [u8]) -> bool needs { Crypto } {
     let .Ok(digest) = try invitation_digest(typed) else { return false }
     defer std.mem.volatile_zero_slice(mut digest)
     ct_eq_fixed(digest, stored)

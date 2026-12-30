@@ -29,7 +29,8 @@ priv fn percent_component(value: str) -> str {
 }
 
 priv fn proof(store: raktar_device.DeviceStore, method: str, url: str, now: i64, token: Option<str>)
-    -> (str, str) needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    -> (str, str)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let end = url.find("?") ?? url.len()
     let target = raktar_crypto.ProofTarget { htm: method.clone(), htu: url[..end].clone() }
     let .Ok(value) = try store.fresh_proof(target, now, token) else { fail .Storage }
@@ -38,7 +39,7 @@ priv fn proof(store: raktar_device.DeviceStore, method: str, url: str, now: i64,
 
 priv fn prepare(store: raktar_device.DeviceStore, base: str, request: Request, auth: Authorization, now: i64)
     -> raktar_transport.ClientRequest
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let .Ok(origin) = try raktar_device.normalize_address(base) else { fail .InvalidRequest }
     let url = "$origin${request.target}"
     let post_body = !request.body.is_empty()
@@ -69,7 +70,8 @@ priv fn prepare(store: raktar_device.DeviceStore, base: str, request: Request, a
 }
 
 priv fn upgrade(store: raktar_device.DeviceStore, base: str, pass: str, remote: bool, now: i64, timeout_ms: u64)
-    -> Upgrade needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    -> Upgrade
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let .Ok(origin) = try raktar_device.normalize_address(base) else { fail .InvalidRequest }
     let url = "ws${origin[4..]}/v1/socket?pass=${percent_component(pass)}"
     let headers: Vec<(str, str)> = []

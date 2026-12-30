@@ -15,7 +15,7 @@ priv fn sample_time(t: u64) -> raktar_tool_keys.ClockReading {
 }
 
 priv fn issue_key(mut keys: raktar_tool_keys.CredentialStore) -> str
-    needs { std.sys.Random } fails { raktar_tool_keys.IssueError }
+    needs { raktar_tool_keys.Crypto, std.sys.Random } fails { raktar_tool_keys.IssueError }
 {
     keys.issue_or_reuse(TEST_ENV, "sender", "local", sample_time(0))?.credential_id
 }
@@ -34,7 +34,7 @@ priv fn media() -> Vec<Header> {
 }
 
 priv fn sample(mut endpoint: Endpoint, mut keys: raktar_tool_keys.CredentialStore,
-               auth: str, move request: Request) -> Action {
+               auth: str, move request: Request) -> Action needs { raktar_tool_keys.Crypto } {
     request.headers.push(header("authorization", auth))
     let index = request.headers.len() - 1
     defer std.text.zeroize(mut request.headers[index].value)

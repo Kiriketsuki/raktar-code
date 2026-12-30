@@ -16,7 +16,8 @@ priv fn get(port: u16, path: str, token: str = "") -> http.Reply
     raktar_transport.request(call)?
 }
 
-priv fn launch_line(home: str, port: u16) -> str needs { std.sys.Clock } fails { raktar_crypto.StartupError } {
+priv fn launch_line(home: str, port: u16) -> str
+    needs { raktar_crypto.Crypto, std.sys.Clock } fails { raktar_crypto.StartupError } {
     let token = raktar_crypto.startup_token(TEST_SECRET, raktar_host.unix_seconds())?
     let line = std.json.Writer.new()
     line.begin_object()
@@ -110,7 +111,7 @@ priv fn stop_child(mut child: raktar_host.Child, home: str)
 }
 
 priv fn launch_server(home: str, port: u16, fresh: bool = true) -> raktar_host.Child
-    needs { raktar_host.ProcessHost, std.sys.Env, std.sys.Clock }
+    needs { raktar_crypto.Crypto, raktar_host.ProcessHost, std.sys.Env, std.sys.Clock }
     fails { std.sys.IoError, raktar_host.HostError, raktar_crypto.StartupError } {
     let .Some(program) = std.sys.Env.var_non_empty("RAKTAR_SERVER_BIN") else {
         fail std.sys.io(.NotFound, "RAKTAR_SERVER_BIN")
@@ -124,6 +125,7 @@ priv fn launch_server(home: str, port: u16, fresh: bool = true) -> raktar_host.C
 }
 
 priv bundle Integration = {
+    raktar_crypto.Crypto,
     ClientHost, raktar_host.ProcessHost, std.sys.SystemEnv, std.sys.SystemFs,
 }
 

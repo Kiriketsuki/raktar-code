@@ -16,7 +16,8 @@ priv layer DenyEntryCommit: std.sys.Fs needs { std.sys.Fs } {
     ..
 }
 
-priv fn removal_fixture() -> EnvironmentStore needs { std.sys.Fs, SecureBackend } fails { DeviceError } {
+priv fn removal_fixture() -> EnvironmentStore
+    needs { raktar_crypto.Crypto, std.sys.Fs, SecureBackend } fails { DeviceError } {
     let saved = device().load_environments()?.put_entry(entry("a")?)?
     device().cache().save("a", "view")?
     device().save_draft(draft("a"))?
@@ -25,7 +26,7 @@ priv fn removal_fixture() -> EnvironmentStore needs { std.sys.Fs, SecureBackend 
 }
 
 priv fn check_retry(saved: EnvironmentStore)
-    needs { std.sys.Fs, SecureBackend } fails { DeviceError, std.sys.IoError } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, SecureBackend } fails { DeviceError, std.sys.IoError } {
     let reopened = device().load_environments()?
     assert !std.sys.Fs.exists("/state/environments.bin.pending")?
     assert reopened.entries == saved.entries
@@ -39,7 +40,7 @@ priv fn check_retry(saved: EnvironmentStore)
 }
 
 test "an entry lock prevents a removal from touching either local record" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let saved = removal_fixture()?
         let lock = record_lock("/state", ENTRY_FILE)?
         let result = try saved.remove_environment("a")
@@ -50,7 +51,7 @@ test "an entry lock prevents a removal from touching either local record" {
 }
 
 test "an ordinary empty save keeps the entry and its local records across restart" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let saved = removal_fixture()?
         let previous = std.sys.Fs.read(environment_path())?
         assert (try saved.save([])) is .Err(.RemovalRequired)
@@ -60,7 +61,7 @@ test "an ordinary empty save keeps the entry and its local records across restar
 }
 
 test "a transient decryption error cannot authorize an empty save after recovery" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         let saved = provide { SecureBackend.Memory } { removal_fixture()? }
         let before = std.sys.Fs.read(environment_path())?
         let failed = provide { SecureBackend.Failing } { device().load_environments()? }
@@ -75,7 +76,7 @@ test "a transient decryption error cannot authorize an empty save after recovery
 }
 
 test "a new entry after a transient failure cannot orphan drafts or send copies" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         let saved = provide { SecureBackend.Memory } { removal_fixture()? }
         device().prepare_send(thread("a"), "first")?
         device().save_unsent(composer("a", "newer"))?
@@ -101,7 +102,7 @@ test "a new entry after a transient failure cannot orphan drafts or send copies"
 }
 
 test "an ordinary save cannot omit or rename one persisted environment" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let saved = removal_fixture()?.put_entry(entry("b")?)?
         device().prepare_send(thread("a"), "first")?
         device().save_unsent(composer("a", "newer"))?
@@ -121,7 +122,7 @@ test "an ordinary save cannot omit or rename one persisted environment" {
 }
 
 test "editing the exposed entry list cannot bypass coordinated removal" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let saved = removal_fixture()?.put_entry(entry("b")?)?
         let edited = device().load_environments()?
         edited.entries = [entry("b")?]
@@ -136,7 +137,7 @@ test "editing the exposed entry list cannot bypass coordinated removal" {
 }
 
 test "ordinary saves can add, reorder and update entries after an explicit removal" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let initial = device().load_environments()?.save([])?
         let both = initial.save([entry("a")?, entry("b")?])?
         let updated = EnvironmentEntry { pinned: true, ..entry("a")? }
@@ -149,7 +150,7 @@ test "ordinary saves can add, reorder and update entries after an explicit remov
 }
 
 test "a denied cache deletion keeps the environment and its drafts for retry" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let saved = removal_fixture()?
         let path = record_path("/state", environment_file("cache", "a")?)?
         provide { DenyDelete(path) } {
@@ -160,7 +161,7 @@ test "a denied cache deletion keeps the environment and its drafts for retry" {
 }
 
 test "a denied draft deletion keeps the last route and the cache for retry" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let saved = removal_fixture()?
         let path = record_path("/state", environment_file("drafts", "a")?)?
         provide { DenyDelete(path) } {
@@ -171,7 +172,7 @@ test "a denied draft deletion keeps the last route and the cache for retry" {
 }
 
 test "a failed entry commit restores both local records before retry" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let saved = removal_fixture()?
         let original = std.sys.Fs.list("/state")?
         provide { DenyEntryCommit } {
@@ -183,7 +184,7 @@ test "a failed entry commit restores both local records before retry" {
 }
 
 test "a stale removal cannot delete newer local state" {
-    provide { std.sys.MemFs, SecureBackend.Memory } {
+    provide { TestMemory } {
         let saved = removal_fixture()?
         let newer = saved.set_pinned("a", true)?
         assert (try saved.remove_environment("a")) is .Err(.Conflict)
@@ -192,7 +193,7 @@ test "a stale removal cannot delete newer local state" {
 }
 
 test "cache writers respect the lock for environment cleanup" {
-    provide { std.sys.MemFs } {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
         device().cache().save("a", "before")?
         let lock = environment_lock(device().directory, "a")?
         let update = try device().cache().save("a", "during")

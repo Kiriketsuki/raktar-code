@@ -77,6 +77,11 @@ def stage(folder, files, names):
     folder.mkdir()
     for name, path in files.items():
         shutil.copyfile(path, folder / name)
+    notice = ASSETS / "licenses/aws-lc.txt"
+    plain_path(notice)
+    with (folder / LICENSES).open("ab") as output, notice.open("rb") as source:
+        output.write(b"\n\n")
+        shutil.copyfileobj(source, output)
     return directory_files(folder, names)
 
 

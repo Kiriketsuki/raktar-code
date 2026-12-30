@@ -1,7 +1,7 @@
 namespace raktar_client
 
 test "an off entry stays silent until retry enables it in secure storage" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let entry = saved(machine(), "office", BASE)?
         entry.enabled = false
         stored(entry)?
@@ -19,7 +19,7 @@ test "an off entry stays silent until retry enables it in secure storage" {
 }
 
 test "reordering drops last use and removing an owner prunes its reports" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live,
+    provide { raktar_crypto.Crypto, std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
         let entry = saved(machine(), "web", BASE)?
         let second = saved(entry, "local", "http://host.local")?
@@ -39,7 +39,7 @@ test "reordering drops last use and removing an owner prunes its reports" {
 }
 
 test "a failed sign out still removes local data and does not schedule another call" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live,
+    provide { raktar_crypto.Crypto, std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live,
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup } {
         let client = live_remote()?
         device().cache().save("east", "cache")?
@@ -53,7 +53,7 @@ test "a failed sign out still removes local data and does not schedule another c
 }
 
 test "a local revocation remains blocked until a fresh app session" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_local()?
         let _ = client.submit(.Providers, at(4))?
         let call = http_job(mut client, at(5))?
@@ -67,7 +67,7 @@ test "a local revocation remains blocked until a fresh app session" {
 }
 
 test "the socket limit retries the whole setup and leaves the original token in storage" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = remote()?
         let card = http_job(mut client, at(0))?
         reply(mut client, card, PROFILE, at(1))?

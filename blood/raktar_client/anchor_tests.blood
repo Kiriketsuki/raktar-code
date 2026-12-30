@@ -40,7 +40,7 @@ priv fn anchor_snapshot(mut book: Streams, page: ThreadPage) fails { Failure } {
 }
 
 priv fn anchor_client() -> Supervisor
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let client = live_local()?
     client.streams.watch(.Thread("t"), 3)?
     assert next_action(mut client, at(3))? is .Some(.Send(_))
@@ -49,7 +49,8 @@ priv fn anchor_client() -> Supervisor
 }
 
 priv fn finish_crossing(mut client: Supervisor)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure, raktar_wire.ErrorPayload } {
+    needs { raktar_crypto.Crypto,
+        std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure, raktar_wire.ErrorPayload } {
     let topic = Topic.Thread("t")
     let next = subscription(client.streams, topic)?
     assert next.cursor.is_none() && next.stream_text && next.wait_for_marker
@@ -66,7 +67,7 @@ priv fn finish_crossing(mut client: Supervisor)
 }
 
 test "a late reply moves a notice before the run anchor and cancels the old history request" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = anchor_client()?
         let topic = Topic.Thread("t")
         let old = client.streams.status(topic).id
@@ -84,7 +85,7 @@ test "a late reply moves a notice before the run anchor and cancels the old hist
 }
 
 test "a shifted history reply can arrive before the matching stream event" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = anchor_client()?
         let topic = Topic.Thread("t")
         let old = client.streams.status(topic).id ?? fail Failure.NotConnected
@@ -144,7 +145,7 @@ test "an anchor refresh does not count as a text mismatch" {
 }
 
 test "an actual duplicate in one history reply cannot cause an anchor refresh" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = anchor_client()?
         let topic = Topic.Thread("t")
         let old = client.streams.status(topic).id
@@ -163,7 +164,7 @@ test "an actual duplicate in one history reply cannot cause an anchor refresh" {
 }
 
 test "a later notice can cross the anchor without the first notice fitting on the same history page" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_local()?
         let topic = Topic.Thread("t")
         client.streams.watch(topic, 3)?
@@ -192,7 +193,7 @@ test "a later notice can cross the anchor without the first notice fitting on th
 }
 
 test "a stream refresh releases an unanswered history request before another load" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = anchor_client()?
         let socket = client.socket ?? fail Failure.NotConnected
         let stream = client.streams.status(.Thread("t")).id ?? fail Failure.NotConnected
@@ -209,7 +210,7 @@ test "a stream refresh releases an unanswered history request before another loa
 }
 
 test "a shifted reply after the last reader leaves waits for the next reader to refresh" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = anchor_client()?
         let topic = Topic.Thread("t")
         let ticket = client.older("t", at(4))?

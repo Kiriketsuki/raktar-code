@@ -1,6 +1,6 @@
 namespace raktar_server
 
-priv fn socket_proof(port: u16, pass: str) -> str needs { std.sys.Clock, std.sys.Random }
+priv fn socket_proof(port: u16, pass: str) -> str needs { raktar_crypto.Crypto, std.sys.Clock, std.sys.Random }
     fails { raktar_crypto.ProofError, std.os.Errno } {
     let key: [u8; 32] = [0; 32]
     key[31] = 3

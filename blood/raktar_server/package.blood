@@ -10,7 +10,7 @@ Package {
         Dep { name: "raktar_engine", caps: [.Fs, .Clock, .Stdio, .Scheduler], allow_ffi: true }
         Dep { name: "raktar_streams", caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "raktar_queries", caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "raktar_sessions", caps: [.Fs] }
+        Dep { name: "raktar_sessions", allow_ffi: true }
         Dep { name: "raktar_wire" }
         Dep { name: "raktar_transport", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "raktar_messages" }
@@ -19,9 +19,9 @@ Package {
         Dep { name: "raktar_files", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }
         Dep { name: "raktar_git", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler], allow_ffi: true }
         Dep { name: "raktar_host", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler], allow_ffi: true }
-        Dep { name: "raktar_crypto", caps: [.Fs] }
-        Dep { name: "raktar_tool_keys", caps: [.Fs] }
-        Dep { name: "raktar_tools", caps: [.Fs] }
+        Dep { name: "raktar_crypto", allow_ffi: true }
+        Dep { name: "raktar_tool_keys", allow_ffi: true }
+        Dep { name: "raktar_tools", allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

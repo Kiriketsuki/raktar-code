@@ -32,7 +32,7 @@ priv fn matches_owner(left: raktar_provider.Owner, right: raktar_provider.Owner)
 }
 
 priv fn reserve(mut keys: Keys, owner: raktar_provider.Owner, attempt: str, now: raktar_provider.Time)
-    needs { std.sys.Random } fails { raktar_wire.ErrorPayload } {
+    needs { raktar_crypto.Crypto, std.sys.Random } fails { raktar_wire.ErrorPayload } {
     for entry in keys.reservations {
         if matches_owner(entry.owner, owner) && keys.store.refresh_live(entry.id, reading(now)) { return }
     }

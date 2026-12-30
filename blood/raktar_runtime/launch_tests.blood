@@ -8,7 +8,7 @@ priv fn options_for(home: str) -> Options {
 }
 
 priv fn local_frame(home: str, bind: str, port: u64) -> raktar_host.Frame
-    needs { std.sys.Random } fails { raktar_launch.LaunchError } {
+    needs { raktar_launch.Crypto, std.sys.Random } fails { raktar_launch.LaunchError } {
     let secret = raktar_launch.new_startup_secret()?
     let local = raktar_launch.signed_launch(secret, home, bind, port, EXAMPLE_TIME, .Slice2)?
     .Message(raktar_launch.encode_launch(.LocalLaunch(local), .Slice2)?)

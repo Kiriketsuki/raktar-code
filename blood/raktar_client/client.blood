@@ -28,7 +28,8 @@ priv fn reap(mut client: Driver) {
 }
 
 priv fn start_http(mut client: Driver, move job: HttpJob, now: Time)
-    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    needs { raktar_crypto.Crypto,
+        std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let stop = std.sync.Shared.new_atomic(false)
     client.flights.push(Flight { id: job.id, stop: stop.share() })
     let transfer = Transfer { job, results: client.results.sink(), stop }
@@ -77,7 +78,7 @@ priv fn start_socket(mut client: Driver, move job: DialJob, now: Time)
 }
 
 priv fn deliver(mut client: Driver, notice: Notice, now: Time)
-    needs { std.sys.Fs, raktar_device.SecureBackend } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } {
     match notice {
         .Reply { id, status, body } => respond(mut client.supervisor, id, status, body, now),
         .Failed { id, reason } => failed_job(mut client.supervisor, id, reason, now),
@@ -100,7 +101,8 @@ priv fn post_write(mut client: Driver, move message: Write, now: Time) {
 }
 
 priv fn driver_step(mut client: Driver)
-    needs { std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    needs { raktar_crypto.Crypto,
+        std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
         http.HostLookup, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     reap(mut client)
     defer cancel_obsolete(mut client, false)
@@ -145,7 +147,9 @@ priv fn close_driver(move client: Driver) {
 }
 
 priv fn join_exchange(store: raktar_device.DeviceStore, address: str, request: Request, auth: Authorization)
-    -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup,
+    -> str
+    needs { raktar_crypto.Crypto,
+        std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup,
         std.sys.Fs, raktar_device.SecureBackend } fails { Refusal } {
     let call = try { prepare(store, address, request, auth, current_time().seconds)? } catch {
         reason => fail Refusal { reason },
@@ -158,7 +162,8 @@ priv fn join_exchange(store: raktar_device.DeviceStore, address: str, request: R
 
 /// A single join has no implicit repeat. Its caller can refresh an existing supervisor after replacement.
 pub fn join_environment(store: raktar_device.DeviceStore, input: Join) -> raktar_device.EnvironmentEntry
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup,
+    needs { raktar_crypto.Crypto,
+        std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup,
         std.sys.Fs, raktar_device.SecureBackend } fails { Refusal } {
     let check = try { start_join(store, input)? } catch { reason => fail Refusal { reason } }
     let card = join_exchange(store, check.address, check.card, .Public)?

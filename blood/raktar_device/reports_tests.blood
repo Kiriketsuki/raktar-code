@@ -9,104 +9,122 @@ priv fn tailnet_report(address: str) -> ReportedAddress {
 }
 
 test "reported addresses skip loopback duplicate stored and disallowed routes" {
-    let current = add(empty_entry("one"), "owner", "https://private.lan")?
-    let updated = current.apply_reports("owner", .Some([
-        report("https://127.0.0.1"), report("http://[::1]"), report("https://PRIVATE.lan:443/"),
-        report("http://second.lan"), report("http://100.64.0.2"), report("http://public.test"),
-        report("http://new.ts.net"), report("https://extra.test"), report("https://EXTRA.test/"),
-    ]))?
-    assert updated.routes.len() == 3
-    assert updated.routes[0].route_id == "owner" && !updated.routes[0].reported
-    assert updated.routes[1].route_class is .Tailnet && updated.routes[1].reported
-    assert updated.routes[2].route_class is .Public && updated.routes[2].reported
-    assert updated.routes[2].token_entry_id == .Some("token-owner")
-    assert updated.token_entries.len() == 1
+    provide { raktar_crypto.Crypto } {
+        let current = add(empty_entry("one"), "owner", "https://private.lan")?
+        let updated = current.apply_reports("owner", .Some([
+            report("https://127.0.0.1"), report("http://[::1]"), report("https://PRIVATE.lan:443/"),
+            report("http://second.lan"), report("http://100.64.0.2"), report("http://public.test"),
+            report("http://new.ts.net"), report("https://extra.test"), report("https://EXTRA.test/"),
+        ]))?
+        assert updated.routes.len() == 3
+        assert updated.routes[0].route_id == "owner" && !updated.routes[0].reported
+        assert updated.routes[1].route_class is .Tailnet && updated.routes[1].reported
+        assert updated.routes[2].route_class is .Public && updated.routes[2].reported
+        assert updated.routes[2].token_entry_id == .Some("token-owner")
+        assert updated.token_entries.len() == 1
+    }
 }
 
 test "a tailnet report allows plain HTTP on VPN and local hosts but skips loopback" {
-    let current = add(empty_entry("a"), "source", "https://public.test")?
-    let next = current.apply_reports("source", .Some([
-        tailnet_report("http://100.101.102.103"), tailnet_report("http://192.168.1.5"),
-        tailnet_report("http://localhost"),
-    ]))?
-    assert next.routes.len() == 3 && next.routes[2].route_id == "source"
-    assert next.routes[0].address == "http://100.101.102.103" && next.routes[0].route_class is .Tailnet
-    assert next.routes[1].address == "http://192.168.1.5" && next.routes[1].route_class is .Tailnet
+    provide { raktar_crypto.Crypto } {
+        let current = add(empty_entry("a"), "source", "https://public.test")?
+        let next = current.apply_reports("source", .Some([
+            tailnet_report("http://100.101.102.103"), tailnet_report("http://192.168.1.5"),
+            tailnet_report("http://localhost"),
+        ]))?
+        assert next.routes.len() == 3 && next.routes[2].route_id == "source"
+        assert next.routes[0].address == "http://100.101.102.103" && next.routes[0].route_class is .Tailnet
+        assert next.routes[1].address == "http://192.168.1.5" && next.routes[1].route_class is .Tailnet
+    }
 }
 
 test "a tailnet report skips public HTTP hosts for both HTTP and HTTPS credentials" {
-    for origin in ["https://source.example", "http://source.example", "http://home.lan"] {
-        let current = add(empty_entry("one"), "owner", origin)?
-        let next = current.apply_reports("owner", .Some([
-            tailnet_report("http://198.51.100.20"), tailnet_report("http://host.example"),
-            tailnet_report("http://[2001:db8::1]"),
-        ]))?
-        assert next == current
+    provide { raktar_crypto.Crypto } {
+        for origin in ["https://source.example", "http://source.example", "http://home.lan"] {
+            let current = add(empty_entry("one"), "owner", origin)?
+            let next = current.apply_reports("owner", .Some([
+                tailnet_report("http://198.51.100.20"), tailnet_report("http://host.example"),
+                tailnet_report("http://[2001:db8::1]"),
+            ]))?
+            assert next == current
+        }
     }
 }
 
 test "public HTTPS hosts in a tailnet report follow VPN and tailnet routes" {
-    let current = add(empty_entry("one"), "vpn", "https://100.64.0.1")?
-    let next = current.apply_reports("vpn", .Some([
-        tailnet_report("https://198.51.100.20"), tailnet_report("https://host.example"),
-        tailnet_report("https://[2001:db8::1]"), tailnet_report("http://100.101.102.103"),
-    ]))?
-    assert next.routes.len() == 5 && next.routes[0].route_class is .Vpn
-    assert next.routes[1].address == "http://100.101.102.103" && next.routes[1].route_class is .Tailnet
-    for i in 2..next.routes.len() {
-        assert next.routes[i].reported && next.routes[i].route_class is .Public
-        assert next.token_for(next.routes[i].route_id) == next.token_for("vpn")
+    provide { raktar_crypto.Crypto } {
+        let current = add(empty_entry("one"), "vpn", "https://100.64.0.1")?
+        let next = current.apply_reports("vpn", .Some([
+            tailnet_report("https://198.51.100.20"), tailnet_report("https://host.example"),
+            tailnet_report("https://[2001:db8::1]"), tailnet_report("http://100.101.102.103"),
+        ]))?
+        assert next.routes.len() == 5 && next.routes[0].route_class is .Vpn
+        assert next.routes[1].address == "http://100.101.102.103" && next.routes[1].route_class is .Tailnet
+        for i in 2..next.routes.len() {
+            assert next.routes[i].reported && next.routes[i].route_class is .Public
+            assert next.token_for(next.routes[i].route_id) == next.token_for("vpn")
+        }
     }
 }
 
 test "a new tailnet report keeps public HTTPS and drops stale public HTTP" {
-    let owner = add(empty_entry("one"), "source", "https://source.example")?
-    let secure = owner.apply_reports("source", .Some([report("https://198.51.100.20")]))?
-    let stale = secure.clone()
-    stale.routes.push(reported_tailnet_route("http://198.51.100.20", "token-source"))
-    let active = stale.with_last_used("route")?
-    let next = active.apply_reports("source", .Some([
-        tailnet_report("https://198.51.100.20:443/"), tailnet_report("http://198.51.100.20:80/"),
-    ]))?
-    assert next == secure
+    provide { raktar_crypto.Crypto } {
+        let owner = add(empty_entry("one"), "source", "https://source.example")?
+        let secure = owner.apply_reports("source", .Some([report("https://198.51.100.20")]))?
+        let stale = secure.clone()
+        stale.routes.push(reported_tailnet_route("http://198.51.100.20", "token-source"))
+        let active = stale.with_last_used("route")?
+        let next = active.apply_reports("source", .Some([
+            tailnet_report("https://198.51.100.20:443/"), tailnet_report("http://198.51.100.20:80/"),
+        ]))?
+        assert next == secure
+    }
 }
 
 test "new reports follow peers of equal rank and precede the next later rank" {
-    let public = add(entry("a")?, "last", "https://public.example")?
-    let stored = add(public, "vpn", "http://100.72.0.1")?
-    let updated = stored.apply_reports("local", .Some([report("http://a.ts.net"), report("http://b.lan")]))?
-    assert updated.routes[0].route_id == "local"
-    assert updated.routes[1].address == "http://b.lan"
-    assert updated.routes[2].route_id == "vpn"
-    assert updated.routes[3].address == "http://a.ts.net"
-    assert updated.routes[4].route_id == "last"
+    provide { raktar_crypto.Crypto } {
+        let public = add(entry("a")?, "last", "https://public.example")?
+        let stored = add(public, "vpn", "http://100.72.0.1")?
+        let updated = stored.apply_reports("local", .Some([report("http://a.ts.net"), report("http://b.lan")]))?
+        assert updated.routes[0].route_id == "local"
+        assert updated.routes[1].address == "http://b.lan"
+        assert updated.routes[2].route_id == "vpn"
+        assert updated.routes[3].address == "http://a.ts.net"
+        assert updated.routes[4].route_id == "last"
+    }
 }
 
 test "reports retain their first binding across active route changes" {
-    let both = add(entry("a")?, "second", "https://host.org")?
-    let initial = both.apply_reports("local", .Some([report("http://first.lan")]))?
-    let updated = initial.apply_reports("second", .Some([
-        report("http://FIRST.LAN:80/"), report("https://second.lan"),
-    ]))?
-    assert updated.routes[1].route_id == initial.routes[1].route_id
-    assert updated.routes[1].token_entry_id == .Some("token-local")
-    assert updated.routes[2].token_entry_id == .Some("token-second")
-    let removed = updated.apply_reports("second", .Some([report("https://second.lan")]))?
-    assert removed.routes.len() == 3 && removed.routes[1].route_id == updated.routes[2].route_id
+    provide { raktar_crypto.Crypto } {
+        let both = add(entry("a")?, "second", "https://host.org")?
+        let initial = both.apply_reports("local", .Some([report("http://first.lan")]))?
+        let updated = initial.apply_reports("second", .Some([
+            report("http://FIRST.LAN:80/"), report("https://second.lan"),
+        ]))?
+        assert updated.routes[1].route_id == initial.routes[1].route_id
+        assert updated.routes[1].token_entry_id == .Some("token-local")
+        assert updated.routes[2].token_entry_id == .Some("token-second")
+        let removed = updated.apply_reports("second", .Some([report("https://second.lan")]))?
+        assert removed.routes.len() == 3 && removed.routes[1].route_id == updated.routes[2].route_id
+    }
 }
 
 test "omission retains reported routes and an empty list clears them" {
-    let original = entry("one")?
-    let reported = original.apply_reports("local", .Some([report("http://new.local")]))?
-    let active = reported.with_last_used(reported.routes[1].route_id)?
-    assert active.apply_reports("local", .None)? == active
-    assert active.apply_reports("local", .Some([]))? == original
-    assert (try active.apply_reports("absent", .Some([report("https://new.test")]))) is .Err(.InvalidRecord)
+    provide { raktar_crypto.Crypto } {
+        let original = entry("one")?
+        let reported = original.apply_reports("local", .Some([report("http://new.local")]))?
+        let active = reported.with_last_used(reported.routes[1].route_id)?
+        assert active.apply_reports("local", .None)? == active
+        assert active.apply_reports("local", .Some([]))? == original
+        assert (try active.apply_reports("absent", .Some([report("https://new.test")]))) is .Err(.InvalidRecord)
+    }
 }
 
 test "a reported route can pass its original binding to another reported route" {
-    let first = entry("one")?.apply_reports("local", .Some([report("http://new.local")]))?
-    let changed = first.apply_reports(first.routes[1].route_id, .Some([report("http://other.local")]))?
-    assert changed.routes[1].address == "http://other.local"
-    assert changed.routes[1].token_entry_id == .Some("token-local")
+    provide { raktar_crypto.Crypto } {
+        let first = entry("one")?.apply_reports("local", .Some([report("http://new.local")]))?
+        let changed = first.apply_reports(first.routes[1].route_id, .Some([report("http://other.local")]))?
+        assert changed.routes[1].address == "http://other.local"
+        assert changed.routes[1].token_entry_id == .Some("token-local")
+    }
 }

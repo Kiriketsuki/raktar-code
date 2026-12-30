@@ -3,7 +3,7 @@ namespace raktar_client
 priv const OPERATE_ONLY: str = r#"{"authenticated":true,"access_session_id":"s","scopes":["state-operate"],"token_expires_at":7100}"#
 
 priv fn renewal_check(mut client: Supervisor) -> HttpJob
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let renewal = http_job(mut client, at(6, 3540))?
     assert renewal.name == "session-renewal"
     reply(mut client, renewal, TOKEN.replace("3600", "7100"), at(7, 3541))?
@@ -13,7 +13,7 @@ priv fn renewal_check(mut client: Supervisor) -> HttpJob
 }
 
 priv fn break_during_check(mut client: Supervisor) -> (u64, HttpJob, HttpJob)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let ticket = client.submit(send_input(), at(5))?
     let send = http_job(mut client, at(5))?
     let own = renewal_check(mut client)?
@@ -24,7 +24,7 @@ priv fn break_during_check(mut client: Supervisor) -> (u64, HttpJob, HttpJob)
 }
 
 test "a send that breaks during the scope check retries with a fresh proof and the renewed credential" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let (ticket, send, own) = break_during_check(mut client)?
         reply(mut client, own, OWN.replace("3600", "7100"), at(9, 3541))?
@@ -40,7 +40,7 @@ test "a send that breaks during the scope check retries with a fresh proof and t
 }
 
 test "a deferred send fails only when the new scopes deny operation" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let (ticket, _, own) = break_during_check(mut client)?
         let limited = r#"{"authenticated":true,"access_session_id":"s","scopes":["state-read"],"token_expires_at":7100}"#
@@ -51,7 +51,7 @@ test "a deferred send fails only when the new scopes deny operation" {
 }
 
 test "a deferred send retains its first deadline while the scope check backs off" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let (ticket, _, _) = break_during_check(mut client)?
         heard(mut client, client.socket ?? 0, at(60_005, 3601))
@@ -64,7 +64,7 @@ test "a deferred send retains its first deadline while the scope check backs off
 }
 
 test "a break during renewal counts toward the two send retries" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         let (ticket, _, own) = break_during_check(mut client)?
         reply(mut client, own, OWN.replace("3600", "7100"), at(9, 3541))?
@@ -78,7 +78,7 @@ test "a break during renewal counts toward the two send retries" {
 }
 
 test "a replacement token clears access rows before the new session scopes arrive" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         client.streams = access_book()?
         client.streams.release(.Access, 3)?
@@ -111,7 +111,7 @@ test "an environment denial invalidates the access subscription and its late sna
 }
 
 test "a renewed session needs a new access snapshot even when it regains permission" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         client.streams = access_book()?
         let old = client.streams.status(.Access).id ?? fail Failure.NotConnected
@@ -141,7 +141,7 @@ test "closing the socket drops cached access rows after the final reader leaves"
 }
 
 test "revocation at renewal clears access while the server keeps the socket open" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         let client = live_remote()?
         client.streams = access_book()?
         let _ = take_frames(mut client.streams)

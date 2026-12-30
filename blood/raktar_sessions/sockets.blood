@@ -13,7 +13,7 @@ pub struct SocketGrant {
 
 priv fn admit(
     mut changes: Changes, now_seconds: i64, request: SocketRequest,
-) -> SocketGrant fails { raktar_wire.ErrorPayload } {
+) -> SocketGrant needs { Crypto } fails { raktar_wire.ErrorPayload } {
     let pass = pass_index(changes.state, now_seconds, request.pass)?
     let entry = changes.state.passes[pass]
     let index = active_index(changes.state, now_seconds, entry.access_session_id)?
@@ -35,7 +35,8 @@ priv fn admit(
     grant
 }
 
-pub fn socket_open(move state: AccessState, now_seconds: i64, request: SocketRequest) -> Decision<SocketGrant> {
+pub fn socket_open(move state: AccessState, now_seconds: i64, request: SocketRequest) -> Decision<SocketGrant>
+    needs { Crypto } {
     prune_for_transition(mut state, now_seconds)
     let changes = Changes { state }
     let reply = try admit(mut changes, now_seconds, request)

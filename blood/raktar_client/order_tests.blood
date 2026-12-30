@@ -86,7 +86,7 @@ priv fn filtered_answer(count: u64, first_run: bool) -> ServerOrder {
 }
 
 priv fn read_replacement(mut client: Supervisor, order: ServerOrder)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
     fails { Failure, raktar_wire.ErrorPayload } {
     let topic = Topic.Thread("t")
     for i in 0..2 {
@@ -115,7 +115,7 @@ priv fn read_replacement(mut client: Supervisor, order: ServerOrder)
 }
 
 priv fn drive_order(order: ServerOrder, delivery: u64, early: bool = false)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
     fails { Failure, raktar_wire.ErrorPayload, raktar_messages.CodecError } {
     let client = live_local()?
     watch_page(mut client, order.first)?
@@ -144,67 +144,67 @@ priv fn drive_order(order: ServerOrder, delivery: u64, early: bool = false)
 }
 
 test "HTTP can precede the socket reply that displaces a large answer across a notice" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(displaced_answer(), 0)?
     }
 }
 
 test "the socket can announce a displaced answer before the older page arrives" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(displaced_answer(), 1)?
     }
 }
 
 test "a filtered blank keeps the notice last without any older page" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(filtered_answer(2, true), 0)?
     }
 }
 
 test "a reply to the first visible run follows history that arrived before the notice" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(filtered_answer(11, false), 0)?
     }
 }
 
 test "history between a notice and an answer keeps the notice after the last visible run" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(filtered_answer(11, false), 1)?
     }
 }
 
 test "the first visible run can gain an answer while history is pending" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(filtered_answer(11, false), 2)?
     }
 }
 
 test "a reply to the hidden run can reach history before either socket event" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(filtered_answer(11, true), 0)?
     }
 }
 
 test "the reply to the hidden run can reach history just after the notice" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(filtered_answer(11, true), 1)?
     }
 }
 
 test "the reply to the hidden run can reach the socket before history" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(filtered_answer(11, true), 2)?
     }
 }
 
 test "history without the late answer can finish before the notice arrives" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(filtered_answer(11, true), 0, true)?
     }
 }
 
 test "history without the late answer can finish between the notice and the reply" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(filtered_answer(11, true), 1, true)?
     }
 }
@@ -235,19 +235,19 @@ priv fn older_notice(current: bool = false) -> ServerOrder {
 }
 
 test "a held page reveals a notice after a reply to an unloaded run" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(older_notice(), 1)?
     }
 }
 
 test "a current history page can reveal a notice after the socket reply" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(older_notice(true), 1)?
     }
 }
 
 test "a notice that arrives in history before the socket reply also keeps its server position" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for current in [false, true] { drive_order(older_notice(current), 0)? }
     }
 }
@@ -293,13 +293,13 @@ priv fn inserted_notice(other: bool) -> ServerOrder {
 }
 
 test "a live notice takes its server position after a filtered blank" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(inserted_notice(false), 0)?
     }
 }
 
 test "a second live notice keeps its server position relative to the first notice and run rows" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(inserted_notice(true), 0)?
     }
 }
@@ -319,7 +319,7 @@ priv fn reply_over_notice() -> (ThreadPage, HistoryPage) {
 }
 
 priv fn grow_over_notice(chunks: bool)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
     fails { Failure, raktar_messages.CodecError } {
     let (first, older) = reply_over_notice()
     let client = live_local()?
@@ -354,13 +354,13 @@ priv fn grow_over_notice(chunks: bool)
 }
 
 test "full text updates to a visible reply let the first history request load an older notice" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         grow_over_notice(false)?
     }
 }
 
 test "text chunks on a visible reply let the first history request load an older notice" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         grow_over_notice(true)?
     }
 }
@@ -399,7 +399,7 @@ priv fn middle_reply(notice: bool) -> (ThreadPage, HistoryPage, HistoryPage) {
 }
 
 priv fn grow_middle_reply(mode: Growth, notice: bool, edits: Option<Vec<str>> = .None)
-    needs { std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
     fails { Failure, raktar_messages.CodecError } {
     let (first, middle, last) = middle_reply(notice)
     if edits.is_some() { middle.items[40].updated_at = 10 }
@@ -437,13 +437,13 @@ priv fn grow_middle_reply(mode: Growth, notice: bool, edits: Option<Vec<str>> = 
 }
 
 test "full updates to a reply on the middle page keep the final history request" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for notice in [true, false] { grow_middle_reply(.Full, notice)? }
     }
 }
 
 test "newer edits of the same length on the middle page keep the final history request" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for notice in [false, true] {
             grow_middle_reply(.Full, notice, .Some(["Other", "Third", "Forth", "Fifth"]))?
         }
@@ -451,7 +451,7 @@ test "newer edits of the same length on the middle page keep the final history r
 }
 
 test "newer edits that shorten a reply on the middle page keep the final history request" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for notice in [false, true] {
             grow_middle_reply(.Full, notice, .Some(["Four", "Tri", "Go", "Y"]))?
         }
@@ -459,19 +459,19 @@ test "newer edits that shorten a reply on the middle page keep the final history
 }
 
 test "a reply beside a notice on the middle page accepts chunks during the final load" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         grow_middle_reply(.Chunk, true)?
     }
 }
 
 test "text append events keep both the middle page and the last pending request" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for notice in [true, false] { grow_middle_reply(.Append, notice)? }
     }
 }
 
 test "a history page ahead of the first socket reply cannot turn a late insertion into a text edit" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         for same_time in [true, false] {
             let order = displaced_answer()
             let latest = order.original.items[1].clone()
@@ -501,19 +501,19 @@ priv fn displaced_edit(text: str) -> ServerOrder {
 }
 
 test "history with a replacement at the same time as the insertion restores the displaced answer" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(displaced_edit("New"), 0)?
     }
 }
 
 test "a longer replacement that ends with the inserted reply still requires a fresh snapshot" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(displaced_edit("More Reply"), 0)?
     }
 }
 
 test "a shorter reply in history can look like growth until the second socket event" {
-    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory, std.sys.Random.Live } {
+    provide { TestDevice } {
         drive_order(displaced_edit("Rep"), 0)?
     }
 }

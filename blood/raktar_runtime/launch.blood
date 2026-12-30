@@ -24,12 +24,12 @@ impl std.Show for Launch {
 
 pub fn Launch.shell(launch: Launch) -> bool { launch.local.is_some() }
 
-pub fn Launch.accepts_token(launch: Launch, token: str, now_secs: i64) -> bool {
+pub fn Launch.accepts_token(launch: Launch, token: str, now_secs: i64) -> bool needs { raktar_launch.Crypto } {
     let .Some(local) = launch.local else { return false }
     raktar_launch.verify_startup_token(local.startup_secret, token, now_secs)
 }
 
-pub fn Launch.supplied_token_valid(launch: Launch, now_secs: i64) -> bool {
+pub fn Launch.supplied_token_valid(launch: Launch, now_secs: i64) -> bool needs { raktar_launch.Crypto } {
     let .Some(local) = launch.local else { return false }
     raktar_launch.verify_startup_token(local.startup_secret, local.startup_token.expose(), now_secs)
 }

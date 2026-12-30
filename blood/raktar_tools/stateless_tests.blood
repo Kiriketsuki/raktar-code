@@ -21,7 +21,7 @@ priv fn result(response: Response) -> std.json.Value fails { jsonrpc.Error } {
 }
 
 test "22 B6 discovery excludes the third library version and advertises tools" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?
@@ -56,7 +56,7 @@ test "22 B6 discovery excludes the third library version and advertises tools" {
 }
 
 test "22 E6 stateless metadata and header checks precede the tool schema" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?

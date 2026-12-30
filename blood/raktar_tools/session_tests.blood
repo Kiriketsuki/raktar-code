@@ -30,7 +30,7 @@ test "22 B7 a full table may overflow while every session has work" {
 }
 
 test "22 A1 stateful fallback notifications unknown methods and DELETE" {
-    provide { std.sys.Random.Live } {
+    provide { raktar_tool_keys.Crypto, std.sys.Random.Live } {
         let keys = raktar_tool_keys.CredentialStore.new()
         defer keys.close()
         let id = issue_key(mut keys)?

@@ -48,7 +48,7 @@ priv fn expect_report(mut child: raktar_host.Child, expected: raktar_launch.Cont
 }
 
 priv fn start_peer(home: str, mut child: raktar_host.Child)
-    needs { raktar_host.ProcessHost, std.sys.Clock, std.sys.Random }
+    needs { raktar_launch.Crypto, raktar_host.ProcessHost, std.sys.Clock, std.sys.Random }
     fails { std.sys.IoError, raktar_host.HostError, raktar_launch.LaunchError } {
     let .Message(text) = local_frame(home, "localhost", 30400)? else {
         fail std.sys.io(.Invalid, "test launch")

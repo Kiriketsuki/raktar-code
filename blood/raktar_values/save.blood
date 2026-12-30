@@ -33,10 +33,16 @@ priv fn checked_active(variables: [Variable]) -> Vec<Key> fails { ValueError } {
     active
 }
 
-priv fn check_destination(directory: str, leaf: str) needs { std.os.Libc } fails { ValueError } {
-    let dir = open_directory(directory)?
-    defer close_directory(move dir)?
-    if file_at(dir, leaf)?.is_some() && !has_exact_name(dir, leaf)? { fail .Directory }
+priv fn check_destination_in_dir(dir: std.os.DirFd, listed: std.Set<str>, leaf: str)
+    needs { std.os.Libc } fails { ValueError } {
+    if file_at(dir, leaf)?.is_some() && !listed.contains(leaf) { fail .Directory }
+}
+
+priv fn check_destination<P: DirProbe>(mut probe: P, directory: str, leaf: str)
+    needs { std.os.Libc } fails { ValueError } {
+    let dir = open_directory(mut probe, directory)?
+    defer close_directory(mut probe, move dir)?
+    if file_at(dir, leaf)?.is_some() && !has_exact_name(mut probe, dir, leaf)? { fail .Directory }
 }
 
 // Windows can resolve a new case alias between creation of the sibling and the final rename.
@@ -54,8 +60,7 @@ priv layer ExactDestination(move directory: str, move leaf: str): std.sys.Fs nee
     ..
 }
 
-priv fn replace_bytes(directory: str, leaf: str, bytes: [u8]) needs { Storage } fails { ValueError } {
-    check_destination(directory, leaf)?
+priv fn publish_bytes(directory: str, leaf: str, bytes: [u8]) needs { Storage } fails { ValueError } {
     provide { ExactDestination(directory.clone(), leaf.clone()) } {
         try { raktar_paths.atomic_write_bytes(std.path.join(directory, leaf), bytes)? } catch {
             _ => fail ValueError.Directory,
@@ -63,83 +68,221 @@ priv fn replace_bytes(directory: str, leaf: str, bytes: [u8]) needs { Storage } 
     }
 }
 
-priv fn write_record(directory: str, key: Key, value: str) needs { Storage } fails { ValueError } {
-    try { replace_bytes(directory, key.leaf, value)? } catch {
+priv fn replace_bytes<P: DirProbe>(mut probe: P, directory: str, leaf: str, bytes: [u8])
+    needs { Storage } fails { ValueError } {
+    check_destination(mut probe, directory, leaf)?
+    publish_bytes(directory, leaf, bytes)?
+}
+
+priv fn replace_bytes_in_dir(dir: std.os.DirFd, listed: std.Set<str>, directory: str, leaf: str, bytes: [u8])
+    needs { Storage } fails { ValueError } {
+    check_destination_in_dir(dir, listed, leaf)?
+    publish_bytes(directory, leaf, bytes)?
+}
+
+priv fn write_record_in_dir(dir: std.os.DirFd, listed: std.Set<str>, directory: str, key: Key, value: str)
+    needs { Storage } fails { ValueError } {
+    try { replace_bytes_in_dir(dir, listed, directory, key.leaf, value)? } catch {
         _ => fail ValueError.Write { variable: key.variable.clone() },
     }
 }
 
 pub fn write_migrated_value(root: str, key: Key, value: str) needs { Storage } fails { ValueError } {
     if value.is_empty() { return }
-    write_record(private_directory(root)?, key, value)?
+    let directory = private_directory(root)?
+    let probe = NoopProbe {}
+    try { replace_bytes(mut probe, directory, key.leaf, value)? } catch {
+        _ => fail ValueError.Write { variable: key.variable.clone() },
+    }
 }
 
-priv fn delete_record(directory: str, leaf: str) needs { std.os.Libc } fails { ValueError } {
-    if !delete_files(directory, [leaf.clone()]).is_empty() { fail .Directory }
+priv fn delete_listed_in_dir(dir: std.os.DirFd, mut listed: std.Set<str>, leaf: str)
+    needs { std.os.Libc } fails { ValueError } {
+    if !listed.contains(leaf) { return }
+    delete_leaf(dir, leaf)?
+    let _ = listed.remove(leaf)
 }
 
-priv fn stage(mut plan: SavePlan, prior: std.Set<str>, item: Variable) needs { Storage } fails { ValueError } {
+priv fn same_file_in_dir(dir: std.os.DirFd, leaf: str, expected: raktar_paths.FileIdentity)
+    -> bool needs { std.os.Libc } fails { ValueError } {
+    let .Some(info) = file_at(dir, leaf)? else { fail ValueError.Rollback }
+    file_identity(info)? == expected
+}
+
+priv fn exact_leaf_present<P: DirProbe>(mut probe: P, dir: std.os.DirFd, directory: str, leaf: str)
+    -> bool needs { std.os.Libc } fails { ValueError } {
+    if (try dir.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)) is .Err(error) && error.code == std.os.ENOENT {
+        return false
+    }
+    let fresh = open_directory(mut probe, directory)?
+    defer close_directory(mut probe, move fresh)?
+    has_exact_name(mut probe, fresh, leaf)?
+}
+
+// A failed close can follow publication. Skip recovery only if the old file still has its name.
+priv fn record_failed_write<P: DirProbe>(
+    mut probe: P, dir: std.os.DirFd, mut listed: std.Set<str>, mut plan: SavePlan,
+    leaf: str, move previous: Option<Snapshot>,
+) needs { std.os.Libc } fails { ValueError } {
+    if previous is .Some(old) {
+        let same = try { same_file_in_dir(dir, leaf, old.identity)? } catch {
+            _ => fail ValueError.Rollback,
+        }
+        if same { return }
+        plan.backups.push(Backup { leaf: leaf.clone(), previous })
+        return
+    }
+    let published = try { exact_leaf_present(mut probe, dir, plan.directory, leaf)? } catch {
+        _ => fail ValueError.Rollback,
+    }
+    if published {
+        let _ = listed.insert(leaf.clone())
+        plan.backups.push(Backup { leaf: leaf.clone(), previous })
+    }
+}
+
+priv fn stage_in_dir<P: DirProbe>(
+    mut probe: P, dir: std.os.DirFd, mut listed: std.Set<str>, mut plan: SavePlan,
+    prior: std.Set<str>, item: Variable,
+) needs { Storage } fails { ValueError } {
     if !item.sensitive { return }
     if item.redacted {
         // Retry a prior removal before this key can become active again, even across a hard stop.
         if !prior.contains(item.key.leaf) {
-            try { delete_record(plan.directory, item.key.leaf)? } catch {
+            try { delete_listed_in_dir(dir, mut listed, item.key.leaf)? } catch {
                 _ => fail ValueError.Write { variable: item.key.variable.clone() },
             }
         }
         return
     }
     if item.value.is_empty() { return }
-    let previous = try { snapshot(plan.directory, item.key)? } catch {
+    let previous = try { snapshot_listed(dir, plan.directory, listed, item.key)? } catch {
         _ => fail ValueError.Unreadable { variable: item.key.variable.clone() },
     }
-    let result = try write_record(plan.directory, item.key, item.value)
-    // A failed close can follow publication. Skip recovery only if the old file still has its name.
-    if result.is_err() && previous is .Some(old) {
-        let path = std.path.join(plan.directory, item.key.leaf)
-        let .Ok(id) = try raktar_paths.file_identity_of_path(path) else { fail ValueError.Rollback }
-        if id == old.identity { return result? }
+    let result = try write_record_in_dir(dir, listed, plan.directory, item.key, item.value)
+    if result.is_ok() {
+        let _ = listed.insert(item.key.leaf.clone())
+        plan.backups.push(Backup { leaf: item.key.leaf.clone(), previous })
+        return
     }
-    plan.backups.push(Backup { leaf: item.key.leaf.clone(), previous })
+    record_failed_write(mut probe, dir, mut listed, mut plan, item.key.leaf, move previous)?
     result?
+}
+
+priv fn initial_scan<P: DirProbe>(mut probe: P, dir: std.os.DirFd, active: [Key]) -> (std.Set<str>, Vec<str>)
+    needs { std.os.Libc } fails { ValueError } {
+    let active_names = names(active)
+    let listed = std.Set.new<str>()
+    let obsolete: Vec<str> = []
+    for entry in list_entries(mut probe, dir)? {
+        let _ = listed.insert(entry.name.clone())
+        if is_record(entry.name) && !active_names.contains(entry.name) {
+            obsolete.push(entry.name.clone())
+        }
+    }
+    (listed, obsolete)
+}
+
+priv fn unwind_in_dir(dir: std.os.DirFd, mut listed: std.Set<str>, move plan: SavePlan)
+    needs { Storage } fails { ValueError } {
+    if plan.backups.is_empty() { return }
+    rollback_in_dir(dir, mut listed, plan.directory, plan.backups)?
+}
+
+priv fn close_and_unwind<P: DirProbe>(
+    mut probe: P, move dir: std.os.DirFd, move plan: SavePlan,
+) -> SavePlan needs { Storage } fails { ValueError } {
+    match try close_directory(mut probe, move dir) {
+        .Ok(_) => plan,
+        .Err(error) => {
+            rollback_save_with(mut probe, move plan)?
+            fail error
+        },
+    }
+}
+
+priv fn prepare_save_with<P: DirProbe>(mut probe: P, root: str, prior_committed_keys: [Key], variables: [Variable])
+    -> SavePlan needs { Storage } fails { ValueError } {
+    let active = checked_active(variables)?
+    let prior = names(prior_committed_keys)
+    let directory = private_directory(root)?
+    let dir = open_directory(mut probe, directory)?
+    let scan = try initial_scan(mut probe, dir, active)
+    let (listed, obsolete) = match scan {
+        .Ok(result) => result,
+        .Err(error) => {
+            close_directory(mut probe, move dir)?
+            fail error
+        },
+    }
+    let plan = SavePlan { directory, active, obsolete, backups: [] }
+    for item in variables {
+        try { stage_in_dir(mut probe, dir, mut listed, mut plan, prior, item)? } catch {
+            error => {
+                let unwound = try unwind_in_dir(dir, mut listed, move plan)
+                let closed = try close_directory(mut probe, move dir)
+                unwound?
+                closed?
+                fail error
+            },
+        }
+    }
+    close_and_unwind(mut probe, move dir, move plan)?
 }
 
 /// Pass the committed redacted keys and all proposed variables across all providers.
 pub fn prepare_save(root: str, prior_committed_keys: [Key], variables: [Variable])
     -> SavePlan needs { Storage } fails { ValueError } {
-    let active = checked_active(variables)?
-    let prior = names(prior_committed_keys)
-    let directory = private_directory(root)?
-    let obsolete = obsolete_files(directory, active)?
-    let plan = SavePlan { directory, active, obsolete, backups: [] }
-    for item in variables {
-        try { stage(mut plan, prior, item)? } catch {
-            error => {
-                rollback_save(move plan)?
-                fail error
-            },
-        }
-    }
-    plan
+    let probe = NoopProbe {}
+    prepare_save_with(mut probe, root, prior_committed_keys, variables)?
 }
 
-priv fn restore(directory: str, backup: Backup) needs { Storage } fails { ValueError } {
+priv fn restore_in_dir(dir: std.os.DirFd, mut listed: std.Set<str>, directory: str, backup: Backup)
+    needs { Storage } fails { ValueError } {
     if backup.previous is .Some(Snapshot { bytes: .Some(bytes), .. }) {
-        return replace_bytes(directory, backup.leaf, bytes)?
+        replace_bytes_in_dir(dir, listed, directory, backup.leaf, bytes)?
+        let _ = listed.insert(backup.leaf.clone())
+        return
     }
     // No complete backup exists for a new record or an unreadable original.
-    delete_record(directory, backup.leaf)?
+    delete_listed_in_dir(dir, mut listed, backup.leaf)?
 }
 
-pub fn rollback_save(move plan: SavePlan) needs { Storage } fails { ValueError } {
+priv fn rollback_in_dir(dir: std.os.DirFd, mut listed: std.Set<str>, directory: str, backups: [Backup])
+    needs { Storage } fails { ValueError } {
     let failed = false
-    for backup in plan.backups {
-        if (try restore(plan.directory, backup)).is_err() { failed = true }
+    for backup in backups {
+        if (try restore_in_dir(dir, mut listed, directory, backup)).is_err() { failed = true }
     }
     if failed { fail .Rollback }
 }
 
+priv fn rollback_save_with<P: DirProbe>(mut probe: P, move plan: SavePlan)
+    needs { Storage } fails { ValueError } {
+    if plan.backups.is_empty() { return }
+    let dir = try { open_directory(mut probe, plan.directory)? } catch { _ => fail ValueError.Rollback }
+    let failed = false
+    match try listed_names(mut probe, dir) {
+        .Err(_) => failed = true,
+        .Ok(listed) => {
+            if (try rollback_in_dir(dir, mut listed, plan.directory, plan.backups)).is_err() { failed = true }
+        },
+    }
+    if (try close_directory(mut probe, move dir)).is_err() { failed = true }
+    if failed { fail .Rollback }
+}
+
+pub fn rollback_save(move plan: SavePlan) needs { Storage } fails { ValueError } {
+    let probe = NoopProbe {}
+    rollback_save_with(mut probe, move plan)?
+}
+
+priv fn finish_save_with<P: DirProbe>(mut probe: P, move plan: SavePlan) -> Vec<Warning> needs { std.os.Libc } {
+    delete_files(mut probe, plan.directory, plan.obsolete)
+}
+
 /// A failed delete cannot reverse a committed change. A later sweep retries it.
 pub fn finish_save(move plan: SavePlan) -> Vec<Warning> needs { std.os.Libc } {
-    delete_files(plan.directory, plan.obsolete)
+    let probe = NoopProbe {}
+    finish_save_with(mut probe, move plan)
 }

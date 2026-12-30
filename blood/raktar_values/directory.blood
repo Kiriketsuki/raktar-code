@@ -3,20 +3,49 @@ namespace raktar_values
 pub bundle Storage = { std.sys.Fs, raktar_paths.NativePaths }
 pub bundle LiveStorage = { std.sys.SystemFs, raktar_paths.NativePaths }
 
+priv trait DirProbe {
+    fn on_open_root(mut p: Self) fails { std.os.Errno }
+    fn on_open_at(mut p: Self, name: str) fails { std.os.Errno }
+    fn on_opened(mut p: Self)
+    fn on_list_dir(mut p: Self) fails { std.os.Errno }
+    fn on_close_dir(mut p: Self) fails { std.os.Errno }
+}
+
+@derive(Copy)
+priv struct NoopProbe {}
+
+impl DirProbe for NoopProbe {
+    fn on_open_root(mut _p: Self) fails { std.os.Errno } {}
+    fn on_open_at(mut _p: Self, _name: str) fails { std.os.Errno } {}
+    fn on_opened(mut _p: Self) {}
+    fn on_list_dir(mut _p: Self) fails { std.os.Errno } {}
+    fn on_close_dir(mut _p: Self) fails { std.os.Errno } {}
+}
+
 priv fn private_directory(root: str) -> str needs { Storage } fails { ValueError } {
     let directory = values_directory(root)?
     try { raktar_paths.create_owner_directory(directory)? } catch { _ => fail ValueError.Directory }
     directory
 }
 
-priv fn close_directory(move dir: std.os.DirFd) needs { std.os.Libc } fails { ValueError } {
-    try { std.os.DirFd.close(move dir)? } catch { _ => fail ValueError.Directory }
+priv fn close_directory<P: DirProbe>(mut probe: P, move dir: std.os.DirFd)
+    needs { std.os.Libc } fails { ValueError } {
+    let closed = try std.os.DirFd.close(move dir)
+    try {
+        probe.on_close_dir()?
+        closed?
+    } catch { _ => fail ValueError.Directory }
 }
 
-priv fn descend(move dir: std.os.DirFd, name: str) -> std.os.DirFd
+priv fn descend<P: DirProbe>(mut probe: P, move dir: std.os.DirFd, name: str) -> std.os.DirFd
     needs { std.os.Libc } fails { ValueError } {
-    let opened = try dir.open_dir_at_nofollow(name)
-    let closed = try close_directory(move dir)
+    let opened = try {
+        probe.on_open_at(name)?
+        let next = dir.open_dir_at_nofollow(name)?
+        probe.on_opened()
+        next
+    }
+    let closed = try close_directory(mut probe, move dir)
     let child = match opened {
         .Ok(fd) => fd,
         .Err(_) => {
@@ -25,27 +54,42 @@ priv fn descend(move dir: std.os.DirFd, name: str) -> std.os.DirFd
         },
     }
     if closed is .Err(error) {
-        close_directory(move child)?
+        close_directory(mut probe, move child)?
         fail error
     }
     child
 }
 
 // Each open is relative to a checked parent. A later link cannot redirect a read or a delete.
-priv fn open_directory(directory: str) -> std.os.DirFd needs { std.os.Libc } fails { ValueError } {
+priv fn open_directory<P: DirProbe>(mut probe: P, directory: str) -> std.os.DirFd
+    needs { std.os.Libc } fails { ValueError } {
     let walk = std.path.resolve_start_in(std.path.host_flavor(), "", directory)
     let root = std.path.resolve_finish(walk)
-    let start = try { std.os.DirFd.open_dir_nofollow(root)? } catch { _ => fail ValueError.Directory }
+    let start = try {
+        probe.on_open_root()?
+        let fd = std.os.DirFd.open_dir_nofollow(root)?
+        probe.on_opened()
+        fd
+    } catch { _ => fail ValueError.Directory }
     loop (dir: std.os.DirFd = move start) {
         let name = walk.queue.pop() ?? { break move dir }
-        continue(descend(move dir, name)?)
+        continue(descend(mut probe, move dir, name)?)
     }
 }
 
-priv fn entries(directory: str) -> Vec<std.sys.DirEntry> needs { std.os.Libc } fails { ValueError } {
-    let dir = open_directory(directory)?
-    defer close_directory(move dir)?
-    try { dir.list_dir()? } catch { _ => fail ValueError.Directory }
+priv fn list_entries<P: DirProbe>(mut probe: P, dir: std.os.DirFd) -> Vec<std.sys.DirEntry>
+    needs { std.os.Libc } fails { ValueError } {
+    try {
+        probe.on_list_dir()?
+        dir.list_dir()?
+    } catch { _ => fail ValueError.Directory }
+}
+
+priv fn listed_names<P: DirProbe>(mut probe: P, dir: std.os.DirFd) -> std.Set<str>
+    needs { std.os.Libc } fails { ValueError } {
+    let listed = std.Set.new<str>()
+    for entry in list_entries(mut probe, dir)? { let _ = listed.insert(entry.name.clone()) }
+    listed
 }
 
 // A successful Windows lookup can refer to another spelling or a short name.
@@ -56,9 +100,14 @@ priv fn includes_leaf(files: [std.sys.DirEntry], leaf: str) -> bool {
     false
 }
 
-priv fn has_exact_name(dir: std.os.DirFd, leaf: str) -> bool needs { std.os.Libc } fails { ValueError } {
-    let files = try { dir.list_dir()? } catch { _ => fail ValueError.Directory }
-    includes_leaf(files, leaf)
+priv fn has_exact_name<P: DirProbe>(mut probe: P, dir: std.os.DirFd, leaf: str) -> bool
+    needs { std.os.Libc } fails { ValueError } {
+    includes_leaf(list_entries(mut probe, dir)?, leaf)
+}
+
+priv fn regular_file(info: std.sys.Stat) -> std.sys.Stat fails { ValueError } {
+    if !(info.kind is .File) || info.nlink > 1 { fail .Directory }
+    info
 }
 
 priv fn file_at(dir: std.os.DirFd, leaf: str) -> Option<std.sys.Stat>
@@ -69,14 +118,27 @@ priv fn file_at(dir: std.os.DirFd, leaf: str) -> Option<std.sys.Stat>
             fail ValueError.Directory
         },
     }
-    let info = std.sys.stat_meta(raw)
-    if !(info.kind is .File) || info.nlink > 1 { fail .Directory }
-    .Some(info)
+    .Some(regular_file(std.sys.stat_meta(raw))?)
 }
 
-priv fn delete_listed(dir: std.os.DirFd, entry: std.sys.DirEntry) needs { std.os.Libc } fails { ValueError } {
-    if file_at(dir, entry.name)?.is_none() { return }
-    try { dir.unlink_at(entry.name, 0)? } catch {
+// Avoid listing the directory when the leaf is absent even case-insensitively.
+priv fn stat_at_exact<P: DirProbe>(mut probe: P, dir: std.os.DirFd, leaf: str) -> Option<std.sys.Stat>
+    needs { std.os.Libc } fails { ValueError } {
+    let info = match try dir.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW) {
+        .Ok(raw) => std.sys.stat_meta(raw),
+        .Err(error) => {
+            if error.code == std.os.ENOENT { return .None }
+            if !has_exact_name(mut probe, dir, leaf)? { return .None }
+            fail ValueError.Directory
+        },
+    }
+    if !has_exact_name(mut probe, dir, leaf)? { return .None }
+    .Some(regular_file(info)?)
+}
+
+priv fn delete_leaf(dir: std.os.DirFd, leaf: str) needs { std.os.Libc } fails { ValueError } {
+    if file_at(dir, leaf)?.is_none() { return }
+    try { dir.unlink_at(leaf, 0)? } catch {
         e => if e.code != std.os.ENOENT { fail ValueError.Directory },
     }
 }

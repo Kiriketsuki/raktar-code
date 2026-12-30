@@ -54,41 +54,58 @@ test "approval independent table covers every case name turn and request on both
     }
 }
 
+priv fn run_live_suite(table: Map<str, LiveScript>, shared: ApprovalMarks)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts }
+    fails { CaseError, StageError, std.sys.IoError, ReplayError, NotFound, std.json.Bad } {
+    let skipped: Vec<SkippedLinkCase> = []
+    let executed: u64 = 0
+    for item in load_approvals(".")? {
+        if !applies_to_host(item.system) { continue }
+        let trace = LiveTrace {}
+        let result = run_live_case(table, item, shared, mut trace) catch {
+            ReplayError.OutcomeMismatch { at, expected, actual } => {
+                std.r#test.fail_msg("Outcome mismatch in ${at.name} at turn ${at.turn}. Expected $expected and got $actual.")
+                return
+            },
+            ReplayError.CardMismatch { at, .. } => {
+                std.r#test.fail_msg("Card mismatch in ${at.name} at turn ${at.turn} and message ${at.message}.")
+                return
+            },
+            _ => ?,
+        }
+        match result {
+            .Ran => executed += 1,
+            .Skipped(record) => {
+                assert item.make.any({ entry => entry.kind is .Link })
+                assert record.name == item.name && !record.reason.trim().is_empty()
+                assert trace.turn == 0
+                skipped.push(record.clone())
+            },
+            .OtherSystem(_) => std.r#test.fail_msg("An applicable script did not run."),
+        }
+    }
+    let total = if std.os.target() is .Windows { WINDOWS_LIVE_TOTAL } else { UNIX_LIVE_TOTAL }
+    assert skipped.len() <= LINK_TOTAL
+    std.r#test.assert_msg(executed + skipped.len() == total,
+        "Ran $executed cases and skipped ${skipped.len()} link cases. Expected $total cases.")
+    assert std.sys.Fs.list(shared.project)?.is_empty()
+    assert std.sys.Fs.list(shared.outside)?.is_empty()
+    report_link_skips(skipped)
+}
+
 test "approval live scripts run every applicable case with independent observations and real staging" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let table = live_scripts()
-        let skipped: Vec<SkippedLinkCase> = []
-        let executed: u64 = 0
-        for item in load_approvals(".")? {
-            if !applies_to_host(item.system) { continue }
-            let trace = LiveTrace {}
-            let result = run_live_script(table, item, mut trace) catch {
-                ReplayError.OutcomeMismatch { at, expected, actual } => {
-                    std.r#test.fail_msg("Outcome mismatch in ${at.name} at turn ${at.turn}. Expected $expected and got $actual.")
-                    return
-                },
-                ReplayError.CardMismatch { at, .. } => {
-                    std.r#test.fail_msg("Card mismatch in ${at.name} at turn ${at.turn} and message ${at.message}.")
-                    return
-                },
-                _ => ?,
-            }
-            match result {
-                .Ran => executed += 1,
-                .Skipped(record) => {
-                    assert item.make.any({ entry => entry.kind is .Link })
-                    assert record.name == item.name && !record.reason.trim().is_empty()
-                    assert trace.turn == 0
-                    skipped.push(record.clone())
-                },
-                .OtherSystem(_) => std.r#test.fail_msg("An applicable script did not run."),
-            }
-        }
-        let total = if std.os.target() is .Windows { WINDOWS_LIVE_TOTAL } else { UNIX_LIVE_TOTAL }
-        assert skipped.len() <= LINK_TOTAL
-        std.r#test.assert_msg(executed + skipped.len() == total,
-            "Ran $executed cases and skipped ${skipped.len()} link cases. Expected $total cases.")
-        report_link_skips(skipped)
+        let shared_project = ""
+        let shared_outside = ""
+        with_scratch("approvals") { root =>
+            let shared = workspace_marks(root, LIVE_SESSION)?
+            shared_project = shared.project.clone()
+            shared_outside = shared.outside.clone()
+            run_live_suite(table, shared)?
+        }?
+        assert !shared_project.is_empty() && !std.sys.Fs.exists(shared_project)?
+        assert !shared_outside.is_empty() && !std.sys.Fs.exists(shared_outside)?
     }
 }
 

@@ -6,58 +6,52 @@ const LOCAL_DEFINITIONS: str = r#"
     pub fn Shared.make() -> Shared { Shared { value: 1 } }
 "#
 
-@timeout(secs: 90)
-test "a value parameter cannot mask a prelude synchronization type" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let cases: Vec<(str, str)> = [
-            ("Atomic", "x.load(.SeqCst) + Atomic.len()"),
-            ("Mutex", "x.into_inner() + Mutex.len()"),
-            ("Shared", "x.release()\nShared.len()"),
-        ]
-        with_compiler_store { mut store =>
-            for (name, read) in cases {
-                let core = Sample {
-                    name: "raktar_core",
-                    body: "pub fn sample($name: str) -> u64 {\nlet x: $name<u64> = .new(1u64)\n$read\n}",
-                }
-                let result = verify_case_in(mut store, [core], .Accepted)?
-                if result.inspection is .Err(.Effect { word, .. }) {
-                    assert word == name
-                } else {
-                    std.r#test.fail_msg("The source guard missed $name.")
-                }
-                if result.resolved is .Some(.Err(.Caller { target, .. })) {
-                    assert target == "std.sync.$name"
-                } else {
-                    std.r#test.fail_msg("The compiler report missed $name.")
-                }
-            }
-        }?
+priv fn check_prelude_sync_masking(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let cases: Vec<(str, str)> = [
+        ("Atomic", "x.load(.SeqCst) + Atomic.len()"),
+        ("Mutex", "x.into_inner() + Mutex.len()"),
+        ("Shared", "x.release()\nShared.len()"),
+    ]
+    for (name, read) in cases {
+        let label = "prelude sync masking $name"
+        let core = Sample {
+            name: "raktar_core",
+            body: "pub fn sample($name: str) -> u64 {\nlet x: $name<u64> = .new(1u64)\n$read\n}",
+        }
+        let result = verify_case_in(mut store, label, [core], .Accepted)?
+        if result.inspection is .Err(.Effect { word, .. }) {
+            assert_case(word == name, label, "expected effect word $name")
+        } else {
+            std.r#test.fail_msg("$label: The source guard missed $name.")
+        }
+        if result.resolved is .Some(.Err(.Caller { target, .. })) {
+            assert_case(target == "std.sync.$name", label, "expected caller std.sync.$name")
+        } else {
+            std.r#test.fail_msg("$label: The compiler report missed $name.")
+        }
     }
 }
 
-test "peer files can declare a pure function and type with prelude names" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let core = Sample {
-            name: "raktar_core", definitions: LOCAL_DEFINITIONS,
-            body: "pub fn run() -> u64 { dbg(Shared.make().value) }",
-        }
-        let result = verify_case([core], .Accepted)?
-        assert result.inspection is .Ok(())
-        assert result.resolved is .Some(.Ok(()))
+priv fn check_declaration_fixtures(mut store: CompilerStore)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    check_prelude_sync_masking(mut store)?
+    let peer = Sample {
+        name: "raktar_core", definitions: LOCAL_DEFINITIONS,
+        body: "pub fn run() -> u64 { dbg(Shared.make().value) }",
     }
-}
-
-test "an explicit standard debug call bypasses the local function" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let core = Sample {
-            name: "raktar_core", definitions: LOCAL_DEFINITIONS,
-            body: "pub fn run() -> u64 { std.dbg(1u64, std.dbg_site()) }",
-        }
-        let result = verify_case([core], .Accepted)?
-        assert result.inspection is .Err(.ForbiddenModule { module: "std.dbg", .. })
-        assert result.resolved is .Some(.Err(.Caller { target: "std.dbg", .. }))
+    let peer_res = verify_case_in(mut store, "peer file prelude declarations", [peer], .Accepted)?
+    assert_case(peer_res.inspection is .Ok(()), "peer file prelude declarations", "expected clean source inspection")
+    assert_case(peer_res.resolved is .Some(.Ok(())), "peer file prelude declarations", "expected clean compiler report")
+    let bypass = Sample {
+        name: "raktar_core", definitions: LOCAL_DEFINITIONS,
+        body: "pub fn run() -> u64 { std.dbg(1u64, std.dbg_site()) }",
     }
+    let bypass_res = verify_case_in(mut store, "explicit std.dbg bypass", [bypass], .Accepted)?
+    assert_case(bypass_res.inspection is .Err(.ForbiddenModule { module: "std.dbg", .. }),
+        "explicit std.dbg bypass", "expected forbidden std.dbg")
+    assert_case(bypass_res.resolved is .Some(.Err(.Caller { target: "std.dbg", .. })),
+        "explicit std.dbg bypass", "expected dbg caller violation")
 }
 
 test "declarations apply only to the matching namespace across files" {

@@ -142,8 +142,8 @@ jobs:
           log="$RUNNER_TEMP/blood-checks.log"
           blood test raktar_checks --slowest 24 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ "${executed:-0}" -ne 207 ]; then
-            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 207." >&2
+          if [ "${executed:-0}" -ne 169 ]; then
+            echo "Blood ran ${executed:-no} raktar_checks tests. Expected 169." >&2
             exit 1
           fi
       - name: Run batched workspace tests on Linux
@@ -542,8 +542,8 @@ jobs:
           blood test raktar_checks --slowest 24 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_checks' }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 207) {
-            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 207."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -ne 169) {
+            throw "Blood ran $($Matches[1]) raktar_checks tests. Expected 169."
           }
       - name: Run heavy workspace tests on Windows
         if: matrix.shard == 'workspace-heavy'

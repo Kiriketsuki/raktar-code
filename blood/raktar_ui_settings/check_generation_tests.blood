@@ -26,6 +26,12 @@ priv fn swap_checked_profile(mut scene: ui.Scene<SettingsEvent>, mut app: Fixtur
     assert speaks(scene, app, "check", "9 s ago")
 }
 
+priv fn try_pending_check(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    let id = id_of(app, "check")
+    assert !id.is_none() && speaks(scene, app, "check", "dimmed")
+    deliver(mut scene, mut app, .Activate { id })
+}
+
 priv fn stale_check(change: ProfileChange, earlier: bool, saved: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
@@ -40,7 +46,7 @@ priv fn stale_check(change: ProfileChange, earlier: bool, saved: bool) {
     if earlier {
         finish(mut scene, mut app, old, result.clone())
         assert speaks(scene, app, "check", "Checking") && app.screen.servers[0].agent.checked_at == .Some(1_000)
-        activate(mut scene, mut app, "check")
+        try_pending_check(mut scene, mut app)
         assert app.sent.len() == 2
     }
     finish(mut scene, mut app, fresh, .Saved)
@@ -86,7 +92,7 @@ test "a current Check stays pending across a visit and an unrelated profile upda
     redraw(mut scene, mut app)
     revisit(mut scene, mut app, .Page)
     assert speaks(scene, app, "check", "Checking")
-    activate(mut scene, mut app, "check")
+    try_pending_check(mut scene, mut app)
     assert app.sent.len() == 1
     app.screen.now = 8_000
     finish(mut scene, mut app, check, .Saved)

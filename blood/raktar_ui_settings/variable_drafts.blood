@@ -111,6 +111,23 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion,
     form.variables[i].reference = value.redacted
 }
 
+// Only the refused name follows a draft that splits from a newly stored value.
+priv fn separate_name(state: RowDraft, id: u64, origin: ValueOrigin) -> RowDraft {
+    let draft = RowDraft { id, dirty: true, origin }
+    let owner = state.failed_fields.name
+    if owner == NO_WRITE { return draft }
+    for note in state.reasons {
+        if note.ticket != owner { continue }
+        draft.field_tickets.name = owner
+        draft.failed_fields.name = owner
+        draft.refusal_ticket = owner
+        draft.refusal = .Carried(note.reason.clone())
+        draft.reasons.push(note.clone())
+        break
+    }
+    draft
+}
+
 priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.VariableField>,
     profile: ProfileRevision, mut next_row: u64) -> Vec<u64> {
     let used: Vec<u64> = []
@@ -132,7 +149,7 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
             if sensitive && !typed { form.lists.variables[i].value = "" }
             next_row += 1
             let origin: ValueOrigin = if typed { .Replacement } else { .Inherited }
-            form.variables[i] = RowDraft { id: next_row, dirty: true, origin }
+            form.variables[i] = separate_name(state, next_row, origin)
             continue
         }
         bind_variable(mut form, i, slot, value, changed, echo)

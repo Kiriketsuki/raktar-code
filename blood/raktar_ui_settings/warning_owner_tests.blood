@@ -61,6 +61,33 @@ test "a refused private draft loses its warning when the server drops that row" 
     finish(mut scene, mut app, check, .Saved)
 }
 
+test "a refused name stays with the separate draft when the original gains a stored value" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "name-0", "DRAFT")
+    finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+    dismiss_one(mut scene, mut app)
+    observe_first(mut scene, mut app)
+    exact_list_warning(scene, app, SAFE_FAILURE)
+    let owner = app.sent[0].ticket
+    let draft = app.screen.form.variables[0]
+    assert draft.failed_fields.name == owner && draft.refusal_ticket == owner
+    assert draft.reasons.len() == 1 && draft.reasons[0].ticket == owner
+    assert refusal_reason(app.screen.form.variables[1]) is .None
+    assert speaks(scene, app, "name-0", "DRAFT") && speaks(scene, app, "value-1", "Stored")
+    submit_field(mut scene, mut app, "name-0", "SECOND")
+    check_variable_pair(app, 1)
+    finish(mut scene, mut app, 1, .Saved)
+    assert variable_error(app.screen.form) is .None
+    revisit(mut scene, mut app, .Page)
+    let check = next_enable(mut scene, mut app)
+    check_variable_pair(app, check)
+    finish(mut scene, mut app, check, .Saved)
+}
+
 priv fn remaining_warning(first: bool) {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()

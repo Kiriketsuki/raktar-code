@@ -59,6 +59,11 @@ priv fn act_after_retire(argument: bool, key: str) {
     defer scene.close()
     let app = fixture(true)
     prepare_retirement(mut scene, mut app, argument, true)
+    // A shorter list clamps the bottom offset. Start at the top to test a stationary control.
+    let (x, y) = center(scene, viewport(page_area(root())))
+    let offset = app.screen.scroll.page.offset
+    if offset > 0.0 { deliver(mut scene, mut app, .Wheel { x, y, dy: -offset }) }
+    assert app.screen.scroll.page.offset == 0.0
     if key != "look" { reveal_press(mut scene, mut app, key) }
     stationary_target(mut scene, mut app, key)
     if key == "look" {

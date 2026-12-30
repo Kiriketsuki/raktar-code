@@ -70,7 +70,17 @@ priv fn channel_read(mut socket: Channel, mut dst: std.bytes.Bytes, limit: u64, 
     loop {
         check_deadline(deadline)?
         let status = NativeTls.read(socket.handle, mut plain.slice_mut(0, size))
-        advance(mut socket, status, deadline)?
+        // Only an idle read can resume. Do not call SSL_shutdown after a fatal record error.
+        try { advance(mut socket, status, deadline)? } catch {
+            std.sys.IoError { kind, path } => {
+                if !(kind is .TimedOut) { socket.failed = true }
+                fail std.sys.io(kind, path)
+            },
+            error => {
+                socket.failed = true
+                fail error
+            },
+        }
         if status >= 0 {
             let count = status.to_u64()
             if count > size { fail .Backend }

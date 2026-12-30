@@ -65,9 +65,9 @@ pub fn ServerConnection.upgrade(move server: ServerConnection, request: Request,
 
 pub fn WebSocket.is_closed(ws: WebSocket) -> bool { ws.socket.is_none() }
 
-priv fn disconnect(mut ws: WebSocket) needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
+priv fn disconnect(mut ws: WebSocket, until: u64 = 0) needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
     ws.rx.zeroize()
-    if move ws.socket.take() is .Some(socket) { close_channel_before(move socket, 0) }
+    if move ws.socket.take() is .Some(socket) { close_channel_before(move socket, until) }
 }
 
 pub fn WebSocket.abort(move ws: WebSocket) needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } {
@@ -139,7 +139,8 @@ priv fn handle_frame(mut ws: WebSocket, frame: http.WsFrame, deadline: u64)
     if !frame.masked || !frame.fin { fail .MalformedFrame }
     if frame.opcode == http.WS_OPCODE_CLOSE {
         if !ws.closing { ws.send_close(deadline)? }
-        disconnect(mut ws)
+        let until = http.read_deadline(std.sys.Clock.now(), CLOSE_BUDGET_MS)
+        disconnect(mut ws, std.num.min(until, deadline))
     } else if frame.opcode == http.WS_OPCODE_PING {
         if !ws.closing { ws.send_pong(frame.payload.view_of(), deadline)? }
     } else if frame.opcode != http.WS_OPCODE_TEXT && frame.opcode != http.WS_OPCODE_PONG {

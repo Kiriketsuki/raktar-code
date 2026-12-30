@@ -99,3 +99,48 @@ test "TLS protects application data until the handshake succeeds and reports a c
         assert NativeTls.read(client, mut buffer) == 0
     }
 }
+
+// Drive the handshake in memory so both sockets can share one thread for the deadline checks.
+priv fn poll_secure_channel(mut client: Channel, move server: ServerConnection, roots: TrustStore, identity: TlsServer)
+    needs { std.sys.Net, Tls, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, TlsError } {
+    defer close_channel_before(move server.socket, 0)
+    client.handle = client_session(HOST, roots)?
+    server.socket.handle = NativeTls.accept(identity.handle)
+    if !channel_is_tls(server.socket) { fail .Backend }
+    negotiate(client.handle, server.socket.handle)?
+    let bytes = std.bytes.Bytes.new()
+    defer bytes.zeroize()
+    let timeout = http.read_deadline(std.sys.Clock.now(), 10)
+    let expired = try {
+        let _ = channel_read(mut client, mut bytes, READ_BYTES, timeout)?
+        false
+    } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => true,
+        _ => ?,
+    }
+    assert expired && !client.failed && bytes.is_empty()
+    channel_write(mut server.socket, b"ok", test_deadline())?
+    assert channel_read(mut client, mut bytes, READ_BYTES, test_deadline())? == 2
+    assert std.bytes.eq(bytes.view_of(), b"ok")
+}
+
+test "TLS allows a read after a timeout and stops after an abrupt peer close" {
+    provide { std.sys.Net.Live, Tls, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, SocketNames } {
+        let (identity, root) = credentials()?
+        defer identity.close()
+        let roots = TrustStore.new()
+        roots.insert_der(root.view_of())?
+        let (client, server) = socket_pair()?
+        defer close_channel(move client)
+        poll_secure_channel(mut client, move server, roots, identity)?
+        let bytes = std.bytes.Bytes.new()
+        let truncated = try {
+            let _ = channel_read(mut client, mut bytes, READ_BYTES, test_deadline())?
+            false
+        } catch {
+            TlsError.Truncated => true,
+            _ => ?,
+        }
+        assert truncated && client.failed && bytes.is_empty()
+    }
+}

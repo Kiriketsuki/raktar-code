@@ -39,6 +39,10 @@ priv fn check_peer(host: str, leaf: str, ocsp: [u8], crl: [u8], denied: [u8])
     roots.insert_der(root.view_of())?
     if crl.len() > 0 { roots.insert_crl(crl)? }
     if denied.len() > 0 { roots.denied.push(denied.to_vec()) }
+    verify_path(host, identity, roots)?
+}
+
+priv fn verify_path(host: str, identity: TlsServer, roots: TrustStore) needs { Tls } fails { TlsError } {
     let client = client_session(host, roots)?
     defer NativeTls.free(client)
     let server = NativeTls.accept(identity.handle)
@@ -102,6 +106,28 @@ test "TLS validates signed CRLs even when the OCSP response is good" {
     }
 }
 
+priv fn check_issuer_list(list: str) needs { Tls } fails { TlsError } {
+    let (identity, root) = test_identity(CHAIN_DER, [])?
+    defer identity.close()
+    let roots = TrustStore.new()
+    roots.insert_der(root.view_of())?
+    let issued = vector(ISSUED_CRL)?
+    roots.insert_crl(issued.view_of())?
+    if !list.is_empty() {
+        let parent = vector(list)?
+        roots.insert_crl(parent.view_of())?
+    }
+    verify_path(HOST, identity, roots)?
+}
+
+test "TLS checks the intermediate certificate against its issuer revocation list" {
+    provide { Tls } {
+        check_issuer_list(GOOD_CRL)?
+        assert (try check_issuer_list("")) is .Err(.Crl)
+        assert (try check_issuer_list(REVOKED_ISSUER_CRL)) is .Err(.Revoked)
+    }
+}
+
 test "TLS refuses a TLS 1.2 peer and an offer of HTTP 2 alone" {
     provide { Tls } {
         let (identity, _) = credentials()?
@@ -126,6 +152,11 @@ test "TLS rejects malformed trust data, invalid keys and invalid handle operatio
         leaf.push(0)
         assert (try roots.insert_der(leaf.view_of())) is .Err(.Material)
         assert NativeTls.identity(leaf.view_of(), b"bad", []) == 0
+        let key = vector(LEAF_KEY)?
+        defer key.zeroize()
+        let root = vector(ROOT_DER)?
+        assert NativeTls.identity(root.view_of(), key.view_of(), []) == 0
+        assert NativeTls.identity(leaf.view_of(), key.view_of(), []) == 0
         assert NativeTls.client(b"bad\x00host", 0) == 0
         assert NativeTls.accept(0) == 0
         let bytes: [u8; 1] = [0; 1]

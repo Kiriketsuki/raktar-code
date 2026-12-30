@@ -292,9 +292,10 @@ The client pings after ten seconds without input. Allow at least five seconds af
 ### Remote access in Slice 2
 
 Use TLS 1.3 and require `http/1.1` through ALPN on both sides. Refuse credential redirects.
-Check system or explicit roots and all OS distrust entries on the verified path.
+Use system or explicit roots. With system roots, reject any certificate on the verified path that the OS distrusts.
 Match DNS names and IP literals to their subject alternative names. Send SNI only for DNS names.
 Request an OCSP staple and check its signature, issuer, serial number, status and validity interval.
+Require both `thisUpdate` and `nextUpdate` in the staple. Allow five minutes of clock skew.
 Require a staple for a leaf with the TLS status request feature. Otherwise allow an absent staple.
 With explicit CRLs, require current signed lists for the entire chain. A revocation overrides a good staple.
 The client makes no network request for revocation data. A connection without a staple or configured CRLs has no revocation evidence.
@@ -342,12 +343,12 @@ The [policy tests](../blood/raktar_transport/src/tls_policy_tests.blood) and [ch
 
 | Transport symbol | Target | Purpose | Failure test |
 | --- | --- | --- | --- |
-| `rk_tls_identity` | Linux and Windows x64 | Load a DER chain, PKCS#8 key and optional OCSP staple. | Refuse malformed key material. |
+| `rk_tls_identity` | Linux and Windows x64 | Load a DER chain, PKCS#8 key and optional OCSP staple. | Refuse a mismatched key and trailing bytes after the chain. |
 | `rk_tls_release` | Linux and Windows x64 | Release a server identity. | Accept an empty handle after setup failure. |
 | `rk_tls_accept` | Linux and Windows x64 | Start a server session. | Refuse a missing identity. |
 | `rk_tls_client` | Linux and Windows x64 | Set SNI, SAN checks and the client protocol. | Refuse an embedded zero in the host. |
 | `rk_tls_trust` | Linux and Windows x64 | Load roots, denied certificates and CRLs. | Reject malformed DER, invalid PEM and late changes. |
-| `rk_tls_handshake` | Linux and Windows x64 | Check TLS 1.3, ALPN, the peer chain and revocation. | Refuse TLS 1.2, HTTP/2 alone, wrong SANs, bad staples and revoked certificates. |
+| `rk_tls_handshake` | Linux and Windows x64 | Check TLS 1.3, ALPN, the peer chain and revocation. | Refuse TLS 1.2, HTTP/2 alone, wrong SANs, bad staples and revoked leaves or intermediates. |
 | `rk_tls_feed` | Linux and Windows x64 | Supply ciphertext from the socket. | Refuse a missing session. |
 | `rk_tls_drain` | Linux and Windows x64 | Copy pending ciphertext to the socket writer. | Refuse a missing session. |
 | `rk_tls_read` | Linux and Windows x64 | Return authenticated plaintext or a close alert. | Block reads before the handshake and reject truncated replies. |

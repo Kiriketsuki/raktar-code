@@ -15,7 +15,7 @@ test "the first device snapshot and local client need no keyring" {
 }
 
 test "one reconnect requests one new local session until the client connects" {
-    let link = Link { id: "local", local: true, entry: .None }
+    let link = Link { id: "local", local: true }
     assert request_session(mut link, .Reconnecting, false)
     assert !request_session(mut link, .Reconnecting, true)
     assert !request_session(mut link, .Reconnecting, false)
@@ -27,8 +27,8 @@ test "one reconnect requests one new local session until the client connects" {
 }
 
 test "a busy client keeps a local process exit and a resume until its next turn" {
-    let local = Link { id: "local", local: true, entry: .None }
-    let remote = Link { id: "remote", local: false, entry: .None }
+    let local = Link { id: "local", local: true }
+    let remote = Link { id: "remote", local: false }
     let change = Pulse { login: .Some(.Ended), thread: .None, access: "", resume: true }
     let idle = Pulse { login: .None, thread: .None, access: "" }
     remember_activity(mut local, change)

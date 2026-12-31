@@ -1,5 +1,29 @@
 namespace raktar_app
 
+test "a held Enter cannot send or add more line breaks in the focused composer" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let editor = editor_id(app)
+        input(mut scene, mut app, .Focus { id: editor })
+        input(mut scene, mut app, .Commit { text: "Next" })
+        assert app.focus == editor && app.editor.text() == "Next"
+        let before = app.outgoing.len()
+        input(mut scene, mut app, .Key { key: .Enter }, true)
+        input(mut scene, mut app, .Key { key: .Enter, mods: .{ shift: true } }, true)
+        assert app.editor.text() == "Next" && app.outgoing.len() == before
+        input(mut scene, mut app, .Key { key: .Enter, mods: .{ shift: true } })
+        input(mut scene, mut app, .Key { key: .Enter, mods: .{ opt: true } })
+        assert app.editor.text() == "Next\n\n"
+        input(mut scene, mut app, .Preedit { text: "a" })
+        input(mut scene, mut app, .Key { key: .Enter })
+        assert app.editor.text() == "Next\n\n" && app.composing
+    }
+}
+
 test "the wide sidebar saves the choice once and close tab never quits" {
     provide { raktar_ui_access.Crypto } {
         let app = fixture()
@@ -132,6 +156,7 @@ test "three notices take turns and hidden time does not count" {
         paint(mut scene, mut app)
         assert app.notices.visible().len() == 3 && app.notices.visible()[0].id == "four"
         assert scene.rect_of(notices_root().child("one")).is_none()
+        app.announcements = []
         app.active = false
         tick_notices(mut app, scene, 6000)
         assert app.notices.notices.len() == 4
@@ -139,6 +164,7 @@ test "three notices take turns and hidden time does not count" {
         tick_notices(mut app, scene, 5000)
         assert app.notices.notices.len() == 1 && app.notices.notices[0].id == "one"
         assert app.notices.notices[0].remaining_ms == raktar_view.NOTICE_TIMEOUT_MS
+        assert app.announcements.len() == 1 && app.announcements[0] == "Failed one"
     }
 }
 

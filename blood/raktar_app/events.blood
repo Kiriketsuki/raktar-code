@@ -138,8 +138,7 @@ priv fn copied(mut app: Desktop, target: raktar_view.CopyTarget) {
 
 priv fn tick_notices(mut app: Desktop, scene: ui.Scene<Message>, elapsed_ms: u64) {
     let next = raktar_ui_base.notice_tick(app.notices, scene, notices_root(), elapsed_ms, app.active, app.pointer)
-    if next != app.notices { app.dirty = true }
-    app.notices = next
+    change_notices(mut app, move next)
     if app.settings.blocks_background() {
         app.settings.tick_notices(scene, settings_root(), elapsed_ms, app.active, app.pointer)
     } else {

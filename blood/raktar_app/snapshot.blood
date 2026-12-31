@@ -6,6 +6,7 @@ priv struct FeedMark { generation: u64, cursor: u64, phase: raktar_client.Stream
 @derive(Eq)
 priv struct Stamp {
     state: raktar_client.State,
+    failed_attempts: u64,
     reason: Option<raktar_client.Failure>,
     scopes: Option<Vec<str>>,
     session: str,
@@ -48,7 +49,7 @@ priv fn stamp(link: Link, client: raktar_client.Supervisor) -> Stamp {
     let page = if link.thread.is_empty() { raktar_client.StreamState {} }
     else { client.streams.status(.Thread(link.thread.clone())) }
     Stamp {
-        state: client.state, reason: client.reason, scopes, session,
+        state: client.state, failed_attempts: client.failed_attempts(), reason: client.reason, scopes, session,
         environment: feed(client.streams.status(.Environment)), catalog: feed(client.streams.status(.Catalog)),
         thread: link.thread.clone(), page: feed(page), access: link.access, sessions: feed(client.streams.status(.Access)),
         revision: if client.streams.access is .Some(access) { access.revision } else { 0u64 },
@@ -69,8 +70,8 @@ priv fn same_profile(before: Option<raktar_client.Environment>, after: Option<ra
 
 priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp) -> Snapshot {
     let machine = raktar_view.Environment {
-        environment_id: link.id.clone(), local: link.local, pinned: link.local_pin, scopes: mark.scopes.clone(),
-        display_name: if link.entry is .Some(saved) { saved.display_name.clone() } else { "Local" },
+        environment_id: link.id.clone(), local: link.local, pinned: link.pinned, scopes: mark.scopes.clone(),
+        display_name: link.name.clone(), failed_attempts: mark.failed_attempts,
         connection: match mark.state {
             .NotConnected => .Off, .Connecting => .Connecting, .Connected => .Connected,
             .Reconnecting => .Reconnecting, .Failed => .Failed,
@@ -88,9 +89,8 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp) -> S
     if mark.reason is .Some(reason) { result.failure = .Some(.{ reason: failure_reason(reason) }) }
     if !link.thread.is_empty() { result.page = client.streams.thread(link.thread) }
     if link.access { result.access = .Some(access_snapshot(link.id, mark.sessions.phase, client.streams.access)) }
-    if link.entry is .Some(entry) {
-        result.machine.pinned = entry.pinned
-        for route in entry.routes {
+    if !link.local {
+        for route in link.routes {
             result.routes.push(.{
                 address: route.address.clone(), reported: route.reported, refused: client.declined(route.route_id),
                 active: client.active_route() == .Some(route.route_id.clone()),

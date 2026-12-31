@@ -9,8 +9,9 @@ priv linear struct Peer {
 priv struct Link {
     id: str,
     local: bool,
-    local_pin: bool = false,
-    entry: Option<raktar_device.EnvironmentEntry>,
+    pinned: bool = false,
+    name: str = "Local",
+    routes: Vec<raktar_device.StoredRoute> = [],
     previous: Option<Stamp> = .None,
     profile: Option<raktar_client.Environment> = .None,
     thread: str = "",
@@ -22,12 +23,16 @@ priv struct Link {
     resume: bool = false,
 }
 
-priv fn new_peer(move supervisor: raktar_client.Supervisor, entry: Option<raktar_device.EnvironmentEntry>) -> Peer
+priv fn remote_link(entry: raktar_device.EnvironmentEntry) -> Link {
+    Link { id: entry.environment_id.clone(), local: false, pinned: entry.pinned,
+        name: entry.display_name.clone(), routes: entry.routes.clone() }
+}
+
+priv fn new_peer(move supervisor: raktar_client.Supervisor, move link: Link) -> Peer
     needs { WorkerHost, raktar_device.WorkerStorage } fails { raktar_client.Failure } {
     supervisor.streams.watch(.Catalog, raktar_client.current_time().ms)?
     let client = raktar_client.Client.new(move supervisor)?
-    let id = if entry is .Some(item) { item.environment_id.clone() } else { "" }
-    Peer { client: move client, link: Link { id, local: entry.is_none(), entry: entry.clone() } }
+    Peer { client: move client, link: move link }
 }
 
 priv fn process_peer(mut peer: Peer, store: raktar_device.DeviceStore, pulse: Pulse, mut batch: Batch)
@@ -74,6 +79,7 @@ priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
     if link.id.is_empty() { return }
     let mark = stamp(link, client)
     if link.previous == .Some(mark.clone()) && same_profile(link.profile, client.streams.environment) { return }
+    if !link.local { link.routes = client.current_routes() }
     link.profile = client.streams.environment.clone()
     batch.catalog.push(snapshot(link, client, mark))
     link.previous = .Some(move mark)

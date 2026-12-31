@@ -32,8 +32,14 @@ priv struct Job {
 
 priv fn notice(mut app: Desktop, notice: raktar_view.Notice) {
     let next = app.notices.post(notice)
-    for line in raktar_ui_base.announcements(app.notices, next) { app.announcements.push(line.clone()) }
-    app.notices = next
+    change_notices(mut app, move next)
+}
+
+priv fn change_notices(mut app: Desktop, move next: raktar_view.NoticeQueue) {
+    if next == app.notices { return }
+    let lines = raktar_ui_base.announcements(app.notices, next)
+    for line in move lines { app.announcements.push(move line) }
+    app.notices = move next
     app.dirty = true
 }
 
@@ -90,7 +96,8 @@ priv fn dispatch(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner 
         },
         .Notify(item) => notice(mut app, item),
         .CloseNotice(id) => {
-            app.notices = app.notices.close(id)
+            let next = app.notices.close(id)
+            change_notices(mut app, move next)
             let effects = app.editor.close_notice(id)
             compose(mut app, move effects)
         },
@@ -120,7 +127,10 @@ priv fn enqueue(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner, 
     let slot = for i in 0..app.page.catalogs.len() {
         if app.page.catalogs[i].environment.environment_id == environment { break i + 1 }
     } else { 0u64 }
-    let key = raktar_shell.EventKey { environment: slot, generation: app.connection, request: app.serial }
+    // Restarting the local server does not invalidate an independent remote client.
+    let local = slot > 0 && app.page.catalogs[slot - 1].environment.local
+    let generation = if local && client_job(intent) { app.connection } else { 0u64 }
+    let key = raktar_shell.EventKey { environment: slot, generation, request: app.serial }
     let job = Job { key, environment, command_id, intent: intent.clone(), owner: owner.clone() }
     if app.pending.len() >= RESPONSE_LIMIT {
         resolve(mut app, job, .Failed("Too many pending actions. Try again."))
@@ -129,6 +139,10 @@ priv fn enqueue(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner, 
     app.pending.push(job.clone())
     if intent is .OpenWeb(_) | .FolderDialog { .. } { app.host_jobs.push(move job) }
     else { app.outgoing.push(move job) }
+}
+
+priv fn client_job(intent: raktar_view.ViewIntent) -> bool {
+    intent is .Dispatch(_) | .Promote { .. } | .Access { .. } | .LoadHistory { .. } | .ReadPanel(_) | .RefreshThread(_)
 }
 
 priv fn destination(app: Desktop, intent: raktar_view.ViewIntent) -> str {

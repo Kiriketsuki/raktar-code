@@ -128,7 +128,31 @@ priv fn observe_entry(mut app: Desktop, data: Snapshot) {
     app.access_data.entries.push(move entry)
 }
 
+// Keep the route for the connection view. The old session must supply no content after a new join.
+priv fn discard_session(mut app: Desktop, id: str) {
+    if app.access_data.stream.environment_id == id {
+        app.access_data.stream = raktar_ui_access.AccessStream {}
+        app.access_data.generation += 1
+        app.session = ""
+    }
+    if app.waiting_draft is .Some(target) && target.project.environment_id == id { app.waiting_draft = .None }
+    if app.approval_send is .Some(plan) && plan.thread.environment_id == id { app.approval_send = .None }
+    let .Some(key) = selected_thread(app) else { return }
+    if key.environment_id != id { return }
+    app.thread = .None
+    app.thread_failure = .None
+    app.cursor = 0
+    app.last_visit = .None
+    app.timeline = raktar_ui_timeline.Timeline.new()
+    app.approvals = raktar_ui_requests.Requests.new()
+    app.operations = raktar_ui_operations.Operations.new()
+    app.files = raktar_ui_files.WorkPanel.new()
+    app.queue_area = raktar_ui_base.TextArea.new("")
+    app.queue_id = 0
+}
+
 priv fn remove_environment(mut app: Desktop, id: str) {
+    discard_session(mut app, id)
     app.access_data.entries = [e.clone() for e in app.access_data.entries if e.machine.environment_id != id]
     app.servers = [s.clone() for s in app.servers if s.catalog.environment.environment_id != id]
     app.profiles = [p.clone() for p in app.profiles if p.environment_id != id]

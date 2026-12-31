@@ -1,5 +1,45 @@
 namespace raktar_app
 
+test "removing and adding the same machine waits for fresh thread content on the old route" {
+    let app = fixture()
+    open_thread(mut app)?
+    let remote = app.page.catalogs[0].clone()
+    remote.environment.environment_id = "remote"
+    remote.environment.local = false
+    app.page.catalogs.push(remote.clone())
+    let key = thread_key("remote")
+    dispatch(mut app, .Navigate { route: key.route(), change: .Push })
+    app.thread = .Some(raktar_ui_timeline.TimelineSource {
+        timeline: .{ key: key.clone(), now: 100 }, machine: remote.environment.clone(), title: "Saved",
+    })
+    app.access_data.stream = .{ environment_id: "remote", loaded: true }
+    reconcile(mut app)
+    assert current_screen(app) is .Thread
+    remove_environment(mut app, "remote")
+    reconcile(mut app)
+    assert current_screen(app) is .Unavailable && app.page.history.current() == key.route()
+    assert app.thread.is_none() && !app.access_data.stream.loaded
+    app.page.catalogs.push(move remote)
+    reconcile(mut app)
+    assert current_screen(app) is .Waiting && app.page.history.current() == key.route()
+}
+
+test "an unreachable saved environment stops holding the empty home after three attempts" {
+    let app = fixture()
+    let client = raktar_client.Supervisor.local(.{ directory: "fixture" })
+    let remote = Link { id: "remote", local: false }
+    let mark = stamp(remote, client)
+    mark.state = .Reconnecting
+    mark.failed_attempts = 2
+    observe(mut app, snapshot(remote, client, mark))
+    reconcile(mut app)
+    assert app.page.home == .Waiting
+    mark.failed_attempts = 3
+    observe(mut app, snapshot(remote, client, mark))
+    reconcile(mut app)
+    assert app.page.home == .Empty
+}
+
 test "an earlier local generation cannot replace the connection status" {
     let app = fixture()
     let stale = app.page.catalogs[0].environment.clone()

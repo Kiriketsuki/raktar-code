@@ -72,12 +72,12 @@ priv fn pin_entry(mut peer: Peer, store: raktar_device.DeviceStore, pinned: bool
     needs { WorkerHost, raktar_device.SecureBackend } {
     if peer.link.local {
         if (try store.save_local_pin(.{ pinned })).is_err() { return .AccessError(.Save) }
-        peer.link.local_pin = pinned
+        peer.link.pinned = pinned
     } else {
         let .Ok(saved) = try store.load_environments() else { return .AccessError(.Save) }
         let .Ok(updated) = try saved.set_pinned(peer.link.id, pinned) else { return .AccessError(.Save) }
         for entry in updated.entries {
-            if entry.environment_id == peer.link.id { peer.link.entry = .Some(entry.clone()) }
+            if entry.environment_id == peer.link.id { peer.link.pinned = entry.pinned }
         }
     }
     peer.link.previous = .None
@@ -90,10 +90,10 @@ priv fn management(link: Link, action: raktar_view.EnvironmentIntent) -> Option<
         .Switch(enabled) => .Some(.SetEnabled(enabled)),
         .Remove => .Some(.Forget),
         .RemoveRoute { address } | .MoveRoute { address, .. } => {
-            let .Some(entry) = link.entry else { return .None }
-            let order = [route.route_id.clone() for route in entry.routes]
-            for i in 0..entry.routes.len() {
-                if entry.routes[i].address != address { continue }
+            if link.local { return .None }
+            let order = [route.route_id.clone() for route in link.routes]
+            for i in 0..link.routes.len() {
+                if link.routes[i].address != address { continue }
                 let .MoveRoute { position, .. } = action else { return .Some(.RemoveRoute(order[i].clone())) }
                 if position >= order.len() { return .None }
                 let old = order[i].clone()
@@ -124,7 +124,8 @@ priv fn reload(mut link: Link, store: raktar_device.DeviceStore, mut batch: Batc
     if saved.status() is .Issue(_) { return .AccessError(.Save) }
     for entry in saved.entries {
         if entry.environment_id == link.id {
-            link.entry = .Some(entry.clone())
+            link.pinned = entry.pinned
+            link.name = entry.display_name.clone()
             return .Done
         }
     }

@@ -40,6 +40,8 @@ priv fn intercept_key(mut scene: ui.Scene<Message>, mut app: Desktop, key: ui.Ke
         app.composing = false
         return true
     }
+    // ui.Input.Key does not carry the repeat bit from the host event.
+    if repeat && key == .Enter { return true }
     if (context.composing || repeat) && (key == .Escape || mods.cmd || mods.ctrl) { return true }
     if context.settings || context.popup || context.composing { return false }
     if !repeat { app.held_since = app.ticks }

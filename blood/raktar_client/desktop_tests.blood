@@ -1,5 +1,20 @@
 namespace raktar_client
 
+test "the desktop reads consecutive failures and current routes from the supervisor" {
+    let entry = routes()?
+    let client = Supervisor.remote(device(), entry)?
+    assert client.current_routes() == entry.routes && client.failed_attempts() == 0
+    for i in 1..4u64 {
+        stop_attempt(mut client, .Timeout, Time { ms: i * 10_000, seconds: 0 })
+        assert client.failed_attempts() == i
+    }
+    let changed = saved(entry, "extra", "http://another.lan")?
+    client.refresh(changed)?
+    assert client.current_routes() == changed.routes && client.failed_attempts() == 0
+    let local = Supervisor.local(device())
+    assert local.current_routes().is_empty() && local.failed_attempts() == 0
+}
+
 test "the desktop checks secure storage before validating a card address" {
     provide {
         raktar_crypto.Crypto, ClientHost, std.sys.Random.Live, std.sys.Net.Live, std.sys.Clock.Live,
@@ -26,7 +41,7 @@ test "desktop invitation scopes keep the selected order and reject unknown or re
 priv fn desktop_join(move origin: str) -> bool
     needs { raktar_crypto.Crypto, ClientHost, std.sys.Net, std.sys.Clock, std.sys.Random } {
     provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
-        let input = Join { address: origin.clone(), code: "abcd-2345-wxyz", ..join_input() }
+        let input = Join { address: origin, code: "abcd-2345-wxyz", ..join_input() }
         let result = try join_environment(device(), input, .Some("west"))
         result is .Err(reason) && reason.reason == .Mismatch
     }

@@ -59,9 +59,9 @@ priv fn start_pool(mut pool: Clients, mut batch: Batch) -> bool
     needs { WorkerHost, raktar_device.WorkerStorage } {
     batch.device = .Some(read_device(pool.store))
     let local = raktar_client.Supervisor.local(pool.store)
-    let .Ok(peer) = try new_peer(move local, .None) else { return false }
+    let .Ok(peer) = try new_peer(move local, Link { id: "", local: true }) else { return false }
     match try pool.store.load_local_pin() {
-        .Ok(pin) => peer.link.local_pin = pin.pinned,
+        .Ok(pin) => peer.link.pinned = pin.pinned,
         .Err(_) => batch.errors.push("Could not read the local pin."),
     }
     pool.peers.push(move peer)
@@ -91,7 +91,7 @@ priv fn add_remote(mut pool: Clients, entry: raktar_device.EnvironmentEntry) -> 
         if pool.peers[i].link.id == entry.environment_id { return update_remote(mut pool.peers[i], entry) }
     }
     let .Ok(supervisor) = try raktar_client.Supervisor.remote(pool.store, entry) else { return false }
-    let .Ok(peer) = try new_peer(move supervisor, .Some(entry.clone())) else { return false }
+    let .Ok(peer) = try new_peer(move supervisor, remote_link(entry)) else { return false }
     pool.peers.push(move peer)
     true
 }
@@ -100,7 +100,8 @@ priv fn update_remote(mut peer: Peer, entry: raktar_device.EnvironmentEntry) -> 
     if peer.link.local { return false }
     let updated = peer.client.access().with_mutex({ mut d => try d.supervisor.refresh(entry) })
     if updated.is_err() { return false }
-    peer.link.entry = .Some(entry.clone())
+    peer.link.pinned = entry.pinned
+    peer.link.name = entry.display_name.clone()
     peer.link.previous = .None
     true
 }

@@ -132,7 +132,8 @@ priv fn shell_event(mut app: Desktop, event: raktar_shell.ShellEvent) {
     if event is .Ready { .. } {
         app.started = true
         app.connection += 1
-        app.notices = app.notices.close("startup")
+        let next = app.notices.close("startup")
+        change_notices(mut app, move next)
     }
     if event is .Ended { .. } {
         app.page.input.local_live = false

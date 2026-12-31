@@ -121,11 +121,12 @@ priv fn select_route(mut attempt: Attempt, now: u64) -> Selection {
 }
 
 @derive(Copy)
-priv struct Backoff { base: u64 = FIRST_DELAY_MS }
+priv struct Backoff { base: u64 = FIRST_DELAY_MS, failures: u64 = 0 }
 
-priv fn reset_delay(mut backoff: Backoff) { backoff.base = FIRST_DELAY_MS }
+priv fn reset_delay(mut backoff: Backoff) { backoff = Backoff {} }
 
 priv fn next_delay(mut backoff: Backoff, dropped: bool, random: u64) -> u64 {
+    backoff.failures = if dropped { 1 } else { backoff.failures.saturating_add(1) }
     let base = if dropped { DROP_DELAY_MS } else { backoff.base }
     backoff.base = if dropped { FIRST_DELAY_MS * 2 } else { std.num.min(base * 2, MAX_DELAY_MS) }
     std.num.min(MAX_DELAY_MS, base + random % (base + 1))

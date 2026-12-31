@@ -13,7 +13,7 @@ priv fn window_loop(mut window: raktar_shell.MainWindow, mut primary: raktar_she
     let scene = ui.Scene.open<Message>(SCENE_NODES, initial.width.to_f32(), initial.height.to_f32())
     defer scene.close()
     let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
-    let events = [empty; EVENTS]
+    let events = [empty; 64]
     while !app.closing && window.surface.is_open() {
         app.now = wall_ms()
         control.poll(mut worker, mut app)?
@@ -31,7 +31,7 @@ priv fn window_loop(mut window: raktar_shell.MainWindow, mut primary: raktar_she
         geometry(mut window, mut app, .None)
         present(mut scene, mut window, mut app)?
         if !bridge.submit(mut app) { fail .Transport }
-        let count = window.surface.poll_window(raktar_shell.UI_POLL_MS, mut events, mut scene, ui.OutlineText {})
+        let count = window.surface.poll_window(raktar_shell.UI_POLL_MS, mut events[0..EVENTS], mut scene, ui.OutlineText {})
         for i in 0..count {
             handle_native(mut scene, mut window, mut app, events[i])
             if app.closing { break }

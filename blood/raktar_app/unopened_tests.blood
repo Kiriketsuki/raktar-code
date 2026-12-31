@@ -65,12 +65,12 @@ test "only a confirmed sidebar deletion clears the unopened send before a catalo
 
 test "a replacement catalog or a removal event clears pending text before the thread opens" {
     provide { FixtureHost, std.sys.SystemEnv } {
-        for snapshot in [false, true] {
+        for kind in [raktar_client.DesktopRemoval.Update, raktar_client.DesktopRemoval.Snapshot] {
             let home = std.test.TempDir.with_prefix("desktop-unopened-remote")?
             defer home.close_quiet()
             let desk = unopened(.{ directory: home.path().clone() })?
             let now = desk_time(desk)
-            desk.peer.drop_thread(now, snapshot)?
+            desk.peer.drop_thread(now, kind)?
             turn(mut desk)
             check_removed(mut desk, true)?
         }
@@ -83,7 +83,7 @@ test "an incomplete retired list cannot prove deletion of a pending message" {
         defer home.close_quiet()
         let desk = unopened(.{ directory: home.path().clone() })?
         let now = desk_time(desk)
-        desk.peer.drop_thread(now, true, true)?
+        desk.peer.drop_thread(now, .Capped)?
         turn(mut desk)
         check_removed(mut desk, false)?
     }

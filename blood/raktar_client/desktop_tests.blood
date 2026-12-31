@@ -315,13 +315,16 @@ pub fn DesktopFixture.deleted(mut peer: DesktopFixture, now: Time, accepted: boo
     else { refuse(mut peer.client, job, .Conflict, "blocked", now)? }
 }
 
-pub fn DesktopFixture.drop_thread(mut peer: DesktopFixture, now: Time, snapshot: bool, capped: bool = false)
+@derive(Copy, Eq)
+pub enum DesktopRemoval { Update, Snapshot, Capped }
+
+pub fn DesktopFixture.drop_thread(mut peer: DesktopFixture, now: Time, kind: DesktopRemoval)
     needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
     let rows = peer.client.streams.catalog.clone() ?? fail Failure.NotConnected
     let next = rows.cursor.sequence + 1
-    let frame = if snapshot {
-        if capped {
+    let frame = if kind != .Update {
+        if kind == .Capped {
             for i in 0..25u64 {
                 let other = rows.threads[0].clone()
                 other.thread.thread_id = "retired-$i"

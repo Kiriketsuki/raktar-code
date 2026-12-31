@@ -106,6 +106,17 @@ test "a missing send after a later edit offers only the sent text and preserves 
         let saved = store.load_drafts("east")
         assert saved.send_text("t", id) == .Some("AB") && saved.composer_text("t") == .Some("C")
         no_request(mut next)?
+
+        let same = std.test.TempDir.with_prefix("desktop-send-same")?
+        defer same.close_quiet()
+        let separate = raktar_device.DeviceStore { directory: same.path().clone() }
+        let repeated = send_then_edit(separate, "AB")?
+        let reopened = wire_thread(separate, "")?
+        turn(mut reopened)
+        let kept = separate.load_drafts("east")
+        assert kept.composer_text("t") == .Some("AB") && kept.send_text("t", repeated).is_none()
+        assert reopened.app.editor.text() == "AB" && reopened.app.settings.notices().is_empty()
+        no_request(mut reopened)?
     }
 }
 

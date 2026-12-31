@@ -11,11 +11,18 @@ priv fn flow_project(mut desk: LiveDesk, root: str, peer: str, scenario: str) ne
     prepare_live(mut desk, peer, scenario)
 }
 
-priv fn received_text(app: Desktop, text: str) -> bool {
-    app.thread is .Some(thread) && thread.timeline.items.any({ item =>
-        item.body.message_id.is_some() && item.body.text == .Some(text.clone())
-    })
+// A steer can add a message to the active run without creating a second run.
+priv fn received_count(app: Desktop, text: str) -> u64 {
+    let .Some(thread) = app.thread else { return 0 }
+    let count = 0u64
+    for item in thread.timeline.items {
+        if item.item_type is .Message && item.body.role is .Some(.User) && item.body.message_id.is_some() &&
+            item.body.text == .Some(text.clone()) { count += 1 }
+    }
+    count
 }
+
+priv fn received_text(app: Desktop, text: str) -> bool { received_count(app, text) > 0 }
 
 priv fn press_enter(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
     input(mut scene, mut app, .Key { key: .Enter })

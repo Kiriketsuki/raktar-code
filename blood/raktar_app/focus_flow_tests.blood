@@ -44,7 +44,8 @@ priv fn focus_flow(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: FlowC
         assert desk.app.editor.text().is_empty()
         return
     }
-    assert kept && selected_thread(desk.app) is .Some(key) && key.thread_id == "later"
+    assert kept
+    assert selected_thread(desk.app) is .Some(key) && key.thread_id == "later"
     assert wait_live(mut desk, |a| thread_ready(a, "later"))
     check_action_page(mut scene, mut desk.app, "later")
     open_action(mut scene, mut desk, "early")

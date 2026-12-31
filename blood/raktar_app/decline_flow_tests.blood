@@ -24,17 +24,17 @@ priv fn decline_flow(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: Flo
     let observer = join_live(mut desk, guest, port, "observer")?
     defer release_live(move observer)
     view_live(mut observer, "early")
-    assert declined_here(observer.app)
+    assert declined_here(observer.app) && received_count(observer.app, "Review early") == 1
     if mode == .Return {
-        assert observer.app.thread is .Some(page) && page.timeline.runs.len() == 1
-        assert !received_text(observer.app, "Continue") && desk.app.editor.text() == "Continue"
+        assert received_count(observer.app, "Continue") == 0
+        assert desk.app.editor.text() == "Continue"
         assert !desk.app.settings.notices().any({ note => note.id == "message-stopped" })
         paint(mut scene, mut desk.app)
         press_enter(mut scene, mut desk.app)
     }
     assert wait_live(mut desk, |a| a.pending.is_empty() && received_text(a, "Continue"))
     assert wait_live(mut observer, |a| received_text(a, "Continue"))
-    assert observer.app.thread is .Some(page) && page.timeline.runs.len() == 2
+    assert received_count(observer.app, "Continue") == 1
     assert desk.app.editor.text().is_empty()
 }
 

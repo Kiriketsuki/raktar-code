@@ -1,5 +1,28 @@
 namespace raktar_client
 
+test "the desktop checks secure storage before validating a card address" {
+    provide {
+        raktar_crypto.Crypto, ClientHost, std.sys.Random.Live, std.sys.Net.Live, std.sys.Clock.Live,
+        std.sys.Fs.Empty, raktar_device.SecureBackend.Unavailable,
+    } {
+        let result = try read_environment_card(device(), "")
+        assert result is .Err(reason) && reason.reason == .Storage
+    }
+}
+
+test "desktop invitation scopes keep the selected order and reject unknown or repeated names" {
+    let names = ["files-read", "state-read"]
+    let .Some(.CreateInvitation { label, scopes: .Some(items) }) = invitation_call("Desk", names) else {
+        assert false
+        return
+    }
+    assert label == .Some("Desk") && scope_names(items) == names
+    assert invitation_call("", ["state-read"]) is .Some(.CreateInvitation { label: .None, .. })
+    assert invitation_call("", ["state-read", "other"]).is_none()
+    assert invitation_call("", ["state-read", "state-read"]).is_none()
+    assert invitation_call("", []).is_none()
+}
+
 priv fn desktop_identity(move origin: str) -> Result<str, Refusal>
     needs { raktar_crypto.Crypto, ClientHost, std.sys.Net, std.sys.Clock, std.sys.Random } {
     provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {

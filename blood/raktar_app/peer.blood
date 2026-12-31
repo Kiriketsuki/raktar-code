@@ -59,9 +59,7 @@ priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
         match login {
             .Ended => client.process_ended(),
             .Ready(session) => {
-                let value = session.token.expose().to_owned()
-                defer std.text.zeroize(mut value)
-                if (try client.ready(session.port, value)) is .Err(_) {
+                if !session.handoff(|port, value| (try client.ready(port, value)).is_ok()) {
                     batch.errors.push("The local server did not accept the session.")
                 }
             },

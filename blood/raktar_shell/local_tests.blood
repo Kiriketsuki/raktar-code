@@ -1,5 +1,17 @@
 namespace raktar_shell
 
+test "the desktop hands the current session to its local client only" {
+    provide { raktar_launch.Crypto, std.sys.Random.Live } {
+        let secret = raktar_launch.new_startup_secret()?
+        let launch = raktar_launch.signed_launch(secret, "desktop", LOCAL_HOST, 28173, 100)?
+        let session = LocalSession { host: LOCAL_HOST, port: 28173, token: launch.startup_token }
+        assert session.handoff(|port, value| port == 28173 && raktar_launch.verify_startup_token(secret, value, 100))
+        assert !session.handoff(|_port, _value| false)
+        session.host = ""
+        assert !session.handoff(|_port, _value| true)
+    }
+}
+
 priv const PEER_WAIT: u64 = 20_000_000_000
 priv const TEST_PS: str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 

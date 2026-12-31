@@ -1,5 +1,19 @@
 namespace raktar_app
 
+test "the first device snapshot and local client need no keyring" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.LinuxWorkerStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-settings")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let pool = Clients { store, peers: Vec.new(), remotes: true }
+        defer close_pool(move pool)
+        let batch = Batch {}
+        assert start_pool(mut pool, mut batch)
+        assert batch.device.is_some() && pool.peers.len() == 1
+        assert pool.peers[0].link.local && !pool.secure && !pool.entries_loaded
+    }
+}
+
 test "one reconnect requests one new local session until the client connects" {
     let link = Link { id: "local", local: true, entry: .None }
     assert request_session(mut link, .Reconnecting, false)
@@ -85,12 +99,8 @@ test "the shell and client reach the local catalog without a native window" {
         let control = Control {}
         launch_server(mut control, mut worker)?
         let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
-        while std.sys.Clock.now() < deadline {
-            poll_server(mut control, mut worker, mut app)?
-            receive_work(mut bridge, mut app)
-            let _ = submit_work(mut bridge, mut app)
-            if app.page.input.local_live { break }
-            std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+        while !app.closing && !app.page.input.local_live && std.sys.Clock.now() < deadline {
+            poll_startup(mut control, mut worker, mut bridge, mut app)?
         }
         assert app.boot.ready && app.page.input.local_live
         assert app.page.catalogs.len() == 1

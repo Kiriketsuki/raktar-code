@@ -54,7 +54,7 @@ priv fn operation_source(app: Desktop, src: raktar_ui_timeline.TimelineSource) -
         thread_cursor: app.cursor, last_visit: app.last_visit, connection_id: src.generation,
         shortcuts: context, draft: app.editor.text(),
         visible: !app.settings.blocks_background() && !app.side.frame.overlay_open && !app.panel_overlay,
-        focused: app.active,
+        focused: app.active, pending_approval: .Some(app.approvals.waiting().is_some()),
     }
 }
 

@@ -99,8 +99,9 @@ priv fn observe_profile(mut app: Desktop, id: str, local: bool, profile: raktar_
     agent: raktar_ui_settings.Agent) {
     let choices = raktar_ui_composer.Profile { environment_id: id.clone() }
     for check in profile.provider_records {
-        let name = if check.provider_id == agent.provider_id { agent.display_name.clone() } else { check.provider_id.clone() }
-        let record = raktar_view.provider_option(name, check)
+        let record = if check.provider_id == agent.provider_id {
+            raktar_view.provider_option(agent.display_name, check)
+        } else { raktar_view.provider_option(check.provider_id, check) }
         choices.agents.push(.{ record: record.clone() })
         if local && check.provider_id == agent.provider_id {
             app.page.provider = .{ record: .Some(record), version: check.version.clone(),

@@ -1,6 +1,6 @@
 namespace raktar_app
 
-@derive(Eq)
+@derive(Copy, Eq)
 priv struct FeedMark { generation: u64, cursor: u64, phase: raktar_client.StreamPhase }
 
 @derive(Eq)
@@ -42,7 +42,7 @@ priv fn stamp(link: Link, client: raktar_client.Supervisor) -> Stamp {
     let scopes: Option<Vec<str>> = .None
     let session = ""
     if client.session is .Some(current) {
-        scopes = .Some([item.name() for item in current.scopes])
+        scopes = .Some(raktar_client.scope_names(current.scopes))
         session = current.access_session_id.clone()
     }
     let page = if link.thread.is_empty() { raktar_client.StreamState {} }
@@ -122,7 +122,7 @@ priv fn access_snapshot(id: str, phase: raktar_client.StreamPhase,
     for invitation in access.invitations {
         stream.invitations.push(.{
             id: invitation.invitation_id.clone(), created_at: invitation.created_at, expires_at: invitation.expires_at,
-            label: invitation.label.clone() ?? "", scopes: [item.name() for item in invitation.scopes],
+            label: invitation.label.clone() ?? "", scopes: raktar_client.scope_names(invitation.scopes),
         })
     }
     for session in access.sessions {
@@ -130,7 +130,7 @@ priv fn access_snapshot(id: str, phase: raktar_client.StreamPhase,
             id: session.access_session_id.clone(), issued_at: session.issued_at, label: session.label.clone() ?? "",
             kind: if session.kind == .LocalDesktop { "local desktop session" } else { "remote session" },
             os: session.operating_system.clone() ?? "", ip: session.ip_address.clone(), current: session.current,
-            connected: session.connected, last_connected: session.last_connected_at, scopes: [item.name() for item in session.scopes],
+            connected: session.connected, last_connected: session.last_connected_at, scopes: raktar_client.scope_names(session.scopes),
         }
         let device = match session.device_kind {
             .Some(.Desktop) => "Desktop", .Some(.Mobile) => "Mobile", .Some(.Tablet) => "Tablet",

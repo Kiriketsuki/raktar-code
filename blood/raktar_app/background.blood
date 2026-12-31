@@ -17,6 +17,7 @@ priv linear struct Clients {
     remotes: bool,
     secure: bool = false,
     started: bool = false,
+    entries_loaded: bool = false,
     loaded: Set<str> = Set.new<str>(),
 }
 
@@ -40,6 +41,7 @@ priv fn drive_clients(move task: Background) -> bool
         let .Ok(turn) = try task.input.recv() else { break }
         let Turn { pulse, reply } = move turn
         let batch = Batch {}
+        if pool.started && pool.remotes && !pool.entries_loaded { load_entries(mut pool, mut batch) }
         if !pool.started && !start_pool(mut pool, mut batch) {
             batch.errors.push("Could not start the environment client.")
             let _ = reply.post(move batch)
@@ -54,7 +56,7 @@ priv fn drive_clients(move task: Background) -> bool
 }
 
 priv fn start_pool(mut pool: Clients, mut batch: Batch) -> bool
-    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
+    needs { WorkerHost, raktar_device.WorkerStorage } {
     batch.device = .Some(read_device(pool.store))
     let local = raktar_client.Supervisor.local(pool.store)
     let .Ok(peer) = try new_peer(move local, .None) else { return false }
@@ -64,7 +66,13 @@ priv fn start_pool(mut pool: Clients, mut batch: Batch) -> bool
     }
     pool.peers.push(move peer)
     pool.started = true
-    if !pool.remotes { return true }
+    true
+}
+
+// Deliver the first frame preferences before any keyring access.
+priv fn load_entries(mut pool: Clients, mut batch: Batch)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
+    pool.entries_loaded = true
     match try pool.store.load_environments() {
         .Ok(saved) => {
             pool.secure = true
@@ -75,7 +83,6 @@ priv fn start_pool(mut pool: Clients, mut batch: Batch) -> bool
         },
         .Err(_) => pool.secure = false,
     }
-    true
 }
 
 priv fn add_remote(mut pool: Clients, entry: raktar_device.EnvironmentEntry) -> bool
@@ -107,14 +114,14 @@ priv fn process_pulse(mut pool: Clients, pulse: Pulse, mut batch: Batch)
             if local_job(mut pool, work, mut batch) is .Some(answer) { batch.results.push(.{ key: work.key, result: move answer }) }
         } else { queue_work(mut pool, work, mut batch) }
     }
-    for i in 0..pool.peers.len() {
-        process_peer(mut pool.peers[i], pool.store, pulse, mut batch)
-        let id = pool.peers[i].link.id
+    for peer in mut pool.peers {
+        process_peer(mut peer, pool.store, pulse, mut batch)
+        let id = peer.link.id
         if !id.is_empty() && !pool.loaded.contains(id) {
             let _ = pool.loaded.insert(id.clone())
             batch.books.push(pool.store.load_drafts(id))
         }
-        if pool.peers[i].link.local && !id.is_empty() { batch.ready = true }
+        if peer.link.local && !id.is_empty() { batch.ready = true }
     }
     for id in batch.removed { let _ = pool.loaded.remove(id) }
     if !batch.removed.is_empty() { retire_peers(mut pool, batch.removed) }

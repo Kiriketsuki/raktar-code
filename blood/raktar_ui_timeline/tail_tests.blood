@@ -17,7 +17,11 @@ test "the optional tail follows the last row inside the history scroll area" {
     let app = Window { src: make_items_source(1, false)? }
     app.state.refresh(app.src)
     let shell = ui.FakeShell {}
-    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_tail)
+    // The first pass measures the viewport for the virtual rows.
+    for _ in 0..PASSES {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_tail)
+        if !app.state.sync_scroll(mut scene, root()) { break }
+    }
     let item = bounds(scene, row(app, 0))
     let tail = bounds(scene, column().child("queue"))
     assert tail.y >= item.y + item.h && tail.w == item.w

@@ -109,11 +109,8 @@ priv fn show(mut primary: raktar_shell.Primary, mut worker: raktar_shell.ServerW
     launch_server(mut control, mut worker)?
     if !submit_work(mut bridge, mut app) { fail .Launch }
     while !control.launched || !app.device_ready {
-        poll_server(mut control, mut worker, mut app)?
-        receive_work(mut bridge, mut app)
+        poll_startup(mut control, mut worker, mut bridge, mut app)?
         if app.closing { return }
-        if bridge.worker.is_finished() { fail .Transport }
-        std.sys.Clock.sleep(std.time.Duration { ns: (raktar_shell.UI_POLL_MS * NS_PER_MS).to_i64() })
     }
     let dark = app.settings.palette().theme() is .Dark
     let .Ok(window) = try raktar_shell.open_main(app.boot, app.saved, dark, APP_NAME) else { fail .Display }
@@ -121,6 +118,18 @@ priv fn show(mut primary: raktar_shell.Primary, mut worker: raktar_shell.ServerW
     let result = try window_loop(mut window, mut primary, mut worker, mut bridge, mut app, mut control)
     app.placement = window.close()
     if result is .Err(error) { fail error }
+}
+
+// The startup loop has no window event pump yet.
+priv fn poll_startup(mut control: Control, mut worker: raktar_shell.ServerWorker, mut bridge: Bridge, mut app: Desktop)
+    needs { std.sys.Clock } fails { raktar_shell.ShellError } {
+    poll_server(mut control, mut worker, mut app)?
+    receive_work(mut bridge, mut app)
+    if app.closing { return }
+    if bridge.worker.is_finished() || !submit_work(mut bridge, mut app) { fail .Transport }
+    if bridge.waiting.is_some() && !app.page.input.local_live {
+        std.sys.Clock.sleep(std.time.Duration { ns: (raktar_shell.UI_POLL_MS * NS_PER_MS).to_i64() })
+    }
 }
 
 priv fn flush_device(move bridge: Bridge, mut app: Desktop) -> bool needs { std.sys.Clock } {

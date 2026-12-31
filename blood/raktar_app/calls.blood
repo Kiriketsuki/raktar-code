@@ -19,19 +19,7 @@ priv fn access_call(action: raktar_view.AccessIntent) -> Option<raktar_client.Ca
         .RevokeInvitation(id) => .Some(.RevokeInvitation(id.clone())),
         .RevokeSession(id) => .Some(.RevokeSession(id.clone())),
         .RevokeOthers => .Some(.RevokeOthers),
-        .CreateInvitation { label, scopes } => {
-            let title: Option<str> = if label.is_empty() { .None } else { .Some(label.clone()) }
-            let invitation = raktar_client.Call.CreateInvitation { label: .None, scopes: .Some([]) }
-            let .CreateInvitation { scopes: .Some(grants), .. } = move invitation else { return .None }
-            for name in scopes {
-                grants.push(match name {
-                    "state-read" => .StateRead, "state-operate" => .StateOperate, "settings-update" => .SettingsUpdate,
-                    "providers-configure" => .ProvidersConfigure, "files-read" => .FilesRead,
-                    "sessions-read" => .SessionsRead, "sessions-manage" => .SessionsManage, _ => return .None,
-                })
-            }
-            .Some(.CreateInvitation { label: title, scopes: .Some(grants) })
-        },
+        .CreateInvitation { label, scopes } => raktar_client.invitation_call(label, scopes),
     }
 }
 
@@ -53,6 +41,7 @@ priv fn refusal(reason: raktar_client.Failure, access: bool) -> Answer {
     }
 }
 
+@derive(Copy)
 priv struct CallTicket { key: raktar_shell.EventKey, ticket: u64, access: bool }
 
 priv fn queue_work(mut pool: Clients, work: Work, mut batch: Batch) {

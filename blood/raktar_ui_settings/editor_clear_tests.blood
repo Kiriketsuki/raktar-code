@@ -1,15 +1,15 @@
 namespace raktar_ui_settings
 
 @derive(Copy, Eq)
-priv enum ErasePath { Back, BackAll, Forward, ForwardAll, Cut, BackCut, AllBack, AllForward }
+priv enum ErasePath { Back, BackAll, Forward, ForwardAll, Cut, BackCut, AllBack, AllForward, Redo }
 
 priv fn erase_paths() -> Vec<ErasePath> {
-    [.Back, .BackAll, .Forward, .ForwardAll, .Cut, .BackCut, .AllBack, .AllForward]
+    [.Back, .BackAll, .Forward, .ForwardAll, .Cut, .BackCut, .AllBack, .AllForward, .Redo]
 }
 
 priv fn erase_start(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, path: ErasePath) {
     focus(mut scene, mut app, "value-0")
-    if path is .Cut | .AllBack | .AllForward { return }
+    if path is .Cut | .AllBack | .AllForward | .Redo { return }
     let forward = path is .Forward | .ForwardAll
     if forward {
         press(mut scene, mut app, .Home)
@@ -31,9 +31,17 @@ priv fn erase_end(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, path: Er
         .Cut | .BackCut => press(mut scene, mut app, .Char { ch: 'x' }, ui.Mods { cmd: true }),
         .Forward | .ForwardAll | .AllForward => press(mut scene, mut app, .Delete),
         .Back | .BackAll | .AllBack => press(mut scene, mut app, .Backspace),
+        .Redo => {
+            press(mut scene, mut app, .Backspace)
+            assert app.screen.form.text.value.is_empty() && field_changed(app.screen.form) == changed
+            press(mut scene, mut app, .Char { ch: 'z' }, ui.Mods { cmd: true })
+            assert app.screen.form.text.value == "xy"
+            press(mut scene, mut app, .Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+        },
     }
     assert app.screen.form.text.value.is_empty() && field_changed(app.screen.form) == changed
     assert !speaks(scene, app, "value-0", "xy")
+    assert display_field(app.screen, .Value(0)).value.is_empty() == changed
 }
 
 priv fn check_editor_return(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, id: u64, stored: bool) {
@@ -123,6 +131,10 @@ test "a single selection deletion clears the committed value in either direction
     clear_keystrokes(.AllForward)
 }
 
+test "redo after undo preserves the choice to clear a committed mask" {
+    clear_keystrokes(.Redo)
+}
+
 test "every way to erase temporary input keeps an untouched stored reference on either side of a reply" {
     for path in erase_paths() {
         for how in editor_exits() {
@@ -185,7 +197,7 @@ priv fn erase_across_reply(path: ErasePath, how: MaskedExit, order: EraseReply, 
 
 priv fn editor_reply_cases(order: EraseReply, stored: bool) {
     for path in erase_paths() {
-        if order == .BetweenKeys && (path is .Cut | .AllBack | .AllForward) { continue }
+        if order == .BetweenKeys && (path is .Cut | .AllBack | .AllForward | .Redo) { continue }
         for how in editor_exits() {
             for enabled in [false, true] {
                 for saved in [false, true] { erase_across_reply(path, how, order, stored, enabled, saved) }
@@ -218,4 +230,39 @@ test "an Enable reply between the two deletions keeps both edits in the same fie
 test "deleting a value already in flight keeps the clear through either reply and all four exits" {
     editor_reply_cases(.Submitted, true)
     editor_reply_cases(.Submitted, false)
+}
+
+priv fn erase_retyped_draft(path: ErasePath, how: MaskedExit, saved: bool, early: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, with_first())
+    let id = app.screen.form.variables[0].id
+    activate(mut scene, mut app, "enabled")
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    edit(mut scene, mut app, "value-0", "xy")
+    erase_start(mut scene, mut app, path)
+    erase_end(mut scene, mut app, path, true)
+    assert app.sent.len() == 1 && app.screen.pending.len() == 1
+    if early {
+        resolve_first_choice(mut scene, mut app, 0, saved)
+        private_first_request(app, 1, "first-private")
+        leave_during_reply(mut scene, mut app, id, how, !saved, true)
+    } else {
+        leave_masked_input(mut scene, mut app, how)
+        let at = if how == .Escape { 2u64 } else { 1u64 }
+        assert app.sent.len() == at && waiting_save(app)
+        resolve_first_choice(mut scene, mut app, 0, saved)
+        assert app.sent.len() == at + 1
+        check_editor_clear(mut scene, mut app, id, at)
+    }
+}
+
+test "replacing selected draft text before erasing it still clears the committed value" {
+    for path in erase_paths() {
+        for how in editor_exits() {
+            for saved in [false, true] {
+                for early in [false, true] { erase_retyped_draft(path, how, saved, early) }
+            }
+        }
+    }
 }

@@ -85,7 +85,7 @@ priv fn enroll_live(mut host: LiveDesk, store: raktar_device.DeviceStore, port: 
         local_id: name.clone(), address: "http://127.0.0.1:$port", code: invite.invitation_code.clone(),
         operating_system: if std.os.target() is .Windows { "Windows" } else { "Linux" },
     }
-    let joined = try raktar_client.join_environment(store, request, .Some(id.clone()))
+    let joined = try raktar_client.join_environment(store, request, .Some(id))
     if joined is .Err(error) { fail error.reason }
 }
 

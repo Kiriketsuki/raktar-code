@@ -7,12 +7,12 @@ priv bundle ActionHost = { WorkerHost, raktar_device.WorkerStorage, raktar_devic
 priv enum ActionCase {
     Together, StreamFirst, ReplyFirst, NavigateAway, RemoteDelete, LastDelete,
     ResumeVisit, ReplaceVisit, ReopenVisit, QuickReturn,
-    LiveRevival, ResumeRevival, ReplaceRevival, FirstRevival,
+    LiveRevival, ResumeRevival, ReplaceRevival, FirstRevival, CrossRevival,
     LiveTimer, ResumeTimer, ReplaceTimer,
 }
 
-priv fn action_row(app: Desktop, id: str) -> ui.Id {
-    let thread = observed_key(app.page.catalogs[0].environment.environment_id, id)
+priv fn action_row(app: Desktop, id: str, slot: u64 = 0) -> ui.Id {
+    let thread = observed_key(app.page.catalogs[slot].environment.environment_id, id)
     let list = side_root().child("body").child("layout").child("panel").child("list")
     list.child("viewport").child("content").child(raktar_ui_sidebar.thread_key(thread))
 }
@@ -114,7 +114,8 @@ priv fn check_cycle(mut desk: LiveDesk, socket: u64, before: FeedMark, page: boo
 }
 
 priv fn desktop_action(mut desk: LiveDesk, mode: ActionCase, root: str, peer: str, guest: str, port: u16)
-    needs { ActionHost } fails { raktar_client.Failure } {
+    needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
     let env = desk.app.access_data.local.environment_id.clone()
     send_live(mut desk, .{ environment_id: env, body: .CreateProject {
         project_id: "project", title: "Test project", workspace_root: root.clone(),
@@ -128,11 +129,34 @@ priv fn desktop_action(mut desk: LiveDesk, mode: ActionCase, root: str, peer: st
     match mode {
         .ResumeVisit | .ReplaceVisit | .ReopenVisit => visit_action(mut desk, mut scene, mode)?,
         .QuickReturn => quick_return(mut desk, mut scene),
+        .CrossRevival => cross_environment(mut desk, mut scene, guest, peer, port)?,
         .LiveRevival | .ResumeRevival | .ReplaceRevival | .FirstRevival =>
             revival_action(mut desk, mut scene, mode, guest, port)?,
         .LiveTimer | .ResumeTimer | .ReplaceTimer => timer_action(mut desk, mut scene, mode, guest, port)?,
         _ => delete_action(mut desk, mut scene, mode, guest, port)?,
     }
+}
+
+// Parallel tests must not all probe the first free port before their children bind it.
+priv fn action_server(home: str) -> raktar_shell.LocalServer
+    needs { raktar_shell.ShellHost } fails { std.sys.IoError, raktar_shell.ShellError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let command = raktar_shell.server_command(.Development { output: "" })?
+    raktar_shell.local_server(.{ home: home.clone(), command, fixed: .Some(port) })?
+}
+
+priv fn launch_action(mut server: raktar_shell.LocalServer, mut writer: raktar_shell.LogSink)
+    -> raktar_shell.LocalSession needs { raktar_shell.ShellHost } fails { raktar_shell.ShellError, std.NotFound } {
+    assert server.launch(mut writer)? is .Launched
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while server.state.phase != .Running && std.sys.Clock.now() < deadline {
+        let event = server.advance(mut writer)?
+        if event is .Ready { .. } { break }
+        assert !(event is .Ended { .. } | .Stopped | .Incompatible | .Owned)
+    }
+    server.session()? ?? fail std.NotFound {}
 }
 
 priv fn run_action(mode: ActionCase) needs { raktar_shell.ShellHost, ActionHost }
@@ -146,17 +170,9 @@ priv fn run_action(mode: ActionCase) needs { raktar_shell.ShellHost, ActionHost 
     let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
     let log = raktar_shell.start_log(home.path(), APP_VERSION)?
     defer finish_test_log(move log)
-    let command = raktar_shell.server_command(.Development { output: "" })?
-    let server = raktar_shell.local_server(.{ home: home.path().clone(), command })?
+    let server = action_server(home.path())?
     defer server.dispose()?
-    assert server.launch(mut log.writer)? is .Launched
-    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
-    while server.state.phase != .Running && std.sys.Clock.now() < deadline {
-        let event = server.advance(mut log.writer)?
-        if event is .Ready { .. } { break }
-        assert !(event is .Ended { .. } | .Stopped | .Incompatible | .Owned)
-    }
-    let session = server.session()? ?? fail std.NotFound {}
+    let session = launch_action(mut server, mut log.writer)?
     let desk = connect_live(home.path(), session, "host")
     defer release_live(move desk)
     desktop_action(mut desk, mode, project.path(), peer, guest.path(), session.port)?

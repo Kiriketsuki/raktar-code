@@ -62,6 +62,20 @@ priv fn refuse_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, at: i64)
     wait_refusal(mut desk, job.key)
 }
 
+priv fn wait_retry_delay(mut scene: ui.Scene<Message>, mut desk: LiveDesk, tried: i64, at: i64)
+    needs { ActionHost } {
+    let retry = tried + raktar_view.VISIT_RETRY_MS
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while desk.app.now < retry && std.sys.Clock.now() < deadline {
+        if desk.app.ticks >= desk.app.refresh_at {
+            clock_tick(mut scene, mut desk.app)
+            assert visit_request(desk.app, at).is_none()
+        }
+        live_step(mut desk)
+    }
+    assert desk.app.now >= retry
+}
+
 priv fn visit_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: ActionCase)
     needs { ActionHost } fails { raktar_client.Failure } {
     open_action(mut scene, mut desk, "early")
@@ -80,7 +94,7 @@ priv fn visit_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: Act
         if replace { cycle_action(mut desk, .Some(.Thread("early")))? }
         else { cycle_action(mut desk, .None)? }
         check_cycle(mut desk, socket, before.page, true, replace)
-        assert wait_live(mut desk, |a| thread_ready(a, "early") && a.now >= tried + raktar_view.VISIT_RETRY_MS)
+        wait_retry_delay(mut scene, mut desk, tried, at)
     }
     assert wait_live(mut desk, |a| a.ticks >= a.refresh_at)
     check_action_page(mut scene, mut desk.app, "early")

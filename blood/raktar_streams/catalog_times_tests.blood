@@ -76,3 +76,23 @@ test "a live catalog keeps the reactivation time when a rename replaces the pend
     for (cursor, change) in updates { socket.catalog_update("a", cursor, change)? }
     check_timed_row(expect_update(mut socket, "a", 2)?)
 }
+
+// No replay frame is needed at the current cursor. The next changed row still needs its revival time.
+test "an up to date resume keeps the latest committed revival by event sequence" {
+    let source = timed_catalog()
+    source.log[0].occurred_at = 80
+    source.log[1] = event(2, .ThreadReactivated(.{ thread_id: "t" }))
+    source.log[1].occurred_at = 30
+    let future = event(3, .ThreadReactivated(.{ thread_id: "t" }))
+    future.occurred_at = 100
+    source.log.push(move future)
+    let socket = SocketStreams.new()
+    let resume = r#"{"cursor":2,"wait_for_marker":true}"#
+    socket.subscribe_state(subscribe("c", "catalog", resume), READ, "again", mut source)?
+    expect_marker(mut socket, "c", .None)?
+    let rows = raktar_queries.read_catalog(source.rows)
+    for row in rows.threads {
+        if row.thread.thread_id == "t" { socket.catalog_update("c", 3, .Thread(row.clone()))? }
+    }
+    check_timed_row(expect_update(mut socket, "c", 3)?)
+}

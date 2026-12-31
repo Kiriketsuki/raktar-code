@@ -143,3 +143,49 @@ test "the running row keeps its elapsed time when the background catalog resumes
 test "the running row keeps its elapsed time after a replacement catalog" {
     provide { ActionFixture } { run_action(.ReplaceTimer)? }
 }
+
+priv fn cross_environment(mut host: LiveDesk, mut scene: ui.Scene<Message>, root: str, peer: str, port: u16)
+    needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
+    let remote = host.app.access_data.local.environment_id.clone()
+    send_live(mut host, .{ environment_id: remote.clone(), body: .RetireThread("early") })
+    assert wait_live(mut host, |a| a.page.catalogs[0].threads.any({ row => row.record.retired }))
+    let home = std.test.TempDir.with_prefix("other-server")?
+    defer home.close_quiet()
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let desk = connect_live(home.path(), session, "another")
+    defer release_live(move desk)
+    let local = desk.app.access_data.local.environment_id.clone()
+    assert local != remote
+    send_live(mut desk, .{ environment_id: local, body: .CreateProject {
+        project_id: "project", title: "Another project", workspace_root: root.clone(),
+    } })
+    prepare_live(mut desk, peer, "basic")
+    create_idle(mut desk, "early")
+    open_action(mut scene, mut desk, "early")
+    enroll_live(mut host, desk.pool.store, port, "linked")?
+    desk.pool.remotes = true
+    let batch = Batch {}
+    load_entries(mut desk.pool, mut batch)
+    assert batch.errors.is_empty() && desk.pool.peers.len() == 2
+    assert wait_live(mut desk, |a| a.page.catalogs.len() == 2 && a.page.catalogs[1].live)
+    assert desk.app.page.catalogs[1].environment.environment_id == remote
+    let revived = reactivate_early(mut host)?
+    assert wait_live(mut desk, |a| a.page.catalogs[1].threads.any({ row => row.record.title == "Renamed" }))
+    check_action_page(mut scene, mut desk.app, "early")
+    let original = scene.rect_of(action_row(desk.app, "early").child("open")) ?? ui.Rect.zero()
+    let returned = scene.rect_of(action_row(desk.app, "early", 1).child("open")) ?? ui.Rect.zero()
+    assert original.h > 0.0 && returned.h > 0.0 && returned.bottom() <= original.y
+    assert desk.app.page.catalogs[0].threads[0].record.created_at < revived
+    assert desk.app.page.catalogs[1].threads.any({ row => row.record.thread_id == "early" && row.revived_at == .Some(revived) })
+    assert server.shutdown(mut log.writer)? is .Stopped
+}
+
+@timeout(secs: 100)
+test "a returning remote thread rises above a newer local thread with the same identifier" {
+    provide { ActionFixture } { run_action(.CrossRevival)? }
+}

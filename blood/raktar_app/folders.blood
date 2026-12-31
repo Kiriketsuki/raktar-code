@@ -43,7 +43,7 @@ priv fn folder_query(app: Desktop) -> Option<FolderQuery> {
 priv fn check_folder(query: FolderQuery, home: str) -> FolderAnswer needs { std.sys.Fs } {
     let path = if query.path == "~" { home.clone() }
     else if query.path.starts_with("~/") || query.path.starts_with("~\\") {
-        std.path.join_in(std.path.host_flavor(), home, query.path[2..])
+        std.path.join_in(std.path.host_flavor(), home, query.path[2..].clone())
     } else { query.path.clone() }
     // An inaccessible folder is not proof that the server must create it.
     let missing = !path.is_empty() && (try std.sys.Fs.stat(path)) is .Err(error) && error.kind is .NotFound

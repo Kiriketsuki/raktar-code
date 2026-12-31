@@ -10,6 +10,13 @@ priv fn route_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.In
         _ => (),
     }
     app.page.project.composing = app.composing
+    if !repeat && !app.composing && app.settings.slot().is_some() && !app.settings.confirming() &&
+        input is .Key { key: .Escape, mods } && mods == ui.Mods {} {
+        if app.access.menu_escape() is .Some(escape) {
+            ui.dispatch_with(mut scene, mut app, .Access(move escape), draw, update)
+            return
+        }
+    }
     if !app.access.modal() && app.settings.intercept(scene, settings_root(), input, repeat) is .Some(event) {
         ui.dispatch_with(mut scene, mut app, .Settings(move event), draw, update)
         return

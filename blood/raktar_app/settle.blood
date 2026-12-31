@@ -84,7 +84,8 @@ priv fn next_input(scene: ui.Scene<Message>, mut app: Desktop) -> Option<ui.Inpu
         if app.access.modal() { return .None }
     }
     if app.settings.scroll_input(scene) is .Some(input) { return .Some(input) }
-    if app.settings.focus_input(scene, settings_root()) is .Some(input) { return .Some(input) }
+    let stops = if app.settings.slot().is_some() { app.access.enabled_stops(access_root()) } else { [] }
+    if app.settings.focus_input(scene, settings_root(), stops) is .Some(input) { return .Some(input) }
     if app.settings.blocks_background() || current_screen(app) is .Startup { return .None }
     if app.side.next_step(scene, side_root()) is .Some(step) {
         match move step {

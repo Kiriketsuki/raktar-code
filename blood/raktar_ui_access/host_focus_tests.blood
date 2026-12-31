@@ -1,0 +1,22 @@
+namespace raktar_ui_access
+
+test "the host can cycle enabled controls and dismiss the open menu by revision" {
+    provide { Crypto } {
+        let src = fixture(.Environments)
+        let state = opened(src)
+        let page = ui.key("host")
+        let _ = start(mut state, src, .Pin("lab"))
+        let controls = state.enabled_stops(page)
+        assert controls.contains(state.id(page, .Menu("lab")))
+        assert !controls.contains(state.id(page, .Pin("lab")))
+        assert state.menu_escape().is_none()
+        local_action(mut state, src, .Menu("lab"))
+        let .Some(escape) = state.menu_escape() else {
+            assert false
+            return
+        }
+        assert state.enabled_stops(page).contains(state.id(page, .MenuRoutes("lab")))
+        assert state.handle(src, move escape).is_none()
+        assert state.menu_escape().is_none() && missing(state, .MenuRoutes("lab"))
+    }
+}

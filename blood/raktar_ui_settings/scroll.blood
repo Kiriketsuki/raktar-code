@@ -47,7 +47,7 @@ priv fn fit_page<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> boo
 
 pub fn Settings.sync_scroll<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
     let changed = fit_page(mut s, scene, root)
-    if s.sync_mask(mut scene, root) { changed = true }
+    if sync_mask(mut s, mut scene, root) { changed = true }
     if s.recording() && s.focus.requested.is_empty() && !scene.focused().is_none() &&
         scene.focused() == control_id(s, root, "search") {
         s.binding = BindingDraft {}

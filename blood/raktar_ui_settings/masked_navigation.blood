@@ -30,7 +30,7 @@ priv fn move_mask(display: ui.TextField, unit: ui.CaretUnit, right: bool, extend
     .{ anchor: if extend { range.anchor } else { caret }, caret }
 }
 
-priv fn Settings.mask_key<Msg>(mut s: Settings, scene: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> Option<SettingsEvent> {
+priv fn mask_key<Msg>(mut s: Settings, scene: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> Option<SettingsEvent> {
     let action = ui.edit_key(key, mods)
     if !(action is .Move { .. } | .Copy | .Cut | .Delete { .. }) { return .None }
     let index = focus_index(s.focus.stops, scene.focused())?
@@ -65,7 +65,7 @@ priv fn Settings.mask_key<Msg>(mut s: Settings, scene: ui.Scene<Msg>, key: ui.Ke
     .Some(.Change { key: name.clone(), revision: s.revision, change: move change })
 }
 
-priv fn Settings.sync_mask<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+priv fn sync_mask<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
     if !s.mask_copy.is_empty() {
         scene.clipboard = std.mem.replace(mut s.mask_copy, "")
         scene.clipboard_dirty = true

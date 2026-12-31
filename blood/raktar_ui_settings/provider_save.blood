@@ -108,11 +108,11 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
             let stored = agent.lists.variables[j]
             if retry && retry_mask(row, item, stored) { save.variables.edited.push(row.id) }
             else { item = stored.clone() }
-        } else if at is .Some(j) && agent.lists.variables[j].redacted && !row.value_edit.replaces_stored(row.source) {
+        } else if at is .Some(j) && agent.lists.variables[j].redacted && !replaces_stored(row.value_edit, row.source) {
             item = agent.lists.variables[j].clone()
         } else if row.dirty || has_field_tickets(row.failed_fields) {
-            row.value_edit.apply_to(mut item)
-            let named = row.name_changed || row.value_edit.pins_name(row.source)
+            apply_value_edit(row.value_edit, mut item)
+            let named = row.name_changed || pins_name(row.value_edit, row.source)
             if typing && !named && at is .Some(j) { item.name = agent.lists.variables[j].name.clone() }
             save.variables.edited.push(row.id)
         }

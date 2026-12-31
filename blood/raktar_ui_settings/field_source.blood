@@ -46,7 +46,7 @@ priv fn submitting_field(form: ProviderForm, field: Field) -> bool {
 priv fn release_input_name(mut s: Settings, i: u64) {
     let row = s.form.variables[i]
     if row.name_changed || row.field_tickets.name != NO_WRITE || row.failed_fields.name != NO_WRITE { return }
-    if row.value_edit.pins_name(row.source) { return }
+    if pins_name(row.value_edit, row.source) { return }
     if confirmed_text(s, .Name(i)) is .Some(name) { s.form.lists.variables[i].name = name.clone() }
 }
 
@@ -136,7 +136,7 @@ priv fn commit_variable(mut form: ProviderForm, i: u64, text: str, name: bool) {
         let source: ValueSource = if sensitive || row.source == .Private { .Private }
             else if retry { .ReturnedPlain } else { .Plain }
         let edit = entered_value(text)
-        edit.apply_to(mut form.lists.variables[i])
+        apply_value_edit(edit, mut form.lists.variables[i])
         form.variables[i].value_edit = move edit
         form.variables[i].source = source
         let sent = form.variables[i].field_tickets.value

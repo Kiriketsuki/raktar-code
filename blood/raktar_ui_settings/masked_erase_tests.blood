@@ -3,16 +3,16 @@ namespace raktar_ui_settings
 priv fn erase_waiting_value(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, how: MaskedExit) {
     press(mut scene, mut app, .Enter)
     let entered = app.screen.form.variables[0]
-    assert entered.value_edit == .ExplicitValue("chosen-private") && entered.value_edit.pins_name(entered.source)
+    assert entered.value_edit == .ExplicitValue("chosen-private") && pins_name(entered.value_edit, entered.source)
     edit(mut scene, mut app, "value-0", "")
     leave_masked_input(mut scene, mut app, how)
     assert app.screen.pending.len() == 1
     if how == .Escape {
         let edits = app.screen.pending[0].closing.variables
-        assert edits.len() == 1 && edits[0].value_edit is .ExplicitClear && !edits[0].value_edit.pins_name(edits[0].source)
+        assert edits.len() == 1 && edits[0].value_edit is .ExplicitClear && !pins_name(edits[0].value_edit, edits[0].source)
     } else {
         let row = app.screen.form.variables[0]
-        assert row.value_edit is .ExplicitClear && !row.value_edit.pins_name(row.source)
+        assert row.value_edit is .ExplicitClear && !pins_name(row.value_edit, row.source)
         assert app.screen.form.lists.variables[0].value.is_empty()
         assert !speaks(scene, app, "value-0", "chosen-private")
     }
@@ -82,7 +82,7 @@ priv fn erase_after_closed_rename(how: MaskedExit, saved: bool, earlier_value: b
     assert !app.screen.modal.open && app.sent.len() == 3
     let edits = app.screen.pending[0].closing.variables
     assert edits.len() == 1 && edits[0].name && edits[0].label == "IRIS"
-    assert edits[0].value_edit is .ExplicitClear && !edits[0].value_edit.pins_name(edits[0].source)
+    assert edits[0].value_edit is .ExplicitClear && !pins_name(edits[0].value_edit, edits[0].source)
     resolve_first_choice(mut scene, mut app, 0, saved)
     confirm_erased_value(mut scene, mut app, 3, "IRIS")
 }

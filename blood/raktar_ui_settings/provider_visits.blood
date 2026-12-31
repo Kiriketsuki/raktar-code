@@ -62,7 +62,7 @@ priv fn keep_argument(mut changes: ClosingChanges, move edit: ClosingArgument) {
 
 // A clear can follow a later name or switch. Private text cannot move to a different name or become plain.
 priv fn combine_variable(mut next: ClosingVariable, earlier: ClosingVariable) {
-    if next.value_edit.pins_name(next.source) { return }
+    if pins_name(next.value_edit, next.source) { return }
     if earlier.name && !next.name {
         next.name = true
         next.label = earlier.label.clone()
@@ -140,7 +140,7 @@ priv fn refresh_closed_variables(mut changes: ClosingChanges, profile: ProfileRe
         let switched = old[j].sensitive != incoming[i].sensitive
         if switched { edit.flag = false }
         let changed = old[j].value != incoming[i].value || old[j].redacted != incoming[i].redacted
-        if changed || (switched && edit.value_edit.pins_name(edit.source)) {
+        if changed || (switched && pins_name(edit.value_edit, edit.source)) {
             edit.value_edit = .Untouched
             edit.source = .Plain
         }
@@ -207,8 +207,8 @@ priv fn close_variable_names(mut form: ProviderForm, changes: ClosingChanges) {
         let stored = form.lists.variables[i]
         let name = stored.name.clone()
         for edit in changes.variables {
-            if edit.id != form.variables[i].id || (!edit.name && !edit.value_edit.pins_name(edit.source)) { continue }
-            if !stored.redacted || edit.value_edit.replaces_stored(edit.source) { name = edit.label.clone() }
+            if edit.id != form.variables[i].id || (!edit.name && !pins_name(edit.value_edit, edit.source)) { continue }
+            if !stored.redacted || replaces_stored(edit.value_edit, edit.source) { name = edit.label.clone() }
             break
         }
         if name == stored.name || names.contains(name) {
@@ -245,7 +245,7 @@ priv fn close_variable(mut form: ProviderForm, edit: ClosingVariable, profile: P
     }
     if at is .Some(i) {
         let stored = form.lists.variables[i]
-        if stored.redacted && !edit.value_edit.replaces_stored(edit.source) {
+        if stored.redacted && !replaces_stored(edit.value_edit, edit.source) {
             // A name typed before the stored mark arrived can only create a new, empty row.
             if edit.name && named_row(form.lists.variables, item.name) is .None {
                 next_row += 1
@@ -255,15 +255,15 @@ priv fn close_variable(mut form: ProviderForm, edit: ClosingVariable, profile: P
             }
             return
         }
-        if !edit.name && !edit.value_edit.pins_name(edit.source) { item.name = stored.name.clone() }
+        if !edit.name && !pins_name(edit.value_edit, edit.source) { item.name = stored.name.clone() }
         if edit.value_edit is .Untouched {
             item.value = stored.value.clone()
             item.redacted = stored.redacted
         }
-        if !edit.flag && !edit.value_edit.replaces_stored(edit.source) { item.sensitive = stored.sensitive }
+        if !edit.flag && !replaces_stored(edit.value_edit, edit.source) { item.sensitive = stored.sensitive }
     }
     if named_row(form.lists.variables, item.name) is .Some(other) && at != .Some(other) { return }
-    edit.value_edit.apply_to(mut item)
+    apply_value_edit(edit.value_edit, mut item)
     if at is .Some(i) {
         form.variables[i] = move row
         form.lists.variables[i] = move item

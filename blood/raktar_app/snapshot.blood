@@ -34,6 +34,7 @@ priv struct Snapshot {
     profile: Option<DisplayProfile> = .None,
     catalog: Option<raktar_client.Catalog> = .None,
     live: bool = false,
+    catalog_failed: bool = false,
     thread: str = "",
     phase: raktar_client.StreamPhase = .Closed,
     generation: u64 = 0,
@@ -94,6 +95,7 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp, ms: 
     let result = Snapshot {
         machine, profile: display_profile(link.id, client.streams.environment), catalog: client.streams.catalog.clone(),
         live: mark.catalog.phase == .Live && mark.state == .Connected,
+        catalog_failed: mark.catalog.phase is .Failed | .Deleted,
         thread: link.thread.clone(), phase: mark.page.phase, generation: mark.page.generation, epoch: link.epoch,
     }
     if mark.reason is .Some(reason) {
@@ -106,10 +108,7 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp, ms: 
         })
     }
     for watch in mark.provider {
-        if watch.feed.phase != .Live { continue }
-        if client.streams.thread(watch.thread) is .Some(page) {
-            result.queued_work.push(provider_work(result.machine, page.projection))
-        }
+        result.queued_work.push(queued_result(result.machine, client.streams, watch))
     }
     if link.access { result.access = .Some(access_snapshot(link, mark.sessions.phase, client.streams.access)) }
     if !link.local {

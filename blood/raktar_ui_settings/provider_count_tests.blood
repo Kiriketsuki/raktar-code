@@ -1,0 +1,47 @@
+namespace raktar_ui_settings
+
+test "the provider page withholds a partial count and blocks changes until the count is ready" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.catalog.threads = [running_thread("one", "acp")]
+    local.run_count = .Checking
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    for phase in [RunCount.Checking, .Failed] {
+        local.run_count = phase
+        app.screen.observe([local.clone()])
+        redraw(mut scene, mut app)
+        assert !can_save_provider(local) && !speaks(scene, app, "runs", "1 run")
+        let hint = if phase == .Checking { "Checking active runs" } else { "Could not check active runs" }
+        assert speaks(scene, app, "runs", hint)
+        for key in ["enabled", "display-name", "executable", "add-argument", "add-variable"] {
+            let id = id_of(app, key)
+            assert speaks(scene, app, key, "dimmed")
+            deliver(mut scene, mut app, .Activate { id })
+        }
+        assert app.sent.is_empty() && can_check(app.screen, local)
+    }
+    local.run_count = .Ready
+    app.screen.observe([local.clone()])
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "runs", "1 run") && can_save_provider(local)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && provider_config(app, 0).body is .SaveProviderConfig { .. }
+}
+
+test "search cannot lead to an edit with an incomplete run count in the selected environment" {
+    let app = fixture()
+    let local = server()
+    let item = raktar_view.SettingEntry { name: "Executable", page: .Providers, anchor: "program", description: "" }
+    assert search_control(app.screen, item) == .Some("executable")
+    for phase in [RunCount.Checking, .Failed] {
+        local.run_count = phase
+        app.screen.observe([local.clone()])
+        assert search_control(app.screen, item).is_none()
+    }
+    app.screen.observe([server()])
+    assert search_control(app.screen, item) == .Some("executable")
+}

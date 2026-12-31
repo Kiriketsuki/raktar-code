@@ -41,9 +41,19 @@ test "provider settings count work on selected and unselected threads only for t
         let scene = test_scene(1460.0, 1000.0)
         defer scene.close()
         paint(mut scene, mut app)
+        assert scene.a11y.speak(run_note()).contains("Checking active runs")
+        data.queued_work = [.{ thread: "queued", provider: .None, updated_at: 1 }]
+        observe(mut app, data)
+        reconcile(mut app)
+        paint(mut scene, mut app)
         assert scene.a11y.speak(run_note()).contains("3 runs")
         data.page = .None
         data.thread = ""
+        observe(mut app, data)
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert scene.a11y.speak(run_note()).contains("Checking active runs")
+        data.queued_work.push(.{ thread: "t", provider: .None, updated_at: 1 })
         observe(mut app, data)
         reconcile(mut app)
         paint(mut scene, mut app)

@@ -36,6 +36,7 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
 
 priv fn settings_server(data: Snapshot, catalog: raktar_view.Catalog) -> raktar_ui_settings.Server {
     let server = raktar_ui_settings.Server { catalog: catalog.clone(), agent: .{ provider_id: "local" } }
+    server.run_count = provider_count(data, catalog)
     let .Some(profile) = data.profile else { return server }
     server.rejected = profile.rejected
     server.agent = profile.agent.clone()

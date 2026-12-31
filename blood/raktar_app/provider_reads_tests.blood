@@ -1,0 +1,86 @@
+namespace raktar_app
+
+priv fn saves_agent(app: Desktop) -> bool {
+    app.pending.any({ job => job.intent is .Dispatch(command) && command.body is .SaveProviderConfig { .. } })
+}
+
+priv fn show_provider(mut scene: ui.Scene<Message>, mut app: Desktop, data: Snapshot) needs { raktar_ui_access.Crypto } {
+    observe(mut app, data)
+    if !app.settings.modal.open {
+        dispatch(mut app, .OpenSettings { page: .Providers, target: .Some(.One("local")) })
+    }
+    reconcile(mut app)
+    paint(mut scene, mut app)
+}
+
+test "a failed queued thread cannot hide an active run or enable the agent switch" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene(1460.0, 1000.0)
+        defer scene.close()
+        let data = provider_data(app)?
+        data.machine.scopes = .Some(["state-read", "providers-configure", "state-operate"])
+        let switch = provider_row("enabled").child("action")
+        for phase in [raktar_client.StreamPhase.WaitingForSnapshot, .Failed, .Retrying, .WaitingForMarker] {
+            data.queued_work = [.{ thread: "queued", phase }]
+            show_provider(mut scene, mut app, data)
+            let hint = if phase == .Failed { "Could not check active runs" } else { "Checking active runs" }
+            assert scene.a11y.speak(run_note()).contains(hint)
+            assert !scene.a11y.speak(run_note()).contains("3 runs")
+            input(mut scene, mut app, .Activate { id: switch })
+            assert !saves_agent(app)
+        }
+        let other = test_page()?
+        other.projection.thread.thread_id = "queued"
+        other.projection.runs.push(std.json.decode(QUEUED)?)
+        for run in mut other.projection.runs { run.thread_id = "queued" }
+        other.projection.runs[1].provider_id = "different"
+        data.queued_work = [provider_work(data.machine, other.projection)]
+        show_provider(mut scene, mut app, data)
+        assert scene.a11y.speak(run_note()).contains("4 runs")
+        input(mut scene, mut app, .Activate { id: switch })
+        assert saves_agent(app)
+    }
+}
+
+test "the selected queued thread and its auxiliary peers each need a current live page" {
+    let app = fixture()
+    let data = provider_data(app)?
+    data.queued_work = [.{ thread: "queued", updated_at: 1 }]
+    assert settings_server(data, view_catalog(data)).run_count == .Ready
+    data.phase = .Failed
+    assert settings_server(data, view_catalog(data)).run_count == .Failed
+    data.phase = .Retrying
+    assert settings_server(data, view_catalog(data)).run_count == .Checking
+    data.phase = .Live
+    data.queued_work[0].updated_at = 0
+    assert settings_server(data, view_catalog(data)).run_count == .Checking
+    data.queued_work[0].updated_at = 1
+    data.queued_work[0].thread = "other"
+    assert settings_server(data, view_catalog(data)).run_count == .Checking
+    data.queued_work[0].thread = "queued"
+    data.live = false
+    assert settings_server(data, view_catalog(data)).run_count == .Checking
+    data.live = true
+    data.page = .None
+    assert settings_server(data, view_catalog(data)).run_count != .Ready
+}
+
+test "the worker sends failed auxiliary reads and ignores deleted threads" {
+    let app = fixture()
+    let data = provider_data(app)?
+    let link = Link { id: "local", local: true, thread: "t", queued_threads: ["queued"] }
+    let client = raktar_client.Supervisor.local(.{ directory: "fixture" })
+    client.streams.catalog = data.catalog.clone()
+    let mark = stamp(link, client)
+    mark.provider[0].feed.phase = .Failed
+    let failed = snapshot(link, client, mark, 0, app.now)
+    assert failed.queued_work.len() == 1 && failed.queued_work[0].phase == .Failed
+    let .Some(catalog) = move data.catalog else {
+        assert false
+        return
+    }
+    catalog.threads[4].thread.deleted_at = .Some(2)
+    client.streams.catalog = .Some(move catalog)
+    assert queued_rows(link, client.streams, "local").is_empty()
+}

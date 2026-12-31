@@ -1,6 +1,11 @@
 namespace raktar_app
 
-priv struct ProviderWork { thread: str, provider: Option<str> }
+priv struct ProviderWork {
+    thread: str,
+    provider: Option<str> = .None,
+    phase: raktar_client.StreamPhase = .Live,
+    updated_at: i64 = 0,
+}
 
 @derive(Eq)
 priv struct ProviderMark { thread: str, feed: FeedMark }
@@ -18,11 +23,16 @@ priv fn queued_rows(link: Link, streams: raktar_client.Streams, target: str) -> 
     if target.is_empty() || target != link.id { return [] }
     let .Some(catalog) = streams.catalog else { return [] }
     let ids: Vec<str> = []
-    for item in catalog.threads {
-        if item.thread.thread_id == link.thread || item.thread.deleted_at.is_some() { continue }
+    collect_queued(mut ids, catalog.threads, link.thread)
+    collect_queued(mut ids, catalog.retired_threads, link.thread)
+    ids
+}
+
+priv fn collect_queued(mut ids: Vec<str>, rows: Vec<raktar_client.CatalogThread>, selected: str) {
+    for item in rows {
+        if item.thread.thread_id == selected || item.thread.deleted_at.is_some() { continue }
         if item.thread.status == .Queued { ids.push(item.thread.thread_id.clone()) }
     }
-    ids
 }
 
 priv fn sync_provider(mut link: Link, mut streams: raktar_client.Streams, target: str, now: u64)
@@ -52,14 +62,57 @@ priv fn provider_marks(link: Link, streams: raktar_client.Streams) -> Vec<Provid
 priv fn provider_work(machine: raktar_view.Environment, data: raktar_client.Projection) -> ProviderWork {
     let catalog = raktar_view.Catalog { environment: machine.clone(), threads: [.{ record: data.thread.clone() }] }
     let active = catalog.with_in_flight(data.runs)
-    ProviderWork { thread: data.thread.thread_id.clone(), provider: active.threads[0].in_flight_provider.clone() }
+    ProviderWork { thread: data.thread.thread_id.clone(), provider: active.threads[0].in_flight_provider.clone(),
+        updated_at: data.thread.updated_at }
 }
 
 priv fn apply_provider_work(mut catalog: raktar_view.Catalog, work: ProviderWork) {
+    if work.phase != .Live { return }
     for row in mut catalog.threads {
-        if row.record.thread_id == work.thread {
+        if row.record.thread_id == work.thread && row.record.status == .Queued && row.record.updated_at <= work.updated_at {
             row.in_flight_provider = work.provider.clone()
             return
         }
     }
+}
+
+priv fn queued_result(machine: raktar_view.Environment, streams: raktar_client.Streams, watch: ProviderMark) -> ProviderWork {
+    if watch.feed.phase != .Live { return ProviderWork { thread: watch.thread.clone(), phase: watch.feed.phase } }
+    if streams.thread(watch.thread) is .Some(page) && page.projection.thread.thread_id == watch.thread {
+        return provider_work(machine, page.projection)
+    }
+    ProviderWork { thread: watch.thread.clone(), phase: .Failed }
+}
+
+priv fn queued_phase(data: Snapshot, row: raktar_view.CatalogThread) -> raktar_client.StreamPhase {
+    let id = row.record.thread_id
+    if data.thread == id {
+        if data.phase != .Live { return data.phase }
+        let .Some(page) = data.page else { return .Failed }
+        if page.projection.thread.thread_id != id { return .Failed }
+        if page.projection.thread.updated_at < row.record.updated_at { return .WaitingForSnapshot }
+        return .Live
+    }
+    for work in data.queued_work {
+        if work.thread != id { continue }
+        if work.phase == .Live && work.updated_at < row.record.updated_at { return .WaitingForSnapshot }
+        return work.phase
+    }
+    .WaitingForSnapshot
+}
+
+// An outstanding read cannot rule out an earlier active run for a different provider.
+priv fn provider_count(data: Snapshot, catalog: raktar_view.Catalog) -> raktar_ui_settings.RunCount {
+    if data.catalog_failed { return .Failed }
+    if !data.live || data.catalog.is_none() { return .Checking }
+    let state = raktar_ui_settings.RunCount.Ready
+    for row in catalog.threads {
+        if !row.available() || row.record.status != .Queued { continue }
+        match queued_phase(data, row) {
+            .Failed | .Deleted => return .Failed,
+            .Live => (),
+            _ => { state = .Checking },
+        }
+    }
+    state
 }

@@ -13,6 +13,9 @@ pub struct Agent {
     pub checked_at: Option<i64> = .None,
 }
 
+@derive(Copy, Eq)
+pub enum RunCount { Ready, Checking, Failed }
+
 @derive(Eq)
 pub struct Server {
     pub catalog: raktar_view.Catalog,
@@ -20,6 +23,7 @@ pub struct Server {
     pub bindings: Vec<raktar_view.ShortcutEdit> = default_rules(),
     pub binding_problems: Vec<str> = [],
     pub rejected: bool = false,
+    pub run_count: RunCount = .Ready,
 }
 
 pub fn default_rules() -> Vec<raktar_view.ShortcutEdit> {
@@ -84,7 +88,7 @@ priv fn server_page(s: Settings) -> bool {
 }
 
 priv fn can_save_provider(server: Server) -> bool {
-    if !connected(server) || server.agent.provider_id.is_empty() { return false }
+    if !connected(server) || server.agent.provider_id.is_empty() || server.run_count != .Ready { return false }
     raktar_view.provider_controls(server.catalog, server.agent.provider_id, server.agent.checking).edit
 }
 

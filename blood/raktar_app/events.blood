@@ -10,9 +10,12 @@ priv fn access_message(event: raktar_ui_access.AccessEvent) -> Message { .Access
 
 priv fn update(mut app: Desktop, move msg: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
     match move msg {
-        .Landing(event) => {
-            let id = fresh(mut app)
-            if app.page.handle(mut cmds, landing_root(), move event, id) is .Some(intent) { dispatch(mut app, intent) }
+        .Landing(event) => landing_event(mut app, mut cmds, move event),
+        .ResumeProject(query) => {
+            if app.folder.ready && app.folder.query == .Some(query.clone()) && folder_query(app) == app.folder.query &&
+                !app.closing && !app.draining && !app.settings.modal.open {
+                landing_event(mut app, mut cmds, .Dialog(.Accept))
+            }
         },
         .Sidebar(event) => {
             let source = sidebar_source(app)

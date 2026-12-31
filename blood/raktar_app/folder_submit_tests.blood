@@ -1,0 +1,114 @@
+namespace raktar_app
+
+priv fn project_fields() -> ui.Id {
+    raktar_ui_base.dialog_panel(landing_root().child("project")).child("fields")
+}
+
+priv fn paste_path(mut scene: ui.Scene<Message>, mut app: Desktop, path: str)
+    needs { raktar_ui_access.Crypto } {
+    if !app.page.project_active(landing_root()) {
+        paint(mut scene, mut app)
+        ui.dispatch_with(mut scene, mut app, .AddProject, draw, update)
+        paint(mut scene, mut app)
+    }
+    let target = project_fields().child("path").child("field")
+    input(mut scene, mut app, .Focus { id: target })
+    input(mut scene, mut app, .Key { key: .Char { ch: 'a' }, mods: .{ cmd: true } })
+    scene.clipboard = path.clone()
+    input(mut scene, mut app, .Key { key: .Char { ch: 'v' }, mods: .{ cmd: true } })
+    assert app.page.project.step.path == path
+}
+
+priv fn creates_project(app: Desktop) -> bool {
+    app.pending.any({ job => job.intent is .Dispatch(command) && command.body is .CreateProject { .. } })
+}
+
+test "paste and Enter wait for the worker before offering to create a missing local folder" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-project-paste")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        store.save_welcome(.{ welcome_completed: true })?
+        let bridge = start_bridge(store, false, home.path())?
+        defer { assert close_bridge(move bridge) }
+        let startup = new_desktop("setup", 100)
+        project_turn(mut bridge, mut startup)
+        let app = fixture()
+        app.page.catalogs[0].environment.windows = std.os.target() is .Windows
+        let scene = test_scene()
+        defer scene.close()
+        paste_path(mut scene, mut app, "~/paste-test")
+        input(mut scene, mut app, .Key { key: .Enter })
+        assert !creates_project(app) && app.outgoing.is_empty()
+        assert submit_work(mut bridge, mut app)
+        input(mut scene, mut app, .Activate { id: project_fields().child("add") })
+        assert !creates_project(app) && app.outgoing.is_empty()
+        project_turn(mut bridge, mut app)
+        paint(mut scene, mut app)
+        let root = landing_root().child("project")
+        assert has_label(scene, root, "The app will create this folder.")
+        assert has_label(scene, root, "Create and add") && !creates_project(app)
+        input(mut scene, mut app, .Key { key: .Enter }, true)
+        assert !creates_project(app)
+        input(mut scene, mut app, .Activate { id: project_fields().child("add") })
+        assert creates_project(app) && app.outgoing.len() == 1
+        assert !std.sys.Fs.exists(home.join("paste-test")?)?
+    }
+}
+
+test "an existing local folder resumes a fast submission once when its check finishes" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-project-present")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let app = fixture()
+        paste_path(mut scene, mut app, "~")
+        let .Some(query) = folder_query(app) else {
+            assert false
+            return
+        }
+        input(mut scene, mut app, .Key { key: .Enter })
+        assert !creates_project(app)
+        let answer = check_folder(query, home.path())
+        assert !answer.missing
+        folder_result(mut app, answer)
+        folder_result(mut app, answer)
+        paint(mut scene, mut app)
+        assert creates_project(app) && app.outgoing.len() == 1
+    }
+}
+
+test "a previous local path check cannot submit another path or a reopened project form" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene()
+        defer scene.close()
+        let app = fixture()
+        paste_path(mut scene, mut app, "~/first")
+        let .Some(original) = folder_query(app) else {
+            assert false
+            return
+        }
+        input(mut scene, mut app, .Key { key: .Enter })
+        paste_path(mut scene, mut app, "~/second")
+        folder_result(mut app, .{ query: original.clone(), missing: false })
+        paint(mut scene, mut app)
+        assert !creates_project(app)
+        input(mut scene, mut app, .Key { key: .Escape })
+        assert !app.page.project_active(landing_root())
+        paste_path(mut scene, mut app, "~/first")
+        input(mut scene, mut app, .Key { key: .Enter })
+        folder_result(mut app, .{ query: original, missing: false })
+        paint(mut scene, mut app)
+        assert !creates_project(app)
+        let .Some(current) = folder_query(app) else {
+            assert false
+            return
+        }
+        folder_result(mut app, .{ query: current, missing: true })
+        paint(mut scene, mut app)
+        assert has_label(scene, landing_root().child("project"), "Create and add") && !creates_project(app)
+        input(mut scene, mut app, .Key { key: .Enter })
+        assert creates_project(app)
+    }
+}

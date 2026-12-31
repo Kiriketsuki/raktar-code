@@ -83,6 +83,16 @@ priv fn masked_input(mut form: ProviderForm, i: u64, mut input: ui.FieldChange) 
     if form.text.value.is_empty() { .Changed } else { .EditingValue }
 }
 
+// The native editor advances past a joined grapheme. Keep the caret before the untouched suffix.
+priv fn align_mask_caret(mut text: ui.TextField, input: ui.FieldChange, before: u64) {
+    if input.operation is .Undo | .Redo { return }
+    let range = input.selection
+    let suffix = before - range.end()
+    let caret = if input.operation is .ForwardDelete && range.empty() { range.caret }
+        else { text.value.len() - suffix }
+    text.selection = .{ anchor: caret, caret }
+}
+
 // Acceptance ends both histories. Keep the live selection and revision for an unfinished edit.
 priv fn accept_masked_edit(mut form: ProviderForm, i: u64) {
     if form.editing != .Some(.Value(i)) || !form.lists.variables[i].sensitive { return }

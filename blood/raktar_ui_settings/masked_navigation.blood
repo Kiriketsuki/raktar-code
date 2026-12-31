@@ -1,5 +1,6 @@
 namespace raktar_ui_settings
 
+@derive(Copy)
 priv struct MaskCursor {
     row: u64,
     selection: ui.FieldSelection,

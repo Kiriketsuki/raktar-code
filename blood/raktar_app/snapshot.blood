@@ -31,7 +31,7 @@ priv struct Snapshot {
     machine: raktar_view.Environment,
     failure: Option<raktar_view.ConnectionFailure> = .None,
     routes: Vec<raktar_view.RouteEntry> = [],
-    profile: Option<raktar_client.Environment> = .None,
+    profile: Option<DisplayProfile> = .None,
     catalog: Option<raktar_client.Catalog> = .None,
     live: bool = false,
     thread: str = "",
@@ -39,7 +39,7 @@ priv struct Snapshot {
     generation: u64 = 0,
     page: Option<PageView> = .None,
     queued_work: Vec<ProviderWork> = [],
-    session: str = "",
+    epoch: u64 = 0,
     access: Option<raktar_ui_access.AccessStream> = .None,
 }
 
@@ -92,9 +92,9 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp) -> S
         machine.display_name = env.environment_profile.display_name.clone()
     }
     let result = Snapshot {
-        machine, profile: client.streams.environment.clone(), catalog: client.streams.catalog.clone(),
+        machine, profile: display_profile(link.id, client.streams.environment), catalog: client.streams.catalog.clone(),
         live: mark.catalog.phase == .Live && mark.state == .Connected,
-        thread: link.thread.clone(), phase: mark.page.phase, generation: mark.page.generation, session: mark.session.clone(),
+        thread: link.thread.clone(), phase: mark.page.phase, generation: mark.page.generation, epoch: link.epoch,
     }
     if mark.reason is .Some(reason) { result.failure = .Some(.{ reason: failure_reason(reason) }) }
     if !link.thread.is_empty() && client.streams.thread(link.thread) is .Some(page) {
@@ -109,16 +109,13 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp) -> S
             result.queued_work.push(provider_work(result.machine, page.projection))
         }
     }
-    if link.access { result.access = .Some(access_snapshot(link.id, mark.sessions.phase, client.streams.access)) }
+    if link.access { result.access = .Some(access_snapshot(link, mark.sessions.phase, client.streams.access)) }
     if !link.local {
         for route in link.routes {
-            result.routes.push(.{
-                address: route.address.clone(), reported: route.reported, refused: client.declined(route.route_id),
-                active: client.active_route() == .Some(route.route_id.clone()),
-                kind: match route.route_class {
-                    .Loopback => .Loopback, .LocalNetwork => .LocalNetwork, .Tailnet => .Tailnet, .Vpn => .Vpn, .Public => .Public,
-                },
-            })
+            let active = client.active_route() == .Some(route.route_id.clone())
+            if display_route(route, active, client.declined(route.route_id)) is .Some(row) {
+                result.routes.push(row.clone())
+            }
         }
     }
     result
@@ -133,10 +130,10 @@ priv fn failure_reason(reason: raktar_client.Failure) -> raktar_view.FailureReas
     }
 }
 
-priv fn access_snapshot(id: str, phase: raktar_client.StreamPhase,
+priv fn access_snapshot(link: Link, phase: raktar_client.StreamPhase,
     data: Option<raktar_client.Access>) -> raktar_ui_access.AccessStream {
     let stream = raktar_ui_access.AccessStream {
-        environment_id: id.clone(), loaded: phase == .Live && data.is_some(), failed: phase is .Failed | .Retrying,
+        environment_id: link.id.clone(), loaded: phase == .Live && data.is_some(), failed: phase is .Failed | .Retrying,
     }
     let .Some(access) = data else { return stream }
     stream.revision = access.revision
@@ -146,9 +143,11 @@ priv fn access_snapshot(id: str, phase: raktar_client.StreamPhase,
             label: invitation.label.clone() ?? "", scopes: raktar_client.scope_names(invitation.scopes),
         })
     }
-    for session in access.sessions {
+    for i in 0..access.sessions.len() {
+        let session = access.sessions[i]
+        if i >= link.handles.len() || link.handles[i].id != session.access_session_id { continue }
         let record = raktar_view.SessionRecord {
-            id: session.access_session_id.clone(), issued_at: session.issued_at, label: session.label.clone() ?? "",
+            id: link.handles[i].row.clone(), issued_at: session.issued_at, label: session.label.clone() ?? "",
             kind: if session.kind == .LocalDesktop { "local desktop session" } else { "remote session" },
             os: session.operating_system.clone() ?? "", ip: session.ip_address.clone(), current: session.current,
             connected: session.connected, last_connected: session.last_connected_at, scopes: raktar_client.scope_names(session.scopes),

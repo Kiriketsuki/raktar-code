@@ -1,0 +1,100 @@
+namespace raktar_app
+
+priv struct SessionHandle {
+    row: str,
+    id: str,
+    current: bool,
+}
+
+// A row can name a session only while the same worker owns the same connection.
+priv fn sync_handles(mut link: Link, principal: str, phase: raktar_client.StreamPhase,
+    data: Option<raktar_client.Access>) {
+    if link.principal != principal {
+        link.principal = principal.clone()
+        link.epoch += 1
+        link.handles = []
+        link.revision = .None
+    }
+    if !link.access || principal.is_empty() || phase != .Live || data.is_none() {
+        link.handles = []
+        link.revision = .None
+        return
+    }
+    let .Some(access) = data else { return }
+    if link.revision == .Some(access.revision) { return }
+    let rows = Map.new<str, str>()
+    for handle in link.handles { rows.insert(handle.id.clone(), handle.row.clone()) }
+    link.handles = []
+    link.revision = .Some(access.revision)
+    for record in access.sessions {
+        let row = rows.lookup(record.access_session_id) ?? {
+            link.next_row += 1
+            "session-${link.next_row}"
+        }
+        link.handles.push(.{ row, id: record.access_session_id.clone(), current: record.current })
+    }
+}
+
+priv fn display_route(route: raktar_device.StoredRoute, active: bool, refused: bool) -> Option<raktar_view.RouteEntry> {
+    let .Ok(origin) = try raktar_device.normalize_address(route.address) else { return .None }
+    .Some(.{
+        address: origin, reported: route.reported, refused, active,
+        kind: match route.route_class {
+            .Loopback => .Loopback, .LocalNetwork => .LocalNetwork, .Tailnet => .Tailnet, .Vpn => .Vpn, .Public => .Public,
+        },
+    })
+}
+
+priv struct DisplayProfile {
+    agent: raktar_ui_settings.Agent,
+    bindings: Vec<raktar_view.ShortcutEdit> = [],
+    binding_problems: Vec<str> = [],
+    choices: raktar_ui_composer.Profile,
+    provider: raktar_ui_welcome.AgentStatus = raktar_ui_welcome.AgentStatus {},
+    startup: Option<raktar_view.StartupEvidence> = .None,
+}
+
+priv fn display_profile(id: str, source: Option<raktar_client.Environment>) -> Option<DisplayProfile> {
+    let .Some(profile) = source else { return .None }
+    let config = profile.local_agent_settings
+    let view = DisplayProfile {
+        agent: .{ provider_id: config.provider_id.clone(), executable: config.executable.clone(),
+            enabled: config.enabled, display_name: config.display_name.clone() ?? "" },
+        choices: .{ environment_id: id.clone() },
+    }
+    view.agent.lists.arguments = config.arguments.clone()
+    for variable in config.variables { view.agent.lists.variables.push(raktar_view.variable_field(variable)) }
+    for check in profile.provider_records {
+        let local = check.provider_id == view.agent.provider_id
+        let record = if local { raktar_view.provider_option(view.agent.display_name, check) }
+        else { raktar_view.provider_option(check.provider_id, check) }
+        view.choices.agents.push(.{ record: record.clone() })
+        if !local { continue }
+        view.agent.record = .Some(record.clone())
+        view.agent.version = check.version.clone() ?? ""
+        view.agent.checked_at = .Some(check.checked_at)
+        view.provider = .{ record: .Some(record), version: check.version.clone(),
+            checked_at: .Some(check.checked_at), found: check.found }
+    }
+    for rule in raktar_view.effective_bindings(profile.keyboard_bindings.rules) {
+        view.bindings.push(raktar_view.ShortcutEdit.begin(rule))
+    }
+    for problem in profile.keyboard_bindings.problems { view.binding_problems.push(problem.message.clone()) }
+    if profile.startup_report is .Some(report) {
+        view.startup = .Some(.{ start_folder: report.start_folder.clone(),
+            project_id: report.startup_project.clone(), thread_id: report.startup_thread.clone() })
+    }
+    .Some(move view)
+}
+
+priv fn visible_answer(move output: raktar_client.Output) -> Answer {
+    match move output {
+        .Command(commit) => .Committed(commit.cursor.sequence),
+        .History(page) => .History(move page),
+        .Content(file) => .Content(move file),
+        .Diff(diff) => .Diff(move diff),
+        .Invitation(created) => .Invitation(move created),
+        .Ended(count) => .Ended(count),
+        .Revoked(_) | .Providers(_) | .Repository(_) => .Done,
+    }
+}

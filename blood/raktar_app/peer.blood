@@ -13,6 +13,11 @@ priv struct Link {
     name: str = "Local",
     routes: Vec<raktar_device.StoredRoute> = [],
     previous: Option<Stamp> = .None,
+    principal: str = "",
+    epoch: u64 = 0,
+    next_row: u64 = 0,
+    revision: Option<u64> = .None,
+    handles: Vec<SessionHandle> = [],
     profile: Option<raktar_client.Environment> = .None,
     thread: str = "",
     access: bool = false,
@@ -77,8 +82,9 @@ priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
     if (try subscribe(mut link, mut client.streams, pulse, now.ms)) is .Err(_) {
         batch.errors.push("Could not subscribe to this view.")
     }
-    collect_calls(mut link, mut client, mut batch, now)
     let mark = stamp(link, client)
+    sync_handles(mut link, mark.session, mark.sessions.phase, client.streams.access)
+    collect_calls(mut link, mut client, mut batch, now)
     if link.previous == .Some(mark.clone()) && same_profile(link.profile, client.streams.environment) { return }
     if !link.local { link.routes = client.current_routes() }
     link.profile = client.streams.environment.clone()

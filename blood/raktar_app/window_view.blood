@@ -86,9 +86,11 @@ priv fn slot(mut v: ui.View<Message>, rect: ui.Rect) -> ui.Box {
 
 priv fn preferences(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette) {
     v.stack("preferences", ui.Box.fill()) { mut v =>
+        let mode: raktar_ui_settings.SlotMode = if current_screen(app) is .Startup { .Startup }
+        else if app.access.modal() { .Covered } else { .Normal }
         raktar_ui_settings.settings_with_slot(mut v, "settings", app.settings,
-            |move event| .Settings(move event), |request| .Settings(.Scroll(request)), app.access.modal(),
-            |mut v| access_content(mut v, app, p), current_screen(app) is .Startup)
+            |move event| .Settings(move event), |request| .Settings(.Scroll(request)), mode,
+            |mut v| access_content(mut v, app, p))
     }
 }
 

@@ -58,6 +58,13 @@ test "an empty home never uses the previous thread as a relative folder base" {
     }
 }
 
+priv fn project_turn(mut bridge: Bridge, mut app: Desktop) needs { std.sys.Clock } {
+    assert submit_work(mut bridge, mut app)
+    let until = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while bridge.waiting.is_some() && std.sys.Clock.now() < until { receive_work(mut bridge, mut app) }
+    assert bridge.waiting.is_none()
+}
+
 test "the worker checks the local folder and the dialog ignores a late result" {
     provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
         let home = std.test.TempDir.with_prefix("desktop-project-note")?
@@ -78,9 +85,12 @@ test "the worker checks the local folder and the dialog ignores a late result" {
         }
         let bridge = start_bridge(store, false, home.path())?
         defer { assert close_bridge(move bridge) }
-        assert submit_work(mut bridge, mut app)
-        let until = std.sys.Clock.now() + TEST_TIMEOUT_NS
-        while bridge.waiting.is_some() && std.sys.Clock.now() < until { receive_work(mut bridge, mut app) }
+        // Read the provisional local card before the fixture supplies a live project environment.
+        let startup = new_desktop("setup", 100)
+        project_turn(mut bridge, mut startup)
+        assert check_folder(query, home.path()).missing
+        project_turn(mut bridge, mut app)
+        assert folder_query(app) == .Some(query.clone())
         paint(mut scene, mut app)
         let dialog = landing_root().child("project")
         assert has_label(scene, dialog, "The app will create this folder.")

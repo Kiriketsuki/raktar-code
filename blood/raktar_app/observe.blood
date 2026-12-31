@@ -37,24 +37,9 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
 priv fn settings_server(data: Snapshot, catalog: raktar_view.Catalog) -> raktar_ui_settings.Server {
     let server = raktar_ui_settings.Server { catalog: catalog.clone(), agent: .{ provider_id: "local" } }
     let .Some(profile) = data.profile else { return server }
-    let config = profile.local_agent_settings
-    server.agent.provider_id = config.provider_id.clone()
-    server.agent.executable = config.executable.clone()
-    server.agent.enabled = config.enabled
-    server.agent.display_name = config.display_name.clone() ?? ""
-    server.agent.lists.arguments = config.arguments.clone()
-    for variable in config.variables { server.agent.lists.variables.push(raktar_view.variable_field(variable)) }
-    for record in profile.provider_records {
-        if record.provider_id != server.agent.provider_id { continue }
-        server.agent.record = .Some(raktar_view.provider_option(server.agent.display_name, record))
-        server.agent.version = record.version.clone() ?? ""
-        server.agent.checked_at = .Some(record.checked_at)
-    }
-    server.bindings = []
-    for rule in raktar_view.effective_bindings(profile.keyboard_bindings.rules) {
-        server.bindings.push(raktar_view.ShortcutEdit.begin(rule))
-    }
-    for problem in profile.keyboard_bindings.problems { server.binding_problems.push(problem.message.clone()) }
+    server.agent = profile.agent.clone()
+    server.bindings = profile.bindings.clone()
+    server.binding_problems = profile.binding_problems.clone()
     server
 }
 
@@ -84,11 +69,18 @@ priv fn observe(mut app: Desktop, data: Snapshot) {
         app.page.input.local_live = data.live
         app.access_data.local = data.machine.clone()
     } else { observe_entry(mut app, data) }
-    if data.profile is .Some(profile) { observe_profile(mut app, id, data.machine.local, profile, server.agent) }
+    if data.profile is .Some(profile) {
+        app.profiles = [entry.clone() for entry in app.profiles if entry.environment_id != id]
+        app.profiles.push(profile.choices.clone())
+        if data.machine.local {
+            app.page.provider = profile.provider.clone()
+            if profile.startup.is_some() { app.page.input.startup = profile.startup.clone() }
+        }
+    }
     if data.access is .Some(stream) && app.access.selected() == id {
-        if app.session != data.session {
+        if app.access_epoch != data.epoch || app.access_data.stream.environment_id != id {
             app.access_data.generation += 1
-            app.session = data.session.clone()
+            app.access_epoch = data.epoch
         }
         app.access_data.stream = stream.clone()
     }
@@ -99,27 +91,6 @@ priv fn observe(mut app: Desktop, data: Snapshot) {
         compose(mut app, move effects)
     }
     observe_thread(mut app, data)
-}
-
-priv fn observe_profile(mut app: Desktop, id: str, local: bool, profile: raktar_client.Environment,
-    agent: raktar_ui_settings.Agent) {
-    let choices = raktar_ui_composer.Profile { environment_id: id.clone() }
-    for check in profile.provider_records {
-        let record = if check.provider_id == agent.provider_id {
-            raktar_view.provider_option(agent.display_name, check)
-        } else { raktar_view.provider_option(check.provider_id, check) }
-        choices.agents.push(.{ record: record.clone() })
-        if local && check.provider_id == agent.provider_id {
-            app.page.provider = .{ record: .Some(record), version: check.version.clone(),
-                checked_at: .Some(check.checked_at), found: check.found }
-        }
-    }
-    app.profiles = [entry.clone() for entry in app.profiles if entry.environment_id != id]
-    app.profiles.push(move choices)
-    if local && profile.startup_report is .Some(report) {
-        app.page.input.startup = .Some(.{ start_folder: report.start_folder.clone(),
-            project_id: report.startup_project.clone(), thread_id: report.startup_thread.clone() })
-    }
 }
 
 priv fn observe_entry(mut app: Desktop, data: Snapshot) {
@@ -139,7 +110,7 @@ priv fn discard_session(mut app: Desktop, id: str) {
     if app.access_data.stream.environment_id == id {
         app.access_data.stream = raktar_ui_access.AccessStream {}
         app.access_data.generation += 1
-        app.session = ""
+        app.access_epoch = 0
     }
     if app.waiting_draft is .Some(target) && target.project.environment_id == id { app.waiting_draft = .None }
     if app.approval_send is .Some(plan) && plan.thread.environment_id == id { app.approval_send = .None }

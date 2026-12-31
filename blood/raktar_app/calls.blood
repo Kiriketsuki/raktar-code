@@ -1,6 +1,6 @@
 namespace raktar_app
 
-priv fn client_call(intent: raktar_view.ViewIntent, id: str) -> Option<raktar_client.Call> {
+priv fn client_call(intent: raktar_view.ViewIntent, id: str, handles: Vec<SessionHandle> = []) -> Option<raktar_client.Call> {
     match intent {
         .Dispatch(command) => .Some(.Command(.{ command_id: id.clone(), body: command.body.clone() })),
         .Promote { command, .. } => .Some(.Command(command.clone())),
@@ -9,15 +9,20 @@ priv fn client_call(intent: raktar_view.ViewIntent, id: str) -> Option<raktar_cl
         .ReadPanel(.Diff { folder, path, ignore_whitespace, .. }) => {
             .Some(.Diff { folder: folder.clone(), file_path: path.clone(), ignore_white_space: ignore_whitespace })
         },
-        .Access { action, .. } => access_call(action),
+        .Access { action, .. } => access_call(action, handles),
         _ => .None,
     }
 }
 
-priv fn access_call(action: raktar_view.AccessIntent) -> Option<raktar_client.Call> {
+priv fn access_call(action: raktar_view.AccessIntent, handles: Vec<SessionHandle>) -> Option<raktar_client.Call> {
     match action {
         .RevokeInvitation(id) => .Some(.RevokeInvitation(id.clone())),
-        .RevokeSession(id) => .Some(.RevokeSession(id.clone())),
+        .RevokeSession(row) => {
+            for handle in handles {
+                if !handle.current && handle.row == row { return .Some(.RevokeSession(handle.id.clone())) }
+            }
+            .None
+        },
         .RevokeOthers => .Some(.RevokeOthers),
         .CreateInvitation { label, scopes } => raktar_client.invitation_call(label, scopes),
     }
@@ -81,7 +86,7 @@ priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut 
             batch.results.push(.{ key: work.key, result: if ok { .Done } else { .Lost } })
             continue
         }
-        let .Some(call) = client_call(work.intent, work.command_id) else {
+        let .Some(call) = client_call(work.intent, work.command_id, link.handles) else {
             batch.results.push(.{ key: work.key, result: .Failed("This action is not available.") })
             continue
         }
@@ -100,7 +105,7 @@ priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut 
             continue
         }
         let result: Answer = match move outcome {
-            .Done(output) => .Reply(move output),
+            .Done(output) => visible_answer(move output),
             .Failed(error) => failed_call(request, error.reason, error.details.reason, error.resolved_path, link.local),
         }
         batch.results.push(.{ key: request.key, result: move result })

@@ -93,7 +93,7 @@ priv struct Desktop {
     cursor: u64 = 0,
     changed_at: i64 = 0,
     connection: u64 = 0,
-    session: str = "",
+    access_epoch: u64 = 0,
     last_visit: Option<i64> = .None,
     approval_send: Option<ApprovalSend> = .None,
     waiting_draft: Option<DraftTarget> = .None,

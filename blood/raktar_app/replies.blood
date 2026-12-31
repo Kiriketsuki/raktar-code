@@ -2,7 +2,8 @@ namespace raktar_app
 
 priv enum Answer {
     Done, Failed(str), Lost, TimedOut, Card(str), AccessError(raktar_ui_access.AccessFailure),
-    Reply(raktar_client.Output), Folder(raktar_ui_welcome.FolderResult),
+    Committed(u64), History(raktar_client.HistoryPage), Content(raktar_client.Content), Diff(raktar_client.Diff),
+    Invitation(raktar_client.CreatedInvitation), Ended(u64), Folder(raktar_ui_welcome.FolderResult),
     PanelFailure { reason: str, resolved: Option<str> },
 }
 
@@ -85,7 +86,7 @@ priv fn window_reply(mut app: Desktop, intent: raktar_view.ViewIntent, result: A
     if intent is .LoadHistory { key, token, generation } {
         let .Some(thread) = std.mem.replace(mut app.thread, .None) else { return }
         if thread.timeline.key == key {
-            if result is .Reply(.History(history)) {
+            if result is .History(history) {
                 let page = raktar_view.TimelineInput { key: key.clone(), items: history.items.clone(), now: app.now }
                 let _ = app.timeline.prepend(mut thread, page, token, generation, history.next_cursor)
             } else {
@@ -111,7 +112,7 @@ priv fn operation_reply(mut app: Desktop, previous: raktar_ui_operations.Operati
     ticket: u64, result: Answer) {
     let source = if app.thread is .Some(thread) { operation_source(app, thread) } else { previous.clone() }
     let reply: raktar_ui_operations.OperationReply = match result {
-        .Reply(.Command(commit)) => .Committed(commit.cursor.sequence),
+        .Committed(sequence) => .Committed(sequence),
         .Failed(reason) => .Failed(reason.clone()),
         .Lost => .Failed("The connection ended before the reply."),
         .TimedOut => .Failed("The request timed out."),
@@ -124,7 +125,7 @@ priv fn operation_reply(mut app: Desktop, previous: raktar_ui_operations.Operati
 
 priv fn access_result(intent: raktar_view.ViewIntent, result: Answer, now: i64) -> raktar_ui_access.AccessReply {
     match result {
-        .Reply(.Invitation(invite)) => {
+        .Invitation(invite) => {
             let granted: Vec<str> = if intent is .Access { action: .CreateInvitation { scopes, .. }, .. } {
                 scopes.clone()
             } else { [] }
@@ -135,7 +136,7 @@ priv fn access_result(intent: raktar_view.ViewIntent, result: Answer, now: i64) 
             .Created { record, code: invite.invitation_code.clone() }
         },
         .Card(id) => .Card(id.clone()),
-        .Reply(.Ended(count)) => .Ended(count),
+        .Ended(count) => .Ended(count),
         .AccessError(reason) => .Failed(reason),
         .Lost => .Failed(.Offline),
         .TimedOut => .Failed(.Timeout),
@@ -152,10 +153,10 @@ priv fn file_result(result: Answer) -> raktar_ui_files.FileReply {
     if result is .PanelFailure { reason, resolved } {
         return .Failed { reason: reason.clone(), resolved: resolved.clone() }
     }
-    if result is .Reply(.Content(file)) {
+    if result is .Content(file) {
         return .Text { contents: file.contents.clone(), truncated: file.is_truncated }
     }
-    if result is .Reply(.Diff(diff)) {
+    if result is .Diff(diff) {
         let change: Option<raktar_ui_files.FileChange> = .None
         if diff.file_change is .Some(row) {
             let kind: raktar_ui_files.ChangeKind = match row.change_kind {

@@ -77,20 +77,24 @@ priv fn question_view<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.P
 
 pub fn settings<Msg>(mut v: ui.View<Msg>, key: str, s: Settings,
     send: |move SettingsEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {}) {
-    settings_with_slot(mut v, key, s, send, scroll, false, |mut _v| {})
+    settings_with_slot(mut v, key, s, send, scroll, .Normal, |mut _v| {})
 }
+
+@derive(Copy, Eq)
+pub enum SlotMode { Normal, Covered, Startup }
 
 // The host page belongs above the settings panel and below the shared notices.
 pub fn settings_with_slot<Msg>(mut v: ui.View<Msg>, key: str, s: Settings,
     send: |move SettingsEvent| -> Msg from {}, scroll: |raktar_ui_base.ScrollRequest| -> Msg from {},
-    covered: bool, content: |mut ui.View<Msg>| -> (), startup: bool = false) {
+    mode: SlotMode, content: |mut ui.View<Msg>| -> ()) {
+    let startup = mode == .Startup
     if (!s.blocks_background() || startup) && s.alerts.queue.notices.is_empty() { return }
     // The dim layer must enclose its controls so that it cannot cover their accessibility nodes.
     let bounds = ui.Box.fill()
     if s.modal.open && !startup { bounds.style = scrim(mut v, s.rows.palette) }
     v.stack(key, bounds) { mut v =>
         if s.modal.open && !startup {
-            raktar_ui_base.modal_background(mut v, "screen", s.confirming() || covered, |mut v| {
+            raktar_ui_base.modal_background(mut v, "screen", s.confirming() || mode == .Covered, |mut v| {
                 panel_view(mut v, s, s.rows.palette, send, scroll)
             })
         }

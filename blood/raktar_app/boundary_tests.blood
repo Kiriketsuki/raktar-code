@@ -1,0 +1,70 @@
+namespace raktar_app
+
+priv fn test_access_records() -> raktar_client.Access {
+    raktar_client.Access {
+        revision: 1, invitations: [],
+        sessions: [
+            .{ access_session_id: "host-id", kind: .LocalDesktop, scopes: [], connected: true,
+                current: true, issued_at: 10, expires_at: 10000 },
+            .{ access_session_id: "other-id", kind: .Remote, scopes: [], connected: true,
+                current: false, issued_at: 11, expires_at: 10000 },
+        ],
+    }
+}
+
+test "only the worker can resolve a session row back to an active session" {
+    let link = Link { id: "local", local: true, access: true }
+    let data = test_access_records()
+    sync_handles(mut link, "host-id", .Live, .Some(data.clone()))
+    let view = access_snapshot(link, .Live, .Some(data.clone()))
+    assert view.sessions.len() == 2
+    let own = view.sessions[0].record.id
+    let other = view.sessions[1].record.id
+    assert own != "host-id" && other != "other-id" && own != other
+    assert access_call(.RevokeSession(own.clone()), link.handles).is_none()
+    assert access_call(.RevokeSession("other-id"), link.handles).is_none()
+    assert access_call(.RevokeSession(other.clone()), link.handles) is .Some(.RevokeSession("other-id"))
+    sync_handles(mut link, "host-id", .Live, .Some(data.clone()))
+    assert access_call(.RevokeSession(other.clone()), link.handles).is_some()
+    sync_handles(mut link, "new-id", .Live, .Some(data.clone()))
+    assert access_call(.RevokeSession(other.clone()), link.handles).is_none()
+    assert link.epoch == 2
+    sync_handles(mut link, "new-id", .Closed, .Some(data.clone()))
+    assert link.handles.is_empty()
+}
+
+test "a new session changes the Access generation without displaying a session id" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene()
+        defer scene.close()
+        app.access_data.local = app.page.catalogs[0].environment.clone()
+        open_access_page(mut scene, mut app, .Access)
+        let profile = Snapshot { machine: app.access_data.local.clone(), live: true, epoch: 1,
+            access: .Some(.{ loaded: true, environment_id: "local" }) }
+        let before = app.access_data.generation
+        observe(mut app, profile)
+        observe(mut app, profile)
+        assert app.access_data.generation == before + 1
+        profile.epoch = 2
+        observe(mut app, profile)
+        paint(mut scene, mut app)
+        assert app.access_data.generation == before + 2 && scene.rect_of(access_root()).is_some()
+    }
+}
+
+test "route display accepts an origin and rejects sign in details and paths" {
+    let stored = raktar_device.StoredRoute {
+        address: "http://127.0.0.1:6100", route_class: .Loopback, reported: false,
+        route_id: "private-key", token_entry_id: .Some("private-entry"),
+    }
+    let .Some(row) = display_route(stored, true, false) else {
+        assert false
+        return
+    }
+    assert row.address == "http://127.0.0.1:6100" && row.active && !row.refused
+    for bad in ["http://x@127.0.0.1", "http://127.0.0.1/join", "http://127.0.0.1?pass=abc"] {
+        stored.address = bad.clone()
+        assert display_route(stored, false, false).is_none()
+    }
+}

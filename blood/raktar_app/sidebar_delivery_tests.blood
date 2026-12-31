@@ -1,0 +1,145 @@
+namespace raktar_app
+
+priv fn action_label(scene: ui.Scene<Message>, id: ui.Id, text: str) -> bool {
+    let decl = scene.slab.v.decl
+    let .Some(node) = decl.find(id) else { return false }
+    let index = node.to_u64()
+    if decl.text_len[index].to_u64() != text.len() { return false }
+    let start = decl.text_at[index].to_u64()
+    for i in 0..text.len() {
+        if text.byte(i) != decl.bytes[start + i] { return false }
+    }
+    true
+}
+
+priv fn timed_badge(scene: ui.Scene<Message>, app: Desktop, started: i64) -> bool {
+    let badge = action_row(app, "working").child("lines").child("top").child("status")
+    let elapsed = raktar_view.elapsed_work(started, app.now)
+    action_label(scene, badge, "Working $elapsed")
+}
+
+priv fn timer_action(mut host: LiveDesk, mut scene: ui.Scene<Message>, mode: ActionCase, guest: str, port: u16)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let desk = join_live(mut host, guest, port, "timer")?
+    defer release_live(move desk)
+    create_live(mut host, "working")
+    open_action(mut scene, mut desk, "working")
+    assert wait_live(mut desk, |a| a.operations.header.status == "running")
+    let .Some(thread) = desk.app.thread else { fail .InvalidReply }
+    let started = thread.timeline.runs[0].started_at ?? fail raktar_client.Failure.InvalidReply
+    paint(mut scene, mut desk.app)
+    assert timed_badge(scene, desk.app, started)
+    open_action(mut scene, mut desk, "later")
+    let socket = action_socket(mut desk)
+    let .Some(before) = desk.pool.peers[0].link.previous.clone() else { fail .InvalidReply }
+    if mode != .LiveTimer {
+        if mode == .ReplaceTimer { cycle_action(mut desk, .Some(.Catalog))? }
+        else { cycle_action(mut desk, .None)? }
+        check_cycle(mut desk, socket, before.catalog, false, mode == .ReplaceTimer)
+    }
+    assert wait_live(mut desk, |a| thread_ready(a, "later") && a.now >= started + raktar_view.SECOND_MS)
+    check_action_page(mut scene, mut desk.app, "later")
+    let shown = timed_badge(scene, desk.app, started)
+    let env = host.app.access_data.local.environment_id.clone()
+    send_live(mut host, .{ environment_id: env, body: .EmergencyStop { thread_id: "working", run_id: .None } })
+    assert shown
+}
+
+priv fn reactivate_early(mut host: LiveDesk) -> i64 needs { ActionHost } fails { raktar_client.Failure } {
+    let sent = live_call(mut host, .Command(.{ command_id: "revive", body: .SendMessage {
+        thread_id: "early", message_id: "continue", text: "Resume work", delivery: .Automatic,
+    } }))?
+    assert sent is .Command(_)
+    assert wait_live(mut host, |a| a.page.catalogs[0].threads.any({ row =>
+        row.record.thread_id == "early" && !row.record.retired && row.record.status == .Completed
+    }))
+    let env = host.app.access_data.local.environment_id.clone()
+    send_live(mut host, .{ environment_id: env, body: .RenameThread { thread_id: "early", title: "Renamed" } })
+    for row in host.app.page.catalogs[0].threads {
+        if row.record.thread_id == "early" { return row.latest_person_message ?? fail raktar_client.Failure.InvalidReply }
+    }
+    fail .InvalidReply
+}
+
+priv fn above_later(scene: ui.Scene<Message>, app: Desktop) -> bool {
+    let early = scene.rect_of(action_row(app, "early").child("open")) ?? ui.Rect.zero()
+    let later = scene.rect_of(action_row(app, "later").child("open")) ?? ui.Rect.zero()
+    assert early.h > 0.0 && later.h > 0.0
+    early.bottom() <= later.y
+}
+
+priv fn check_revival(mut scene: ui.Scene<Message>, mut desk: LiveDesk, revived: i64) needs { ActionHost } {
+    assert wait_live(mut desk, |a| a.page.catalogs[0].threads.any({ row =>
+        row.record.thread_id == "early" && row.record.title == "Renamed" && !row.record.retired
+    }))
+    check_action_page(mut scene, mut desk.app, "later")
+    assert above_later(scene, desk.app)
+    for row in desk.app.page.catalogs[0].threads {
+        if row.record.thread_id == "early" {
+            assert row.revived_at == .Some(revived) && row.record.updated_at > revived
+        }
+        if row.record.thread_id == "later" { assert row.record.created_at < revived && row.revived_at.is_none() }
+    }
+}
+
+priv fn revival_action(mut host: LiveDesk, mut scene: ui.Scene<Message>, mode: ActionCase, guest: str, port: u16)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let env = host.app.access_data.local.environment_id.clone()
+    send_live(mut host, .{ environment_id: env, body: .RetireThread("early") })
+    assert wait_live(mut host, |a| a.page.catalogs[0].threads.any({ row => row.record.retired }))
+    if mode == .FirstRevival {
+        let time = reactivate_early(mut host)?
+        let fresh = join_live(mut host, guest, port, "first-open")?
+        defer release_live(move fresh)
+        open_action(mut scene, mut fresh, "later")
+        check_revival(mut scene, mut fresh, time)
+        return
+    }
+    let desk = join_live(mut host, guest, port, "watcher")?
+    defer release_live(move desk)
+    open_action(mut scene, mut desk, "later")
+    assert scene.control(action_row(desk.app, "early").child("open")).is_none()
+    let socket = action_socket(mut desk)
+    let .Some(before) = desk.pool.peers[0].link.previous.clone() else { fail .InvalidReply }
+    if mode == .ResumeRevival { cycle_action(mut desk, .None)? }
+    let time = reactivate_early(mut host)?
+    if mode == .ReplaceRevival { cycle_action(mut desk, .Some(.Catalog))? }
+    if mode != .LiveRevival { check_cycle(mut desk, socket, before.catalog, false, mode == .ReplaceRevival) }
+    check_revival(mut scene, mut desk, time)
+    assert desk.pool.peers[0].link.previous is .Some(mark) && mark.catalog.cursor > before.catalog.cursor
+}
+
+@timeout(secs: 100)
+test "a live reactivation moves the older thread above a newer thread and keeps its position after a rename" {
+    run_action(.LiveRevival)?
+}
+
+@timeout(secs: 100)
+test "resuming the catalog across a reactivation puts the returned thread first" {
+    run_action(.ResumeRevival)?
+}
+
+@timeout(secs: 100)
+test "a replacement catalog preserves the order set by a reactivation" {
+    run_action(.ReplaceRevival)?
+}
+
+@timeout(secs: 100)
+test "a desktop joining after reactivation sees the returned thread first" {
+    run_action(.FirstRevival)?
+}
+
+@timeout(secs: 100)
+test "opening another conversation keeps the elapsed time on a running sidebar row" {
+    run_action(.LiveTimer)?
+}
+
+@timeout(secs: 100)
+test "the running row keeps its elapsed time when the background catalog resumes" {
+    run_action(.ResumeTimer)?
+}
+
+@timeout(secs: 100)
+test "the running row keeps its elapsed time after a replacement catalog" {
+    run_action(.ReplaceTimer)?
+}

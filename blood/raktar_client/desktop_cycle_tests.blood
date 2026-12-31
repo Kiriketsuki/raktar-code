@@ -1,0 +1,33 @@
+namespace raktar_client
+
+// Exercise a real replacement snapshot without closing the underlying socket.
+pub fn Supervisor.desktop_snapshot(mut client: Supervisor, topic: Topic, now: Time) fails { Failure } {
+    let i = feed_index(client.streams, topic) ?? fail Failure.InvalidRequest
+    let _ = reload(mut client.streams, i, now.ms)?
+}
+
+pub fn Supervisor.desktop_socket(client: Supervisor) -> u64 { client.socket ?? 0 }
+
+test "a v1 catalog and changes without start or revival times remain readable and omit absent fields" {
+    let thread = std.json.encode(sample_thread())
+    let old = "{\"thread\":$thread,\"latest_activity_at\":31}"
+    let catalog = read_catalog("{\"cursor\":1,\"projects\":[],\"threads\":[$old],\"retired_threads\":[]}")?
+    assert std.json.encode(catalog.threads[0]) == old
+    let add = "{\"cursor\":2,\"change\":{\"type\":\"thread-changed\",\"location\":\"active\",\"record\":$old}}"
+    assert catalog_change(mut catalog, add)?
+    assert catalog.threads.len() == 1 && std.json.encode(catalog.threads[0]) == old
+}
+
+test "a v1 row with both times round trips through the client and an old change clears them" {
+    let thread = std.json.encode(sample_thread())
+    let old = "{\"thread\":$thread,\"latest_activity_at\":31}"
+    let row = "{\"thread\":$thread,\"latest_activity_at\":31,\"revived_at\":30,\"presented_run_started_at\":31}"
+    let catalog = read_catalog("{\"cursor\":1,\"projects\":[],\"threads\":[$row],\"retired_threads\":[]}")?
+    let copy = std.json.encode(catalog.threads[0])
+    assert copy.contains("\"revived_at\":30") && copy.contains("\"presented_run_started_at\":31")
+    let change = "{\"cursor\":2,\"change\":{\"type\":\"thread-changed\",\"location\":\"active\",\"record\":$old}}"
+    assert catalog_change(mut catalog, change)?
+    assert std.json.encode(catalog.threads[0]) == old
+    assert catalog_change(mut catalog, change.replace("cursor\":2", "cursor\":3").replace(old, row))?
+    assert std.json.encode(catalog.threads[0]) == copy
+}

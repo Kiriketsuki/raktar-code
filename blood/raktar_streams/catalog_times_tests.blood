@@ -1,0 +1,78 @@
+namespace raktar_streams
+
+@derive(std.Json)
+priv struct PriorChange { record: PriorCatalogRow }
+
+@derive(std.Json)
+priv struct PriorUpdate { cursor: u64, change: PriorChange }
+
+priv fn timed_catalog() -> Feed {
+    let source = feed(2)
+    source.rows.threads[0].created_at = 10
+    source.rows.threads[0].updated_at = 50
+    source.rows.threads[0].status = .Running
+    let newer = topic("u")
+    newer.created_at = 20
+    newer.updated_at = 20
+    source.rows.threads.push(move newer)
+    let run = reported_run()
+    run.requested_at = 30
+    run.started_at = .Some(31)
+    source.rows.runs.push(move run)
+    source.log[0] = event(1, .ThreadReactivated(.{ thread_id: "t" }))
+    source.log[0].occurred_at = 30
+    source.log[1].occurred_at = 50
+    source
+}
+
+priv fn check_timed_row(text: str) {
+    assert text.contains("\"revived_at\":30")
+    assert text.contains("\"presented_run_started_at\":31")
+    assert text.contains("\"latest_activity_at\":31")
+}
+
+test "a first catalog and a replacement after an expired cursor include the committed revival and running start" {
+    for expired in [false, true] {
+        let source = timed_catalog()
+        source.force_snapshot = expired
+        let socket = SocketStreams.new()
+        let request = if expired { RESUME } else { "{}" }
+        socket.subscribe_state(subscribe("a", "catalog", request), READ, "first", mut source)?
+        let text = next_frame(mut socket)?.payload
+        let prior: PriorCatalog = std.json.decode(text)?
+        assert prior.cursor == 2 && prior.threads.len() == 2
+        assert prior.threads.any({ row => row.thread.created_at == 10 && row.latest_activity_at == 31 })
+        assert prior.threads.any({ row => row.thread.created_at == 20 && row.latest_activity_at == 20 })
+        check_timed_row(text)
+    }
+}
+
+test "a catalog resume and a later change keep both times for older v1 readers" {
+    let source = timed_catalog()
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", RESUME), READ, "again", mut source)?
+    for i in 1..=2u64 {
+        let text = expect_update(mut socket, "a", i)?
+        let old: PriorUpdate = std.json.decode(text)?
+        assert old.cursor == i && old.change.record.latest_activity_at == 31
+        check_timed_row(text)
+    }
+    expect_marker(mut socket, "a", .Some(2))?
+    let rows = raktar_queries.read_catalog(source.rows)
+    for row in rows.threads {
+        if row.thread.thread_id == "t" { socket.catalog_update("a", 3, .Thread(row.clone()))? }
+    }
+    check_timed_row(expect_update(mut socket, "a", 3)?)
+}
+
+test "a live catalog keeps the reactivation time when a rename replaces the pending row" {
+    let prior = feed(0)
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", "{}"), READ, "first", mut prior)?
+    let _ = next_frame(mut socket)?
+    let source = timed_catalog()
+    let index = CatalogIndex.build(source.rows)
+    let updates = catalog_changes(source.rows, mut index, batch(source, .{}), 0, 2) ?? fail std.NotFound {}
+    for (cursor, change) in updates { socket.catalog_update("a", cursor, change)? }
+    check_timed_row(expect_update(mut socket, "a", 2)?)
+}

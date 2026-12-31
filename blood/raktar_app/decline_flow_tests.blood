@@ -125,3 +125,27 @@ test "staying in the conversation sends the message once after the final decline
 test "removing a remote with a decline in flight lets the open local conversation send" {
     provide { ActionFixture } { run_flow(.Remove)? }
 }
+
+priv fn overlapping_declines(mut desk: LiveDesk, mut scene: ui.Scene<Message>)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    create_live(mut desk, "later")
+    open_action(mut scene, mut desk, "early")
+    let previous = hold_decline(mut desk, mut scene)?
+    open_action(mut scene, mut desk, "later")
+    let current = hold_decline(mut desk, mut scene)?
+    assert current.key != previous.key
+    release_commit(mut desk, move previous)
+    assert desk.app.approval_send is .Some(plan) && plan.thread.thread_id == "later"
+    assert !received_text(desk.app, "Continue") && desk.app.editor.text() == "Continue"
+    release_commit(mut desk, move current)
+    assert wait_live(mut desk, |a| a.pending.is_empty() && received_text(a, "Continue"))
+    assert declined_here(desk.app) && desk.app.editor.text().is_empty()
+    open_action(mut scene, mut desk, "early")
+    assert declined_here(desk.app) && desk.app.editor.text() == "Continue"
+    assert !received_text(desk.app, "Continue")
+}
+
+@timeout(secs: 100)
+test "the old decline reply cannot cancel a newer send with the same text in another thread" {
+    provide { ActionFixture } { run_flow(.Overlap)? }
+}

@@ -1,20 +1,5 @@
 namespace raktar_app
 
-// Replay the native blur and focus branches without opening a window.
-priv fn window_activity(mut app: Desktop, event: ui.engine.HostEvent) needs { raktar_shell.ShellHost } {
-    if event.kind == ui.engine.EV_BLUR {
-        app.active = false
-        app.composing = false
-        app.press = .None
-        reconcile(mut app)
-    }
-    if event.kind == ui.engine.EV_FOCUS {
-        app.settings.system_appearance = if raktar_shell.system_dark() { .Dark } else { .Light }
-        observe_servers(mut app)
-        activate(mut app)
-    }
-}
-
 priv fn focus_flow(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: FlowCase)
     needs { raktar_shell.ShellHost, ActionHost } {
     create_idle(mut desk, "early")

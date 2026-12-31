@@ -43,8 +43,10 @@ priv fn window_loop(mut window: raktar_shell.MainWindow, mut primary: raktar_she
 priv fn activate(mut app: Desktop) {
     if !app.active { app.resume = true }
     app.active = true
-    let source = composer_source(app)
-    app.editor.activated(source)
+    if !app.side.row_focused(side_root()) {
+        let source = composer_source(app)
+        app.editor.activated(source)
+    }
     reconcile(mut app)
 }
 
@@ -143,12 +145,7 @@ priv fn choose_folder() -> raktar_ui_welcome.FolderResult needs { ui.desktop.Hos
     }
 }
 
-priv fn handle_native(mut scene: ui.Scene<Message>, mut window: raktar_shell.MainWindow,
-    mut app: Desktop, event: ui.engine.HostEvent) needs { raktar_shell.ShellHost } {
-    if event.kind == ui.engine.EV_QUIT {
-        app.closing = true
-        return
-    }
+priv fn window_activity(mut app: Desktop, event: ui.engine.HostEvent) needs { raktar_shell.ShellHost } {
     if event.kind == ui.engine.EV_BLUR {
         app.active = false
         app.composing = false
@@ -160,6 +157,15 @@ priv fn handle_native(mut scene: ui.Scene<Message>, mut window: raktar_shell.Mai
         observe_servers(mut app)
         activate(mut app)
     }
+}
+
+priv fn handle_native(mut scene: ui.Scene<Message>, mut window: raktar_shell.MainWindow,
+    mut app: Desktop, event: ui.engine.HostEvent) needs { raktar_shell.ShellHost } {
+    if event.kind == ui.engine.EV_QUIT {
+        app.closing = true
+        return
+    }
+    window_activity(mut app, event)
     let (x, y) = app.pointer ?? (0.0, 0.0)
     let .Some(input) = window.surface.event_input(event, x, y) else {
         let _ = window.surface.route_event_with(event, mut scene, mut app, draw, update)

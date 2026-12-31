@@ -124,10 +124,12 @@ priv fn window_reply(mut app: Desktop, intent: raktar_view.ViewIntent, result: A
 priv fn approval_reply(mut app: Desktop, previous: raktar_ui_requests.RequestSource,
     ticket: u64, error: Option<str>, sending: bool) {
     let source = if app.thread is .Some(thread) { request_source(app, thread) } else { previous.clone() }
-    let reason: Option<str> = if app.thread.is_none() && sending { .Some("The conversation closed.") }
+    let cancelled = sending && !app.approvals.declining(ticket)
+    let reason: Option<str> = if app.thread.is_none() && sending && !cancelled { .Some("The conversation closed.") }
     else { error.clone() }
     let effect = app.approvals.reply(source, ticket, reason)
-    request_effect(mut app, source, move effect, sending)
+    // A late answer can update its card without ending a newer send.
+    if !cancelled { request_effect(mut app, source, move effect, sending) }
 }
 
 priv fn operation_reply(mut app: Desktop, ticket: u64, result: Answer) {

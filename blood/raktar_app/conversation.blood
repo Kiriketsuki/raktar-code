@@ -67,7 +67,8 @@ priv fn operation_event(mut app: Desktop, move event: raktar_ui_operations.Opera
 priv fn visit(mut app: Desktop) {
     if !(current_screen(app) is .Thread) { return }
     let .Some(thread) = app.thread else { return }
-    if thread.subscription != .Ready { return }
+    // A create receipt can open the timeline before either stream supplies the thread time.
+    if thread.subscription != .Ready || app.changed_at == 0 { return }
     let source = operation_source(app, thread)
     let effect = app.operations.visit(source)
     operation_effect(mut app, move effect)
@@ -86,6 +87,15 @@ priv fn request_event(mut app: Desktop, move event: raktar_ui_requests.RequestEv
     let source = request_source(app, thread)
     let effect = app.approvals.handle(source, move event)
     request_effect(mut app, source, move effect, false)
+}
+
+priv fn leave_approvals(mut app: Desktop, key: raktar_view.ThreadKey) {
+    app.approvals.leave(key)
+    let .Some(plan) = app.approval_send else { return }
+    if plan.thread != key { return }
+    let ticket = plan.ticket
+    app.approval_send = .None
+    composer_reply(mut app, ticket, .Cancelled)
 }
 
 priv fn before_send(mut app: Desktop, ticket: u64, thread: raktar_view.ThreadKey, text: str) {

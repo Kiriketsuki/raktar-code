@@ -197,7 +197,8 @@ priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
     app.waiting_draft = .None
     app.awaiting_catalog = .None
     app.echo = .None
-    if selected_thread(app).is_some() {
+    if selected_thread(app) is .Some(key) {
+        leave_approvals(mut app, key)
         app.timeline.leave()
         app.operations.leave(app.now)
         clear_queue_field(mut app)

@@ -105,6 +105,16 @@ priv fn check_changes(initial: raktar_view.ApprovalContext, candidates: Set<str>
     .None
 }
 
+// Navigation can leave and return before the worker supplies another page.
+// Keep the answer in flight until its own reply updates the card.
+pub fn Requests.leave(mut state: Requests, key: raktar_view.ThreadKey) {
+    if state.batch is .Some(batch) && batch.initial.thread == key { state.batch = .None }
+}
+
+pub fn Requests.declining(state: Requests, ticket: u64) -> bool {
+    state.batch is .Some(batch) && batch.ticket == ticket
+}
+
 // A draft edit or a new request can disappear before the reply. Keep the first interruption.
 priv fn observe_batch(mut state: Requests, src: RequestSource) {
     let .Some(batch) = state.batch else { return }

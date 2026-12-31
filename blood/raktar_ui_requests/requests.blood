@@ -82,6 +82,19 @@ pub struct Requests {
 
 pub fn Requests.new() -> Requests { Requests {} }
 
+pub fn Requests.remove_environment(mut state: Requests, id: str) {
+    let flights = [item.clone() for item in state.flights if item.thread.environment_id != id]
+    let accepted = [item.clone() for item in state.accepted if item.thread.environment_id != id]
+    if state.batch is .Some(batch) && batch.initial.thread.environment_id == id { state.batch = .None }
+    if state.thread is .Some(key) && key.environment_id == id {
+        // A late reply must not match a new ticket after the environment returns.
+        let batch = std.mem.replace(mut state.batch, .None)
+        state = Requests { next: state.next, batch: move batch }
+    }
+    state.flights = move flights
+    state.accepted = move accepted
+}
+
 pub fn RequestRow.key(row: RequestRow) -> str { "request-${row.revision}" }
 
 pub fn RequestRow.answer(row: RequestRow, decision: Decision) -> RequestEvent {

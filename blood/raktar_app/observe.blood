@@ -124,6 +124,7 @@ priv fn discard_session(mut app: Desktop, id: str) {
     if app.recovery is .Some(read) && read.key.environment_id == id { app.recovery = .None }
     app.files.remove_environment(id)
     app.operations.remove_environment(id)
+    app.approvals.remove_environment(id)
     app.timeline.remove_environment(id)
     let .Some(key) = selected_thread(app) else { return }
     if key.environment_id != id { return }
@@ -135,7 +136,6 @@ priv fn discard_session(mut app: Desktop, id: str) {
     app.changed_at = 0
     app.last_visit = .None
     app.thread_connection = .None
-    app.approvals = raktar_ui_requests.Requests.new()
     clear_queue_field(mut app)
 }
 

@@ -11,6 +11,10 @@ priv fn in_row(row: ui.Id, id: ui.Id) -> bool {
     id == row.child("open") || id == discard_target(row) || id == row.child("rename").child("field")
 }
 
+pub fn Sidebar.row_focused(side: Sidebar, root: ui.Id) -> bool {
+    !side.anchor.key.is_empty() && in_row(rows_id(root).child(side.anchor.key), side.focused)
+}
+
 priv fn in_subtree<Msg>(scene: ui.Scene<Msg>, parent: ui.Id, id: ui.Id) -> bool {
     if id.is_none() { return false }
     let decl = scene.slab.v.decl

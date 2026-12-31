@@ -1,7 +1,7 @@
 namespace raktar_app
 
 @derive(Copy, Eq)
-priv enum FlowCase { Stay, Return, Remove, Create, Row, Editor }
+priv enum FlowCase { Stay, Return, Remove, Overlap, Create, Row, Editor }
 
 priv fn flow_project(mut desk: LiveDesk, root: str, peer: str, scenario: str) needs { ActionHost } {
     let env = desk.app.access_data.local.environment_id.clone()
@@ -84,12 +84,13 @@ priv fn run_flow(mode: FlowCase) needs { raktar_shell.ShellHost, ActionHost }
     defer release_live(move desk)
     let scene = test_scene(1480.0, 960.0)
     defer scene.close()
-    let approval = mode is .Stay | .Return | .Remove
+    let approval = mode is .Stay | .Return | .Remove | .Overlap
     flow_project(mut desk, project.path(), peer, if approval || mode == .Create { "approval" } else { "basic" })
     if approval { create_live(mut desk, "early") }
     match mode {
         .Stay | .Return => decline_flow(mut desk, mut scene, mode, guest.path(), session.port)?,
         .Remove => remove_flow(mut desk, mut scene, guest.path(), peer, session.port)?,
+        .Overlap => overlapping_declines(mut desk, mut scene)?,
         .Create => opening_flow(mut desk, mut scene)?,
         .Row | .Editor => focus_flow(mut desk, mut scene, mode),
     }

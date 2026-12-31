@@ -130,7 +130,8 @@ priv fn track_variable(mut form: ProviderForm, i: u64, save: ProviderSave, ticke
     if !save.variables.edited.contains(row.id) { return }
     let fields = row.failed_fields
     if row.name_changed { fields.name = ticket }
-    if row.value_edit != .Untouched { fields.value = ticket }
+    // A switch can carry a refused plain edit. Its original ticket still owns the warning.
+    if row.value_edit != .Untouched && !retains_refused_value(row) { fields.value = ticket }
     if row.sensitivity_changed { fields.sensitive = ticket }
     let private = save.private_rows.contains(row.id)
     form.variables[i].field_tickets = fields

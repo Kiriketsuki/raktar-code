@@ -262,7 +262,9 @@ priv fn close_variable(mut form: ProviderForm, edit: ClosingVariable, profile: P
         }
         if !edit.flag && !replaces_stored(edit.value_edit, edit.source) { item.sensitive = stored.sensitive }
     }
-    if named_row(form.lists.variables, item.name) is .Some(other) && at != .Some(other) { return }
+    if named_row(form.lists.variables, item.name) is .Some(other) {
+        if at != .Some(other) { return }
+    }
     apply_value_edit(edit.value_edit, mut item)
     if at is .Some(i) {
         form.variables[i] = move row

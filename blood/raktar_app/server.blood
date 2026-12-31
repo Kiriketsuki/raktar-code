@@ -48,7 +48,10 @@ priv fn serve(mut task: Background, mut link: Link, pulse: Pulse, mut batch: Bat
             batch.server = .Some(.{ notice: .Quit(raktar_shell.startup_error(error, task.store.directory)) })
         } else { batch.server = move frame }
     }
-    task.service = .Some(move hosted)
+    let old = std.mem.replace(mut task.service, .Some(move hosted))
+    if !stop_service(move old) {
+        batch.server = .Some(.{ notice: .Quit(raktar_shell.startup_error(.Transport, task.store.directory)) })
+    }
 }
 
 priv fn receive_commands(mut control: Control, pulse: Pulse) {

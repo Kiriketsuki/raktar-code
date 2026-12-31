@@ -1,0 +1,24 @@
+namespace raktar_ui_composer
+
+test "a late book registers saved promotions and keeps the open delivery" {
+    let src = source()?
+    let state = started(src, "waiting")
+    let ticket = dispatched(next_call(mut state, src))
+    let route = state.route.clone()
+    let text = state.text()
+    let early = state.early()
+    let draft = raktar_view.Draft {
+        draft_id: "late", project: .{ environment_id: "later", project_id: "p" }, text: "restore", created_at: 1,
+        phase: .Promoting { thread_id: "thread", command_id: "create", message_id: "first" },
+    }
+    let key = raktar_view.ThreadKey { environment_id: "later", thread_id: "another" }
+    let book = Book { drafts: [draft], texts: [.{ key: key.clone(), text: "saved" }] }
+    state.restore_book(book)
+    state.restore_book(book)
+    assert state.route == route && state.text() == text && state.early() == early
+    assert state.startup.len() == 1 && state.startup[0].id == "late"
+    assert state.known.contains(key) && saved_text(state.book, key) == "saved"
+    assert state.book.drafts.len() == 1
+    let failed = state.reply(src, ticket, .Failed(UNCONFIRMED))
+    assert has_notice(failed, UNCONFIRMED) && state.text() == "waiting"
+}

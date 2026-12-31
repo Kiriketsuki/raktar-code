@@ -164,6 +164,28 @@ pub struct Composer {
 
 pub fn Composer.new(book: Book = Book {}) -> Composer {
     let state = Composer { book: book.clone() }
+    register_saved(mut state, book)
+    state
+}
+
+// Loading a second environment must leave the open editor and active deliveries intact.
+pub fn Composer.restore_book(mut state: Composer, saved: Book) {
+    let added = Book {}
+    for item in saved.drafts {
+        if draft_index(state.book, item.draft_id).is_some() { continue }
+        state.book.drafts.push(item.clone())
+        added.drafts.push(item.clone())
+    }
+    for row in saved.texts {
+        if state.book.texts.any({ text => text.key == row.key }) { continue }
+        if state.deliveries.any({ call => call.pending.key == row.key }) { continue }
+        state.book.texts.push(row.clone())
+        added.texts.push(row.clone())
+    }
+    register_saved(mut state, added)
+}
+
+priv fn register_saved(mut state: Composer, book: Book) {
     for item in book.drafts {
         if item.phase is .Promoting { .. } {
             state.startup.push(StartupPromotion {
@@ -172,11 +194,11 @@ pub fn Composer.new(book: Book = Book {}) -> Composer {
         }
     }
     for saved in book.texts {
-        if !book.drafts.any({ item => promoting_key(item) == .Some(saved.key.clone()) }) {
+        if state.known.contains(saved.key) { continue }
+        if !state.book.drafts.any({ item => promoting_key(item) == .Some(saved.key.clone()) }) {
             state.known.push(saved.key.clone())
         }
     }
-    state
 }
 
 pub fn Composer.text(state: Composer) -> str { state.area.value() }

@@ -1,5 +1,38 @@
 namespace raktar_app
 
+test "a late environment book recovers an earlier creation without clearing the current send" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        start_first(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let current = app.outgoing[0].key
+        let id = editor_id(app)
+        input(mut scene, mut app, .Focus { id })
+        input(mut scene, mut app, .Commit { text: "After" })
+        let draft = move_fixture()
+        draft.project.environment_id = "away"
+        draft.phase = .Promoting { thread_id: "t", command_id: "older", message_id: "older-text" }
+        let machine = app.page.catalogs[0].environment.clone()
+        machine.environment_id = "away"
+        machine.local = false
+        let saved = raktar_device.DraftBook { drafts: [device_draft(draft)], unsent: [] }
+        let catalog = raktar_client.Catalog { cursor: .{ sequence: 2 }, projects: [std.json.decode(TEST_PROJECT)?],
+            threads: [.{ thread: std.json.decode(TEST_THREAD)?, latest_activity_at: 2 }], retired_threads: [] }
+        let arrived = Snapshot { machine, catalog: .Some(catalog), live: true }
+        let generation = app.connection
+        assert app.entries_ready
+        apply_batch(mut app, Batch { books: [saved], catalog: [arrived], ready: true }, generation)
+        paint(mut scene, mut app)
+        assert app.editor.book.drafts.len() == 1 && app.editor.book.drafts[0].draft_id == "first"
+        assert app.outgoing.any({ job => job.environment == "away" && job.intent is .Persist(.RemoveDraft("moving")) })
+        assert app.editor.text() == "After" && optimistic(app)
+        assert complete(mut app, current, .Committed(8))
+        assert app.page.history.current() == thread_key().route() && app.editor.text() == "After"
+    }
+}
+
 priv const TEST_MODEL: str = r#"{"id":"one","name":"First","is_default":true}"#
 
 priv fn enable_sending(mut app: Desktop) fails { std.json.Bad } {

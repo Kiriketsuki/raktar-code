@@ -57,19 +57,14 @@ priv fn restore(mut app: Desktop, state: DeviceSnapshot) {
 }
 
 priv fn load_book(mut app: Desktop, records: raktar_device.DraftBook) {
-    let book = app.editor.book.clone()
-    for item in records.drafts {
-        // A previous shutdown may have interrupted the move between the two device records.
-        if !book.drafts.any({ row => row.draft_id == item.draft_id }) { book.drafts.push(view_draft(item)) }
-    }
+    let book = raktar_ui_composer.Book {}
+    for item in records.drafts { book.drafts.push(view_draft(item)) }
     for item in records.unsent {
         let key = raktar_view.ThreadKey { environment_id: item.environment_id.clone(), thread_id: item.thread_id.clone() }
         if item.message_id is .Some(id) {
             app.unsent.push(.{ key, message_id: id.clone(), text: item.text.clone() })
         } else { book.texts.push(.{ key, text: item.text.clone() }) }
     }
-    // Only the initial book is eligible for promotion recovery.
-    if !app.entries_ready { app.editor = raktar_ui_composer.Composer.new(book) }
-    else { app.editor.book = move book }
+    app.editor.restore_book(book)
     app.page.drafts = app.editor.book.drafts.clone()
 }

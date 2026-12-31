@@ -1,0 +1,60 @@
+namespace raktar_app
+
+priv fn interrupted_copy(store: raktar_device.DeviceStore)
+    needs { raktar_ui_access.Crypto, std.sys.Fs } fails { raktar_device.DeviceError } {
+    let source = device_draft(move_fixture())
+    source.revision = .Some(2)
+    store.save_draft(source)?
+    let target = source.clone()
+    target.revision = .Some(3)
+    target.environment_id = "away"
+    target.text = "Newer destination"
+    store.save_draft(target)?
+}
+
+test "restart selects the newest destination and removes the earlier record in both load orders" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.LinuxWorkerStorage } {
+        for first in ["local", "away"] {
+            let home = std.test.TempDir.with_prefix("desktop-interrupted-move")?
+            defer home.close_quiet()
+            let store = raktar_device.DeviceStore { directory: home.path().clone() }
+            interrupted_copy(store)?
+            let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: false }
+            defer close_pool(move pool)
+            let app = fixture()
+            second_project(mut app)?
+            load_book(mut app, open_book(mut pool, first))
+            dispatch(mut app, .Navigate { route: .Draft("moving"), change: .Push })
+            let other = if first == "away" { "local" } else { "away" }
+            load_book(mut app, open_book(mut pool, other))
+            reconcile(mut app)
+            let scene = test_scene()
+            defer scene.close()
+            paint(mut scene, mut app)
+            assert app.editor.book.drafts.len() == 1 && app.page.drafts.len() == 1
+            assert app.page.drafts[0].project.environment_id == "away"
+            assert app.editor.text() == "Newer destination" && app.page.drafts[0].created_at == 17
+            assert store.load_drafts("local").drafts.is_empty()
+            assert store.load_drafts("away").find("moving") is .Some(row) && row.revision == .Some(3)
+            let next = app.page.drafts[0].clone()
+            next.project.environment_id = "local"
+            save_draft(mut pool, next)?
+            assert store.load_drafts("away").drafts.is_empty()
+            assert store.load_drafts("local").find("moving") is .Some(last) && last.revision == .Some(4)
+        }
+    }
+}
+
+test "different creation times settle unversioned duplicates without depending on load order" {
+    for first in ["local", "away"] {
+        let app = fixture()
+        for id in [first.clone(), if first == "local" { "away" } else { "local" }] {
+            let record = device_draft(move_fixture())
+            record.environment_id = id.clone()
+            if id == "away" { record.created_at += 1 }
+            load_book(mut app, .{ drafts: [record], unsent: [] })
+        }
+        assert app.editor.book.drafts.len() == 1
+        assert app.editor.book.drafts[0].project.environment_id == "away"
+    }
+}

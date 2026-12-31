@@ -107,3 +107,19 @@ test "the desktop transport bundle reads a public card on loopback and stops dur
         assert request.header("DPoP").is_none()
     }
 }
+
+test "a confirmed command after a restart returns through its original desktop ticket" {
+    provide { TestDevice } {
+        for call in [promotion(), send_input()] {
+            let client = live_local()?
+            let ticket = client.submit(call, at(10))?
+            let first = http_job(mut client, at(10))?
+            restart_local(mut client, 8124, at(100))?
+            let replay = http_job(mut client, at(100))?
+            assert replay.command_id == first.command_id && replay.request.body == first.request.body
+            reply(mut client, replay, r#"{"cursor":7}"#, at(101))?
+            assert client.take(ticket) is .Some(.Done(.Command(commit))) && commit.cursor.sequence == 7
+            assert client.take(ticket).is_none()
+        }
+    }
+}

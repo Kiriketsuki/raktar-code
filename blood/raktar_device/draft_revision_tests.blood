@@ -1,0 +1,22 @@
+namespace raktar_device
+
+test "a draft from before the revision field still loads" {
+    let expected = draft("a")
+    let text = std.json.encode(expected)
+    let legacy = text.replace(",\"revision\":null", "").replace("\"revision\":null,", "")
+    assert !legacy.contains("\"revision\"")
+    let restored: SavedDraft = std.json.decode(legacy)?
+    assert restored == expected && restored.revision.is_none()
+}
+
+test "a saved revision preserves the original creation time across restart and promotion" {
+    provide { raktar_crypto.Crypto, std.sys.MemFs } {
+        let previous = draft("a")
+        let saved = SavedDraft { revision: .Some(8), ..previous.clone() }
+        device().save_draft(saved)?
+        let loaded = device().load_drafts("a").drafts[0].clone()
+        assert loaded.revision == .Some(8) && loaded.created_at == previous.created_at
+        let pending = loaded.promote("thread", "create", "first")?
+        assert pending.revision == .Some(8)
+    }
+}

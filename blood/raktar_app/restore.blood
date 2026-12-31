@@ -58,13 +58,23 @@ priv fn restore(mut app: Desktop, state: DeviceSnapshot) {
 
 priv fn load_book(mut app: Desktop, records: raktar_device.DraftBook) {
     let book = raktar_ui_composer.Book {}
-    for item in records.drafts { book.drafts.push(view_draft(item)) }
+    let newer: Vec<str> = []
+    for item in records.drafts {
+        let owner = draft_owner(item)
+        if newest(app.loaded_drafts, item.draft_id) is .Some(old) {
+            if !later(owner, old) || editing_draft(app, item.draft_id) { continue }
+            newer.push(item.draft_id.clone())
+            app.loaded_drafts = [row.clone() for row in app.loaded_drafts if row.id != item.draft_id]
+        }
+        app.loaded_drafts.push(move owner)
+        book.drafts.push(view_draft(item))
+    }
     for item in records.unsent {
         let key = raktar_view.ThreadKey { environment_id: item.environment_id.clone(), thread_id: item.thread_id.clone() }
         if item.message_id is .Some(id) {
             app.unsent.push(.{ key, message_id: id.clone(), text: item.text.clone() })
         } else { book.texts.push(.{ key, text: item.text.clone() }) }
     }
-    app.editor.restore_book(book)
+    app.editor.restore_book(book, newer)
     app.page.drafts = app.editor.book.drafts.clone()
 }

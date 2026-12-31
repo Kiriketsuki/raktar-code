@@ -94,7 +94,7 @@ test "the shell and client reach the local catalog without a native window" {
         defer finish_test_log(move log)
         let command = raktar_shell.server_command(.Development { output: "" })?
         let config = raktar_shell.ServerConfig { home: home.path().clone(), command }
-        let bridge = start_desktop(store, config, log.writer, false)?
+        let bridge = start_desktop(store, config, log.writer)?
         let app = new_desktop("loopback", wall_ms())
         let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
         while !app.closing && !app.page.input.local_live && std.sys.Clock.now() < deadline {

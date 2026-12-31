@@ -22,3 +22,18 @@ test "a late book registers saved promotions and keeps the open delivery" {
     let failed = state.reply(src, ticket, .Failed(UNCONFIRMED))
     assert has_notice(failed, UNCONFIRMED) && state.text() == "waiting"
 }
+
+test "a newer saved move replaces the open draft and keeps the same visit" {
+    let src = source()?
+    let old = raktar_view.Draft {
+        draft_id: "travel", project: .{ environment_id: "local", project_id: "p" }, text: "Older", created_at: 4,
+    }
+    let state = Composer.new(.{ drafts: [old.clone()] })
+    let _ = state.open(src, .Draft("travel"))
+    let next = old.clone()
+    next.project.environment_id = "east"
+    next.text = "Saved on the other project"
+    state.restore_book(.{ drafts: [next.clone()] }, ["travel"])
+    assert state.route == .Draft("travel") && state.text() == next.text
+    assert state.book.drafts == [next]
+}

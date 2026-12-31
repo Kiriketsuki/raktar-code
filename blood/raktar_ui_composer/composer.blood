@@ -169,11 +169,15 @@ pub fn Composer.new(book: Book = Book {}) -> Composer {
 }
 
 // Loading a second environment must leave the open editor and active deliveries intact.
-pub fn Composer.restore_book(mut state: Composer, saved: Book) {
+pub fn Composer.restore_book(mut state: Composer, saved: Book, newer: Vec<str> = []) {
     let added = Book {}
     for item in saved.drafts {
-        if draft_index(state.book, item.draft_id).is_some() { continue }
-        state.book.drafts.push(item.clone())
+        if draft_index(state.book, item.draft_id) is .Some(i) {
+            if !newer.contains(item.draft_id) { continue }
+            if state.deliveries.any({ send => send.first is .Some(first) && first.draft.draft_id == item.draft_id }) { continue }
+            retire_startup(mut state, item.draft_id)
+            state.book.drafts[i] = item.clone()
+        } else { state.book.drafts.push(item.clone()) }
         added.drafts.push(item.clone())
     }
     for row in saved.texts {
@@ -183,6 +187,10 @@ pub fn Composer.restore_book(mut state: Composer, saved: Book) {
         added.texts.push(row.clone())
     }
     register_saved(mut state, added)
+    if state.route is .Draft(id) && newer.contains(id) && added.drafts.any({ item => item.draft_id == id }) {
+        let text = route_text(state.book, state.route)
+        reset_area(mut state, text)
+    }
 }
 
 priv fn register_saved(mut state: Composer, book: Book) {

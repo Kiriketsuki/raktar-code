@@ -150,6 +150,7 @@ priv fn remove_environment(mut app: Desktop, id: str) {
     app.profiles = [p.clone() for p in app.profiles if p.environment_id != id]
     app.page.catalogs = [c.clone() for c in app.page.catalogs if c.environment.environment_id != id]
     app.unsent = [p.clone() for p in app.unsent if p.key.environment_id != id]
+    app.loaded_drafts = [row.clone() for row in app.loaded_drafts if row.environment != id]
     app.settings.observe(app.servers)
     let src = composer_source(app)
     let effects = app.editor.removed(src, id)

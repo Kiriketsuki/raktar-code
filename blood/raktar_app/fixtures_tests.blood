@@ -4,7 +4,7 @@ priv const TEST_PROJECT: str = r#"{"project_id":"p","title":"Harbor","workspace_
 priv const TEST_THREAD: str = r#"{"thread_id":"t","project_id":"p","title":"Repair gate","status":"idle","provider_id":"local","model":"one","permission_mode":"unrestricted","work_style":"normal_work","created_at":1,"updated_at":1}"#
 
 priv fn fixture(done: bool = true) -> Desktop {
-    let app = new_desktop("session", 100)
+    let app = new_desktop("session", 100, true)
     shell_event(mut app, .Launched)
     shell_event(mut app, .Ready { version: 1 })
     app.entries_ready = true

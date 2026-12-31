@@ -20,12 +20,12 @@ priv struct Control {
 
 // The first request happens after the worker and its reply queue have moved to the background thread.
 priv fn start_desktop(store: raktar_device.DeviceStore, config: raktar_shell.ServerConfig,
-    log: raktar_shell.LogSink, remotes: bool = true) -> Bridge
+    log: raktar_shell.LogSink) -> Bridge
     needs { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.WorkerStorage }
     fails { raktar_shell.ShellError } {
     let worker = raktar_shell.supervise(config, log)?
     let hosted = Hosted { worker: move worker, control: .{ network: config.policy is .Slice2 } }
-    start_bridge(store, remotes, config.command.working_folder, .Some(move hosted))?
+    start_bridge(store, config.policy is .Slice2, config.command.working_folder, .Some(move hosted))?
 }
 
 priv fn stop_service(move service: Option<Hosted>) -> bool {

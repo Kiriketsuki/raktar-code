@@ -65,6 +65,7 @@ priv struct Desktop {
     device_ready: bool = false,
     entries_ready: bool = false,
     unsent: Vec<raktar_view.PendingText> = [],
+    loaded_drafts: Vec<DraftOwner> = [],
     page: raktar_ui_welcome.Landing,
     side: raktar_ui_sidebar.Sidebar = raktar_ui_sidebar.Sidebar.new(),
     settings: raktar_ui_settings.Settings,
@@ -112,9 +113,9 @@ priv struct Desktop {
     dirty: bool = true,
 }
 
-priv fn new_desktop(seed: str, now: i64) -> Desktop {
+priv fn new_desktop(seed: str, now: i64, remotes: bool = false) -> Desktop {
     let platform: raktar_view.Platform = if std.os.target() is .Windows { .Windows } else { .Linux }
-    let input = raktar_ui_settings.SettingsInput { platform, remote: true, now }
+    let input = raktar_ui_settings.SettingsInput { platform, remote: remotes, now }
     let settings = raktar_ui_settings.Settings.new(input, ui.Id.none(), ui.Id.none())
     settings.modal = settings.modal.close()
     let local = raktar_view.Environment { environment_id: "", display_name: "Local", local: true }

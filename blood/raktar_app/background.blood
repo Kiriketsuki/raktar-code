@@ -21,6 +21,7 @@ priv linear struct Clients {
     entries_loaded: bool = false,
     loaded: Set<str> = Set.new<str>(),
     owners: Vec<DraftOwner> = [],
+    cleanup_failed: bool = false,
     joins: Vec<std.sys.Thread<Joined>> = Vec.new(),
     arrivals: Vec<Joined> = [],
 }
@@ -146,6 +147,7 @@ priv fn advance_peer(mut pool: Clients, index: u64, pulse: Pulse, mut batch: Bat
     if !pool.loaded.contains(id) {
         let _ = pool.loaded.insert(id.clone())
         batch.books.push(open_book(mut pool, id))
+        if std.mem.replace(mut pool.cleanup_failed, false) { batch.errors.push("Could not remove an older draft copy.") }
     }
 }
 

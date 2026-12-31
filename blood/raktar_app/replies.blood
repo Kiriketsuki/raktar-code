@@ -17,6 +17,16 @@ priv fn answer_error(answer: Answer) -> Option<str> {
     }
 }
 
+// Supervisor.take preserves the original ticket across a replay. A new identity retires it before delivery.
+priv fn replay_confirmation(app: Desktop, job: Job, result: Answer) -> bool {
+    if !(job.owner is .Composer(_)) || !(result is .Committed(_)) { return false }
+    if !app.page.catalogs.any({ row => row.environment.local && row.environment.environment_id == job.environment }) {
+        return false
+    }
+    if job.intent is .Promote { command, .. } { return command.command_id == job.command_id }
+    job.intent is .Dispatch(command) && command.body is .SendMessage { .. }
+}
+
 priv fn complete(mut app: Desktop, key: raktar_shell.EventKey, result: Answer) -> bool {
     for i in 0..app.pending.len() {
         if app.pending[i].key != key { continue }
@@ -24,7 +34,8 @@ priv fn complete(mut app: Desktop, key: raktar_shell.EventKey, result: Answer) -
         if finish_edit(mut app, job, result) { return true }
         if app.draining && job.intent is .Persist(_) && answer_error(result).is_some() { app.flushed = false }
         let stale = key.generation != 0 && key.generation != app.connection
-        if stale { resolve(mut app, job, .Lost) } else { resolve(mut app, job, result) }
+        if stale && !replay_confirmation(app, job, result) { resolve(mut app, job, .Lost) }
+        else { resolve(mut app, job, result) }
         reconcile(mut app)
         return true
     }
@@ -89,7 +100,11 @@ priv fn window_reply(mut app: Desktop, intent: raktar_view.ViewIntent, result: A
         if thread.timeline.key == key {
             if result is .History(history) {
                 let page = raktar_view.TimelineInput { key: key.clone(), items: history.items.clone(), now: app.now }
-                let _ = app.timeline.prepend(mut thread, page, token, generation, history.next_cursor)
+                if app.timeline.prepend(mut thread, page, token, generation, history.next_cursor) {
+                    app.thread = .Some(move thread)
+                    recover_messages(mut app, key, history.has_older_items)
+                    return
+                }
             } else {
                 app.timeline.failed(thread, token, generation, "Could not load older messages.")
             }

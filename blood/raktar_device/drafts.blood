@@ -25,6 +25,7 @@ pub struct SavedDraft {
     pub state: DraftState,
     pub pending_command_id: Option<str>,
     pub first_message_id: Option<str>,
+    pub revision: Option<u64> = .None,
 }
 
 @derive(Eq, std.Json)

@@ -1,0 +1,140 @@
+namespace raktar_app
+
+priv fn sidebar_row(item: raktar_client.CatalogThread) -> raktar_view.CatalogThread {
+    let row = raktar_view.CatalogThread { record: item.thread.clone() }
+    if item.latest_activity_at > item.thread.created_at { row.latest_person_message = .Some(item.latest_activity_at) }
+    row
+}
+
+priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
+    let catalog = raktar_view.Catalog {
+        environment: data.machine.clone(), first_catalog: data.catalog.is_some(), live: data.live,
+    }
+    if data.catalog is .Some(input) {
+        catalog.projects = input.projects.clone()
+        for item in input.threads { catalog.threads.push(sidebar_row(item)) }
+        for item in input.retired_threads { catalog.threads.push(sidebar_row(item)) }
+    }
+    if data.page is .Some(page) {
+        for row in mut catalog.threads {
+            if row.record.thread_id != data.thread { continue }
+            for run in page.projection.runs {
+                if run.thread_id != data.thread || run.requested_at < (row.run_requested ?? 0) { continue }
+                row.run_requested = .Some(run.requested_at)
+                row.run_started = run.started_at
+                row.run_finished = run.completed_at
+            }
+        }
+        return catalog.with_in_flight(page.projection.runs)
+    }
+    catalog
+}
+
+priv fn settings_server(data: Snapshot, catalog: raktar_view.Catalog) -> raktar_ui_settings.Server {
+    let server = raktar_ui_settings.Server { catalog: catalog.clone(), agent: .{ provider_id: "local" } }
+    let .Some(profile) = data.profile else { return server }
+    let config = profile.local_agent_settings
+    server.agent.provider_id = config.provider_id.clone()
+    server.agent.executable = config.executable.clone()
+    server.agent.enabled = config.enabled
+    server.agent.display_name = config.display_name.clone() ?? ""
+    server.agent.lists.arguments = config.arguments.clone()
+    for variable in config.variables { server.agent.lists.variables.push(raktar_view.variable_field(variable)) }
+    for record in profile.provider_records {
+        if record.provider_id != server.agent.provider_id { continue }
+        server.agent.record = .Some(raktar_view.provider_option(server.agent.display_name, record))
+        server.agent.version = record.version.clone() ?? ""
+        server.agent.checked_at = .Some(record.checked_at)
+    }
+    server.bindings = []
+    for rule in raktar_view.effective_bindings(profile.keyboard_bindings.rules) {
+        server.bindings.push(raktar_view.ShortcutEdit.begin(rule))
+    }
+    for problem in profile.keyboard_bindings.problems { server.binding_problems.push(problem.message.clone()) }
+    server
+}
+
+priv fn Desktop.observe(mut app: Desktop, data: Snapshot) {
+    let id = data.machine.environment_id
+    let catalog = view_catalog(data)
+    if app.key() is .Some(key) && key.environment_id == id {
+        for row in catalog.threads {
+            if row.record.thread_id == key.thread_id {
+                app.changed_at = row.latest_person_message ?? row.record.updated_at
+                app.last_visit = row.record.last_visit_at
+            }
+        }
+    }
+    let server = settings_server(data, catalog)
+    let index = for i in 0..app.page.catalogs.len() {
+        if app.page.catalogs[i].environment.environment_id == id { break i }
+    } else { app.page.catalogs.len() }
+    if index < app.page.catalogs.len() { app.page.catalogs[index] = catalog.clone() }
+    else { app.page.catalogs.push(catalog.clone()) }
+    if index < app.servers.len() { app.servers[index] = server.clone() }
+    else { app.servers.push(server.clone()) }
+    app.settings.observe(app.servers)
+    if data.machine.local {
+        app.page.input.local_live = data.live
+        app.access_data.local = data.machine.clone()
+    } else { app.observe_entry(data) }
+    if data.profile is .Some(profile) { app.observe_profile(id, data.machine.local, profile, server.agent) }
+    if data.access is .Some(stream) && app.access.selected() == id {
+        if app.session != data.session {
+            app.access_data.generation += 1
+            app.session = data.session.clone()
+        }
+        app.access_data.stream = stream.clone()
+    }
+    let source = app.composer_source()
+    app.editor.refresh(source, .Environment(id.clone()))
+    if data.live {
+        let effects = app.editor.recover_drafts(source)
+        app.compose(move effects)
+    }
+    app.observe_thread(data)
+}
+
+priv fn Desktop.observe_profile(mut app: Desktop, id: str, local: bool, profile: raktar_client.Environment,
+    agent: raktar_ui_settings.Agent) {
+    let choices = raktar_ui_composer.Profile { environment_id: id.clone() }
+    for check in profile.provider_records {
+        let name = if check.provider_id == agent.provider_id { agent.display_name.clone() } else { check.provider_id.clone() }
+        let record = raktar_view.provider_option(name, check)
+        choices.agents.push(.{ record: record.clone() })
+        if local && check.provider_id == agent.provider_id {
+            app.page.provider = .{ record: .Some(record), version: check.version.clone(),
+                checked_at: .Some(check.checked_at), found: check.found }
+        }
+    }
+    app.profiles = [entry.clone() for entry in app.profiles if entry.environment_id != id]
+    app.profiles.push(move choices)
+    if local && profile.startup_report is .Some(report) {
+        app.page.input.startup = .Some(.{ start_folder: report.start_folder.clone(),
+            project_id: report.startup_project.clone(), thread_id: report.startup_thread.clone() })
+    }
+}
+
+priv fn Desktop.observe_entry(mut app: Desktop, data: Snapshot) {
+    let entry = raktar_view.EnvironmentEntry {
+        machine: data.machine.clone(), routes: data.routes.clone(), failure: data.failure.clone(),
+    }
+    for i in 0..app.access_data.entries.len() {
+        if app.access_data.entries[i].machine.environment_id != data.machine.environment_id { continue }
+        app.access_data.entries[i] = move entry
+        return
+    }
+    app.access_data.entries.push(move entry)
+}
+
+priv fn Desktop.remove_environment(mut app: Desktop, id: str) {
+    app.access_data.entries = [e.clone() for e in app.access_data.entries if e.machine.environment_id != id]
+    app.servers = [s.clone() for s in app.servers if s.catalog.environment.environment_id != id]
+    app.profiles = [p.clone() for p in app.profiles if p.environment_id != id]
+    app.page.catalogs = [c.clone() for c in app.page.catalogs if c.environment.environment_id != id]
+    app.unsent = [p.clone() for p in app.unsent if p.key.environment_id != id]
+    app.settings.observe(app.servers)
+    let src = app.composer_source()
+    let effects = app.editor.removed(src, id)
+    app.compose(move effects)
+}

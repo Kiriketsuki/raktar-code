@@ -1,0 +1,72 @@
+namespace raktar_app
+
+priv const TEST_PROJECT: str = r#"{"project_id":"p","title":"Harbor","workspace_root":"/work","created_at":1,"updated_at":1}"#
+priv const TEST_THREAD: str = r#"{"thread_id":"t","project_id":"p","title":"Repair gate","status":"idle","provider_id":"local","model":"one","permission_mode":"unrestricted","work_style":"normal_work","created_at":1,"updated_at":1}"#
+
+priv fn fixture(done: bool = true) -> Desktop {
+    let app = Desktop.new("session", 100)
+    app.shell_event(.Launched)
+    app.shell_event(.Ready { version: 1 })
+    app.entries_ready = true
+    app.page.input = raktar_view.WelcomeInput {
+        settings: .Loaded(100), local_live: true, startup: .Some(.{}), done, now: 100,
+    }
+    app.page.remember = true
+    app.page.catalogs = [raktar_view.Catalog {
+        environment: raktar_view.Environment {
+            environment_id: "local", display_name: "Local", local: true,
+            connection: .Connected, scopes: .Some(["state-read", "state-operate"]),
+        },
+        live: true, first_catalog: true,
+    }]
+    app.reconcile()
+    app
+}
+
+priv fn thread_key(environment: str = "local") -> raktar_view.ThreadKey {
+    raktar_view.ThreadKey { environment_id: environment.clone(), thread_id: "t" }
+}
+
+priv fn open_thread(mut app: Desktop) fails { std.json.Bad } {
+    app.page.catalogs[0].projects = [std.json.decode(TEST_PROJECT)?]
+    app.page.catalogs[0].threads = [raktar_view.CatalogThread { record: std.json.decode(TEST_THREAD)? }]
+    app.dispatch(.Navigate { route: thread_key().route(), change: .Push })
+    app.thread = .Some(raktar_ui_timeline.TimelineSource {
+        timeline: raktar_view.TimelineInput { key: thread_key(), now: 100 },
+        machine: app.page.catalogs[0].environment.clone(), title: "Repair gate",
+    })
+    app.reconcile()
+}
+
+priv fn test_scene(width: f32 = 1100.0, height: f32 = 780.0) -> ui.Scene<Message> {
+    let scene = ui.Scene.open<Message>(4096, width, height)
+    scene.prefer(.Instant)
+    scene
+}
+
+priv fn paint(mut scene: ui.Scene<Message>, mut app: Desktop) {
+    let shell = ui.FakeShell {}
+    scene.invalidate()
+    for _ in 0..LAYOUT_LIMIT {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
+        if !settle(mut scene, mut app) { return }
+    }
+    assert false
+}
+
+priv fn input(mut scene: ui.Scene<Message>, mut app: Desktop, move event: ui.Input, repeat: bool = false) {
+    route_input(mut scene, mut app, event, repeat)
+    paint(mut scene, mut app)
+}
+
+priv fn key(mut scene: ui.Scene<Message>, mut app: Desktop, chord: str) {
+    let .Some(binding) = raktar_ui_base.native_shortcut(chord, app.settings.platform) else {
+        assert false
+        return
+    }
+    input(mut scene, mut app, .Key { key: binding.key, mods: binding.mods })
+}
+
+priv fn post(mut app: Desktop, id: str) {
+    app.dispatch(.Notify(.{ id: id.clone(), message: "Failed $id", copy: .Reason("Details $id") }))
+}

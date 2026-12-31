@@ -1,0 +1,49 @@
+namespace raktar_app
+
+priv fn Desktop.copy_actions(mut app: Desktop, window: ui.Window) needs { ui.WindowHost } {
+    let actions = std.mem.take(mut app.clipboard)
+    for request in move actions {
+        match move request {
+            .Write { target, text, owner } => {
+                let ok = (try raktar_shell.copy_text(window, text)).is_ok()
+                if ok { app.copied(target) }
+                if owner is .Access(ticket) {
+                    app.access_reply(ticket, if ok { .Done } else { .Failed(.Clipboard) })
+                } else if !ok { app.warn("Could not copy to the clipboard.") }
+            },
+            .Edit { visit, action } => {
+                if app.replacement(window, action) is .Some((target, text)) {
+                    let source = app.composer_source()
+                    let effects = app.editor.clipboard(source, visit, target, text)
+                    app.compose(move effects)
+                    app.reconcile()
+                }
+            },
+            .Queue { id, action } => {
+                if app.operations.edit_id() != id { continue }
+                if app.replacement(window, action) is .Some((target, text)) && app.queue_area.replace(target, text) {
+                    app.change_queue(id)
+                    app.reconcile()
+                }
+            },
+        }
+    }
+}
+
+priv fn Desktop.replacement(mut app: Desktop, window: ui.Window, action: raktar_ui_base.TextAction)
+    -> Option<(raktar_ui_base.EditTarget, str)> needs { ui.WindowHost } {
+    match action {
+        .Copy(text) | .Cut { text, .. } => {
+            if (try raktar_shell.copy_text(window, text)).is_err() {
+                app.warn("Could not copy to the clipboard.")
+                return .None
+            }
+            if action is .Cut { target, .. } { return .Some((target, "")) }
+        },
+        .Paste(target) => {
+            if raktar_shell.paste_text(window) is .Some(text) { return .Some((target, text.clone())) }
+        },
+        _ => (),
+    }
+    .None
+}

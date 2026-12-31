@@ -1,0 +1,248 @@
+namespace raktar_app
+
+priv const APP_NAME: str = "Raktar Code"
+priv const APP_VERSION: str = "0.2.0"
+priv const NS_PER_MS: u64 = 1_000_000
+priv const LAYOUT_LIMIT: u64 = 24
+priv const BAR_HEIGHT: f32 = 48.0
+priv const RESPONSE_LIMIT: u64 = 128
+
+priv enum Screen { Startup, Landing, Draft, Waiting, Thread, Unavailable, Failed(str) }
+
+priv enum Message {
+    Landing(raktar_ui_welcome.LandingEvent),
+    Sidebar(raktar_ui_sidebar.SidebarEvent),
+    Settings(raktar_ui_settings.SettingsEvent),
+    Access(raktar_ui_access.AccessEvent),
+    Editor(raktar_ui_composer.ComposerEvent),
+    Timeline(raktar_ui_timeline.TimelineEvent),
+    Approval(raktar_ui_requests.RequestEvent),
+    Operations(raktar_ui_operations.OperationEvent),
+    Files(raktar_ui_files.FileEvent),
+    Notice(raktar_ui_base.NoticeEvent),
+    Caption(raktar_shell.WindowAction),
+    Environments,
+    AddProject,
+}
+
+priv struct Desktop {
+    seed: str,
+    serial: u64 = 0,
+    now: i64,
+    home_since: i64,
+    ticks: u64 = 0,
+    boot: raktar_shell.WindowBoot = raktar_shell.WindowBoot.new(),
+    progress: raktar_shell.Progress = raktar_shell.Progress {},
+    chrome: raktar_shell.Chrome = raktar_shell.Chrome { backend: .Windows },
+    action: raktar_shell.WindowAction = .None,
+    started: bool = false,
+    closing: bool = false,
+    draining: bool = false,
+    flushed: bool = true,
+    restart: bool = false,
+    active: bool = true,
+    composing: bool = false,
+    held_since: u64 = 0,
+    focus: ui.Id = ui.Id.none(),
+    pointer: Option<(f32, f32)> = .None,
+    press: Option<(u64, f32, f32)> = .None,
+    title_text: str = APP_NAME,
+    last_tick: u64 = 0,
+    refresh_at: u64 = 0,
+    width: u64 = 1100,
+    height: u64 = 780,
+    panel_width: u64 = 0,
+    panel_focus: bool = false,
+    panel_overlay: bool = false,
+    page_rect: ui.Rect = ui.Rect.zero(),
+    action_rect: ui.Rect = ui.Rect.zero(),
+    editable: bool = false,
+    side_popup: bool = false,
+    device_ready: bool = false,
+    entries_ready: bool = false,
+    unsent: Vec<raktar_view.PendingText> = [],
+    page: raktar_ui_welcome.Landing,
+    side: raktar_ui_sidebar.Sidebar = raktar_ui_sidebar.Sidebar.new(),
+    settings: raktar_ui_settings.Settings,
+    access: raktar_ui_access.AccessPages = raktar_ui_access.AccessPages.new(),
+    access_data: raktar_ui_access.AccessSource,
+    editor: raktar_ui_composer.Composer = raktar_ui_composer.Composer.new(),
+    timeline: raktar_ui_timeline.Timeline = raktar_ui_timeline.Timeline.new(),
+    operations: raktar_ui_operations.Operations = raktar_ui_operations.Operations.new(),
+    queue_id: u64 = 0,
+    queue_area: raktar_ui_base.TextArea = raktar_ui_base.TextArea.new(""),
+    approvals: raktar_ui_requests.Requests = raktar_ui_requests.Requests.new(),
+    files: raktar_ui_files.WorkPanel = raktar_ui_files.WorkPanel.new(),
+    notices: raktar_view.NoticeQueue = raktar_view.NoticeQueue {},
+    selection: raktar_ui_base.NoticeSelection = raktar_ui_base.NoticeSelection.new(),
+    announcements: Vec<str> = [],
+    deferred: Vec<Message> = [],
+    profiles: Vec<raktar_ui_composer.Profile> = [],
+    servers: Vec<raktar_ui_settings.Server> = [],
+    order: Vec<raktar_view.ProjectKey> = [],
+    thread: Option<raktar_ui_timeline.TimelineSource> = .None,
+    thread_failure: Option<str> = .None,
+    cursor: u64 = 0,
+    changed_at: i64 = 0,
+    connection: u64 = 0,
+    session: str = "",
+    last_visit: Option<i64> = .None,
+    approval_send: Option<ApprovalSend> = .None,
+    waiting_draft: Option<DraftTarget> = .None,
+    login: Option<Login> = .None,
+    outgoing: Vec<Job> = [],
+    pending: Vec<Job> = [],
+    clipboard: Vec<Clipboard> = [],
+    exposure: Option<(u64, raktar_shell.ServerRequest)> = .None,
+    saved: raktar_device.PlacementResult = .Missing,
+    placement: Option<raktar_device.WindowPlacement> = .None,
+    written: Option<raktar_device.WindowPlacement> = .None,
+    refresh_session: bool = false,
+    dirty: bool = true,
+}
+
+priv fn Desktop.new(seed: str, now: i64) -> Desktop {
+    let platform = if std.os.target() is .Windows { raktar_view.Platform.Windows } else { .Linux }
+    let input = raktar_ui_settings.SettingsInput { platform, remote: true, now }
+    let settings = raktar_ui_settings.Settings.new(input, ui.Id.none(), ui.Id.none())
+    settings.modal = settings.modal.close()
+    let local = raktar_view.Environment { environment_id: "", display_name: "Local", local: true }
+    let page = raktar_ui_welcome.Landing.new(.{ now }, [], 0)
+    page.remember = true
+    let app = Desktop {
+        seed: seed.clone(), now, home_since: now, settings, page,
+        access_data: raktar_ui_access.AccessSource { page: .Basic, local, now },
+    }
+    app.side.available = false
+    app.side.draft_title = raktar_ui_composer.DRAFT_TITLE
+    app
+}
+
+priv fn Desktop.fresh(mut app: Desktop) -> str {
+    app.serial += 1
+    "${app.seed}-${app.serial}"
+}
+
+priv fn Desktop.shell_event(mut app: Desktop, event: raktar_shell.ShellEvent) {
+    app.boot.observe(event)
+    if event is .Ready { .. } {
+        app.started = true
+        app.connection += 1
+        app.notices = app.notices.close("startup")
+    }
+    if event is .Ended { .. } {
+        app.page.input.local_live = false
+        app.login = .Some(.Ended)
+    }
+    if event is .Stopped | .Relaunch | .Owned | .Incompatible {
+        app.closing = true
+        app.restart = event is .Relaunch
+    }
+    if !(event is .None) { app.dirty = true }
+}
+
+priv fn Desktop.key(app: Desktop) -> Option<raktar_view.ThreadKey> {
+    let .Thread { environment_id, thread_id } = app.page.history.current() else { return .None }
+    .Some(raktar_view.ThreadKey { environment_id: environment_id.clone(), thread_id: thread_id.clone() })
+}
+
+priv fn Desktop.screen(app: Desktop) -> Screen {
+    if !app.started || app.access.restarting() { return .Startup }
+    if app.page.history.current() is .Draft(_) { return .Draft }
+    let .Some(key) = app.key() else { return .Landing }
+    match raktar_view.thread_view(key, app.page.catalogs, app.entries_ready) {
+        .Waiting | .ReplaceHome => return .Waiting,
+        .NoConnection => return .Unavailable,
+        .Failed(reason) => return .Failed(reason.clone()),
+        .Show => (),
+    }
+    if app.thread_failure is .Some(reason) { return .Failed(reason.clone()) }
+    if app.thread is .Some(source) && source.timeline.key == key { return .Thread }
+    .Waiting
+}
+
+priv fn Desktop.title(app: Desktop) -> str {
+    let .Some(key) = app.key() else { return APP_NAME }
+    for catalog in app.page.catalogs {
+        if catalog.environment.environment_id != key.environment_id { continue }
+        for row in catalog.threads {
+            if row.record.thread_id != key.thread_id || !row.available() { continue }
+            let project = for item in catalog.projects {
+                if item.project_id == row.record.project_id { break item.title.clone() }
+            } else { "" }
+            return raktar_shell.window_title(APP_NAME, .Some(project), .Some(row.record.title.clone()))
+        }
+    }
+    APP_NAME
+}
+
+priv fn Desktop.navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
+    let next = app.page.history.apply(intent)
+    if next.visit() == app.page.history.visit() { return }
+    app.waiting_draft = .None
+    if app.key().is_some() {
+        app.timeline.leave()
+        app.operations.leave(app.now)
+        app.thread = .None
+        app.thread_failure = .None
+        app.cursor = 0
+        app.panel_width = 0
+        app.panel_overlay = false
+    }
+    app.home_since = app.now
+    app.page.history = next
+    app.side.frame = app.side.frame.close_overlay()
+    let source = app.composer_source()
+    let effects = app.editor.open(source, app.page.history.current())
+    app.compose(move effects)
+}
+
+priv fn Desktop.reconcile(mut app: Desktop) {
+    if app.closing { return }
+    app.page.input.now = app.now
+    app.settings.now = app.now
+    if app.key() is .Some(key) {
+        let view = raktar_view.thread_view(key, app.page.catalogs, app.entries_ready)
+        if view is .ReplaceHome { app.navigate(raktar_view.return_home()) }
+    }
+    app.page.drafts = app.editor.book.drafts.clone()
+    let history = app.page.history.snapshot()
+    let valid = history.reconcile_drafts(app.page.drafts, app.entries_ready)
+    if valid != history { app.navigate(raktar_view.return_home()) }
+    app.page.refresh_home(app.now.saturating_sub(app.home_since))
+    app.try_draft()
+    if app.started && app.entries_ready && app.page.next_intent() is .Some(intent) {
+        app.dispatch(intent)
+    }
+    app.side.available = app.started && app.page.gate() == .App
+    app.side.confirm_delete = app.settings.preferences.confirm_delete
+    app.side.shortcuts = app.shortcuts()
+    app.side.bindings = .Some(app.bindings().side)
+    let sidebar = app.sidebar_source()
+    app.side.refresh(sidebar)
+    app.refresh_access()
+    if app.screen() is .Thread { app.refresh_thread() }
+    let source = app.composer_source()
+    app.editor.refresh(source, .None)
+    app.dirty = true
+}
+
+priv fn Desktop.sidebar_source(app: Desktop) -> raktar_ui_sidebar.SidebarSource {
+    raktar_ui_sidebar.SidebarSource {
+        catalogs: app.page.catalogs.clone(), history: app.page.history.snapshot(),
+        drafts: app.editor.book.drafts.clone(), texts: app.editor.book.texts.clone(),
+        saved_order: app.order.clone(), now: app.now,
+    }
+}
+
+priv fn Desktop.refresh_access(mut app: Desktop) {
+    let page = app.settings.slot() ?? raktar_view.SettingsPage.Basic
+    if app.access_data.page == .Basic && page == .Basic { return }
+    app.access_data.page = page
+    app.access_data.composing = app.composing
+    app.access_data.now = app.now
+    for catalog in app.page.catalogs {
+        if catalog.environment.local { app.access_data.local = catalog.environment.clone() }
+    }
+    provide { raktar_ui_access.Crypto } { app.access.refresh(app.access_data) }
+}

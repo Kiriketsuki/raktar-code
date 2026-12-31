@@ -1,0 +1,88 @@
+namespace raktar_app
+
+test "device preferences survive conversion in both directions" {
+    let prefs = raktar_view.Preferences {
+        appearance: .Dark, language: .System, clock: .TwentyFourHour, shortcut: .Always,
+    }
+    assert view_preferences(device_preferences(prefs)) == prefs
+    let defaults = raktar_device.DevicePreferences.defaults()
+    assert device_preferences(view_preferences(defaults)) == defaults
+}
+
+test "a promotion keeps all three identities and text across a restart" {
+    let draft = raktar_view.Draft {
+        draft_id: "d", project: .{ environment_id: "e", project_id: "p" },
+        text: "Keep this", created_at: 10, choice: .Some(.{ provider_id: "local", model_id: "one" }),
+        permission_mode: .AskFirst, chosen_by_person: true,
+        phase: .Promoting { thread_id: "t", command_id: "c", message_id: "m" },
+    }
+    let stored = device_draft(draft)
+    assert stored.state == .Promoting && stored.environment_id == "e"
+    assert view_draft(stored) == draft
+}
+
+test "the client bridge preserves command ids and file read targets" {
+    let command = raktar_view.ViewIntent.Dispatch(.{ environment_id: "local", body: .StopThread { thread_id: "t" } })
+    let .Some(.Command(call)) = client_call(command, "id") else {
+        assert false
+        return
+    }
+    assert call.command_id == "id" && call.body is .StopThread("t")
+    let read = raktar_view.ViewIntent.ReadPanel(.Preview {
+        key: thread_key(), generation: 8, folder: "/work", path: "notes.txt",
+    })
+    assert client_call(read, "unused") is .Some(.Content { folder: "/work", file_path: "notes.txt" })
+    assert client_call(.Persist(.FinishWelcome), "other").is_none()
+}
+
+test "the desktop issues a different id for every action in the same millisecond" {
+    let app = fixture()
+    let first = app.fresh()
+    let second = app.fresh()
+    assert !first.is_empty() && first != second
+    let other = Desktop.new("other", 100)
+    assert first != other.fresh()
+}
+
+test "the shell and client reach the local catalog without a native window" {
+    provide { raktar_shell.ShellHost } {
+        let home = std.test.TempDir.with_prefix("desktop-loopback")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let command = raktar_shell.server_command(.Development { output: "" })?
+        let worker = raktar_shell.supervise(.{ home: home.path().clone(), command }, log.writer)?
+        defer worker.close()?
+        let bridge = start_bridge(store)?
+        defer { assert bridge.close() }
+        let app = Desktop.new("loopback", wall_ms())
+        let control = Control {}
+        control.launch(mut worker)?
+        let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+        while std.sys.Clock.now() < deadline {
+            control.poll(mut worker, mut app)?
+            bridge.receive(mut app)
+            let _ = bridge.submit(mut app)
+            if app.page.input.local_live { break }
+            std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+        }
+        assert app.boot.ready && app.page.input.local_live
+        assert app.page.catalogs.len() == 1
+        assert app.page.catalogs[0].environment.local && app.page.catalogs[0].live
+        assert !app.page.catalogs[0].environment.environment_id.is_empty()
+        assert app.page.catalogs[0].environment.can_operate()
+        control.quit(mut worker)?
+    }
+}
+
+priv const TEST_TIMEOUT_NS: u64 = 45_000_000_000
+
+priv fn finish_test_log(move log: raktar_shell.ShellLog) needs { std.sys.Clock } {
+    let result = log.close()
+    loop {
+        let .Err(pending) = move result else { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+        result = pending.poll()
+    }
+}

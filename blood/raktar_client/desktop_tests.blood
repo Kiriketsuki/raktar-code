@@ -1,0 +1,45 @@
+namespace raktar_client
+
+priv fn desktop_identity(move origin: str) -> Result<str, Refusal> {
+    provide { TestDevice, ClientHost, std.sys.Net.Live, std.sys.Clock.Live } {
+        try read_environment_card(device(), origin)
+    }
+}
+
+test "the desktop reads only the identity and sends no credentials before a join" {
+    provide {
+        ClientHost, std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames,
+        std.sys.Clock.Live, std.sys.Threads.Live,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        let launched = std.sys.Thread.spawn("http://127.0.0.1:$port", std.sys.Thread.Options {}, desktop_identity)
+        let .Ok(handle) = move launched else { fail Failure.Network }
+        let reply = try serve_call(listener, CARD_PATH, "environment-card-request", PROFILE, false)
+        let result = handle.join()
+        assert reply.is_ok() && result is .Ok("east")
+    }
+}
+
+test "the desktop transport bundle reads a public card on loopback and stops during the reply" {
+    provide {
+        ClientHost, raktar_crypto.Crypto, std.sys.Clock.Live, std.sys.Threads.Live,
+        std.sys.Process.Test, raktar_device.LinuxWorkerStorage, std.sys.Fs.Empty,
+        std.sys.Random.Live, std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let local = Supervisor.local(device())
+        local.ready(listener.local.port(), "launch")?
+        let client = Client.new(move local)?
+        defer client.close()
+        client.pump()?
+        let peer = accept_peer(listener)?
+        defer peer.close()
+        let request = peer.read_request(peer_deadline())?
+        assert request.target() == CARD_PATH
+        assert request.header("Authorization").is_none()
+        assert request.header("DPoP").is_none()
+    }
+}

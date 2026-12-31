@@ -1,0 +1,17 @@
+namespace raktar_client
+
+// The desktop starts a client without direct imports of the wire and transport packages.
+pub bundle ClientHost = {
+    raktar_transport.Tls, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup,
+}
+
+/// Check the public identity before the person confirms the environment.
+pub fn read_environment_card(store: raktar_device.DeviceStore, origin: str) -> str
+    needs { raktar_crypto.Crypto, std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, http.HostLookup, std.sys.Fs, raktar_device.SecureBackend } fails { Refusal } {
+    let .Ok(address) = try raktar_device.normalize_address(origin) else { fail Refusal { reason: .InvalidAddress } }
+    let request = try { get(CARD_PATH, REMOTE_MS)? } catch { reason => fail Refusal { reason } }
+    let payload = join_exchange(store, address, request, .Public)?
+    let card = try { profile(payload, .None)? } catch { reason => fail Refusal { reason } }
+    card.environment_id
+}

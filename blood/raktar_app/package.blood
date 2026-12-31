@@ -1,0 +1,25 @@
+Package {
+    name: "raktar_app"
+    version: "0.2.0"
+    entry: "raktar_app.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: []
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "raktar_shell", caps: [.Fs, .Env, .Process, .Clock, .Stdio, .Scheduler, .Net, .Random], allow_ffi: true }
+        Dep { name: "raktar_client", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "raktar_device", caps: [.Fs, .Random, .Process], allow_ffi: true }
+        Dep { name: "raktar_view", caps: [] }
+        Dep { name: "raktar_ui_base", caps: [] }
+        Dep { name: "raktar_ui_welcome", caps: [] }
+        Dep { name: "raktar_ui_settings", caps: [] }
+        Dep { name: "raktar_ui_requests", caps: [] }
+        Dep { name: "raktar_ui_operations", caps: [] }
+        Dep { name: "raktar_ui_sidebar", caps: [] }
+        Dep { name: "raktar_ui_composer", caps: [] }
+        Dep { name: "raktar_ui_timeline", caps: [] }
+        Dep { name: "raktar_ui_files", caps: [] }
+        Dep { name: "raktar_ui_access", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

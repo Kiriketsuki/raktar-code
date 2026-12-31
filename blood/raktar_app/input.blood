@@ -1,0 +1,90 @@
+namespace raktar_app
+
+priv fn route_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.Input, repeat: bool) {
+    match input {
+        .Move { x, y } | .Down { x, y } | .Up { x, y } => app.pointer = .Some((x, y)),
+        .Cancel => app.pointer = .None,
+        .Preedit { text, .. } => app.composing = !text.is_empty(),
+        .Commit { .. } => app.composing = false,
+        .Tick { now_ns } => app.ticks = now_ns,
+        _ => (),
+    }
+    app.page.project.composing = app.composing
+    if !app.access.modal() && app.settings.intercept(scene, settings_root(), input, repeat) is .Some(event) {
+        ui.dispatch_with(mut scene, mut app, .Settings(move event), draw, update)
+        return
+    }
+    if input is .Key { key, mods } && intercept_key(mut scene, mut app, key, mods, repeat) { return }
+    if input is .Commit { text, .. } && app.owner() == .None && app.operations.edit.is_none() {
+        let source = app.composer_source()
+        let effects = app.editor.unfocused(source, text, ui.Mods {}, false)
+        if !effects.is_empty() {
+            app.compose(move effects)
+            app.reconcile()
+            scene.invalidate()
+            return
+        }
+    }
+    scene.input_with(mut app, input, draw, update)
+    if input is .Preedit { .. } | .Commit { .. } {
+        app.reconcile()
+        scene.invalidate()
+    }
+}
+
+priv fn intercept_key(mut scene: ui.Scene<Message>, mut app: Desktop, key: ui.KeyIn, mods: ui.Mods,
+    repeat: bool) -> bool {
+    let context = app.shortcuts()
+    if context.composing && key == .Escape {
+        scene.input_with(mut app, .Preedit { text: "" }, draw, update)
+        app.composing = false
+        return true
+    }
+    if (context.composing || repeat) && (key == .Escape || mods.cmd || mods.ctrl) { return true }
+    if context.settings || context.popup || context.composing { return false }
+    if !repeat { app.held_since = app.ticks }
+    if app.side.frame.overlay_open || app.panel_overlay { return false }
+    if scroll_key(scene, mut app, key, mods) {
+        scene.invalidate()
+        return true
+    }
+    if repeat || !app.operations.can_stop() || !(app.screen() is .Thread) { return false }
+    for binding in app.bindings().stop {
+        let .Some(chord) = raktar_ui_base.native_shortcut(binding, context.platform) else { continue }
+        if key != chord.key || mods != chord.mods { continue }
+        if key == .Escape && app.escape(repeat) != .Stop { return false }
+        let event = app.operations.stop_shortcut()
+        ui.dispatch_with(mut scene, mut app, .Operations(event), draw, update)
+        return true
+    }
+    false
+}
+
+priv fn Desktop.escape(app: Desktop, repeat: bool) -> raktar_view.EscapeAction {
+    let context = app.shortcuts()
+    let focus: raktar_view.FocusTarget = if app.panel_focus { .WorkPanel }
+    else if app.focus == editor_id(app) { .Composer } else if app.editable { .Editable } else { .Other }
+    raktar_view.escape_action(.{
+        composing: context.composing, repeat, popup: context.popup, settings: context.settings,
+        sidebar_overlay: app.side.frame.overlay_open, work_overlay: app.panel_overlay, focus,
+        composer_empty: context.empty_composer, can_stop: app.operations.can_stop(),
+    })
+}
+
+priv fn scroll_key(scene: ui.Scene<Message>, mut app: Desktop, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if app.focus != editor_id(app) || app.operations.edit.is_some() { return false }
+    let .Some(thread) = app.thread else { return false }
+    let step: raktar_view.ScrollKey = match key {
+        .PageUp => .PageUp, .PageDown => .PageDown, .Home => .Home, .End => .End, _ => return false,
+    }
+    let scroll = editor_root(app).child("body").child("form").child("text").child("scroll")
+    let area = raktar_ui_base.measure_scroll(scene, scroll)
+    let keys = raktar_view.TimelineKeys {
+        composer_focused: true, empty: app.editor.text().is_empty(), modified: mods != ui.Mods {},
+        can_scroll_up: area.offset > 0.0, can_scroll_down: area.offset < area.maximum(),
+        held_ms: app.ticks.saturating_sub(app.held_since) / NS_PER_MS,
+    }
+    if raktar_view.timeline_scroll(step, keys, app.timeline.history) is .Ignore { return false }
+    if app.timeline.composer_key(thread, step, keys) is .Some(intent) { app.dispatch(intent) }
+    true
+}

@@ -1,0 +1,142 @@
+namespace raktar_app
+
+@derive(Eq)
+priv struct FeedMark { generation: u64, cursor: u64, phase: raktar_client.StreamPhase }
+
+@derive(Eq)
+priv struct Stamp {
+    state: raktar_client.State,
+    reason: Option<raktar_client.Failure>,
+    scopes: Option<Vec<str>>,
+    session: str,
+    environment: FeedMark,
+    catalog: FeedMark,
+    thread: str,
+    page: FeedMark,
+    access: bool,
+    sessions: FeedMark,
+    revision: u64,
+}
+
+priv struct Snapshot {
+    machine: raktar_view.Environment,
+    failure: Option<raktar_view.ConnectionFailure> = .None,
+    routes: Vec<raktar_view.RouteEntry> = [],
+    profile: Option<raktar_client.Environment> = .None,
+    catalog: Option<raktar_client.Catalog> = .None,
+    live: bool = false,
+    thread: str = "",
+    phase: raktar_client.StreamPhase = .Closed,
+    generation: u64 = 0,
+    page: Option<raktar_client.ThreadPage> = .None,
+    session: str = "",
+    access: Option<raktar_ui_access.AccessStream> = .None,
+}
+
+priv fn feed(status: raktar_client.StreamState) -> FeedMark {
+    let cursor = if status.cursor is .Some(mark) { mark.sequence } else { 0u64 }
+    FeedMark { cursor, generation: status.generation, phase: status.phase }
+}
+
+priv fn stamp(link: Link, client: raktar_client.Supervisor) -> Stamp {
+    let scopes: Option<Vec<str>> = .None
+    let session = ""
+    if client.session is .Some(current) {
+        scopes = .Some([item.name() for item in current.scopes])
+        session = current.access_session_id.clone()
+    }
+    let page = if link.thread.is_empty() { raktar_client.StreamState {} }
+    else { client.streams.status(.Thread(link.thread.clone())) }
+    Stamp {
+        state: client.state, reason: client.reason, scopes, session,
+        environment: feed(client.streams.status(.Environment)), catalog: feed(client.streams.status(.Catalog)),
+        thread: link.thread.clone(), page: feed(page), access: link.access, sessions: feed(client.streams.status(.Access)),
+        revision: if client.streams.access is .Some(access) { access.revision } else { 0u64 },
+    }
+}
+
+// Environment deltas have no catalog cursor.
+priv fn same_profile(before: Option<raktar_client.Environment>, after: Option<raktar_client.Environment>) -> bool {
+    let .Some(a) = before else { return after.is_none() }
+    let .Some(b) = after else { return false }
+    a.environment_profile.display_name == b.environment_profile.display_name &&
+        a.environment_profile.server_version == b.environment_profile.server_version &&
+        a.local_agent_settings == b.local_agent_settings && a.keyboard_bindings == b.keyboard_bindings &&
+        a.provider_records == b.provider_records && a.server_settings == b.server_settings &&
+        std.json.encode(a.startup_report) == std.json.encode(b.startup_report) &&
+        std.json.encode(a.reported_addresses) == std.json.encode(b.reported_addresses)
+}
+
+priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp) -> Snapshot {
+    let machine = raktar_view.Environment {
+        environment_id: link.id.clone(), local: link.local, pinned: link.local_pin, scopes: mark.scopes.clone(),
+        display_name: if link.entry is .Some(saved) { saved.display_name.clone() } else { "Local" },
+        connection: match mark.state {
+            .NotConnected => .Off, .Connecting => .Connecting, .Connected => .Connected,
+            .Reconnecting => .Reconnecting, .Failed => .Failed,
+        },
+    }
+    if client.streams.environment is .Some(env) {
+        machine.windows = env.environment_profile.platform.os == "windows"
+        machine.display_name = env.environment_profile.display_name.clone()
+    }
+    let result = Snapshot {
+        machine, profile: client.streams.environment.clone(), catalog: client.streams.catalog.clone(),
+        live: mark.catalog.phase == .Live && mark.state == .Connected,
+        thread: link.thread.clone(), phase: mark.page.phase, generation: mark.page.generation, session: mark.session.clone(),
+    }
+    if mark.reason is .Some(reason) { result.failure = .Some(.{ reason: failure_reason(reason) }) }
+    if !link.thread.is_empty() { result.page = client.streams.thread(link.thread) }
+    if link.access { result.access = .Some(access_snapshot(link.id, mark.sessions.phase, client.streams.access)) }
+    if link.entry is .Some(entry) {
+        result.machine.pinned = entry.pinned
+        for route in entry.routes {
+            result.routes.push(.{
+                address: route.address.clone(), reported: route.reported, refused: client.declined(route.route_id),
+                active: client.active_route() == .Some(route.route_id.clone()),
+                kind: match route.route_class {
+                    .Loopback => .Loopback, .LocalNetwork => .LocalNetwork, .Tailnet => .Tailnet, .Vpn => .Vpn, .Public => .Public,
+                },
+            })
+        }
+    }
+    result
+}
+
+priv fn failure_reason(reason: raktar_client.Failure) -> raktar_view.FailureReason {
+    match reason {
+        .Network => .Network, .Timeout => .TimeLimit, .Break => .ConnectionBreak, .NoAnswer => .NoAnswer,
+        .Server => .ServerError, .ConnectionLimit => .SocketLimit, .NoCredential => .NoCredential,
+        .Expired => .Expired, .Revoked => .Revoked, .Rejected => .Rejected, .ClockDifference => .Clock,
+        .Mismatch => .WrongEnvironment, .Version => .Incompatible, .MissingScope => .MissingScope, _ => .Unknown,
+    }
+}
+
+priv fn access_snapshot(id: str, phase: raktar_client.StreamPhase,
+    data: Option<raktar_client.Access>) -> raktar_ui_access.AccessStream {
+    let stream = raktar_ui_access.AccessStream {
+        environment_id: id.clone(), loaded: phase == .Live && data.is_some(), failed: phase is .Failed | .Retrying,
+    }
+    let .Some(access) = data else { return stream }
+    stream.revision = access.revision
+    for invitation in access.invitations {
+        stream.invitations.push(.{
+            id: invitation.invitation_id.clone(), created_at: invitation.created_at, expires_at: invitation.expires_at,
+            label: invitation.label.clone() ?? "", scopes: [item.name() for item in invitation.scopes],
+        })
+    }
+    for session in access.sessions {
+        let record = raktar_view.SessionRecord {
+            id: session.access_session_id.clone(), issued_at: session.issued_at, label: session.label.clone() ?? "",
+            kind: if session.kind == .LocalDesktop { "local desktop session" } else { "remote session" },
+            os: session.operating_system.clone() ?? "", ip: session.ip_address.clone(), current: session.current,
+            connected: session.connected, last_connected: session.last_connected_at, scopes: [item.name() for item in session.scopes],
+        }
+        let device = match session.device_kind {
+            .Some(.Desktop) => "Desktop", .Some(.Mobile) => "Mobile", .Some(.Tablet) => "Tablet",
+            .Some(.Bot) => "Bot", _ => "",
+        }
+        stream.sessions.push(.{ record, device, expires_at: session.expires_at })
+    }
+    stream
+}

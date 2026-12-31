@@ -1,0 +1,63 @@
+namespace raktar_app
+
+priv fn Desktop.observe_thread(mut app: Desktop, data: Snapshot) {
+    let .Some(key) = app.key() else { return }
+    if data.thread != key.thread_id || data.machine.environment_id != key.environment_id { return }
+    if data.phase == .Deleted {
+        let source = app.sidebar_source()
+        if source.remote_removal(key, app.entries_ready) is .Some(intent) { app.dispatch(intent) }
+        return
+    }
+    if data.phase == .Failed {
+        app.thread_failure = .Some("Could not load the conversation.")
+        return
+    }
+    app.thread_failure = .None
+    let .Some(page) = data.page else { return }
+    if page.projection.thread.thread_id != key.thread_id { return }
+    let projection = page.projection
+    let timeline = raktar_view.TimelineInput {
+        key: key.clone(), items: projection.items.clone(), requests: projection.requests.clone(),
+        attempts: projection.attempts.clone(), runs: projection.runs.clone(), now: app.now,
+        agent_running: projection.runs.any({ run => run.status is .Running }),
+    }
+    app.cursor = page.cursor.sequence
+    app.last_visit = projection.thread.last_visit_at
+    app.thread = .Some(.{
+        timeline, machine: data.machine.clone(), title: projection.thread.title.clone(),
+        generation: data.generation, older: page.older_page_token.clone(), available: data.phase == .Live,
+    })
+    if data.phase == .Live { app.recover_messages(key, page) }
+}
+
+priv fn accepted_message(page: raktar_client.ThreadPage, id: str) -> bool {
+    for run in page.projection.runs { if run.user_message_id == id { return true } }
+    for item in page.projection.items {
+        if item.body.message_id == .Some(id.clone()) && item.body.role == .Some(.User) { return true }
+    }
+    false
+}
+
+priv fn Desktop.recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, page: raktar_client.ThreadPage) {
+    let src = app.composer_source()
+    if app.editor.early() is .Some(first) && first.key == key {
+        let message: Option<str> = if accepted_message(page, first.message_id) { .Some(first.message_id.clone()) } else { .None }
+        let effects = app.editor.observed(src, key, message, !page.projection.runs.is_empty())
+        app.compose(move effects)
+    }
+    let pending = std.mem.take(mut app.unsent)
+    for item in move pending {
+        if item.key != key {
+            app.unsent.push(move item)
+            continue
+        }
+        let evidence: raktar_view.MessageEvidence = if accepted_message(page, item.message_id) { .Accepted }
+        else if page.has_older_items { .Waiting } else { .Missing }
+        if evidence == .Waiting {
+            app.unsent.push(move item)
+            continue
+        }
+        let effects = app.editor.recover_message(src, item, key, evidence)
+        app.compose(move effects)
+    }
+}

@@ -56,7 +56,7 @@ env:
   BLOOD_NO_VERDICT_CACHE: "1"
   BLOOD_JOBS: "2"
   BLOOD_THREADS: "2"
-  UI_PACKAGES: "raktar_ui_base raktar_shell raktar_ui_welcome raktar_ui_sidebar raktar_ui_requests raktar_ui_operations raktar_ui_settings raktar_ui_timeline raktar_ui_files raktar_ui_access raktar_ui_composer"
+  UI_PACKAGES: "raktar_ui_base raktar_shell raktar_ui_welcome raktar_ui_sidebar raktar_ui_requests raktar_ui_operations raktar_ui_settings raktar_ui_timeline raktar_ui_files raktar_ui_access raktar_ui_composer raktar_app"
   WINDOWS_HEAVY_PACKAGES: "raktar_store raktar_runtime raktar_engine raktar_queries raktar_git"
 
 concurrency:
@@ -90,7 +90,7 @@ jobs:
   blood-linux-shard:
     needs: aws-lc-linux
     if: inputs.test_filter == ''
-    runs-on: ${{ matrix.shard == 'server' && 'ubuntu-22.04' || 'ubuntu-latest' }}
+    runs-on: ${{ (matrix.shard == 'server' || matrix.shard == 'ui') && 'ubuntu-22.04' || 'ubuntu-latest' }}
     timeout-minutes: 25
     env:
       BLOOD_JOBS: "4"
@@ -330,7 +330,7 @@ jobs:
           command -v pwsh
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            clang-19 lld-19 pkg-config libwayland-dev libxcb1-dev libxcb-randr0-dev \
+            lld pkg-config libwayland-dev libxcb1-dev libxcb-randr0-dev \
             libxkbcommon-dev libharfbuzz-dev libfreetype-dev libfontconfig-dev \
             libdbus-1-dev fonts-dejavu-core libvulkan1 mesa-vulkan-drivers \
             xvfb xauth xclip xdotool unzip
@@ -353,11 +353,11 @@ jobs:
           #!/usr/bin/env bash
           set -euo pipefail
           read -ra flags <<< "$(pkg-config --cflags dbus-1)"
-          exec clang-19 --ld-path=/usr/bin/ld.lld-19 -Wno-unused-command-line-argument \
+          exec clang -fuse-ld=lld -Wno-unused-command-line-argument \
             -DUI_LINUX_HAS_WGPU=1 "${flags[@]}" "$@"
           EOF
           chmod +x "$RUNNER_TEMP/ui-clang"
-      - name: Run native UI tests on Linux
+      - name: Build and check the desktop and run native UI tests on Linux
         if: matrix.shard == 'ui'
         working-directory: blood
         env:
@@ -368,29 +368,10 @@ jobs:
           install -d -m 700 "$XDG_RUNTIME_DIR"
           icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test -f "${icds[0]}"
+          export VK_ICD_FILENAMES="${icds[0]}"
           export VK_DRIVER_FILES="${icds[0]}"
           unset WAYLAND_DISPLAY
-          cat > "$RUNNER_TEMP/run-ui.ps1" <<'PWSH'
-          $ErrorActionPreference = 'Stop'
-          $expected = @{
-            raktar_ui_base = 114
-            raktar_shell = 127
-            raktar_ui_welcome = 69
-            raktar_ui_sidebar = 95
-            raktar_ui_requests = 105
-            raktar_ui_operations = 101
-            raktar_ui_settings = 667
-            raktar_ui_timeline = 126
-            raktar_ui_files = 85
-            raktar_ui_access = 256
-            raktar_ui_composer = 352
-          }
-          $declared = ($env:UI_PACKAGES -split '\s+' | Where-Object { $_ } | Sort-Object) -join ','
-          $listed = ($expected.Keys | Sort-Object) -join ','
-          if ($declared -cne $listed) { throw "UI_PACKAGES mismatch: $declared vs $listed" }
-          ./test-ui.ps1 -Expected $expected
-          PWSH
-          xvfb-run -a pwsh -NoProfile -NonInteractive -File "$RUNNER_TEMP/run-ui.ps1"
+          xvfb-run -a pwsh -NoProfile -NonInteractive -File ./test-ui.ps1 -CI
 
   blood-linux-filter:
     needs: aws-lc-linux
@@ -758,29 +739,13 @@ jobs:
           if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 51) {
             throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 51."
           }
-      - name: Run native UI tests on Windows
+      - name: Build and check the desktop and run native UI tests on Windows
         if: matrix.shard == 'ui'
         working-directory: blood
         env:
           BLOOD_UI_FORCE_WARP: "1"
         run: |
-          $expected = @{
-            raktar_ui_base = 114
-            raktar_shell = 126
-            raktar_ui_welcome = 69
-            raktar_ui_sidebar = 95
-            raktar_ui_requests = 105
-            raktar_ui_operations = 101
-            raktar_ui_settings = 667
-            raktar_ui_timeline = 126
-            raktar_ui_files = 85
-            raktar_ui_access = 256
-            raktar_ui_composer = 352
-          }
-          $declared = ($env:UI_PACKAGES -split '\s+' | Where-Object { $_ } | Sort-Object) -join ','
-          $listed = ($expected.Keys | Sort-Object) -join ','
-          if ($declared -cne $listed) { throw "UI_PACKAGES mismatch: $declared vs $listed" }
-          ./test-ui.ps1 -Expected $expected
+          ./test-ui.ps1 -CI
 
   blood-windows:
     needs:

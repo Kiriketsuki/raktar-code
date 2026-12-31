@@ -1,0 +1,126 @@
+namespace raktar_app
+
+priv fn device_preferences(value: raktar_view.Preferences) -> raktar_device.DevicePreferences {
+    raktar_device.DevicePreferences {
+        appearance_mode: match value.appearance { .Dark => .Dark, .Light => .Light, .System => .System },
+        interface_language: match value.language { .System => .SystemDefault, .English => .Code("en") },
+        clock_format: match value.clock {
+            .System => .SystemDefault, .TwelveHour => .Hour12, .TwentyFourHour => .Hour24,
+        },
+        send_shortcut: match value.shortcut {
+            .Enter => .Enter, .Multiline => .PrimaryEnterMultiline, .Always => .PrimaryEnterAlways,
+        },
+    }
+}
+
+priv fn view_preferences(value: raktar_device.DevicePreferences) -> raktar_view.Preferences {
+    raktar_view.Preferences {
+        appearance: match value.appearance_mode { .Dark => .Dark, .Light => .Light, .System => .System },
+        language: match value.interface_language { .SystemDefault => .System, .Code(_) => .English },
+        clock: match value.clock_format {
+            .SystemDefault => .System, .Hour12 => .TwelveHour, .Hour24 => .TwentyFourHour,
+        },
+        shortcut: match value.send_shortcut {
+            .Enter => .Enter, .PrimaryEnterMultiline => .Multiline, .PrimaryEnterAlways => .Always,
+        },
+    }
+}
+
+priv fn device_draft(item: raktar_view.Draft) -> raktar_device.SavedDraft {
+    let stored = raktar_device.SavedDraft {
+        draft_id: item.draft_id.clone(), environment_id: item.project.environment_id.clone(),
+        project_id: item.project.project_id.clone(), text: item.text.clone(), created_at: item.created_at,
+        configured_provider: .None, model: .None, permission_mode: .None, promotion_target: .None,
+        state: .Saved, pending_command_id: .None, first_message_id: .None,
+    }
+    if item.choice is .Some(choice) && (item.chosen_by_person || item.phase is .Promoting { .. }) {
+        stored.configured_provider = .Some(choice.provider_id.clone())
+        stored.model = .Some(choice.model_id.clone())
+    }
+    if !item.text.is_empty() || item.permission_mode != .Unrestricted || item.chosen_by_person {
+        stored.permission_mode = .Some(match item.permission_mode {
+            .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits,
+            .RoutineActions => .RoutineActions, .Unrestricted => .Unrestricted,
+        })
+    }
+    if item.phase is .Promoting { thread_id, command_id, message_id } {
+        stored.state = .Promoting
+        stored.promotion_target = .Some(.{ environment_id: stored.environment_id.clone(), thread_id: thread_id.clone() })
+        stored.pending_command_id = .Some(command_id.clone())
+        stored.first_message_id = .Some(message_id.clone())
+    }
+    stored
+}
+
+priv fn view_draft(stored: raktar_device.SavedDraft) -> raktar_view.Draft {
+    let item = raktar_view.Draft {
+        draft_id: stored.draft_id.clone(), text: stored.text.clone(), created_at: stored.created_at,
+        project: .{ environment_id: stored.environment_id.clone(), project_id: stored.project_id.clone() },
+    }
+    if stored.configured_provider is .Some(provider) && stored.model is .Some(model) {
+        item.choice = .Some(.{ provider_id: provider.clone(), model_id: model.clone() })
+        item.chosen_by_person = true
+    }
+    if stored.permission_mode is .Some(mode) {
+        item.permission_mode = match mode {
+            .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits,
+            .RoutineActions => .RoutineActions, .Unrestricted => .Unrestricted,
+        }
+    }
+    if stored.state == .Promoting && stored.promotion_target is .Some(target) &&
+        stored.pending_command_id is .Some(command) && stored.first_message_id is .Some(message) {
+        item.phase = .Promoting { thread_id: target.thread_id.clone(), command_id: command.clone(), message_id: message.clone() }
+    }
+    item
+}
+
+priv fn unsent(item: raktar_view.ThreadText, id: Option<str>) -> raktar_device.UnsentThreadText {
+    raktar_device.UnsentThreadText {
+        environment_id: item.key.environment_id.clone(), thread_id: item.key.thread_id.clone(),
+        text: item.text.clone(), message_id: id.clone(),
+    }
+}
+
+priv fn save_device(store: raktar_device.DeviceStore, environment: str, change: raktar_view.DeviceChange)
+    needs { raktar_ui_access.Crypto, std.sys.Fs } fails { raktar_device.DeviceError } {
+    match change {
+        .FinishWelcome => store.save_welcome(.{ welcome_completed: true })?,
+        .SaveDraft(draft) => store.save_draft(device_draft(draft))?,
+        .RemoveDraft(id) => store.remove_draft(environment, id)?,
+        .SaveThreadText(item) => store.save_unsent(unsent(item, .None))?,
+        .SavePendingText { message_id, composer } => store.save_unsent(unsent(composer, .Some(message_id.clone())))?,
+        .RemovePendingText { key, message_id } => {
+            let target = raktar_device.ThreadKey { environment_id: key.environment_id.clone(), thread_id: key.thread_id.clone() }
+            store.dismiss_send(target, message_id)?
+        },
+        .Preferences(value) => store.save_preferences(device_preferences(value))?,
+        .ResetPreferences => store.restore_defaults()?,
+        .ResetPreference(key) => reset_preference(store, key)?,
+        .SidebarOpen(open) => store.save_sidebar(store.load_sidebar().with_open(raktar_device.SIDEBAR_MIN_WIDTH, open))?,
+        .DefaultLinkAddress(kind) => {
+            let address: raktar_device.DefaultLinkClass = match kind {
+                .Loopback => .Loopback, .LocalNetwork => .LocalNetwork, .Tailnet => .Tailnet, _ => fail .InvalidRecord,
+            }
+            store.save_default_link(.{ address: .Some(address) })?
+        },
+        .LastChoice(choice) => {
+            store.save_last_choice(.{ configured_provider: choice.provider_id.clone(), model: choice.model_id.clone() })?
+        },
+        // The work panel keeps the open state in its per-thread view.
+        .WorkPanelOpen { .. } => fail .InvalidRecord,
+    }
+}
+
+priv fn reset_preference(store: raktar_device.DeviceStore, key: raktar_view.PreferenceKey)
+    needs { std.sys.Fs } fails { raktar_device.DeviceError } {
+    let current = store.load_preferences()?
+    let defaults = raktar_device.DevicePreferences.defaults()
+    match key {
+        .Appearance => current.appearance_mode = defaults.appearance_mode,
+        .Language => current.interface_language = defaults.interface_language.clone(),
+        .Clock => current.clock_format = defaults.clock_format,
+        .SendShortcut => current.send_shortcut = defaults.send_shortcut,
+        .ConfirmDelete => fail .InvalidRecord,
+    }
+    store.save_preferences(current)?
+}

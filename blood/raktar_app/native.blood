@@ -1,0 +1,181 @@
+namespace raktar_app
+
+priv const SCENE_NODES: u64 = 16384
+priv const REFRESH_NS: u64 = 250_000_000
+priv const DOUBLE_CLICK_NS: u64 = 400_000_000
+priv const CLICK_DISTANCE: f32 = 4.0
+priv const EVENTS: u64 = 64
+
+priv fn window_loop(mut window: raktar_shell.MainWindow, mut primary: raktar_shell.Primary,
+    mut worker: raktar_shell.ServerWorker, mut bridge: Bridge, mut app: Desktop, mut control: Control)
+    needs { raktar_shell.ShellHost } fails { raktar_shell.ShellError } {
+    let initial = window.placement.normal
+    let scene = ui.Scene.open<Message>(SCENE_NODES, initial.width.to_f32(), initial.height.to_f32())
+    defer scene.close()
+    let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events = [empty; EVENTS]
+    while !app.closing && window.surface.is_open() {
+        app.now = wall_ms()
+        control.poll(mut worker, mut app)?
+        bridge.receive(mut app)
+        if app.closing { break }
+        if bridge.worker.is_finished() { fail .Transport }
+        if window.boot.can_paint() == false {
+            match try window.activate(mut primary) {
+                .Ok(true) => app.activate(),
+                .Ok(false) => (),
+                .Err(_) => app.warn("Could not activate the main window."),
+            }
+        }
+        clock_tick(mut scene, mut app)
+        geometry(mut window, mut app, .None)
+        present(mut scene, mut window, mut app)?
+        if !bridge.submit(mut app) { fail .Transport }
+        let count = window.surface.poll_window(raktar_shell.UI_POLL_MS, mut events, mut scene, ui.OutlineText {})
+        for i in 0..count {
+            handle_native(mut scene, mut window, mut app, events[i])
+            if app.closing { break }
+            present(mut scene, mut window, mut app)?
+        }
+    }
+}
+
+priv fn Desktop.activate(mut app: Desktop) {
+    app.active = true
+    let source = app.composer_source()
+    app.editor.activated(source)
+    app.reconcile()
+}
+
+priv fn clock_tick(mut scene: ui.Scene<Message>, mut app: Desktop) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if app.last_tick == 0 { app.last_tick = now }
+    let elapsed = now.saturating_sub(app.last_tick) / NS_PER_MS
+    app.last_tick += elapsed * NS_PER_MS
+    app.ticks = now
+    if elapsed > 0 {
+        app.tick_notices(scene, elapsed)
+        if app.files.advance_hints(scene, elapsed) { app.dirty = true }
+        scene.input_with(mut app, .Tick { now_ns: now }, draw, update)
+    }
+    if now < app.refresh_at { return }
+    app.refresh_at = now.saturating_add(REFRESH_NS)
+    let source = app.composer_source()
+    let effects = app.editor.tick(source)
+    app.compose(move effects)
+    app.reconcile()
+    app.visit()
+}
+
+priv fn geometry(mut window: raktar_shell.MainWindow, mut app: Desktop, resize: Option<(f32, f32)>)
+    needs { raktar_shell.ShellHost } {
+    if std.mem.replace(mut app.written, .None) is .Some(saved) {
+        if window.placement.saved(saved) { app.placement = .None }
+    }
+    match try window.observe(app.ticks, .None, resize) {
+        .Ok(true) => app.dirty = true,
+        .Ok(false) => (),
+        .Err(_) => {
+            if resize.is_some() { app.warn("Could not read the new window size.") }
+        },
+    }
+    app.placement = window.placement.due(app.ticks)
+    if app.chrome != window.chrome {
+        app.chrome = window.chrome
+        app.dirty = true
+    }
+}
+
+priv fn present(mut scene: ui.Scene<Message>, mut window: raktar_shell.MainWindow, mut app: Desktop)
+    needs { raktar_shell.ShellHost } fails { raktar_shell.ShellError } {
+    if app.dirty {
+        scene.invalidate()
+        app.dirty = false
+    }
+    let dark = app.settings.palette().theme() is .Dark
+    if dark != window.chrome.dark && !window.set_dark(dark) { app.warn("Could not change the window theme.") }
+    let title = app.title()
+    if title != app.title_text && window.surface.set_title(title) { app.title_text = title }
+    for _ in 0..LAYOUT_LIMIT {
+        let frame = scene.step_host_with(app, mut window.surface, draw)
+        if !(frame is .Idle) { let _ = window.surface.present(mut scene, frame, app.active) }
+        if settle(mut scene, mut app) { continue }
+        if window.boot.can_paint() && (try window.first_paint()).is_err() { fail .Display }
+        break
+    }
+    let _ = window.surface.set_cursor(raktar_ui_base.pointer_cursor(scene))
+    for text in app.announcements {
+        let _ = window.surface.a11y_announce(text, true)
+    }
+    app.announcements = []
+    app.copy_actions(window.surface)
+    let action = std.mem.replace(mut app.action, .None)
+    if action == .None { return }
+    if action == .Close { app.closing = true }
+    else { app.window_result(try window.act(action)) }
+}
+
+priv fn handle_native(mut scene: ui.Scene<Message>, mut window: raktar_shell.MainWindow,
+    mut app: Desktop, event: ui.engine.HostEvent) needs { raktar_shell.ShellHost } {
+    if event.kind == ui.EV_QUIT {
+        app.closing = true
+        return
+    }
+    if event.kind == ui.EV_BLUR {
+        app.active = false
+        app.composing = false
+        app.press = .None
+        app.reconcile()
+    }
+    if event.kind == ui.EV_FOCUS {
+        app.settings.system_appearance = if raktar_shell.system_dark() { .Dark } else { .Light }
+        app.settings.observe(app.servers)
+        app.activate()
+    }
+    let (x, y) = app.pointer ?? (0.0, 0.0)
+    let .Some(input) = window.surface.event_input(event, x, y) else {
+        let _ = window.surface.route_event_with(event, mut scene, mut app, draw, update)
+        return
+    }
+    if input is .Resize { width, height } { geometry(mut window, mut app, .Some((width, height))) }
+    if input is .Down { .. } | .Up { .. } && ui.button_from_mods(event.mods) != .Left {
+        let _ = window.surface.route_event_with(event, mut scene, mut app, draw, update)
+        return
+    }
+    if input is .Down { .. } | .Move { .. } | .Up { .. } | .Cancel {
+        if native_pointer(scene, mut window, mut app, input, event.t_ns) { return }
+    }
+    route_input(mut scene, mut app, input, (event.mods & ui.MOD_REPEAT) != 0)
+}
+
+priv fn native_pointer(scene: ui.Scene<Message>, mut window: raktar_shell.MainWindow, mut app: Desktop,
+    event: ui.Input, now: u64) -> bool needs { raktar_shell.ShellHost } {
+    let hit = raktar_shell.Hit.Content
+    let count = 1u32
+    if event is .Down { x, y } {
+        let control = scene.pick(.Control, x, y).is_some()
+        hit = window.chrome.hit(app.width.to_i32(), app.height.to_i32(), x.to_i32(), y.to_i32(), control)
+        if app.press is .Some((time, left, top)) && now.saturating_sub(time) <= DOUBLE_CLICK_NS &&
+            std.f32.abs(x - left) <= CLICK_DISTANCE && std.f32.abs(y - top) <= CLICK_DISTANCE {
+            count = 2
+        }
+        app.press = .Some((now, x, y))
+    }
+    let handled = app.window_result(try window.pointer(event, hit, count))
+    handled && !(event is .Cancel)
+}
+
+priv fn Desktop.window_result(mut app: Desktop, result: Result<raktar_shell.WindowResult, raktar_shell.WindowError>) -> bool {
+    match result {
+        .Ok(.Applied) => true, .Ok(.Ignored) => false,
+        .Ok(.CloseRequested) => {
+            app.closing = true
+            true
+        },
+        .Err(.Unsupported) => false,
+        .Err(_) => {
+            app.warn("Could not change the window.")
+            false
+        },
+    }
+}

@@ -1,0 +1,155 @@
+namespace raktar_app
+
+test "the hidden window can paint a migration before readiness" {
+    let app = Desktop.new("first", 100)
+    assert app.screen() is .Startup
+    assert (try app.boot.created()) is .Err(.Order)
+    app.shell_event(.Launched)
+    app.boot.created()?
+    app.progress = .{ active: true, number: 2, total: 4, long_step: true }
+    app.shell_event(.Migration)
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut app)
+    assert scene.rect_of(ui.key("desktop").child("boot")).is_some()
+    assert app.boot.can_paint() && app.boot.presented()
+    assert !app.boot.presented()
+    assert app.screen() is .Startup
+    app.shell_event(.Ready { version: 1 })
+    assert app.boot.ready && app.screen() is .Landing
+}
+
+test "the welcome gate owns the full frame and ignores the sidebar shortcut" {
+    let app = fixture(false)
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut app)
+    assert scene.rect_of(landing_root().child("main").child("welcome")).is_some()
+    assert !app.side.available && !app.settings.blocks_background()
+    key(mut scene, mut app, "Primary+B")
+    assert app.side.frame.inline_open && app.outgoing.is_empty()
+}
+
+test "empty home opens its project dialog and Escape returns to the add control" {
+    let app = fixture()
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut app)
+    let add = landing_root().child("main").child("home").child("add")
+    assert scene.rect_of(add).is_some()
+    input(mut scene, mut app, .Activate { id: add })
+    assert app.page.project_active(landing_root())
+    input(mut scene, mut app, .Key { key: .Escape })
+    assert !app.page.project_active(landing_root()) && scene.focused() == add
+}
+
+test "an unknown route returns home by replacing only the top entry" {
+    let app = fixture()
+    app.dispatch(.Navigate { route: .Unknown("missing"), change: .Push })
+    app.reconcile()
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut app)
+    let back = landing_root().child("main").child("unknown").child("return")
+    assert scene.rect_of(back).is_some()
+    input(mut scene, mut app, .Activate { id: back })
+    assert app.page.history.current() == .Home
+    assert app.page.history.snapshot().entries.len() == 2
+}
+
+test "a new project opens one draft and replaces home" {
+    let app = fixture()
+    app.page.catalogs[0].projects = [std.json.decode(TEST_PROJECT)?]
+    app.reconcile()
+    app.reconcile()
+    assert app.page.history.current() is .Draft(_)
+    assert app.page.history.snapshot().entries.len() == 1
+    assert app.editor.book.drafts.len() == 1
+    assert app.editor.book.drafts[0].project.environment_id == "local"
+    assert app.editor.route == app.page.history.current()
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut app)
+    assert scene.rect_of(editor_id(app)).is_some()
+}
+
+test "a missing draft cannot keep an empty editor on screen" {
+    let app = fixture()
+    app.dispatch(.Navigate { route: .Draft("missing"), change: .Push })
+    app.reconcile()
+    assert app.page.history.current() == .Home
+    assert app.editor.route == .Home
+}
+
+test "a missing thread waits for live evidence before it returns home" {
+    let app = fixture()
+    app.page.catalogs[0].live = false
+    app.dispatch(.Navigate { route: thread_key().route(), change: .Push })
+    app.reconcile()
+    assert app.screen() is .Waiting
+    app.page.catalogs[0].live = true
+    app.reconcile()
+    assert app.page.history.current() == .Home
+    assert app.page.history.snapshot().entries.len() == 2
+}
+
+test "the same thread id on another machine cannot reveal local text" {
+    let app = fixture()
+    open_thread(mut app)?
+    assert app.title() == "Harbor / Repair gate"
+    app.entries_ready = false
+    app.dispatch(.Navigate { route: thread_key("away").route(), change: .Push })
+    app.reconcile()
+    assert app.screen() is .Waiting && app.thread.is_none()
+    app.entries_ready = true
+    app.reconcile()
+    assert app.screen() is .Unavailable
+    assert app.page.history.current() == thread_key("away").route()
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut app)
+    input(mut scene, mut app, .Activate { id: work_root().child("missing").child("environments") })
+    assert app.settings.slot() == .Some(.Environments)
+}
+
+test "a loaded thread composes the work panel and the editor under its own key" {
+    let app = fixture()
+    open_thread(mut app)?
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut app)
+    assert app.screen() is .Thread
+    assert scene.rect_of(panel_root()).is_some()
+    assert scene.rect_of(editor_id(app)).is_some()
+    assert scene.rect_of(timeline_root()).is_some()
+    assert scene.rect_of(landing_root()).is_none()
+    assert scene.a11y_count() > 0
+}
+
+test "a thread load error replaces the conversation and leaves navigation available" {
+    let app = fixture()
+    open_thread(mut app)?
+    app.thread_failure = .Some("Could not load the conversation.")
+    app.reconcile()
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut app)
+    assert app.screen() is .Failed(_)
+    assert scene.rect_of(panel_root()).is_none()
+    assert app.side.available
+}
+
+test "settings return to the same visit and preserve the selected thread" {
+    let app = fixture()
+    open_thread(mut app)?
+    let visit = app.page.history.visit()
+    app.dispatch(.OpenSettings { page: .Basic })
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut app)
+    assert app.settings.blocks_background()
+    assert scene.rect_of(settings_root()).is_some()
+    input(mut scene, mut app, .Key { key: .Escape })
+    assert !app.settings.blocks_background()
+    assert app.page.history.visit() == visit && app.page.history.current() == thread_key().route()
+}

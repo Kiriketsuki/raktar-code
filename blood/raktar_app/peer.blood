@@ -1,0 +1,100 @@
+namespace raktar_app
+
+priv linear struct Peer {
+    client: raktar_client.Client,
+    link: Link,
+    change: Option<Work> = .None,
+}
+
+priv struct Link {
+    id: str,
+    local: bool,
+    local_pin: bool = false,
+    entry: Option<raktar_device.EnvironmentEntry>,
+    previous: Option<Stamp> = .None,
+    profile: Option<raktar_client.Environment> = .None,
+    thread: str = "",
+    access: bool = false,
+    queued: Vec<Work> = [],
+    waiting: Vec<CallTicket> = [],
+    refreshing: bool = false,
+}
+
+priv fn new_peer(move supervisor: raktar_client.Supervisor, entry: Option<raktar_device.EnvironmentEntry>) -> Peer
+    needs { WorkerHost, raktar_device.WorkerStorage } fails { raktar_client.Failure } {
+    supervisor.streams.watch(.Catalog, raktar_client.current_time().ms)?
+    let client = raktar_client.Client.new(move supervisor)?
+    let id = if entry is .Some(item) { item.environment_id.clone() } else { "" }
+    Peer { client: move client, link: Link { id, local: entry.is_none(), entry: entry.clone() } }
+}
+
+priv fn Peer.process(mut peer: Peer, store: raktar_device.DeviceStore, pulse: Pulse, mut batch: Batch)
+    needs { WorkerHost, raktar_device.SecureBackend } {
+    peer.collect_change(store, mut batch)
+    if batch.removed.contains(peer.link.id) { return }
+    let now = raktar_client.current_time()
+    peer.client.access().with_mutex { mut driver =>
+        peer.link.step(mut driver.supervisor, pulse, mut batch, now)
+    }
+    if (try peer.client.pump()).is_err() { batch.errors.push("The environment client stopped.") }
+}
+
+priv fn Link.step(mut link: Link, mut client: raktar_client.Supervisor, pulse: Pulse,
+    mut batch: Batch, now: raktar_client.Time) {
+    if link.local && pulse.login is .Some(login) {
+        link.refreshing = false
+        match login {
+            .Ended => client.process_ended(),
+            .Ready(session) => {
+                if (try client.ready(session.port, session.token.expose())) is .Err(_) {
+                    batch.errors.push("The local server did not accept the session.")
+                }
+            },
+        }
+    }
+    if client.environment_id() is .Some(id) { link.id = id.clone() }
+    if link.local && client.state == .Reconnecting && !link.refreshing {
+        batch.refresh_session = true
+        link.refreshing = true
+    }
+    if client.state == .Connected { link.refreshing = false }
+    if (try link.subscribe(mut client.streams, pulse, now.ms)) is .Err(_) {
+        batch.errors.push("Could not subscribe to this view.")
+    }
+    link.calls(mut client, mut batch, now)
+    if link.id.is_empty() { return }
+    let mark = stamp(link, client)
+    if link.previous == .Some(mark.clone()) && same_profile(link.profile, client.streams.environment) { return }
+    link.profile = client.streams.environment.clone()
+    batch.catalog.push(snapshot(link, client, mark))
+    link.previous = .Some(move mark)
+}
+
+priv fn Link.subscribe(mut link: Link, mut streams: raktar_client.Streams, pulse: Pulse, now: u64)
+    fails { raktar_client.Failure } {
+    let desired = if pulse.thread is .Some(key) && key.environment_id == link.id { key.thread_id.clone() } else { "" }
+    if desired != link.thread {
+        if !link.thread.is_empty() {
+            streams.release(.Thread(link.thread.clone()), now)?
+            link.thread = ""
+        }
+        if !desired.is_empty() {
+            streams.watch(.Thread(desired.clone()), now)?
+            link.thread = desired
+        }
+    }
+    let access = !pulse.access.is_empty() && pulse.access == link.id
+    if access != link.access {
+        if access { streams.watch(.Access, now)? } else { streams.release(.Access, now)? }
+        link.access = access
+    }
+}
+
+priv fn Link.resubscribe(mut link: Link, mut streams: raktar_client.Streams, id: str, now: u64) -> bool {
+    if id != link.thread || id.is_empty() { return false }
+    if (try streams.release(.Thread(id.clone()), now)).is_err() { return false }
+    link.thread = ""
+    if (try streams.watch(.Thread(id.clone()), now)).is_err() { return false }
+    link.thread = id.clone()
+    true
+}

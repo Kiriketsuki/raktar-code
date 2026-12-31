@@ -1,0 +1,72 @@
+namespace raktar_app
+
+priv struct DeviceSnapshot {
+    placement: raktar_device.PlacementResult,
+    preferences: raktar_view.Preferences = raktar_view.Preferences {},
+    sidebar: raktar_device.SavedSidebarState,
+    done: bool = false,
+    welcome_failed: bool = false,
+    settings_failed: bool = false,
+    preferred: Option<raktar_view.AddressKind> = .None,
+    choice: Option<raktar_view.ModelChoice> = .None,
+}
+
+priv fn read_device(store: raktar_device.DeviceStore) -> DeviceSnapshot needs { std.sys.Fs } {
+    let saved = DeviceSnapshot { placement: store.load_placement(), sidebar: store.load_sidebar() }
+    match try store.load_preferences() {
+        .Ok(prefs) => saved.preferences = view_preferences(prefs),
+        .Err(_) => saved.settings_failed = true,
+    }
+    match try store.load_welcome() {
+        .Ok(welcome) => saved.done = welcome.welcome_completed,
+        .Err(_) => saved.welcome_failed = true,
+    }
+    match try store.load_default_link() {
+        .Ok(link) => {
+            if link.address is .Some(kind) {
+                saved.preferred = .Some(match kind {
+                    .Loopback => .Loopback, .LocalNetwork => .LocalNetwork, .Tailnet => .Tailnet,
+                })
+            }
+        },
+        .Err(_) => saved.settings_failed = true,
+    }
+    match try store.load_last_choice() {
+        .Ok(.Some(row)) => saved.choice = .Some(.{ provider_id: row.configured_provider.clone(), model_id: row.model.clone() }),
+        .Ok(.None) => (),
+        .Err(_) => saved.settings_failed = true,
+    }
+    saved
+}
+
+priv fn Desktop.restore(mut app: Desktop, state: DeviceSnapshot) {
+    app.saved = state.placement
+    app.settings.preferences = state.preferences
+    app.settings.observe(app.servers)
+    app.side.frame.inline_open = state.sidebar.is_open()
+    app.order = []
+    for row in state.sidebar.project_order {
+        app.order.push(.{ environment_id: row.environment_id.clone(), project_id: row.project_id.clone() })
+    }
+    app.access_data.exposure.preferred = state.preferred
+    app.editor.book.last_choice = state.choice.clone()
+    app.page.input.done = state.done
+    app.page.input.settings = if state.welcome_failed { .Failed } else { .Loaded(app.now) }
+    if state.settings_failed { app.warn("Could not read all device preferences.") }
+    app.device_ready = true
+}
+
+priv fn Desktop.load_book(mut app: Desktop, records: raktar_device.DraftBook) {
+    let book = app.editor.book.clone()
+    for item in records.drafts { book.drafts.push(view_draft(item)) }
+    for item in records.unsent {
+        let key = raktar_view.ThreadKey { environment_id: item.environment_id.clone(), thread_id: item.thread_id.clone() }
+        if item.message_id is .Some(id) {
+            app.unsent.push(.{ key, message_id: id.clone(), text: item.text.clone() })
+        } else { book.texts.push(.{ key, text: item.text.clone() }) }
+    }
+    // Only the initial book is eligible for promotion recovery.
+    if !app.entries_ready { app.editor = raktar_ui_composer.Composer.new(book) }
+    else { app.editor.book = move book }
+    app.page.drafts = app.editor.book.drafts.clone()
+}

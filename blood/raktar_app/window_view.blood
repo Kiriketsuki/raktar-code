@@ -1,0 +1,127 @@
+namespace raktar_app
+
+priv fn root() -> ui.Id { ui.key("desktop") }
+priv fn side_root() -> ui.Id { root().child("body").child("frame") }
+priv fn work_root() -> ui.Id { side_root().child("body").child("layout").child("work").child("view") }
+priv fn landing_root() -> ui.Id { work_root().child("landing") }
+priv fn panel_root() -> ui.Id { work_root().child("files") }
+priv fn chat_root() -> ui.Id { panel_root().child("frame").child("conversation") }
+priv fn settings_root() -> ui.Id { root().child("preferences").child("settings") }
+priv fn access_root() -> ui.Id { root().child("slot").child("access") }
+priv fn notices_root() -> ui.Id { root().child("notices") }
+priv fn editor_root(app: Desktop) -> ui.Id {
+    if app.key().is_some() { chat_root().child("composer") } else { work_root().child("draft").child("composer") }
+}
+priv fn editor_id(app: Desktop) -> ui.Id { raktar_ui_composer.composer_field(editor_root(app)) }
+priv fn history_root() -> ui.Id { chat_root().child("composer").child("body").child("history") }
+priv fn timeline_root() -> ui.Id { history_root().child("timeline") }
+priv fn requests_root() -> ui.Id {
+    timeline_root().child("surface").child("history").child("viewport").child("content").child("margin").child("column")
+}
+priv fn operation_areas(app: Desktop) -> raktar_ui_operations.OperationAreas {
+    raktar_ui_operations.OperationAreas {
+        banners: history_root().child("banners"), tail: history_root().child("tail"),
+        main: root().child("action").child("main"), composer: editor_id(app),
+    }
+}
+
+priv fn draw(app: Desktop, mut v: ui.View<Message>) {
+    let p = app.settings.palette()
+    let style = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.canvas)) })
+    v.stack("desktop", ui.Box { h: .Fill, style }) { mut v =>
+        if app.screen() is .Startup {
+            let migration: Option<raktar_ui_welcome.Migration> = if app.progress.active {
+                .Some(.{ step: app.progress.number, total: app.progress.total, long_step: app.progress.long_step,
+                    elapsed_ms: app.progress.elapsed_ms(app.ticks) })
+            } else { .None }
+            raktar_ui_welcome.boot(mut v, "boot", p, migration)
+        } else {
+            raktar_ui_base.modal_background(mut v, "body", app.settings.blocks_background(), |mut v| {
+                raktar_ui_sidebar.sidebar(mut v, "frame", app.side, p, side_message, |mut v| {
+                    v.stack("view", ui.Box.fill()) { mut v => content(mut v, app, p) }
+                })
+            })
+            operation_action(mut v, app, p)
+            preferences(mut v, app, p)
+        }
+        raktar_ui_base.notice_stack(mut v, "notices", app.notices, [], app.selection, p, BAR_HEIGHT,
+            |move event| .Notice(move event))
+        captions(mut v, app.chrome, p)
+    }
+}
+
+priv fn content(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette) {
+    match app.screen() {
+        .Startup => (),
+        .Landing | .Draft => {
+            if app.screen() is .Draft {
+                let active = app.page.project_active(landing_root())
+                raktar_ui_base.modal_background(mut v, "draft", active, |mut v| {
+                    let space = app.space(v.width(), v.height(), false)
+                    raktar_ui_composer.composer(mut v, "composer", app.editor, space, p, editor_message, |mut _v| {})
+                })
+            }
+            raktar_ui_welcome.landing(mut v, "landing", app.page, p,
+                |move event| .Landing(move event), |request| .Landing(.Scroll(request)))
+        },
+        .Thread => conversation(mut v, app, p),
+        .Waiting => status(mut v, "Loading conversation", p, false),
+        .Unavailable => status(mut v, "No connection", p, true),
+        .Failed(reason) => status(mut v, reason, p, false),
+    }
+}
+
+priv fn status(mut v: ui.View<Message>, text: str, p: raktar_ui_base.Palette, link: bool) {
+    let box = ui.Box { h: .Fill, align: .Center, justify: .Center, gap: raktar_ui_base.SPACE_MEDIUM }
+    v.col("missing", box) { mut v =>
+        let style = v.style(ui.Style { font: raktar_ui_base.font(.Heading), color: .Some(raktar_ui_base.color(p.text)) })
+        v.text_box("message", text, .Hug, .Hug, style)
+        if link { raktar_ui_base.button(mut v, "environments", "Environments", p, .Environments) }
+    }
+}
+
+priv fn slot(mut v: ui.View<Message>, rect: ui.Rect) -> ui.Box {
+    let style = v.style(ui.Style { overlay: true, blocks_input: false })
+    let pad = ui.Insets { left: rect.x, top: rect.y,
+        right: ui.nonneg_f32(v.width() - rect.x - rect.w), bottom: ui.nonneg_f32(v.height() - rect.y - rect.h) }
+    ui.Box { h: .Fill, pad, style }
+}
+
+priv fn preferences(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette) {
+    let active = app.settings.slot().is_some() && !app.settings.confirming()
+    raktar_ui_base.modal_background(mut v, "preferences", active && app.access.modal(), |mut v| {
+        raktar_ui_settings.settings(mut v, "settings", app.settings,
+            |move event| .Settings(move event), |request| .Settings(.Scroll(request)))
+    })
+    if !active || app.page_rect.w <= 0.0 { return }
+    let area = slot(mut v, app.page_rect)
+    v.col("slot", area) { mut v =>
+        raktar_ui_access.access_page(mut v, "access", app.access, app.page_rect.w, p, access_message)
+    }
+}
+
+priv fn captions(mut v: ui.View<Message>, chrome: raktar_shell.Chrome, p: raktar_ui_base.Palette) {
+    let controls = chrome.controls(v.width().to_i32())
+    if controls.is_empty() { return }
+    let style = v.style(ui.Style { overlay: true, blocks_input: false })
+    let pad = ui.Insets { left: controls[0].x.to_f32() }
+    v.row("caption", ui.Box { style, pad, h: .Fixed(raktar_shell.TITLE_HEIGHT.to_f32()) }) { mut v =>
+        for button in controls { caption_button(mut v, button, p) }
+    }
+}
+
+priv fn caption_button(mut v: ui.View<Message>, item: raktar_shell.CaptionButton, p: raktar_ui_base.Palette) {
+    let (label, glyph) = match item.symbol {
+        .Minimize => ("Minimize", "−"), .Maximize => ("Maximize", "□"),
+        .Restore => ("Restore", "▣"), .Close => ("Close", "×"),
+    }
+    v.stack(label, ui.Box.fixed(item.width.to_f32(), item.height.to_f32())) { mut v =>
+        let style = v.style(ui.Style { color: .Some(ui.Color.clear()), focus_for: v.scope_id().child("button"),
+            bg: .Some(raktar_ui_base.color(p.canvas)), pad: ui.Insets.zero() })
+        v.button_box("button", label, .Fill, .Fill, style, .Caption(item.action))
+        let font = ui.Font.aligned(raktar_ui_base.font(.Heading).effective_pt(), ui.FACE_MEDIUM, .Center)
+        let ink = v.style(ui.Style { font, color: .Some(raktar_ui_base.color(p.text)) })
+        v.text_box("glyph", glyph, .Fill, .Fill, ink)
+        v.decorative()
+    }
+}

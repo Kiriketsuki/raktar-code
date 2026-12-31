@@ -1,0 +1,141 @@
+namespace raktar_app
+
+priv const MAILBOX: u32 = 1
+
+priv struct Work {
+    key: raktar_shell.EventKey,
+    environment: str,
+    command_id: str,
+    intent: raktar_view.ViewIntent,
+}
+
+priv struct Pulse {
+    login: Option<Login>,
+    thread: Option<raktar_view.ThreadKey>,
+    access: str,
+    jobs: Vec<Work> = [],
+}
+
+priv struct Completion { key: raktar_shell.EventKey, result: Answer }
+
+priv struct Batch {
+    device: Option<DeviceSnapshot> = .None,
+    books: Vec<raktar_device.DraftBook> = [],
+    ready: bool = false,
+    secure: bool = false,
+    catalog: Vec<Snapshot> = [],
+    removed: Vec<str> = [],
+    results: Vec<Completion> = [],
+    errors: Vec<str> = [],
+    refresh_session: bool = false,
+}
+
+priv linear struct Turn {
+    pulse: Pulse,
+    reply: raktar_shell.Delivery<Batch>,
+}
+
+priv linear struct Background {
+    store: raktar_device.DeviceStore,
+    remotes: bool,
+    input: std.sync.Channel<Turn>,
+}
+
+priv linear struct Bridge {
+    requests: std.sync.Sink<Turn>,
+    inbox: raktar_shell.Inbox<Batch>,
+    worker: std.sys.Thread<bool>,
+    waiting: Option<raktar_shell.EventKey> = .None,
+    serial: u64 = 0,
+}
+
+priv fn start_bridge(store: raktar_device.DeviceStore, remotes: bool = false) -> Bridge
+    needs { raktar_shell.ShellHost } fails { raktar_shell.ShellError } {
+    let inbox = raktar_shell.new_inbox<Batch>(MAILBOX)?
+    errdefer inbox.close()
+    let input = std.sync.Channel.new<Turn>(MAILBOX.to_u64())
+    let requests = input.sink()
+    errdefer requests.release()
+    let task = Background { store: store.clone(), remotes, input: move input }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_bridge) {
+        .Ok(worker) => Bridge { requests: move requests, inbox: move inbox, worker: move worker },
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            release_background(move arg)
+            fail .Launch
+        },
+    }
+}
+
+priv fn release_background(move task: Background) {
+    let Background { input, .. } = move task
+    input.close_drain(|move turn: Turn| { release_turn(move turn) })
+}
+
+priv fn release_turn(move turn: Turn) {
+    let Turn { reply, .. } = move turn
+    reply.release()
+}
+
+priv fn Bridge.submit(mut bridge: Bridge, mut app: Desktop) -> bool {
+    if bridge.waiting.is_some() { return true }
+    bridge.serial += 1
+    let key = raktar_shell.EventKey { environment: 0, generation: app.connection, request: bridge.serial }
+    let .Ok(reply) = try bridge.inbox.reserve(key) else { return false }
+    let ticket = reply.ticket
+    let selected = if app.settings.slot() == .Some(.Access) { app.access.selected() } else { "" }
+    let pulse = Pulse { login: app.login.clone(), thread: app.key(), access: selected }
+    for job in app.outgoing {
+        pulse.jobs.push(Work { key: job.key, environment: job.environment.clone(),
+            command_id: job.command_id.clone(), intent: job.intent.clone() })
+    }
+    match bridge.requests.try_send(Turn { pulse: move pulse, reply: move reply }) {
+        .Ok(_) => {
+            bridge.waiting = .Some(key)
+            app.outgoing = []
+            app.login = .None
+            true
+        },
+        .Err(.Full(turn)) | .Err(.Closed(turn)) => {
+            release_turn(move turn)
+            let _ = bridge.inbox.cancel(ticket)
+            false
+        },
+    }
+}
+
+priv fn Bridge.receive(mut bridge: Bridge, mut app: Desktop) {
+    let wanted = bridge.waiting
+    let delivered = bridge.inbox.drain(|key| wanted == .Some(key), MAILBOX)
+    for batch in move delivered {
+        bridge.waiting = .None
+        app.apply_batch(move batch.value, batch.key.generation)
+    }
+}
+
+priv fn Bridge.close(move bridge: Bridge) -> bool {
+    let Bridge { requests, inbox, worker, .. } = move bridge
+    requests.close()
+    requests.release()
+    // One response slot stays open until the last accepted device write finishes.
+    let ok = worker.join()
+    inbox.close()
+    ok
+}
+
+priv fn Desktop.apply_batch(mut app: Desktop, move next: Batch, generation: u64) {
+    let changed = next.device.is_some() || !next.books.is_empty() || !next.catalog.is_empty() ||
+        !next.results.is_empty() || !next.removed.is_empty() || !next.errors.is_empty()
+    if next.device is .Some(saved) { app.restore(saved) }
+    for records in next.books { app.load_book(records) }
+    app.access_data.secure_storage = next.secure
+    for id in next.removed { app.remove_environment(id) }
+    for snapshot in next.catalog {
+        if generation != app.connection && snapshot.machine.local { continue }
+        app.observe(snapshot)
+    }
+    if next.ready { app.entries_ready = true }
+    if next.refresh_session && generation == app.connection { app.refresh_session = true }
+    for completion in next.results { let _ = app.complete(completion.key, completion.result) }
+    for reason in next.errors { app.warn(reason) }
+    if changed { app.reconcile() }
+}

@@ -1,0 +1,56 @@
+namespace raktar_app
+
+priv fn Desktop.space(app: Desktop, width: f32, height: f32, thread: bool) -> raktar_ui_composer.Space {
+    let sidebar = app.side.frame.layout(width.to_u64(), app.side.available)
+    let left = if sidebar is .Inline { open: true, width: w } { w } else { 0u64 }
+    let dock = if thread && !app.panel_overlay { app.panel_width } else { 0u64 }
+    let top = if app.side.available { BAR_HEIGHT } else { 0.0 }
+    let header = if thread { BAR_HEIGHT } else { 0.0 }
+    raktar_ui_composer.Space {
+        width: width.to_u64().saturating_sub(left + dock), height: ui.nonneg_f32(height - top - header).to_u64(),
+        window_width: width.to_u64(), window_height: height.to_u64(),
+    }
+}
+
+priv fn conversation(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette) {
+    let space = app.space(v.width(), v.height(), true)
+    let width = raktar_view.timeline_layout(space.window_width, space.width).width.to_f32()
+    raktar_ui_files.work_panel(mut v, "files", app.files, .{ top_bar: 0.0 }, p, files_message, |mut v| {
+        raktar_ui_operations.status_header(mut v, "status", app.operations, width, p)
+    }, |mut v| {
+        if app.operations.edit.is_some() {
+            let editing = app.editor.clone()
+            editing.area = app.queue_area.clone()
+            editing.face.action = .Disabled
+            thread_editor(mut v, app, editing, space, width, p)
+        } else { thread_editor(mut v, app, app.editor, space, width, p) }
+    })
+}
+
+priv fn thread_editor(mut v: ui.View<Message>, app: Desktop, editor: raktar_ui_composer.Composer,
+    space: raktar_ui_composer.Space, width: f32, p: raktar_ui_base.Palette) {
+    raktar_ui_composer.composer(mut v, "composer", editor, space, p, editor_message, |mut v| {
+        raktar_ui_operations.operation_banners(mut v, "banners", app.operations, width, space.height.to_f32(), p,
+            operation_message)
+        raktar_ui_timeline.timeline_with_requests(mut v, "timeline", app.timeline, width, p, timeline_message,
+            |mut v, id, room| {
+                for row in app.approvals.rows {
+                    if row.id == id {
+                        raktar_ui_requests.request_row(mut v, row, room, p, approval_message)
+                        break
+                    }
+                }
+            })
+        raktar_ui_operations.timeline_end(mut v, "tail", app.operations, width, p, operation_message)
+        raktar_ui_requests.composer_warning(mut v, "warning", app.approvals, p)
+    })
+}
+
+priv fn operation_action(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette) {
+    if !(app.screen() is .Thread) || app.operations.main_action() == .Composer || app.action_rect.w <= 0.0 { return }
+    if app.settings.blocks_background() || app.side.frame.overlay_open || app.panel_overlay || app.shortcuts().popup { return }
+    let bounds = slot(mut v, app.action_rect)
+    v.col("action", bounds) { mut v =>
+        raktar_ui_operations.operation_button(mut v, "main", app.operations, p, operation_message)
+    }
+}

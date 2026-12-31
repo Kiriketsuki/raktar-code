@@ -1,0 +1,95 @@
+namespace raktar_app
+
+priv enum Login { Ready(raktar_shell.LocalSession), Ended }
+
+priv struct Control {
+    serial: u64 = 0,
+    pending: Option<raktar_shell.EventKey> = .None,
+    request: raktar_shell.ServerRequest = .Launch,
+    launched: bool = false,
+    fatal: Option<raktar_shell.StartupReason> = .None,
+    exposure: u64 = 0,
+}
+
+priv fn Control.submit(mut control: Control, mut worker: raktar_shell.ServerWorker, request: raktar_shell.ServerRequest)
+    fails { raktar_shell.ShellError } {
+    control.serial += 1
+    let key = raktar_shell.EventKey { environment: 0, generation: 1, request: control.serial }
+    let _ = worker.submit(key, request)?
+    control.pending = .Some(key)
+    control.request = request
+}
+
+priv fn Control.launch(mut control: Control, mut worker: raktar_shell.ServerWorker) fails { raktar_shell.ShellError } {
+    control.submit(mut worker, .Launch)?
+}
+
+priv fn Control.quit(mut control: Control, mut worker: raktar_shell.ServerWorker) fails { raktar_shell.ShellError } {
+    control.submit(mut worker, .Quit)?
+}
+
+priv fn Control.poll(mut control: Control, mut worker: raktar_shell.ServerWorker, mut app: Desktop)
+    fails { raktar_shell.ShellError } {
+    let wanted = control.pending
+    let replies = worker.drain(|key| wanted == .Some(key), 1)
+    for reply in move replies {
+        control.pending = .None
+        match move reply.value {
+            .Ok(result) => control.apply(mut app, result),
+            .Err(error) => {
+                if control.request is .Save(_) { app.warn("Could not save the window position.") }
+                else if control.request is .Select { .. } { app.access_reply(control.exposure, .Failed(.Rejected)) }
+                else { fail error }
+            },
+        }
+    }
+    if control.pending.is_some() || app.closing { return }
+    if app.exposure is .Some((ticket, request)) {
+        control.submit(mut worker, request)?
+        control.exposure = ticket
+        app.exposure = .None
+    } else if app.refresh_session && app.boot.ready {
+        control.submit(mut worker, .Session)?
+        app.refresh_session = false
+    } else if app.placement is .Some(placement) && !(control.request is .Save(_)) {
+        control.submit(mut worker, .Save(placement))?
+        app.placement = .None
+    } else { control.submit(mut worker, .Advance)? }
+}
+
+priv fn Control.apply(mut control: Control, mut app: Desktop, result: raktar_shell.ServerUpdate) {
+    if control.request is .Save(written) { app.written = .Some(written) }
+    if control.request is .Select { .. } { app.access_reply(control.exposure, .Done) }
+    if result.event is .Launched { control.launched = true }
+    app.shell_event(result.event)
+    app.progress = result.progress
+    if result.session is .Some(session) && session.host == "127.0.0.1" {
+        app.login = .Some(.Ready(session.clone()))
+        app.access_data.exposure.running = .Some(.Loopback)
+        app.access_data.host = true
+    }
+    match result.notice {
+        .None => (),
+        .KeepWaiting(message) => app.notice(.{ id: "startup", message: message.clone(), persistent: true }),
+        .Quit(reason) => {
+            control.fatal = .Some(reason.clone())
+            app.closing = true
+        },
+    }
+    if !(result.event is .None) { app.reconcile() }
+}
+
+priv fn Desktop.change_exposure(mut app: Desktop, owner: Owner, mode: raktar_view.ExposureMode) {
+    let .Access(ticket) = owner else { return }
+    if !app.access_data.host || app.exposure.is_some() {
+        app.access_reply(ticket, .Failed(.Denied))
+        return
+    }
+    // The server enforces the launch policy even after local confirmation.
+    let request: raktar_shell.ServerRequest = if mode == .Network {
+        .Select { mode: .Network, request: .LocalConfirmed }
+    } else { .Select { mode: .Loopback, request: .LocalConfirmed } }
+    app.exposure = .Some((ticket, request))
+}
+
+priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / NS_PER_MS.to_i64() }

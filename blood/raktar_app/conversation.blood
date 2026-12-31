@@ -1,0 +1,126 @@
+namespace raktar_app
+
+priv fn Desktop.editor_event(mut app: Desktop, move event: raktar_ui_composer.ComposerEvent) {
+    if app.operations.edit.is_some() && app.screen() is .Thread {
+        if event is .Edit { input, spec, .. } {
+            if app.operations.edit is .Some(edit) && (edit.sending || edit.gone) { return }
+            let action = app.queue_area.input(input, spec)
+            match action {
+                .Changed => app.change_queue(app.queue_id),
+                .Submit => app.operation_event(app.operations.update_button()),
+                .Handled => (),
+                _ => app.clipboard.push(.Queue { id: app.queue_id, action: move action }),
+            }
+        }
+        if event is .Activate { control: .Primary, .. } { app.operation_event(app.operations.update_button()) }
+        return
+    }
+    if event is .Activate { revision, control: .Primary } && revision == app.editor.revision &&
+        app.screen() is .Thread && app.operations.main_action() != .Composer {
+        if app.operations.main_action() == .Stop { app.operation_event(app.operations.stop_button()) }
+        return
+    }
+    let source = app.composer_source()
+    let effects = app.editor.handle(source, move event)
+    app.compose(move effects)
+}
+
+priv fn Desktop.change_queue(mut app: Desktop, id: u64) {
+    let .Some(thread) = app.thread else { return }
+    let src = app.operation_source(thread)
+    if !app.operations.change(src, id, app.queue_area.value()) { app.queue_id = 0 }
+}
+
+priv fn Desktop.sync_queue(mut app: Desktop, source: raktar_ui_operations.OperationSource) {
+    if app.operations.edit.is_some() {
+        if app.queue_id != app.operations.edit_id() || app.queue_area.value() != app.operations.composer(source) {
+            app.queue_id = app.operations.edit_id()
+            app.queue_area = raktar_ui_base.TextArea.new(app.operations.composer(source))
+        }
+    } else if app.queue_id != 0 {
+        app.queue_id = 0
+        app.queue_area = raktar_ui_base.TextArea.new("")
+    }
+    if app.operations.take_recovery() is .Some(recovery) {
+        if recovery.text is .Some(text) {
+            let change = raktar_view.DeviceChange.SaveThreadText(.{ key: recovery.thread.clone(), text: text.clone() })
+            app.apply_book(change)
+            if app.key() != .Some(recovery.thread.clone()) { app.dispatch(.Persist(change)) }
+        }
+        app.notice(recovery.notice)
+    }
+}
+
+priv fn Desktop.operation_event(mut app: Desktop, move event: raktar_ui_operations.OperationEvent) {
+    let .Some(thread) = app.thread else { return }
+    let source = app.operation_source(thread)
+    let effect = app.operations.handle(source, move event)
+    app.operation_effect(source, move effect)
+}
+
+priv fn Desktop.visit(mut app: Desktop) {
+    if !(app.screen() is .Thread) { return }
+    let .Some(thread) = app.thread else { return }
+    let source = app.operation_source(thread)
+    let effect = app.operations.visit(source)
+    app.operation_effect(source, move effect)
+}
+
+priv fn Desktop.operation_effect(mut app: Desktop, source: raktar_ui_operations.OperationSource,
+    move effect: Option<raktar_ui_operations.OperationEffect>) {
+    match move effect {
+        .Some(.Command { ticket, command }) => app.dispatch(.Dispatch(command), .Operation { ticket, source: source.clone() }),
+        .Some(.Intent(intent)) => app.dispatch(intent),
+        .None => (),
+    }
+}
+
+priv fn Desktop.request_event(mut app: Desktop, move event: raktar_ui_requests.RequestEvent) {
+    let .Some(thread) = app.thread else { return }
+    let source = app.request_source(thread)
+    let effect = app.approvals.handle(source, move event)
+    app.request_effect(source, move effect, false)
+}
+
+priv fn Desktop.before_send(mut app: Desktop, ticket: u64, thread: raktar_view.ThreadKey, text: str) {
+    let .Some(current) = app.thread else {
+        app.composer_reply(ticket, .Cancelled)
+        return
+    }
+    let source = app.request_source(current)
+    if source.timeline.key != thread || source.draft != text || app.approval_send.is_some() {
+        app.composer_reply(ticket, .Cancelled)
+        return
+    }
+    app.approval_send = .Some(.{ thread: thread.clone(), text: text.clone(), ticket })
+    let plan = app.approvals.send(source)
+    app.request_effect(source, move plan, true)
+}
+
+priv fn Desktop.request_effect(mut app: Desktop, source: raktar_ui_requests.RequestSource,
+    move effect: Option<raktar_ui_requests.RequestEffect>, sending: bool) {
+    let release = false
+    match move effect {
+        .Some(.Answer { ticket, command }) => {
+            app.dispatch(.Dispatch(command), .Approval { ticket, source: source.clone(), sending })
+            return
+        },
+        .Some(.Intent(intent)) => app.dispatch(intent),
+        .Some(.Send { thread, text }) => {
+            if app.approval_send is .Some(plan) {
+                release = plan.thread == thread && plan.text == text && app.key() == .Some(thread) && app.editor.text() == text
+            }
+        },
+        .None => (),
+    }
+    if sending && std.mem.replace(mut app.approval_send, .None) is .Some(plan) {
+        let reply: raktar_ui_composer.Reply = if release { .Released } else { .Cancelled }
+        app.composer_reply(plan.ticket, reply)
+    }
+}
+
+priv fn Desktop.composer_reply(mut app: Desktop, ticket: u64, reply: raktar_ui_composer.Reply) {
+    let src = app.composer_source()
+    let effects = app.editor.reply(src, ticket, reply)
+    app.compose(move effects)
+}

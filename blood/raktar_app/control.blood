@@ -35,7 +35,7 @@ priv fn apply_server(mut app: Desktop, frame: ServerFrame) {
         if failure is .Some(reason) { access_reply(mut app, ticket, .Failed(reason)) }
         else { access_reply(mut app, ticket, .Done) }
     }
-    app.progress = frame.progress.clone()
+    app.progress = frame.progress
     match frame.notice {
         .None => (),
         .KeepWaiting(message) => notice(mut app, .{ id: "startup", message: message.clone(), persistent: true }),

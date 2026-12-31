@@ -69,14 +69,7 @@ priv fn observe(mut app: Desktop, data: Snapshot) {
         app.page.input.local_live = data.live
         app.access_data.local = data.machine.clone()
     } else { observe_entry(mut app, data) }
-    if data.profile is .Some(profile) {
-        app.profiles = [entry.clone() for entry in app.profiles if entry.environment_id != id]
-        app.profiles.push(profile.choices.clone())
-        if data.machine.local {
-            app.page.provider = profile.provider.clone()
-            if profile.startup.is_some() { app.page.input.startup = profile.startup.clone() }
-        }
-    }
+    if data.profile is .Some(profile) { observe_profile(mut app, data.machine, profile) }
     if data.access is .Some(stream) && app.access.selected() == id {
         if app.access_epoch != data.epoch || app.access_data.stream.environment_id != id {
             app.access_data.generation += 1
@@ -91,6 +84,14 @@ priv fn observe(mut app: Desktop, data: Snapshot) {
         compose(mut app, move effects)
     }
     observe_thread(mut app, data)
+}
+
+priv fn observe_profile(mut app: Desktop, machine: raktar_view.Environment, profile: DisplayProfile) {
+    app.profiles = [entry.clone() for entry in app.profiles if entry.environment_id != machine.environment_id]
+    app.profiles.push(profile.choices.clone())
+    if !machine.local { return }
+    app.page.provider = profile.provider.clone()
+    if profile.startup.is_some() { app.page.input.startup = profile.startup.clone() }
 }
 
 priv fn observe_entry(mut app: Desktop, data: Snapshot) {
@@ -121,6 +122,7 @@ priv fn discard_session(mut app: Desktop, id: str) {
     app.thread = .None
     app.thread_failure = .None
     app.cursor = 0
+    app.changed_at = 0
     app.last_visit = .None
     app.timeline = raktar_ui_timeline.Timeline.new()
     app.approvals = raktar_ui_requests.Requests.new()
@@ -137,6 +139,11 @@ priv fn retired_job(item: Job, id: str) -> bool {
 
 priv fn remove_environment(mut app: Desktop, id: str) {
     discard_session(mut app, id)
+    if app.page.catalogs.any({ row => row.environment.local && row.environment.environment_id == id }) {
+        app.page.provider = raktar_ui_welcome.AgentStatus {}
+        app.page.input.startup = .None
+        app.page.input.local_live = false
+    }
     app.outages = [row.clone() for row in app.outages if row.id != id]
     app.access_data.entries = [e.clone() for e in app.access_data.entries if e.machine.environment_id != id]
     app.servers = [s.clone() for s in app.servers if s.catalog.environment.environment_id != id]

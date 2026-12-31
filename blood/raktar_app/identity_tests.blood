@@ -50,6 +50,9 @@ test "the new local identity drops the old scene and unsent edits without touchi
         edit_message(mut app, "Other", "away")
         app.editor.book.drafts = [move_fixture()]
         app.access_data.stream = .{ environment_id: "local", loaded: true }
+        app.page.provider = .{ found: true, version: .Some("old") }
+        app.page.input.startup = .Some(.{ start_folder: "/retired", project_id: .Some("p") })
+        app.changed_at = 42
         let replacement = Snapshot { machine: .{ environment_id: "new", display_name: "Local", local: true } }
         let generation = app.connection
         apply_batch(mut app, Batch { removed: ["local"], catalog: [replacement], ready: true }, generation)
@@ -57,6 +60,8 @@ test "the new local identity drops the old scene and unsent edits without touchi
         assert current_screen(app) is .Unavailable && scene.rect_of(timeline_root()).is_none()
         assert app.thread.is_none() && app.editor.book.drafts.is_empty() && !app.access_data.stream.loaded
         assert app.page.catalogs.len() == 1 && app.page.catalogs[0].environment.environment_id == "new"
+        assert app.page.input.startup.is_none() && !app.page.provider.found && app.page.provider.version.is_none()
+        assert app.changed_at == 0
         assert app.edits.any({ edit => edit.job.environment == "away" })
         assert !app.edits.any({ edit => edit.job.environment == "local" })
     }

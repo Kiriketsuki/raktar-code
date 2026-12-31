@@ -81,12 +81,13 @@ priv fn unsent(item: raktar_view.ThreadText, id: Option<str>) -> raktar_device.U
     }
 }
 
-priv fn save_device(store: raktar_device.DeviceStore, environment: str, change: raktar_view.DeviceChange)
+priv fn save_device(mut pool: Clients, environment: str, change: raktar_view.DeviceChange)
     needs { raktar_ui_access.Crypto, std.sys.Fs } fails { raktar_device.DeviceError } {
+    let store = pool.store.clone()
     match change {
         .FinishWelcome => store.save_welcome(.{ welcome_completed: true })?,
-        .SaveDraft(draft) => store.save_draft(device_draft(draft))?,
-        .RemoveDraft(id) => store.remove_draft(environment, id)?,
+        .SaveDraft(draft) => save_draft(mut pool, draft)?,
+        .RemoveDraft(id) => delete_draft(mut pool, id, environment)?,
         .SaveThreadText(item) => store.save_unsent(unsent(item, .None))?,
         .SavePendingText { message_id, composer } => store.save_unsent(unsent(composer, .Some(message_id.clone())))?,
         .RemovePendingText { key, message_id } => {

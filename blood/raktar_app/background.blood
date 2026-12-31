@@ -19,6 +19,7 @@ priv linear struct Clients {
     started: bool = false,
     entries_loaded: bool = false,
     loaded: Set<str> = Set.new<str>(),
+    owners: Vec<DraftOwner> = [],
 }
 
 priv fn close_pool(move clients: Clients) {
@@ -124,11 +125,11 @@ priv fn process_pulse(mut pool: Clients, pulse: Pulse, mut batch: Batch)
 priv fn advance_peer(mut pool: Clients, index: u64, pulse: Pulse, mut batch: Batch)
     needs { WorkerHost, raktar_device.SecureBackend } {
     process_peer(mut pool.peers[index], pool.store, pulse, mut batch)
-    let id = pool.peers[index].link.id
+    let id = pool.peers[index].link.id.clone()
     if id.is_empty() || batch.removed.contains(id) { return }
     if !pool.loaded.contains(id) {
         let _ = pool.loaded.insert(id.clone())
-        batch.books.push(pool.store.load_drafts(id))
+        batch.books.push(open_book(mut pool, id))
     }
     if pool.peers[index].link.local { batch.ready = true }
 }

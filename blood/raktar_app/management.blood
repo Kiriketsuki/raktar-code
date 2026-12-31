@@ -4,7 +4,7 @@ priv fn local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Option<Ans
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     match work.intent {
         .Persist(change) => {
-            if (try save_device(pool.store, work.environment, change)).is_err() {
+            if (try save_device(mut pool, work.environment, change)).is_err() {
                 return .Some(.Failed("Could not save the change on this device."))
             }
             .Some(.Done)

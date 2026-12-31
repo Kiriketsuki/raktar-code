@@ -1,0 +1,40 @@
+namespace raktar_app
+
+priv struct DraftOwner { id: str, environment: str }
+
+priv fn remember_draft(mut pool: Clients, id: str, environment: str) {
+    for entry in pool.owners {
+        if entry.id == id && entry.environment == environment { return }
+    }
+    pool.owners.push(.{ id: id.clone(), environment: environment.clone() })
+}
+
+priv fn open_book(mut pool: Clients, id: str) -> raktar_device.DraftBook
+    needs { raktar_ui_access.Crypto, std.sys.Fs } {
+    let book = pool.store.load_drafts(id)
+    for item in book.drafts { remember_draft(mut pool, item.draft_id, id) }
+    book
+}
+
+priv fn remove_copies(mut pool: Clients, id: str, keep: str)
+    needs { raktar_ui_access.Crypto, std.sys.Fs } fails { raktar_device.DeviceError } {
+    for entry in pool.owners {
+        if entry.id == id && entry.environment != keep { pool.store.remove_draft(entry.environment, id)? }
+    }
+    pool.owners = [entry.clone() for entry in pool.owners if entry.id != id || entry.environment == keep]
+}
+
+// Follow the last durable location, even when several moves coalesce before the first save.
+priv fn save_draft(mut pool: Clients, item: raktar_view.Draft)
+    needs { raktar_ui_access.Crypto, std.sys.Fs } fails { raktar_device.DeviceError } {
+    let target = item.project.environment_id
+    pool.store.save_draft(device_draft(item))?
+    remember_draft(mut pool, item.draft_id, target)
+    remove_copies(mut pool, item.draft_id, target)?
+}
+
+priv fn delete_draft(mut pool: Clients, id: str, environment: str)
+    needs { raktar_ui_access.Crypto, std.sys.Fs } fails { raktar_device.DeviceError } {
+    if !environment.is_empty() { remember_draft(mut pool, id, environment) }
+    remove_copies(mut pool, id, "")?
+}

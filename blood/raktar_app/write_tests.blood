@@ -49,7 +49,7 @@ test "quit drains a write in flight and the newest of several hundred edits" {
         for i in 0..(RESPONSE_LIMIT * 2) {
             edit_message(mut app, "Edit $i")
             draft.text = "Draft $i"
-            dispatch(mut app, .Persist(.SaveDraft(draft)))
+            dispatch(mut app, .Persist(.SaveDraft(draft.clone())))
             dispatch(mut app, .Persist(.SidebarOpen(i == 0)))
         }
         let bounded = app.pending.len() == 1 && app.edits.len() == 3 && app.outgoing.is_empty()
@@ -68,7 +68,7 @@ test "a deleted draft cannot reappear when its edit delay expires" {
     let draft = raktar_view.Draft {
         draft_id: "d", project: .{ environment_id: "local", project_id: "p" }, text: "discard", created_at: 1,
     }
-    app.page.drafts = [draft]
+    app.page.drafts = [draft.clone()]
     dispatch(mut app, .Persist(.SaveDraft(draft)))
     dispatch(mut app, .Persist(.RemoveDraft("d")))
     app.ticks = 301 * NS_PER_MS

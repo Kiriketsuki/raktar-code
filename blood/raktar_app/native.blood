@@ -157,7 +157,7 @@ priv fn handle_native(mut scene: ui.Scene<Message>, mut window: raktar_shell.Mai
     }
     if event.kind == ui.engine.EV_FOCUS {
         app.settings.system_appearance = if raktar_shell.system_dark() { .Dark } else { .Light }
-        app.settings.observe(app.servers)
+        observe_servers(mut app)
         activate(mut app)
     }
     let (x, y) = app.pointer ?? (0.0, 0.0)

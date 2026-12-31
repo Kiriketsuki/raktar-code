@@ -47,7 +47,13 @@ priv fn refusal(reason: raktar_client.Failure, access: bool) -> Answer {
 }
 
 @derive(Copy)
-priv struct CallTicket { key: raktar_shell.EventKey, ticket: u64, access: bool, file: bool = false }
+priv struct CallTicket {
+    key: raktar_shell.EventKey,
+    ticket: u64,
+    access: bool,
+    file: bool = false,
+    reset: bool = false,
+}
 
 priv fn failed_call(request: CallTicket, reason: raktar_client.Failure, detail: Option<str>,
     resolved: Option<str>, local: bool) -> Answer {
@@ -59,10 +65,10 @@ priv fn failed_call(request: CallTicket, reason: raktar_client.Failure, detail: 
     .PanelFailure { reason: label.clone(), resolved: if visible { resolved.clone() } else { .None } }
 }
 
-priv fn queue_work(mut pool: Clients, work: Work, mut batch: Batch) {
+priv fn queue_work(mut pool: Clients, work: Work, mut batch: Batch) needs { raktar_ui_access.Crypto, std.sys.Fs } {
     for i in 0..pool.peers.len() {
         if targets(pool.peers[i], work.environment) {
-            queue_call(mut pool.peers[i], work)
+            queue_call(mut pool.peers[i].link, pool.store, work, mut batch)
             return
         }
     }
@@ -73,14 +79,23 @@ priv fn targets(peer: Peer, id: str) -> bool {
     peer.link.id == id || (id.is_empty() && peer.link.local)
 }
 
-priv fn queue_call(mut peer: Peer, work: Work) {
-    peer.link.queued.push(work.clone())
+priv fn queue_call(mut link: Link, store: raktar_device.DeviceStore, work: Work, mut batch: Batch)
+    needs { raktar_ui_access.Crypto, std.sys.Fs } {
+    // The pending record is durable. Retire the previous composer value before the peer can accept the send.
+    if work.clear is .Some(item) && (try store.save_unsent(unsent(item, .None))).is_err() {
+        batch.results.push(.{ key: work.key, result: refusal(.Storage, false) })
+        return
+    }
+    link.queued.push(work.clone())
 }
 
 priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut batch: Batch, now: raktar_client.Time) {
     let queued = std.mem.take(mut link.queued)
     for work in queued {
-        let request = CallTicket { key: work.key, ticket: 0, access: work.intent is .Access { .. }, file: work.intent is .ReadPanel(_) }
+        let request = CallTicket {
+            key: work.key, ticket: 0, access: work.intent is .Access { .. }, file: work.intent is .ReadPanel(_),
+            reset: work.intent is .Dispatch(cmd) && cmd.body is .ResetServerSettings,
+        }
         if work.intent is .RefreshThread(key) {
             let ok = resubscribe(mut link, mut client.streams, key.thread_id, now.ms)
             batch.results.push(.{ key: work.key, result: if ok { .Done } else { .Lost } })
@@ -106,6 +121,10 @@ priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut 
         }
         let result: Answer = match move outcome {
             .Done(output) => visible_answer(move output),
+            .Failed(error) if request.reset && error.settings_repaired() => {
+                link.repaired = true
+                .NoLongerRejected
+            },
             .Failed(error) => failed_call(request, error.reason, error.details.reason, error.resolved_path, link.local),
         }
         batch.results.push(.{ key: request.key, result: move result })

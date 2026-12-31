@@ -150,7 +150,7 @@ priv fn refresh_closed_variables(mut changes: ClosingChanges, profile: ProfileRe
 priv fn leave_provider(mut s: Settings) {
     if s.form.changes == (Changes {}) { return }
     let .Some(i) = index_of(s, s.form.target) else { return }
-    if s.profiles[i].since != s.form.generation || !can_save_provider(s.servers[i]) { return }
+    if s.profiles[i].since != s.form.generation || !provider_access(s.servers[i]) { return }
     let .Some(at) = active_save(s, i) else { return }
     let parts = form_changes(s)
     if parts == (Changes {}) { return }
@@ -161,7 +161,7 @@ priv fn discard_unavailable(mut s: Settings) {
     let report = false
     if s.form.changes != (Changes {}) {
         if index_of(s, s.form.target) is .Some(i) {
-            report = s.form.generation != s.profiles[i].since || !can_save_provider(s.servers[i])
+            report = s.form.generation != s.profiles[i].since || !provider_access(s.servers[i])
         } else { report = true }
     }
     let at: u64 = 0
@@ -172,7 +172,7 @@ priv fn discard_unavailable(mut s: Settings) {
             if take_at(mut s.pending, at) is .None { break }
             continue
         }
-        if call.closing.visit != NO_WRITE && index_of(s, call.target) is .Some(i) && !can_save_provider(s.servers[i]) {
+        if call.closing.visit != NO_WRITE && index_of(s, call.target) is .Some(i) && !provider_access(s.servers[i]) {
             s.pending[at].closing = ClosingChanges {}
             report = true
         }

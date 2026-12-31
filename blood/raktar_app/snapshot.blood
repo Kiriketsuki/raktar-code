@@ -1,7 +1,12 @@
 namespace raktar_app
 
 @derive(Copy, Eq)
-priv struct FeedMark { generation: u64, cursor: u64, phase: raktar_client.StreamPhase }
+priv struct FeedMark {
+    generation: u64,
+    cursor: u64,
+    phase: raktar_client.StreamPhase,
+    reason: Option<raktar_client.Failure>,
+}
 
 @derive(Eq)
 priv struct Stamp {
@@ -37,6 +42,7 @@ priv struct Snapshot {
     catalog_failed: bool = false,
     thread: str = "",
     phase: raktar_client.StreamPhase = .Closed,
+    thread_reason: Option<raktar_client.Failure> = .None,
     generation: u64 = 0,
     page: Option<PageView> = .None,
     queued_work: Vec<ProviderWork> = [],
@@ -46,7 +52,7 @@ priv struct Snapshot {
 
 priv fn feed(status: raktar_client.StreamState) -> FeedMark {
     let cursor = if status.cursor is .Some(mark) { mark.sequence } else { 0u64 }
-    FeedMark { cursor, generation: status.generation, phase: status.phase }
+    FeedMark { cursor, generation: status.generation, phase: status.phase, reason: status.reason }
 }
 
 priv fn stamp(link: Link, client: raktar_client.Supervisor) -> Stamp {
@@ -65,6 +71,13 @@ priv fn stamp(link: Link, client: raktar_client.Supervisor) -> Stamp {
         provider: provider_marks(link, client.streams),
         revision: if client.streams.access is .Some(access) { access.revision } else { 0u64 },
     }
+}
+
+// A catalog update can arrive before the profile reflects another session's reset.
+priv fn same_rejection(before: Option<raktar_client.Environment>, after: Option<raktar_client.Environment>) -> bool {
+    let .Some(a) = before else { return false }
+    let .Some(b) = after else { return false }
+    a.server_settings.problem.is_some() && a.server_settings.problem == b.server_settings.problem
 }
 
 // Environment deltas have no catalog cursor.
@@ -92,11 +105,14 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp, ms: 
         machine.windows = env.environment_profile.platform.os == "windows"
         machine.display_name = env.environment_profile.display_name.clone()
     }
+    let profile = display_profile(link.id, client.streams.environment)
+    if link.repaired && profile is .Some(row) { profile = .Some(.{ rejected: false, ..row.clone() }) }
     let result = Snapshot {
-        machine, profile: display_profile(link.id, client.streams.environment), catalog: client.streams.catalog.clone(),
+        machine, profile, catalog: client.streams.catalog.clone(),
         live: mark.catalog.phase == .Live && mark.state == .Connected,
         catalog_failed: mark.catalog.phase is .Failed | .Deleted,
-        thread: link.thread.clone(), phase: mark.page.phase, generation: mark.page.generation, epoch: link.epoch,
+        thread: link.thread.clone(), phase: mark.page.phase, thread_reason: mark.page.reason,
+        generation: mark.page.generation, epoch: link.epoch,
     }
     if mark.reason is .Some(reason) {
         result.failure = .Some(connection_failure(reason, client.retry_after_ms(ms), wall))

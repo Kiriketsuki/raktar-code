@@ -7,6 +7,7 @@ priv struct Work {
     environment: str,
     command_id: str,
     intent: raktar_view.ViewIntent,
+    clear: Option<raktar_view.ThreadText> = .None,
 }
 
 priv struct Pulse {
@@ -18,6 +19,7 @@ priv struct Pulse {
     thread: Option<raktar_view.ThreadKey>,
     access: str,
     provider: str = "",
+    pending_counts: Vec<str> = [],
     jobs: Vec<Work> = [],
     folder: Option<FolderQuery> = .None,
 }
@@ -98,23 +100,30 @@ priv fn make_pulse(app: Desktop) -> Pulse {
     let selected = if app.settings.slot() == .Some(.Access) { app.access.selected() } else { "" }
     Pulse {
         placement: app.placement, selection: app.exposure, resume: app.resume, thread: selected_thread(app),
-        access: selected, provider: provider_target(app), draining: app.draining, launched: app.launched,
+        access: selected, provider: provider_target(app), pending_counts: app.settings.pending_counts(),
+        draining: app.draining, launched: app.launched,
     }
 }
 
-priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
-    if bridge.waiting.is_some() { return true }
+priv fn work_pulse(mut app: Desktop) -> Pulse {
     stage_edits(mut app)
-    bridge.serial += 1
-    let key = raktar_shell.EventKey { environment: 0, generation: app.connection, request: bridge.serial }
-    let .Ok(reply) = try bridge.inbox.reserve(key) else { return false }
-    let ticket = reply.ticket
+    stage_recovery(mut app)
     let pulse = make_pulse(app)
     if !app.folder.ready { pulse.folder = app.folder.query.clone() }
     for job in app.outgoing {
         pulse.jobs.push(Work { key: job.key, environment: job.environment.clone(),
-            command_id: job.command_id.clone(), intent: job.intent.clone() })
+            command_id: job.command_id.clone(), intent: job.intent.clone(), clear: job.clear.clone() })
     }
+    pulse
+}
+
+priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
+    if bridge.waiting.is_some() { return true }
+    bridge.serial += 1
+    let key = raktar_shell.EventKey { environment: 0, generation: app.connection, request: bridge.serial }
+    let .Ok(reply) = try bridge.inbox.reserve(key) else { return false }
+    let ticket = reply.ticket
+    let pulse = work_pulse(mut app)
     match bridge.requests.try_send(Turn { pulse: move pulse, reply: move reply }) {
         .Ok(_) => {
             bridge.waiting = .Some(key)

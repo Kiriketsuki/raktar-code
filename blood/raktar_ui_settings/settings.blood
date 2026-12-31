@@ -50,6 +50,7 @@ priv struct Pending {
     kind: PendingKind,
     masked_rows: Vec<u64> = [],
     closing: ClosingChanges = ClosingChanges {},
+    deferred: Option<Outcome> = .None,
 }
 
 pub struct Settings {
@@ -178,6 +179,11 @@ pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) -> 
     let out: Vec<Request> = []
     let .Some(call) = s.take_pending(ticket) else { return out }
     if !current_provider_call(s, call) { return out }
+    if wait_for_runs(s, call) {
+        if call.deferred.is_none() { call.deferred = .Some(move result) }
+        s.pending.push(move call)
+        return out
+    }
     defer refresh_rows(mut s)
     s.revision += 1
     match call.kind {
@@ -191,6 +197,40 @@ pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) -> 
             if result is .Failed(reason) { show_error(mut s, reason) }
             else if index_of(s, call.target) is .Some(i) { s.servers[i].agent.checked_at = .Some(s.now) }
         },
+    }
+    out
+}
+
+// Keep the reply with its visit until the next save can use an authoritative count.
+priv fn wait_for_runs(s: Settings, call: Pending) -> bool {
+    if !(call.kind is .Provider(_)) { return false }
+    let .Some(i) = index_of(s, call.target) else { return false }
+    if s.servers[i].run_count == .Ready || !provider_access(s.servers[i]) { return false }
+    if call.closing.visit != NO_WRITE { return true }
+    s.form.target == call.target && (form_changes(s) != (Changes {}) || field_changed(s.form))
+}
+
+pub fn Settings.pending_counts(s: Settings) -> Vec<str> {
+    let targets: Vec<str> = []
+    for call in s.pending {
+        if call.kind is .Provider(_) && call.closing.visit != NO_WRITE && current_provider_call(s, call) {
+            targets.push(call.target.clone())
+        }
+    }
+    targets
+}
+
+pub fn Settings.resume_provider_saves(mut s: Settings) -> Vec<Request> {
+    let ready: Vec<u64> = []
+    for call in s.pending {
+        if call.deferred.is_some() && !wait_for_runs(s, call) { ready.push(call.ticket) }
+    }
+    let out: Vec<Request> = []
+    for ticket in ready {
+        let .Some(call) = s.take_pending(ticket) else { continue }
+        let .Some(result) = std.mem.replace(mut call.deferred, .None) else { continue }
+        s.pending.push(move call)
+        for request in s.complete(ticket, move result) { out.push(request.clone()) }
     }
     out
 }

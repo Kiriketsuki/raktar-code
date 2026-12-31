@@ -66,6 +66,7 @@ priv struct Desktop {
     device_ready: bool = false,
     entries_ready: bool = false,
     unsent: Vec<raktar_view.PendingText> = [],
+    recovery: Option<RecoveryRead> = .None,
     loaded_drafts: Vec<DraftOwner> = [],
     page: raktar_ui_welcome.Landing,
     side: raktar_ui_sidebar.Sidebar = raktar_ui_sidebar.Sidebar.new(),

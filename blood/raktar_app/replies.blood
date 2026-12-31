@@ -1,7 +1,7 @@
 namespace raktar_app
 
 priv enum Answer {
-    Done, Failed(str), Lost, TimedOut, Card(str), AccessError(raktar_ui_access.AccessFailure),
+    Done, NoLongerRejected, Failed(str), Lost, TimedOut, Card(str), AccessError(raktar_ui_access.AccessFailure),
     Committed(u64), History(raktar_client.HistoryPage), Content(raktar_client.Content), Diff(raktar_client.Diff),
     Invitation(raktar_client.CreatedInvitation), Ended(u64), Folder(raktar_ui_welcome.FolderResult),
     PanelFailure { reason: str, resolved: Option<str> },
@@ -75,11 +75,7 @@ priv fn resolve(mut app: Desktop, job: Job, result: Answer) {
         .Rename(ticket) => {
             if app.timeline.rename_reply(ticket, error) is .Some(intent) { dispatch(mut app, intent) }
         },
-        .Settings(ticket) => {
-            let outcome: raktar_ui_settings.Outcome = if error is .Some(reason) { .Failed(reason.clone()) } else { .Saved }
-            let next = app.settings.complete(ticket, move outcome)
-            settings_requests(mut app, next)
-        },
+        .Settings(ticket) => settings_reply(mut app, job, ticket, result),
         .Composer(ticket) => {
             let reply = delivery_result(mut app, job, result)
             composer_reply(mut app, ticket, reply)
@@ -88,6 +84,17 @@ priv fn resolve(mut app: Desktop, job: Job, result: Answer) {
         .Operation { ticket, source } => operation_reply(mut app, source, ticket, result),
         .Access(ticket) => access_reply(mut app, ticket, access_result(job.intent, result, app.now)),
     }
+}
+
+priv fn settings_reply(mut app: Desktop, job: Job, ticket: u64, result: Answer) {
+    let outcome: raktar_ui_settings.Outcome = if result is .NoLongerRejected {
+        for server in mut app.servers {
+            if server.catalog.environment.environment_id == job.environment { server.rejected = false }
+        }
+        .NoLongerRejected
+    } else if answer_error(result) is .Some(reason) { .Failed(reason.clone()) } else { .Saved }
+    let next = app.settings.complete(ticket, move outcome)
+    settings_requests(mut app, next)
 }
 
 priv fn window_reply(mut app: Desktop, intent: raktar_view.ViewIntent, result: Answer) {

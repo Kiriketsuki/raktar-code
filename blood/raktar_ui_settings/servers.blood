@@ -87,9 +87,13 @@ priv fn server_page(s: Settings) -> bool {
     s.modal.page is .Providers | .KeyboardBindings
 }
 
-priv fn can_save_provider(server: Server) -> bool {
-    if !connected(server) || server.agent.provider_id.is_empty() || server.run_count != .Ready { return false }
+priv fn provider_access(server: Server) -> bool {
+    if !connected(server) || server.agent.provider_id.is_empty() { return false }
     raktar_view.provider_controls(server.catalog, server.agent.provider_id, server.agent.checking).edit
+}
+
+priv fn can_save_provider(server: Server) -> bool {
+    server.run_count == .Ready && provider_access(server)
 }
 
 priv fn can_edit(s: Settings, server: Server) -> bool {
@@ -172,7 +176,7 @@ pub fn Settings.observe(mut s: Settings, incoming: Vec<Server>) {
         let server = s.servers[now]
         if s.modal.page == .KeyboardBindings {
             if before == binding_targets(s) && previous[old].bindings == server.bindings { return }
-        } else if s.form.target == server_id(server) && connected(server) && can_edit(s, server) &&
+        } else if s.form.target == server_id(server) && provider_access(server) &&
             previous[old].agent.provider_id == server.agent.provider_id {
             let profile = s.profiles[now]
             s.form.removed_arguments = current_removals(s.form.removed_arguments, profile.arguments, s.revision)

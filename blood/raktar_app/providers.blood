@@ -10,6 +10,12 @@ priv struct ProviderWork {
 @derive(Eq)
 priv struct ProviderMark { thread: str, feed: FeedMark }
 
+priv fn observe_servers(mut app: Desktop) {
+    app.settings.observe(app.servers)
+    let requests = app.settings.resume_provider_saves()
+    settings_requests(mut app, requests)
+}
+
 priv fn provider_target(app: Desktop) -> str {
     let modal = app.settings.modal
     if !modal.open || modal.page != .Providers { return "" }

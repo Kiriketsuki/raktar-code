@@ -32,6 +32,7 @@ priv struct Job {
     retry: raktar_device.SaveRetryTracker = raktar_device.SaveRetryTracker {},
     superseded: bool = false,
     removals: Vec<str> = [],
+    clear: Option<raktar_view.ThreadText> = .None,
 }
 
 priv fn notice(mut app: Desktop, notice: raktar_view.Notice) {
@@ -51,7 +52,7 @@ priv fn open_settings(mut app: Desktop, page: raktar_view.SettingsPage, target: 
     app.settings.open(app.focus, fallback, provider)
     app.settings.modal.page = page
     app.settings.modal.selected = target.clone()
-    app.settings.observe(app.servers)
+    observe_servers(mut app)
     refresh_access(mut app)
 }
 

@@ -42,7 +42,7 @@ priv fn read_device(store: raktar_device.DeviceStore) -> DeviceSnapshot needs { 
 priv fn restore(mut app: Desktop, state: DeviceSnapshot) {
     app.saved = state.placement
     app.settings.preferences = state.preferences
-    app.settings.observe(app.servers)
+    observe_servers(mut app)
     app.side.frame.inline_open = state.sidebar.is_open()
     app.order = []
     for row in state.sidebar.project_order {

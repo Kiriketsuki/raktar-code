@@ -72,7 +72,7 @@ priv fn observe(mut app: Desktop, data: Snapshot) {
         app.servers[index] = server.clone()
     }
     else { app.servers.push(server.clone()) }
-    app.settings.observe(app.servers)
+    observe_servers(mut app)
     if data.machine.local {
         app.page.input.local_live = data.live
         app.access_data.local = data.machine.clone()
@@ -159,7 +159,7 @@ priv fn remove_environment(mut app: Desktop, id: str) {
     app.page.catalogs = [c.clone() for c in app.page.catalogs if c.environment.environment_id != id]
     app.unsent = [p.clone() for p in app.unsent if p.key.environment_id != id]
     app.loaded_drafts = [row.clone() for row in app.loaded_drafts if row.environment != id]
-    app.settings.observe(app.servers)
+    observe_servers(mut app)
     let src = composer_source(app)
     let effects = app.editor.removed(src, id)
     compose(mut app, move effects)

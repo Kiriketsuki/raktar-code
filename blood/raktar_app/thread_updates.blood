@@ -3,6 +3,7 @@ namespace raktar_app
 priv fn observe_thread(mut app: Desktop, data: Snapshot) {
     let .Some(key) = selected_thread(app) else { return }
     if data.thread != key.thread_id || data.machine.environment_id != key.environment_id { return }
+    if data.phase != .Live { app.recovery = .None }
     if data.phase == .Deleted {
         app.awaiting_catalog = .None
         let source = sidebar_source(app)
@@ -12,7 +13,10 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
     let subscription = subscription_note(data)
     app.thread_failure = .None
     if data.phase != .Live && std.mem.replace(mut app.thread, .None) is .Some(held) {
-        held.subscription = subscription
+        let waiting = data.phase is .WaitingForSnapshot | .WaitingForMarker
+        if !(waiting && held.subscription == .Failed && data.machine.connection == .Connected) {
+            held.subscription = subscription
+        }
         app.thread = .Some(move held)
         return
     }
@@ -34,13 +38,19 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
         timeline, machine: data.machine.clone(), title: projection.thread.title.clone(),
         generation: data.generation, older: page.older_page_token.clone(), available: true, subscription,
     })
-    if data.phase == .Live { recover_messages(mut app, key, page.has_older_items) }
+    if data.phase == .Live {
+        recover_messages(mut app, key, page.has_older_items)
+        if page.has_older_items && app.unsent.any({ item => item.key == key }) {
+            begin_recovery(mut app, key, data.generation)
+        } else { app.recovery = .None }
+    }
 }
 
 priv fn subscription_note(data: Snapshot) -> raktar_ui_timeline.SubscriptionNote {
     if data.machine.connection != .Connected { return .Ready }
     match data.phase {
         .Failed => .Failed,
+        .Retrying if data.thread_reason.is_some() => .Failed,
         .Retrying | .WaitingForSnapshot | .WaitingForMarker => .Syncing,
         _ => .Ready,
     }

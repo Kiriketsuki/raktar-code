@@ -16,6 +16,7 @@ priv const COMMAND_PATH: str = "/v1/commands"
 priv const OK: u16 = 200
 priv const UNAUTHORIZED: u16 = 401
 priv const CONFLICT: u16 = 409
+priv const SETTINGS_REPAIRED: str = "settings-file-not-rejected"
 priv const TOO_LARGE: u16 = 413
 priv const UPGRADE_REQUIRED: u16 = 426
 priv const SERVER_ERROR: u16 = 500
@@ -71,6 +72,10 @@ pub struct Refusal {
     priv renew: bool = false
 }
 
+pub fn Refusal.settings_repaired(error: Refusal) -> bool {
+    error.status == CONFLICT && error.tag == .Some(.Conflict) && error.details.reason == .Some(SETTINGS_REPAIRED)
+}
+
 priv fn wire_reason(error: raktar_wire.ErrorPayload) -> Failure {
     match error.tag {
         .VersionUnsupported => .Version,
@@ -109,7 +114,7 @@ priv fn public_details(details: raktar_wire.ErrorDetails) -> raktar_wire.ErrorDe
         raktar_wire.INVALID_SESSION, raktar_wire.EXPIRED_SESSION, raktar_wire.REVOKED_ACCESS, raktar_wire.OWN_SESSION,
         "folder-not-allowed", "path-outside-folder", "path-resolves-outside-folder", "not-a-file",
         "unreadable-as-text", "file-access-failed", "invalid-request", "path-outside-repository", "git-error",
-        "index-locked"] {
+        "index-locked", SETTINGS_REPAIRED] {
         if reason == name { return details.clone() }
     }
     raktar_wire.ErrorDetails { reason: .None, ..details.clone() }

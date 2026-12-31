@@ -26,9 +26,24 @@ priv fn edit_key(intent: raktar_view.ViewIntent) -> Option<EditKey> {
 // A newer value replaces the old write but must still finish its pending cleanup.
 priv fn supersede(mut next: Job, mut old: Job) {
     old.superseded = true
+    next.retry = old.retry
     for id in old.removals {
         if !next.removals.contains(id) { next.removals.push(id.clone()) }
     }
+}
+
+// The composer pairs its first transmission with an empty text write. Replays have no such write.
+priv fn pair_clear(mut app: Desktop, change: raktar_view.ViewIntent) -> bool {
+    let .Persist(.SaveThreadText(row)) = change else { return false }
+    if !row.text.is_empty() { return false }
+    for job in mut app.outgoing {
+        if !(job.owner is .Composer(_)) || job.environment != row.key.environment_id { continue }
+        if job.intent is .Dispatch(cmd) && cmd.body is .SendMessage { thread_id, .. } && thread_id == row.key.thread_id {
+            job.clear = .Some(row.clone())
+            return true
+        }
+    }
+    false
 }
 
 priv fn queue_edit(mut app: Desktop, mut job: Job) -> bool {
@@ -39,16 +54,19 @@ priv fn queue_edit(mut app: Desktop, mut job: Job) -> bool {
         if previous.superseded || !(previous.owner is .Window) { continue }
         if edit_key(previous.intent) == .Some(target.clone()) { supersede(mut job, mut previous) }
     }
+    let backoff = 0u64
     for i in 0..app.edits.len() {
         if app.edits[i].target != target { continue }
         let .Ok(old) = try app.edits.swap_remove(i) else { return false }
-        job.retry = old.job.retry
+        if old.job.retry.consecutive_failures >= raktar_device.NOTICE_AFTER_FAILURES { backoff = old.due }
         supersede(mut job, mut old.job)
         break
     }
-    if !delayed && (app.pending.len() < RESPONSE_LIMIT || app.draining) { return false }
+    if delayed && pair_clear(mut app, job.intent) && job.removals.is_empty() { return true }
+    if !delayed && ((backoff <= app.ticks && app.pending.len() < RESPONSE_LIMIT) || app.draining) { return false }
     let delay = if !delayed { 0u64 } else if target is .Sidebar { SIDEBAR_DELAY_NS } else { EDIT_DELAY_NS }
-    app.edits.push(.{ target, due: app.ticks.saturating_add(delay), job: job.clone() })
+    let due = std.num.max(backoff, app.ticks.saturating_add(delay))
+    app.edits.push(.{ target, due, job: job.clone() })
     true
 }
 
@@ -67,9 +85,43 @@ priv fn stage_edits(mut app: Desktop) {
     }
 }
 
+// A replacement may already be queued behind the one outstanding worker turn.
+priv fn transfer_retry(mut app: Desktop, target: EditKey, tracker: raktar_device.SaveRetryTracker, due: u64) -> bool {
+    for edit in mut app.edits {
+        if edit.target != target { continue }
+        edit.job.retry = tracker
+        edit.due = std.num.max(edit.due, due)
+        return true
+    }
+    for i in 0..app.pending.len() {
+        if app.pending[i].superseded || edit_key(app.pending[i].intent) != .Some(target.clone()) { continue }
+        app.pending[i].retry = tracker
+        let key = app.pending[i].key
+        if due <= app.ticks || !app.outgoing.any({ queued => queued.key == key }) { return true }
+        let .Ok(next) = try app.pending.swap_remove(i) else { return false }
+        app.outgoing = [row.clone() for row in app.outgoing if row.key != key]
+        app.edits.push(.{ target: target.clone(), job: move next, due })
+        return true
+    }
+    false
+}
+
+priv fn finish_replaced(mut app: Desktop, target: EditKey, job: Job, result: Answer) {
+    let .Some(reason) = answer_error(result) else {
+        let _ = transfer_retry(mut app, target, job.retry.succeeded(), 0)
+        return
+    }
+    let retry = job.retry.failed()
+    let due = app.ticks.saturating_add(retry.retry_ms * NS_PER_MS)
+    if transfer_retry(mut app, target, retry.tracker, due) && retry.notice { warn(mut app, reason) }
+}
+
 priv fn finish_edit(mut app: Desktop, job: Job, result: Answer) -> bool {
     let .Some(target) = edit_key(job.intent) else { return false }
-    if job.superseded { return true }
+    if job.superseded {
+        finish_replaced(mut app, target, job, result)
+        return true
+    }
     let .Some(reason) = answer_error(result) else {
         if target is .Text(key) {
             for message in job.removals {

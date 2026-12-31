@@ -22,15 +22,29 @@ priv fn mask_word(form: ProviderForm, i: u64, at: u64) -> ui.FieldSelection {
     masked_run(form.lists.variables[i].value, at)
 }
 
+priv fn mask_left(field: ui.engine.DisplayedField) -> f32 {
+    let left = field.text_rect.x + field.slide_dx
+    let gap = field.text_rect.w - field.line_w
+    if field.wide_field || gap <= 0.0 { return left }
+    match field.align {
+        .Left => left,
+        .Center => left + gap * 0.5,
+        .Right => left + gap,
+    }
+}
+
+// On the right half of a bullet the caret follows the character under the pointer.
+priv fn mask_glyph(field: ui.engine.DisplayedField, x: f32, at: u64) -> u64 {
+    let count = field.value_len.to_u64() / MASK_BULLET.len()
+    if at < MASK_BULLET.len() || count == 0 { return 0 }
+    let edge = field.line_w * (at / MASK_BULLET.len()).to_f32() / count.to_f32()
+    if x < mask_left(field) + edge { at - MASK_BULLET.len() } else { at }
+}
+
 // Each bullet has the same advance. Use the presented line, including its horizontal scroll.
 priv fn mask_hit(field: ui.engine.DisplayedField, x: f32) -> u64 {
-    let rect = field.text_rect
+    let local = x - mask_left(field)
     let width = field.line_w
-    let local = x - rect.x - field.slide_dx
-    if !field.wide_field && width < rect.w {
-        if field.align is .Center { local -= (rect.w - width) * 0.5 }
-        if field.align is .Right { local -= rect.w - width }
-    }
     if !(width > 0.0) || !(local > 0.0) { return 0 }
     let bytes = field.value_len.to_u64()
     if local >= width { return bytes }
@@ -74,7 +88,7 @@ priv fn sync_mask_pointer<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root: 
             let count = scene.eph.input_clicks.count
             let clicks = if count == 0 { 1u32 } else { (count - 1) % 3 + 1 }
             let at = caret.at.to_u64()
-            let origin = if clicks == 2 { mask_word(s.form, i, at) }
+            let origin = if clicks == 2 { mask_word(s.form, i, mask_glyph(field, x, at)) }
                 else if clicks == 3 { ui.FieldSelection { caret: field.value_len.to_u64() } }
                 else { ui.FieldSelection { anchor: at, caret: at } }
             s.pointer.mask = .Some(.{ row: row.id, rev: route.text_rev, x, clicks, origin })

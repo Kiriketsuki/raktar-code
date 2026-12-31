@@ -94,11 +94,13 @@ The form tracks each argument separately, even when two arguments have the same 
 The screen trims spaces around variable names.
 An empty or invalid name blocks variable changes until the user corrects the name or removes the row.
 The form marks the affected fields. Other agent settings can still save.
+
 A stored sensitive value has a fixed mark of six bullets.
 Local text shows one bullet per grapheme cluster, including text in an open composition.
 The screen reader gets the field name and the same bullets.
 Click to place the cursor. Drag to select text. Click twice to select a word or three times to select the line.
 Clicking the field cancels an open composition.
+
 A successful save clears Undo and Redo for that value. A version update alone keeps both.
 The field keeps any newer edit or clear.
 Retyping the submitted value before the reply cancels a queued clear when the save succeeds.

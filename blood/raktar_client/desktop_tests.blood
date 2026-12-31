@@ -427,3 +427,41 @@ pub fn DesktopFixture.read_permission(mut peer: DesktopFixture, now: Time)
     assert cmd.body is .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst }
     peer.saving = .Some(move job)
 }
+
+test "the catalog reports accepted rows in order even when a repeated row has identical fields" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST)?
+    let _ = incoming(mut book, .Catalog, .Marker, "{}")?
+    let row = std.json.encode(CatalogThread { thread: sample_thread(), latest_activity_at: 1 })
+    let add = "{\"cursor\":4,\"change\":{\"type\":\"thread-changed\",\"location\":\"active\",\"record\":$row}}"
+    let _ = incoming(mut book, .Catalog, .Update, add)?
+    let _ = incoming(mut book, .Catalog, .Update, add.replace("cursor\":4", "cursor\":5"))?
+    let _ = incoming(mut book, .Catalog, .Update, r#"{"cursor":6,"change":{"type":"thread-removed","location":"active","id":"t"}}"#)?
+    let _ = incoming(mut book, .Catalog, .Update, r#"{"cursor":7}"#)?
+    let changes = book.take_catalog_observations()
+    assert changes.len() == 4
+    assert changes[0] is .Snapshot(original) && original.cursor.sequence == 3 && original.threads.is_empty()
+    assert changes[1] is .Thread(first) && first.thread.thread_id == "t"
+    assert changes[2] is .Thread(next) && next.thread == sample_thread()
+    assert changes[3] is .Removed("t")
+    assert book.catalog is .Some(final) && final.cursor.sequence == 7 && final.threads.is_empty()
+    assert book.take_catalog_observations().is_empty()
+}
+
+test "a cursor advance or a stale removal cannot report a thread observation" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST)?
+    let _ = incoming(mut book, .Catalog, .Marker, "{}")?
+    assert book.take_catalog_observations().len() == 1
+    let _ = incoming(mut book, .Catalog, .Update, r#"{"cursor":6}"#)?
+    let _ = incoming(mut book, .Catalog, .Update, r#"{"cursor":7,"change":null}"#)?
+    let stale = r#"{"cursor":6,"change":{"type":"thread-removed","location":"retired","id":"t"}}"#
+    assert incoming(mut book, .Catalog, .Update, stale)? is .Ignored
+    let _ = incoming(mut book, .Catalog, .Update, r#"{"cursor":8,"change":{"type":"project-removed","id":"p"}}"#)?
+    assert book.catalog is .Some(rows) && rows.cursor.sequence == 8
+    assert book.take_catalog_observations().is_empty()
+}

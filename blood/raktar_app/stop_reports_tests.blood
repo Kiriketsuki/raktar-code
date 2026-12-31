@@ -26,6 +26,10 @@ priv fn check_stop_controls(mut desk: TestDesk, since: i64)
     paint(mut scene, mut desk.app)
     let id = operation_areas(desk.app).tail.child("stop").child(desk.app.operations.emergency_key())
     assert scene.control(id).is_some() && desk.app.operations.line is .Some(line) && line.emergency
+    // Advancing the clock also releases delayed device writes.
+    for job in desk.app.outgoing { assert job.intent is .Persist(_) }
+    turn(mut desk)
+    assert desk.link.waiting.is_empty() && desk.app.outgoing.is_empty()
     let now = desk_time(desk)
     desk.peer.remote_stop(.Unanswered, 12, desk.app.now, now)?
     traffic_turn(mut desk)?

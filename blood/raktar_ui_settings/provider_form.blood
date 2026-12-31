@@ -103,14 +103,16 @@ priv fn display_field(s: Settings, field: Field) -> ui.TextField {
     if field == .Search { return s.search.clone() }
     if field is .Value(i) && s.variable_sensitive(i) {
         let item = s.form.lists.variables[i]
-        let typed = s.form.editing == .Some(field) && !s.form.text.value.is_empty()
+        let active = s.form.editing == .Some(field)
         let submitted = locked_ticket(s.form.variables[i]) != NO_WRITE
-        let mask = if typed || submitted || item.redacted || !item.value.is_empty() { "••••••" } else { "" }
+        let present = if active && field_changed(s.form) { !s.form.text.value.is_empty() }
+            else { submitted || item.redacted || !item.value.is_empty() }
+        let mask = if present { "••••••" } else { "" }
         let display = ui.TextField { value: mask.clone() }
-        if s.form.editing == .Some(field) {
+        if active {
             display.rev = s.form.text.rev
             if !s.form.text.selection.empty() { display.select_all() }
-            else { display.select(mask.len(), mask.len()) }
+            else if s.form.text.selection.caret != 0 { display.select(mask.len(), mask.len()) }
         }
         return display
     }
@@ -123,6 +125,23 @@ priv fn begin_field(mut s: Settings, field: Field) {
     s.form.text = ui.TextField { value: move value }
     s.form.editing = .Some(field)
     s.form.input = .Selection
+}
+
+// A fixed mask has no byte offsets in common with the private edit buffer.
+priv fn masked_input(mut form: ProviderForm, i: u64, mut input: ui.FieldChange) -> EditStatus {
+    let selected = !input.selection.empty()
+    let remove = input.operation is .Backspace | .ForwardDelete | .Cut
+    if form.input == .Selection && locked_ticket(form.variables[i]) != NO_WRITE &&
+        (remove || input.operation is .Select) {
+        form.text.value = form.variables[i].replacement.text.clone()
+    }
+    let end = form.text.value.len()
+    let caret = if selected || input.selection.caret != 0 { end } else { 0u64 }
+    input.selection = .{ anchor: if selected { 0u64 } else { caret }, caret }
+    // Replacing the entire selection starts fresh input. Deleting it edits the original value.
+    if form.input == .EditingValue { return .EditingValue }
+    if form.input == .Changed || end == 0 || (selected && !remove) { return .Changed }
+    .EditingValue
 }
 
 priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: Vec<Request>) {
@@ -144,32 +163,23 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
         begin_field(mut s, field)
     }
     let input = change.clone()
-    // A fixed mask has no byte offsets in common with the private edit buffer.
-    if field is .Value(i) && s.variable_sensitive(i) {
-        let end = s.form.text.value.len()
-        let start = if input.selection.empty() { end } else { 0u64 }
-        input.selection = .{ anchor: start, caret: end }
-    }
-    let replacing = s.form.input == .Changed && !input.selection.empty()
+    let status: EditStatus = if field is .Value(i) && s.variable_sensitive(i) {
+        masked_input(mut s.form, i, mut input)
+    } else { .Changed }
     let previous = s.form.text.value.clone()
     if s.form.text.apply_change(input) is .Pass { return }
     let text = s.form.text.value.clone()
     if text == previous { return }
     if field is .Name(i) && s.form.pristine == .Some(i) { s.form.pristine = .None }
     if field is .Value(i) && s.form.pristine == .Some(i) { s.form.pristine = .None }
-    s.form.input = .Changed
+    s.form.input = status
     s.form.undo = false
-    // Discarding a temporary selection leaves an earlier committed value intact.
-    if replacing && text.is_empty() && field is .Value(i) && s.variable_sensitive(i) {
-        s.form.input = .Restored
-        restore_cleared_input(mut s, i)
-        return
-    }
     refresh_edit(mut s)
 }
 
 priv fn field_changed(form: ProviderForm) -> bool {
-    form.editing is .Some(_) && (form.input == .Changed || !form.text.marked_line.is_empty())
+    let changed = form.input == .Changed || form.input == .EditingValue
+    form.editing is .Some(_) && (changed || !form.text.marked_line.is_empty())
 }
 
 priv fn end_edit(mut form: ProviderForm) {

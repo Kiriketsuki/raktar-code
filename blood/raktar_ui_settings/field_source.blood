@@ -2,7 +2,7 @@ namespace raktar_ui_settings
 
 // The editor buffer does not enter a save until Enter, blur or close.
 @derive(Copy, Eq)
-priv enum EditStatus { Selection, Changed, Restored }
+priv enum EditStatus { Selection, Changed, EditingValue, Restored }
 
 priv fn visible_name(form: ProviderForm, i: u64) -> str {
     if form.editing == .Some(.Name(i)) && field_changed(form) { return provider_text(form.text.value) }
@@ -64,7 +64,7 @@ priv fn restore_cleared_input(mut s: Settings, i: u64) {
 
 priv fn refresh_edit(mut s: Settings) {
     let .Some(field) = s.form.editing else { return }
-    if s.form.input != .Changed { return }
+    if s.form.input != .Changed && s.form.input != .EditingValue { return }
     let text = if field is .Name(_) { provider_text(s.form.text.value) } else { s.form.text.value.clone() }
     if field is .Value(i) && s.variable_sensitive(i) {
         let row = s.form.variables[i]
@@ -77,7 +77,8 @@ priv fn refresh_edit(mut s: Settings) {
             return
         }
         if text.is_empty() {
-            if row.value_edit is .ExplicitValue(_) || row.sensitivity_changed { return }
+            // The editor can outlive the request that submitted its starting value.
+            if s.form.input == .EditingValue { return }
             s.form.input = .Restored
             restore_cleared_input(mut s, i)
         } else if (row.value_edit is .ExplicitValue(current) && current == text) ||

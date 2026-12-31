@@ -83,6 +83,7 @@ A private replacement keeps the name and sensitive flag that the user saw during
 The form distinguishes an untouched value, an explicit clear and new text.
 Erasing temporary input keeps the stored value.
 Clearing a committed edit removes that value, even after another visit changes the name.
+The clear survives a selection change or a save reply before the user leaves the field.
 
 A refusal restores the confirmed switch, display name or executable.
 During the visit, the form keeps unsaved list edits and marks each affected list with a reason.
@@ -126,7 +127,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 832 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 845 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

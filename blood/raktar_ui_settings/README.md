@@ -95,11 +95,13 @@ The screen trims spaces around variable names.
 An empty or invalid name blocks variable changes until the user corrects the name or removes the row.
 The form marks the affected fields. Other agent settings can still save.
 A stored sensitive value has a fixed mark of six bullets.
-Local text shows one bullet per character, including characters in an open composition.
-Selection and cursor movement follow those bullets.
-The screen reader announces the field name without the length of the input.
-A successful save clears Undo and Redo for that value.
+Local text shows one bullet per grapheme cluster, including text in an open composition.
+The screen reader gets the field name and the same bullets.
+Click to place the cursor. Drag to select text. Click twice to select a word or three times to select the line.
+Clicking the field cancels an open composition.
+A successful save clears Undo and Redo for that value. A version update alone keeps both.
 The field keeps any newer edit or clear.
+Retyping the submitted value before the reply cancels a queued clear when the save succeeds.
 Replacing a full protected selection starts with an empty history.
 Enter a replacement before changing its name or turning off Sensitive.
 A save for another row uses the stored reference. It never repeats a refused private value.
@@ -133,7 +135,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 867 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 882 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

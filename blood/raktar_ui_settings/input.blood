@@ -10,6 +10,7 @@ priv struct Pointer {
     control: ui.Id = ui.Id.none(),
     target: PressTarget = PressTarget {},
     field: Option<Field> = .None,
+    mask: Option<MaskPress> = .None,
     bounds: ui.Rect = ui.Rect.zero(),
     path_revision: u64 = NO_WRITE,
     submitted_path: Option<str> = .None,
@@ -186,10 +187,7 @@ pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.I
     if !s.blocks_background() { return .None }
     if s.composition(scene, root, input) { return .Some(.Ignore) }
     if input is .Down { .. } | .Focus { .. } | .Activate { .. } { relabel_input(mut s, scene, root, input) }
-    if input is .Key { key, mods } {
-        if s.key_event(key, mods, repeat) is .Some(event) { return .Some(move event) }
-        return mask_key(mut s, scene, key, mods)
-    }
+    if input is .Key { key, mods } { return s.key_event(key, mods, repeat) }
     if input is .Commit { text, .. } && s.recording() && !s.confirming() {
         if !single_character(text) { return .Some(.Ignore) }
         return .Some(.Capture(text.clone()))

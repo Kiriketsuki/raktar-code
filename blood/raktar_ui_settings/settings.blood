@@ -72,8 +72,6 @@ pub struct Settings {
     priv search: ui.TextField = ui.TextField {},
     priv composing: ui.Id = ui.Id.none(),
     priv masked_preedit: Option<ui.Input> = .None,
-    priv mask_cursor: Option<MaskCursor> = .None,
-    priv mask_copy: str = "",
     priv compact: bool = false,
     priv choosing: bool = false,
     priv sidebar: bool = false,
@@ -136,8 +134,6 @@ priv fn new_visit(mut s: Settings) {
     s.revision += 1
     s.composing = ui.Id.none()
     s.masked_preedit = .None
-    s.mask_cursor = .None
-    s.mask_copy = ""
     s.binding = BindingDraft {}
     s.form = ProviderForm {}
     s.choosing = false

@@ -90,6 +90,8 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion, val
     }
     let keep = active || row.dirty || pending || has_field_tickets(row.failed_fields) || adjacent
     let reset = !keep || lock || obsolete
+    let same_mask = sensitive && form.input == .Restored && row.ticket == NO_WRITE &&
+        form.lists.variables[i] == value
     if reset {
         form.lists.variables[i] = value.clone()
         form.variables[i] = RowDraft { id: confirmed.id }
@@ -103,7 +105,7 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion, val
     if form.editing == .Some(.Value(i)) {
         if typed && !value.sensitive {
             form.lists.variables[i].sensitive = true
-        } else if sensitive != form.lists.variables[i].sensitive || (reset && !active && !form.undo) {
+        } else if sensitive != form.lists.variables[i].sensitive || (reset && !active && !form.undo && !same_mask) {
             end_edit(mut form)
         }
     }

@@ -23,6 +23,7 @@ priv struct ProviderSave {
     // Keep only a temporary comparison for the refusal. The confirmed snapshot never contains private text.
     protected: Vec<str> = [],
     private_rows: Vec<u64> = [],
+    masked_clears: Vec<u64> = [],
 }
 
 priv fn same_destination(s: Settings, index: u64, save: ProviderSave) -> bool {
@@ -119,6 +120,8 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         if item.sensitive && !item.redacted && !item.value.is_empty() {
             save.private_rows.push(row.id)
             save.protected.push(item.value.clone())
+        } else if item.sensitive && row.value_edit is .ExplicitClear {
+            save.masked_clears.push(row.id)
         }
         save.variables.ids.push(row.id)
         save.lists.variables.push(move item)

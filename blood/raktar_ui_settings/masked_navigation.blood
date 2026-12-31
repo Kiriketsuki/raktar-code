@@ -1,83 +1,89 @@
 namespace raktar_ui_settings
 
+// The scene places the initial caret. Hold only bullet offsets while the pointer is down.
 @derive(Copy)
-priv struct MaskCursor {
+priv struct MaskPress {
     row: u64,
-    selection: ui.FieldSelection,
+    rev: u64,
+    x: f32,
+    clicks: u32,
+    origin: ui.FieldSelection,
 }
 
-// The scene uses the same span for speech and keyboard navigation.
-// Keep the field label and role. Only the visual field holds the variable length mask.
-priv fn hide_mask_length<Msg>(mut v: ui.View<Msg>, first: u64) {
-    for i in first..v.decl.marks.len() {
-        if v.decl.marks[i].field_label is .Some(_) { v.decl.marks[i].value_len = 0u32 }
+priv fn masked_run(text: str, at: u64) -> ui.FieldSelection {
+    let (anchor, caret) = ui.edit_run(text, 0, text.len(), local_offset(text, at))
+    mask_line(text, .{ anchor, caret }).selection
+}
+
+priv fn mask_word(form: ProviderForm, i: u64, at: u64) -> ui.FieldSelection {
+    if form.editing == .Some(.Value(i)) && field_changed(form) { return masked_run(form.text.value, at) }
+    let row = form.variables[i]
+    if locked_ticket(row) != NO_WRITE { return masked_run(row.replacement.text, at) }
+    masked_run(form.lists.variables[i].value, at)
+}
+
+// Each bullet has the same advance. Use the presented line, including its horizontal scroll.
+priv fn mask_hit(field: ui.engine.DisplayedField, x: f32) -> u64 {
+    let rect = field.text_rect
+    let width = field.line_w
+    let local = x - rect.x - field.slide_dx
+    if !field.wide_field && width < rect.w {
+        if field.align is .Center { local -= (rect.w - width) * 0.5 }
+        if field.align is .Right { local -= rect.w - width }
     }
+    if !(width > 0.0) || !(local > 0.0) { return 0 }
+    let bytes = field.value_len.to_u64()
+    if local >= width { return bytes }
+    let count = bytes / MASK_BULLET.len()
+    let position = local.to_f64() / width.to_f64() * count.to_f64()
+    let left = std.f64.floor(position).to_u64()
+    let nearest = if position - left.to_f64() > 0.5 { left + 1 } else { left }
+    nearest * MASK_BULLET.len()
 }
 
-priv fn scene_range<Msg>(scene: ui.Scene<Msg>, mut display: ui.TextField) {
+priv fn drag_mask(form: ProviderForm, i: u64, held: MaskPress, hit: u64) -> ui.FieldSelection {
+    let origin = held.origin
+    if held.clicks == 1 { return .{ anchor: origin.anchor, caret: hit } }
+    if held.clicks == 3 { return origin }
+    if hit < origin.start() {
+        return .{ anchor: origin.end(), caret: mask_word(form, i, hit).start() }
+    }
+    if hit > origin.end() {
+        let word = mask_word(form, i, hit - MASK_BULLET.len())
+        return .{ anchor: origin.start(), caret: word.end() }
+    }
+    origin
+}
+
+priv fn sync_mask_pointer<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    if !s.pointer.down || s.pointer.moved || s.pointer.revision != s.revision { return false }
+    let .Some(.Value(i)) = s.pointer.field else { return false }
+    if !s.variable_sensitive(i) { return false }
     let id = scene.focused()
-    if scene.eph.selection is .Some(range) && range.field == id {
-        display.select(range.anchor.to_u64(), range.head.to_u64())
-    } else if scene.eph.caret is .Some(point) && point.field == id {
-        display.select(point.at.to_u64(), point.at.to_u64())
+    if id.is_none() || id != control_id(s, root, "value-$i") { return false }
+    let row = s.form.variables[i]
+    let active = s.form.editing == .Some(.Value(i)) && field_changed(s.form)
+    if !active && locked_ticket(row) == NO_WRITE && s.form.lists.variables[i].redacted { return false }
+    let .Some(route) = scene.field_route(id) else { return false }
+    let x = scene.eph.pointer_x
+    for field in scene.routing.displayed.fields {
+        if field.target != route.target || field.value_len == 0 { continue }
+        if s.pointer.mask is .None {
+            let .Some(caret) = scene.eph.caret else { return false }
+            if caret.field != id { return false }
+            let count = scene.eph.input_clicks.count
+            let clicks = if count == 0 { 1u32 } else { (count - 1) % 3 + 1 }
+            let at = caret.at.to_u64()
+            let origin = if clicks == 2 { mask_word(s.form, i, at) }
+                else if clicks == 3 { ui.FieldSelection { caret: field.value_len.to_u64() } }
+                else { ui.FieldSelection { anchor: at, caret: at } }
+            s.pointer.mask = .Some(.{ row: row.id, rev: route.text_rev, x, clicks, origin })
+        }
+        let .Some(held) = s.pointer.mask else { return false }
+        if held.row != row.id || held.rev != route.text_rev { return false }
+        let range = if x == held.x { held.origin } else { drag_mask(s.form, i, held, mask_hit(field, x)) }
+        if range.empty() { return scene.eph.caret_to(id, range.caret.to_u32()) }
+        return scene.eph.select(id, range.anchor.to_u32(), range.caret.to_u32())
     }
-}
-
-priv fn move_mask(display: ui.TextField, unit: ui.CaretUnit, right: bool, extend: bool) -> ui.FieldSelection {
-    let range = display.selection
-    let caret = if !extend && unit == .Grapheme && !range.empty() {
-        if right { range.end() } else { range.start() }
-    } else { ui.edit_step(display.value, 0, display.value.len(), range.caret, right, unit) }
-    .{ anchor: if extend { range.anchor } else { caret }, caret }
-}
-
-priv fn mask_key<Msg>(mut s: Settings, scene: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> Option<SettingsEvent> {
-    let action = ui.edit_key(key, mods)
-    if !(action is .Move { .. } | .Copy | .Cut | .Delete { .. }) { return .None }
-    let index = focus_index(s.focus.stops, scene.focused())?
-    let name = s.focus.stops[index].key
-    let row = active_row(s, name)?
-    let .Field(.Value(i)) = row.kind else { return .None }
-    if !row.enabled || !s.variable_sensitive(i) { return .None }
-    let display = masked_field(s.form, i)
-    scene_range(scene, mut display)
-    let selection = display.selection
-    let operation: ui.FieldOperation = .Cut
-    match action {
-        .Move { unit, right, extend } => {
-            let target = move_mask(display, unit, right, extend)
-            s.mask_cursor = .Some(.{ row: s.form.variables[i].id, selection: target })
-            return .Some(.Ignore)
-        },
-        .Copy | .Cut => {
-            if selection.empty() { return .None }
-            s.mask_copy = display.selected()
-            if action == .Copy { return .Some(.Ignore) }
-        },
-        .Delete { unit, right } => {
-            if unit == .Grapheme || !selection.empty() { return .None }
-            selection = move_mask(display, unit, right, true)
-            if selection.empty() { return .Some(.Ignore) }
-            operation = if right { .ForwardDelete } else { .Backspace }
-        },
-        _ => { return .None },
-    }
-    let change = ui.FieldChange { operation, selection, basis: .Some(display.rev) }
-    .Some(.Change { key: name.clone(), revision: s.revision, change: move change })
-}
-
-priv fn sync_mask<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
-    if !s.mask_copy.is_empty() {
-        scene.clipboard = std.mem.replace(mut s.mask_copy, "")
-        scene.clipboard_dirty = true
-    }
-    let .Some(cursor) = s.mask_cursor else { return false }
-    let id = cursor.row
-    let range = cursor.selection
-    s.mask_cursor = .None
-    let .Some(i) = draft_index(s.form.variables, id) else { return false }
-    let field = scene.focused()
-    if field.is_none() || !s.variable_sensitive(i) || field != control_id(s, root, "value-$i") { return false }
-    if range.empty() { return scene.eph.caret_to(field, range.caret.to_u32()) }
-    scene.eph.select(field, range.anchor.to_u32(), range.caret.to_u32())
+    false
 }

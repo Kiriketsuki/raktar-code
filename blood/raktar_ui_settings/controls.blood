@@ -32,10 +32,8 @@ priv fn draw_field<Msg>(mut v: ui.View<Msg>, s: Settings, row: Row, field: Field
     let state = raktar_ui_base.FieldState { disabled: !row.enabled, composing: !text.marked_line.is_empty() }
     if field != .Search { label(mut v, "label-$key", row.label, p.muted, .Caption) }
     let editor = raktar_ui_base.RenameEditor { field: move text }
-    let first = v.decl.marks.len()
     raktar_ui_base.inline_rename(mut v, key, row.label, editor, p, state,
         |move event| send(field_event(row.key, s.revision, move event)))
-    if field is .Value(i) && s.variable_sensitive(i) { hide_mask_length(mut v, first) }
 }
 
 priv fn draw_control<Msg>(mut v: ui.View<Msg>, s: Settings, row: Row, p: raktar_ui_base.Palette,

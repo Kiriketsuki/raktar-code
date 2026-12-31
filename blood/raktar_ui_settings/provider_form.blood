@@ -137,15 +137,7 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
         masked_input(mut s.form, i, mut input)
     } else { .Changed }
     let previous = s.form.text.value.clone()
-    let action = s.form.text.apply_change(input)
-    if action is .Pass { return }
-    if field is .Value(i) && s.variable_sensitive(i) {
-        if action is .Changed { align_mask_caret(mut s.form.text, input, previous.len()) }
-        let display = if input.operation is .Select { masked_field(s.form, i) }
-            else { mask_line(s.form.text.value, s.form.text.selection) }
-        if input.operation is .Select { display.select(change.selection.anchor, change.selection.caret) }
-        s.mask_cursor = .Some(.{ row: s.form.variables[i].id, selection: display.selection })
-    }
+    if s.form.text.apply_change(input) is .Pass { return }
     let text = s.form.text.value.clone()
     if text == previous { return }
     if field is .Name(i) && s.form.pristine == .Some(i) { s.form.pristine = .None }

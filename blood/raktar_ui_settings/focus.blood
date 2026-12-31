@@ -177,7 +177,9 @@ priv fn Focus.choose<Msg>(mut f: Focus, scene: ui.Scene<Msg>, stops: Vec<Stop>) 
 }
 
 pub fn Settings.focus_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
-    if !s.composing.is_none() && s.composing != scene.focused() {
+    // A press in the same field can cancel composition without moving focus.
+    let canceled = s.masked_preedit is .None && scene.eph.preedit is .None
+    if !s.composing.is_none() && (s.composing != scene.focused() || canceled) {
         s.composing = ui.Id.none()
         s.masked_preedit = .None
     }

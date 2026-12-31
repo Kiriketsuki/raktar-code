@@ -44,6 +44,8 @@ priv struct Feed {
 
 pub struct Streams {
     priv feeds: Vec<Feed> = []
+    priv observe_catalog: bool = false
+    priv observations: Vec<CatalogObservation> = []
     priv pages: Vec<ThreadPage> = []
     priv outbox: Vec<str> = []
     priv serial: u64 = 0
@@ -54,6 +56,13 @@ pub struct Streams {
     pub environment: Option<Environment> = .None
     pub catalog: Option<Catalog> = .None
     pub access: Option<Access> = .None
+}
+
+// Only a consumer that requests observations needs the history between worker turns.
+pub fn Streams.take_catalog_observations(mut book: Streams) -> Vec<CatalogObservation> {
+    book.observe_catalog = true
+    if book.status(.Catalog).phase != .Live { return [] }
+    std.mem.take(mut book.observations)
 }
 
 priv fn topic_name(topic: Topic) -> str {

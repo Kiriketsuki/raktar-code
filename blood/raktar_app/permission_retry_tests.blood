@@ -29,7 +29,7 @@ priv fn send_while_saving(mut bridge: Bridge, mut desk: TestDesk, parked: str)
 }
 
 priv fn retry_during_mode(store: raktar_device.DeviceStore, parked: str) -> str
-    needs { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory }
+    needs { raktar_shell.ShellHost, FixtureHost }
     fails { std.sys.IoError, raktar_client.Failure, std.json.Bad, raktar_shell.ShellError } {
     let bridge = start_bridge(store)?
     defer { assert close_bridge(move bridge) }

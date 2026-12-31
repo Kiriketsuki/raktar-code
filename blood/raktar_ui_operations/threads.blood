@@ -24,6 +24,23 @@ pub fn Operations.leave(mut state: Operations, closed_at: i64) {
     state.focus.request = false
 }
 
+// A new connection can reuse every thread and run ID. Keep the ticket sequence across removal.
+pub fn Operations.remove_environment(mut state: Operations, id: str) {
+    let closed = std.mem.take(mut state.closed)
+    let shutdowns = std.mem.take(mut state.shutdowns)
+    let dismissed = std.mem.take(mut state.dismissed.dismissed)
+    if state.key is .Some(key) && key.environment_id == id { state = Operations { next: state.next } }
+    for saved in move closed {
+        if saved.key.environment_id != id { state.closed.push(move saved) }
+    }
+    for pending in move shutdowns {
+        if pending.target.thread.environment_id != id { state.shutdowns.push(move pending) }
+    }
+    for target in move dismissed {
+        if target.thread.environment_id != id { state.dismissed.dismissed.push(move target) }
+    }
+}
+
 priv fn restore_thread(mut state: Operations, data: raktar_view.TimelineInput) {
     let kept: Vec<ClosedThread> = []
     for prior in state.closed {

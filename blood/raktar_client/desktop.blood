@@ -5,6 +5,15 @@ pub bundle ClientHost = {
     raktar_transport.Tls, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, http.DnsLookup,
 }
 
+@derive(std.Json)
+priv struct StopResult { result: raktar_messages.CommandReply }
+
+pub fn Commit.emergency_outcome(commit: Commit) -> raktar_messages.EmergencyOutcome fails { Failure } {
+    let reply = record<StopResult>(commit.payload)?
+    let .EmergencyStop { outcome, .. } = reply.result else { fail .InvalidReply }
+    outcome
+}
+
 pub fn Supervisor.failed_attempts(client: Supervisor) -> u64 {
     if client.state == .Reconnecting { client.backoff.failures } else { 0 }
 }

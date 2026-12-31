@@ -229,7 +229,7 @@ test "removing an environment forgets only its dismissed run failures" {
             let home = std.test.TempDir.with_prefix("desktop-forgotten-failure")?
             defer home.close_quiet()
             let store = raktar_device.DeviceStore { directory: home.path().clone() }
-            let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true,
+            let pool = Clients { store, peers: Vec.new(), remotes: true, started: true,
                 secure: true, entries_loaded: true }
             defer close_pool(move pool)
             let app = fixture()

@@ -130,6 +130,19 @@ pub fn Operations.handle(mut state: Operations, src: OperationSource, move event
 pub fn Operations.reply(mut state: Operations, src: OperationSource, ticket: u64, reply: OperationReply)
     -> Option<raktar_view.ViewIntent> {
     state.refresh(src)
+    let intent = route_reply(mut state, ticket, reply)
+    state.refresh(src)
+    move intent
+}
+
+// A reply on Home must not reopen the old thread or renew its edit retention time.
+pub fn Operations.closed_reply(mut state: Operations, now: i64, ticket: u64, reply: OperationReply)
+    -> Option<raktar_view.ViewIntent> {
+    if state.key.is_some() { state.leave(now) }
+    route_reply(mut state, ticket, reply)
+}
+
+priv fn route_reply(mut state: Operations, ticket: u64, reply: OperationReply) -> Option<raktar_view.ViewIntent> {
     for saved in mut state.closed {
         if saved.stops.request == .Some(ticket) { return stop_reply(mut saved.stops, ticket, reply, false) }
         if !queue_ticket(saved.queue, ticket) { continue }
@@ -138,7 +151,7 @@ pub fn Operations.reply(mut state: Operations, src: OperationSource, ticket: u64
         saved.edit = move edit
         return move intent
     }
-    let intent: Option<raktar_view.ViewIntent> = if shutdown_index(state, ticket) is .Some(index) {
+    if shutdown_index(state, ticket) is .Some(index) {
         shutdown_reply(mut state, index, ticket, reply)
     } else if state.visit_ticket == .Some(ticket) {
         visit_reply(mut state, reply)
@@ -151,6 +164,4 @@ pub fn Operations.reply(mut state: Operations, src: OperationSource, ticket: u64
         state.edit = move edit
         move result
     } else { .None }
-    state.refresh(src)
-    move intent
 }

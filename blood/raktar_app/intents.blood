@@ -19,7 +19,7 @@ priv enum Owner {
     Composer(u64), Settings(u64), Access(u64),
     Disconnect { key: raktar_view.ThreadKey, visit: u64 },
     Delete { key: raktar_view.ThreadKey, project: str }, SidebarRename,
-    Operation { ticket: u64, source: raktar_ui_operations.OperationSource },
+    Operation { ticket: u64 },
     Approval { ticket: u64, source: raktar_ui_requests.RequestSource, sending: bool },
 }
 
@@ -79,7 +79,8 @@ priv fn try_draft(mut app: Desktop) {
 }
 
 priv fn dispatch(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner = .Window, command_id: str = "") {
-    if app.closing && !(app.draining && intent is .Persist(_)) { return }
+    // The batch that closes the desktop can also confirm remote changes that need a final write.
+    if app.closing && !(intent is .Persist(_)) { return }
     app.dirty = true
     match intent {
         .Navigate { .. } => navigate(mut app, intent),
@@ -142,7 +143,7 @@ priv fn enqueue(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner, 
         intent: intent.clone(), owner: owner.clone(), removals: removals.clone(),
     }
     if queue_edit(mut app, mut job) { return }
-    if !app.draining && app.pending.len() >= RESPONSE_LIMIT {
+    if !app.closing && app.pending.len() >= RESPONSE_LIMIT {
         resolve(mut app, job, .Failed("Too many pending actions. Try again."))
         return
     }

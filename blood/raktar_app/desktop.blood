@@ -40,7 +40,6 @@ priv struct Desktop {
     action: raktar_shell.WindowAction = .None,
     started: bool = false,
     closing: bool = false,
-    draining: bool = false,
     flushed: bool = true,
     restart: bool = false,
     active: bool = true,
@@ -199,6 +198,7 @@ priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
     if selected_thread(app).is_some() {
         app.timeline.leave()
         app.operations.leave(app.now)
+        clear_queue_field(mut app)
         app.thread = .None
         app.thread_failure = .None
         app.cursor = 0

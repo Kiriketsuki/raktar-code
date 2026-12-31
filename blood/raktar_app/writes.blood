@@ -57,7 +57,7 @@ priv fn queue_edit(mut app: Desktop, mut job: Job) -> bool {
         break
     }
     if delayed && job.removals.is_empty() && sent_clear(app, job.intent) { return true }
-    if !delayed && ((backoff <= app.ticks && app.pending.len() < RESPONSE_LIMIT) || app.draining) { return false }
+    if !delayed && ((backoff <= app.ticks && app.pending.len() < RESPONSE_LIMIT) || app.closing) { return false }
     let delay = if !delayed { 0u64 } else if target is .Sidebar { SIDEBAR_DELAY_NS } else { EDIT_DELAY_NS }
     let due = std.num.max(backoff, app.ticks.saturating_add(delay))
     app.edits.push(.{ target, due, job: job.clone() })
@@ -87,7 +87,7 @@ priv fn stage_edits(mut app: Desktop) {
     let count = 0u64
     for item in move edits {
         if count >= RESPONSE_LIMIT || preparing_send(app, item.target) ||
-            (!app.draining && (item.due > app.ticks || app.pending.len() >= RESPONSE_LIMIT)) {
+            (!app.closing && (item.due > app.ticks || app.pending.len() >= RESPONSE_LIMIT)) {
             app.edits.push(move item)
             continue
         }
@@ -152,7 +152,7 @@ priv fn finish_edit(mut app: Desktop, job: Job, result: Answer) -> bool {
     let retry = job.retry.failed()
     if retry.notice { warn(mut app, reason) }
     // While closing, try the latest edit at once. A permanent error must not hold the process open.
-    if app.draining && retry.tracker.consecutive_failures >= raktar_device.NOTICE_AFTER_FAILURES {
+    if app.closing && retry.tracker.consecutive_failures >= raktar_device.NOTICE_AFTER_FAILURES {
         app.flushed = false
         return true
     }

@@ -120,6 +120,7 @@ priv fn discard_session(mut app: Desktop, id: str) {
     if app.approval_send is .Some(plan) && plan.thread.environment_id == id { app.approval_send = .None }
     if app.recovery is .Some(read) && read.key.environment_id == id { app.recovery = .None }
     app.files.remove_environment(id)
+    app.operations.remove_environment(id)
     let .Some(key) = selected_thread(app) else { return }
     if key.environment_id != id { return }
     app.awaiting_catalog = .None
@@ -131,9 +132,7 @@ priv fn discard_session(mut app: Desktop, id: str) {
     app.last_visit = .None
     app.timeline = raktar_ui_timeline.Timeline.new()
     app.approvals = raktar_ui_requests.Requests.new()
-    app.operations = raktar_ui_operations.Operations.new()
-    app.queue_area = raktar_ui_base.TextArea.new("")
-    app.queue_id = 0
+    clear_queue_field(mut app)
 }
 
 priv fn retired_job(item: Job, id: str) -> bool {

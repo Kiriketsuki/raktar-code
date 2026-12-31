@@ -80,7 +80,9 @@ priv fn delivery_result(mut app: Desktop, job: Job, result: Answer) -> raktar_ui
     if result is .Lost { return .Lost }
     if answer_error(result) is .Some(reason) { return .Failed(reason.clone()) }
     if job.intent is .Persist(_) { return .Saved }
-    if send && app.editor.early() is .Some(row) && selected_thread(app) == .Some(row.key.clone()) {
+    if job.intent is .Dispatch(command) && command.body is .SendMessage { thread_id, message_id, .. } &&
+        app.editor.early() is .Some(row) && selected_thread(app) == .Some(row.key.clone()) &&
+        row.key.environment_id == command.environment_id && row.key.thread_id == thread_id && row.message_id == message_id {
         app.echo = .Some(row.clone())
     }
     .Accepted

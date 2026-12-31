@@ -101,7 +101,7 @@ priv fn make_pulse(app: Desktop) -> Pulse {
     Pulse {
         placement: app.placement, selection: app.exposure, resume: app.resume, thread: selected_thread(app),
         access: selected, provider: provider_target(app), pending_counts: app.settings.pending_counts(),
-        draining: app.draining, launched: app.launched,
+        draining: app.closing, launched: app.launched,
     }
 }
 
@@ -133,7 +133,7 @@ priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
             app.outgoing = []
             app.placement = .None
             app.exposure = .None
-            if app.draining { app.final_sent = true }
+            if app.closing { app.final_sent = true }
             app.resume = false
             true
         },

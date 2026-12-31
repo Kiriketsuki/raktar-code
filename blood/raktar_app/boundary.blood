@@ -89,8 +89,13 @@ priv fn display_profile(id: str, source: Option<raktar_client.Environment>) -> O
     .Some(move view)
 }
 
-priv fn visible_answer(move output: raktar_client.Output) -> Answer {
+priv fn visible_answer(move output: raktar_client.Output, emergency: bool) -> Answer {
     match move output {
+        .Command(commit) if emergency => match try commit.emergency_outcome() {
+            .Ok(.Released) => .Released,
+            .Ok(.Releasing) => .Releasing,
+            .Err(reason) => refusal(reason, false),
+        },
         .Command(commit) => .Committed(commit.cursor.sequence),
         .History(page) => .History(move page),
         .Content(file) => .Content(move file),

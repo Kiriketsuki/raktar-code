@@ -31,6 +31,13 @@ priv fn change_queue(mut app: Desktop, id: u64) {
     if !app.operations.change(src, id, app.queue_area.value()) { app.queue_id = 0 }
 }
 
+priv fn clear_queue_field(mut app: Desktop) {
+    app.queue_id = 0
+    app.queue_area = raktar_ui_base.TextArea.new("")
+    // Leaving the editor retires its clipboard requests, even when the edit itself is retained.
+    app.clipboard = [item.clone() for item in app.clipboard if !(item is .Queue { .. })]
+}
+
 priv fn sync_queue(mut app: Desktop, source: raktar_ui_operations.OperationSource) {
     if app.operations.edit.is_some() {
         if app.queue_id != app.operations.edit_id() || app.queue_area.value() != app.operations.composer(source) {
@@ -38,8 +45,7 @@ priv fn sync_queue(mut app: Desktop, source: raktar_ui_operations.OperationSourc
             app.queue_area = raktar_ui_base.TextArea.new(app.operations.composer(source))
         }
     } else if app.queue_id != 0 {
-        app.queue_id = 0
-        app.queue_area = raktar_ui_base.TextArea.new("")
+        clear_queue_field(mut app)
     }
     if app.operations.take_recovery() is .Some(recovery) {
         if recovery.text is .Some(text) {
@@ -55,7 +61,7 @@ priv fn operation_event(mut app: Desktop, move event: raktar_ui_operations.Opera
     let .Some(thread) = app.thread else { return }
     let source = operation_source(app, thread)
     let effect = app.operations.handle(source, move event)
-    operation_effect(mut app, source, move effect)
+    operation_effect(mut app, move effect)
 }
 
 priv fn visit(mut app: Desktop) {
@@ -63,13 +69,12 @@ priv fn visit(mut app: Desktop) {
     let .Some(thread) = app.thread else { return }
     let source = operation_source(app, thread)
     let effect = app.operations.visit(source)
-    operation_effect(mut app, source, move effect)
+    operation_effect(mut app, move effect)
 }
 
-priv fn operation_effect(mut app: Desktop, source: raktar_ui_operations.OperationSource,
-    move effect: Option<raktar_ui_operations.OperationEffect>) {
+priv fn operation_effect(mut app: Desktop, move effect: Option<raktar_ui_operations.OperationEffect>) {
     match move effect {
-        .Some(.Command { ticket, command }) => dispatch(mut app, .Dispatch(command), .Operation { ticket, source: source.clone() }),
+        .Some(.Command { ticket, command }) => dispatch(mut app, .Dispatch(command), .Operation { ticket }),
         .Some(.Intent(intent)) => dispatch(mut app, intent),
         .None => (),
     }

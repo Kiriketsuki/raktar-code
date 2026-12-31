@@ -2,7 +2,8 @@ namespace raktar_app
 
 priv enum Answer {
     Done, NoLongerRejected, PermissionChanged, Failed(str), Lost, TimedOut, Card(str), AccessError(raktar_ui_access.AccessFailure),
-    Committed(u64), History(raktar_client.HistoryPage), Content(raktar_client.Content), Diff(raktar_client.Diff),
+    Committed(u64), Released, Releasing, ScopeDenied,
+    History(raktar_client.HistoryPage), Content(raktar_client.Content), Diff(raktar_client.Diff),
     Invitation(raktar_client.CreatedInvitation), Ended(u64), Folder(raktar_ui_welcome.FolderResult),
     PanelFailure { reason: str, resolved: Option<str> },
 }
@@ -12,6 +13,7 @@ priv fn answer_error(answer: Answer) -> Option<str> {
         .Failed(reason) | .PanelFailure { reason, .. } => .Some(reason.clone()),
         .Lost => .Some("The connection ended before the reply."),
         .TimedOut => .Some("The request timed out."),
+        .ScopeDenied => .Some("This session does not have permission for the action."),
         .AccessError(_) => .Some("The environment could not complete this action."),
         _ => .None,
     }
@@ -32,7 +34,7 @@ priv fn complete(mut app: Desktop, key: raktar_shell.EventKey, result: Answer) -
         if app.pending[i].key != key { continue }
         let .Ok(job) = try app.pending.swap_remove(i) else { return false }
         if finish_edit(mut app, job, result) { return true }
-        if app.draining && job.intent is .Persist(_) && answer_error(result).is_some() { app.flushed = false }
+        if app.closing && job.intent is .Persist(_) && answer_error(result).is_some() { app.flushed = false }
         let stale = key.generation != 0 && key.generation != app.connection
         if stale && !replay_confirmation(app, job, result) { resolve(mut app, job, .Lost) }
         else { resolve(mut app, job, result) }
@@ -84,7 +86,7 @@ priv fn resolve(mut app: Desktop, job: Job, result: Answer) {
             composer_reply(mut app, ticket, reply)
         },
         .Approval { ticket, source, sending } => approval_reply(mut app, source, ticket, error, sending),
-        .Operation { ticket, source } => operation_reply(mut app, source, ticket, result),
+        .Operation { ticket } => operation_reply(mut app, ticket, result),
         .Access(ticket) => access_reply(mut app, ticket, access_result(job.intent, result, app.now)),
     }
 }
@@ -134,19 +136,22 @@ priv fn approval_reply(mut app: Desktop, previous: raktar_ui_requests.RequestSou
     request_effect(mut app, source, move effect, sending)
 }
 
-priv fn operation_reply(mut app: Desktop, previous: raktar_ui_operations.OperationSource,
-    ticket: u64, result: Answer) {
-    let source = if app.thread is .Some(thread) { operation_source(app, thread) } else { previous.clone() }
+priv fn operation_reply(mut app: Desktop, ticket: u64, result: Answer) {
     let reply: raktar_ui_operations.OperationReply = match result {
         .Committed(sequence) => .Committed(sequence),
         .Failed(reason) => .Failed(reason.clone()),
         .Lost => .Failed("The connection ended before the reply."),
         .TimedOut => .Failed("The request timed out."),
-        .AccessError(_) => .ScopeDenied,
+        .Released => .Released,
+        .Releasing => .Releasing,
+        .ScopeDenied | .AccessError(_) => .ScopeDenied,
         _ => .Accepted,
     }
-    if app.operations.reply(source, ticket, reply) is .Some(intent) { dispatch(mut app, intent) }
-    if app.thread.is_none() { app.operations.leave(app.now) }
+    let result_intent = if app.thread is .Some(thread) {
+        let source = operation_source(app, thread)
+        app.operations.reply(source, ticket, reply)
+    } else { app.operations.closed_reply(app.now, ticket, reply) }
+    if result_intent is .Some(intent) { dispatch(mut app, intent) }
 }
 
 priv fn access_result(intent: raktar_view.ViewIntent, result: Answer, now: i64) -> raktar_ui_access.AccessReply {

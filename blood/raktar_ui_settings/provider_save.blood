@@ -20,7 +20,7 @@ priv struct ProviderSave {
     lists: raktar_view.ProviderLists = raktar_view.ProviderLists {},
     arguments: SentRows = SentRows {},
     variables: SentRows = SentRows {},
-    // Keep only a temporary comparison for the refusal. The confirmed snapshot never contains private text.
+    // A rename can release the local replacement before the reply. Both lists keep the same row order.
     protected: Vec<str> = [],
     private_rows: Vec<u64> = [],
     masked_clears: Vec<u64> = [],

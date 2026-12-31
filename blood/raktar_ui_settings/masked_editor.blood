@@ -68,24 +68,30 @@ priv fn masked_input(mut form: ProviderForm, i: u64, mut input: ui.FieldChange) 
     if form.text.value.is_empty() { .Changed } else { .EditingValue }
 }
 
-// A clear waiting behind a save can be superseded before the next blur.
-priv fn discard_restored_clear(mut form: ProviderForm, i: u64) {
+priv fn discard_queued_value(mut form: ProviderForm, i: u64) {
     let row = form.variables[i]
-    if row.value_edit != .ExplicitClear { return }
-    let dirty = row.name_changed || row.sensitivity_changed
+    if row.value_edit is .Untouched { return }
+    if row.name_changed || row.sensitivity_changed {
+        // A rename or switch needs the value the user retyped. A stored mark cannot supply it.
+        let text = form.text.value.clone()
+        commit_variable(mut form, i, text, false)
+        return
+    }
     form.variables[i].value_edit = .Untouched
-    form.variables[i].dirty = dirty
+    form.variables[i].dirty = false
     if !dirty_variables(form) && form.removed_variables.is_empty() { form.changes.variables = false }
 }
 
-// A newer snapshot can release the row ticket before the save replies.
-// The submitted row still owns the history, but only a live replacement can cancel a clear.
+// A snapshot can release the ticket before the reply. Only the current save can replace a queued edit.
 priv fn accept_masked_edit(mut form: ProviderForm, i: u64, save: ProviderSave) {
     if form.editing != .Some(.Value(i)) || !form.lists.variables[i].sensitive { return }
     let row = form.variables[i]
-    if !save.private_rows.contains(row.id) && !save.masked_clears.contains(row.id) { return }
-    let restored = row.replacement.ticket == save.variables.ticket && form.text.value == row.replacement.text
-    if restored { discard_restored_clear(mut form, i) }
+    let submitted = submitted_index(save.private_rows, row.id)
+    if submitted is .None && !save.masked_clears.contains(row.id) { return }
+    let same = if submitted is .Some(at) { form.text.value == save.protected[at] }
+        else { field_changed(form) && form.text.value.is_empty() }
+    let restored = row.ticket == save.variables.ticket && same
+    if restored { discard_queued_value(mut form, i) }
     if !field_changed(form) || restored {
         end_edit(mut form)
         return

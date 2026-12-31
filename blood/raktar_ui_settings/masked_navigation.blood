@@ -1,25 +1,11 @@
 namespace raktar_ui_settings
 
-// The scene places the initial caret. Hold only bullet offsets while the pointer is down.
 @derive(Copy)
 priv struct MaskPress {
     row: u64,
     rev: u64,
-    x: f32,
-    clicks: u32,
-    origin: ui.FieldSelection,
-}
-
-priv fn masked_run(text: str, at: u64) -> ui.FieldSelection {
-    let (anchor, caret) = ui.edit_run(text, 0, text.len(), local_offset(text, at))
-    mask_line(text, .{ anchor, caret }).selection
-}
-
-priv fn mask_word(form: ProviderForm, i: u64, at: u64) -> ui.FieldSelection {
-    if form.editing == .Some(.Value(i)) && field_changed(form) { return masked_run(form.text.value, at) }
-    let row = form.variables[i]
-    if locked_ticket(row) != NO_WRITE { return masked_run(row.replacement.text, at) }
-    masked_run(form.lists.variables[i].value, at)
+    anchor: u32,
+    whole: bool,
 }
 
 priv fn mask_left(field: ui.engine.DisplayedField) -> f32 {
@@ -31,14 +17,6 @@ priv fn mask_left(field: ui.engine.DisplayedField) -> f32 {
         .Center => left + gap * 0.5,
         .Right => left + gap,
     }
-}
-
-// On the right half of a bullet the caret follows the character under the pointer.
-priv fn mask_glyph(field: ui.engine.DisplayedField, x: f32, at: u64) -> u64 {
-    let count = field.value_len.to_u64() / MASK_BULLET.len()
-    if at < MASK_BULLET.len() || count == 0 { return 0 }
-    let edge = field.line_w * (at / MASK_BULLET.len()).to_f32() / count.to_f32()
-    if x < mask_left(field) + edge { at - MASK_BULLET.len() } else { at }
 }
 
 // Each bullet has the same advance. Use the presented line, including its horizontal scroll.
@@ -55,49 +33,36 @@ priv fn mask_hit(field: ui.engine.DisplayedField, x: f32) -> u64 {
     nearest * MASK_BULLET.len()
 }
 
-priv fn drag_mask(form: ProviderForm, i: u64, held: MaskPress, hit: u64) -> ui.FieldSelection {
-    let origin = held.origin
-    if held.clicks == 1 { return .{ anchor: origin.anchor, caret: hit } }
-    if held.clicks == 3 { return origin }
-    if hit < origin.start() {
-        return .{ anchor: origin.end(), caret: mask_word(form, i, hit).start() }
-    }
-    if hit > origin.end() {
-        let word = mask_word(form, i, hit - MASK_BULLET.len())
-        return .{ anchor: origin.start(), caret: word.end() }
-    }
-    origin
-}
-
 priv fn sync_mask_pointer<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
     if !s.pointer.down || s.pointer.moved || s.pointer.revision != s.revision { return false }
     let .Some(.Value(i)) = s.pointer.field else { return false }
     if !s.variable_sensitive(i) { return false }
+    // Revealing a new caret can shift the line. Only a new move may measure that line again.
+    let motion = std.mem.replace(mut s.pointer.mask_move, .None)
+    if s.pointer.mask is .Some(press) && (press.whole || motion is .None) { return false }
     let id = scene.focused()
     if id.is_none() || id != control_id(s, root, "value-$i") { return false }
     let row = s.form.variables[i]
     let active = s.form.editing == .Some(.Value(i)) && field_changed(s.form)
     if !active && locked_ticket(row) == NO_WRITE && s.form.lists.variables[i].redacted { return false }
     let .Some(route) = scene.field_route(id) else { return false }
-    let x = scene.eph.pointer_x
     for field in scene.routing.displayed.fields {
         if field.target != route.target || field.value_len == 0 { continue }
-        if s.pointer.mask is .None {
-            let .Some(caret) = scene.eph.caret else { return false }
-            if caret.field != id { return false }
-            let count = scene.eph.input_clicks.count
-            let clicks = if count == 0 { 1u32 } else { (count - 1) % 3 + 1 }
-            let at = caret.at.to_u64()
-            let origin = if clicks == 2 { mask_word(s.form, i, mask_glyph(field, x, at)) }
-                else if clicks == 3 { ui.FieldSelection { caret: field.value_len.to_u64() } }
-                else { ui.FieldSelection { anchor: at, caret: at } }
-            s.pointer.mask = .Some(.{ row: row.id, rev: route.text_rev, x, clicks, origin })
+        if s.pointer.mask is .Some(held) {
+            if held.row != row.id || held.rev != route.text_rev { return false }
+            let .Some(x) = motion else { return false }
+            let hit = mask_hit(field, x).to_u32()
+            if held.anchor == hit { return scene.eph.caret_to(id, hit) }
+            return scene.eph.select(id, held.anchor, hit)
         }
-        let .Some(held) = s.pointer.mask else { return false }
-        if held.row != row.id || held.rev != route.text_rev { return false }
-        let range = if x == held.x { held.origin } else { drag_mask(s.form, i, held, mask_hit(field, x)) }
-        if range.empty() { return scene.eph.caret_to(id, range.caret.to_u32()) }
-        return scene.eph.select(id, range.anchor.to_u32(), range.caret.to_u32())
+        let .Some(caret) = scene.eph.caret else { return false }
+        if caret.field != id { return false }
+        // The displayed bullets form one word and one line. The scene already placed a single click.
+        let count = scene.eph.input_clicks.count
+        let whole = count > 1 && (count - 1) % 3 != 0
+        s.pointer.mask = .Some(.{ row: row.id, rev: route.text_rev, anchor: caret.at, whole })
+        if whole { return scene.eph.select(id, 0, field.value_len) }
+        return false
     }
     false
 }

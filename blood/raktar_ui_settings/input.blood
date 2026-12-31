@@ -11,6 +11,7 @@ priv struct Pointer {
     target: PressTarget = PressTarget {},
     field: Option<Field> = .None,
     mask: Option<MaskPress> = .None,
+    mask_move: Option<f32> = .None,
     bounds: ui.Rect = ui.Rect.zero(),
     path_revision: u64 = NO_WRITE,
     submitted_path: Option<str> = .None,
@@ -198,6 +199,7 @@ pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.I
         if outside { return .Some(.Ignore) }
         pressed_control(mut s, scene, root, x, y)
     }
+    if input is .Move { x, .. } && s.pointer.mask is .Some(_) { s.pointer.mask_move = .Some(x) }
     if input is .Move { x, y } && s.pointer.down && s.pointer.outside {
         if !s.outside(scene, root, x, y) { s.pointer.moved = true }
         return .Some(.Ignore)

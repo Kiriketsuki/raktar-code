@@ -1,0 +1,83 @@
+namespace raktar_app
+
+priv fn reset_via_scene(mut scene: ui.Scene<Message>, mut desk: TestDesk, reason: str)
+    needs { FixtureHost } fails { raktar_client.Failure } {
+    paint(mut scene, mut desk.app)
+    let reset = notices_root().child("rejection").child("reset")
+    assert scene.control(reset).is_some()
+    input(mut scene, mut desk.app, .Activate { id: reset })
+    let button = settings_root().child("question").child("dialog").child("list").child("viewport")
+        .child("content").child("items").child("confirm")
+    assert desk.app.settings.confirming() && scene.control(button).is_some()
+    input(mut scene, mut desk.app, .Activate { id: button })
+    turn(mut desk)
+    let now = desk.time()
+    desk.peer.reset_conflict(reason, now)?
+    turn(mut desk)
+    paint(mut scene, mut desk.app)
+}
+
+test "a reset conflict for an already repaired file closes the dialog before the profile update" {
+    provide { FixtureHost } {
+        let home = std.test.TempDir.with_prefix("desktop-reset-lag")?
+        defer home.close_quiet()
+        let desk = wire_catalog(.{ directory: home.path().clone() }, true)?
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        reset_via_scene(mut scene, mut desk, "settings-file-not-rejected")?
+        assert !desk.app.settings.confirming() && desk.app.settings.notices().len() == 1
+        assert desk.app.settings.notices()[0].message.contains("no longer rejects")
+        dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+        reconcile(mut desk.app)
+        paint(mut scene, mut desk.app)
+        assert scene.control(provider_row("reset-file")).is_none()
+        assert desk.app.settings.notices().len() == 1
+        no_request(mut desk)?
+    }
+}
+
+test "other reset conflicts leave the confirmation open and do not show private details" {
+    provide { FixtureHost } {
+        let home = std.test.TempDir.with_prefix("desktop-reset-conflict")?
+        defer home.close_quiet()
+        let desk = wire_catalog(.{ directory: home.path().clone() }, true)?
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        reset_via_scene(mut scene, mut desk, "private-detail")?
+        assert desk.app.settings.confirming()
+        for row in desk.app.settings.notices() { assert !row.message.contains("private-detail") }
+    }
+}
+
+test "successive window full frames show the failure through retry while keeping the thread visible" {
+    provide { FixtureHost } {
+        let home = std.test.TempDir.with_prefix("desktop-full-window")?
+        defer home.close_quiet()
+        let desk = wire_thread(.{ directory: home.path().clone() }, HELD_ITEM)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut desk.app)
+        let now = desk.time()
+        desk.peer.window_full(now, false)?
+        turn(mut desk)
+        after_ms(mut desk.app, 250)
+        now = desk.time()
+        desk.peer.window_full(now, true)?
+        turn(mut desk)
+        after_ms(mut desk.app, 149)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none()
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        assert scene.a11y.speak(sync_label()).contains("Could not sync")
+        assert desk.app.timeline.rows.any({ row => row.record.kind is .Message(m) && m.text == "Held message" })
+        after_ms(mut desk.app, 350)
+        now = desk.time()
+        desk.peer.thread(wire_page(user_row("live", "Live again", 2))?, now)?
+        turn(mut desk)
+        after_ms(mut desk.app, 50)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none()
+        assert desk.app.timeline.rows.any({ row => row.record.kind is .Message(m) && m.text == "Live again" })
+    }
+}

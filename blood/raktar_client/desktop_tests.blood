@@ -170,3 +170,131 @@ test "desktop retry time uses only the unexpired monotonic delay" {
     client.network_changed()
     assert client.retry_after_ms(500) == 0
 }
+
+// Keep the scripted peer in the client tests so the desktop uses the real transport codecs.
+pub struct DesktopFixture {
+    pub client: Supervisor,
+    priv socket: u64,
+    priv saving: Option<HttpJob> = .None,
+}
+
+priv fn fixture_environment(rejected: bool) -> str {
+    let data = EnvironmentSnapshot {
+        environment_profile: PROFILE, server_settings: .{ display_name: "On site" },
+        keyboard_bindings: .{ rules: [], problems: [] },
+        provider_records: [.{ provider_id: "local", status: .Ready, found: true, sign_in_status: .Unknown,
+            checked_at: 1, models: [.{ id: "one", name: "One", is_default: true }] }],
+        local_agent_settings: .{ provider_id: "local", driver: "acp" },
+    }
+    if rejected { data.server_settings.problem = .Some(.{ message: "Invalid file" }) }
+    std.json.encode(data)
+}
+
+pub fn desktop_fixture(store: raktar_device.DeviceStore, rejected: bool = false) -> DesktopFixture
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let client = Supervisor.local(store)
+    client.ready(8123, "launch")?
+    local_start(mut client, at(0))?
+    let socket = dial(mut client, at(1))?
+    verify_socket(mut client, socket, fixture_environment(rejected), at(2))?
+    let own = http_job(mut client, at(2))?
+    let scopes = OWN.replace("state-operate", r#"state-operate","settings-update","providers-configure"#)
+    reply(mut client, own, scopes, at(2))?
+    assert client.state == .Connected && client.session.is_some()
+    DesktopFixture { client: move client, socket }
+}
+
+priv fn next_subscription(mut peer: DesktopFixture, name: str, now: Time) -> str
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let .Some(.Send(text)) = next_action(mut peer.client, now)? else { fail .NotConnected }
+    let frame = raktar_wire.decode_client_frame(text) ?? fail Failure.InvalidRequest
+    assert frame.kind == .Subscribe && frame.name == name
+    frame.id ?? fail Failure.InvalidRequest
+}
+
+pub fn DesktopFixture.catalog(mut peer: DesktopFixture, rows: Catalog, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = next_subscription(mut peer, "catalog", now)?
+    let page = wire_frame(id, "catalog", .Snapshot, std.json.encode(rows)) ?? fail Failure.InvalidReply
+    let end = wire_frame(id, "catalog", .Marker, "{}") ?? fail Failure.InvalidReply
+    received(mut peer.client, peer.socket, page, now)
+    received(mut peer.client, peer.socket, end, now)
+    assert peer.client.streams.status(.Catalog).phase == .Live
+}
+
+pub fn DesktopFixture.thread(mut peer: DesktopFixture, page: ThreadPage, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = next_subscription(mut peer, "thread", now)?
+    assert id == thread_stream(peer.client)?
+    send_thread_page(mut peer.client, page, now.ms)?
+}
+
+pub fn DesktopFixture.window_full(mut peer: DesktopFixture, now: Time, retry: bool)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    if retry { let _ = next_subscription(mut peer, "thread", now)? }
+    let id = thread_stream(peer.client)?
+    send_thread_frame(mut peer.client, id, .Error, stream_error(raktar_wire.WINDOW_FULL), now.ms)?
+    let state = peer.client.streams.status(.Thread("t"))
+    assert state.phase == .Retrying && state.reason == .Some(.WindowFull)
+}
+
+pub fn DesktopFixture.history(mut peer: DesktopFixture, token: str, payload: str, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    assert job.request.url.ends_with("/history?cursor=$token")
+    if payload.is_empty() { refuse(mut peer.client, job, .InternalError, "unavailable", now)? }
+    else { reply(mut peer.client, job, payload, now)? }
+}
+
+pub fn DesktopFixture.reset_conflict(mut peer: DesktopFixture, reason: str, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    assert job.name == "server-settings-reset"
+    refuse(mut peer.client, job, .Conflict, reason, now)?
+}
+
+// Record the command which reached the peer. The response never reaches the sending process.
+pub fn DesktopFixture.receive_message(mut peer: DesktopFixture, now: Time) -> (str, str)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    assert job.name == SEND_NAME && frame.id == job.command_id
+    let request = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    let .SendMessage { thread_id, message_id, text, .. } = request.body else { fail .InvalidRequest }
+    assert thread_id == "t"
+    (message_id.clone(), text.clone())
+}
+
+pub fn DesktopFixture.idle(mut peer: DesktopFixture, now: Time) -> bool
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    next_action(mut peer.client, now)?.is_none()
+}
+
+pub fn DesktopFixture.queue_thread(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    let rows = peer.client.streams.catalog.clone() ?? fail Failure.NotConnected
+    rows.cursor.sequence += 1
+    rows.threads[0].thread.status = .Queued
+    let frame = wire_frame(id, "catalog", .Snapshot, std.json.encode(rows)) ?? fail Failure.InvalidReply
+    received(mut peer.client, peer.socket, frame, now)
+    assert peer.client.streams.status(.Catalog).phase == .Live
+}
+
+pub fn DesktopFixture.read_save(mut peer: DesktopFixture, now: Time) -> str
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    assert peer.saving.is_none()
+    let job = http_job(mut peer.client, now)?
+    assert job.name == "local-agent-settings-update"
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    let command = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    let .SaveProviderConfig { config } = command.body else { fail .InvalidRequest }
+    peer.saving = .Some(move job)
+    config.executable.clone()
+}
+
+pub fn DesktopFixture.saved(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    reply(mut peer.client, job, r#"{"cursor":10}"#, now)?
+}

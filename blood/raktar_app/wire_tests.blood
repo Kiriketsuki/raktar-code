@@ -1,0 +1,93 @@
+namespace raktar_app
+
+priv bundle FixtureHost = { WorkerHost, TestStorage, raktar_device.SecureBackend.Memory }
+
+priv struct TestDesk {
+    app: Desktop,
+    peer: raktar_client.DesktopFixture,
+    link: Link,
+    store: raktar_device.DeviceStore,
+}
+
+priv fn TestDesk.time(desk: TestDesk) -> raktar_client.Time {
+    raktar_client.Time { ms: 10 + desk.app.ticks / NS_PER_MS, seconds: 100 }
+}
+
+// Use the desktop turn and client supervisor, with deterministic frame delivery between turns.
+priv fn turn(mut desk: TestDesk) needs { FixtureHost } {
+    let pulse = work_pulse(mut desk.app)
+    desk.app.outgoing = []
+    let pool = Clients { store: desk.store.clone(), peers: Vec.new(), remotes: false }
+    defer close_pool(move pool)
+    let batch = Batch { ready: true }
+    for work in pulse.jobs {
+        if work.intent is .Persist(_) {
+            let answer = local_job(mut pool, work, mut batch)
+            assert answer.is_some()
+            if answer is .Some(result) { batch.results.push(.{ key: work.key, result: result.clone() }) }
+        } else {
+            assert work.environment == desk.link.id
+            queue_call(mut desk.link, desk.store, work, mut batch)
+        }
+    }
+    let now = desk.time()
+    let first = desk.link.id.is_empty()
+    step_link(mut desk.link, mut desk.peer.client, pulse, mut batch, now, desk.app.now)
+    if first { batch.books.push(open_book(mut pool, desk.link.id)) }
+    let generation = desk.app.connection
+    apply_batch(mut desk.app, move batch, generation)
+}
+
+priv fn wire_catalog(store: raktar_device.DeviceStore, rejected: bool = false, queued: bool = false) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = TestDesk {
+        app: fixture(), peer: raktar_client.desktop_fixture(store, rejected)?, store: store.clone(),
+        link: Link { id: "", local: true, watch_catalog: true },
+    }
+    turn(mut desk)
+    let rows = raktar_client.Catalog {
+        cursor: .{ sequence: 3 }, projects: [std.json.decode(TEST_PROJECT)?],
+        threads: [.{ thread: std.json.decode(TEST_THREAD)?, latest_activity_at: 1 }], retired_threads: [],
+    }
+    if queued { rows.threads[0].thread.status = .Queued }
+    let now = desk.time()
+    desk.peer.catalog(rows, now)?
+    turn(mut desk)
+    assert desk.app.page.catalogs.len() == 1 && desk.app.page.catalogs[0].live
+    assert desk.app.page.catalogs[0].environment.environment_id == "east"
+    desk
+}
+
+priv fn wire_page(row: str, older: Option<str> = .None) -> raktar_client.ThreadPage fails { std.json.Bad } {
+    let page = raktar_client.ThreadPage {
+        cursor: .{ sequence: 9 }, projection: .{ thread: std.json.decode(TEST_THREAD)?, items: [] },
+        older_page_token: older.clone(), has_older_items: older.is_some(),
+    }
+    if !row.is_empty() { page.projection.items.push(std.json.decode(row)?) }
+    page
+}
+
+priv fn wire_thread(store: raktar_device.DeviceStore, row: str, older: Option<str> = .None) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = wire_catalog(store)?
+    dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    let now = desk.time()
+    desk.peer.thread(wire_page(row, older)?, now)?
+    turn(mut desk)
+    assert desk.app.thread is .Some(src) && src.subscription == .Ready && src.available
+    desk
+}
+
+priv fn user_row(id: str, text: str, ordinal: u64) -> str {
+    let row = HELD_ITEM.replace("\"item_id\":\"a\"", "\"item_id\":\"item-$ordinal\"")
+    row = row.replace("\"ordinal\":1", "\"ordinal\":$ordinal")
+    row = row.replace("\"message_id\":\"user\"", "\"message_id\":\"$id\"")
+    row.replace("Held message", text)
+}
+
+priv fn no_request(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    let now = desk.time()
+    assert desk.peer.idle(now)?
+}

@@ -1,0 +1,71 @@
+namespace raktar_app
+
+priv fn type_message(mut scene: ui.Scene<Message>, mut app: Desktop, text: str) needs { raktar_ui_access.Crypto } {
+    paint(mut scene, mut app)
+    let id = editor_id(app)
+    input(mut scene, mut app, .Focus { id })
+    input(mut scene, mut app, .Commit { text: text.clone() })
+    assert app.editor.text() == text
+}
+
+priv fn send_and_stop(store: raktar_device.DeviceStore, again: bool) -> str
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = wire_thread(store, "")?
+    let scene = test_scene()
+    defer scene.close()
+    type_message(mut scene, mut desk.app, "hello")
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    assert store.load_drafts("east").composer_text("t") == .Some("hello")
+    input(mut scene, mut desk.app, .Key { key: .Enter })
+    turn(mut desk)
+    assert desk.app.outgoing.any({ job => job.intent is .Dispatch(cmd) && cmd.body is .SendMessage { .. } })
+    turn(mut desk)
+    let now = desk.time()
+    let (id, text) = desk.peer.receive_message(now)?
+    assert text == "hello" && desk.app.editor.text().is_empty()
+    assert store.load_drafts("east").send_text("t", id) == .Some(text.clone())
+    if again {
+        type_message(mut scene, mut desk.app, "hello")
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        assert store.load_drafts("east").composer_text("t") == .Some(text.clone())
+    }
+    assert desk.link.waiting.len() == 1
+    // Drop the old application before it can process a reply or flush at shutdown.
+    id
+}
+
+priv fn restart_accepted(store: raktar_device.DeviceStore, again: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let id = send_and_stop(store, again)?
+    let desk = wire_thread(store, user_row(id, "hello", 1))?
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    assert desk.app.timeline.rows.any({ row => row.record.kind is .Message(m) && m.text == "hello" })
+    assert desk.app.unsent.is_empty() && desk.app.settings.notices().is_empty()
+    let expected = if again { "hello" } else { "" }
+    assert desk.app.editor.text() == expected
+    turn(mut desk)
+    let saved = store.load_drafts("east")
+    assert saved.send_text("t", id).is_none()
+    assert (saved.composer_text("t") ?? "") == expected
+    no_request(mut desk)?
+}
+
+test "a send accepted before the reply and debounce never returns to the composer on restart" {
+    provide { FixtureHost } {
+        let home = std.test.TempDir.with_prefix("desktop-sent")?
+        defer home.close_quiet()
+        restart_accepted(.{ directory: home.path().clone() }, false)?
+    }
+}
+
+test "an identical later edit survives restart after a send accepted without a reply" {
+    provide { FixtureHost } {
+        let home = std.test.TempDir.with_prefix("desktop-retyped")?
+        defer home.close_quiet()
+        restart_accepted(.{ directory: home.path().clone() }, true)?
+    }
+}

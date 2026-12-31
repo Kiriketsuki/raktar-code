@@ -1,0 +1,53 @@
+namespace raktar_app
+
+priv fn four_writes(mut bridge: Bridge, mut scene: ui.Scene<Message>, mut app: Desktop)
+    needs { raktar_ui_access.Crypto, std.sys.Clock } {
+    type_message(mut scene, mut app, "First")
+    after_ms(mut app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    for count in 1..4u64 {
+        project_turn(mut bridge, mut app)
+        assert app.edits.len() == 1 && app.edits[0].job.retry.consecutive_failures == count
+        assert app.settings.notices().is_empty()
+        after_ms(mut app, 1_000)
+    }
+    assert submit_work(mut bridge, mut app)
+    assert bridge.waiting.is_some() && app.pending.len() == 1 && app.edits.is_empty()
+    input(mut scene, mut app, .Commit { text: " replacement" })
+    assert app.editor.text() == "First replacement" && app.pending[0].superseded
+    project_turn(mut bridge, mut app)
+    assert app.settings.notices().len() == 1
+    assert app.edits.len() == 1 && app.edits[0].job.retry.consecutive_failures == 4
+}
+
+test "typing over a fourth write in flight keeps its real storage failure and full backoff" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-busy-write")?
+        defer home.close_quiet()
+        let blocked = home.join("state")?
+        std.sys.write_text(blocked, "occupied")?
+        let store = raktar_device.DeviceStore { directory: blocked.clone() }
+        let bridge = start_bridge(store)?
+        defer { assert close_bridge(move bridge) }
+        let startup = fixture()
+        project_turn(mut bridge, mut startup)
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        four_writes(mut bridge, mut scene, mut app)
+        std.sys.Fs.remove(blocked)?
+        input(mut scene, mut app, .Commit { text: " again" })
+        after_ms(mut app, 29_999)
+        project_turn(mut bridge, mut app)
+        assert store.load_drafts("local").composer_text("t").is_none()
+        after_ms(mut app, 1)
+        project_turn(mut bridge, mut app)
+        assert store.load_drafts("local").composer_text("t") == .Some("First replacement again")
+        assert app.edits.is_empty() && app.pending.is_empty() && app.settings.notices().len() == 1
+        input(mut scene, mut app, .Commit { text: "." })
+        assert app.edits.len() == 1 && app.edits[0].job.retry.consecutive_failures == 0
+        after_ms(mut app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        project_turn(mut bridge, mut app)
+        assert store.load_drafts("local").composer_text("t") == .Some("First replacement again.")
+    }
+}

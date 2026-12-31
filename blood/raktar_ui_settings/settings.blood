@@ -50,7 +50,7 @@ priv struct Pending {
     kind: PendingKind,
     masked_rows: Vec<u64> = [],
     closing: ClosingChanges = ClosingChanges {},
-    deferred: Option<Outcome> = .None,
+    deferred_save: bool = false,
 }
 
 pub struct Settings {
@@ -180,8 +180,8 @@ pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) -> 
     let out: Vec<Request> = []
     let .Some(call) = s.take_pending(ticket) else { return out }
     if !current_provider_call(s, call) { return out }
-    if wait_for_runs(s, call) {
-        if call.deferred.is_none() { call.deferred = .Some(move result) }
+    if call.deferred_save || (result is .Saved && wait_for_runs(s, call)) {
+        call.deferred_save = true
         s.pending.push(move call)
         return out
     }
@@ -208,7 +208,7 @@ priv fn finish_request(mut s: Settings, move call: Pending, move result: Outcome
     out
 }
 
-// Keep the reply with its visit until the next save can use an authoritative count.
+// Keep successful replies with their visits while a follow-up waits. Report failures immediately.
 priv fn wait_for_runs(s: Settings, call: Pending) -> bool {
     if !(call.kind is .Provider(_)) { return false }
     let .Some(i) = index_of(s, call.target) else { return false }
@@ -230,14 +230,13 @@ pub fn Settings.pending_counts(s: Settings) -> Vec<str> {
 pub fn Settings.resume_provider_saves(mut s: Settings) -> Vec<Request> {
     let ready: Vec<u64> = []
     for call in s.pending {
-        if call.deferred.is_some() && !wait_for_runs(s, call) { ready.push(call.ticket) }
+        if call.deferred_save && !wait_for_runs(s, call) { ready.push(call.ticket) }
     }
     let out: Vec<Request> = []
     for ticket in ready {
         let .Some(call) = s.take_pending(ticket) else { continue }
-        let .Some(result) = std.mem.replace(mut call.deferred, .None) else { continue }
         if !current_provider_call(s, call) { continue }
-        for request in finish_request(mut s, move call, move result) { out.push(request.clone()) }
+        for request in finish_request(mut s, move call, .Saved) { out.push(request.clone()) }
     }
     resume_closed(mut s, mut out)
     if s.modal.open && s.modal.page == .Providers && s.form.changes != (Changes {}) {

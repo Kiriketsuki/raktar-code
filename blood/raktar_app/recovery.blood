@@ -23,9 +23,11 @@ priv fn stage_recovery(mut app: Desktop) {
     if !app.unsent.any({ item => item.key == read.key }) { return }
     if src.older.is_none() { return }
     let request = app.timeline.load(src, .NearTop, true)
-    if request is .Some(.LoadHistory { token, generation, .. }) && !read.requested.insert(token.clone()) {
-        app.timeline.failed(src, token, generation, "The server repeated a history page.")
-        return
+    if request is .Some(.LoadHistory { token, generation, .. }) {
+        if !read.requested.insert(token.clone()) {
+            app.timeline.failed(src, token, generation, "The server repeated a history page.")
+            return
+        }
     }
     app.recovery = .Some(move read)
     if request is .Some(intent) { dispatch(mut app, intent) }

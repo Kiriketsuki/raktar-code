@@ -53,7 +53,7 @@ test "successive window full frames show the failure through retry while keeping
     provide { FixtureHost, std.sys.SystemEnv } {
         let home = std.test.TempDir.with_prefix("desktop-full-window")?
         defer home.close_quiet()
-        let desk = wire_thread(.{ directory: home.path().clone() }, HELD_ITEM)?
+        let desk = wire_thread(.{ directory: home.path().clone() }, user_row("user", "Held message", 1))?
         let scene = test_scene()
         defer scene.close()
         paint(mut scene, mut desk.app)

@@ -171,3 +171,28 @@ test "a first masked edit committed on close waits for a count and observes perm
         }
     }
 }
+
+test "a refused save reports at once while a later committed edit waits for the active run count" {
+    for close in [false, true] {
+        let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+        defer scene.close()
+        let local = server()
+        let app = provider_fixture(mut scene, local.clone())
+        submit_field(mut scene, mut app, "display-name", "Declined")
+        submit_field(mut scene, mut app, "executable", "new-agent")
+        assert app.sent.len() == 1
+        observe_count(mut scene, mut app, local, .Checking)
+        if close { press(mut scene, mut app, .Escape) }
+        finish(mut scene, mut app, 0, .Failed("Name refused."))
+        assert app.screen.notices().len() == 1 && app.screen.notices()[0].message == "Name refused."
+        let next = if close { 2u64 } else { 1u64 }
+        assert app.sent.len() == next
+        observe_count(mut scene, mut app, local, .Ready)
+        observe_count(mut scene, mut app, local, .Ready)
+        assert app.sent.len() == next + 1
+        assert provider_config(app, next).body is .SaveProviderConfig { config } &&
+            config.display_name.is_none() && config.executable == "new-agent"
+        finish(mut scene, mut app, next, .Saved)
+        assert app.screen.pending.is_empty()
+    }
+}

@@ -38,7 +38,7 @@ priv fn turn(mut desk: TestDesk) needs { FixtureHost } {
     apply_batch(mut desk.app, move batch, generation)
 }
 
-priv fn wire_catalog(store: raktar_device.DeviceStore, rejected: bool = false, queued: bool = false) -> TestDesk
+priv fn wire_catalog(store: raktar_device.DeviceStore, rejected: bool = false) -> TestDesk
     needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
     let desk = TestDesk {
         app: fixture(), peer: raktar_client.desktop_fixture(store, rejected)?, store: store.clone(),
@@ -49,7 +49,6 @@ priv fn wire_catalog(store: raktar_device.DeviceStore, rejected: bool = false, q
         cursor: .{ sequence: 3 }, projects: [std.json.decode(TEST_PROJECT)?],
         threads: [.{ thread: std.json.decode(TEST_THREAD)?, latest_activity_at: 1 }], retired_threads: [],
     }
-    if queued { rows.threads[0].thread.status = .Queued }
     let now = desk_time(desk)
     desk.peer.catalog(rows, now)?
     turn(mut desk)
@@ -79,7 +78,8 @@ priv fn wire_thread(store: raktar_device.DeviceStore, row: str, older: Option<st
 }
 
 priv fn user_row(id: str, text: str, ordinal: u64) -> str {
-    let row = HELD_ITEM.replace("\"item_id\":\"a\"", "\"item_id\":\"item-$ordinal\"")
+    let row = HELD_ITEM.replace(r#""run_id":"run","attempt_id":"one","#, "")
+    row = row.replace("\"item_id\":\"a\"", "\"item_id\":\"item-$ordinal\"")
     row = row.replace("\"ordinal\":1", "\"ordinal\":$ordinal")
     row = row.replace("\"message_id\":\"user\"", "\"message_id\":\"$id\"")
     row.replace("Held message", text)

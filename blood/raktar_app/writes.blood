@@ -112,7 +112,9 @@ priv fn finish_replaced(mut app: Desktop, target: EditKey, job: Job, result: Ans
         return
     }
     let retry = job.retry.failed()
-    let due = app.ticks.saturating_add(retry.retry_ms * NS_PER_MS)
+    // A fresh edit keeps its debounce until the fourth failure starts the long backoff.
+    let due = if retry.tracker.consecutive_failures < raktar_device.NOTICE_AFTER_FAILURES { 0u64 }
+    else { app.ticks.saturating_add(retry.retry_ms * NS_PER_MS) }
     if transfer_retry(mut app, target, retry.tracker, due) && retry.notice { warn(mut app, reason) }
 }
 

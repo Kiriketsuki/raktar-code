@@ -69,3 +69,33 @@ test "an identical later edit survives restart after a send accepted without a r
         restart_accepted(.{ directory: home.path().clone() }, true)?
     }
 }
+
+test "the peer receives no command if the worker cannot retire the old composer record" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-send-storage")?
+        defer home.close_quiet()
+        let path = home.join("state")?
+        let parked = home.join("saved")?
+        let desk = wire_thread(.{ directory: path.clone() }, "")?
+        let scene = test_scene()
+        defer scene.close()
+        type_message(mut scene, mut desk.app, "Recover")
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        input(mut scene, mut desk.app, .Key { key: .Enter })
+        turn(mut desk)
+        assert desk.store.load_drafts("east").unsent.len() == 2
+        std.sys.Fs.rename(path, parked)?
+        std.sys.write_text(path, "occupied")?
+        turn(mut desk)
+        no_request(mut desk)?
+        assert desk.app.editor.text() == "Recover" && desk.link.waiting.is_empty()
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.rename(parked, path)?
+        turn(mut desk)
+        turn(mut desk)
+        let saved = desk.store.load_drafts("east")
+        assert saved.unsent.len() == 1 && saved.composer_text("t") == .Some("Recover")
+        no_request(mut desk)?
+    }
+}

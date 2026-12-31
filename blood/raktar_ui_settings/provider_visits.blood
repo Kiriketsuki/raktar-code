@@ -361,8 +361,12 @@ priv fn close_changes(mut form: ProviderForm, changes: ClosingChanges, profile: 
 }
 
 priv fn flush_closed(mut s: Settings, mut out: Vec<Request>, index: u64, changes: ClosingChanges) {
-    if changes.visit == NO_WRITE || !can_save_provider(s.servers[index]) { return }
+    if changes.visit == NO_WRITE || !provider_access(s.servers[index]) { return }
     let profile = s.profiles[index]
+    if s.servers[index].run_count != .Ready {
+        s.waiting_edits.push(.{ target: server_id(s.servers[index]), generation: profile.since, changes: changes.clone() })
+        return
+    }
     let form = confirmed_form(s.servers[index], profile)
     let next_row = s.next_row
     close_changes(mut form, changes, profile, mut next_row)

@@ -164,7 +164,7 @@ jobs:
         working-directory: blood
         run: |
           set -euo pipefail
-          blood check --all-errors
+          blood check
           lint_log="$RUNNER_TEMP/blood-lint.log"
           blood lint --frozen 2>&1 | tee "$lint_log"
           if ! grep -Fxq 'ok: 0 lint findings' "$lint_log"; then

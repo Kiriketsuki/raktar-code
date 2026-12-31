@@ -15,26 +15,26 @@ priv fn route_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.In
         return
     }
     if input is .Key { key, mods } && intercept_key(mut scene, mut app, key, mods, repeat) { return }
-    if input is .Commit { text, .. } && app.owner() == .None && app.operations.edit.is_none() {
-        let source = app.composer_source()
+    if input is .Commit { text, .. } && focus_owner(app) == .None && app.operations.edit.is_none() {
+        let source = composer_source(app)
         let effects = app.editor.unfocused(source, text, ui.Mods {}, false)
         if !effects.is_empty() {
-            app.compose(move effects)
-            app.reconcile()
+            compose(mut app, move effects)
+            reconcile(mut app)
             scene.invalidate()
             return
         }
     }
     scene.input_with(mut app, input, draw, update)
     if input is .Preedit { .. } | .Commit { .. } {
-        app.reconcile()
+        reconcile(mut app)
         scene.invalidate()
     }
 }
 
 priv fn intercept_key(mut scene: ui.Scene<Message>, mut app: Desktop, key: ui.KeyIn, mods: ui.Mods,
     repeat: bool) -> bool {
-    let context = app.shortcuts()
+    let context = shortcuts(app)
     if context.composing && key == .Escape {
         scene.input_with(mut app, .Preedit { text: "" }, draw, update)
         app.composing = false
@@ -48,11 +48,11 @@ priv fn intercept_key(mut scene: ui.Scene<Message>, mut app: Desktop, key: ui.Ke
         scene.invalidate()
         return true
     }
-    if repeat || !app.operations.can_stop() || !(app.screen() is .Thread) { return false }
-    for binding in app.bindings().stop {
+    if repeat || !app.operations.can_stop() || !(current_screen(app) is .Thread) { return false }
+    for binding in bindings(app).stop {
         let .Some(chord) = raktar_ui_base.native_shortcut(binding, context.platform) else { continue }
         if key != chord.key || mods != chord.mods { continue }
-        if key == .Escape && app.escape(repeat) != .Stop { return false }
+        if key == .Escape && escape(app, repeat) != .Stop { return false }
         let event = app.operations.stop_shortcut()
         ui.dispatch_with(mut scene, mut app, .Operations(event), draw, update)
         return true
@@ -60,8 +60,8 @@ priv fn intercept_key(mut scene: ui.Scene<Message>, mut app: Desktop, key: ui.Ke
     false
 }
 
-priv fn Desktop.escape(app: Desktop, repeat: bool) -> raktar_view.EscapeAction {
-    let context = app.shortcuts()
+priv fn escape(app: Desktop, repeat: bool) -> raktar_view.EscapeAction {
+    let context = shortcuts(app)
     let focus: raktar_view.FocusTarget = if app.panel_focus { .WorkPanel }
     else if app.focus == editor_id(app) { .Composer } else if app.editable { .Editable } else { .Other }
     raktar_view.escape_action(.{
@@ -85,6 +85,6 @@ priv fn scroll_key(scene: ui.Scene<Message>, mut app: Desktop, key: ui.KeyIn, mo
         held_ms: app.ticks.saturating_sub(app.held_since) / NS_PER_MS,
     }
     if raktar_view.timeline_scroll(step, keys, app.timeline.history) is .Ignore { return false }
-    if app.timeline.composer_key(thread, step, keys) is .Some(intent) { app.dispatch(intent) }
+    if app.timeline.composer_key(thread, step, keys) is .Some(intent) { dispatch(mut app, intent) }
     true
 }

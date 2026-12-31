@@ -1,6 +1,6 @@
 namespace raktar_app
 
-priv fn Desktop.space(app: Desktop, width: f32, height: f32, thread: bool) -> raktar_ui_composer.Space {
+priv fn conversation_space(app: Desktop, width: f32, height: f32, thread: bool) -> raktar_ui_composer.Space {
     let sidebar = app.side.frame.layout(width.to_u64(), app.side.available)
     let left = if sidebar is .Inline { open: true, width: w } { w } else { 0u64 }
     let dock = if thread && !app.panel_overlay { app.panel_width } else { 0u64 }
@@ -13,7 +13,7 @@ priv fn Desktop.space(app: Desktop, width: f32, height: f32, thread: bool) -> ra
 }
 
 priv fn conversation(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette) {
-    let space = app.space(v.width(), v.height(), true)
+    let space = conversation_space(app, v.width(), v.height(), true)
     let width = raktar_view.timeline_layout(space.window_width, space.width).width.to_f32()
     raktar_ui_files.work_panel(mut v, "files", app.files, .{ top_bar: 0.0 }, p, files_message, |mut v| {
         raktar_ui_operations.status_header(mut v, "status", app.operations, width, p)
@@ -47,8 +47,8 @@ priv fn thread_editor(mut v: ui.View<Message>, app: Desktop, editor: raktar_ui_c
 }
 
 priv fn operation_action(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette) {
-    if !(app.screen() is .Thread) || app.operations.main_action() == .Composer || app.action_rect.w <= 0.0 { return }
-    if app.settings.blocks_background() || app.side.frame.overlay_open || app.panel_overlay || app.shortcuts().popup { return }
+    if !(current_screen(app) is .Thread) || app.operations.main_action() == .Composer || app.action_rect.w <= 0.0 { return }
+    if app.settings.blocks_background() || app.side.frame.overlay_open || app.panel_overlay || shortcuts(app).popup { return }
     let bounds = slot(mut v, app.action_rect)
     v.col("action", bounds) { mut v =>
         raktar_ui_operations.operation_button(mut v, "main", app.operations, p, operation_message)

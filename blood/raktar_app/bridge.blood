@@ -50,7 +50,8 @@ priv linear struct Bridge {
 }
 
 priv fn start_bridge(store: raktar_device.DeviceStore, remotes: bool = false) -> Bridge
-    needs { raktar_shell.ShellHost } fails { raktar_shell.ShellError } {
+    needs { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.WorkerStorage }
+    fails { raktar_shell.ShellError } {
     let inbox = raktar_shell.new_inbox<Batch>(MAILBOX)?
     errdefer inbox.close()
     let input = std.sync.Channel.new<Turn>(MAILBOX.to_u64())
@@ -76,14 +77,14 @@ priv fn release_turn(move turn: Turn) {
     reply.release()
 }
 
-priv fn Bridge.submit(mut bridge: Bridge, mut app: Desktop) -> bool {
+priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
     if bridge.waiting.is_some() { return true }
     bridge.serial += 1
     let key = raktar_shell.EventKey { environment: 0, generation: app.connection, request: bridge.serial }
     let .Ok(reply) = try bridge.inbox.reserve(key) else { return false }
     let ticket = reply.ticket
     let selected = if app.settings.slot() == .Some(.Access) { app.access.selected() } else { "" }
-    let pulse = Pulse { login: app.login.clone(), thread: app.key(), access: selected }
+    let pulse = Pulse { login: app.login.clone(), thread: selected_thread(app), access: selected }
     for job in app.outgoing {
         pulse.jobs.push(Work { key: job.key, environment: job.environment.clone(),
             command_id: job.command_id.clone(), intent: job.intent.clone() })
@@ -103,16 +104,16 @@ priv fn Bridge.submit(mut bridge: Bridge, mut app: Desktop) -> bool {
     }
 }
 
-priv fn Bridge.receive(mut bridge: Bridge, mut app: Desktop) {
+priv fn receive_work(mut bridge: Bridge, mut app: Desktop) {
     let wanted = bridge.waiting
     let delivered = bridge.inbox.drain(|key| wanted == .Some(key), MAILBOX)
     for batch in move delivered {
         bridge.waiting = .None
-        app.apply_batch(move batch.value, batch.key.generation)
+        apply_batch(mut app, move batch.value, batch.key.generation)
     }
 }
 
-priv fn Bridge.close(move bridge: Bridge) -> bool {
+priv fn close_bridge(move bridge: Bridge) -> bool {
     let Bridge { requests, inbox, worker, .. } = move bridge
     requests.close()
     requests.release()
@@ -122,20 +123,20 @@ priv fn Bridge.close(move bridge: Bridge) -> bool {
     ok
 }
 
-priv fn Desktop.apply_batch(mut app: Desktop, move next: Batch, generation: u64) {
+priv fn apply_batch(mut app: Desktop, move next: Batch, generation: u64) {
     let changed = next.device.is_some() || !next.books.is_empty() || !next.catalog.is_empty() ||
         !next.results.is_empty() || !next.removed.is_empty() || !next.errors.is_empty()
-    if next.device is .Some(saved) { app.restore(saved) }
-    for records in next.books { app.load_book(records) }
+    if next.device is .Some(saved) { restore(mut app, saved) }
+    for records in next.books { load_book(mut app, records) }
     app.access_data.secure_storage = next.secure
-    for id in next.removed { app.remove_environment(id) }
+    for id in next.removed { remove_environment(mut app, id) }
     for snapshot in next.catalog {
         if generation != app.connection && snapshot.machine.local { continue }
-        app.observe(snapshot)
+        observe(mut app, snapshot)
     }
     if next.ready { app.entries_ready = true }
     if next.refresh_session && generation == app.connection { app.refresh_session = true }
-    for completion in next.results { let _ = app.complete(completion.key, completion.result) }
-    for reason in next.errors { app.warn(reason) }
-    if changed { app.reconcile() }
+    for completion in next.results { let _ = complete(mut app, completion.key, completion.result) }
+    for reason in next.errors { warn(mut app, reason) }
+    if changed { reconcile(mut app) }
 }

@@ -1,6 +1,6 @@
 namespace raktar_app
 
-priv fn Clients.local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Option<Answer>
+priv fn local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Option<Answer>
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     match work.intent {
         .Persist(change) => {
@@ -11,7 +11,7 @@ priv fn Clients.local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Op
         },
         .ReloadSettings | .ReloadStartup => {
             batch.device = .Some(read_device(pool.store))
-            if work.intent is .ReloadStartup { return pool.manage(work, .Retry) }
+            if work.intent is .ReloadStartup { return manage(mut pool, work, .Retry) }
             .Some(.Done)
         },
         .OpenWeb(url) => {
@@ -32,17 +32,17 @@ priv fn Clients.local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Op
                 .Ok(id) => .Some(.Card(id.clone())), .Err(error) => .Some(refusal(error.reason, true)),
             }
         },
-        .Environment { action, .. } => pool.manage(work, action),
+        .Environment { action, .. } => manage(mut pool, work, action),
         _ => .Some(.Failed("This action is not available.")),
     }
 }
 
-priv fn Clients.manage(mut pool: Clients, work: Work, action: raktar_view.EnvironmentIntent) -> Option<Answer>
+priv fn manage(mut pool: Clients, work: Work, action: raktar_view.EnvironmentIntent) -> Option<Answer>
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
-    if action is .Join { origin, code, kind } { return .Some(pool.join(work.environment, origin, code, kind)) }
+    if action is .Join { origin, code, kind } { return .Some(join_environment(mut pool, work.environment, origin, code, kind)) }
     for peer in mut pool.peers {
         if peer.link.id != work.environment && !(peer.link.local && work.environment.is_empty()) { continue }
-        if action is .Pin(pinned) { return .Some(peer.pin(pool.store, pinned)) }
+        if action is .Pin(pinned) { return .Some(pin_entry(mut peer, pool.store, pinned)) }
         let .Some(change) = management(peer.link, action) else { return .Some(.AccessError(.Rejected)) }
         match try peer.client.manage(move change) {
             .Ok(()) => peer.change = .Some(work.clone()),
@@ -53,7 +53,7 @@ priv fn Clients.manage(mut pool: Clients, work: Work, action: raktar_view.Enviro
     .Some(.AccessError(.Offline))
 }
 
-priv fn Clients.join(mut pool: Clients, identity: str, origin: str, code: str, kind: raktar_view.JoinIdentity) -> Answer
+priv fn join_environment(mut pool: Clients, identity: str, origin: str, code: str, kind: raktar_view.JoinIdentity) -> Answer
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     if !pool.remotes || !pool.secure { return .AccessError(.Save) }
     if !(kind is .AddEnvironment | .AddRoute | .ReplaceRoute) { return .AccessError(.Rejected) }
@@ -69,13 +69,13 @@ priv fn Clients.join(mut pool: Clients, identity: str, origin: str, code: str, k
     match try raktar_client.join_environment(pool.store, request) {
         .Err(error) => refusal(error.reason, true),
         .Ok(entry) => {
-            if !pool.add_remote(entry) { return .AccessError(.Save) }
+            if !add_remote(mut pool, entry) { return .AccessError(.Save) }
             .Done
         },
     }
 }
 
-priv fn Peer.pin(mut peer: Peer, store: raktar_device.DeviceStore, pinned: bool) -> Answer
+priv fn pin_entry(mut peer: Peer, store: raktar_device.DeviceStore, pinned: bool) -> Answer
     needs { WorkerHost, raktar_device.SecureBackend } {
     if peer.link.local {
         if (try store.save_local_pin(.{ pinned })).is_err() { return .AccessError(.Save) }
@@ -114,18 +114,18 @@ priv fn management(link: Link, action: raktar_view.EnvironmentIntent) -> Option<
     }
 }
 
-priv fn Peer.collect_change(mut peer: Peer, store: raktar_device.DeviceStore, mut batch: Batch)
+priv fn collect_change(mut peer: Peer, store: raktar_device.DeviceStore, mut batch: Batch)
     needs { WorkerHost, raktar_device.SecureBackend } {
     let .Some(result) = peer.client.take_change() else { return }
     let .Some(work) = std.mem.replace(mut peer.change, .None) else { return }
     peer.link.previous = .None
     let answer: Answer = if result is .Err(reason) { refusal(reason, true) }
     else if peer.link.local { .Done }
-    else { peer.link.reload(store, mut batch) }
+    else { reload(mut peer.link, store, mut batch) }
     batch.results.push(.{ key: work.key, result: move answer })
 }
 
-priv fn Link.reload(mut link: Link, store: raktar_device.DeviceStore, mut batch: Batch) -> Answer
+priv fn reload(mut link: Link, store: raktar_device.DeviceStore, mut batch: Batch) -> Answer
     needs { WorkerHost, raktar_device.SecureBackend } {
     let .Ok(saved) = try store.load_environments() else { return .AccessError(.Save) }
     if saved.status() is .Issue(_) { return .AccessError(.Save) }

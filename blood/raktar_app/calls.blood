@@ -55,7 +55,7 @@ priv fn refusal(reason: raktar_client.Failure, access: bool) -> Answer {
 
 priv struct CallTicket { key: raktar_shell.EventKey, ticket: u64, access: bool }
 
-priv fn Clients.queue(mut pool: Clients, work: Work, mut batch: Batch) {
+priv fn queue_work(mut pool: Clients, work: Work, mut batch: Batch) {
     for peer in mut pool.peers {
         if peer.link.id == work.environment || (work.environment.is_empty() && peer.link.local) {
             peer.link.queued.push(work.clone())
@@ -65,12 +65,12 @@ priv fn Clients.queue(mut pool: Clients, work: Work, mut batch: Batch) {
     batch.results.push(.{ key: work.key, result: .Lost })
 }
 
-priv fn Link.calls(mut link: Link, mut client: raktar_client.Supervisor, mut batch: Batch, now: raktar_client.Time) {
+priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut batch: Batch, now: raktar_client.Time) {
     let queued = std.mem.take(mut link.queued)
     for work in queued {
         let access = work.intent is .Access { .. }
         if work.intent is .RefreshThread(key) {
-            let ok = link.resubscribe(mut client.streams, key.thread_id, now.ms)
+            let ok = resubscribe(mut link, mut client.streams, key.thread_id, now.ms)
             batch.results.push(.{ key: work.key, result: if ok { .Done } else { .Lost } })
             continue
         }

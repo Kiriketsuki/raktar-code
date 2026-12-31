@@ -7,7 +7,7 @@ priv fn settle(mut scene: ui.Scene<Message>, mut app: Desktop) -> bool {
         return true
     }
     if measure(scene, mut app) {
-        app.reconcile()
+        reconcile(mut app)
         scene.invalidate()
         return true
     }
@@ -56,16 +56,16 @@ priv fn sync_controls(mut scene: ui.Scene<Message>, mut app: Desktop) -> bool {
     let changed = app.selection.sync_scroll(mut scene, notices_root(), app.notices)
     if app.settings.sync_scroll(mut scene, settings_root()) { changed = true }
     if app.settings.slot().is_some() && app.access.sync_scroll(mut scene, access_root()) { changed = true }
-    if app.settings.blocks_background() || app.screen() is .Startup { return changed }
+    if app.settings.blocks_background() || current_screen(app) is .Startup { return changed }
     if app.side.sync_scroll(mut scene, side_root()) { changed = true }
-    if app.screen() is .Landing || app.page.project_active(landing_root()) {
+    if current_screen(app) is .Landing || app.page.project_active(landing_root()) {
         if app.page.sync_scroll(mut scene, landing_root()) { changed = true }
     }
-    if app.screen() is .Thread | .Draft {
+    if current_screen(app) is .Thread | .Draft {
         let editor = editor_root(app)
         if app.editor.sync_scroll(mut scene, editor) { changed = true }
     }
-    if app.screen() is .Thread {
+    if current_screen(app) is .Thread {
         let areas = operation_areas(app)
         if app.files.sync_layout(mut scene, panel_root()) { changed = true }
         if app.timeline.sync_scroll(mut scene, timeline_root()) { changed = true }
@@ -83,7 +83,7 @@ priv fn next_input(scene: ui.Scene<Message>, mut app: Desktop) -> Option<ui.Inpu
     }
     if app.settings.scroll_input(scene) is .Some(input) { return .Some(input) }
     if app.settings.focus_input(scene, settings_root()) is .Some(input) { return .Some(input) }
-    if app.settings.blocks_background() || app.screen() is .Startup { return .None }
+    if app.settings.blocks_background() || current_screen(app) is .Startup { return .None }
     if app.side.next_step(scene, side_root()) is .Some(step) {
         match move step {
             .Input(input) => return .Some(move input),
@@ -92,16 +92,16 @@ priv fn next_input(scene: ui.Scene<Message>, mut app: Desktop) -> Option<ui.Inpu
         return .None
     }
     if app.side_popup || app.side.frame.overlay_open { return .None }
-    if !(app.screen() is .Thread) {
+    if !(current_screen(app) is .Thread) {
         if app.page.scroll_input(scene) is .Some(input) { return .Some(input) }
         if app.page.focus_input(scene, landing_root()) is .Some(input) { return .Some(input) }
         if app.page.project_active(landing_root()) { return .None }
     }
-    if app.screen() is .Thread {
+    if current_screen(app) is .Thread {
         if thread_input(scene, mut app) is .Some(input) { return .Some(input) }
         if app.panel_overlay || !app.deferred.is_empty() { return .None }
     }
-    if app.screen() is .Thread | .Draft {
+    if current_screen(app) is .Thread | .Draft {
         let editor = editor_root(app)
         return app.editor.next_input(scene, editor)
     }

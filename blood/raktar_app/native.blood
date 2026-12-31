@@ -16,21 +16,21 @@ priv fn window_loop(mut window: raktar_shell.MainWindow, mut primary: raktar_she
     let events = [empty; 64]
     while !app.closing && window.surface.is_open() {
         app.now = wall_ms()
-        control.poll(mut worker, mut app)?
-        bridge.receive(mut app)
+        poll_server(mut control, mut worker, mut app)?
+        receive_work(mut bridge, mut app)
         if app.closing { break }
         if bridge.worker.is_finished() { fail .Transport }
         if window.boot.can_paint() == false {
             match try window.activate(mut primary) {
-                .Ok(true) => app.activate(),
+                .Ok(true) => activate(mut app),
                 .Ok(false) => (),
-                .Err(_) => app.warn("Could not activate the main window."),
+                .Err(_) => warn(mut app, "Could not activate the main window."),
             }
         }
         clock_tick(mut scene, mut app)
         geometry(mut window, mut app, .None)
         present(mut scene, mut window, mut app)?
-        if !bridge.submit(mut app) { fail .Transport }
+        if !submit_work(mut bridge, mut app) { fail .Transport }
         let count = window.surface.poll_window(raktar_shell.UI_POLL_MS, mut events[0..EVENTS], mut scene, ui.OutlineText {})
         for i in 0..count {
             handle_native(mut scene, mut window, mut app, events[i])
@@ -40,11 +40,11 @@ priv fn window_loop(mut window: raktar_shell.MainWindow, mut primary: raktar_she
     }
 }
 
-priv fn Desktop.activate(mut app: Desktop) {
+priv fn activate(mut app: Desktop) {
     app.active = true
-    let source = app.composer_source()
+    let source = composer_source(app)
     app.editor.activated(source)
-    app.reconcile()
+    reconcile(mut app)
 }
 
 priv fn clock_tick(mut scene: ui.Scene<Message>, mut app: Desktop) needs { std.sys.Clock } {
@@ -54,17 +54,17 @@ priv fn clock_tick(mut scene: ui.Scene<Message>, mut app: Desktop) needs { std.s
     app.last_tick += elapsed * NS_PER_MS
     app.ticks = now
     if elapsed > 0 {
-        app.tick_notices(scene, elapsed)
+        tick_notices(mut app, scene, elapsed)
         if app.files.advance_hints(scene, elapsed) { app.dirty = true }
         scene.input_with(mut app, .Tick { now_ns: now }, draw, update)
     }
     if now < app.refresh_at { return }
     app.refresh_at = now.saturating_add(REFRESH_NS)
-    let source = app.composer_source()
+    let source = composer_source(app)
     let effects = app.editor.tick(source)
-    app.compose(move effects)
-    app.reconcile()
-    app.visit()
+    compose(mut app, move effects)
+    reconcile(mut app)
+    visit(mut app)
 }
 
 priv fn geometry(mut window: raktar_shell.MainWindow, mut app: Desktop, resize: Option<(f32, f32)>)
@@ -76,7 +76,7 @@ priv fn geometry(mut window: raktar_shell.MainWindow, mut app: Desktop, resize: 
         .Ok(true) => app.dirty = true,
         .Ok(false) => (),
         .Err(_) => {
-            if resize.is_some() { app.warn("Could not read the new window size.") }
+            if resize.is_some() { warn(mut app, "Could not read the new window size.") }
         },
     }
     app.placement = window.placement.due(app.ticks)
@@ -93,10 +93,11 @@ priv fn present(mut scene: ui.Scene<Message>, mut window: raktar_shell.MainWindo
         app.dirty = false
     }
     let dark = app.settings.palette().theme() is .Dark
-    if dark != window.chrome.dark && !window.set_dark(dark) { app.warn("Could not change the window theme.") }
-    let title = app.title()
+    if dark != window.chrome.dark && !window.set_dark(dark) { warn(mut app, "Could not change the window theme.") }
+    let title = window_title(app)
     if title != app.title_text && window.surface.set_title(title) { app.title_text = title }
     for _ in 0..LAYOUT_LIMIT {
+        if prepare_access(mut app) { scene.invalidate() }
         let frame = scene.step_host_with(app, mut window.surface, draw)
         if !(frame is .Idle) { let _ = window.surface.present(mut scene, frame, app.active) }
         if settle(mut scene, mut app) { continue }
@@ -108,11 +109,11 @@ priv fn present(mut scene: ui.Scene<Message>, mut window: raktar_shell.MainWindo
         let _ = window.surface.a11y_announce(text, true)
     }
     app.announcements = []
-    app.copy_actions(window.surface)
+    copy_actions(mut app, window.surface)
     let action = std.mem.replace(mut app.action, .None)
     if action == .None { return }
     if action == .Close { app.closing = true }
-    else { app.window_result(try window.act(action)) }
+    else { window_result(mut app, try window.act(action)) }
 }
 
 priv fn handle_native(mut scene: ui.Scene<Message>, mut window: raktar_shell.MainWindow,
@@ -125,12 +126,12 @@ priv fn handle_native(mut scene: ui.Scene<Message>, mut window: raktar_shell.Mai
         app.active = false
         app.composing = false
         app.press = .None
-        app.reconcile()
+        reconcile(mut app)
     }
     if event.kind == ui.engine.EV_FOCUS {
         app.settings.system_appearance = if raktar_shell.system_dark() { .Dark } else { .Light }
         app.settings.observe(app.servers)
-        app.activate()
+        activate(mut app)
     }
     let (x, y) = app.pointer ?? (0.0, 0.0)
     let .Some(input) = window.surface.event_input(event, x, y) else {
@@ -161,11 +162,11 @@ priv fn native_pointer(scene: ui.Scene<Message>, mut window: raktar_shell.MainWi
         }
         app.press = .Some((now, x, y))
     }
-    let handled = app.window_result(try window.pointer(event, hit, count))
+    let handled = window_result(mut app, try window.pointer(event, hit, count))
     handled && !(event is .Cancel)
 }
 
-priv fn Desktop.window_result(mut app: Desktop, result: Result<raktar_shell.WindowResult, raktar_shell.WindowError>) -> bool {
+priv fn window_result(mut app: Desktop, result: Result<raktar_shell.WindowResult, raktar_shell.WindowError>) -> bool {
     match result {
         .Ok(.Applied) => true, .Ok(.Ignored) => false,
         .Ok(.CloseRequested) => {
@@ -174,7 +175,7 @@ priv fn Desktop.window_result(mut app: Desktop, result: Result<raktar_shell.Wind
         },
         .Err(.Unsupported) => false,
         .Err(_) => {
-            app.warn("Could not change the window.")
+            warn(mut app, "Could not change the window.")
             false
         },
     }

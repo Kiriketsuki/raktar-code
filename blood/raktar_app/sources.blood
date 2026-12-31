@@ -1,6 +1,6 @@
 namespace raktar_app
 
-priv fn Desktop.shortcuts(app: Desktop) -> raktar_view.ShortcutContext {
+priv fn shortcuts(app: Desktop) -> raktar_view.ShortcutContext {
     let composer = app.focus == editor_id(app)
     raktar_view.ShortcutContext {
         platform: app.settings.platform, settings: app.settings.blocks_background(),
@@ -10,7 +10,7 @@ priv fn Desktop.shortcuts(app: Desktop) -> raktar_view.ShortcutContext {
     }
 }
 
-priv fn Desktop.owner(app: Desktop) -> raktar_ui_composer.Owner {
+priv fn focus_owner(app: Desktop) -> raktar_ui_composer.Owner {
     if app.settings.blocks_background() { return .Settings }
     if app.page.project_active(landing_root()) { return .Dialog }
     if app.side_popup || app.editor.menu.kind != .Closed { return .Menu }
@@ -21,10 +21,10 @@ priv fn Desktop.owner(app: Desktop) -> raktar_ui_composer.Owner {
     .Button
 }
 
-priv fn Desktop.composer_source(app: Desktop) -> raktar_ui_composer.ComposerSource {
+priv fn composer_source(app: Desktop) -> raktar_ui_composer.ComposerSource {
     let src = raktar_ui_composer.ComposerSource {
         catalogs: app.page.catalogs.clone(), profiles: app.profiles.clone(), now: app.now,
-        shortcut: app.settings.preferences.shortcut, owner: app.owner(),
+        shortcut: app.settings.preferences.shortcut, owner: focus_owner(app),
         selection: !app.editor.area.selected().is_empty(), selected_at: app.home_since,
     }
     let .Some(thread) = app.thread else { return src }
@@ -39,25 +39,26 @@ priv fn Desktop.composer_source(app: Desktop) -> raktar_ui_composer.ComposerSour
     src
 }
 
-priv fn Desktop.request_source(app: Desktop, src: raktar_ui_timeline.TimelineSource) -> raktar_ui_requests.RequestSource {
+priv fn request_source(app: Desktop, src: raktar_ui_timeline.TimelineSource) -> raktar_ui_requests.RequestSource {
     raktar_ui_requests.RequestSource {
         timeline: src.timeline.clone(), machine: src.machine.clone(), draft: app.editor.text(),
-        focused: app.active && app.owner() == .Composer, changed_at: app.editor.changed_at,
+        focused: app.active && focus_owner(app) == .Composer, changed_at: app.editor.changed_at,
     }
 }
 
-priv fn Desktop.operation_source(app: Desktop, src: raktar_ui_timeline.TimelineSource) -> raktar_ui_operations.OperationSource {
-    let context = app.shortcuts()
+priv fn operation_source(app: Desktop, src: raktar_ui_timeline.TimelineSource) -> raktar_ui_operations.OperationSource {
+    let context = shortcuts(app)
     context.popup = context.popup || app.side.frame.overlay_open || app.panel_overlay
     raktar_ui_operations.OperationSource {
         timeline: src.timeline.clone(), machine: src.machine.clone(), changed_at: app.changed_at,
-        thread_cursor: app.cursor, last_visit: app.last_visit, connection_id: app.access_data.generation, shortcuts: context, draft: app.editor.text(),
+        thread_cursor: app.cursor, last_visit: app.last_visit, connection_id: src.generation,
+        shortcuts: context, draft: app.editor.text(),
         visible: !app.settings.blocks_background() && !app.side.frame.overlay_open && !app.panel_overlay,
         focused: app.active,
     }
 }
 
-priv fn Desktop.folder(app: Desktop, key: raktar_view.ThreadKey) -> Option<str> {
+priv fn thread_folder(app: Desktop, key: raktar_view.ThreadKey) -> Option<str> {
     for catalog in app.page.catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
         for thread in catalog.threads {
@@ -72,7 +73,7 @@ priv fn Desktop.folder(app: Desktop, key: raktar_view.ThreadKey) -> Option<str> 
     .None
 }
 
-priv fn Desktop.refresh_thread(mut app: Desktop) {
+priv fn refresh_thread(mut app: Desktop) {
     let .Some(src) = std.mem.replace(mut app.thread, .None) else { return }
     src.timeline.now = app.now
     src.timeline.catalogs = app.page.catalogs.clone()
@@ -82,25 +83,25 @@ priv fn Desktop.refresh_thread(mut app: Desktop) {
             src.machine = item.environment.clone()
         }
     }
-    let request = app.request_source(src)
+    let request = request_source(app, src)
     app.approvals.refresh(request)
-    let source = app.operation_source(src)
+    let source = operation_source(app, src)
     app.operations.refresh(source)
     app.timeline.refresh(src)
-    let folder = app.folder(src.timeline.key)
-    let keys = app.shortcuts()
+    let folder = thread_folder(app, src.timeline.key)
+    let keys = shortcuts(app)
     keys.popup = keys.popup || app.side.frame.overlay_open
     let files = raktar_ui_files.FileSource {
         key: src.timeline.key.clone(), folder: folder.clone() ?? "", project_open: folder.is_some(),
-        machine: src.machine.clone(), shortcuts: keys, bindings: app.bindings().files,
+        machine: src.machine.clone(), shortcuts: keys, bindings: bindings(app).files,
     }
     app.page.project.current = if folder is .Some(path) {
         .Some(.{ environment_id: src.timeline.key.environment_id.clone(), root: path.clone() })
     } else { .None }
     app.thread = .Some(move src)
-    app.sync_queue(source)
+    sync_queue(mut app, source)
     let read = app.files.refresh(files)
-    if read is .Some(intent) { app.dispatch(intent) }
+    if read is .Some(intent) { dispatch(mut app, intent) }
 }
 
 priv struct Bindings {
@@ -109,8 +110,8 @@ priv struct Bindings {
     stop: Vec<str> = [],
 }
 
-priv fn Desktop.bindings(app: Desktop) -> Bindings {
-    let context = app.shortcuts()
+priv fn bindings(app: Desktop) -> Bindings {
+    let context = shortcuts(app)
     let rules = raktar_view.default_bindings()
     for server in app.servers {
         if server.catalog.environment.local {

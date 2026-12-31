@@ -11,39 +11,39 @@ priv fn access_message(event: raktar_ui_access.AccessEvent) -> Message { .Access
 priv fn update(mut app: Desktop, move msg: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
     match move msg {
         .Landing(event) => {
-            let id = app.fresh()
-            if app.page.handle(mut cmds, landing_root(), move event, id) is .Some(intent) { app.dispatch(intent) }
+            let id = fresh(mut app)
+            if app.page.handle(mut cmds, landing_root(), move event, id) is .Some(intent) { dispatch(mut app, intent) }
         },
         .Sidebar(event) => {
-            let source = app.sidebar_source()
+            let source = sidebar_source(app)
             let intents = app.side.handle(source, side_root(), mut cmds, move event, side_message)
-            for intent in intents { app.sidebar_intent(source, intent) }
+            for intent in intents { sidebar_intent(mut app, source, intent) }
         },
-        .Settings(event) => app.settings_event(move event),
-        .Access(event) => app.access_event(move event),
-        .Editor(event) => app.editor_event(move event),
-        .Timeline(event) => app.timeline_event(move event),
-        .Approval(event) => app.request_event(move event),
-        .Operations(event) => app.operation_event(move event),
+        .Settings(event) => settings_event(mut app, move event),
+        .Access(event) => app.access_tasks.push(.Event(move event)),
+        .Editor(event) => editor_event(mut app, move event),
+        .Timeline(event) => timeline_event(mut app, move event),
+        .Approval(event) => request_event(mut app, move event),
+        .Operations(event) => operation_event(mut app, move event),
         .Files(event) => {
-            if app.files.handle(move event) is .Some(intent) { app.dispatch(intent) }
+            if app.files.handle(move event) is .Some(intent) { dispatch(mut app, intent) }
         },
         .Notice(event) => {
-            if app.selection.handle(app.notices, move event) is .Some(intent) { app.dispatch(intent) }
+            if app.selection.handle(app.notices, move event) is .Some(intent) { dispatch(mut app, intent) }
         },
         .Caption(action) => app.action = action,
-        .Environments => app.open_settings(.Environments, .None),
+        .Environments => open_settings(mut app, .Environments, .None),
         .AddProject => app.page.open_project(mut cmds, landing_root(), app.focus),
     }
-    app.reconcile()
+    reconcile(mut app)
     move cmds
 }
 
-priv fn Desktop.sidebar_intent(mut app: Desktop, source: raktar_ui_sidebar.SidebarSource, intent: raktar_view.ViewIntent) {
-    if intent is .Persist(change) { app.apply_book(change) }
+priv fn sidebar_intent(mut app: Desktop, source: raktar_ui_sidebar.SidebarSource, intent: raktar_view.ViewIntent) {
+    if intent is .Persist(change) { apply_book(mut app, change) }
     if intent is .Dispatch(cmd) {
         if cmd.body is .RenameThread { .. } {
-            app.dispatch(intent, .SidebarRename)
+            dispatch(mut app, intent, .SidebarRename)
             return
         }
         if cmd.body is .DeleteThread(id) {
@@ -52,16 +52,16 @@ priv fn Desktop.sidebar_intent(mut app: Desktop, source: raktar_ui_sidebar.Sideb
                 for row in catalog.threads {
                     if row.record.thread_id != id { continue }
                     let key = raktar_view.ThreadKey { environment_id: cmd.environment_id.clone(), thread_id: id.clone() }
-                    app.dispatch(intent, .Delete { key, project: row.record.project_id.clone() })
+                    dispatch(mut app, intent, .Delete { key, project: row.record.project_id.clone() })
                     return
                 }
             }
         }
     }
-    app.dispatch(intent)
+    dispatch(mut app, intent)
 }
 
-priv fn Desktop.apply_book(mut app: Desktop, change: raktar_view.DeviceChange) {
+priv fn apply_book(mut app: Desktop, change: raktar_view.DeviceChange) {
     let book = app.editor.book.clone()
     match change {
         .RemoveDraft(id) => {
@@ -78,40 +78,54 @@ priv fn Desktop.apply_book(mut app: Desktop, change: raktar_view.DeviceChange) {
         _ => return,
     }
     app.editor.book = move book
-    if change is .SaveThreadText(text) && app.key() == .Some(text.key.clone()) {
-        let src = app.composer_source()
+    if change is .SaveThreadText(text) && selected_thread(app) == .Some(text.key.clone()) {
+        let src = composer_source(app)
         let effects = app.editor.replace_text(src, text.text)
-        app.compose(move effects)
+        compose(mut app, move effects)
     }
 }
 
-priv fn Desktop.settings_event(mut app: Desktop, move event: raktar_ui_settings.SettingsEvent) {
+priv fn settings_event(mut app: Desktop, move event: raktar_ui_settings.SettingsEvent) {
     let requests = app.settings.handle(move event)
     if app.settings.take_sidebar_toggle() { app.deferred.push(.Sidebar(.Toggle(app.width))) }
-    app.settings_requests(requests)
-    app.refresh_access()
+    settings_requests(mut app, requests)
+    refresh_access(mut app)
 }
 
-priv fn Desktop.settings_requests(mut app: Desktop, requests: Vec<raktar_ui_settings.Request>) {
-    for request in requests { app.dispatch(request.intent, .Settings(request.ticket)) }
+priv fn settings_requests(mut app: Desktop, requests: Vec<raktar_ui_settings.Request>) {
+    for request in requests { dispatch(mut app, request.intent, .Settings(request.ticket)) }
 }
 
-priv fn Desktop.access_event(mut app: Desktop, move event: raktar_ui_access.AccessEvent) {
-    provide { raktar_ui_access.Crypto } {
-        let effect = app.access.handle(app.access_data, move event)
-        if effect is .Some(next) { app.dispatch(next.intent, .Access(next.ticket)) }
+priv enum AccessTask {
+    Event(raktar_ui_access.AccessEvent),
+    Reply { ticket: u64, reply: raktar_ui_access.AccessReply },
+}
+
+// Scene callbacks have no host services. Prepare filtered panels before layout.
+priv fn prepare_access(mut app: Desktop) -> bool needs { raktar_ui_access.Crypto } {
+    if !app.access_dirty && app.access_tasks.is_empty() { return false }
+    app.access_dirty = false
+    app.access.refresh(app.access_data)
+    let tasks = std.mem.take(mut app.access_tasks)
+    for task in move tasks {
+        let effect = match move task {
+            .Event(event) => app.access.handle(app.access_data, move event),
+            .Reply { ticket, reply } => app.access.reply(app.access_data, ticket, reply),
+        }
+        if effect is .Some(next) { dispatch(mut app, next.intent, .Access(next.ticket)) }
     }
+    true
 }
 
-priv fn Desktop.timeline_event(mut app: Desktop, move event: raktar_ui_timeline.TimelineEvent) {
+priv fn timeline_event(mut app: Desktop, move event: raktar_ui_timeline.TimelineEvent) {
     let .Some(source) = app.thread else { return }
     let .Some(intent) = app.timeline.handle(source, move event) else { return }
     if intent is .Dispatch(cmd) && cmd.body is .RenameThread { .. } {
-        app.dispatch(intent, .Rename(app.timeline.rename_ticket))
-    } else { app.dispatch(intent) }
+        dispatch(mut app, intent, .Rename(app.timeline.rename_ticket))
+    } else { dispatch(mut app, intent) }
 }
 
-priv fn Desktop.copied(mut app: Desktop, target: raktar_view.CopyTarget) {
+priv fn copied(mut app: Desktop, target: raktar_view.CopyTarget) {
     app.dirty = true
     if target is .Notice(id) {
         app.notices = app.notices.copied(id)
@@ -119,10 +133,10 @@ priv fn Desktop.copied(mut app: Desktop, target: raktar_view.CopyTarget) {
         app.settings.copied(id)
         app.operations.copied(id, app.now)
     }
-    if app.timeline.copied(target, app.now, .None) is .Some(intent) { app.dispatch(intent) }
+    if app.timeline.copied(target, app.now, .None) is .Some(intent) { dispatch(mut app, intent) }
 }
 
-priv fn Desktop.tick_notices(mut app: Desktop, scene: ui.Scene<Message>, elapsed_ms: u64) {
+priv fn tick_notices(mut app: Desktop, scene: ui.Scene<Message>, elapsed_ms: u64) {
     let next = raktar_ui_base.notice_tick(app.notices, scene, notices_root(), elapsed_ms, app.active, app.pointer)
     if next != app.notices { app.dirty = true }
     app.notices = next

@@ -37,15 +37,15 @@ test "the client bridge preserves command ids and file read targets" {
 
 test "the desktop issues a different id for every action in the same millisecond" {
     let app = fixture()
-    let first = app.fresh()
-    let second = app.fresh()
+    let first = fresh(mut app)
+    let second = fresh(mut app)
     assert !first.is_empty() && first != second
-    let other = Desktop.new("other", 100)
-    assert first != other.fresh()
+    let other = new_desktop("other", 100)
+    assert first != fresh(mut other)
 }
 
 test "the shell and client reach the local catalog without a native window" {
-    provide { raktar_shell.ShellHost } {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.LinuxWorkerStorage } {
         let home = std.test.TempDir.with_prefix("desktop-loopback")?
         defer home.close_quiet()
         let store = raktar_device.DeviceStore { directory: home.path().clone() }
@@ -55,15 +55,15 @@ test "the shell and client reach the local catalog without a native window" {
         let worker = raktar_shell.supervise(.{ home: home.path().clone(), command }, log.writer)?
         defer worker.close()?
         let bridge = start_bridge(store)?
-        defer { assert bridge.close() }
-        let app = Desktop.new("loopback", wall_ms())
+        defer { assert close_bridge(move bridge) }
+        let app = new_desktop("loopback", wall_ms())
         let control = Control {}
-        control.launch(mut worker)?
+        launch_server(mut control, mut worker)?
         let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
         while std.sys.Clock.now() < deadline {
-            control.poll(mut worker, mut app)?
-            bridge.receive(mut app)
-            let _ = bridge.submit(mut app)
+            poll_server(mut control, mut worker, mut app)?
+            receive_work(mut bridge, mut app)
+            let _ = submit_work(mut bridge, mut app)
             if app.page.input.local_live { break }
             std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
         }
@@ -72,7 +72,7 @@ test "the shell and client reach the local catalog without a native window" {
         assert app.page.catalogs[0].environment.local && app.page.catalogs[0].live
         assert !app.page.catalogs[0].environment.environment_id.is_empty()
         assert app.page.catalogs[0].environment.can_operate()
-        control.quit(mut worker)?
+        quit_server(mut control, mut worker)?
     }
 }
 

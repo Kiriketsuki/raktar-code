@@ -4,7 +4,7 @@ test "an earlier local generation cannot replace the connection status" {
     let app = fixture()
     let stale = app.page.catalogs[0].environment.clone()
     stale.connection = .Failed
-    app.apply_batch(Batch { catalog: [Snapshot { machine: stale }] }, 0)
+    apply_batch(mut app, Batch { catalog: [Snapshot { machine: stale }] }, 0)
     assert app.page.catalogs[0].environment.connection == .Connected
     assert app.page.input.local_live
 }
@@ -14,8 +14,22 @@ test "a delayed reply for another thread leaves the visible conversation alone" 
     open_thread(mut app)?
     let held = app.page.catalogs[0].environment.clone()
     let other = Snapshot { machine: held, thread: "different", phase: .Failed }
-    app.observe_thread(other)
-    assert app.screen() is .Thread && app.thread_failure.is_none()
+    observe_thread(mut app, other)
+    assert current_screen(app) is .Thread && app.thread_failure.is_none()
+}
+
+test "visits follow the thread connection independently of the access panel" {
+    let app = fixture()
+    open_thread(mut app)?
+    let .Some(thread) = app.thread.clone() else {
+        assert false
+        return
+    }
+    app.access_data.generation = 9
+    thread.generation = 2
+    assert operation_source(app, thread).connection_id == 2
+    thread.generation = 3
+    assert operation_source(app, thread).connection_id == 3
 }
 
 test "the first live response exposes only one catalog per environment" {
@@ -23,8 +37,8 @@ test "the first live response exposes only one catalog per environment" {
     let local = app.page.catalogs[0].environment.clone()
     let response = Snapshot { machine: local, catalog: .Some(std.json.decode(
         r#"{"cursor":1,"projects":[],"threads":[],"retired_threads":[]}"#)?), live: true }
-    app.observe(response)
-    app.observe(response)
+    observe(mut app, response)
+    observe(mut app, response)
     assert app.page.input.local_live
     assert app.page.catalogs.len() == 1 && app.servers.len() == 1
 }
@@ -35,6 +49,6 @@ test "removing a saved environment cannot clear drafts on another environment" {
         .{ draft_id: "here", project: .{ environment_id: "local", project_id: "p" }, text: "one", created_at: 1 },
         .{ draft_id: "away", project: .{ environment_id: "remote", project_id: "p" }, text: "two", created_at: 2 },
     ]
-    app.remove_environment("remote")
+    remove_environment(mut app, "remote")
     assert app.editor.book.drafts.len() == 1 && app.editor.book.drafts[0].draft_id == "here"
 }

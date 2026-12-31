@@ -54,10 +54,10 @@ priv fn settings_server(data: Snapshot, catalog: raktar_view.Catalog) -> raktar_
     server
 }
 
-priv fn Desktop.observe(mut app: Desktop, data: Snapshot) {
+priv fn observe(mut app: Desktop, data: Snapshot) {
     let id = data.machine.environment_id
     let catalog = view_catalog(data)
-    if app.key() is .Some(key) && key.environment_id == id {
+    if selected_thread(app) is .Some(key) && key.environment_id == id {
         for row in catalog.threads {
             if row.record.thread_id == key.thread_id {
                 app.changed_at = row.latest_person_message ?? row.record.updated_at
@@ -77,8 +77,8 @@ priv fn Desktop.observe(mut app: Desktop, data: Snapshot) {
     if data.machine.local {
         app.page.input.local_live = data.live
         app.access_data.local = data.machine.clone()
-    } else { app.observe_entry(data) }
-    if data.profile is .Some(profile) { app.observe_profile(id, data.machine.local, profile, server.agent) }
+    } else { observe_entry(mut app, data) }
+    if data.profile is .Some(profile) { observe_profile(mut app, id, data.machine.local, profile, server.agent) }
     if data.access is .Some(stream) && app.access.selected() == id {
         if app.session != data.session {
             app.access_data.generation += 1
@@ -86,16 +86,16 @@ priv fn Desktop.observe(mut app: Desktop, data: Snapshot) {
         }
         app.access_data.stream = stream.clone()
     }
-    let source = app.composer_source()
+    let source = composer_source(app)
     app.editor.refresh(source, .Environment(id.clone()))
     if data.live {
         let effects = app.editor.recover_drafts(source)
-        app.compose(move effects)
+        compose(mut app, move effects)
     }
-    app.observe_thread(data)
+    observe_thread(mut app, data)
 }
 
-priv fn Desktop.observe_profile(mut app: Desktop, id: str, local: bool, profile: raktar_client.Environment,
+priv fn observe_profile(mut app: Desktop, id: str, local: bool, profile: raktar_client.Environment,
     agent: raktar_ui_settings.Agent) {
     let choices = raktar_ui_composer.Profile { environment_id: id.clone() }
     for check in profile.provider_records {
@@ -115,7 +115,7 @@ priv fn Desktop.observe_profile(mut app: Desktop, id: str, local: bool, profile:
     }
 }
 
-priv fn Desktop.observe_entry(mut app: Desktop, data: Snapshot) {
+priv fn observe_entry(mut app: Desktop, data: Snapshot) {
     let entry = raktar_view.EnvironmentEntry {
         machine: data.machine.clone(), routes: data.routes.clone(), failure: data.failure.clone(),
     }
@@ -127,14 +127,14 @@ priv fn Desktop.observe_entry(mut app: Desktop, data: Snapshot) {
     app.access_data.entries.push(move entry)
 }
 
-priv fn Desktop.remove_environment(mut app: Desktop, id: str) {
+priv fn remove_environment(mut app: Desktop, id: str) {
     app.access_data.entries = [e.clone() for e in app.access_data.entries if e.machine.environment_id != id]
     app.servers = [s.clone() for s in app.servers if s.catalog.environment.environment_id != id]
     app.profiles = [p.clone() for p in app.profiles if p.environment_id != id]
     app.page.catalogs = [c.clone() for c in app.page.catalogs if c.environment.environment_id != id]
     app.unsent = [p.clone() for p in app.unsent if p.key.environment_id != id]
     app.settings.observe(app.servers)
-    let src = app.composer_source()
+    let src = composer_source(app)
     let effects = app.editor.removed(src, id)
-    app.compose(move effects)
+    compose(mut app, move effects)
 }

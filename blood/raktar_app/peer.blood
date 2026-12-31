@@ -28,18 +28,18 @@ priv fn new_peer(move supervisor: raktar_client.Supervisor, entry: Option<raktar
     Peer { client: move client, link: Link { id, local: entry.is_none(), entry: entry.clone() } }
 }
 
-priv fn Peer.process(mut peer: Peer, store: raktar_device.DeviceStore, pulse: Pulse, mut batch: Batch)
+priv fn process_peer(mut peer: Peer, store: raktar_device.DeviceStore, pulse: Pulse, mut batch: Batch)
     needs { WorkerHost, raktar_device.SecureBackend } {
-    peer.collect_change(store, mut batch)
+    collect_change(mut peer, store, mut batch)
     if batch.removed.contains(peer.link.id) { return }
     let now = raktar_client.current_time()
     peer.client.access().with_mutex { mut driver =>
-        peer.link.step(mut driver.supervisor, pulse, mut batch, now)
+        step_link(mut peer.link, mut driver.supervisor, pulse, mut batch, now)
     }
     if (try peer.client.pump()).is_err() { batch.errors.push("The environment client stopped.") }
 }
 
-priv fn Link.step(mut link: Link, mut client: raktar_client.Supervisor, pulse: Pulse,
+priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: Pulse,
     mut batch: Batch, now: raktar_client.Time) {
     if link.local && pulse.login is .Some(login) {
         link.refreshing = false
@@ -58,10 +58,10 @@ priv fn Link.step(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
         link.refreshing = true
     }
     if client.state == .Connected { link.refreshing = false }
-    if (try link.subscribe(mut client.streams, pulse, now.ms)) is .Err(_) {
+    if (try subscribe(mut link, mut client.streams, pulse, now.ms)) is .Err(_) {
         batch.errors.push("Could not subscribe to this view.")
     }
-    link.calls(mut client, mut batch, now)
+    collect_calls(mut link, mut client, mut batch, now)
     if link.id.is_empty() { return }
     let mark = stamp(link, client)
     if link.previous == .Some(mark.clone()) && same_profile(link.profile, client.streams.environment) { return }
@@ -70,7 +70,7 @@ priv fn Link.step(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
     link.previous = .Some(move mark)
 }
 
-priv fn Link.subscribe(mut link: Link, mut streams: raktar_client.Streams, pulse: Pulse, now: u64)
+priv fn subscribe(mut link: Link, mut streams: raktar_client.Streams, pulse: Pulse, now: u64)
     fails { raktar_client.Failure } {
     let desired = if pulse.thread is .Some(key) && key.environment_id == link.id { key.thread_id.clone() } else { "" }
     if desired != link.thread {
@@ -90,7 +90,7 @@ priv fn Link.subscribe(mut link: Link, mut streams: raktar_client.Streams, pulse
     }
 }
 
-priv fn Link.resubscribe(mut link: Link, mut streams: raktar_client.Streams, id: str, now: u64) -> bool {
+priv fn resubscribe(mut link: Link, mut streams: raktar_client.Streams, id: str, now: u64) -> bool {
     if id != link.thread || id.is_empty() { return false }
     if (try streams.release(.Thread(id.clone()), now)).is_err() { return false }
     link.thread = ""

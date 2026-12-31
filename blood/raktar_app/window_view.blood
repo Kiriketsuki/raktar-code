@@ -10,7 +10,7 @@ priv fn settings_root() -> ui.Id { root().child("preferences").child("settings")
 priv fn access_root() -> ui.Id { root().child("slot").child("access") }
 priv fn notices_root() -> ui.Id { root().child("notices") }
 priv fn editor_root(app: Desktop) -> ui.Id {
-    if app.key().is_some() { chat_root().child("composer") } else { work_root().child("draft").child("composer") }
+    if selected_thread(app).is_some() { chat_root().child("composer") } else { work_root().child("draft").child("composer") }
 }
 priv fn editor_id(app: Desktop) -> ui.Id { raktar_ui_composer.composer_field(editor_root(app)) }
 priv fn history_root() -> ui.Id { chat_root().child("composer").child("body").child("history") }
@@ -29,12 +29,8 @@ priv fn draw(app: Desktop, mut v: ui.View<Message>) {
     let p = app.settings.palette()
     let style = v.style(ui.Style { bg: .Some(raktar_ui_base.color(p.canvas)) })
     v.stack("desktop", ui.Box { h: .Fill, style }) { mut v =>
-        if app.screen() is .Startup {
-            let migration: Option<raktar_ui_welcome.Migration> = if app.progress.active {
-                .Some(.{ step: app.progress.number, total: app.progress.total, long_step: app.progress.long_step,
-                    elapsed_ms: app.progress.elapsed_ms(app.ticks) })
-            } else { .None }
-            raktar_ui_welcome.boot(mut v, "boot", p, migration)
+        if current_screen(app) is .Startup {
+            raktar_ui_welcome.boot(mut v, "boot", p, app.progress)
         } else {
             raktar_ui_base.modal_background(mut v, "body", app.settings.blocks_background(), |mut v| {
                 raktar_ui_sidebar.sidebar(mut v, "frame", app.side, p, side_message, |mut v| {
@@ -51,13 +47,13 @@ priv fn draw(app: Desktop, mut v: ui.View<Message>) {
 }
 
 priv fn content(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette) {
-    match app.screen() {
+    match current_screen(app) {
         .Startup => (),
         .Landing | .Draft => {
-            if app.screen() is .Draft {
+            if current_screen(app) is .Draft {
                 let active = app.page.project_active(landing_root())
                 raktar_ui_base.modal_background(mut v, "draft", active, |mut v| {
-                    let space = app.space(v.width(), v.height(), false)
+                    let space = conversation_space(app, v.width(), v.height(), false)
                     raktar_ui_composer.composer(mut v, "composer", app.editor, space, p, editor_message, |mut _v| {})
                 })
             }

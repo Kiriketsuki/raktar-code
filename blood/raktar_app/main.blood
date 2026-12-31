@@ -6,13 +6,18 @@ priv const LAUNCH_FAILURE: u8 = 1
 priv const FLUSH_POLL_NS: i64 = 1_000_000
 
 pub fn main() -> u8 {
-    provide { raktar_shell.ShellHost } {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost } {
         let .Ok(config) = try configuration() else {
             return report_error("Could not open the state home.")
         }
         match try raktar_shell.acquire_desktop(config.home) {
             .Ok(.None) => 0,
-            .Ok(.Some(primary)) => run_primary(config, move primary),
+            .Ok(.Some(primary)) => {
+                if std.os.target() is .Windows {
+                    provide { raktar_device.WindowsWorkerStorage } { return run_primary(config, move primary) }
+                }
+                provide { raktar_device.LinuxWorkerStorage } { run_primary(config, move primary) }
+            },
             .Err(error) => startup_failure(raktar_shell.startup_error(error, config.home), config.home),
         }
     }
@@ -42,7 +47,7 @@ priv fn startup_failure(reason: raktar_shell.StartupReason, home: str) -> u8 nee
 }
 
 priv fn run_primary(config: raktar_shell.ServerConfig, move primary: raktar_shell.Primary) -> u8
-    needs { raktar_shell.ShellHost } {
+    needs { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.WorkerStorage } {
     let .Ok(log) = try raktar_shell.start_log(config.home, APP_VERSION) else {
         if (try primary.close()).is_err() { return report_error("Could not release the desktop lock.") }
         return report_error("Could not start the desktop log.")
@@ -67,11 +72,12 @@ priv fn run_primary(config: raktar_shell.ServerConfig, move primary: raktar_shel
 
 priv fn launch(config: raktar_shell.ServerConfig, mut primary: raktar_shell.Primary,
     log: raktar_shell.LogSink, system: raktar_shell.SystemPreferences)
-    -> Option<raktar_shell.StartupReason> needs { raktar_shell.ShellHost } {
+    -> Option<raktar_shell.StartupReason>
+    needs { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.WorkerStorage } {
     let .Ok(seed) = try std.sys.Random.bytes(SEED_BYTES) else {
         return .Some(raktar_shell.StartupReason.text("Could not create a desktop session."))
     }
-    let app = Desktop.new(std.text.to_hex(seed), wall_ms())
+    let app = new_desktop(std.text.to_hex(seed), wall_ms())
     app.settings.system_appearance = if system.dark { .Dark } else { .Light }
     app.settings.system_clock = if system.clock == .Hour24 { .TwentyFourHour } else { .TwelveHour }
     let store = raktar_device.DeviceStore { directory: config.home.clone() }
@@ -82,13 +88,13 @@ priv fn launch(config: raktar_shell.ServerConfig, mut primary: raktar_shell.Prim
     let worker = match try raktar_shell.supervise(config, log) {
         .Ok(task) => move task,
         .Err(error) => {
-            if !bridge.close() { return .Some(raktar_shell.startup_error(.Transport, config.home)) }
+            if !close_bridge(move bridge) { return .Some(raktar_shell.startup_error(.Transport, config.home)) }
             return .Some(raktar_shell.startup_error(error, config.home))
         },
     }
     let control = Control {}
     let result = try show(mut primary, mut worker, mut bridge, mut app, mut control)
-    let failed = (try control.quit(mut worker)).is_err()
+    let failed = (try quit_server(mut control, mut worker)).is_err()
     let stopped = try worker.close(app.placement)
     let saved = flush_device(move bridge, mut app)
     if control.fatal is .Some(reason) { return .Some(reason.clone()) }
@@ -100,11 +106,11 @@ priv fn launch(config: raktar_shell.ServerConfig, mut primary: raktar_shell.Prim
 priv fn show(mut primary: raktar_shell.Primary, mut worker: raktar_shell.ServerWorker,
     mut bridge: Bridge, mut app: Desktop, mut control: Control)
     needs { raktar_shell.ShellHost } fails { raktar_shell.ShellError } {
-    control.launch(mut worker)?
-    if !bridge.submit(mut app) { fail .Launch }
+    launch_server(mut control, mut worker)?
+    if !submit_work(mut bridge, mut app) { fail .Launch }
     while !control.launched || !app.device_ready {
-        control.poll(mut worker, mut app)?
-        bridge.receive(mut app)
+        poll_server(mut control, mut worker, mut app)?
+        receive_work(mut bridge, mut app)
         if app.closing { return }
         if bridge.worker.is_finished() { fail .Transport }
         std.sys.Clock.sleep(std.time.Duration { ns: (raktar_shell.UI_POLL_MS * NS_PER_MS).to_i64() })
@@ -121,17 +127,17 @@ priv fn flush_device(move bridge: Bridge, mut app: Desktop) -> bool needs { std.
     app.closing = true
     app.draining = true
     while bridge.waiting.is_some() || !app.outgoing.is_empty() {
-        bridge.receive(mut app)
+        receive_work(mut bridge, mut app)
         if bridge.worker.is_finished() {
             app.flushed = false
             break
         }
         app.outgoing = [item.clone() for item in app.outgoing if item.intent is .Persist(_)]
-        if !app.outgoing.is_empty() && !bridge.submit(mut app) {
+        if !app.outgoing.is_empty() && !submit_work(mut bridge, mut app) {
             app.flushed = false
             break
         }
         if bridge.waiting.is_some() { std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS }) }
     }
-    bridge.close() && app.flushed
+    close_bridge(move bridge) && app.flushed
 }

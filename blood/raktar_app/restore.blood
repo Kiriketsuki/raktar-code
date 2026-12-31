@@ -39,7 +39,7 @@ priv fn read_device(store: raktar_device.DeviceStore) -> DeviceSnapshot needs { 
     saved
 }
 
-priv fn Desktop.restore(mut app: Desktop, state: DeviceSnapshot) {
+priv fn restore(mut app: Desktop, state: DeviceSnapshot) {
     app.saved = state.placement
     app.settings.preferences = state.preferences
     app.settings.observe(app.servers)
@@ -52,11 +52,11 @@ priv fn Desktop.restore(mut app: Desktop, state: DeviceSnapshot) {
     app.editor.book.last_choice = state.choice.clone()
     app.page.input.done = state.done
     app.page.input.settings = if state.welcome_failed { .Failed } else { .Loaded(app.now) }
-    if state.settings_failed { app.warn("Could not read all device preferences.") }
+    if state.settings_failed { warn(mut app, "Could not read all device preferences.") }
     app.device_ready = true
 }
 
-priv fn Desktop.load_book(mut app: Desktop, records: raktar_device.DraftBook) {
+priv fn load_book(mut app: Desktop, records: raktar_device.DraftBook) {
     let book = app.editor.book.clone()
     for item in records.drafts { book.drafts.push(view_draft(item)) }
     for item in records.unsent {

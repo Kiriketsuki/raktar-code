@@ -32,7 +32,7 @@ priv struct Desktop {
     home_since: i64,
     ticks: u64 = 0,
     boot: raktar_shell.WindowBoot = raktar_shell.WindowBoot.new(),
-    progress: raktar_shell.Progress = raktar_shell.Progress {},
+    progress: Option<raktar_ui_welcome.Migration> = .None,
     chrome: raktar_shell.Chrome = raktar_shell.Chrome { backend: .Windows },
     action: raktar_shell.WindowAction = .None,
     started: bool = false,
@@ -66,6 +66,8 @@ priv struct Desktop {
     settings: raktar_ui_settings.Settings,
     access: raktar_ui_access.AccessPages = raktar_ui_access.AccessPages.new(),
     access_data: raktar_ui_access.AccessSource,
+    access_dirty: bool = false,
+    access_tasks: Vec<AccessTask> = [],
     editor: raktar_ui_composer.Composer = raktar_ui_composer.Composer.new(),
     timeline: raktar_ui_timeline.Timeline = raktar_ui_timeline.Timeline.new(),
     operations: raktar_ui_operations.Operations = raktar_ui_operations.Operations.new(),
@@ -101,8 +103,8 @@ priv struct Desktop {
     dirty: bool = true,
 }
 
-priv fn Desktop.new(seed: str, now: i64) -> Desktop {
-    let platform = if std.os.target() is .Windows { raktar_view.Platform.Windows } else { .Linux }
+priv fn new_desktop(seed: str, now: i64) -> Desktop {
+    let platform: raktar_view.Platform = if std.os.target() is .Windows { .Windows } else { .Linux }
     let input = raktar_ui_settings.SettingsInput { platform, remote: true, now }
     let settings = raktar_ui_settings.Settings.new(input, ui.Id.none(), ui.Id.none())
     settings.modal = settings.modal.close()
@@ -118,12 +120,12 @@ priv fn Desktop.new(seed: str, now: i64) -> Desktop {
     app
 }
 
-priv fn Desktop.fresh(mut app: Desktop) -> str {
+priv fn fresh(mut app: Desktop) -> str {
     app.serial += 1
     "${app.seed}-${app.serial}"
 }
 
-priv fn Desktop.shell_event(mut app: Desktop, event: raktar_shell.ShellEvent) {
+priv fn shell_event(mut app: Desktop, event: raktar_shell.ShellEvent) {
     app.boot.observe(event)
     if event is .Ready { .. } {
         app.started = true
@@ -141,15 +143,15 @@ priv fn Desktop.shell_event(mut app: Desktop, event: raktar_shell.ShellEvent) {
     if !(event is .None) { app.dirty = true }
 }
 
-priv fn Desktop.key(app: Desktop) -> Option<raktar_view.ThreadKey> {
+priv fn selected_thread(app: Desktop) -> Option<raktar_view.ThreadKey> {
     let .Thread { environment_id, thread_id } = app.page.history.current() else { return .None }
     .Some(raktar_view.ThreadKey { environment_id: environment_id.clone(), thread_id: thread_id.clone() })
 }
 
-priv fn Desktop.screen(app: Desktop) -> Screen {
+priv fn current_screen(app: Desktop) -> Screen {
     if !app.started || app.access.restarting() { return .Startup }
     if app.page.history.current() is .Draft(_) { return .Draft }
-    let .Some(key) = app.key() else { return .Landing }
+    let .Some(key) = selected_thread(app) else { return .Landing }
     match raktar_view.thread_view(key, app.page.catalogs, app.entries_ready) {
         .Waiting | .ReplaceHome => return .Waiting,
         .NoConnection => return .Unavailable,
@@ -161,8 +163,8 @@ priv fn Desktop.screen(app: Desktop) -> Screen {
     .Waiting
 }
 
-priv fn Desktop.title(app: Desktop) -> str {
-    let .Some(key) = app.key() else { return APP_NAME }
+priv fn window_title(app: Desktop) -> str {
+    let .Some(key) = selected_thread(app) else { return APP_NAME }
     for catalog in app.page.catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
         for row in catalog.threads {
@@ -176,11 +178,11 @@ priv fn Desktop.title(app: Desktop) -> str {
     APP_NAME
 }
 
-priv fn Desktop.navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
+priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
     let next = app.page.history.apply(intent)
     if next.visit() == app.page.history.visit() { return }
     app.waiting_draft = .None
-    if app.key().is_some() {
+    if selected_thread(app).is_some() {
         app.timeline.leave()
         app.operations.leave(app.now)
         app.thread = .None
@@ -192,42 +194,42 @@ priv fn Desktop.navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
     app.home_since = app.now
     app.page.history = next
     app.side.frame = app.side.frame.close_overlay()
-    let source = app.composer_source()
+    let source = composer_source(app)
     let effects = app.editor.open(source, app.page.history.current())
-    app.compose(move effects)
+    compose(mut app, move effects)
 }
 
-priv fn Desktop.reconcile(mut app: Desktop) {
+priv fn reconcile(mut app: Desktop) {
     if app.closing { return }
     app.page.input.now = app.now
     app.settings.now = app.now
-    if app.key() is .Some(key) {
+    if selected_thread(app) is .Some(key) {
         let view = raktar_view.thread_view(key, app.page.catalogs, app.entries_ready)
-        if view is .ReplaceHome { app.navigate(raktar_view.return_home()) }
+        if view is .ReplaceHome { navigate(mut app, raktar_view.return_home()) }
     }
     app.page.drafts = app.editor.book.drafts.clone()
     let history = app.page.history.snapshot()
     let valid = history.reconcile_drafts(app.page.drafts, app.entries_ready)
-    if valid != history { app.navigate(raktar_view.return_home()) }
+    if valid != history { navigate(mut app, raktar_view.return_home()) }
     app.page.refresh_home(app.now.saturating_sub(app.home_since))
-    app.try_draft()
+    try_draft(mut app)
     if app.started && app.entries_ready && app.page.next_intent() is .Some(intent) {
-        app.dispatch(intent)
+        dispatch(mut app, intent)
     }
     app.side.available = app.started && app.page.gate() == .App
     app.side.confirm_delete = app.settings.preferences.confirm_delete
-    app.side.shortcuts = app.shortcuts()
-    app.side.bindings = .Some(app.bindings().side)
-    let sidebar = app.sidebar_source()
+    app.side.shortcuts = shortcuts(app)
+    app.side.bindings = .Some(bindings(app).side)
+    let sidebar = sidebar_source(app)
     app.side.refresh(sidebar)
-    app.refresh_access()
-    if app.screen() is .Thread { app.refresh_thread() }
-    let source = app.composer_source()
+    refresh_access(mut app)
+    if current_screen(app) is .Thread { refresh_thread(mut app) }
+    let source = composer_source(app)
     app.editor.refresh(source, .None)
     app.dirty = true
 }
 
-priv fn Desktop.sidebar_source(app: Desktop) -> raktar_ui_sidebar.SidebarSource {
+priv fn sidebar_source(app: Desktop) -> raktar_ui_sidebar.SidebarSource {
     raktar_ui_sidebar.SidebarSource {
         catalogs: app.page.catalogs.clone(), history: app.page.history.snapshot(),
         drafts: app.editor.book.drafts.clone(), texts: app.editor.book.texts.clone(),
@@ -235,7 +237,7 @@ priv fn Desktop.sidebar_source(app: Desktop) -> raktar_ui_sidebar.SidebarSource 
     }
 }
 
-priv fn Desktop.refresh_access(mut app: Desktop) {
+priv fn refresh_access(mut app: Desktop) {
     let page = app.settings.slot() ?? raktar_view.SettingsPage.Basic
     if app.access_data.page == .Basic && page == .Basic { return }
     app.access_data.page = page
@@ -244,5 +246,5 @@ priv fn Desktop.refresh_access(mut app: Desktop) {
     for catalog in app.page.catalogs {
         if catalog.environment.local { app.access_data.local = catalog.environment.clone() }
     }
-    provide { raktar_ui_access.Crypto } { app.access.refresh(app.access_data) }
+    app.access_dirty = true
 }

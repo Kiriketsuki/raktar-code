@@ -6,16 +6,7 @@ priv bundle WorkerHost = {
     raktar_shell.DesktopHost,
 }
 
-priv fn run_bridge(move task: Background) -> bool {
-    provide { WorkerHost } {
-        if std.os.target() is .Windows {
-            provide { raktar_device.WindowsWorkerStorage } { return run_clients(move task) }
-        }
-        provide { raktar_device.LinuxWorkerStorage } { run_clients(move task) }
-    }
-}
-
-priv fn run_clients(move task: Background) -> bool needs { WorkerHost, raktar_device.WorkerStorage } {
+priv fn run_bridge(move task: Background) -> bool needs { WorkerHost, raktar_device.WorkerStorage } {
     provide { raktar_device.SecureBackend.Worker } {
         drive_clients(move task)
     }
@@ -30,7 +21,7 @@ priv linear struct Clients {
     loaded: Set<str> = Set.new<str>(),
 }
 
-priv fn Clients.close(move clients: Clients) {
+priv fn close_pool(move clients: Clients) {
     let Clients { peers, .. } = move clients
     let stopping: Vec<std.sys.Thread<()>> = Vec.new()
     peers.drain_with({ move peer =>
@@ -44,26 +35,26 @@ priv fn drive_clients(move task: Background) -> bool
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     let pool = Clients { store: task.store.clone(), peers: Vec.new(), remotes: task.remotes }
     defer release_background(move task)
-    defer pool.close()
+    defer close_pool(move pool)
     let ok = true
     loop {
         let .Ok(turn) = try task.input.recv() else { break }
         let Turn { pulse, reply } = move turn
         let batch = Batch {}
-        if !pool.started && !pool.start(mut batch) {
+        if !pool.started && !start_pool(mut pool, mut batch) {
             batch.errors.push("Could not start the environment client.")
             let _ = reply.post(move batch)
             return false
         }
-        pool.process(pulse, mut batch)
+        process_pulse(mut pool, pulse, mut batch)
         if !batch.errors.is_empty() && task.input.is_closed() { ok = false }
-        if task.input.is_closed() && batch.results.any({ item => item.result.error().is_some() }) { ok = false }
+        if task.input.is_closed() && batch.results.any({ item => answer_error(item.result).is_some() }) { ok = false }
         if !reply.post(move batch) { return false }
     }
     ok
 }
 
-priv fn Clients.start(mut pool: Clients, mut batch: Batch) -> bool
+priv fn start_pool(mut pool: Clients, mut batch: Batch) -> bool
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     batch.device = .Some(read_device(pool.store))
     let local = raktar_client.Supervisor.local(pool.store)
@@ -80,7 +71,7 @@ priv fn Clients.start(mut pool: Clients, mut batch: Batch) -> bool
             pool.secure = true
             if saved.status() is .Issue(_) { batch.errors.push("Could not read the saved environments.") }
             for entry in saved.entries {
-                if !pool.add_remote(entry) { batch.errors.push("Could not open a saved environment.") }
+                if !add_remote(mut pool, entry) { batch.errors.push("Could not open a saved environment.") }
             }
         },
         .Err(_) => pool.secure = false,
@@ -88,7 +79,7 @@ priv fn Clients.start(mut pool: Clients, mut batch: Batch) -> bool
     true
 }
 
-priv fn Clients.add_remote(mut pool: Clients, entry: raktar_device.EnvironmentEntry) -> bool
+priv fn add_remote(mut pool: Clients, entry: raktar_device.EnvironmentEntry) -> bool
     needs { WorkerHost, raktar_device.WorkerStorage } {
     for peer in mut pool.peers {
         if peer.link.id != entry.environment_id { continue }
@@ -105,17 +96,17 @@ priv fn Clients.add_remote(mut pool: Clients, entry: raktar_device.EnvironmentEn
     true
 }
 
-priv fn Clients.process(mut pool: Clients, pulse: Pulse, mut batch: Batch)
+priv fn process_pulse(mut pool: Clients, pulse: Pulse, mut batch: Batch)
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     batch.secure = pool.secure
     for work in pulse.jobs {
         if work.intent is .Persist(_) | .ReloadSettings | .ReloadStartup | .OpenWeb(_) | .FolderDialog { .. } |
             .ReadEnvironmentCard(_) | .Environment { .. } {
-            if pool.local_job(work, mut batch) is .Some(answer) { batch.results.push(.{ key: work.key, result: move answer }) }
-        } else { pool.queue(work, mut batch) }
+            if local_job(mut pool, work, mut batch) is .Some(answer) { batch.results.push(.{ key: work.key, result: move answer }) }
+        } else { queue_work(mut pool, work, mut batch) }
     }
     for peer in mut pool.peers {
-        peer.process(pool.store, pulse, mut batch)
+        process_peer(mut peer, pool.store, pulse, mut batch)
         let id = peer.link.id
         if !id.is_empty() && !pool.loaded.contains(id) {
             let _ = pool.loaded.insert(id.clone())
@@ -123,10 +114,10 @@ priv fn Clients.process(mut pool: Clients, pulse: Pulse, mut batch: Batch)
         }
         if peer.link.local && !id.is_empty() { batch.ready = true }
     }
-    if !batch.removed.is_empty() { pool.retire(batch.removed) }
+    if !batch.removed.is_empty() { retire_peers(mut pool, batch.removed) }
 }
 
-priv fn Clients.retire(mut pool: Clients, removed: Vec<str>) {
+priv fn retire_peers(mut pool: Clients, removed: Vec<str>) {
     let peers = std.mem.take(mut pool.peers)
     peers.drain_with({ move peer =>
         if removed.contains(peer.link.id) && !peer.link.local {

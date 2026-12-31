@@ -521,15 +521,19 @@ pub fn DesktopFixture.finish_replay(mut peer: DesktopFixture, cursor: u64, now: 
     resume_frame(mut peer, .Marker, "{\"cursor\":$cursor}", now)?
 }
 
-// The socket updates, the subscription error and the HTTP reply share one driver drain.
-pub fn DesktopFixture.accept_during_retry(mut peer: DesktopFixture, updates: Vec<str>, socket_full: bool)
-    needs { raktar_crypto.Crypto, std.sys.Threads, std.sys.Net, ClientHost, std.sys.Clock, std.sys.Random, std.sys.Fs,
-        raktar_device.SecureBackend } fails { Failure } {
-    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
-    assert job.name == "set-thread-permission-mode"
+pub fn DesktopFixture.pause_catalog(mut peer: DesktopFixture, now: Time, socket_full: bool = false)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
-    let driver = new_driver(peer.client.clone())
-    defer close_driver(move driver)
+    let reason = if socket_full { raktar_wire.SOCKET_WINDOW_FULL } else { raktar_wire.WINDOW_FULL }
+    let error = wire_frame(id, "catalog", .Error, stream_error(reason)) ?? fail Failure.InvalidReply
+    received(mut peer.client, peer.socket, error, now)
+    let feed = peer.client.streams.status(.Catalog)
+    assert peer.client.state == .Connected && feed.phase == .Retrying && feed.reason == .Some(.WindowFull)
+}
+
+priv fn retry_notices(peer: DesktopFixture, mut driver: Driver, updates: Vec<str>, socket_full: bool)
+    fails { Failure } {
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
     for update in updates {
         let text = wire_frame(id, "catalog", .Update, update) ?? fail Failure.InvalidReply
         assert driver.sender.try_send(.Text { id: peer.socket, text }) is .Ok(_)
@@ -537,6 +541,31 @@ pub fn DesktopFixture.accept_during_retry(mut peer: DesktopFixture, updates: Vec
     let reason = if socket_full { raktar_wire.SOCKET_WINDOW_FULL } else { raktar_wire.WINDOW_FULL }
     let error = wire_frame(id, "catalog", .Error, stream_error(reason)) ?? fail Failure.InvalidReply
     assert driver.sender.try_send(.Text { id: peer.socket, text: error }) is .Ok(_)
+}
+
+pub fn DesktopFixture.pump_retry(mut peer: DesktopFixture, updates: Vec<str>, socket_full: bool)
+    needs { raktar_crypto.Crypto, std.sys.Threads, std.sys.Net, ClientHost, std.sys.Clock, std.sys.Random, std.sys.Fs,
+        raktar_device.SecureBackend } fails { Failure } {
+    assert peer.client.jobs.is_empty() && peer.saving.is_none()
+    let driver = new_driver(peer.client.clone())
+    defer close_driver(move driver)
+    retry_notices(peer, mut driver, updates, socket_full)?
+    driver_step(mut driver)?
+    assert driver.workers.is_empty()
+    peer.client = driver.supervisor.clone()
+    let feed = peer.client.streams.status(.Catalog)
+    assert peer.client.state == .Connected && feed.phase == .Retrying && feed.reason == .Some(.WindowFull)
+}
+
+// The socket updates, the subscription error and the HTTP reply share one driver drain.
+pub fn DesktopFixture.accept_during_retry(mut peer: DesktopFixture, updates: Vec<str>, socket_full: bool)
+    needs { raktar_crypto.Crypto, std.sys.Threads, std.sys.Net, ClientHost, std.sys.Clock, std.sys.Random, std.sys.Fs,
+        raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    assert job.name == "set-thread-permission-mode"
+    let driver = new_driver(peer.client.clone())
+    defer close_driver(move driver)
+    retry_notices(peer, mut driver, updates, socket_full)?
     let reply = response(job.name, r#"{"cursor":10}"#, job.command_id) ?? fail Failure.InvalidReply
     let bytes: [u8] = reply
     assert driver.sender.try_send(.Reply { id: job.id, status: 200, body: [byte for byte in bytes] }) is .Ok(_)

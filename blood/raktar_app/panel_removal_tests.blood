@@ -1,0 +1,253 @@
+namespace raktar_app
+
+priv fn saved_machine(route: str) -> raktar_device.EnvironmentEntry {
+    let entry = raktar_device.EnvironmentEntry {
+        environment_id: "away", display_name: "Away", enabled: false, pinned: false, order: 0,
+        routes: [.{ route_id: route.clone(), address: "http://127.0.0.1:1", route_class: .Loopback,
+            reported: false, token_entry_id: .None }], last_used_route: .None, token_entries: [],
+    }
+    if route == "previous" {
+        entry.routes[0].token_entry_id = .Some("prior")
+        entry.last_used_route = .Some(route.clone())
+        entry.token_entries = [.{ token_entry_id: "prior", token: "fixture", expires_at: .None,
+            origin: .{ route_class: .Loopback, is_https: false } }]
+    }
+    entry
+}
+
+priv fn save_machine_data(mut pool: Clients, mut app: Desktop) -> str
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } fails { raktar_device.DeviceError } {
+    let store = pool.store.clone()
+    let entry = saved_machine("previous")
+    let _ = store.load_environments()?.put_entry(entry)?
+    assert store.load_environments()?.entries == [entry.clone()]
+    assert add_remote(mut pool, entry) == .Some(true)
+    store.cache().save("away", "previous")?
+    store.cache().save("local", "keep")?
+    let sidebar = raktar_device.SavedSidebarState.defaults()
+    store.save_sidebar(sidebar.with_visit(.{ environment_id: "away", thread_id: "t" }, 42))?
+    let draft = move_fixture()
+    draft.project.environment_id = "away"
+    store.save_draft(device_draft(draft))?
+    store.save_unsent(.{ environment_id: "away", thread_id: "t", message_id: .None, text: "Previous" })?
+    store.save_unsent(.{ environment_id: "away", thread_id: "other", message_id: .Some("pending"), text: "Pending" })?
+    store.save_unsent(.{ environment_id: "local", thread_id: "t", message_id: .None, text: "Keep" })?
+    load_book(mut app, store.load_drafts("away"))
+    assert app.page.drafts.len() == 1 && app.unsent.len() == 1
+    store.jwk_thumbprint()?
+}
+
+priv fn check_machine_data(store: raktar_device.DeviceStore, app: Desktop, original: str)
+    needs { WorkerHost, raktar_device.SecureBackend } fails { raktar_device.DeviceError } {
+    assert store.load_environments()?.entries.is_empty()
+    assert store.cache().load("away")?.is_none() && store.cache().load("local")? == .Some("keep")
+    let book = store.load_drafts("away")
+    assert book.drafts.is_empty() && book.unsent.is_empty()
+    assert store.load_drafts("local").composer_text("t") == .Some("Keep")
+    assert store.load_sidebar().last_visit(.{ environment_id: "away", thread_id: "t" }) == .Some(42)
+    assert store.jwk_thumbprint()? == original
+    assert app.page.catalogs.len() == 1 && app.access_data.entries.is_empty()
+    assert app.page.drafts.is_empty() && app.loaded_drafts.is_empty() && app.unsent.is_empty()
+    assert !app.access_data.stream.loaded && app.editor.book.texts.is_empty()
+    assert !app.pending.any({ row => row.environment == "away" })
+}
+
+priv fn panel_machine(mut app: Desktop) -> raktar_view.Catalog fails { std.json.Bad } {
+    app.page.catalogs[0].environment.scopes = .Some(["state-read", "state-operate", "files-read"])
+    open_thread(mut app)?
+    let remote = app.page.catalogs[0].clone()
+    remote.environment.environment_id = "away"
+    remote.environment.local = false
+    remote.environment.display_name = "Away"
+    app.page.catalogs.push(remote.clone())
+    app.access_data.secure_storage = true
+    app.access_data.entries = [.{ machine: remote.environment.clone() }]
+    app.access_data.stream = .{ environment_id: "away", loaded: true }
+    remote
+}
+
+priv fn display_thread(mut app: Desktop, catalog: raktar_view.Catalog) {
+    let key = thread_key(catalog.environment.environment_id)
+    dispatch(mut app, .Navigate { route: key.route(), change: .Push })
+    app.thread = .Some(raktar_ui_timeline.TimelineSource {
+        timeline: .{ key, now: 100 }, machine: catalog.environment.clone(), title: "Repair gate",
+    })
+    reconcile(mut app)
+    assert current_screen(app) is .Thread
+}
+
+priv fn requested_file(mut app: Desktop, id: str, name: str) -> Job {
+    assert app.outgoing.len() == 1
+    let job = app.outgoing[0].clone()
+    app.outgoing = []
+    assert job.intent is .ReadPanel(.Preview { key, path, .. }) && key == thread_key(id) && path == name
+    job
+}
+
+priv fn panel_reply(mut app: Desktop, job: Job, text: str) {
+    let .ReadPanel(.Preview { path, .. }) = job.intent else {
+        assert false
+        return
+    }
+    assert complete(mut app, job.key, .Content(.{ file_path: path.clone(), contents: text.clone(),
+        size_in_bytes: text.len(), is_truncated: false }))
+}
+
+priv fn panel_tab(slot: u64) -> ui.Id {
+    panel_root().child("dock").child("panel").child("tabs").child("tab-$slot").child("title")
+}
+
+priv fn open_files(mut scene: ui.Scene<Message>, mut app: Desktop, remote: raktar_view.Catalog) -> Job
+    needs { raktar_ui_access.Crypto } {
+    dispatch(mut app, .OpenPreview { key: thread_key(), target: .{ path: "local.txt", line: .Some(1) } })
+    let local = requested_file(mut app, "local", "local.txt")
+    panel_reply(mut app, local, "Kept")
+    paint(mut scene, mut app)
+    assert has_label(scene, panel_root(), "Kept")
+    display_thread(mut app, remote)
+    assert app.editor.text() == "Previous"
+    dispatch(mut app, .OpenPreview { key: thread_key("away"), target: .{ path: "first.txt", line: .Some(1) } })
+    let pending = requested_file(mut app, "away", "first.txt")
+    dispatch(mut app, .OpenPreview { key: thread_key("away"), target: .{ path: "next.txt", line: .Some(2) } })
+    let shown = requested_file(mut app, "away", "next.txt")
+    panel_reply(mut app, shown, "One\nEarlier")
+    paint(mut scene, mut app)
+    assert scene.control(panel_tab(0)).is_some() && scene.control(panel_tab(1)).is_some()
+    assert app.files.target_line() == .Some(2) && has_label(scene, panel_root(), "Earlier")
+    pending
+}
+
+priv fn visit_local_files(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    let local = app.page.catalogs[0].clone()
+    display_thread(mut app, local)
+    paint(mut scene, mut app)
+    assert scene.control(panel_tab(0)).is_some() && has_label(scene, panel_root(), "Kept")
+    let refresh = requested_file(mut app, "local", "local.txt")
+    panel_reply(mut app, refresh, "Kept")
+}
+
+priv fn forget_machine(mut scene: ui.Scene<Message>, mut app: Desktop, mut pool: Clients)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
+    dispatch(mut app, .OpenSettings { page: .Environments })
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    let actions: Vec<raktar_ui_access.Action> = [.Menu("away"), .Remove("away"), .Submit]
+    for action in actions {
+        let id = app.access.id(access_root(), action)
+        assert scene.control(id).is_some()
+        input(mut scene, mut app, .Activate { id })
+    }
+    let pulse = work_pulse(mut app)
+    assert pulse.jobs.len() == 1
+    assert pulse.jobs[0].intent is .Environment { environment_id: "away", action: .Remove }
+    app.outgoing = []
+    let batch = Batch {}
+    assert local_job(mut pool, pulse.jobs[0], mut batch).is_none()
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while batch.results.is_empty() && std.sys.Clock.now() < deadline {
+        collect_change(mut pool.peers[0], pool.store, mut batch)
+        if batch.results.is_empty() { std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS }) }
+    }
+    assert batch.removed == ["away"] && batch.results.len() == 1 && batch.results[0].result is .Done
+    process_pulse(mut pool, Pulse { thread: .None, access: "" }, mut batch)
+    assert pool.peers.is_empty() && batch.errors.is_empty()
+    let generation = app.connection
+    apply_batch(mut app, move batch, generation)
+    paint(mut scene, mut app)
+    dispatch(mut app, .CloseSettings)
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    assert !app.settings.modal.open
+}
+
+priv fn restore_machine(mut pool: Clients, mut app: Desktop, remote: raktar_view.Catalog)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } fails { raktar_device.DeviceError } {
+    let replacement = saved_machine("new")
+    let _ = pool.store.load_environments()?.put_entry(replacement)?
+    assert pool.store.load_environments()?.entries == [replacement.clone()]
+    pool.arrivals.push(.{ key: .{ environment: 0, generation: app.connection, request: 901 },
+        outcome: .Saved(replacement) })
+    let batch = Batch {}
+    collect_joins(mut pool, mut batch)
+    assert batch.results.len() == 1 && batch.results[0].result is .Done
+    assert pool.peers.len() == 1 && pool.peers[0].link.id == "away"
+    load_book(mut app, pool.store.load_drafts("away"))
+    app.page.catalogs.push(remote.clone())
+    app.access_data.entries = [.{ machine: remote.environment.clone() }]
+    display_thread(mut app, remote)
+    assert app.editor.text().is_empty() && app.page.drafts.is_empty() && app.unsent.is_empty()
+}
+
+priv fn check_returned_tabs(mut scene: ui.Scene<Message>, mut app: Desktop, previous: Job)
+    needs { raktar_ui_access.Crypto } {
+    paint(mut scene, mut app)
+    assert scene.control(panel_tab(0)).is_some() && scene.control(panel_tab(1)).is_some()
+    assert app.files.target_line() == .Some(2)
+    assert has_label(scene, panel_root(), "Loading file") && !has_label(scene, panel_root(), "Earlier")
+    let current = requested_file(mut app, "away", "next.txt")
+    assert !complete(mut app, previous.key, .Content(.{ file_path: "first.txt", contents: "Stale",
+        size_in_bytes: 5, is_truncated: false }))
+    panel_reply(mut app, current, "One\nFresh")
+    paint(mut scene, mut app)
+    assert has_label(scene, panel_root(), "Fresh")
+    input(mut scene, mut app, .Activate { id: panel_tab(0) })
+    assert app.files.target_line() == .Some(1) && !has_label(scene, panel_root(), "Stale")
+    let first = requested_file(mut app, "away", "first.txt")
+    let .ReadPanel(old) = previous.intent else {
+        assert false
+        return
+    }
+    assert !app.files.receive(old, .Text { contents: "Stale", truncated: false })
+    panel_reply(mut app, first, "Current")
+    paint(mut scene, mut app)
+    assert has_label(scene, panel_root(), "Current") && !has_label(scene, panel_root(), "Stale")
+}
+
+priv fn remove_with_files(store: raktar_device.DeviceStore, selected: bool)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend }
+    fails { raktar_device.DeviceError, std.json.Bad } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
+        started: true, entries_loaded: true }
+    defer close_pool(move pool)
+    let app = fixture()
+    let remote = panel_machine(mut app)?
+    let original = save_machine_data(mut pool, mut app)?
+    let scene = test_scene(1680.0, 960.0)
+    defer scene.close()
+    let previous = open_files(mut scene, mut app, remote)
+    if !selected { visit_local_files(mut scene, mut app) }
+    forget_machine(mut scene, mut app, mut pool)
+    check_machine_data(store, app, original)?
+    if selected {
+        assert current_screen(app) is .Unavailable && app.thread.is_none()
+        assert app.page.history.current() == thread_key("away").route()
+        visit_local_files(mut scene, mut app)
+    } else {
+        assert current_screen(app) is .Thread && app.page.history.current() == thread_key().route()
+        assert scene.control(panel_tab(0)).is_some() && has_label(scene, panel_root(), "Kept")
+        assert app.outgoing.is_empty()
+    }
+    let .ReadPanel(old) = previous.intent else {
+        assert false
+        return
+    }
+    assert !app.files.receive(old, .Text { contents: "Stale", truncated: false })
+    restore_machine(mut pool, mut app, remote)?
+    check_returned_tabs(mut scene, mut app, previous)
+}
+
+test "removing the selected environment keeps both work panels and forgets the old session" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("desktop-selected-files")?
+        defer home.close_quiet()
+        remove_with_files(.{ directory: home.path().clone() }, true)?
+    }
+}
+
+test "removing another environment cancels old reads without disturbing the open work panel" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("desktop-other-files")?
+        defer home.close_quiet()
+        remove_with_files(.{ directory: home.path().clone() }, false)?
+    }
+}

@@ -1,0 +1,72 @@
+namespace raktar_app
+
+// Start with a capped catalog. A complete list during startup could hide a missed deletion at quit.
+priv fn restart_capped(store: raktar_device.DeviceStore) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = TestDesk {
+        app: fixture(), peer: raktar_client.desktop_fixture(store)?, store: store.clone(),
+        link: Link { id: "", local: true, watch_catalog: true },
+    }
+    turn(mut desk)
+    let rows = raktar_client.Catalog {
+        cursor: .{ sequence: 9 }, projects: [std.json.decode(TEST_PROJECT)?], threads: [], retired_threads: [],
+    }
+    for i in 0..25u64 {
+        let thread: raktar_client.CatalogThread = .{ thread: std.json.decode(TEST_THREAD)?, latest_activity_at: 1 }
+        thread.thread.thread_id = "recent-$i"
+        thread.thread.retired = true
+        rows.retired_threads.push(move thread)
+    }
+    let now = desk_time(desk)
+    desk.peer.catalog(rows, now)?
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].live && desk.app.page.catalogs[0].threads.len() == 25
+    assert desk.app.settings.notices().is_empty()
+    desk
+}
+
+priv fn quit_during_replay(store: raktar_device.DeviceStore, marked: bool, socket_full: bool)
+    needs { FixtureHost, raktar_shell.ShellHost }
+    fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad, raktar_shell.ShellError } {
+    let desk = unopened(store)?
+    let id = desk.app.unsent[0].message_id.clone()
+    settle_home(mut desk)?
+    drop_and_resume(mut desk, 3, true)?
+    let now = desk_time(desk)
+    let removal = r#"{"cursor":4,"change":{"type":"thread-removed","location":"retired","id":"t"}}"#
+    desk.peer.replay_catalog(removal, now)?
+    assert store.load_drafts("east").send_text("t", id) == .Some("AB")
+    if marked { desk.peer.finish_replay(4, now)? }
+    desk.peer.pause_catalog(now, socket_full)?
+    traffic_turn(mut desk)?
+    assert !desk.app.page.catalogs[0].live && desk.app.page.catalogs[0].environment.connection == .Connected
+    assert selected_thread(desk.app).is_none() && desk.app.settings.notices().is_empty()
+    no_request(mut desk)?
+    // No timer, second live marker or ordinary worker turn can finish the cleanup.
+    let bridge = start_bridge(store)?
+    assert flush_device(move bridge, mut desk.app)
+    let disk = raktar_device.DeviceStore { directory: store.directory.clone() }
+    assert disk.load_drafts("east").send_text("t", id).is_none() == marked
+    assert disk.load_drafts("west").send_text("t", "other") == .Some("Keep")
+    let next = restart_capped(disk)?
+    check_removed(mut next, marked)?
+    assert next.app.settings.notices().is_empty()
+}
+
+test "a marked deletion survives a full window and immediate quit before the next subscription" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        for socket_full in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-confirmed-at-quit")?
+            defer home.close_quiet()
+            quit_during_replay(.{ directory: home.path().clone() }, true, socket_full)?
+        }
+    }
+}
+
+test "an interrupted replay without a marker keeps the unopened message through quit" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        let home = std.test.TempDir.with_prefix("desktop-incomplete-at-quit")?
+        defer home.close_quiet()
+        quit_during_replay(.{ directory: home.path().clone() }, false, true)?
+    }
+}

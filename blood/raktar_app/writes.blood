@@ -70,9 +70,9 @@ priv fn preparing_send(app: Desktop, target: EditKey) -> bool {
     app.pending.any({ job => job.intent is .Persist(.SavePendingText { composer, .. }) && composer.key == key })
 }
 
-priv fn retire_saved_edit(mut app: Desktop, key: raktar_view.ThreadKey, request: u64) {
+priv fn retire_saved_edit(mut app: Desktop, key: raktar_view.ThreadKey, send_order: u64) {
     for i in 0..app.edits.len() {
-        if app.edits[i].target != .Text(key.clone()) || app.edits[i].job.key.request > request { continue }
+        if app.edits[i].target != .Text(key.clone()) || app.edits[i].job.edit_order > send_order { continue }
         let .Ok(edit) = try app.edits.swap_remove(i) else { return }
         for id in edit.job.removals {
             dispatch(mut app, .Persist(.RemovePendingText { key: key.clone(), message_id: id.clone() }))
@@ -138,7 +138,7 @@ priv fn finish_edit(mut app: Desktop, job: Job, result: Answer) -> bool {
     }
     if job.intent is .Persist(.SavePendingText { composer, .. }) && job.owner is .Composer(_) {
         // A failed preparation returns the text to normal draft saving. Never retry the command on its own.
-        if result is .Done { retire_saved_edit(mut app, composer.key, job.key.request) }
+        if result is .Done { retire_saved_edit(mut app, composer.key, job.edit_order) }
         return false
     }
     let .Some(reason) = answer_error(result) else {

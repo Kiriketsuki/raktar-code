@@ -25,6 +25,8 @@ priv enum Owner {
 
 priv struct Job {
     key: raktar_shell.EventKey,
+    // A retry gets a new delivery key but keeps the order of the original edit.
+    edit_order: u64,
     environment: str,
     command_id: str,
     intent: raktar_view.ViewIntent,
@@ -135,7 +137,10 @@ priv fn enqueue(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner, 
     let local = slot > 0 && app.page.catalogs[slot - 1].environment.local
     let generation = if local && client_job(intent) { app.connection } else { 0u64 }
     let key = raktar_shell.EventKey { environment: slot, generation, request: app.serial }
-    let job = Job { key, environment, command_id, intent: intent.clone(), owner: owner.clone(), removals: removals.clone() }
+    let job = Job {
+        key, edit_order: app.serial, environment, command_id,
+        intent: intent.clone(), owner: owner.clone(), removals: removals.clone(),
+    }
     if queue_edit(mut app, mut job) { return }
     if !app.draining && app.pending.len() >= RESPONSE_LIMIT {
         resolve(mut app, job, .Failed("Too many pending actions. Try again."))

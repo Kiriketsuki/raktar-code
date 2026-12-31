@@ -1,0 +1,50 @@
+namespace raktar_app
+
+priv fn observed_key(id: str, thread: str) -> raktar_view.ThreadKey {
+    raktar_view.ThreadKey { environment_id: id.clone(), thread_id: thread.clone() }
+}
+
+// A worker turn can contain a snapshot and a revival. Only the snapshot sets the retired list limit.
+priv fn observe_replacement(mut app: Desktop, mut source: raktar_ui_composer.ComposerSource,
+    index: u64, rows: raktar_client.Catalog) {
+    let machine = source.catalogs[index].environment.clone()
+    let original = view_catalog(Snapshot { machine, live: true, catalog: .Some(rows.clone()) })
+    let current = std.mem.replace(mut source.catalogs[index], move original)
+    app.editor.refresh(source, .Environment(current.environment.environment_id.clone()))
+    source.catalogs[index] = move current
+}
+
+// A conflict can be followed by a matching row before the UI drains the inbox.
+priv fn observe_row(mut app: Desktop, mut source: raktar_ui_composer.ComposerSource,
+    index: u64, row: raktar_client.CatalogThread) {
+    let key = observed_key(source.catalogs[index].environment.environment_id, row.thread.thread_id)
+    for i in 0..source.catalogs[index].threads.len() {
+        if source.catalogs[index].threads[i].record.thread_id != key.thread_id { continue }
+        let current = std.mem.replace(mut source.catalogs[index].threads[i], sidebar_row(row))
+        app.editor.refresh(source, .Thread(key))
+        source.catalogs[index].threads[i] = move current
+        return
+    }
+}
+
+priv fn observe_composer(mut app: Desktop, data: Snapshot, index: u64) {
+    let source = composer_source(app)
+    if data.live {
+        for event in data.observations {
+            match event {
+                .Snapshot(rows) => observe_replacement(mut app, mut source, index, rows),
+                .Thread(row) => observe_row(mut app, mut source, index, row),
+                .Removed(thread) => {
+                    let key = observed_key(data.machine.environment_id, thread)
+                    app.editor.refresh(source, .Removed(key))
+                },
+            }
+        }
+    }
+    // A cursor, connection, provider or timeline update alone is not a new permission record.
+    app.editor.refresh(source, .None)
+    if !data.live { return }
+    if data.catalog.is_some() { reconcile_pending_threads(mut app, source, source.catalogs[index]) }
+    let effects = app.editor.recover_drafts(source)
+    compose(mut app, move effects)
+}

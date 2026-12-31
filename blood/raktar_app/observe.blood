@@ -85,13 +85,7 @@ priv fn observe(mut app: Desktop, data: Snapshot) {
         }
         app.access_data.stream = stream.clone()
     }
-    let source = composer_source(app)
-    app.editor.refresh(source, .Environment(id.clone()))
-    if data.live {
-        if data.catalog.is_some() { reconcile_pending_threads(mut app, source, catalog) }
-        let effects = app.editor.recover_drafts(source)
-        compose(mut app, move effects)
-    }
+    observe_composer(mut app, data, index)
     observe_thread(mut app, data)
 }
 

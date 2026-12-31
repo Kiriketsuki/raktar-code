@@ -11,7 +11,7 @@ priv fn check_mask_span(scene: ui.Scene<SettingsEvent>, app: Fixture, expected: 
     let start = node.value_at.to_u64()
     let end = start + node.value_len.to_u64()
     assert node.value_len.to_u64() == expected.len()
-    assert std.text.from_utf8_lossy(scene.a11y.curr.bytes.view_of()[start..end]) == expected
+    assert std.text.from_utf8_lossy(scene.a11y.curr.name_bytes()[start..end]) == expected
     let .Some(index) = scene.slab.v.decl.find(id) else {
         assert false
         return

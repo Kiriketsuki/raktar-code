@@ -72,8 +72,9 @@ priv fn masked_input(mut form: ProviderForm, i: u64, mut input: ui.FieldChange) 
 priv fn discard_restored_clear(mut form: ProviderForm, i: u64) {
     let row = form.variables[i]
     if row.value_edit != .ExplicitClear { return }
+    let dirty = row.name_changed || row.sensitivity_changed
     form.variables[i].value_edit = .Untouched
-    form.variables[i].dirty = row.name_changed || row.sensitivity_changed
+    form.variables[i].dirty = dirty
     if !dirty_variables(form) && form.removed_variables.is_empty() { form.changes.variables = false }
 }
 

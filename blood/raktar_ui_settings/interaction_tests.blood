@@ -99,17 +99,19 @@ test "a failed provider switch restores the server value and does not change the
     assert provider_config(app, 2).body is .SaveProviderConfig { config } && !config.enabled
 }
 
-test "a sensitive field accepts successive commits without disclosing the input length" {
+test "a sensitive field exposes only its stored mark and then the bullets for successive commits" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture()
     app.screen.observe([stored_agent()])
     providers(mut scene, mut app)
     focus(mut scene, mut app, "value-0")
+    check_mask_span(scene, app, "••••••")
     deliver(mut scene, mut app, .Commit { text: "ab" })
-    let mark = scene.a11y.speak(id_of(app, "value-0"))
+    check_mask_span(scene, app, "••")
     deliver(mut scene, mut app, .Commit { text: "cdef" })
-    assert scene.a11y.speak(id_of(app, "value-0")) == mark
+    check_mask_span(scene, app, "••••••")
+    assert !speaks(scene, app, "value-0", "abcdef")
     press(mut scene, mut app, .Enter)
     assert provider_config(app, 0).body is .SaveProviderConfig { config } &&
         config.variables[0].value == .Some("abcdef")

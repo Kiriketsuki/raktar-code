@@ -139,22 +139,23 @@ test "a masked caret can insert into submitted text without replacing the whole 
     submit_mask_edit(mut scene, mut app, "車x𐐷")
 }
 
-test "a combining mark occupies one masked position and can be removed on its own" {
+test "a combining sequence occupies one masked position and is removed as a unit" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = mask_fixture(mut scene, .Active, "aéb")
-    assert display_field(app.screen, .Value(0)).value == "••••"
+    check_mask_span(scene, app, "•••")
     press(mut scene, mut app, .End)
     press(mut scene, mut app, .Left)
     press(mut scene, mut app, .Backspace)
-    assert app.screen.form.text.value == "aeb"
+    assert app.screen.form.text.value == "ab"
     mask_history(mut scene, mut app, false)
-    assert app.screen.form.text.value == "aéb"
+    assert app.screen.form.text.value == "aéb" && app.screen.form.text.selection.empty()
     press(mut scene, mut app, .Home)
-    press(mut scene, mut app, .Right)
     press(mut scene, mut app, .Right)
     press(mut scene, mut app, .Right, ui.Mods { shift: true })
     press(mut scene, mut app, .Delete)
+    assert app.screen.form.text.value == "ab"
+    press(mut scene, mut app, .Char { ch: 'e' })
     submit_mask_edit(mut scene, mut app, "aeb")
 }
 
@@ -165,9 +166,10 @@ test "the screen reader keeps the field name while masked navigation and copy fo
     let id = id_of(app, "value-0")
     let spoken = scene.a11y.speak(id)
     assert spoken.contains("Sensitive value 1")
-    assert scene.a11y.node(id) is .Some(node) && node.value_len == 0
+    check_mask_span(scene, app, "••")
     deliver(mut scene, mut app, .Commit { text: "def𐐷ghi" })
-    assert scene.a11y.speak(id) == spoken && display_field(app.screen, .Value(0)).value == "•••••••••"
+    assert scene.a11y.speak(id).contains("Sensitive value 1")
+    check_mask_span(scene, app, "•••••••••")
     press(mut scene, mut app, .Home)
     press(mut scene, mut app, .Right)
     press(mut scene, mut app, .End, ui.Mods { shift: true })
@@ -177,24 +179,25 @@ test "the screen reader keeps the field name while masked navigation and copy fo
     press(mut scene, mut app, .Right)
     press(mut scene, mut app, .Delete, ui.Mods { opt: true })
     assert scene.a11y.speak(id) == spoken
+    check_mask_span(scene, app, "••")
     submit_mask_edit(mut scene, mut app, "a車")
 }
 
-test "typing before a combining mark leaves the masked caret before that mark" {
+test "replacing a combining sequence leaves the masked caret before the untouched suffix" {
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
-    let app = mask_fixture(mut scene, .Submitted, "aéb")
+    let app = mask_fixture(mut scene, .Submitted, "aébb")
     press(mut scene, mut app, .Home)
     press(mut scene, mut app, .Right)
     press(mut scene, mut app, .Right, ui.Mods { shift: true })
     press(mut scene, mut app, .Char { ch: 'k' })
-    assert app.screen.form.text.value == "aḱb"
+    assert app.screen.form.text.value == "akbb"
     let two = "••"
     assert display_field(app.screen, .Value(0)).selection.caret == two.len()
     press(mut scene, mut app, .Delete)
     assert app.screen.form.text.value == "akb"
     mask_history(mut scene, mut app, false)
-    assert app.screen.form.text.value == "aḱb"
+    assert app.screen.form.text.value == "akbb"
     assert display_field(app.screen, .Value(0)).selection.caret == two.len()
     mask_history(mut scene, mut app, true)
     submit_mask_edit(mut scene, mut app, "akb")

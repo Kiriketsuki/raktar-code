@@ -1,0 +1,80 @@
+namespace raktar_ui_settings
+
+priv const JOINED: str = "\u{1F469}\u{200D}\u{1F4BB}"
+
+priv fn check_mask_span(scene: ui.Scene<SettingsEvent>, app: Fixture, expected: str) {
+    let id = id_of(app, "value-0")
+    let .Some(node) = scene.a11y.node(id) else {
+        assert false
+        return
+    }
+    let start = node.value_at.to_u64()
+    let end = start + node.value_len.to_u64()
+    assert node.value_len.to_u64() == expected.len()
+    assert std.text.from_utf8_lossy(scene.a11y.curr.bytes.view_of()[start..end]) == expected
+    let .Some(index) = scene.slab.v.decl.find(id) else {
+        assert false
+        return
+    }
+    let at = scene.slab.v.decl.text_at[index.to_u64()].to_u64()
+    let limit = at + scene.slab.v.decl.text_len[index.to_u64()].to_u64()
+    assert std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()[at..limit]) == expected
+    assert display_field(app.screen, .Value(0)).value == expected
+}
+
+priv fn delete_after_joined(buffer: MaskedBuffer) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, buffer, "${JOINED}x")
+    check_mask_span(scene, app, "••")
+    press(mut scene, mut app, .Home)
+    press(mut scene, mut app, .Right)
+    press(mut scene, mut app, .Delete)
+    check_mask_span(scene, app, "•")
+    submit_mask_edit(mut scene, mut app, JOINED)
+}
+
+test "one Right moves past the whole joined grapheme in every local mask" {
+    for buffer in [MaskedBuffer.Active, MaskedBuffer.Queued, MaskedBuffer.Submitted] {
+        delete_after_joined(buffer)
+    }
+}
+
+priv fn type_after_mask_undo(buffer: MaskedBuffer) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, buffer, "aéb")
+    press(mut scene, mut app, .End)
+    press(mut scene, mut app, .Left)
+    press(mut scene, mut app, .Backspace)
+    assert app.screen.form.text.value == "ab"
+    mask_history(mut scene, mut app, false)
+    let restored = display_field(app.screen, .Value(0))
+    let two = "••"
+    assert app.screen.form.text.value == "aéb" && restored.selection.empty()
+    assert restored.selection.caret == two.len()
+    press(mut scene, mut app, .Char { ch: 'z' })
+    submit_mask_edit(mut scene, mut app, "aézb")
+}
+
+test "Undo restores the combining sequence with a collapsed caret for the next key" {
+    for buffer in [MaskedBuffer.Active, MaskedBuffer.Queued, MaskedBuffer.Submitted] {
+        type_after_mask_undo(buffer)
+    }
+}
+
+test "a composed mark measures both clauses in whole graphemes before commit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, unlocked_first())
+    focus(mut scene, mut app, "value-0")
+    let text = "${JOINED}é"
+    deliver(mut scene, mut app, .Preedit {
+        text: text.clone(), cursor_start: JOINED.len().to_u32(), cursor_end: text.len().to_u32(),
+    })
+    check_mask_mark(scene, app, "••")
+    deliver(mut scene, mut app, .Commit { text: text.clone(), composed: true })
+    no_mask_mark(scene, app)
+    check_mask_span(scene, app, "••")
+    submit_mask_edit(mut scene, mut app, text)
+}

@@ -136,7 +136,7 @@ priv fn lose_receipts(mut desk: TestDesk, lost: u64, drain: bool) -> str needs {
         assert desk.peer.accept_send(now, false)? == id
         after_ms(mut desk.app, 700)
         let later = desk_time(desk)
-        desk.peer.lose_send_reply(if attempt == 0 { changes.clone() } else { [] }, later)?
+        desk.peer.lose_send_reply(std.mem.take(mut changes), later)?
         if drain && attempt == 0 { traffic_turn(mut desk)? }
         assert desk.store.load_drafts("east").send_text("t", id) == .Some("AB")
     }

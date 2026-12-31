@@ -13,6 +13,28 @@ priv fn offer_saved_copy(mut app: Desktop, store: raktar_device.DeviceStore, env
     row.id.clone()
 }
 
+// A failed first message can leave a copy on the shared queue without a pending send in the editor.
+priv fn offer_first_copy(mut app: Desktop, store: raktar_device.DeviceStore) -> str
+    needs { WorkerHost } fails { raktar_device.DeviceError } {
+    let draft = move_fixture()
+    draft.draft_id = "prior"
+    draft.project.environment_id = "away"
+    draft.text = "First copy"
+    draft.phase = .Promoting { thread_id: "new", command_id: "create", message_id: "same" }
+    store.save_draft(device_draft(draft))?
+    store.save_unsent(.{ environment_id: "away", thread_id: "new", message_id: .None, text: "More" })?
+    let saved = store.load_drafts("away")
+    saved.unsent = [row.clone() for row in saved.unsent if row.thread_id == "new"]
+    load_book(mut app, saved)
+    let src = composer_source(app)
+    let effects = app.editor.recover_drafts(src)
+    compose(mut app, move effects)
+    let row = app.settings.notices()[0]
+    assert row.copy == .UnsentText("First copy") && row.persistent
+    assert app.editor.close_notice(row.id).is_empty()
+    row.id.clone()
+}
+
 priv fn copy_control(id: str) -> ui.Id { notices_root().child(id).child("actions").child("copy") }
 
 priv fn queued_copy(app: Desktop, id: str, value: str) -> bool {
@@ -79,6 +101,7 @@ priv fn forget_with_copies(store: raktar_device.DeviceStore, hidden: bool)
     let scene = test_scene(1680.0, 960.0)
     defer scene.close()
     let previous = open_files(mut scene, mut app, remote)
+    let first = offer_first_copy(mut app, store)?
     let local = offer_saved_copy(mut app, store, "local", "Local copy")?
     let away = offer_saved_copy(mut app, store, "away", "AB")?
     if hidden { visit_local_files(mut scene, mut app) }
@@ -88,6 +111,9 @@ priv fn forget_with_copies(store: raktar_device.DeviceStore, hidden: bool)
     assert store.load_drafts("local").send_text("t", "same") == .Some("Local copy")
     assert store.load_drafts("local").composer_text("t") == .Some("Keep")
     copies_after_removal(mut scene, mut app, away, local, hidden)
+    settings_event(mut app, .Notice(.Copy(first.clone())))
+    assert !queued_copy(app, first, "First copy") && scene.control(copy_control(first)).is_none()
+    assert !app.settings.notices().any({ row => row.id == first })
     if !hidden { visit_local_files(mut scene, mut app) }
     assert has_label(scene, panel_root(), "Kept")
     restore_machine(mut pool, mut app, remote)?

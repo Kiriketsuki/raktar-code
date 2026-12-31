@@ -138,6 +138,11 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
     } else { .Changed }
     let previous = s.form.text.value.clone()
     if s.form.text.apply_change(input) is .Pass { return }
+    if field is .Value(i) && s.variable_sensitive(i) {
+        let range = if input.operation is .Select { change.selection }
+            else { mask_line(s.form.text.value, s.form.text.selection).selection }
+        s.mask_cursor = .Some(.{ row: s.form.variables[i].id, selection: range })
+    }
     let text = s.form.text.value.clone()
     if text == previous { return }
     if field is .Name(i) && s.form.pristine == .Some(i) { s.form.pristine = .None }

@@ -186,7 +186,10 @@ pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.I
     if !s.blocks_background() { return .None }
     if s.composition(scene, root, input) { return .Some(.Ignore) }
     if input is .Down { .. } | .Focus { .. } | .Activate { .. } { relabel_input(mut s, scene, root, input) }
-    if input is .Key { key, mods } { return s.key_event(key, mods, repeat) }
+    if input is .Key { key, mods } {
+        if s.key_event(key, mods, repeat) is .Some(event) { return .Some(move event) }
+        return s.mask_key(scene, key, mods)
+    }
     if input is .Commit { text, .. } && s.recording() && !s.confirming() {
         if !single_character(text) { return .Some(.Ignore) }
         return .Some(.Capture(text.clone()))

@@ -1,0 +1,82 @@
+namespace raktar_ui_settings
+
+priv struct MaskCursor {
+    row: u64,
+    selection: ui.FieldSelection,
+}
+
+// The scene uses the same span for speech and keyboard navigation.
+// Keep the field label and role. Only the visual field holds the variable length mask.
+priv fn hide_mask_length<Msg>(mut v: ui.View<Msg>, first: u64) {
+    for i in first..v.decl.marks.len() {
+        if v.decl.marks[i].field_label is .Some(_) { v.decl.marks[i].value_len = 0u32 }
+    }
+}
+
+priv fn scene_range<Msg>(scene: ui.Scene<Msg>, mut display: ui.TextField) {
+    let id = scene.focused()
+    if scene.eph.selection is .Some(range) && range.field == id {
+        display.select(range.anchor.to_u64(), range.head.to_u64())
+    } else if scene.eph.caret is .Some(point) && point.field == id {
+        display.select(point.at.to_u64(), point.at.to_u64())
+    }
+}
+
+priv fn move_mask(display: ui.TextField, unit: ui.CaretUnit, right: bool, extend: bool) -> ui.FieldSelection {
+    let range = display.selection
+    let caret = if !extend && unit == .Grapheme && !range.empty() {
+        if right { range.end() } else { range.start() }
+    } else { ui.edit_step(display.value, 0, display.value.len(), range.caret, right, unit) }
+    .{ anchor: if extend { range.anchor } else { caret }, caret }
+}
+
+priv fn Settings.mask_key<Msg>(mut s: Settings, scene: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> Option<SettingsEvent> {
+    let action = ui.edit_key(key, mods)
+    if !(action is .Move { .. } | .Copy | .Cut | .Delete { .. }) { return .None }
+    let index = focus_index(s.focus.stops, scene.focused())?
+    let name = s.focus.stops[index].key
+    let row = active_row(s, name)?
+    let .Field(.Value(i)) = row.kind else { return .None }
+    if !row.enabled || !s.variable_sensitive(i) { return .None }
+    let display = masked_field(s.form, i)
+    scene_range(scene, mut display)
+    let selection = display.selection
+    let operation: ui.FieldOperation = .Cut
+    match action {
+        .Move { unit, right, extend } => {
+            let target = move_mask(display, unit, right, extend)
+            s.mask_cursor = .Some(.{ row: s.form.variables[i].id, selection: target })
+            return .Some(.Ignore)
+        },
+        .Copy | .Cut => {
+            if selection.empty() { return .None }
+            s.mask_copy = display.selected()
+            if action == .Copy { return .Some(.Ignore) }
+        },
+        .Delete { unit, right } => {
+            if unit == .Grapheme || !selection.empty() { return .None }
+            selection = move_mask(display, unit, right, true)
+            if selection.empty() { return .Some(.Ignore) }
+            operation = if right { .ForwardDelete } else { .Backspace }
+        },
+        _ => { return .None },
+    }
+    let change = ui.FieldChange { operation, selection, basis: .Some(display.rev) }
+    .Some(.Change { key: name.clone(), revision: s.revision, change: move change })
+}
+
+priv fn Settings.sync_mask<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    if !s.mask_copy.is_empty() {
+        scene.clipboard = std.mem.replace(mut s.mask_copy, "")
+        scene.clipboard_dirty = true
+    }
+    let .Some(cursor) = s.mask_cursor else { return false }
+    let id = cursor.row
+    let range = cursor.selection
+    s.mask_cursor = .None
+    let .Some(i) = draft_index(s.form.variables, id) else { return false }
+    let field = scene.focused()
+    if field.is_none() || !s.variable_sensitive(i) || field != control_id(s, root, "value-$i") { return false }
+    if range.empty() { return scene.eph.caret_to(field, range.caret.to_u32()) }
+    scene.eph.select(field, range.anchor.to_u32(), range.caret.to_u32())
+}

@@ -97,6 +97,7 @@ The form marks the affected fields. Other agent settings can still save.
 A stored sensitive value has a fixed mark of six bullets.
 Local text shows one bullet per character, including characters in an open composition.
 Selection and cursor movement follow those bullets.
+The screen reader announces the field name without the length of the input.
 A successful save clears Undo and Redo for that value.
 The field keeps any newer edit or clear.
 Replacing a full protected selection starts with an empty history.
@@ -132,7 +133,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 865 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 866 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

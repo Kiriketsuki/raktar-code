@@ -6,7 +6,7 @@ priv fn live_environment(id: str, rejected: bool) -> raktar_client.Environment {
             platform: .{ os: "linux", architecture: "x64" }, protocol_version: 1, capabilities: "{}" },
         server_settings: .{}, keyboard_bindings: .{ rules: [], problems: [] },
         provider_records: [.{ provider_id: "local", status: .Ready, found: true, sign_in_status: .Unknown,
-            checked_at: INVITE_NOW - 5_000, models: [] }],
+            checked_at: INVITE_NOW - 5_000, models: [.{ id: "one", name: "One" }] }],
         local_agent_settings: .{ provider_id: "local", driver: "acp" },
         startup_report: .None, reported_addresses: .None,
     }

@@ -9,7 +9,7 @@ priv fn initial_status(attempts: u64) -> Snapshot {
         mark.reason = .Some(.Timeout)
         mark.failed_attempts = attempts
     }
-    snapshot(link, client, mark)
+    snapshot(link, client, mark, 0, 100)
 }
 
 test "the worker reports the local connection before the first successful card" {

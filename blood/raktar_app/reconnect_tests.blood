@@ -1,6 +1,6 @@
 namespace raktar_app
 
-priv const HELD_ITEM: str = r#"{"item_id":"a","thread_id":"t","run_id":"run","attempt_id":"one","ordinal":1,"type":"message","status":"completed","body":{"label":"Message","role":"user","message_id":"user","text":"Held message"},"updated_at":1}"#
+priv const HELD_ITEM: str = r#"{"item_id":"a","thread_id":"t","run_id":"run","attempt_id":"one","ordinal":1,"type":"message","status":"completed","body":{"label":"Message","role":"user","message_id":"user","text":"Held message","streaming":false,"created_at":1},"updated_at":1}"#
 
 priv fn remote_thread(mut app: Desktop) fails { std.json.Bad } {
     second_project(mut app)?

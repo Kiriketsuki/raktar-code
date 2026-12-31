@@ -31,11 +31,11 @@ test "an unreachable saved environment stops holding the empty home after three 
     let mark = stamp(remote, client)
     mark.state = .Reconnecting
     mark.failed_attempts = 2
-    observe(mut app, snapshot(remote, client, mark))
+    observe(mut app, snapshot(remote, client, mark, 0, app.now))
     reconcile(mut app)
     assert app.page.home == .Waiting
     mark.failed_attempts = 3
-    observe(mut app, snapshot(remote, client, mark))
+    observe(mut app, snapshot(remote, client, mark, 0, app.now))
     reconcile(mut app)
     assert app.page.home == .Empty
 }

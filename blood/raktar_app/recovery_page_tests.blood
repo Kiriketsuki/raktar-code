@@ -19,14 +19,14 @@ priv fn read_older(mut desk: TestDesk, token: str, payload: str)
     assert desk.link.waiting.len() == 1
     turn(mut desk)
     assert desk.link.waiting.len() == 1
-    let now = desk.time()
+    let now = desk_time(desk)
     desk.peer.history(token, payload, now)?
     turn(mut desk)
     assert desk.link.waiting.is_empty()
 }
 
 test "pending recovery reads older pages automatically and stops at the accepted message" {
-    provide { FixtureHost } {
+    provide { FixtureHost, std.sys.SystemEnv } {
         let home = std.test.TempDir.with_prefix("desktop-older-send")?
         defer home.close_quiet()
         let desk = recovery_desk(.{ directory: home.path().clone() })?
@@ -42,7 +42,7 @@ test "pending recovery reads older pages automatically and stops at the accepted
 }
 
 test "automatic recovery restores the missing send only after the final empty page reaches the client" {
-    provide { FixtureHost } {
+    provide { FixtureHost, std.sys.SystemEnv } {
         let home = std.test.TempDir.with_prefix("desktop-older-end")?
         defer home.close_quiet()
         let desk = recovery_desk(.{ directory: home.path().clone() })?
@@ -59,7 +59,7 @@ test "automatic recovery restores the missing send only after the final empty pa
 }
 
 test "a failed automatic read holds the pending record without polling or guessing delivery" {
-    provide { FixtureHost } {
+    provide { FixtureHost, std.sys.SystemEnv } {
         let home = std.test.TempDir.with_prefix("desktop-older-error")?
         defer home.close_quiet()
         let desk = recovery_desk(.{ directory: home.path().clone() })?
@@ -73,7 +73,7 @@ test "a failed automatic read holds the pending record without polling or guessi
 }
 
 test "a cycle of older cursors stops automatic recovery and keeps the send on disk" {
-    provide { FixtureHost } {
+    provide { FixtureHost, std.sys.SystemEnv } {
         let home = std.test.TempDir.with_prefix("desktop-older-cycle")?
         defer home.close_quiet()
         let desk = recovery_desk(.{ directory: home.path().clone() })?

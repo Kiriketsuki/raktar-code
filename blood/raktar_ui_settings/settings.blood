@@ -70,6 +70,7 @@ pub struct Settings {
     priv visit: u64 = 1,
     priv theme: ThemeWrites = ThemeWrites {},
     priv pending: Vec<Pending> = [],
+    priv waiting_edits: Vec<WaitingProviderEdit> = [],
     priv search: ui.TextField = ui.TextField {},
     priv composing: ui.Id = ui.Id.none(),
     priv masked_preedit: Option<ui.Input> = .None,
@@ -184,6 +185,12 @@ pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) -> 
         s.pending.push(move call)
         return out
     }
+    finish_request(mut s, move call, move result)
+}
+
+priv fn finish_request(mut s: Settings, move call: Pending, move result: Outcome) -> Vec<Request> {
+    let ticket = call.ticket
+    let out: Vec<Request> = []
     defer refresh_rows(mut s)
     s.revision += 1
     match call.kind {
@@ -211,7 +218,7 @@ priv fn wait_for_runs(s: Settings, call: Pending) -> bool {
 }
 
 pub fn Settings.pending_counts(s: Settings) -> Vec<str> {
-    let targets: Vec<str> = []
+    let targets = [edit.target.clone() for edit in s.waiting_edits]
     for call in s.pending {
         if call.kind is .Provider(_) && call.closing.visit != NO_WRITE && current_provider_call(s, call) {
             targets.push(call.target.clone())
@@ -229,8 +236,13 @@ pub fn Settings.resume_provider_saves(mut s: Settings) -> Vec<Request> {
     for ticket in ready {
         let .Some(call) = s.take_pending(ticket) else { continue }
         let .Some(result) = std.mem.replace(mut call.deferred, .None) else { continue }
-        s.pending.push(move call)
-        for request in s.complete(ticket, move result) { out.push(request.clone()) }
+        if !current_provider_call(s, call) { continue }
+        for request in finish_request(mut s, move call, move result) { out.push(request.clone()) }
     }
+    resume_closed(mut s, mut out)
+    if s.modal.open && s.modal.page == .Providers && s.form.changes != (Changes {}) {
+        flush_form(mut s, mut out)
+    }
+    if !out.is_empty() { refresh_rows(mut s) }
     out
 }

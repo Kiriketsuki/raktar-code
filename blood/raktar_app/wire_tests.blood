@@ -9,7 +9,7 @@ priv struct TestDesk {
     store: raktar_device.DeviceStore,
 }
 
-priv fn TestDesk.time(desk: TestDesk) -> raktar_client.Time {
+priv fn desk_time(desk: TestDesk) -> raktar_client.Time {
     raktar_client.Time { ms: 10 + desk.app.ticks / NS_PER_MS, seconds: 100 }
 }
 
@@ -30,7 +30,7 @@ priv fn turn(mut desk: TestDesk) needs { FixtureHost } {
             queue_call(mut desk.link, desk.store, work, mut batch)
         }
     }
-    let now = desk.time()
+    let now = desk_time(desk)
     let first = desk.link.id.is_empty()
     step_link(mut desk.link, mut desk.peer.client, pulse, mut batch, now, desk.app.now)
     if first { batch.books.push(open_book(mut pool, desk.link.id)) }
@@ -50,7 +50,7 @@ priv fn wire_catalog(store: raktar_device.DeviceStore, rejected: bool = false, q
         threads: [.{ thread: std.json.decode(TEST_THREAD)?, latest_activity_at: 1 }], retired_threads: [],
     }
     if queued { rows.threads[0].thread.status = .Queued }
-    let now = desk.time()
+    let now = desk_time(desk)
     desk.peer.catalog(rows, now)?
     turn(mut desk)
     assert desk.app.page.catalogs.len() == 1 && desk.app.page.catalogs[0].live
@@ -59,12 +59,10 @@ priv fn wire_catalog(store: raktar_device.DeviceStore, rejected: bool = false, q
 }
 
 priv fn wire_page(row: str, older: Option<str> = .None) -> raktar_client.ThreadPage fails { std.json.Bad } {
-    let page = raktar_client.ThreadPage {
-        cursor: .{ sequence: 9 }, projection: .{ thread: std.json.decode(TEST_THREAD)?, items: [] },
-        older_page_token: older.clone(), has_older_items: older.is_some(),
-    }
-    if !row.is_empty() { page.projection.items.push(std.json.decode(row)?) }
-    page
+    let cursor = std.json.encode(older)
+    let more = std.json.encode(older.is_some())
+    let projection = "{\"thread\":$TEST_THREAD,\"items\":[$row]}"
+    std.json.decode("{\"cursor\":9,\"projection\":$projection,\"older_page_token\":$cursor,\"has_older_items\":$more}")?
 }
 
 priv fn wire_thread(store: raktar_device.DeviceStore, row: str, older: Option<str> = .None) -> TestDesk
@@ -73,7 +71,7 @@ priv fn wire_thread(store: raktar_device.DeviceStore, row: str, older: Option<st
     dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push })
     reconcile(mut desk.app)
     turn(mut desk)
-    let now = desk.time()
+    let now = desk_time(desk)
     desk.peer.thread(wire_page(row, older)?, now)?
     turn(mut desk)
     assert desk.app.thread is .Some(src) && src.subscription == .Ready && src.available
@@ -88,6 +86,6 @@ priv fn user_row(id: str, text: str, ordinal: u64) -> str {
 }
 
 priv fn no_request(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
-    let now = desk.time()
+    let now = desk_time(desk)
     assert desk.peer.idle(now)?
 }

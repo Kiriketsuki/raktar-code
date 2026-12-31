@@ -121,11 +121,12 @@ priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut 
         }
         let result: Answer = match move outcome {
             .Done(output) => visible_answer(move output),
-            .Failed(error) if request.reset && error.settings_repaired() => {
-                link.repaired = true
-                .NoLongerRejected
+            .Failed(error) => {
+                if request.reset && error.settings_repaired() {
+                    link.repaired = true
+                    .NoLongerRejected
+                } else { failed_call(request, error.reason, error.details.reason, error.resolved_path, link.local) }
             },
-            .Failed(error) => failed_call(request, error.reason, error.details.reason, error.resolved_path, link.local),
         }
         batch.results.push(.{ key: request.key, result: move result })
     }

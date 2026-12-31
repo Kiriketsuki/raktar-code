@@ -284,6 +284,12 @@ pub fn DesktopFixture.queue_thread(mut peer: DesktopFixture, now: Time)
 pub fn DesktopFixture.read_save(mut peer: DesktopFixture, now: Time) -> str
     needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     assert peer.saving.is_none()
+    // A closed provider page releases its last count subscription before the queued HTTP request.
+    if !peer.client.streams.outbox.is_empty() {
+        let .Some(.Send(text)) = next_action(mut peer.client, now)? else { fail .InvalidRequest }
+        let frame = raktar_wire.decode_client_frame(text) ?? fail Failure.InvalidRequest
+        assert frame.kind == .Unsubscribe && frame.name == "thread"
+    }
     let job = http_job(mut peer.client, now)?
     assert job.name == "local-agent-settings-update"
     let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest

@@ -21,7 +21,7 @@ priv fn send_and_stop(store: raktar_device.DeviceStore, again: bool) -> str
     turn(mut desk)
     assert desk.app.outgoing.any({ job => job.intent is .Dispatch(cmd) && cmd.body is .SendMessage { .. } })
     turn(mut desk)
-    let now = desk.time()
+    let now = desk_time(desk)
     let (id, text) = desk.peer.receive_message(now)?
     assert text == "hello" && desk.app.editor.text().is_empty()
     assert store.load_drafts("east").send_text("t", id) == .Some(text.clone())
@@ -55,7 +55,7 @@ priv fn restart_accepted(store: raktar_device.DeviceStore, again: bool)
 }
 
 test "a send accepted before the reply and debounce never returns to the composer on restart" {
-    provide { FixtureHost } {
+    provide { FixtureHost, std.sys.SystemEnv } {
         let home = std.test.TempDir.with_prefix("desktop-sent")?
         defer home.close_quiet()
         restart_accepted(.{ directory: home.path().clone() }, false)?
@@ -63,7 +63,7 @@ test "a send accepted before the reply and debounce never returns to the compose
 }
 
 test "an identical later edit survives restart after a send accepted without a reply" {
-    provide { FixtureHost } {
+    provide { FixtureHost, std.sys.SystemEnv } {
         let home = std.test.TempDir.with_prefix("desktop-retyped")?
         defer home.close_quiet()
         restart_accepted(.{ directory: home.path().clone() }, true)?

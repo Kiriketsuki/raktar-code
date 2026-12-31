@@ -142,3 +142,32 @@ test "a provider reply during the count resumes committed edits once before or a
     later_provider_write(true, false)
     later_provider_write(true, true)
 }
+
+test "a first masked edit committed on close waits for a count and observes permission loss" {
+    for denied in [false, true] {
+        let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+        defer scene.close()
+        let local = variable_pair()
+        let app = provider_fixture(mut scene, local.clone())
+        edit(mut scene, mut app, "value-0", "first-private")
+        assert app.sent.is_empty()
+        observe_count(mut scene, mut app, local, .Checking)
+        press(mut scene, mut app, .Escape)
+        assert !app.screen.modal.open && app.sent.len() == 1 && app.sent[0].intent == .CloseSettings
+        assert app.screen.pending_counts() == ["local"]
+        if denied {
+            let restricted = local.clone()
+            restricted.catalog.environment.scopes = .Some(["state-read"])
+            observe_count(mut scene, mut app, restricted, .Checking)
+            assert app.screen.notices().len() == 1 && app.screen.pending_counts().is_empty()
+        }
+        observe_count(mut scene, mut app, local, .Ready)
+        observe_count(mut scene, mut app, local, .Ready)
+        if denied { assert app.sent.len() == 1 }
+        else {
+            private_first_request(app, 1, "first-private")
+            finish(mut scene, mut app, 1, .Saved)
+            assert app.sent.len() == 2 && app.screen.pending_counts().is_empty()
+        }
+    }
+}

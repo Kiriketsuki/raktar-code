@@ -11,14 +11,14 @@ priv fn reset_via_scene(mut scene: ui.Scene<Message>, mut desk: TestDesk, reason
     assert desk.app.settings.confirming() && scene.control(button).is_some()
     input(mut scene, mut desk.app, .Activate { id: button })
     turn(mut desk)
-    let now = desk.time()
+    let now = desk_time(desk)
     desk.peer.reset_conflict(reason, now)?
     turn(mut desk)
     paint(mut scene, mut desk.app)
 }
 
 test "a reset conflict for an already repaired file closes the dialog before the profile update" {
-    provide { FixtureHost } {
+    provide { FixtureHost, std.sys.SystemEnv } {
         let home = std.test.TempDir.with_prefix("desktop-reset-lag")?
         defer home.close_quiet()
         let desk = wire_catalog(.{ directory: home.path().clone() }, true)?
@@ -37,7 +37,7 @@ test "a reset conflict for an already repaired file closes the dialog before the
 }
 
 test "other reset conflicts leave the confirmation open and do not show private details" {
-    provide { FixtureHost } {
+    provide { FixtureHost, std.sys.SystemEnv } {
         let home = std.test.TempDir.with_prefix("desktop-reset-conflict")?
         defer home.close_quiet()
         let desk = wire_catalog(.{ directory: home.path().clone() }, true)?
@@ -50,18 +50,18 @@ test "other reset conflicts leave the confirmation open and do not show private 
 }
 
 test "successive window full frames show the failure through retry while keeping the thread visible" {
-    provide { FixtureHost } {
+    provide { FixtureHost, std.sys.SystemEnv } {
         let home = std.test.TempDir.with_prefix("desktop-full-window")?
         defer home.close_quiet()
         let desk = wire_thread(.{ directory: home.path().clone() }, HELD_ITEM)?
         let scene = test_scene()
         defer scene.close()
         paint(mut scene, mut desk.app)
-        let now = desk.time()
+        let now = desk_time(desk)
         desk.peer.window_full(now, false)?
         turn(mut desk)
         after_ms(mut desk.app, 250)
-        now = desk.time()
+        now = desk_time(desk)
         desk.peer.window_full(now, true)?
         turn(mut desk)
         after_ms(mut desk.app, 149)
@@ -72,7 +72,7 @@ test "successive window full frames show the failure through retry while keeping
         assert scene.a11y.speak(sync_label()).contains("Could not sync")
         assert desk.app.timeline.rows.any({ row => row.record.kind is .Message(m) && m.text == "Held message" })
         after_ms(mut desk.app, 350)
-        now = desk.time()
+        now = desk_time(desk)
         desk.peer.thread(wire_page(user_row("live", "Live again", 2))?, now)?
         turn(mut desk)
         after_ms(mut desk.app, 50)

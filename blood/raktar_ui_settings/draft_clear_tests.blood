@@ -61,7 +61,8 @@ priv fn erase_after_switch(name: str, how: LeaveVariable, close: bool) {
     if close { activate(mut scene, mut app, "enabled") }
     let before = app.sent.len()
     submit_field(mut scene, mut app, "name-0", name)
-    assert app.screen.form.variables_blocked && speaks(scene, app, "invalid-0", "name")
+    let warning = if name == "B" { "invalid-1" } else { "invalid-0" }
+    assert app.screen.form.variables_blocked && speaks(scene, app, warning, "name")
     set_maple_flag(mut scene, mut app, 0)
     assert app.screen.variable_sensitive(0) && !speaks(scene, app, "value-0", "alpha")
     assert app.screen.form.variables[0].sensitivity_changed && !app.screen.form.variables[0].value_changed

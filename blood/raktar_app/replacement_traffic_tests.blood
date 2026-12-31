@@ -1,10 +1,19 @@
 namespace raktar_app
 
+// Let the initial Home draft reach disk before the reconnect clock advances.
+priv fn settle_home(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    assert desk.app.outgoing.is_empty() && selected_thread(desk.app).is_none()
+    no_request(mut desk)?
+}
+
 // Both records belong to the older retired thread. The peer received the first message without a reply.
 priv fn retired_desk(store: raktar_device.DeviceStore) -> (TestDesk, str)
     needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError, std.json.Bad } {
     let id = send_then_edit(store, "Later")?
     let desk = wire_catalog(store)?
+    settle_home(mut desk)?
     let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
     let retired = rows.threads[0].clone()
     retired.thread.retired = true
@@ -110,6 +119,7 @@ test "resumed retired removals delete an unopened active thread only after the m
         let home = std.test.TempDir.with_prefix("desktop-replay-delete")?
         defer home.close_quiet()
         let desk = unopened(.{ directory: home.path().clone() })?
+        settle_home(mut desk)?
         drop_and_resume(mut desk, 3, true)?
         let now = desk_time(desk)
         let removed = r#"{"type":"thread-removed","location":"retired","id":"t"}"#

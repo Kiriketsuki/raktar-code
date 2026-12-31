@@ -46,12 +46,22 @@ test "a live permission reversal blocks the message when the catalog retries in 
 
 test "a repeated permission row remains a conflict when the catalog retries before the next turn" {
     provide { FixtureHost, std.sys.SystemEnv } {
-        let home = std.test.TempDir.with_prefix("desktop-repeat-window")?
-        defer home.close_quiet()
-        let desk = waiting_desk(.{ directory: home.path().clone() })?
-        let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
-        desk.peer.accept_during_retry([active_change(rows.threads[0], 4)], false)?
-        verify_blocked_send(mut desk)?
+        for replace in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-repeat-window")?
+            defer home.close_quiet()
+            let desk = waiting_desk(.{ directory: home.path().clone() })?
+            let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+            let conflict = active_change(rows.threads[0], 4)
+            if replace {
+                let now = desk_time(desk)
+                desk.peer.catalog_frame(conflict, now)?
+                rows.threads[0].thread.permission_mode = .AskFirst
+                rows.cursor.sequence = 5
+                desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+                desk.peer.accept_during_retry([], false)?
+            } else { desk.peer.accept_during_retry([conflict], false)? }
+            verify_blocked_send(mut desk)?
+        }
     }
 }
 

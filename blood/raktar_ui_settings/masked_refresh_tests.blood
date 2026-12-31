@@ -113,3 +113,21 @@ test "pressing the composing field cancels the mark and Enter submits only the p
     check_mask_span(scene, app, "••••")
     submit_mask_edit(mut scene, mut app, "abcd")
 }
+
+test "accepting the queued clear also starts a fresh history for the next draft" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, with_first())
+    queue_mask_clear(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Saved)
+    check_first_choice(app, 1, "FIRST", "", true)
+    edit(mut scene, mut app, "value-0", "later")
+    press(mut scene, mut app, .Backspace)
+    assert app.screen.form.text.value == "late"
+    finish(mut scene, mut app, 1, .Saved)
+    mask_history(mut scene, mut app, false)
+    assert app.screen.form.text.value == "late"
+    press(mut scene, mut app, .Enter)
+    private_first_request(app, 2, "late")
+    finish(mut scene, mut app, 2, .Saved)
+}

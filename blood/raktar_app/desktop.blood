@@ -30,6 +30,9 @@ priv struct Desktop {
     serial: u64 = 0,
     now: i64,
     home_since: i64,
+    selected_environment: str = "",
+    selected_since: u64 = 0,
+    outages: Vec<Outage> = [],
     ticks: u64 = 0,
     boot: raktar_shell.WindowBoot = raktar_shell.WindowBoot.new(),
     progress: Option<raktar_ui_welcome.Migration> = .None,
@@ -202,6 +205,7 @@ priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
     }
     app.home_since = app.now
     app.page.history = next
+    selection_clock(mut app)
     show_created(mut app)
     app.side.frame = app.side.frame.close_overlay()
     let source = composer_source(app)
@@ -220,6 +224,7 @@ priv fn reconcile(mut app: Desktop) {
             if view is .ReplaceHome { navigate(mut app, raktar_view.return_home()) }
         }
     }
+    selection_clock(mut app)
     app.page.drafts = app.editor.book.drafts.clone()
     let history = app.page.history.snapshot()
     let valid = history.reconcile_drafts(app.page.drafts, app.entries_ready)

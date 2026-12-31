@@ -20,14 +20,19 @@ priv linear struct Clients {
     entries_loaded: bool = false,
     loaded: Set<str> = Set.new<str>(),
     owners: Vec<DraftOwner> = [],
+    joins: Vec<std.sys.Thread<Joined>> = Vec.new(),
+    arrivals: Vec<Joined> = [],
 }
 
 priv fn close_pool(move clients: Clients) {
-    let Clients { peers, .. } = move clients
+    let Clients { peers, joins, .. } = move clients
     let stopping: Vec<std.sys.Thread<()>> = Vec.new()
     peers.drain_with({ move peer =>
         let Peer { client, .. } = move peer
         stopping.push(client.stop())
+    })
+    joins.drain_with({ move thread =>
+        let _ = thread.join()
     })
     stopping.drain_with({ move worker => worker.join() })
 }
@@ -79,37 +84,39 @@ priv fn load_entries(mut pool: Clients, mut batch: Batch)
             pool.secure = true
             if saved.status() is .Issue(_) { batch.errors.push("Could not read the saved environments.") }
             for entry in saved.entries {
-                if !add_remote(mut pool, entry) { batch.errors.push("Could not open a saved environment.") }
+                if add_remote(mut pool, entry) != .Some(true) { batch.errors.push("Could not open a saved environment.") }
             }
         },
         .Err(_) => pool.secure = false,
     }
 }
 
-priv fn add_remote(mut pool: Clients, entry: raktar_device.EnvironmentEntry) -> bool
+priv fn add_remote(mut pool: Clients, entry: raktar_device.EnvironmentEntry) -> Option<bool>
     needs { WorkerHost, raktar_device.WorkerStorage } {
     for i in 0..pool.peers.len() {
         if pool.peers[i].link.id == entry.environment_id { return update_remote(mut pool.peers[i], entry) }
     }
-    let .Ok(supervisor) = try raktar_client.Supervisor.remote(pool.store, entry) else { return false }
-    let .Ok(peer) = try new_peer(move supervisor, remote_link(entry)) else { return false }
+    let .Ok(supervisor) = try raktar_client.Supervisor.remote(pool.store, entry) else { return .Some(false) }
+    let .Ok(peer) = try new_peer(move supervisor, remote_link(entry)) else { return .Some(false) }
     pool.peers.push(move peer)
-    true
+    .Some(true)
 }
 
-priv fn update_remote(mut peer: Peer, entry: raktar_device.EnvironmentEntry) -> bool {
-    if peer.link.local { return false }
-    let updated = peer.client.access().with_mutex({ mut d => try d.supervisor.refresh(entry) })
-    if updated.is_err() { return false }
+priv fn update_remote(mut peer: Peer, entry: raktar_device.EnvironmentEntry) -> Option<bool> {
+    if peer.link.local { return .Some(false) }
+    let updated = peer.client.access().try_with_mutex({ mut d => try d.supervisor.refresh(entry) })?
+    if updated.is_err() { return .Some(false) }
     peer.link.pinned = entry.pinned
     peer.link.name = entry.display_name.clone()
     peer.link.previous = .None
-    true
+    .Some(true)
 }
 
 priv fn process_pulse(mut pool: Clients, pulse: Pulse, mut batch: Batch)
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     batch.secure = pool.secure
+    batch.ready = pool.started && (!pool.remotes || pool.entries_loaded)
+    collect_joins(mut pool, mut batch)
     for work in pulse.jobs {
         if work.intent is .Persist(_) | .ReloadSettings | .ReloadStartup |
             .ReadEnvironmentCard(_) | .Environment { .. } {
@@ -117,7 +124,12 @@ priv fn process_pulse(mut pool: Clients, pulse: Pulse, mut batch: Batch)
         } else { queue_work(mut pool, work, mut batch) }
     }
     for i in 0..pool.peers.len() { advance_peer(mut pool, i, pulse, mut batch) }
-    for id in batch.removed { let _ = pool.loaded.remove(id) }
+    for id in batch.removed {
+        let _ = pool.loaded.remove(id)
+        pool.owners = [row.clone() for row in pool.owners if row.environment != id]
+        // A device edit can race the client clearing an old identity during this pulse.
+        if (try pool.store.remove_environment_drafts(id)).is_err() { batch.errors.push("Could not remove the old drafts.") }
+    }
     if !batch.removed.is_empty() { retire_peers(mut pool, batch.removed) }
 }
 
@@ -131,7 +143,6 @@ priv fn advance_peer(mut pool: Clients, index: u64, pulse: Pulse, mut batch: Bat
         let _ = pool.loaded.insert(id.clone())
         batch.books.push(open_book(mut pool, id))
     }
-    if pool.peers[index].link.local { batch.ready = true }
 }
 
 priv fn retire_peers(mut pool: Clients, removed: Vec<str>) {

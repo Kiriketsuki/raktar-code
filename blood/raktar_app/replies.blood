@@ -32,6 +32,7 @@ priv fn resolve(mut app: Desktop, job: Job, result: Answer) {
     let error = answer_error(result)
     match job.owner {
         .Window => window_reply(mut app, job.intent, result),
+        .Disconnect { key, visit } => disconnect_result(mut app, key, visit, error),
         .Welcome => app.page.welcome_saved(error.is_none()),
         .Folder(ticket) => {
             let choice: raktar_ui_welcome.FolderResult = if result is .Folder(value) { value.clone() }

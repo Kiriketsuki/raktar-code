@@ -16,6 +16,7 @@ priv struct Link {
     profile: Option<raktar_client.Environment> = .None,
     thread: str = "",
     access: bool = false,
+    watch_catalog: bool = false,
     queued: Vec<Work> = [],
     waiting: Vec<CallTicket> = [],
     refreshing: bool = false,
@@ -70,19 +71,37 @@ priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
             },
         }
     }
-    if client.environment_id() is .Some(id) { link.id = id.clone() }
+    if client.environment_id() is .Some(id) { adopt_identity(mut link, id, mut batch) }
     if request_session(mut link, client.state, pending.is_some()) { batch.refresh_session = true }
     if (try subscribe(mut link, mut client.streams, pulse, now.ms)) is .Err(_) {
         batch.errors.push("Could not subscribe to this view.")
     }
     collect_calls(mut link, mut client, mut batch, now)
-    if link.id.is_empty() { return }
     let mark = stamp(link, client)
     if link.previous == .Some(mark.clone()) && same_profile(link.profile, client.streams.environment) { return }
     if !link.local { link.routes = client.current_routes() }
     link.profile = client.streams.environment.clone()
     batch.catalog.push(snapshot(link, client, mark))
     link.previous = .Some(move mark)
+}
+
+priv fn retire_calls(link: Link, mut batch: Batch) {
+    for request in link.waiting { batch.results.push(.{ key: request.key, result: .Lost }) }
+    for work in link.queued { batch.results.push(.{ key: work.key, result: .Lost }) }
+    batch.removed.push(link.id.clone())
+}
+
+priv fn adopt_identity(mut link: Link, id: str, mut batch: Batch) {
+    if !link.local || id.is_empty() || link.id == id { return }
+    if link.id.is_empty() {
+        link.id = id.clone()
+        link.previous = .None
+        return
+    }
+    // The client already discarded its streams when the local card changed.
+    retire_calls(link, mut batch)
+    let pinned = link.pinned
+    link = Link { id: id.clone(), local: true, pinned, watch_catalog: true }
 }
 
 priv fn request_session(mut link: Link, state: raktar_client.State, delivered: bool) -> bool {
@@ -98,6 +117,10 @@ priv fn request_session(mut link: Link, state: raktar_client.State, delivered: b
 
 priv fn subscribe(mut link: Link, mut streams: raktar_client.Streams, pulse: Pulse, now: u64)
     fails { raktar_client.Failure } {
+    if link.watch_catalog {
+        streams.watch(.Catalog, now)?
+        link.watch_catalog = false
+    }
     let desired = if pulse.thread is .Some(key) && key.environment_id == link.id { key.thread_id.clone() } else { "" }
     if desired != link.thread {
         if !link.thread.is_empty() {

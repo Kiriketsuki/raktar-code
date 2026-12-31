@@ -17,6 +17,7 @@ priv enum Clipboard {
 priv enum Owner {
     Window, Welcome, Project(raktar_view.ProjectKey), Folder(u64), Rename(u64),
     Composer(u64), Settings(u64), Access(u64),
+    Disconnect { key: raktar_view.ThreadKey, visit: u64 },
     Delete { key: raktar_view.ThreadKey, project: str }, SidebarRename,
     Operation { ticket: u64, source: raktar_ui_operations.OperationSource },
     Approval { ticket: u64, source: raktar_ui_requests.RequestSource, sending: bool },
@@ -108,6 +109,12 @@ priv fn dispatch(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner 
             if app.files.open(intent) is .Some(read) { dispatch(mut app, read) }
         },
         .ChangeExposure(mode) => change_exposure(mut app, owner, mode),
+        .Environment { environment_id, action: .Switch(false) } => {
+            if owner is .Window && selected_thread(app) is .Some(key) && key.environment_id == environment_id {
+                let ticket = Owner.Disconnect { key: key.clone(), visit: app.page.history.visit() }
+                enqueue(mut app, intent, ticket, command_id)
+            } else { enqueue(mut app, intent, owner, command_id) }
+        },
         .Persist(.FinishWelcome) => enqueue(mut app, intent, .Welcome, command_id),
         .FolderDialog { .. } => enqueue(mut app, intent, .Folder(app.page.project.ticket), command_id),
         .Dispatch(cmd) => {

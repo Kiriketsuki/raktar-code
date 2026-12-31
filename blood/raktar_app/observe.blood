@@ -56,7 +56,8 @@ priv fn settings_server(data: Snapshot, catalog: raktar_view.Catalog) -> raktar_
 
 priv fn observe(mut app: Desktop, data: Snapshot) {
     let id = data.machine.environment_id
-    let catalog = view_catalog(data)
+    observe_connection(mut app, data)
+    let catalog = held_catalog(app, data)
     if selected_thread(app) is .Some(key) && key.environment_id == id {
         for row in catalog.threads {
             if row.record.thread_id == key.thread_id {
@@ -67,7 +68,8 @@ priv fn observe(mut app: Desktop, data: Snapshot) {
     }
     let server = settings_server(data, catalog)
     let index = for i in 0..app.page.catalogs.len() {
-        if app.page.catalogs[i].environment.environment_id == id { break i }
+        let current = app.page.catalogs[i].environment
+        if current.environment_id == id || (current.local && data.machine.local) { break i }
     } else { app.page.catalogs.len() }
     if index < app.page.catalogs.len() { app.page.catalogs[index] = catalog.clone() }
     else { app.page.catalogs.push(catalog.clone()) }
@@ -139,6 +141,8 @@ priv fn discard_session(mut app: Desktop, id: str) {
     if app.approval_send is .Some(plan) && plan.thread.environment_id == id { app.approval_send = .None }
     let .Some(key) = selected_thread(app) else { return }
     if key.environment_id != id { return }
+    app.awaiting_catalog = .None
+    app.echo = .None
     app.thread = .None
     app.thread_failure = .None
     app.cursor = 0
@@ -151,8 +155,14 @@ priv fn discard_session(mut app: Desktop, id: str) {
     app.queue_id = 0
 }
 
+priv fn retired_job(item: Job, id: str) -> bool {
+    // The management request that forgot the entry still needs its completion.
+    item.environment == id && (item.intent is .Persist(_) || client_job(item.intent))
+}
+
 priv fn remove_environment(mut app: Desktop, id: str) {
     discard_session(mut app, id)
+    app.outages = [row.clone() for row in app.outages if row.id != id]
     app.access_data.entries = [e.clone() for e in app.access_data.entries if e.machine.environment_id != id]
     app.servers = [s.clone() for s in app.servers if s.catalog.environment.environment_id != id]
     app.profiles = [p.clone() for p in app.profiles if p.environment_id != id]
@@ -162,4 +172,7 @@ priv fn remove_environment(mut app: Desktop, id: str) {
     let src = composer_source(app)
     let effects = app.editor.removed(src, id)
     compose(mut app, move effects)
+    app.edits = [edit.clone() for edit in app.edits if edit.job.environment != id]
+    app.outgoing = [item.clone() for item in app.outgoing if !retired_job(item, id)]
+    app.pending = [item.clone() for item in app.pending if !retired_job(item, id)]
 }

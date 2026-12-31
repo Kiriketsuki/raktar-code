@@ -25,8 +25,9 @@ priv fn composer_source(app: Desktop) -> raktar_ui_composer.ComposerSource {
     let src = raktar_ui_composer.ComposerSource {
         catalogs: app.page.catalogs.clone(), profiles: app.profiles.clone(), now: app.now,
         shortcut: app.settings.preferences.shortcut, owner: focus_owner(app),
-        selection: !app.editor.area.selected().is_empty(), selected_at: app.home_since,
+        selection: !app.editor.area.selected().is_empty(),
     }
+    banner_timing(app, mut src)
     let .Some(thread) = app.thread else { return src }
     let data = thread.timeline
     for run in data.runs {

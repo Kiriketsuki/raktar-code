@@ -14,11 +14,7 @@ priv fn local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Option<Ans
             if work.intent is .ReloadStartup { return manage(mut pool, work, .Retry) }
             .Some(.Done)
         },
-        .ReadEnvironmentCard(origin) => {
-            match try raktar_client.read_environment_card(pool.store, origin) {
-                .Ok(id) => .Some(.Card(id.clone())), .Err(error) => .Some(refusal(error.reason, true)),
-            }
-        },
+        .ReadEnvironmentCard(_) | .Environment { action: .Join { .. }, .. } => begin_join(mut pool, work),
         .Environment { action, .. } => manage(mut pool, work, action),
         _ => .Some(.Failed("This action is not available.")),
     }
@@ -26,7 +22,6 @@ priv fn local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Option<Ans
 
 priv fn manage(mut pool: Clients, work: Work, action: raktar_view.EnvironmentIntent) -> Option<Answer>
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
-    if action is .Join { origin, code, kind } { return .Some(join_environment(mut pool, work.environment, origin, code, kind)) }
     for i in 0..pool.peers.len() {
         if targets(pool.peers[i], work.environment) {
             return manage_peer(mut pool.peers[i], pool.store, work, action)
@@ -44,28 +39,6 @@ priv fn manage_peer(mut peer: Peer, store: raktar_device.DeviceStore, work: Work
         .Err(reason) => return .Some(refusal(reason, true)),
     }
     .None
-}
-
-priv fn join_environment(mut pool: Clients, identity: str, origin: str, code: str, kind: raktar_view.JoinIdentity) -> Answer
-    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
-    if !pool.remotes || !pool.secure { return .AccessError(.Save) }
-    if !(kind is .AddEnvironment | .AddRoute | .ReplaceRoute) { return .AccessError(.Rejected) }
-    let local = for i in 0..pool.peers.len() {
-        if pool.peers[i].link.local { break pool.peers[i].link.id.clone() }
-    } else { "" }
-    if local.is_empty() || local == identity { return .AccessError(.Rejected) }
-    let request = raktar_client.Join {
-        local_id: local, address: origin.clone(), code: code.clone(),
-        operating_system: if std.os.target() is .Windows { "Windows" } else { "Linux" },
-        add_to: if kind == .AddRoute { .Some(identity.clone()) } else { .None },
-    }
-    match try raktar_client.join_environment(pool.store, request, .Some(identity.clone())) {
-        .Err(error) => refusal(error.reason, true),
-        .Ok(entry) => {
-            if !add_remote(mut pool, entry) { return .AccessError(.Save) }
-            .Done
-        },
-    }
 }
 
 priv fn pin_entry(mut peer: Peer, store: raktar_device.DeviceStore, pinned: bool) -> Answer
@@ -129,8 +102,6 @@ priv fn reload(mut link: Link, store: raktar_device.DeviceStore, mut batch: Batc
             return .Done
         }
     }
-    for request in link.waiting { batch.results.push(.{ key: request.key, result: .Lost }) }
-    for work in link.queued { batch.results.push(.{ key: work.key, result: .Lost }) }
-    batch.removed.push(link.id.clone())
+    retire_calls(link, mut batch)
     .Done
 }

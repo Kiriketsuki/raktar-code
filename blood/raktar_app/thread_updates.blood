@@ -9,10 +9,11 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
         if source.remote_removal(key, app.entries_ready) is .Some(intent) { dispatch(mut app, intent) }
         return
     }
-    if data.phase == .Failed {
+    if data.phase == .Failed && data.machine.connection == .Connected {
         app.thread_failure = .Some("Could not load the conversation.")
         return
     }
+    if data.phase != .Live && app.thread is .Some(held) && held.timeline.key == key { return }
     app.thread_failure = .None
     let .Some(page) = data.page else { return }
     if page.projection.thread.thread_id != key.thread_id { return }
@@ -26,7 +27,7 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
     app.last_visit = projection.thread.last_visit_at
     app.thread = .Some(.{
         timeline, machine: data.machine.clone(), title: projection.thread.title.clone(),
-        generation: data.generation, older: page.older_page_token.clone(), available: data.phase == .Live,
+        generation: data.generation, older: page.older_page_token.clone(), available: true,
     })
     if data.phase == .Live { recover_messages(mut app, key, page) }
 }

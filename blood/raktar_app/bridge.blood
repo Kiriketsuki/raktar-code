@@ -127,12 +127,12 @@ priv fn close_bridge(move bridge: Bridge) -> bool {
 }
 
 priv fn apply_batch(mut app: Desktop, move next: Batch, generation: u64) {
-    let changed = next.device.is_some() || !next.books.is_empty() || !next.catalog.is_empty() ||
+    let changed = (next.ready && !app.entries_ready) || next.device.is_some() || !next.books.is_empty() || !next.catalog.is_empty() ||
         !next.results.is_empty() || !next.removed.is_empty() || !next.errors.is_empty()
     if next.device is .Some(saved) { restore(mut app, saved) }
+    for id in next.removed { remove_environment(mut app, id) }
     for records in next.books { load_book(mut app, records) }
     app.access_data.secure_storage = next.secure
-    for id in next.removed { remove_environment(mut app, id) }
     for snapshot in next.catalog {
         if generation != app.connection && snapshot.machine.local { continue }
         observe(mut app, snapshot)

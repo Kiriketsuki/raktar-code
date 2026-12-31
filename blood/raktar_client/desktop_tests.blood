@@ -320,7 +320,7 @@ pub fn DesktopFixture.drop_thread(mut peer: DesktopFixture, now: Time, snapshot:
     let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
     let rows = peer.client.streams.catalog.clone() ?? fail Failure.NotConnected
     let next = rows.cursor.sequence + 1
-    let text = if snapshot {
+    let frame = if snapshot {
         if capped {
             for i in 0..25u64 {
                 let other = rows.threads[0].clone()
@@ -331,12 +331,11 @@ pub fn DesktopFixture.drop_thread(mut peer: DesktopFixture, now: Time, snapshot:
         }
         rows.threads = []
         rows.cursor.sequence = next
-        wire_frame(id, "catalog", .Snapshot, std.json.encode(rows))
+        wire_frame(id, "catalog", .Snapshot, std.json.encode(rows)) ?? fail Failure.InvalidReply
     } else {
         let change = r#"{"type":"thread-removed","location":"active","id":"t"}"#
-        wire_frame(id, "catalog", .Update, "{\"cursor\":$next,\"change\":$change}")
+        wire_frame(id, "catalog", .Update, "{\"cursor\":$next,\"change\":$change}") ?? fail Failure.InvalidReply
     }
-    let frame = text ?? fail Failure.InvalidReply
     received(mut peer.client, peer.socket, frame, now)
     assert peer.client.streams.status(.Catalog).phase == .Live
     assert peer.client.streams.catalog is .Some(current) && current.threads.is_empty() && current.cursor.sequence == next

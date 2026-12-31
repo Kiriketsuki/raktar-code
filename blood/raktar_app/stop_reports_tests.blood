@@ -27,10 +27,10 @@ priv fn check_stop_controls(mut desk: TestDesk, since: i64)
     let id = operation_areas(desk.app).tail.child("stop").child(desk.app.operations.emergency_key())
     assert scene.control(id).is_some() && desk.app.operations.line is .Some(line) && line.emergency
     let now = desk_time(desk)
-    desk.peer.remote_stop("late", 12, desk.app.now, now)?
+    desk.peer.remote_stop(.Unanswered, 12, desk.app.now, now)?
     traffic_turn(mut desk)?
     assert desk.app.operations.line is .Some(line) && line.elapsed_ms == raktar_view.STOP_TIMEOUT_MS
-    desk.peer.remote_stop("emergency", 13, desk.app.now, now)?
+    desk.peer.remote_stop(.Emergency, 13, desk.app.now, now)?
     traffic_turn(mut desk)?
     paint(mut scene, mut desk.app)
     assert desk.app.operations.line.is_none() && scene.control(id).is_none()
@@ -39,15 +39,15 @@ priv fn check_stop_controls(mut desk: TestDesk, since: i64)
 
 test "another client and an agent start the same timer and emergency control on a live thread" {
     provide { FixtureHost, std.sys.SystemEnv } {
-        for agent in [false, true] {
+        for origin in [raktar_client.DesktopStop.Person, raktar_client.DesktopStop.Agent] {
             let home = std.test.TempDir.with_prefix("desktop-stop-live")?
             defer home.close_quiet()
             let desk = operation_desk(.{ directory: home.path().clone() })?
             let now = desk_time(desk)
-            desk.peer.remote_stop("stop", 10, 25, now, "old", agent)?
+            desk.peer.remote_stop(origin, 10, 25, now, "old")?
             traffic_turn(mut desk)?
             assert desk.app.operations.line.is_none() && desk.app.operations.can_stop()
-            desk.peer.remote_stop("stop", 11, 50, now, "run", agent)?
+            desk.peer.remote_stop(origin, 11, 50, now)?
             traffic_turn(mut desk)?
             check_stop_controls(mut desk, 50)?
         }
@@ -61,7 +61,7 @@ test "replay after a stream interruption keeps the server stop time through the 
         let desk = operation_desk(.{ directory: home.path().clone() })?
         stop_after_gap(mut desk)?
         let now = desk_time(desk)
-        desk.peer.remote_stop("stop", 11, 45, now, "run", true, true)?
+        desk.peer.remote_stop(.ReplayAgent, 11, 45, now)?
         traffic_turn(mut desk)?
         check_stop_controls(mut desk, 45)?
     }

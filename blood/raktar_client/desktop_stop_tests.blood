@@ -1,6 +1,9 @@
 namespace raktar_client
 
-priv fn other_stop(kind: str, seq: u64, when: i64, run: str, agent: bool) -> str fails { Failure } {
+pub enum DesktopStop { Person, Agent, ReplayAgent, Unanswered, Emergency }
+
+priv fn other_stop(kind: DesktopStop, seq: u64, when: i64, run: str) -> str fails { Failure } {
+    let agent = kind is .Agent | .ReplayAgent
     let notice = raktar_messages.StopNotice {
         thread_id: "t", run_id: .Some(run.clone()), stopped_by: if agent { .Agent } else { .Person },
     }
@@ -8,27 +11,26 @@ priv fn other_stop(kind: str, seq: u64, when: i64, run: str, agent: bool) -> str
         event_id: "event-$seq", stream: "t", event_sequence: seq, stream_position: seq,
         occurred_at: when, run_id: .Some(run.clone()),
         payload: match kind {
-            "stop" => .StopRequested(notice),
-            "late" => .StopUnanswered(notice),
-            "emergency" => .EmergencyStopped(notice),
-            _ => fail .InvalidRequest,
+            .Person | .Agent | .ReplayAgent => .StopRequested(notice),
+            .Unanswered => .StopUnanswered(notice),
+            .Emergency => .EmergencyStopped(notice),
         },
     }
     let body = raktar_messages.encode_event(event) ?? fail Failure.InvalidReply
     "{\"cursor\":$seq,\"event\":$body}"
 }
 
-pub fn DesktopFixture.remote_stop(mut peer: DesktopFixture, kind: str, seq: u64, when: i64,
-    now: Time, run: str = "run", agent: bool = false, replay: bool = false)
+pub fn DesktopFixture.remote_stop(mut peer: DesktopFixture, kind: DesktopStop, seq: u64, when: i64,
+    now: Time, run: str = "run")
     needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
-    if replay {
+    if kind is .ReplayAgent {
         let _ = next_subscription(mut peer, "thread", now)?
         assert peer.client.streams.status(.Thread("t")).phase == .WaitingForMarker
     }
     let id = thread_stream(peer.client)?
-    let payload = other_stop(kind, seq, when, run, agent)?
+    let payload = other_stop(kind, seq, when, run)?
     send_thread_frame(mut peer.client, id, .Update, payload, now.ms)?
-    if replay { send_thread_frame(mut peer.client, id, .Marker, "{}", now.ms)? }
+    if kind is .ReplayAgent { send_thread_frame(mut peer.client, id, .Marker, "{}", now.ms)? }
     assert peer.client.streams.status(.Thread("t")).phase == .Live
 }
 

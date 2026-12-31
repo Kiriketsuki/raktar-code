@@ -23,7 +23,7 @@ priv fn activity_snapshot(records: str, cursor: u64) -> str {
 priv fn check_background(app: Desktop) {
     let rows = raktar_view.thread_rows(app.page.catalogs, .None, [], app.now)
     assert app.thread.is_none() && rows.len() == 3
-    assert rows[0].key.thread_id == "covered" && rows[0].order_time == 52 && rows[0].label.is_empty()
+    assert rows[0].key.thread_id == "covered" && rows[0].order_time == 1 && rows[0].label.is_empty()
     assert rows[1].key.thread_id == "failed" && rows[1].label == "Failed"
     assert rows[2].key.thread_id == "t" && rows[2].label == "Done"
 }
@@ -48,16 +48,16 @@ test "a resumed catalog restores background unread labels without opening thread
         let home = std.test.TempDir.with_prefix("desktop-resumed-results")?
         defer home.close_quiet()
         let desk = wire_catalog(.{ directory: home.path().clone() })?
-        drop_and_resume(mut desk, 3, true)?
+        drop_and_resume(mut desk, 3, false)?
         let now = desk_time(desk)
         desk.peer.replay_catalog(activity_change(activity_record("t", "p", "completed", 10, 40, 55, 15), 4), now)?
         desk.peer.replay_catalog(activity_change(activity_record("failed", "p", "failed", 20, 45, 51, 41), 5), now)?
         desk.peer.replay_catalog(activity_change(activity_record("covered", "p", "completed", 30, 52, 97, 52), 6), now)?
         desk.peer.finish_replay(6, now)?
-        traffic_turn(mut desk)?
+        turn(mut desk)
         check_background(desk.app)
         desk.peer.catalog_frame(activity_change(activity_record("t", "p", "completed", 10, 40, 55, 40), 7), now)?
-        traffic_turn(mut desk)?
+        turn(mut desk)
         let rows = raktar_view.thread_rows(desk.app.page.catalogs, .None, [], desk.app.now)
         assert rows[2].label.is_empty()
     }
@@ -73,7 +73,7 @@ priv fn ranking_records(mut desk: TestDesk, replay: bool)
     if replay {
         desk.peer.catalog_frame(activity_snapshot(t, 4), first, true)?
         traffic_turn(mut desk)?
-        drop_and_resume(mut desk, 4, true)?
+        drop_and_resume(mut desk, 4, false)?
         let now = desk_time(desk)
         desk.peer.replay_catalog(activity_change(a, 5), now)?
         desk.peer.replay_catalog(activity_change(b, 6), now)?
@@ -82,9 +82,11 @@ priv fn ranking_records(mut desk: TestDesk, replay: bool)
     } else {
         desk.peer.catalog_frame(activity_snapshot("$a,$b,$c,$t", 7), first, true)?
     }
-    traffic_turn(mut desk)?
+    turn(mut desk)
     let rows = raktar_view.thread_rows(desk.app.page.catalogs, .None, [], desk.app.now)
-    assert rows[0].key.thread_id == "c" && rows[1].key.thread_id == "b"
+    assert rows[0].key.thread_id == "a" && rows[1].key.thread_id == "b"
+    assert desk.app.page.catalogs[0].threads.any({ row => row.record.thread_id == "c" &&
+        raktar_view.latest_activity(row) == 55 })
 }
 
 test "deleting the selected thread chooses the last person message even after a later run ends" {
@@ -102,7 +104,7 @@ test "deleting the selected thread chooses the last person message even after a 
     }
 }
 
-test "Home uses the last person message while the sidebar still sorts by run activity" {
+test "Home uses the last person message while the sidebar still shows run activity" {
     provide { FixtureHost, std.sys.SystemEnv } {
         for replay in [false, true] {
             let home = std.test.TempDir.with_prefix("desktop-home-order")?

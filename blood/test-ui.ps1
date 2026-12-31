@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($CI) {
     $Expected = @{
-        raktar_app = 200
+        raktar_app = 213
         raktar_ui_base = 114
         raktar_shell = if ($IsWindows) { 127 } else { 128 }
         raktar_ui_welcome = 70
@@ -68,12 +68,17 @@ $db = $env:BLOOD_DB
 $cache = $env:BLOOD_CACHE_DIR
 $objects = $env:BLOOD_OBJ_CACHE
 $server = $env:RAKTAR_SERVER_BIN
+$agent = $env:RAKTAR_ONBOARDING_PEER
 try {
     if ('raktar_app' -cin $names) {
         $peer = if ($IsWindows) { 'raktar-server.exe' } else { 'raktar-server' }
         $env:RAKTAR_SERVER_BIN = Join-Path $root $peer
         blood build raktar_server.main -o $env:RAKTAR_SERVER_BIN
         if ($LASTEXITCODE -ne 0) { throw 'Could not build the desktop test server' }
+        $fixture = if ($IsWindows) { 'raktar-fake-agent.exe' } else { 'raktar-fake-agent' }
+        $env:RAKTAR_ONBOARDING_PEER = Join-Path $root $fixture
+        blood build raktar_fake_agent.main -o $env:RAKTAR_ONBOARDING_PEER
+        if ($LASTEXITCODE -ne 0) { throw 'Could not build the desktop test peer' }
     }
     $stage = Join-Path $root 'workspace'
     & "$PSScriptRoot/prepare-ui.ps1" -Destination $stage -Packages $names
@@ -96,6 +101,7 @@ try {
     $env:BLOOD_CACHE_DIR = $cache
     $env:BLOOD_OBJ_CACHE = $objects
     $env:RAKTAR_SERVER_BIN = $server
+    $env:RAKTAR_ONBOARDING_PEER = $agent
     $resolved = (Resolve-Path -LiteralPath $root).Path
     if ([IO.Path]::GetRelativePath($parent, $resolved) -cnotmatch '^raktar-ui-[a-f0-9]{32}$') {
         throw 'Unexpected UI workspace path'

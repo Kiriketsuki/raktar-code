@@ -68,8 +68,9 @@ priv fn refresh_edit(mut s: Settings) {
             return
         }
         let current = row.value_changed && text == s.form.lists.variables[i].value
-        // A draft value can still be waiting for a valid name. Erasing it is a change.
-        if text.is_empty() && row.value_changed && row.replacement.ticket == NO_WRITE && !current { return }
+        // A new mask can hide an existing value before the row has a valid name.
+        let unsent = (row.value_changed || row.sensitivity_changed) && row.replacement.ticket == NO_WRITE
+        if unsent && text.is_empty() && !s.form.lists.variables[i].value.is_empty() { return }
         if text.is_empty() || current || (locked_ticket(row) != NO_WRITE && text == row.replacement.text) {
             s.form.input = .Restored
             if text.is_empty() { restore_plain_input(mut s, i) }

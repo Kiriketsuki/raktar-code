@@ -74,9 +74,12 @@ priv fn next_revision(mut s: Settings, server: Server) -> ProfileRevision {
         profile.arguments = move rows
     }
     if previous.lists.variables != next.lists.variables {
-        let rows = observed_variables(mut s, target, profile, previous.lists.variables, next.lists.variables)
+        let rows = observed_variables(mut s, i, profile, previous.lists.variables, next.lists.variables)
         for row in mut rows {
             if row_at(profile.variables, row.id) is .Some(j) { row.edited_seq = profile.variables[j].edited_seq }
+        }
+        if active_save(s, i) is .Some(at) {
+            refresh_closed_variables(mut s.pending[at].closing, profile, rows, previous.lists.variables, next.lists.variables)
         }
         profile.masked_rows = confirmed_masks(s, i, rows, next.lists.variables)
         retire_missing(mut profile.retired, profile.variables, rows)

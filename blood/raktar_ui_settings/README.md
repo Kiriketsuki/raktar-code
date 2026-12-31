@@ -73,6 +73,10 @@ A new visit starts without the earlier draft and its warnings.
 A late failure still gives a notice.
 A newer server value keeps its place without an earlier list warning.
 The screen checks the final variable names together so two rows can exchange names.
+When a snapshot confirms a rename, later edits follow the submitted row.
+A second visit can supply the missing value for a new variable without adding a duplicate.
+Changes to separate fields of a plain row share the next save.
+A private replacement keeps the name and sensitive flag that the user saw during that visit.
 
 A refusal restores the confirmed switch, display name or executable.
 During the visit, the form keeps unsaved list edits and marks each affected list with a reason.
@@ -116,7 +120,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 747 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 778 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

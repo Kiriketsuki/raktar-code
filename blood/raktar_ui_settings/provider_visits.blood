@@ -37,6 +37,7 @@ priv struct ClosingArgument {
 
 priv struct ClosingVariable {
     id: u64,
+    added: bool,
     item: raktar_view.VariableField,
     name: bool,
     value: bool,
@@ -59,16 +60,37 @@ priv fn keep_argument(mut changes: ClosingChanges, move edit: ClosingArgument) {
     changes.arguments.push(move edit)
 }
 
+// Carry independent fields across visits. A hidden value belongs only to the visit that supplied it.
+priv fn combine_variable(mut next: ClosingVariable, earlier: ClosingVariable) {
+    if next.replacement { return }
+    if earlier.name && !next.name {
+        next.name = true
+        next.item.name = earlier.item.name.clone()
+    }
+    if earlier.flag && !next.flag {
+        next.flag = true
+        next.item.sensitive = earlier.item.sensitive
+    }
+    if !earlier.value || next.value { return }
+    if (earlier.replacement || earlier.masked || earlier.item.sensitive) && !earlier.item.value.is_empty() { return }
+    next.value = true
+    next.item.value = earlier.item.value.clone()
+    next.item.redacted = earlier.item.redacted
+}
+
 priv fn keep_variable(mut changes: ClosingChanges, form: ProviderForm, i: u64) {
     let row = form.variables[i]
     let next = ClosingVariable {
-        id: row.id, item: form.lists.variables[i].clone(), name: row.name_changed, value: row.value_changed || (row.sensitivity_changed && row.field_tickets.value != NO_WRITE),
+        id: row.id, added: !row.stored, item: form.lists.variables[i].clone(), name: row.name_changed,
+        value: row.value_changed || (row.sensitivity_changed && row.field_tickets.value != NO_WRITE),
         flag: row.sensitivity_changed, replacement: row.origin == .Replacement, masked: masked_draft(row),
     }
     supersede_removal(mut changes, row.id)
-    // A later visit only knows the confirmed row. It cannot reuse a private value from an earlier visit.
     for j in 0..changes.variables.len() {
-        if changes.variables[j].id != row.id { continue }
+        let earlier = changes.variables[j]
+        let repeated = next.added && earlier.added && next.item.name == earlier.item.name
+        if earlier.id != row.id && !repeated { continue }
+        combine_variable(mut next, earlier)
         changes.variables[j] = move next
         return
     }
@@ -105,6 +127,24 @@ priv fn keep_changes(mut changes: ClosingChanges, form: ProviderForm, parts: Cha
             }
         }
         if !changes.removed.contains(id) { changes.removed.push(id) }
+    }
+}
+
+// An external change supersedes only the fields it changed after the visit ended.
+priv fn refresh_closed_variables(mut changes: ClosingChanges, profile: ProfileRevision, rows: Vec<RowVersion>,
+    old: Vec<raktar_view.VariableField>, incoming: Vec<raktar_view.VariableField>) {
+    for edit in mut changes.variables {
+        let .Some(i) = row_at(rows, edit.id) else { continue }
+        if rows[i].confirmed_rev != profile.confirmed_rev { continue }
+        let .Some(j) = row_at(profile.variables, edit.id) else { continue }
+        let switched = old[j].sensitive != incoming[i].sensitive
+        if switched { edit.flag = false }
+        if old[j].value != incoming[i].value || old[j].redacted != incoming[i].redacted || (switched && edit.replacement) {
+            edit.value = false
+            edit.replacement = false
+            edit.masked = false
+            edit.item.value = ""
+        }
     }
 }
 
@@ -192,9 +232,18 @@ priv fn close_variable_names(mut form: ProviderForm, changes: ClosingChanges) {
     for i in 0..names.len() { form.lists.variables[i].name = names[i].clone() }
 }
 
-priv fn close_variable(mut form: ProviderForm, edit: ClosingVariable, mut next_row: u64) {
+priv fn close_variable(mut form: ProviderForm, edit: ClosingVariable, profile: ProfileRevision, mut next_row: u64) {
+    if !edit.name && !edit.value && !edit.flag { return }
+    let row = RowDraft { id: edit.id, dirty: true, name_changed: edit.name,
+        value_changed: edit.value, sensitivity_changed: edit.flag }
     let at = draft_index(form.variables, edit.id)
     let item = edit.item.clone()
+    if edit.added && at is .None && named_row(form.lists.variables, item.name) is .Some(other) {
+        let .Some(j) = row_at(profile.variables, form.variables[other].id) else { return }
+        join_addition(mut row, profile.variables[j])
+        if row.id != form.variables[other].id || !row.dirty { return }
+        at = .Some(other)
+    }
     if at is .Some(i) {
         let stored = form.lists.variables[i]
         if stored.redacted && !edit.replacement {
@@ -215,8 +264,6 @@ priv fn close_variable(mut form: ProviderForm, edit: ClosingVariable, mut next_r
         if !edit.flag && !edit.replacement { item.sensitive = stored.sensitive }
     }
     if named_row(form.lists.variables, item.name) is .Some(other) && at != .Some(other) { return }
-    let row = RowDraft { id: edit.id, dirty: true, name_changed: edit.name,
-        value_changed: edit.value, sensitivity_changed: edit.flag }
     if edit.replacement { row.origin = .Replacement }
     if edit.masked && !edit.replacement { row.origin = .ReturnedPlain }
     if at is .Some(i) {
@@ -273,7 +320,7 @@ priv fn close_changes(mut form: ProviderForm, changes: ClosingChanges, profile: 
     close_variable_names(mut form, changes)
     for edit in changes.variables {
         if changes.removed.contains(edit.id) || profile.retired.contains(edit.id) { continue }
-        close_variable(mut form, edit, mut next_row)
+        close_variable(mut form, edit, profile, mut next_row)
     }
 }
 

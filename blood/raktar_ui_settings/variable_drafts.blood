@@ -121,6 +121,14 @@ priv fn new_named_variable(mut form: ProviderForm, i: u64, id: u64) {
     form.lists.variables[i] = move item
 }
 
+// A repeated addition can join a confirmed submission, but never a competing server row.
+priv fn join_addition(mut row: RowDraft, slot: RowVersion) {
+    if row.stored || !row.name_changed || row.ticket != NO_WRITE || slot.accepted_seq == NO_WRITE { return }
+    row.id = slot.id
+    row.name_changed = false
+    row.dirty = row.value_changed || row.sensitivity_changed
+}
+
 priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.VariableField>,
     profile: ProfileRevision, mut next_row: u64) -> Vec<u64> {
     let used: Vec<u64> = []
@@ -141,6 +149,7 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
             continue
         }
         if state.id != slot.id {
+            if form.lists.variables[i].name == value.name { join_addition(mut form.variables[i], slot) }
             if form.editing == .Some(.Name(i)) { form.input = .Selection }
             if state.name_changed && !form.variables_blocked && row_at(profile.variables, state.id) is .Some(old) &&
                 !incoming[old].redacted {

@@ -18,13 +18,12 @@ priv fn agent_heading(name: str) -> str {
 }
 
 priv fn record_rows(mut rows: Vec<Row>, agent: Agent) {
+    rows.push(heading("agent-name", agent_heading(agent.display_name)))
     let .Some(record) = agent.record else {
-        rows.push(heading("agent-name", agent_heading(agent.display_name)))
         let state = if !agent.enabled { "Disabled" } else if agent.checking { "Checking" } else { "No check result" }
         rows.push(note("status", state))
         return
     }
-    rows.push(heading("agent-name", agent_heading(record.name)))
     let (status, tone): (str, raktar_ui_base.Tone) = match record.status {
         .Disabled => ("Disabled", .Neutral),
         .Ready => ("Ready", .Success),

@@ -130,18 +130,23 @@ priv fn begin_field(mut s: Settings, field: Field) {
 // A fixed mask has no byte offsets in common with the private edit buffer.
 priv fn masked_input(mut form: ProviderForm, i: u64, mut input: ui.FieldChange) -> EditStatus {
     let selected = !input.selection.empty()
-    let remove = input.operation is .Backspace | .ForwardDelete | .Cut
-    if form.input == .Selection && locked_ticket(form.variables[i]) != NO_WRITE &&
-        (remove || input.operation is .Select) {
-        form.text.value = form.variables[i].replacement.text.clone()
+    let row = form.variables[i]
+    if form.input == .Selection {
+        let writing = input.operation is .Type | .Commit | .Paste
+        let submitted = locked_ticket(row) != NO_WRITE
+        let protected = row.replacement.ticket != NO_WRITE || row.value_edit is .Untouched
+        // Fresh typing over a protected mask must not put its old text in the undo history.
+        if writing && (submitted || (selected && protected)) { form.text = ui.TextField {} }
+        else if submitted && (input.operation is .Select | .Backspace | .ForwardDelete | .Cut) {
+            form.text.value = row.replacement.text.clone()
+        }
     }
     let end = form.text.value.len()
     let caret = if selected || input.selection.caret != 0 { end } else { 0u64 }
     input.selection = .{ anchor: if selected { 0u64 } else { caret }, caret }
-    // Replacing the entire selection starts fresh input. Deleting it edits the original value.
-    if form.input == .EditingValue { return .EditingValue }
-    if form.input == .Changed || end == 0 || (selected && !remove) { return .Changed }
-    .EditingValue
+    // Selection, deletion and replies cannot change where this edit started.
+    if form.input == .EditingValue || form.input == .Changed { return form.input }
+    if end == 0 { .Changed } else { .EditingValue }
 }
 
 priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: Vec<Request>) {
@@ -162,6 +167,7 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
         if target != field_identity(s.form, field) { return }
         begin_field(mut s, field)
     }
+    if change.basis is .Some(rev) && rev != s.form.text.rev { return }
     let input = change.clone()
     let status: EditStatus = if field is .Value(i) && s.variable_sensitive(i) {
         masked_input(mut s.form, i, mut input)

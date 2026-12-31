@@ -19,7 +19,6 @@ priv enum Message {
     Approval(raktar_ui_requests.RequestEvent),
     Operations(raktar_ui_operations.OperationEvent),
     Files(raktar_ui_files.FileEvent),
-    Notice(raktar_ui_base.NoticeEvent),
     Caption(raktar_shell.WindowAction),
     Environments,
     AddProject,
@@ -80,8 +79,7 @@ priv struct Desktop {
     queue_area: raktar_ui_base.TextArea = raktar_ui_base.TextArea.new(""),
     approvals: raktar_ui_requests.Requests = raktar_ui_requests.Requests.new(),
     files: raktar_ui_files.WorkPanel = raktar_ui_files.WorkPanel.new(),
-    notices: raktar_view.NoticeQueue = raktar_view.NoticeQueue {},
-    selection: raktar_ui_base.NoticeSelection = raktar_ui_base.NoticeSelection.new(),
+    setup_notice: Option<str> = .None,
     announcements: Vec<str> = [],
     deferred: Vec<Message> = [],
     profiles: Vec<raktar_ui_composer.Profile> = [],
@@ -140,8 +138,7 @@ priv fn shell_event(mut app: Desktop, event: raktar_shell.ShellEvent) {
     if event is .Ready { .. } {
         app.started = true
         app.connection += 1
-        let next = app.notices.close("startup")
-        change_notices(mut app, move next)
+        app.settings.dismiss_notice("startup")
     }
     if event is .Ended { .. } {
         app.page.input.local_live = false

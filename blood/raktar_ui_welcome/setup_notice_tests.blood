@@ -1,0 +1,15 @@
+namespace raktar_ui_welcome
+
+test "a host can take the setup warning once and keep the welcome actions" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = fixture()
+    fail_start(mut scene, mut app)
+    let warning = app.page.take_setup_notice()
+    redraw(mut scene, mut app)
+    assert warning is .Some(row) && row.id == SAVE_NOTICE && !row.message.is_empty()
+    assert scene.rect_of(save_card()).is_none()
+    assert app.page.take_setup_notice().is_none() && app.page.take_announcements().is_empty()
+    click(mut scene, mut app, column().child("start"))
+    assert app.sent.len() == 2
+}

@@ -28,9 +28,6 @@ priv fn update(mut app: Desktop, move msg: Message, move cmds: ui.Cmds<Message>)
         .Files(event) => {
             if app.files.handle(move event) is .Some(intent) { dispatch(mut app, intent) }
         },
-        .Notice(event) => {
-            if app.selection.handle(app.notices, move event) is .Some(intent) { dispatch(mut app, intent) }
-        },
         .Caption(action) => app.action = action,
         .Environments => open_settings(mut app, .Environments, .None),
         .AddProject => app.page.open_project(mut cmds, landing_root(), app.focus),
@@ -86,6 +83,10 @@ priv fn apply_book(mut app: Desktop, change: raktar_view.DeviceChange) {
 }
 
 priv fn settings_event(mut app: Desktop, move event: raktar_ui_settings.SettingsEvent) {
+    if event is .Notice(.Dismiss(id)) {
+        dispatch(mut app, .CloseNotice(id.clone()))
+        return
+    }
     let requests = app.settings.handle(move event)
     if app.settings.take_sidebar_toggle() { app.deferred.push(.Sidebar(.Toggle(app.width))) }
     settings_requests(mut app, requests)
@@ -128,7 +129,6 @@ priv fn timeline_event(mut app: Desktop, move event: raktar_ui_timeline.Timeline
 priv fn copied(mut app: Desktop, target: raktar_view.CopyTarget) {
     app.dirty = true
     if target is .Notice(id) {
-        app.notices = app.notices.copied(id)
         app.page.project.banner.copied(id)
         app.settings.copied(id)
         app.operations.copied(id, app.now)
@@ -137,11 +137,10 @@ priv fn copied(mut app: Desktop, target: raktar_view.CopyTarget) {
 }
 
 priv fn tick_notices(mut app: Desktop, scene: ui.Scene<Message>, elapsed_ms: u64) {
-    let next = raktar_ui_base.notice_tick(app.notices, scene, notices_root(), elapsed_ms, app.active, app.pointer)
-    change_notices(mut app, move next)
-    if app.settings.blocks_background() {
-        app.settings.tick_notices(scene, settings_root(), elapsed_ms, app.active, app.pointer)
-    } else {
+    let before = app.settings.notices()
+    app.settings.tick_notices(scene, settings_root(), elapsed_ms, app.active, app.pointer)
+    if app.settings.notices() != before { app.dirty = true }
+    if !app.settings.blocks_background() {
         app.page.tick_notices(scene, landing_root(), elapsed_ms, app.active, app.pointer)
     }
     for line in app.page.take_announcements() { app.announcements.push(line.clone()) }

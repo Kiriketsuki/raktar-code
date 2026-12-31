@@ -140,10 +140,10 @@ test "a copy action waits for clipboard success and then marks only its own noti
         paint(mut scene, mut app)
         let id = notices_root().child("save").child("actions").child("copy")
         input(mut scene, mut app, .Activate { id })
-        assert app.clipboard.len() == 1 && app.notices.notices[1].copied_ms == 0
+        assert app.clipboard.len() == 1 && app.settings.notices()[1].copied_ms == 0
         copied(mut app, .Notice("save"))
-        assert app.notices.notices[1].copied_ms == raktar_view.COPIED_MS
-        assert app.notices.notices[0].copied_ms == 0
+        assert app.settings.notices()[1].copied_ms == raktar_view.COPIED_MS
+        assert app.settings.notices()[0].copied_ms == 0
     }
 }
 
@@ -154,16 +154,17 @@ test "three notices take turns and hidden time does not count" {
         let scene = test_scene()
         defer scene.close()
         paint(mut scene, mut app)
-        assert app.notices.visible().len() == 3 && app.notices.visible()[0].id == "four"
+        assert app.settings.notices().len() == 3 && app.settings.notices()[0].id == "four"
         assert scene.rect_of(notices_root().child("one")).is_none()
+        let _ = app.settings.announcements()
         app.announcements = []
         app.active = false
         tick_notices(mut app, scene, 6000)
-        assert app.notices.notices.len() == 4
+        assert app.settings.notices().len() == 3
         app.active = true
         tick_notices(mut app, scene, 5000)
-        assert app.notices.notices.len() == 1 && app.notices.notices[0].id == "one"
-        assert app.notices.notices[0].remaining_ms == raktar_view.NOTICE_TIMEOUT_MS
+        assert app.settings.notices().len() == 1 && app.settings.notices()[0].id == "one"
+        assert app.settings.notices()[0].remaining_ms == raktar_view.NOTICE_TIMEOUT_MS
         assert app.announcements.len() == 1 && app.announcements[0] == "Failed one"
     }
 }
@@ -182,13 +183,13 @@ test "focus and hover pause notice expiry and dismissal retires the card" {
         }
         app.pointer = .Some((rect.x + 2.0, rect.y + 2.0))
         tick_notices(mut app, scene, 6000)
-        assert app.notices.notices.len() == 1
+        assert app.settings.notices().len() == 1
         app.pointer = .None
         let id = card.child("actions").child("dismiss")
         input(mut scene, mut app, .Focus { id })
         tick_notices(mut app, scene, 6000)
-        assert app.notices.notices.len() == 1
+        assert app.settings.notices().len() == 1
         input(mut scene, mut app, .Activate { id })
-        assert app.notices.notices.is_empty()
+        assert app.settings.notices().is_empty()
     }
 }

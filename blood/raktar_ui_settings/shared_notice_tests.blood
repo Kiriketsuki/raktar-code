@@ -1,0 +1,34 @@
+namespace raktar_ui_settings
+
+test "host notices share the limit and reveal the Settings reset action on dismissal" {
+    let app = fixture()
+    app.screen.observe([rejected()])
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    for id in ["a", "b", "c"] {
+        app.screen.post_window_notice(.{ id: id.clone(), message: "Problem $id" })
+    }
+    redraw(mut scene, mut app)
+    let area = notice_area(root())
+    assert app.screen.notices().len() == 3 && scene.rect_of(area.child(REJECTION_ID)).is_none()
+    let _ = app.screen.announcements()
+    app.screen.dismiss_notice("b")
+    redraw(mut scene, mut app)
+    assert scene.rect_of(area.child(REJECTION_ID).child("reset")).is_some()
+    assert app.screen.announcements() == [REJECTION_TEXT]
+    activate(mut scene, mut app, "reset-notice")
+    assert app.screen.confirming()
+}
+
+test "a card exposed by expiry has its original time and announces only visible text" {
+    let app = fixture()
+    app.screen.post_window_notice(.{ id: "earlier", message: "Copy the earlier message.", copy: .UnsentText("draft") })
+    for i in 0..3 { post_notice(mut app.screen, "Report $i", .Info) }
+    let _ = app.screen.announcements()
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    redraw(mut scene, mut app)
+    app.screen.tick_notices(scene, root(), 5000, true, .None)
+    assert app.screen.notices().len() == 1 && app.screen.notices()[0].remaining_ms == raktar_view.NOTICE_TIMEOUT_MS
+    assert app.screen.announcements() == ["Copy the earlier message."]
+}

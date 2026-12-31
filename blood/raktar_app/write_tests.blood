@@ -59,7 +59,7 @@ test "quit drains a write in flight and the newest of several hundred edits" {
         assert book.composer_text("t") == .Some("Edit 255")
         assert book.find("new") is .Some(record) && record.text == "Draft 255"
         assert !store.load_sidebar().is_open()
-        assert app.notices.visible().is_empty() && app.edits.is_empty()
+        assert app.settings.notices().is_empty() && app.edits.is_empty()
     }
 }
 

@@ -7,8 +7,7 @@ priv fn landing_root() -> ui.Id { work_root().child("landing") }
 priv fn panel_root() -> ui.Id { work_root().child("files") }
 priv fn chat_root() -> ui.Id { panel_root().child("frame").child("conversation") }
 priv fn settings_root() -> ui.Id { root().child("preferences").child("settings") }
-priv fn access_root() -> ui.Id { root().child("slot").child("access") }
-priv fn notices_root() -> ui.Id { root().child("notices") }
+priv fn access_root() -> ui.Id { settings_root().child("slot").child("access") }
 priv fn editor_root(app: Desktop) -> ui.Id {
     if selected_thread(app).is_some() { chat_root().child("composer") } else { work_root().child("draft").child("composer") }
 }
@@ -38,10 +37,8 @@ priv fn draw(app: Desktop, mut v: ui.View<Message>) {
                 })
             })
             operation_action(mut v, app, p)
-            preferences(mut v, app, p)
         }
-        raktar_ui_base.notice_stack(mut v, "notices", app.notices, [], app.selection, p, BAR_HEIGHT,
-            |move event| .Notice(move event))
+        preferences(mut v, app, p)
         captions(mut v, app.chrome, p)
     }
 }
@@ -88,12 +85,15 @@ priv fn slot(mut v: ui.View<Message>, rect: ui.Rect) -> ui.Box {
 }
 
 priv fn preferences(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette) {
-    let active = app.settings.slot().is_some() && !app.settings.confirming()
-    raktar_ui_base.modal_background(mut v, "preferences", active && app.access.modal(), |mut v| {
-        raktar_ui_settings.settings(mut v, "settings", app.settings,
-            |move event| .Settings(move event), |request| .Settings(.Scroll(request)))
-    })
-    if !active || app.page_rect.w <= 0.0 { return }
+    v.stack("preferences", ui.Box.fill()) { mut v =>
+        raktar_ui_settings.settings_with_slot(mut v, "settings", app.settings,
+            |move event| .Settings(move event), |request| .Settings(.Scroll(request)), app.access.modal(),
+            |mut v| access_content(mut v, app, p), current_screen(app) is .Startup)
+    }
+}
+
+priv fn access_content(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette) {
+    if app.page_rect.w <= 0.0 { return }
     let area = slot(mut v, app.page_rect)
     v.col("slot", area) { mut v =>
         raktar_ui_access.access_page(mut v, "access", app.access, app.page_rect.w, p, access_message)

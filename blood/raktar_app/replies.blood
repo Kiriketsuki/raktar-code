@@ -34,7 +34,13 @@ priv fn resolve(mut app: Desktop, job: Job, result: Answer) {
     match job.owner {
         .Window => window_reply(mut app, job.intent, result),
         .Disconnect { key, visit } => disconnect_result(mut app, key, visit, error),
-        .Welcome => app.page.welcome_saved(error.is_none()),
+        .Welcome => {
+            app.page.welcome_saved(error.is_none())
+            if app.page.take_setup_notice() is .Some(row) {
+                app.setup_notice = .Some(row.id.clone())
+                app.settings.post_window_notice(move row, .Danger)
+            }
+        },
         .Folder(ticket) => {
             let choice: raktar_ui_welcome.FolderResult = if result is .Folder(value) { value.clone() }
             else { .Failed("Could not choose a folder.") }

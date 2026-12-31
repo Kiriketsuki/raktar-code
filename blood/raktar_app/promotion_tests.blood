@@ -98,7 +98,7 @@ test "a final lost create result cannot start another set of client attempts" {
         app.outgoing = []
         app.now += 180_001
         tick_editor(mut app)
-        assert optimistic(app) && app.notices.visible().is_empty()
+        assert optimistic(app) && app.settings.notices().is_empty()
         assert complete(mut app, sent, .Lost)
         tick_editor(mut app)
         assert !app.outgoing.any({ job => job.intent is .Promote { .. } })
@@ -130,7 +130,7 @@ test "a client timed send keeps its early row until the final refusal" {
         tick_editor(mut app)
         paint(mut scene, mut app)
         assert !optimistic(app) && app.editor.text() == "Begin"
-        assert app.notices.visible().any({ item => item.message.contains("did not confirm") })
+        assert app.settings.notices().any({ item => item.message.contains("did not confirm") })
         assert !app.outgoing.any({ job => job.intent is .Dispatch(_) })
     }
 }

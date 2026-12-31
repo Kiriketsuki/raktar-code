@@ -53,8 +53,7 @@ priv fn measure(scene: ui.Scene<Message>, mut app: Desktop) -> bool {
 }
 
 priv fn sync_controls(mut scene: ui.Scene<Message>, mut app: Desktop) -> bool {
-    let changed = app.selection.sync_scroll(mut scene, notices_root(), app.notices)
-    if app.settings.sync_scroll(mut scene, settings_root()) { changed = true }
+    let changed = app.settings.sync_scroll(mut scene, settings_root())
     if app.settings.slot().is_some() && app.access.sync_scroll(mut scene, access_root()) { changed = true }
     if app.settings.blocks_background() || current_screen(app) is .Startup { return changed }
     if app.side.sync_scroll(mut scene, side_root()) { changed = true }
@@ -78,7 +77,6 @@ priv fn sync_controls(mut scene: ui.Scene<Message>, mut app: Desktop) -> bool {
 }
 
 priv fn next_input(scene: ui.Scene<Message>, mut app: Desktop) -> Option<ui.Input> {
-    if app.selection.scroll_input(scene) is .Some(input) { return .Some(input) }
     if app.settings.slot().is_some() && !app.settings.confirming() {
         if app.access.next_input(scene, access_root()) is .Some(input) { return .Some(input) }
         if app.access.modal() { return .None }

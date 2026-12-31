@@ -1,0 +1,80 @@
+namespace raktar_app
+
+priv fn rejected_settings(mut app: Desktop) {
+    let local = app.page.catalogs[0].clone()
+    local.environment.scopes = .Some(["state-read", "state-operate", "settings-update", "providers-configure"])
+    app.servers = [.{ catalog: local, rejected: true, agent: .{ provider_id: "local" } }]
+    app.settings.observe(app.servers)
+}
+
+test "Access content and the modal stay below three shared cards with one reset action" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        rejected_settings(mut app)
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        open_access_page(mut scene, mut app, .Access)
+        for id in ["one", "two", "three"] { post(mut app, id) }
+        paint(mut scene, mut app)
+        let stack = notices_root()
+        let reset = stack.child("rejection").child("reset")
+        assert app.settings.notices().len() == 3 && scene.control(reset).is_none()
+        assert scene.rect_of(root().child("notices")).is_none()
+        assert scene.rect_of(access_root()).is_some()
+        let dismiss = stack.child("two").child("actions").child("dismiss")
+        input(mut scene, mut app, .Activate { id: dismiss })
+        assert scene.control(reset).is_some() && scene.rect_of(stack.child("two")).is_none()
+        assert app.settings.notices().len() == 3
+        input(mut scene, mut app, .Activate { id: reset })
+        assert app.settings.confirming() && scene.rect_of(access_root()).is_none()
+    }
+}
+
+test "dismissing a composer copy notice removes the saved send without replacing later text" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let field = editor_id(app)
+        input(mut scene, mut app, .Focus { id: field })
+        input(mut scene, mut app, .Commit { text: "Newer text" })
+        let saved = raktar_view.PendingText { key: thread_key(), message_id: "first", text: "Earlier" }
+        let src = composer_source(app)
+        let effects = app.editor.recover_message(src, saved, thread_key(), .Missing)
+        compose(mut app, move effects)
+        dispatch(mut app, .OpenSettings { page: .Basic })
+        paint(mut scene, mut app)
+        let row = app.settings.notices()[0]
+        assert row.persistent && row.copy == .UnsentText("Earlier")
+        let controls = notices_root().child(row.id).child("actions")
+        input(mut scene, mut app, .Activate { id: controls.child("copy") })
+        assert app.clipboard.len() == 1
+        assert !app.outgoing.any({ job => job.intent is .Persist(.RemovePendingText { .. }) })
+        input(mut scene, mut app, .Activate { id: controls.child("dismiss") })
+        assert app.outgoing.any({ job => job.intent is .Persist(.RemovePendingText { message_id: "first", .. }) })
+        assert app.settings.notices().is_empty() && app.editor.text() == "Newer text"
+    }
+}
+
+test "the welcome save warning uses the same three cards and clears on retry" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture(false)
+        let scene = test_scene()
+        defer scene.close()
+        for id in ["one", "two", "three"] { post(mut app, id) }
+        paint(mut scene, mut app)
+        ui.dispatch_with(mut scene, mut app, .Landing(.WithoutAgent), draw, update)
+        assert complete(mut app, app.outgoing[0].key, .Failed("Could not save setup."))
+        paint(mut scene, mut app)
+        assert app.settings.notices().len() == 3
+        assert scene.rect_of(notices_root().child("welcome-save")).is_some()
+        assert scene.rect_of(landing_root().child("notices")).is_none()
+        assert scene.rect_of(notices_root().child("one")).is_none()
+        ui.dispatch_with(mut scene, mut app, .Landing(.WithoutAgent), draw, update)
+        paint(mut scene, mut app)
+        assert scene.rect_of(notices_root().child("welcome-save")).is_none()
+        assert scene.rect_of(notices_root().child("one")).is_some()
+    }
+}

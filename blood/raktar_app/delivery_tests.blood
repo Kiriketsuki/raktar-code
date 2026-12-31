@@ -13,9 +13,9 @@ test "a local restart retires local replies and preserves replies from a saved e
     shell_event(mut app, .Ended { retry_ms: 500, notify: false })
     shell_event(mut app, .Ready { version: 1 })
     assert complete(mut app, away, .Done)
-    assert app.notices.visible().is_empty()
+    assert app.settings.notices().is_empty()
     assert complete(mut app, here, .Done)
-    assert app.notices.visible().len() == 1
+    assert app.settings.notices().len() == 1
 }
 
 test "the UI thread keeps folder and link requests out of the client worker" {
@@ -93,7 +93,7 @@ test "two local writes may complete in reverse order" {
     let last = app.outgoing[1].key
     assert first != last && complete(mut app, last, .Done)
     assert complete(mut app, first, .Failed("Could not save the sidebar."))
-    assert !complete(mut app, last, .Done) && app.notices.visible().len() == 1
+    assert !complete(mut app, last, .Done) && app.settings.notices().len() == 1
 }
 
 test "an ended server retains navigation and a final stop rejects more work" {

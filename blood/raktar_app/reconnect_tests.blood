@@ -98,7 +98,7 @@ test "disconnect disables its button and only success replaces the current visit
         assert complete(mut app, first, .Failed("Could not switch off."))
         paint(mut scene, mut app)
         assert current_screen(app) is .Thread && scene.rect_of(disconnect_id(app)).is_some()
-        assert app.notices.visible().any({ item => item.message == "Could not switch off." })
+        assert app.settings.notices().any({ item => item.message == "Could not switch off." })
         let second = begin_disconnect(mut scene, mut app)
         let history = app.page.history.snapshot().entries.len()
         assert complete(mut app, second, .Done)

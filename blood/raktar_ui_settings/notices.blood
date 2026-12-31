@@ -14,6 +14,23 @@ priv struct Alerts {
 
 pub fn Settings.notices(s: Settings) -> Vec<raktar_view.Notice> { s.alerts.queue.visible() }
 
+pub fn Settings.post_window_notice(mut s: Settings, move notice: raktar_view.Notice,
+    tone: raktar_ui_base.Tone = .Neutral) {
+    publish(mut s, move notice, tone)
+}
+
+pub fn Settings.dismiss_notice(mut s: Settings, id: str) {
+    let next = s.alerts.queue.close(id)
+    update_notices(mut s.alerts, move next)
+}
+
+priv fn update_notices(mut alerts: Alerts, move next: raktar_view.NoticeQueue) {
+    if next == alerts.queue { return }
+    for line in raktar_ui_base.announcements(alerts.queue, next) { alerts.announcements.push(line.clone()) }
+    alerts.queue = move next
+    alerts.prune()
+}
+
 pub fn Settings.announcements(mut s: Settings) -> Vec<str> {
     for quote in mut s.alerts.quotes {
         quote.first = 0
@@ -31,8 +48,8 @@ pub fn Settings.tick_notices<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: u
     let area = notice_area(root)
     let queue = s.alerts.queue
     if queue.notices.is_empty() { return }
-    s.alerts.queue = raktar_ui_base.notice_tick(queue, scene, area, elapsed_ms, active, pointer)
-    s.alerts.prune()
+    let next = raktar_ui_base.notice_tick(queue, scene, area, elapsed_ms, active, pointer)
+    update_notices(mut s.alerts, move next)
 }
 
 priv fn Alerts.prune(mut alerts: Alerts) {
@@ -46,13 +63,10 @@ priv fn Alerts.prune(mut alerts: Alerts) {
 }
 
 priv fn publish(mut s: Settings, move row: raktar_view.Notice, tone: raktar_ui_base.Tone) {
-    let previous = s.alerts.queue.clone()
-    s.alerts.prune()
+    let next = s.alerts.queue.post(row)
+    s.alerts.styles = [style.clone() for style in s.alerts.styles if style.id != row.id]
     s.alerts.styles.push(raktar_ui_base.NoticeStyle { id: row.id.clone(), tone, dismissible: true })
-    s.alerts.queue = previous.post(row)
-    for line in raktar_ui_base.announcements(previous, s.alerts.queue) {
-        s.alerts.announcements.push(line.clone())
-    }
+    update_notices(mut s.alerts, move next)
 }
 
 priv fn post_notice(mut s: Settings, text: str, tone: raktar_ui_base.Tone, copy: bool = false) {
@@ -72,8 +86,7 @@ priv fn notice_event(mut s: Settings, mut out: Vec<Request>, move event: raktar_
     let result = s.alerts.selection.handle(s.alerts.queue, move event)
     let .Some(intent) = result else { return }
     if intent is .CloseNotice(id) {
-        s.alerts.queue = s.alerts.queue.close(id)
-        s.alerts.prune()
+        s.dismiss_notice(id)
     } else {
         out.push(Request { ticket: 0, intent: intent.clone() })
     }

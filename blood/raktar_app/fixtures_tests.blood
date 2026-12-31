@@ -69,6 +69,8 @@ priv fn key(mut scene: ui.Scene<Message>, mut app: Desktop, chord: str) needs { 
     input(mut scene, mut app, .Key { key: binding.key, mods: binding.mods })
 }
 
+priv fn notices_root() -> ui.Id { settings_root().child("messages").child("notices") }
+
 priv fn post(mut app: Desktop, id: str) {
     dispatch(mut app, .Notify(.{ id: id.clone(), message: "Failed $id", copy: .Reason("Details $id") }))
 }

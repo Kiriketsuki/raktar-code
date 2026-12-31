@@ -32,15 +32,7 @@ priv struct Job {
 }
 
 priv fn notice(mut app: Desktop, notice: raktar_view.Notice) {
-    let next = app.notices.post(notice)
-    change_notices(mut app, move next)
-}
-
-priv fn change_notices(mut app: Desktop, move next: raktar_view.NoticeQueue) {
-    if next == app.notices { return }
-    let lines = raktar_ui_base.announcements(app.notices, next)
-    for line in move lines { app.announcements.push(move line) }
-    app.notices = move next
+    app.settings.post_window_notice(notice.clone())
     app.dirty = true
 }
 
@@ -97,8 +89,7 @@ priv fn dispatch(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner 
         },
         .Notify(item) => notice(mut app, item),
         .CloseNotice(id) => {
-            let next = app.notices.close(id)
-            change_notices(mut app, move next)
+            app.settings.dismiss_notice(id)
             let effects = app.editor.close_notice(id)
             compose(mut app, move effects)
         },
@@ -115,7 +106,10 @@ priv fn dispatch(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner 
                 enqueue(mut app, intent, ticket, command_id)
             } else { enqueue(mut app, intent, owner, command_id) }
         },
-        .Persist(.FinishWelcome) => enqueue(mut app, intent, .Welcome, command_id),
+        .Persist(.FinishWelcome) => {
+            if std.mem.replace(mut app.setup_notice, .None) is .Some(id) { app.settings.dismiss_notice(id) }
+            enqueue(mut app, intent, .Welcome, command_id)
+        },
         .FolderDialog { .. } => enqueue(mut app, intent, .Folder(app.page.project.ticket), command_id),
         .Dispatch(cmd) => {
             if cmd.body is .CreateProject { project_id, .. } {

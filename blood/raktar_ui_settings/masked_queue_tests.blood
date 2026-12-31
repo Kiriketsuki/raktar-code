@@ -1,0 +1,135 @@
+namespace raktar_ui_settings
+
+priv fn queue_mask_value(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    submit_field(mut scene, mut app, "value-0", "xy")
+    private_first_request(app, 0, "xy")
+    submit_field(mut scene, mut app, "value-0", "later")
+    assert app.sent.len() == 1 && waiting_save(app)
+    assert app.screen.form.variables[0].value_edit is .ExplicitValue(text) && text == "later"
+}
+
+priv fn restore_before_value_reply(stored: bool, retype: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let local = if stored { with_first() } else { unlocked_first() }
+    let app = provider_fixture(mut scene, move local)
+    let id = app.screen.form.variables[0].id
+    queue_mask_value(mut scene, mut app)
+    if retype { edit(mut scene, mut app, "value-0", "xy") }
+    finish(mut scene, mut app, 0, .Saved)
+    if !retype {
+        private_first_request(app, 1, "later")
+        finish(mut scene, mut app, 1, .Saved)
+    } else {
+        assert app.screen.form.variables[0].value_edit is .Untouched
+        assert app.screen.form.lists.variables[0].value.is_empty()
+        check_reset_history(mut scene, mut app, "", false)
+        press(mut scene, mut app, .Enter)
+        assert app.sent.len() == 1
+    }
+    assert !waiting_save(app) && !can_relabel(app.screen.form, 0)
+    check_mask_span(scene, app, "••••••")
+    check_editor_return(mut scene, mut app, id, true)
+}
+
+test "acceptance drops a queued replacement after the editor returns to the submitted value" {
+    for stored in [false, true] { restore_before_value_reply(stored, true) }
+}
+
+test "the queued replacement still saves when the editor stays on it" {
+    for stored in [false, true] { restore_before_value_reply(stored, false) }
+}
+
+test "accepting the restored value keeps a sibling edit and removes only the stale replacement" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, variable_pair())
+    queue_mask_value(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-1", "sibling")
+    edit(mut scene, mut app, "value-0", "xy")
+    finish(mut scene, mut app, 0, .Saved)
+    check_reference(app, 1, "sibling")
+    finish(mut scene, mut app, 1, .Saved)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2 && !waiting_save(app)
+    check_mask_span(scene, app, "••••••")
+}
+
+priv fn restored_value_with_row_edit(rename: bool, retype: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, with_first())
+    submit_field(mut scene, mut app, "value-0", "xy")
+    private_first_request(app, 0, "xy")
+    edit(mut scene, mut app, "value-0", "later")
+    press(mut scene, mut app, .Tab, ui.Mods { shift: rename })
+    if rename {
+        assert scene.focused() == id_of(app, "name-0")
+        submit_field(mut scene, mut app, "name-0", "OTHER")
+        assert app.screen.form.variables[0].name_changed
+    } else {
+        assert scene.focused() == id_of(app, "sensitive-0")
+        press(mut scene, mut app, .Space)
+        assert !app.screen.variable_sensitive(0)
+        set_maple_flag(mut scene, mut app, 0)
+        assert app.screen.variable_sensitive(0) && app.screen.form.variables[0].sensitivity_changed
+    }
+    assert app.sent.len() == 1 && waiting_save(app)
+    assert app.screen.form.variables[0].value_edit is .ExplicitValue(text) && text == "later"
+    if retype { edit(mut scene, mut app, "value-0", "xy") }
+    finish(mut scene, mut app, 0, .Saved)
+    let name = if rename { "OTHER" } else { "FIRST" }
+    let expected = if retype { "xy" } else { "later" }
+    assert app.sent.len() == 2 && app.screen.pending.len() == 1
+    check_first_choice(app, 1, name, expected, true)
+    finish(mut scene, mut app, 1, .Saved)
+    focus(mut scene, mut app, "value-0")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2 && !waiting_save(app)
+    assert speaks(scene, app, "name-0", name)
+    check_mask_span(scene, app, "••••••")
+}
+
+test "a queued rename keeps the typed replacement for its new name" {
+    for retype in [false, true] { restored_value_with_row_edit(true, retype) }
+}
+
+test "a queued sensitivity change keeps the typed replacement after the mask returns" {
+    for retype in [false, true] { restored_value_with_row_edit(false, retype) }
+}
+
+test "a different live edit preserves the queued replacement and saves after it" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, with_first())
+    queue_mask_value(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "newest")
+    finish(mut scene, mut app, 0, .Saved)
+    private_first_request(app, 1, "later")
+    assert app.screen.form.text.value == "newest" && field_changed(app.screen.form)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2 && waiting_save(app)
+    finish(mut scene, mut app, 1, .Saved)
+    private_first_request(app, 2, "newest")
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.pending.is_empty() && !waiting_save(app)
+}
+
+test "returning to a submitted clear also cancels a later queued replacement" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, with_first())
+    let id = app.screen.form.variables[0].id
+    queue_mask_clear(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Saved)
+    check_first_choice(app, 1, "FIRST", "", true)
+    submit_field(mut scene, mut app, "value-0", "later")
+    edit(mut scene, mut app, "value-0", "")
+    assert app.sent.len() == 2 && waiting_save(app)
+    assert field_changed(app.screen.form) && app.screen.form.text.value.is_empty()
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.screen.pending.is_empty() && !waiting_save(app)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2
+    check_editor_return(mut scene, mut app, id, false)
+}

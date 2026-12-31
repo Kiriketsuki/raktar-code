@@ -73,9 +73,9 @@ priv fn extend_mask_word(backward: bool) {
     deliver(mut scene, mut app, .Move { x: end, y })
     deliver(mut scene, mut app, .Up { x: end, y })
     press(mut scene, mut app, .Char { ch: 'c' }, ui.Mods { cmd: true })
-    assert scene.clipboard == "•••••"
+    assert scene.clipboard == "••••••••"
     press(mut scene, mut app, .Char { ch: 'z' })
-    submit_mask_edit(mut scene, mut app, if backward { "z ef" } else { "ab z" })
+    submit_mask_edit(mut scene, mut app, "z")
 }
 
 test "dragging either way copies only bullets and replaces just the selected graphemes" {
@@ -97,14 +97,14 @@ priv fn replace_clicks(buffer: MaskedBuffer, text: str, count: u64, copied: str,
     submit_mask_edit(mut scene, mut app, expected)
 }
 
-test "a double click replaces the local word or joined symbol under the mask" {
+test "a double click replaces the full mask across spaces and joined symbols" {
     for buffer in [MaskedBuffer.Active, MaskedBuffer.Queued, MaskedBuffer.Submitted] {
         replace_clicks(buffer, "abcd", 2, "••••", "z")
-        replace_clicks(buffer, "a${JOINED}車d", 2, "•", "az車d")
+        replace_clicks(buffer, "a${JOINED}車d", 2, "••••", "z")
     }
-    replace_clicks(.Active, "ab cd", 2, "••", "z cd")
-    replace_clicks(.Active, "ab cd", 2, "••", "z cd", 1.75)
-    replace_clicks(.Submitted, "a${JOINED}車d", 2, "•", "az車d", 1.75)
+    replace_clicks(.Active, "ab cd", 2, "•••••", "z")
+    replace_clicks(.Active, "ab cd", 2, "•••••", "z", 1.75)
+    replace_clicks(.Submitted, "a${JOINED}車d", 2, "••••", "z", 1.75)
 }
 
 test "a triple click replaces the entire local line across word and symbol boundaries" {

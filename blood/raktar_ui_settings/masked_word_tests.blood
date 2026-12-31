@@ -1,0 +1,72 @@
+namespace raktar_ui_settings
+
+// The scene uses cmd for Control on Linux and Windows.
+priv fn move_by_mask_word(right: bool, extend: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, .Active, "ab cd")
+    let edge: ui.KeyIn = if right { .Home } else { .End }
+    let arrow: ui.KeyIn = if right { .Right } else { .Left }
+    press(mut scene, mut app, edge)
+    press(mut scene, mut app, arrow, ui.Mods { cmd: true, shift: extend })
+    let mask = "•••••"
+    let to = if right { mask.len() } else { 0u64 }
+    assert scene.eph.caret is .Some(point) && point.at.to_u64() == to
+    if extend {
+        assert scene.eph.selection is .Some(range) && range.anchor.to_u64() == mask.len() - to
+        press(mut scene, mut app, .Char { ch: 'c' }, ui.Mods { cmd: true })
+        assert scene.clipboard == mask
+    } else {
+        assert scene.eph.selection is .None
+    }
+    press(mut scene, mut app, .Char { ch: 'z' })
+    let expected = if extend { "z" } else if right { "ab cdz" } else { "zab cd" }
+    submit_mask_edit(mut scene, mut app, expected)
+}
+
+test "Control with either arrow crosses spaces in a masked field" {
+    for right in [false, true] { move_by_mask_word(right, false) }
+}
+
+test "Control Shift with either arrow replaces the same full mask as a double click" {
+    for right in [false, true] { move_by_mask_word(right, true) }
+    replace_clicks(.Active, "ab cd", 2, "•••••", "z", 2.5)
+}
+
+priv fn delete_mask_word(forward: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, .Submitted, "ab cd")
+    let id = app.screen.form.variables[0].id
+    let edge: ui.KeyIn = if forward { .Home } else { .End }
+    let erase: ui.KeyIn = if forward { .Delete } else { .Backspace }
+    press(mut scene, mut app, edge)
+    press(mut scene, mut app, erase, ui.Mods { cmd: true })
+    assert app.screen.form.text.value.is_empty() && field_changed(app.screen.form)
+    assert display_field(app.screen, .Value(0)).value.is_empty()
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && waiting_save(app)
+    finish(mut scene, mut app, 0, .Saved)
+    check_editor_clear(mut scene, mut app, id, 1)
+}
+
+test "Control Delete and Control Backspace clear the entire submitted mask from opposite ends" {
+    for forward in [false, true] { delete_mask_word(forward) }
+}
+
+priv fn select_single_joined(right: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, .Active, "a${JOINED} cd")
+    click_mask(mut scene, mut app, if right { 1.0 } else { 2.0 }, 1)
+    let arrow: ui.KeyIn = if right { .Right } else { .Left }
+    press(mut scene, mut app, arrow, ui.Mods { shift: true })
+    press(mut scene, mut app, .Char { ch: 'c' }, ui.Mods { cmd: true })
+    assert scene.clipboard == "•"
+    press(mut scene, mut app, .Char { ch: 'z' })
+    submit_mask_edit(mut scene, mut app, "az cd")
+}
+
+test "a single click and Shift with either arrow still select one joined grapheme" {
+    for right in [false, true] { select_single_joined(right) }
+}

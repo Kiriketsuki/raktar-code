@@ -35,6 +35,10 @@ test "a first catalog and a replacement after an expired cursor include the comm
     for expired in [false, true] {
         let source = timed_catalog()
         source.force_snapshot = expired
+        // A later commit can exist when the snapshot reads the event log.
+        let future = event(3, .ThreadReactivated(.{ thread_id: "t" }))
+        future.occurred_at = 100
+        source.log.push(move future)
         let socket = SocketStreams.new()
         let request = if expired { RESUME } else { "{}" }
         socket.subscribe_state(subscribe("a", "catalog", request), READ, "first", mut source)?
@@ -83,9 +87,6 @@ test "an up to date resume keeps the latest committed revival by event sequence"
     source.log[0].occurred_at = 80
     source.log[1] = event(2, .ThreadReactivated(.{ thread_id: "t" }))
     source.log[1].occurred_at = 30
-    let future = event(3, .ThreadReactivated(.{ thread_id: "t" }))
-    future.occurred_at = 100
-    source.log.push(move future)
     let socket = SocketStreams.new()
     let resume = r#"{"cursor":2,"wait_for_marker":true}"#
     socket.subscribe_state(subscribe("c", "catalog", resume), READ, "again", mut source)?

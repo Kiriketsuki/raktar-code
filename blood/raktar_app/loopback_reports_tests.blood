@@ -76,28 +76,38 @@ priv fn live_call(mut desk: LiveDesk, call: raktar_client.Call) -> raktar_client
     fail .Timeout
 }
 
-priv fn join_live(mut host: LiveDesk, path: str, port: u16, name: str) -> LiveDesk
+priv fn enroll_live(mut host: LiveDesk, store: raktar_device.DeviceStore, port: u16, name: str)
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } fails { raktar_client.Failure } {
     let id = host.app.access_data.local.environment_id.clone()
     let .Some(call) = raktar_client.invitation_call(name, ["state-read", "state-operate"]) else { fail .InvalidRequest }
     let .Invitation(invite) = live_call(mut host, call)? else { fail .InvalidReply }
-    let store = raktar_device.DeviceStore { directory: path.clone() }
     let request = raktar_client.Join {
         local_id: name.clone(), address: "http://127.0.0.1:$port", code: invite.invitation_code.clone(),
         operating_system: if std.os.target() is .Windows { "Windows" } else { "Linux" },
     }
     let joined = try raktar_client.join_environment(store, request, .Some(id.clone()))
     if joined is .Err(error) { fail error.reason }
-    let pool = Clients { store, peers: Vec.new(), remotes: true, started: true }
+}
+
+priv fn open_live_entry(mut desk: LiveDesk, id: str)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     let batch = Batch {}
-    load_entries(mut pool, mut batch)
-    assert batch.errors.is_empty() && pool.peers.len() == 1 && pool.peers[0].link.id == id
+    load_entries(mut desk.pool, mut batch)
+    assert batch.errors.is_empty() && desk.pool.peers.len() == 1 && desk.pool.peers[0].link.id == id
+    assert wait_live(mut desk, |a| a.page.catalogs.len() == 1 && a.page.catalogs[0].live &&
+        a.page.catalogs[0].environment.can_operate())
+}
+
+priv fn join_live(mut host: LiveDesk, path: str, port: u16, name: str) -> LiveDesk
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } fails { raktar_client.Failure } {
+    let store = raktar_device.DeviceStore { directory: path.clone() }
+    enroll_live(mut host, store, port, name)?
+    let pool = Clients { store, peers: Vec.new(), remotes: true, started: true }
     let app = fixture()
     app.seed = name.clone()
     app.page.catalogs = []
     let desk = LiveDesk { pool: move pool, app }
-    assert wait_live(mut desk, |a| a.page.catalogs.len() == 1 && a.page.catalogs[0].live &&
-        a.page.catalogs[0].environment.can_operate())
+    open_live_entry(mut desk, host.app.access_data.local.environment_id)
     move desk
 }
 
@@ -150,6 +160,7 @@ priv fn check_live_result(mut desk: LiveDesk, root: str, peer: str)
     prepare_live(mut desk, peer, "basic")
     create_live(mut desk, "finished")
     assert wait_live(mut desk, |a| a.page.catalogs[0].threads.any({ row => row.record.status == .Completed }))
+    assert background_result(desk.app)
     send_live(mut desk, .{ environment_id: env.clone(), body: .MarkThreadUnread("finished") })
     assert wait_live(mut desk, |a| background_result(a))
     let row = desk.app.page.catalogs[0].threads[0].clone()
@@ -221,6 +232,72 @@ priv fn check_live_choices(mut desk: LiveDesk)
     assert raktar_view.home_view(desk.app.page.catalogs, 1000) is .OpenDraft(project) && project.project_id == "latest"
 }
 
+// Include at least one message before the first page of ten person turns.
+priv const EXTRA_TURNS: u64 = 10
+
+priv fn fill_live_history(mut desk: LiveDesk)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } fails { raktar_client.Failure } {
+    for i in 0..EXTRA_TURNS {
+        let id = "continuation-$i"
+        let reply = live_call(mut desk, .Command(.{ command_id: "turn-$i", body: .SendMessage {
+            thread_id: "finished", message_id: id.clone(), text: "Continue $i", delivery: .Automatic,
+        } }))?
+        assert reply is .Command(_)
+        assert wait_live(mut desk, |a| a.thread is .Some(thread) && thread.timeline.runs.any({ run =>
+            run.user_message_id == id && run.status == .Completed
+        }))
+    }
+}
+
+priv fn first_message_shown(app: Desktop) -> bool {
+    app.thread is .Some(thread) && thread.timeline.items.any({ item => item.body.message_id == .Some("message-finished") })
+}
+
+priv fn retry_live_history(mut desk: LiveDesk)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
+    assert !first_message_shown(desk.app)
+    let .Ready { token, generation } = desk.app.timeline.history.clone() else {
+        assert false
+        return
+    }
+    // Hold this request at the UI boundary. Deliver its timeout after the subscription closes.
+    let request = submit_history(mut desk.app)
+    view_live(mut desk, "working")
+    assert complete(mut desk.app, request, .TimedOut)
+    view_live(mut desk, "finished")
+    assert desk.app.timeline.history is .Failed { token: held, generation: restored, .. } &&
+        held == token && generation == restored
+    let .Some(thread) = desk.app.thread else {
+        assert false
+        return
+    }
+    assert desk.app.timeline.load(thread, .NearTop).is_none()
+    let .Some(retry) = desk.app.timeline.load(thread, .Button) else {
+        assert false
+        return
+    }
+    dispatch(mut desk.app, retry)
+    assert wait_live(mut desk, |a| a.timeline.history is .Hidden && first_message_shown(a))
+}
+
+priv fn forget_live_entry(mut host: LiveDesk, mut desk: LiveDesk, port: u16)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } fails { raktar_client.Failure } {
+    let id = host.app.access_data.local.environment_id.clone()
+    leave_fold(mut desk.app, "saved-detail", 41)
+    view_live(mut desk, "working")
+    view_live(mut desk, "finished")
+    assert desk.app.timeline.memory.open_folds == [.Item("saved-detail")]
+    view_live(mut desk, "working")
+    dispatch(mut desk.app, .Environment { environment_id: id.clone(), action: .Remove })
+    assert wait_live(mut desk, |a| a.page.catalogs.is_empty() && a.pending.is_empty())
+    assert desk.pool.peers.is_empty() && desk.app.thread.is_none()
+    enroll_live(mut host, desk.pool.store, port, desk.app.seed)?
+    open_live_entry(mut desk, id)
+    view_live(mut desk, "finished")
+    assert desk.app.timeline.memory.open_folds.is_empty()
+    assert desk.app.timeline.memory.offset == 0
+}
+
 priv fn check_live_stops(mut first: LiveDesk, mut other: LiveDesk, peer: str)
     -> i64 needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } fails { raktar_client.Failure } {
     prepare_live(mut first, peer, "ignore-cancel")
@@ -236,6 +313,7 @@ priv fn check_live_stops(mut first: LiveDesk, mut other: LiveDesk, peer: str)
     check_live_edit(mut first)
     let generation = if other.app.thread is .Some(t) { t.generation } else { 0u64 }
     view_live(mut other, "finished")
+    retry_live_history(mut other)
     let env = first.app.access_data.local.environment_id.clone()
     send_live(mut first, .{ environment_id: env, body: .StopThread("working") })
     let start = live_stop_start(mut first)
@@ -273,6 +351,7 @@ test "the loopback server reports background results and the same stop time live
         let first = connect_live(home.path(), session, "first")
         defer release_live(move first)
         check_live_result(mut first, project.path(), peer)
+        fill_live_history(mut first)?
         let second = std.test.TempDir.with_prefix("live-new-project")?
         defer second.close_quiet()
         let other = join_live(mut first, client.path(), session.port, "second")?
@@ -288,6 +367,7 @@ test "the loopback server reports background results and the same stop time live
         send_live(mut first, .{ environment_id: env, body: .EmergencyStop { thread_id: "working", run_id: .None } })
         assert wait_live(mut joining, |a| a.operations.line.is_none() && !a.operations.can_stop())
         check_live_choices(mut joining)
+        forget_live_entry(mut first, mut joining, session.port)?
         assert server.shutdown(mut log.writer)? is .Stopped
     }
 }

@@ -109,3 +109,22 @@ test "a refusal of a replacement after a rename cannot quote or replay the priva
     finish(mut scene, mut app, check, .Saved)
     assert app.screen.pending.is_empty()
 }
+
+test "clearing the masked input releases its displayed name before another row saves" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, unlocked_first())
+    let name = value_during_rename(mut scene, mut app, true)
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 1 && speaks(scene, app, "name-0", name)
+    submit_field(mut scene, mut app, "value-0", "")
+    assert app.sent.len() == 1 && speaks(scene, app, "name-0", "IRIS")
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-1", "SECOND")
+    assert app.sent.len() == 2
+    check_first_choice(app, 1, "IRIS", "", true)
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2 && config.variables[1].name == "SECOND"
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.screen.pending.is_empty()
+}

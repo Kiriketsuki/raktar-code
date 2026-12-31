@@ -1,0 +1,98 @@
+namespace raktar_ui_settings
+
+priv const MASK_BULLET: str = "•"
+priv const STORED_MASK: str = "••••••"
+
+// Both fields use UTF-8 byte positions. Only the number of characters is shared.
+priv fn mask_line(text: str, selection: ui.FieldSelection) -> ui.TextField {
+    let display = ui.TextField {}
+    let at = 0u64
+    while at < text.len() {
+        at += std.text.decode_char(text, at).len
+        display.value.push(MASK_BULLET)
+        if at <= selection.anchor { display.selection.anchor = display.value.len() }
+        if at <= selection.caret { display.selection.caret = display.value.len() }
+    }
+    display
+}
+
+priv fn masked_field(form: ProviderForm, i: u64) -> ui.TextField {
+    let active = form.editing == .Some(.Value(i))
+    let selection = if active { form.text.selection } else { ui.FieldSelection {} }
+    let item = form.lists.variables[i]
+    let row = form.variables[i]
+    let display = if active && field_changed(form) { mask_line(form.text.value, selection) }
+        else if locked_ticket(row) != NO_WRITE { mask_line(row.replacement.text, selection) }
+        else if item.redacted { ui.TextField { value: STORED_MASK } }
+        else { mask_line(item.value, selection) }
+    if active { display.rev = form.text.rev }
+    display
+}
+
+priv fn local_offset(text: str, masked: u64) -> u64 {
+    let at = 0u64
+    let count = masked / MASK_BULLET.len()
+    for _ in 0..count {
+        if at == text.len() { break }
+        at += std.text.decode_char(text, at).len
+    }
+    at
+}
+
+// A combining mark has its own bullet. The private field must honor that boundary too.
+priv fn local_selection(text: str, input: ui.FieldChange) -> ui.FieldSelection {
+    let range = input.selection
+    let caret = local_offset(text, range.caret)
+    if !range.empty() { return .{ anchor: local_offset(text, range.anchor), caret } }
+    let anchor = caret
+    if input.operation is .Backspace && caret != 0 {
+        let previous = local_offset(text, range.caret - MASK_BULLET.len())
+        if previous != text.prev_grapheme(caret) { anchor = previous }
+    }
+    if input.operation is .ForwardDelete && caret < text.len() {
+        let next = caret + std.text.decode_char(text, caret).len
+        if next != text.next_grapheme(caret) { anchor = next }
+    }
+    .{ anchor, caret }
+}
+
+priv fn masked_input(mut form: ProviderForm, i: u64, mut input: ui.FieldChange) -> EditStatus {
+    let row = form.variables[i]
+    let active = field_changed(form)
+    let history = input.operation is .Undo | .Redo
+    if !active && !history && form.text.value.is_empty() {
+        if locked_ticket(row) != NO_WRITE { form.text.value = row.replacement.text.clone() }
+        else if !form.lists.variables[i].redacted { form.text.value = form.lists.variables[i].value.clone() }
+    }
+    let range = local_selection(form.text.value, input)
+    let writing = input.operation is .Type | .Commit | .Paste
+    let full = range.start() == 0 && range.end() == form.text.value.len()
+    let protected = row.replacement.ticket != NO_WRITE || row.value_edit is .Untouched
+    // A whole replacement starts a new edit even after Undo restored the submitted text.
+    if !active && writing && full && protected && !ui.field_single_line(input.text).is_empty() {
+        form.text = ui.TextField { rev: form.text.rev }
+        input.selection = ui.FieldSelection {}
+    } else {
+        if form.text.selection.anchor != range.anchor || form.text.selection.caret != range.caret {
+            form.text.blur()
+            form.text.selection = range
+        }
+        input.selection = range
+    }
+    if active { return form.input }
+    if form.text.value.is_empty() { .Changed } else { .EditingValue }
+}
+
+// Acceptance ends both histories. Keep the live selection and revision for an unfinished edit.
+priv fn accept_masked_edit(mut form: ProviderForm, i: u64) {
+    if form.editing != .Some(.Value(i)) || !form.lists.variables[i].sensitive { return }
+    if !field_changed(form) || form.text.value == form.variables[i].replacement.text {
+        end_edit(mut form)
+        return
+    }
+    form.text = ui.TextField {
+        value: form.text.value.clone(),
+        selection: form.text.selection,
+        rev: form.text.rev,
+    }
+}

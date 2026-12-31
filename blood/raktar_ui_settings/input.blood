@@ -148,17 +148,32 @@ priv fn Settings.key_event(s: Settings, key: ui.KeyIn, mods: ui.Mods, repeat: bo
 }
 
 priv fn Settings.composition<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id, input: ui.Input) -> bool {
-    if input is .Preedit { text, .. } {
-        s.composing = if text.is_empty() { ui.Id.none() } else { scene.focused() }
+    if input is .Preedit { text, cursor_start, cursor_end } {
+        let id = scene.focused()
+        s.composing = if text.is_empty() { ui.Id.none() } else { id }
+        s.masked_preedit = .None
+        if id.is_none() { return false }
         for i in 0..s.form.lists.variables.len() {
-            if s.variable_sensitive(i) && scene.focused() == control_id(s, root, "value-$i") { return true }
+            if !s.variable_sensitive(i) || id != control_id(s, root, "value-$i") { continue }
+            // Let the scene paint its native mark without giving it the composed characters.
+            let mask = mask_line(text, .{ anchor: cursor_start.to_u64(), caret: cursor_end.to_u64() })
+            s.masked_preedit = .Some(.Preedit {
+                text: move mask.value,
+                cursor_start: mask.selection.anchor.to_u32(),
+                cursor_end: mask.selection.caret.to_u32(),
+            })
+            return true
         }
     }
-    if input is .Cancel | .Commit { .. } || scene.focused() != s.composing { s.composing = ui.Id.none() }
-    if s.composing.is_none() { return false }
-    if input is .Key { key: .Escape, .. } {
+    if input is .Commit { .. } || scene.focused() != s.composing {
         s.composing = ui.Id.none()
-        return true
+        s.masked_preedit = .None
+    }
+    if s.composing.is_none() { return false }
+    if input is .Cancel | .Key { key: .Escape, .. } {
+        s.composing = ui.Id.none()
+        s.masked_preedit = .Some(.Preedit { text: "" })
+        return input is .Key { .. }
     }
     input is .Key { key: .Enter, .. }
 }

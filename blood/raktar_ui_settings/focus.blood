@@ -177,6 +177,11 @@ priv fn Focus.choose<Msg>(mut f: Focus, scene: ui.Scene<Msg>, stops: Vec<Stop>) 
 }
 
 pub fn Settings.focus_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    if !s.composing.is_none() && s.composing != scene.focused() {
+        s.composing = ui.Id.none()
+        s.masked_preedit = .None
+    }
+    if s.masked_preedit is .Some(_) { return std.mem.replace(mut s.masked_preedit, .None) }
     // A new notice can intercept Up. Only a release that the scene did not deliver still needs activation.
     if s.pointer.released {
         let id = s.pointer.control

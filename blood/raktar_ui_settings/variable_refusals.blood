@@ -131,7 +131,10 @@ priv fn settle_variables(mut form: ProviderForm, save: ProviderSave, error: Opti
         let current = row_is_current(profile.variables, profile.retired, id, save.sent_rev)
         if current && error is .Some(reason) {
             fail_variable(mut form, i, sent.ticket, reason, save.private_rows.contains(id))
-        } else if error is .None { accept_variable(mut form, i) }
+        } else if error is .None {
+            if form.variables[i].replacement.ticket == sent.ticket { accept_masked_edit(mut form, i) }
+            accept_variable(mut form, i)
+        }
         settle_private(mut form, i, sent.ticket, error is .None && current, agent, profile)
     }
 }

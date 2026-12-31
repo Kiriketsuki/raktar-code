@@ -101,21 +101,7 @@ priv fn field_value(form: ProviderForm, field: Field) -> str {
 
 priv fn display_field(s: Settings, field: Field) -> ui.TextField {
     if field == .Search { return s.search.clone() }
-    if field is .Value(i) && s.variable_sensitive(i) {
-        let item = s.form.lists.variables[i]
-        let active = s.form.editing == .Some(field)
-        let submitted = locked_ticket(s.form.variables[i]) != NO_WRITE
-        let present = if active && field_changed(s.form) { !s.form.text.value.is_empty() }
-            else { submitted || item.redacted || !item.value.is_empty() }
-        let mask = if present { "••••••" } else { "" }
-        let display = ui.TextField { value: mask.clone() }
-        if active {
-            display.rev = s.form.text.rev
-            if !s.form.text.selection.empty() { display.select_all() }
-            else if s.form.text.selection.caret != 0 { display.select(mask.len(), mask.len()) }
-        }
-        return display
-    }
+    if field is .Value(i) && s.variable_sensitive(i) { return masked_field(s.form, i) }
     if s.form.editing == .Some(field) { return s.form.text.clone() }
     ui.TextField { value: field_value(s.form, field) }
 }
@@ -125,28 +111,6 @@ priv fn begin_field(mut s: Settings, field: Field) {
     s.form.text = ui.TextField { value: move value }
     s.form.editing = .Some(field)
     s.form.input = .Selection
-}
-
-// A fixed mask has no byte offsets in common with the private edit buffer.
-priv fn masked_input(mut form: ProviderForm, i: u64, mut input: ui.FieldChange) -> EditStatus {
-    let selected = !input.selection.empty()
-    let row = form.variables[i]
-    if form.input == .Selection {
-        let writing = input.operation is .Type | .Commit | .Paste
-        let submitted = locked_ticket(row) != NO_WRITE
-        let protected = row.replacement.ticket != NO_WRITE || row.value_edit is .Untouched
-        // Fresh typing over a protected mask must not put its old text in the undo history.
-        if writing && (submitted || (selected && protected)) { form.text = ui.TextField {} }
-        else if submitted && (input.operation is .Select | .Backspace | .ForwardDelete | .Cut) {
-            form.text.value = row.replacement.text.clone()
-        }
-    }
-    let end = form.text.value.len()
-    let caret = if selected || input.selection.caret != 0 { end } else { 0u64 }
-    input.selection = .{ anchor: if selected { 0u64 } else { caret }, caret }
-    // Selection, deletion and replies cannot change where this edit started.
-    if form.input == .EditingValue || form.input == .Changed { return form.input }
-    if end == 0 { .Changed } else { .EditingValue }
 }
 
 priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: Vec<Request>) {

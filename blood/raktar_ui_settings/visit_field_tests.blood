@@ -1,0 +1,150 @@
+namespace raktar_ui_settings
+
+priv fn edit_on_visit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str) {
+    if key == "name" { edit(mut scene, mut app, "name-0", "C") }
+    else if key == "value" { edit(mut scene, mut app, "value-0", "changed") }
+    else {
+        assert key == "flag"
+        set_maple_flag(mut scene, mut app, 0)
+    }
+    let before = app.sent.len()
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.open && app.screen.pending.len() == 1
+    assert app.sent.len() == before + 1 && app.sent[before].intent == .CloseSettings
+}
+
+priv fn revisit_original(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    back_to_local(mut scene, mut app, .Window)
+    assert speaks(scene, app, "name-0", "A") && speaks(scene, app, "value-0", "alpha")
+    assert !app.screen.variable_sensitive(0) && app.screen.form.variables.len() == 2
+}
+
+priv fn separate_fields(first: str, second: str, accepted: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    activate(mut scene, mut app, "enabled")
+    edit_on_visit(mut scene, mut app, first)
+    revisit_original(mut scene, mut app)
+    edit_on_visit(mut scene, mut app, second)
+    assert app.sent.len() == 3
+    resolve_first_choice(mut scene, mut app, 0, accepted)
+    assert app.sent.len() == 4 && app.screen.pending.len() == 1
+    let name = if first == "name" || second == "name" { "C" } else { "A" }
+    let value = if first == "value" || second == "value" { "changed" } else { "alpha" }
+    let flag = first == "flag" || second == "flag"
+    check_first_choice(app, 3, name, value, flag)
+    assert provider_config(app, 3).body is .SaveProviderConfig { config } && config.enabled != accepted &&
+        config.variables.len() == 2 && config.variables[1].name == "B" && config.variables[1].value == .Some("beta")
+    finish(mut scene, mut app, 3, .Saved)
+    back_to_local(mut scene, mut app, .Window)
+    assert speaks(scene, app, "name-0", name) && app.screen.variable_sensitive(0) == flag
+    if flag { assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", value) }
+    else { assert speaks(scene, app, "value-0", value) }
+    assert app.screen.pending.is_empty() && app.screen.notices().is_empty()
+}
+
+test "a plain value and a rename from separate closed visits survive in either order" {
+    for saved in [true, false] {
+        separate_fields("value", "name", saved)
+        separate_fields("name", "value", saved)
+    }
+}
+
+test "a plain edit and a Sensitive switch from separate visits save the chosen value once" {
+    for saved in [true, false] {
+        separate_fields("value", "flag", saved)
+        separate_fields("flag", "value", saved)
+    }
+}
+
+test "a Sensitive switch and a rename from separate visits both apply to the plain row" {
+    for saved in [true, false] {
+        separate_fields("flag", "name", saved)
+        separate_fields("name", "flag", saved)
+    }
+}
+
+test "successive visits combine a rename and a switch with the latest plain edit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    activate(mut scene, mut app, "enabled")
+    for key in ["value", "name", "flag"] {
+        edit_on_visit(mut scene, mut app, key)
+        revisit_original(mut scene, mut app)
+    }
+    edit(mut scene, mut app, "value-0", "later")
+    press(mut scene, mut app, .Escape)
+    assert app.sent.len() == 5 && app.screen.pending.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 6 && app.screen.pending.len() == 1
+    check_first_choice(app, 5, "C", "later", true)
+    finish(mut scene, mut app, 5, .Failed("Rejected later."))
+    check_delimited_notice(mut app, "Rejected later.", true)
+    assert app.screen.pending.is_empty()
+}
+
+priv fn external_plain_value(before: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    activate(mut scene, mut app, "enabled")
+    edit_on_visit(mut scene, mut app, "value")
+    let local = rename_rows()
+    local.agent.lists.variables[0].value = "external"
+    if before { app.screen.observe([local.clone()]) }
+    back_to_local(mut scene, mut app, .Window)
+    edit_on_visit(mut scene, mut app, "name")
+    if !before { app.screen.observe([local]) }
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 4
+    check_first_choice(app, 3, "C", "external", false)
+    finish(mut scene, mut app, 3, .Saved)
+    back_to_local(mut scene, mut app, .Window)
+    assert speaks(scene, app, "value-0", "external") && app.screen.pending.is_empty()
+}
+
+test "a competing value supersedes only the earlier closed value and preserves the rename" {
+    external_plain_value(true)
+    external_plain_value(false)
+}
+
+test "a later explicit value on the updated server row still joins the earlier rename" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    activate(mut scene, mut app, "enabled")
+    edit_on_visit(mut scene, mut app, "name")
+    let local = rename_rows()
+    local.agent.lists.variables[0].value = "external"
+    app.screen.observe([local])
+    back_to_local(mut scene, mut app, .Window)
+    assert speaks(scene, app, "value-0", "external")
+    edit_on_visit(mut scene, mut app, "value")
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 4 && app.screen.pending.len() == 1
+    check_first_choice(app, 3, "C", "changed", false)
+    finish(mut scene, mut app, 3, .Saved)
+    assert app.screen.pending.is_empty()
+}
+
+test "a stored value arriving after two closed visits cannot move under the new name" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    activate(mut scene, mut app, "enabled")
+    edit_on_visit(mut scene, mut app, "value")
+    revisit_original(mut scene, mut app)
+    edit_on_visit(mut scene, mut app, "name")
+    let local = rename_rows()
+    local.agent.lists.variables[0] = .{ name: "A", redacted: true, sensitive: true }
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 4
+    check_first_choice(app, 3, "A", "", true, true)
+    assert provider_config(app, 3).body is .SaveProviderConfig { config } && config.variables.len() == 3 &&
+        config.variables[2].name == "C" && config.variables[2].value == .Some("") && !config.variables[2].redacted
+    finish(mut scene, mut app, 3, .Saved)
+    assert app.screen.pending.is_empty()
+}

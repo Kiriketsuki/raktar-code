@@ -29,6 +29,7 @@ test "the provider page shows the live record without a model picker" {
     defer scene.close()
     let app = fixture()
     let local = server()
+    local.agent.display_name = "Local tool"
     local.agent.record = .Some(.{ provider_id: "acp", name: "Local tool", status: .Ready,
         message: "Check complete.", sign_in: .Authenticated })
     local.agent.version = "3.4"

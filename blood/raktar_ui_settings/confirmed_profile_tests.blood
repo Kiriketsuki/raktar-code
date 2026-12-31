@@ -165,3 +165,69 @@ test "a newer provider record and executable survive an older success" {
     expect_agent_name(scene, app, "Latest")
     assert display_field(app.screen, .Executable).value == "latest-path"
 }
+
+priv fn expect_configured_heading(scene: ui.Scene<SettingsEvent>, app: Fixture, name: str) {
+    let heading = if name.is_empty() { "Local agent" } else { name.clone() }
+    assert display_field(app.screen, .DisplayName).value == name
+    assert speaks(scene, app, "agent-name", heading) && !speaks(scene, app, "agent-name", "Previous")
+    assert speaks(scene, app, "status", "Ready") && speaks(scene, app, "message", "Last check passed.")
+    assert speaks(scene, app, "sign-in", "Signed in")
+}
+
+priv fn name_only_snapshot(name: str, before: bool, checking: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, named_agent("Previous"))
+    if checking {
+        let check = begin_provider_check(mut scene, mut app, "acp")
+        assert check == 0
+    }
+    let save = app.sent.len()
+    submit_field(mut scene, mut app, "display-name", name)
+    assert app.sent.len() == save + 1
+    if !before { finish(mut scene, mut app, save, .Saved) }
+    let local = named_agent("Previous")
+    local.agent.display_name = name.clone()
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    expect_configured_heading(scene, app, name)
+    if before { finish(mut scene, mut app, save, .Saved) }
+    revisit(mut scene, mut app, .Page)
+    expect_configured_heading(scene, app, name)
+    if checking {
+        assert speaks(scene, app, "check", "Checking")
+        finish(mut scene, mut app, 0, .Saved)
+        expect_configured_heading(scene, app, name)
+    }
+    revisit(mut scene, mut app, .Window)
+    expect_configured_heading(scene, app, name)
+    assert app.screen.pending.is_empty() && app.screen.notices().is_empty()
+}
+
+test "a settings snapshot changes the provider heading before or after the save reply" {
+    for before in [false, true] {
+        name_only_snapshot("Next", before, false)
+        name_only_snapshot("Next", before, true)
+    }
+}
+
+test "a cleared configured name takes precedence over the last check record" {
+    for before in [false, true] {
+        name_only_snapshot("", before, false)
+        name_only_snapshot("", before, true)
+    }
+}
+
+test "the initial heading uses the configured name even when no save has run" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let local = named_agent("Previous")
+    local.agent.display_name = ""
+    let app = provider_fixture(mut scene, local.clone())
+    expect_configured_heading(scene, app, "")
+    local.agent.display_name = "Current"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    expect_configured_heading(scene, app, "Current")
+    assert app.sent.is_empty()
+}

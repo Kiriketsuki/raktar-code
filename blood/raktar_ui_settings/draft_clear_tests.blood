@@ -53,3 +53,53 @@ test "the next save after close cannot restore an erased value from an unnamed r
     clear_before_name(true, .Enter, true)
     clear_before_name(false, .Tab, true)
 }
+
+priv fn erase_after_switch(name: str, how: LeaveVariable, close: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    if close { activate(mut scene, mut app, "enabled") }
+    let before = app.sent.len()
+    submit_field(mut scene, mut app, "name-0", name)
+    assert app.screen.form.variables_blocked && speaks(scene, app, "invalid-0", "name")
+    set_maple_flag(mut scene, mut app, 0)
+    assert app.screen.variable_sensitive(0) && !speaks(scene, app, "value-0", "alpha")
+    assert app.screen.form.variables[0].sensitivity_changed && !app.screen.form.variables[0].value_changed
+    edit(mut scene, mut app, "value-0", "")
+    leave_variable(mut scene, mut app, how)
+    assert app.sent.len() == before && app.screen.form.lists.variables[0].value.is_empty()
+    assert display_field(app.screen, .Value(0)).value.is_empty()
+    edit(mut scene, mut app, "name-0", "READY")
+    if close {
+        close_waiting_form(mut scene, mut app, .Escape)
+        finish(mut scene, mut app, 0, .Saved)
+    } else { press(mut scene, mut app, .Enter) }
+    let at = if close { 2u64 } else { 0u64 }
+    assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+    check_first_choice(app, at, "READY", "", true)
+    assert provider_config(app, at).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2 && config.variables[1].value == .Some("beta")
+    finish(mut scene, mut app, at, .Saved)
+    if close { back_to_local(mut scene, mut app, .Window) }
+    else { revisit(mut scene, mut app, .Page) }
+    assert !speaks(scene, app, "value-0", "Stored") && display_field(app.screen, .Value(0)).value.is_empty()
+    assert app.screen.pending.is_empty() && can_relabel(app.screen.form, 0)
+}
+
+test "erasing a newly masked existing value under a blank name commits an empty value" {
+    erase_after_switch("", .Enter, false)
+    erase_after_switch("", .Tab, false)
+    erase_after_switch("", .Pointer, false)
+}
+
+test "a corrected invalid name cannot restore the existing value erased after a switch" {
+    erase_after_switch("9BAD", .Enter, false)
+    erase_after_switch("9BAD", .Tab, false)
+    erase_after_switch("9BAD", .Pointer, false)
+}
+
+test "a name committed on close retains the empty value chosen after a blocked switch" {
+    erase_after_switch("", .Enter, true)
+    erase_after_switch("9BAD", .Pointer, true)
+    erase_after_switch("B", .Tab, true)
+}

@@ -100,8 +100,9 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         let row = form.variables[i]
         let item = form.lists.variables[i].clone()
         let at = row_at(profile.variables, row.id)
-        // A failed private change needs a fresh choice. A sibling save uses the confirmed reference.
-        let held = !row.dirty && (row.refusal is .Held(_) || form.relabel == .Some(i))
+        // The editor keeps the displayed name until commit. A sibling save uses the confirmed row.
+        let typing = replacement(form) == .Some(i) && at is .Some(_)
+        let held = !row.dirty && (typing || row.refusal is .Held(_) || form.relabel == .Some(i))
         if held {
             let .Some(j) = at else { continue }
             let stored = agent.lists.variables[j]
@@ -110,6 +111,8 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         } else if at is .Some(j) && agent.lists.variables[j].redacted && row.origin != .Replacement {
             item = agent.lists.variables[j].clone()
         } else if row.dirty || has_field_tickets(row.failed_fields) {
+            let named = row.name_changed || (row.origin == .Replacement && !item.value.is_empty())
+            if typing && !named && at is .Some(j) { item.name = agent.lists.variables[j].name.clone() }
             save.variables.edited.push(row.id)
         }
         if item.sensitive && !item.redacted && !item.value.is_empty() {

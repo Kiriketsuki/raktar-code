@@ -125,8 +125,9 @@ priv fn commit_variable(mut form: ProviderForm, i: u64, text: str, name: bool) {
         let sensitive = item.sensitive
         let previous = row.origin
         form.lists.variables[i] = item.replace_value(text)
-        if sensitive { form.variables[i].origin = .Replacement }
-        else if previous != .Replacement {
+        if sensitive {
+            form.variables[i].origin = if text.is_empty() { .Inherited } else { .Replacement }
+        } else if previous != .Replacement {
             form.variables[i].origin = if retry { .ReturnedPlain } else { .Inherited }
         }
         let sent = form.variables[i].field_tickets.value

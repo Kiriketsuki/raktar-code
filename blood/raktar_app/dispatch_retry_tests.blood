@@ -141,7 +141,7 @@ priv fn lose_receipts(mut desk: TestDesk, lost: u64, drain: bool) -> str needs {
         assert desk.store.load_drafts("east").send_text("t", id) == .Some("AB")
     }
     assert desk.peer.send_attempts == lost && desk.peer.accepted_messages == 1
-    id
+    id.clone()
 }
 
 test "a lost receipt and a conflicting mode still retry the same approved command exactly once per break" {

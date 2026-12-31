@@ -105,3 +105,34 @@ test "environment removal clears drafts and send copies only in that environment
         assert retained.drafts.len() == 1 && retained.unsent.len() == 2
     }
 }
+
+test "one disk replacement moves the latest text into a send and preserves independent records" {
+    provide { raktar_crypto.Crypto, std.sys.SystemFs, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("send-retirement")?
+        defer home.close_quiet()
+        let store = DeviceStore { directory: home.path().clone() }
+        store.save_unsent(composer("a", "A"))?
+        store.save_unsent(.{ thread_id: "other", ..composer("a", "Keep") })?
+        store.save_unsent(composer("b", "Separate"))?
+        provide { FailReplace } {
+            assert (try store.prepare_send(thread("a"), "one", .Some("AB"))) is .Err(.WriteFailed)
+        }
+        let before = store.load_drafts("a")
+        assert before.composer_text("same") == .Some("A") && before.send_text("same", "one").is_none()
+        store.prepare_send(thread("a"), "one", .Some("AB"))?
+        let pending = store.load_drafts("a")
+        assert pending.composer_text("same").is_none() && pending.send_text("same", "one") == .Some("AB")
+        assert pending.composer_text("other") == .Some("Keep")
+        assert store.load_drafts("b").composer_text("same") == .Some("Separate")
+        store.save_unsent(composer("a", "AB"))?
+        assert (try store.prepare_send(thread("a"), "one", .Some("AB"))) is .Err(.InvalidRecord)
+        assert (try store.prepare_send(thread("a"), "empty", .Some(""))) is .Err(.InvalidRecord)
+        assert store.load_drafts("a").composer_text("same") == .Some("AB")
+        store.prepare_send(thread("a"), "two", .Some("ABC"))?
+        store.prepare_send(thread("a"), "three", .Some("Fresh"))?
+        let after = store.load_drafts("a")
+        assert after.composer_text("same").is_none() && after.send_text("same", "three") == .Some("Fresh")
+        assert after.send_text("same", "one") == .Some("AB") && after.send_text("same", "two") == .Some("ABC")
+        assert after.unsent.len() == 4 && after.composer_text("other") == .Some("Keep")
+    }
+}

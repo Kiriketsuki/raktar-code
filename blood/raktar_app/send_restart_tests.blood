@@ -84,7 +84,10 @@ test "the peer receives no command if the worker cannot retire the old composer 
         turn(mut desk)
         input(mut scene, mut desk.app, .Key { key: .Enter })
         turn(mut desk)
-        assert desk.store.load_drafts("east").unsent.len() == 2
+        let booked = desk.store.load_drafts("east")
+        assert booked.unsent.len() == 1 && booked.composer_text("t").is_none()
+        assert booked.unsent[0].thread_id == "t" && booked.unsent[0].message_id.is_some()
+        assert booked.unsent[0].text == "Recover"
         std.sys.Fs.rename(path, parked)?
         std.sys.write_text(path, "occupied")?
         turn(mut desk)

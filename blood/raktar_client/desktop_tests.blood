@@ -433,6 +433,7 @@ test "the catalog reports accepted rows in order even when a repeated row has id
     book.watch(.Catalog, 0)?
     assert book.take_catalog_observations().is_empty()
     let _ = incoming(mut book, .Catalog, .Snapshot, LIST)?
+    assert book.take_catalog_observations().is_empty()
     let _ = incoming(mut book, .Catalog, .Marker, "{}")?
     let row = std.json.encode(CatalogThread { thread: sample_thread(), latest_activity_at: 1 })
     let add = "{\"cursor\":4,\"change\":{\"type\":\"thread-changed\",\"location\":\"active\",\"record\":$row}}"

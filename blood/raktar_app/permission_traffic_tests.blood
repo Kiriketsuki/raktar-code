@@ -1,5 +1,16 @@
 namespace raktar_app
 
+priv fn permission_item(app: Desktop, options: ui.Id, control: raktar_ui_composer.Control) -> ui.Id {
+    for i in 0..app.editor.menu.rows.len() {
+        let item = app.editor.menu.rows[i]
+        if item.control != control { continue }
+        assert !item.disabled
+        return options.child("item-$i").child("pick")
+    }
+    assert false
+    options
+}
+
 priv fn choose_ask(mut scene: ui.Scene<Message>, mut desk: TestDesk) needs { raktar_ui_access.Crypto } {
     paint(mut scene, mut desk.app)
     let root = editor_root(desk.app)
@@ -7,10 +18,12 @@ priv fn choose_ask(mut scene: ui.Scene<Message>, mut desk: TestDesk) needs { rak
     let options = root.child("layer").child("popup").child("list").child("viewport").child("content")
     assert scene.control(models).is_some()
     input(mut scene, mut desk.app, .Activate { id: models })
-    assert desk.app.editor.menu.rows[2].control == .Modes
-    input(mut scene, mut desk.app, .Activate { id: options.child("item-2").child("pick") })
-    assert desk.app.editor.menu.rows[0].control == .Mode(.AskFirst)
-    input(mut scene, mut desk.app, .Activate { id: options.child("item-0").child("pick") })
+    let modes = permission_item(desk.app, options, .Modes)
+    assert scene.control(modes).is_some()
+    input(mut scene, mut desk.app, .Activate { id: modes })
+    let ask = permission_item(desk.app, options, .Mode(.AskFirst))
+    assert scene.control(ask).is_some()
+    input(mut scene, mut desk.app, .Activate { id: ask })
     assert desk.app.editor.face.mode == .AskFirst && scene.focused() == editor_id(desk.app)
 }
 

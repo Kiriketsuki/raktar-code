@@ -63,7 +63,7 @@ pub struct Streams {
 // Keep live changes with their own rows before the next subscription or snapshot can replace them.
 priv fn finish_catalog_batch(mut book: Streams, keep_rows: bool) {
     if book.observations.is_empty() { return }
-    let prior = if keep_rows { book.catalog.clone() } else { .None }
+    let prior: Option<Catalog> = if keep_rows { book.catalog.clone() } else { .None }
     let changes = std.mem.take(mut book.observations)
     book.catalog_batches.push(.{ prior, changes })
 }

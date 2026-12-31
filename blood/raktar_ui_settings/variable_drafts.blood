@@ -34,12 +34,17 @@ priv fn arriving_variable(form: ProviderForm, i: u64, source: Option<u64>, profi
     .Some(at)
 }
 
+// A switch can authorize clearing a stored value. Only remaining private text also keeps its displayed name.
+priv fn pins_name(replaced: bool, item: raktar_view.VariableField) -> bool {
+    replaced && !item.value.is_empty()
+}
+
 priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_view.VariableField) {
     let row = form.variables[i]
     let converted = row.origin == .Replacement && (row.dirty || !form.lists.variables[i].sensitive)
     let flag = converted || row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
     let value = converted || row.value_changed || retains_refused_value(row)
-    let named = converted || replacement(form) == .Some(i)
+    let named = pins_name(converted, form.lists.variables[i]) || replacement(form) == .Some(i)
     if !named && !row.name_changed && row.failed_fields.name == NO_WRITE {
         form.lists.variables[i].name = incoming.name.clone()
     }

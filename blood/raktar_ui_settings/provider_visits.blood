@@ -62,7 +62,7 @@ priv fn keep_argument(mut changes: ClosingChanges, move edit: ClosingArgument) {
 
 // A later switch can protect a plain edit. Only a replacement carries its own name and switch.
 priv fn combine_variable(mut next: ClosingVariable, earlier: ClosingVariable) {
-    if next.replacement { return }
+    if pins_name(next.replacement, next.item) { return }
     if earlier.name && !next.name {
         next.name = true
         next.item.name = earlier.item.name.clone()
@@ -212,7 +212,7 @@ priv fn close_variable_names(mut form: ProviderForm, changes: ClosingChanges) {
         let stored = form.lists.variables[i]
         let name = stored.name.clone()
         for edit in changes.variables {
-            if edit.id != form.variables[i].id || (!edit.name && !edit.replacement) { continue }
+            if edit.id != form.variables[i].id || (!edit.name && !pins_name(edit.replacement, edit.item)) { continue }
             if !stored.redacted || edit.replacement { name = edit.item.name.clone() }
             break
         }
@@ -260,7 +260,7 @@ priv fn close_variable(mut form: ProviderForm, edit: ClosingVariable, profile: P
             }
             return
         }
-        if !edit.name && !edit.replacement { item.name = stored.name.clone() }
+        if !edit.name && !pins_name(edit.replacement, item) { item.name = stored.name.clone() }
         if !edit.value && !edit.replacement {
             item.value = stored.value.clone()
             item.redacted = stored.redacted

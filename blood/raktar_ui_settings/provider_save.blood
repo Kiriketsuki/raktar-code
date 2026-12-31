@@ -111,7 +111,7 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
         } else if at is .Some(j) && agent.lists.variables[j].redacted && row.origin != .Replacement {
             item = agent.lists.variables[j].clone()
         } else if row.dirty || has_field_tickets(row.failed_fields) {
-            let named = row.name_changed || (row.origin == .Replacement && !item.value.is_empty())
+            let named = row.name_changed || pins_name(row.origin == .Replacement, item)
             if typing && !named && at is .Some(j) { item.name = agent.lists.variables[j].name.clone() }
             save.variables.edited.push(row.id)
         }

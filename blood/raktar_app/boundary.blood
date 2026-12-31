@@ -47,6 +47,7 @@ priv fn display_route(route: raktar_device.StoredRoute, active: bool, refused: b
 
 priv struct DisplayProfile {
     agent: raktar_ui_settings.Agent,
+    rejected: bool = false,
     bindings: Vec<raktar_view.ShortcutEdit> = [],
     binding_problems: Vec<str> = [],
     choices: raktar_ui_composer.Profile,
@@ -58,6 +59,7 @@ priv fn display_profile(id: str, source: Option<raktar_client.Environment>) -> O
     let .Some(profile) = source else { return .None }
     let config = profile.local_agent_settings
     let view = DisplayProfile {
+        rejected: profile.server_settings.problem.is_some(),
         agent: .{ provider_id: config.provider_id.clone(), executable: config.executable.clone(),
             enabled: config.enabled, display_name: config.display_name.clone() ?? "" },
         choices: .{ environment_id: id.clone() },

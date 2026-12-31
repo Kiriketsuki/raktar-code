@@ -37,6 +37,7 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
 priv fn settings_server(data: Snapshot, catalog: raktar_view.Catalog) -> raktar_ui_settings.Server {
     let server = raktar_ui_settings.Server { catalog: catalog.clone(), agent: .{ provider_id: "local" } }
     let .Some(profile) = data.profile else { return server }
+    server.rejected = profile.rejected
     server.agent = profile.agent.clone()
     server.bindings = profile.bindings.clone()
     server.binding_problems = profile.binding_problems.clone()
@@ -62,7 +63,13 @@ priv fn observe(mut app: Desktop, data: Snapshot) {
     } else { app.page.catalogs.len() }
     if index < app.page.catalogs.len() { app.page.catalogs[index] = catalog.clone() }
     else { app.page.catalogs.push(catalog.clone()) }
-    if index < app.servers.len() { app.servers[index] = server.clone() }
+    if index < app.servers.len() {
+        // A connection change alone says nothing about the settings file.
+        if data.profile.is_none() && app.servers[index].catalog.environment.environment_id == id {
+            server.rejected = app.servers[index].rejected
+        }
+        app.servers[index] = server.clone()
+    }
     else { app.servers.push(server.clone()) }
     app.settings.observe(app.servers)
     if data.machine.local {

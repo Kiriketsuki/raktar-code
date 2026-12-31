@@ -49,9 +49,11 @@ priv fn open_book(mut pool: Clients, id: str) -> raktar_device.DraftBook
         let known = newest(pool.owners, item.draft_id)
         remember_draft(mut pool, owner)
         if known is .Some(old) && old.environment != id {
-            let keep = if later(owner, old) { id.clone() } else { old.environment.clone() }
-            if (try remove_copies(mut pool, item.draft_id, keep)).is_err() { pool.cleanup_failed = true }
-            if keep != id { continue }
+            if !later(owner, old) {
+                if (try remove_copies(mut pool, item.draft_id, old.environment)).is_err() { pool.cleanup_failed = true }
+                continue
+            }
+            if (try remove_copies(mut pool, item.draft_id, id)).is_err() { pool.cleanup_failed = true }
         }
         drafts.push(item.clone())
     }

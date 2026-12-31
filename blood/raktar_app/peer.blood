@@ -50,9 +50,10 @@ priv fn process_peer(mut peer: Peer, store: raktar_device.DeviceStore, pulse: Pu
     collect_change(mut peer, store, mut batch)
     if batch.removed.contains(peer.link.id) { return }
     let now = raktar_client.current_time()
+    let wall = wall_ms()
     remember_activity(mut peer.link, pulse)
     let _ = peer.client.access().try_with_mutex { mut driver =>
-        step_link(mut peer.link, mut driver.supervisor, pulse, mut batch, now)
+        step_link(mut peer.link, mut driver.supervisor, pulse, mut batch, now, wall)
     }
     if (try peer.client.pump()).is_err() { batch.errors.push("The environment client stopped.") }
 }
@@ -63,7 +64,7 @@ priv fn remember_activity(mut link: Link, pulse: Pulse) {
 }
 
 priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: Pulse,
-    mut batch: Batch, now: raktar_client.Time) {
+    mut batch: Batch, now: raktar_client.Time, wall: i64) {
     if link.resume {
         client.network_changed()
         link.resume = false
@@ -89,7 +90,7 @@ priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
     if link.previous == .Some(mark.clone()) && same_profile(link.profile, client.streams.environment) { return }
     if !link.local { link.routes = client.current_routes() }
     link.profile = client.streams.environment.clone()
-    batch.catalog.push(snapshot(link, client, mark))
+    batch.catalog.push(snapshot(link, client, mark, now.ms, wall))
     link.previous = .Some(move mark)
 }
 

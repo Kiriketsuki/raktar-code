@@ -147,7 +147,7 @@ priv fn access_result(intent: raktar_view.ViewIntent, result: Answer, now: i64) 
             } else { [] }
             let record = raktar_view.InvitationRecord {
                 id: invite.invitation_id.clone(), label: invite.label.clone() ?? "", scopes: granted,
-                created_at: now, expires_at: invite.expires_at,
+                created_at: now, expires_at: access_ms(invite.expires_at),
             }
             .Created { record, code: invite.invitation_code.clone() }
         },

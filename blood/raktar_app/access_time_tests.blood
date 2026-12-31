@@ -1,0 +1,76 @@
+namespace raktar_app
+
+priv const INVITE_SECONDS: i64 = 1_750_000_000
+priv const INVITE_NOW: i64 = 1_750_000_000_325
+priv const INVITE_END: i64 = 1_750_000_300_000
+
+priv fn timed_access() -> raktar_ui_access.AccessStream {
+    let link = Link { id: "local", local: true, access: true }
+    let data = test_access_records()
+    data.invitations.push(.{ invitation_id: "new", scopes: [], created_at: INVITE_SECONDS,
+        expires_at: INVITE_SECONDS + 300 })
+    data.sessions[0].issued_at = INVITE_SECONDS - 10
+    data.sessions[0].last_connected_at = .Some(INVITE_SECONDS - 1)
+    data.sessions[0].expires_at = INVITE_SECONDS + 600
+    sync_handles(mut link, "host-id", .Live, .Some(data.clone()))
+    access_snapshot(link, .Live, .Some(move data))
+}
+
+test "Access compares all streamed invitation and session times in wall milliseconds" {
+    let stream = timed_access()
+    assert stream.invitations[0].created_at == 1_750_000_000_000
+    assert stream.invitations[0].expires_at == INVITE_END
+    assert stream.sessions[0].record.issued_at == 1_749_999_990_000
+    assert stream.sessions[0].record.last_connected == .Some(1_749_999_999_000)
+    assert stream.sessions[0].expires_at == 1_750_000_600_000
+    assert stream.sessions[1].record.last_connected.is_none()
+}
+
+test "a new invitation keeps its code across the stream update until the five minute expiry" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        let app = fixture()
+        app.now = INVITE_NOW
+        app.page.catalogs[0].environment.scopes = .Some(["state-read", "sessions-read", "sessions-manage"])
+        apply_server(mut app, ServerFrame { network: true, running: .Some(.Network) })
+        app.access_data.stream = .{ loaded: true, environment_id: "local" }
+        open_access_page(mut scene, mut app, .Access)
+        let create = app.access.id(access_root(), .Create)
+        input(mut scene, mut app, .Activate { id: create })
+        let submit = app.access.id(access_root(), .Submit)
+        input(mut scene, mut app, .Activate { id: submit })
+        let pending: Option<raktar_shell.EventKey> = .None
+        for job in app.pending {
+            if job.intent is .Access { action: .CreateInvitation { .. }, .. } { pending = .Some(job.key) }
+        }
+        let .Some(request) = pending else {
+            assert false
+            return
+        }
+        assert complete(mut app, request, .Invitation(.{ invitation_id: "new",
+            invitation_code: "ABCD2345EFGH", expires_at: INVITE_SECONDS + 300 }))
+        paint(mut scene, mut app)
+        let copy = app.access.id(access_root(), .CopyCode("new"))
+        assert scene.control(copy).is_some()
+        app.access_data.stream = timed_access()
+        app.now = INVITE_END - 1
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert scene.control(copy).is_some()
+        app.now = INVITE_END
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert scene.control(copy).is_none()
+    }
+}
+
+test "Access adds the monotonic retry duration to the device wall clock exactly once" {
+    let machine = raktar_view.Environment { environment_id: "away", display_name: "Away", connection: .Reconnecting, failed_attempts: 2 }
+    let failure = connection_failure(.Timeout, 1_001, INVITE_NOW)
+    assert failure.retry_at == .Some(INVITE_NOW + 1_001)
+    assert raktar_view.failure_details(machine, failure, INVITE_NOW).retry_seconds == .Some(2)
+    assert raktar_view.failure_details(machine, failure, INVITE_NOW + 1).retry_seconds == .Some(1)
+    assert raktar_view.failure_details(machine, failure, INVITE_NOW + 1_001).retry_seconds.is_none()
+    assert connection_failure(.Revoked, 0, INVITE_NOW).retry_at.is_none()
+}

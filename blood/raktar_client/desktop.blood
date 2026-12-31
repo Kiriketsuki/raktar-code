@@ -9,6 +9,11 @@ pub fn Supervisor.failed_attempts(client: Supervisor) -> u64 {
     if client.state == .Reconnecting { client.backoff.failures } else { 0 }
 }
 
+pub fn Supervisor.retry_after_ms(client: Supervisor, now_ms: u64) -> u64 {
+    if client.state != .Reconnecting || client.stage != .Waiting { return 0 }
+    client.start_at.saturating_sub(now_ms)
+}
+
 pub fn Supervisor.current_routes(client: Supervisor) -> Vec<raktar_device.StoredRoute> {
     if client.entry is .Some(entry) { entry.routes.clone() } else { [] }
 }

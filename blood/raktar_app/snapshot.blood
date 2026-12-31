@@ -78,7 +78,7 @@ priv fn same_profile(before: Option<raktar_client.Environment>, after: Option<ra
         std.json.encode(a.reported_addresses) == std.json.encode(b.reported_addresses)
 }
 
-priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp) -> Snapshot {
+priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp, ms: u64, wall: i64) -> Snapshot {
     let machine = raktar_view.Environment {
         environment_id: link.id.clone(), local: link.local, pinned: link.pinned, scopes: mark.scopes.clone(),
         display_name: link.name.clone(), failed_attempts: mark.failed_attempts,
@@ -96,7 +96,9 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp) -> S
         live: mark.catalog.phase == .Live && mark.state == .Connected,
         thread: link.thread.clone(), phase: mark.page.phase, generation: mark.page.generation, epoch: link.epoch,
     }
-    if mark.reason is .Some(reason) { result.failure = .Some(.{ reason: failure_reason(reason) }) }
+    if mark.reason is .Some(reason) {
+        result.failure = .Some(connection_failure(reason, client.retry_after_ms(ms), wall))
+    }
     if !link.thread.is_empty() && client.streams.thread(link.thread) is .Some(page) {
         result.page = .Some(.{
             projection: page.projection.clone(), cursor: page.cursor.sequence,
@@ -121,6 +123,12 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp) -> S
     result
 }
 
+priv fn connection_failure(reason: raktar_client.Failure, remaining: u64, wall: i64) -> raktar_view.ConnectionFailure {
+    let result = raktar_view.ConnectionFailure { reason: failure_reason(reason) }
+    if remaining > 0 { result.retry_at = .Some(wall.saturating_add(remaining.to_i64())) }
+    result
+}
+
 priv fn failure_reason(reason: raktar_client.Failure) -> raktar_view.FailureReason {
     match reason {
         .Network => .Network, .Timeout => .TimeLimit, .Break => .ConnectionBreak, .NoAnswer => .NoAnswer,
@@ -129,6 +137,11 @@ priv fn failure_reason(reason: raktar_client.Failure) -> raktar_view.FailureReas
         .Mismatch => .WrongEnvironment, .Version => .Incompatible, .MissingScope => .MissingScope, _ => .Unknown,
     }
 }
+
+// Access records use Unix seconds. The desktop clock and provider records use Unix milliseconds.
+priv const MS_PER_SECOND: i64 = 1_000
+
+priv fn access_ms(seconds: i64) -> i64 { seconds.saturating_mul(MS_PER_SECOND) }
 
 priv fn access_snapshot(link: Link, phase: raktar_client.StreamPhase,
     data: Option<raktar_client.Access>) -> raktar_ui_access.AccessStream {
@@ -139,7 +152,8 @@ priv fn access_snapshot(link: Link, phase: raktar_client.StreamPhase,
     stream.revision = access.revision
     for invitation in access.invitations {
         stream.invitations.push(.{
-            id: invitation.invitation_id.clone(), created_at: invitation.created_at, expires_at: invitation.expires_at,
+            id: invitation.invitation_id.clone(), created_at: access_ms(invitation.created_at),
+            expires_at: access_ms(invitation.expires_at),
             label: invitation.label.clone() ?? "", scopes: raktar_client.scope_names(invitation.scopes),
         })
     }
@@ -147,16 +161,17 @@ priv fn access_snapshot(link: Link, phase: raktar_client.StreamPhase,
         let session = access.sessions[i]
         if i >= link.handles.len() || link.handles[i].id != session.access_session_id { continue }
         let record = raktar_view.SessionRecord {
-            id: link.handles[i].row.clone(), issued_at: session.issued_at, label: session.label.clone() ?? "",
+            id: link.handles[i].row.clone(), issued_at: access_ms(session.issued_at), label: session.label.clone() ?? "",
             kind: if session.kind == .LocalDesktop { "local desktop session" } else { "remote session" },
             os: session.operating_system.clone() ?? "", ip: session.ip_address.clone(), current: session.current,
-            connected: session.connected, last_connected: session.last_connected_at, scopes: raktar_client.scope_names(session.scopes),
+            connected: session.connected, scopes: raktar_client.scope_names(session.scopes),
         }
+        if session.last_connected_at is .Some(time) { record.last_connected = .Some(access_ms(time)) }
         let device = match session.device_kind {
             .Some(.Desktop) => "Desktop", .Some(.Mobile) => "Mobile", .Some(.Tablet) => "Tablet",
             .Some(.Bot) => "Bot", _ => "",
         }
-        stream.sessions.push(.{ record, device, expires_at: session.expires_at })
+        stream.sessions.push(.{ record, device, expires_at: access_ms(session.expires_at) })
     }
     stream
 }

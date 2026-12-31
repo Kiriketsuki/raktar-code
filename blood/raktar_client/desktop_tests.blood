@@ -158,3 +158,15 @@ test "a session refresh cannot replace readiness after the local server ends" {
         assert first.request.url.starts_with("http://127.0.0.1:8124/")
     }
 }
+
+test "desktop retry time uses only the unexpired monotonic delay" {
+    let client = Supervisor.remote(device(), routes()?)?
+    assert client.retry_after_ms(10) == 0
+    stop_attempt(mut client, .Timeout, Time { ms: 200, seconds: 1_750_000_000 })
+    assert client.retry_after_ms(200) == 1_000
+    assert client.retry_after_ms(201) == 999
+    assert client.retry_after_ms(1_200) == 0
+    assert client.retry_after_ms(1_201) == 0
+    client.network_changed()
+    assert client.retry_after_ms(500) == 0
+}

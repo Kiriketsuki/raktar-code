@@ -38,8 +38,7 @@ test "a live permission reversal blocks the message when the catalog retries in 
             defer home.close_quiet()
             let desk = waiting_desk(.{ directory: home.path().clone() })?
             let updates = permission_updates(desk, match_last)?
-            let now = desk_time(desk)
-            desk.peer.accept_during_retry(updates, now, match_last)?
+            desk.peer.accept_during_retry(updates, match_last)?
             verify_blocked_send(mut desk)?
         }
     }
@@ -51,8 +50,7 @@ test "a repeated permission row remains a conflict when the catalog retries befo
         defer home.close_quiet()
         let desk = waiting_desk(.{ directory: home.path().clone() })?
         let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
-        let now = desk_time(desk)
-        desk.peer.accept_during_retry([active_change(rows.threads[0], 4)], now, false)?
+        desk.peer.accept_during_retry([active_change(rows.threads[0], 4)], false)?
         verify_blocked_send(mut desk)?
     }
 }
@@ -63,7 +61,7 @@ test "a cursor and a full catalog window alone do not cancel an approved message
         defer home.close_quiet()
         let desk = waiting_desk(.{ directory: home.path().clone() })?
         let now = desk_time(desk)
-        desk.peer.accept_during_retry([r#"{"cursor":4}"#], now, false)?
+        desk.peer.accept_during_retry([r#"{"cursor":4}"#], false)?
         traffic_turn(mut desk)?
         turn(mut desk)
         let (id, sent) = desk.peer.receive_message(now)?

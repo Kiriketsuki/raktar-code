@@ -36,11 +36,11 @@ priv fn stop_service(move service: Option<Hosted>) -> bool {
 }
 
 priv fn serve(mut task: Background, mut link: Link, pulse: Pulse, mut batch: Batch)
-    needs { std.sys.Fs, std.sys.Process } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let .Some(hosted) = std.mem.replace(mut task.service, .None) else { return }
     receive_commands(mut hosted.control, pulse)
     if !pulse.draining {
-        let frame = match try poll_server(mut hosted.control, mut hosted.worker, mut link) {
+        let frame: Option<ServerFrame> = match try poll_server(mut hosted.control, mut hosted.worker, mut link) {
             .Ok(update) => update,
             .Err(error) => .Some(ServerFrame { error: .Some(error) }),
         }
@@ -80,7 +80,7 @@ priv fn next_request(mut control: Control, mut link: Link) -> raktar_shell.Serve
 }
 
 priv fn poll_server(mut control: Control, mut worker: raktar_shell.ServerWorker, mut link: Link)
-    -> Option<ServerFrame> fails { raktar_shell.ShellError } {
+    -> Option<ServerFrame> needs { std.sys.Clock } fails { raktar_shell.ShellError } {
     let wanted = control.pending
     let frame: Option<ServerFrame> = .None
     let replies = worker.drain(|key| wanted == .Some(key), 1)
@@ -118,25 +118,43 @@ priv fn server_failure(control: Control, error: raktar_shell.ShellError) -> Serv
     ServerFrame { error: .Some(error) }
 }
 
-priv fn server_frame(mut control: Control, mut link: Link, move result: raktar_shell.ServerUpdate) -> ServerFrame {
-    let frame = ServerFrame { event: result.event, progress: result.progress, notice: result.notice.clone() }
+priv fn shell_status(mut control: Control, mut link: Link, event: raktar_shell.ShellEvent,
+    running: raktar_view.ExposureMode) -> ServerFrame {
+    let frame = ServerFrame { event }
     if control.request is .Save(bounds) {
         frame.written = .Some(bounds)
         if control.placement == .Some(bounds) { control.placement = .None }
     }
     if control.request is .Select { .. } { frame.selected = .Some((control.selected, .None)) }
-    if result.event is .Ended { .. } | .SendStop | .Stopped | .Relaunch {
+    if event is .Ended { .. } | .SendStop | .Stopped | .Relaunch {
         control.ready = false
         link.ended = true
         link.login = .None
         link.refresh = false
         link.refreshing = false
     }
-    if result.event is .Ready { .. } {
+    if event is .Ready { .. } {
         control.ready = true
         frame.network = control.network
-        frame.running = if result.binding.running is .Network { .Some(.Network) } else { .Some(.Loopback) }
-        control.discover = control.network && result.binding.running is .Network
+        frame.running = .Some(running)
+        control.discover = control.network && running == .Network
+    }
+    frame
+}
+
+priv fn add_address(mut visible: Vec<raktar_view.ReachableAddress>, input: str, kind: raktar_view.AddressKind) {
+    if (try raktar_device.normalize_address(input)) is .Ok(address) { visible.push(.{ address: address.clone(), kind }) }
+}
+
+priv fn server_frame(mut control: Control, mut link: Link, move result: raktar_shell.ServerUpdate)
+    -> ServerFrame needs { std.sys.Clock } {
+    let running: raktar_view.ExposureMode = if result.binding.running is .Network { .Network } else { .Loopback }
+    let frame = shell_status(mut control, mut link, result.event, running)
+    frame.notice = result.notice.clone()
+    let progress = result.progress
+    if progress.active {
+        frame.progress = .Some(.{ step: progress.number, total: progress.total, long_step: progress.long_step,
+            elapsed_ms: progress.elapsed_ms(std.sys.Clock.now()) })
     }
     if result.session.is_some() {
         link.login = std.mem.replace(mut result.session, .None)
@@ -145,11 +163,10 @@ priv fn server_frame(mut control: Control, mut link: Link, move result: raktar_s
     if control.request is .Discover {
         let visible: Vec<raktar_view.ReachableAddress> = []
         for row in result.addresses {
-            let .Ok(address) = try raktar_device.normalize_address(row.address) else { continue }
             let kind: raktar_view.AddressKind = match row.class {
                 .Loopback => .Loopback, .LocalNetwork => .LocalNetwork, .Tailnet => .Tailnet,
             }
-            visible.push(.{ address, kind })
+            add_address(mut visible, row.address, kind)
         }
         frame.addresses = .Some(move visible)
     }

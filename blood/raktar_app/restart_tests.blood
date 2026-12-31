@@ -7,11 +7,7 @@ test "a loopback fallback shows the running mode and accepts Network again" {
         defer scene.close()
         let control = Control { network: true, serial: 1 }
         let link = Link { id: "local", local: true }
-        let frame = server_frame(mut control, mut link, .{
-            event: .Ready { version: 1 }, progress: .{}, notice: .None,
-            binding: .{ saved: .Network, running: .Loopback, host: "127.0.0.1" },
-            port: 28173, session: .None, addresses: [],
-        })
+        let frame = shell_status(mut control, mut link, .Ready { version: 1 }, .Loopback)
         let generation = app.connection
         apply_batch(mut app, Batch { server: .Some(frame) }, generation)
         assert control.ready && !control.discover
@@ -30,14 +26,10 @@ test "Network mode shows checked origins and can return to loopback" {
         let control = Control { network: true, ready: true, serial: 1, request: .Discover }
         let link = Link { id: "local", local: true }
         apply_server(mut app, ServerFrame { network: true, running: .Some(.Network) })
-        let frame = server_frame(mut control, mut link, .{
-            event: .None, progress: .{}, notice: .None, port: 28173, session: .None,
-            binding: .{ saved: .Network, running: .Network, host: "127.0.0.1" },
-            addresses: [
-                .{ address: "http://192.168.0.2:28173", class: .LocalNetwork },
-                .{ address: "http://name@192.168.0.2:28173", class: .LocalNetwork },
-            ],
-        })
+        let visible: Vec<raktar_view.ReachableAddress> = []
+        add_address(mut visible, "http://192.168.0.2:28173", .LocalNetwork)
+        add_address(mut visible, "http://name@192.168.0.2:28173", .LocalNetwork)
+        let frame = ServerFrame { addresses: .Some(move visible) }
         apply_server(mut app, frame)
         assert app.access_data.exposure.addresses.len() == 1
         open_access_page(mut scene, mut app, .Access)
@@ -108,9 +100,7 @@ test "a confirmed mode change saves first and relaunches only after the server s
             [.{ name: "eth0", ipv4: [.{ address: "192.168.0.2" }] }], consent, config.policy)?
         assert store.load_exposure()? is .Network
         control.request = request
-        let frame = server_frame(mut control, mut link, .{
-            event: .SendStop, progress: .{}, notice: .None, binding, port: 28173, session: .None, addresses: [],
-        })
+        let frame = shell_status(mut control, mut link, .SendStop, .Loopback)
         apply_server(mut app, frame)
         paint(mut scene, mut app)
         assert app.access.restarting() && !app.closing && !app.restart

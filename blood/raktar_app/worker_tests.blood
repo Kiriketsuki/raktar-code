@@ -32,11 +32,7 @@ test "a busy client keeps a local process exit and a resume until its next turn"
     let change = Pulse { thread: .None, access: "", resume: true }
     let idle = Pulse { thread: .None, access: "" }
     let control = Control {}
-    let _ = server_frame(mut control, mut local, .{
-        event: .Ended { retry_ms: 500, notify: false }, progress: .{}, notice: .None,
-        binding: .{ saved: .Loopback, running: .Loopback, host: "127.0.0.1" }, port: 28173,
-        session: .None, addresses: [],
-    })
+    let _ = shell_status(mut control, mut local, .Ended { retry_ms: 500, notify: false }, .Loopback)
     remember_activity(mut local, change)
     remember_activity(mut remote, change)
     remember_activity(mut local, idle)

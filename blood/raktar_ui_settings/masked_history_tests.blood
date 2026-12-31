@@ -1,0 +1,186 @@
+namespace raktar_ui_settings
+
+priv fn submitted_mask(mut scene: ui.Scene<SettingsEvent>, stored: bool) -> Fixture {
+    let local = if stored { with_first() } else { unlocked_first() }
+    let app = provider_fixture(mut scene, move local)
+    submit_field(mut scene, mut app, "value-0", "xy")
+    private_first_request(app, 0, "xy")
+    focus(mut scene, mut app, "value-0")
+    select_mask(mut scene, mut app)
+    press(mut scene, mut app, .Backspace)
+    assert field_changed(app.screen.form) && app.screen.form.text.value.is_empty()
+    app
+}
+
+priv fn check_reset_history(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, text: str, redo: bool) {
+    for direction in [redo, !redo, redo] {
+        mask_history(mut scene, mut app, direction)
+        assert app.screen.form.text.value == text && app.sent.len() == 1
+        assert !speaks(scene, app, "value-0", "xy")
+        assert app.screen.pending.is_empty() && !waiting_save(app)
+    }
+}
+
+priv fn accept_during_clear(stored: bool, how: MaskedExit) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = submitted_mask(mut scene, stored)
+    let id = app.screen.form.variables[0].id
+    finish(mut scene, mut app, 0, .Saved)
+    check_reset_history(mut scene, mut app, "", false)
+    assert field_changed(app.screen.form) && !can_relabel(app.screen.form, 0)
+    assert display_field(app.screen, .Value(0)).value.is_empty()
+    assert speaks(scene, app, "sensitive-0", "dimmed")
+    leave_masked_input(mut scene, mut app, how)
+    check_editor_clear(mut scene, mut app, id, 1)
+}
+
+test "acceptance before Undo preserves the active clear and locks the stored controls" {
+    for stored in [false, true] {
+        for how in editor_exits() { accept_during_clear(stored, how) }
+    }
+}
+
+priv fn accept_restored_mask(stored: bool, undo: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = submitted_mask(mut scene, stored)
+    if undo { mask_history(mut scene, mut app, false) }
+    else { deliver(mut scene, mut app, .Commit { text: "xy" }) }
+    assert app.screen.form.text.value == "xy" && !field_changed(app.screen.form)
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.screen.form.text.value.is_empty() && !can_relabel(app.screen.form, 0)
+    assert app.screen.form.variables[0].replacement.text.is_empty()
+    assert display_field(app.screen, .Value(0)).value == "••••••"
+    check_reset_history(mut scene, mut app, "", true)
+    assert !field_changed(app.screen.form) && !can_relabel(app.screen.form, 0)
+    assert speaks(scene, app, "value-0", "Stored") && speaks(scene, app, "sensitive-0", "dimmed")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && app.screen.pending.is_empty()
+    let at = next_enable(mut scene, mut app)
+    check_first_choice(app, at, "FIRST", "", true, true)
+    finish(mut scene, mut app, at, .Saved)
+}
+
+test "acceptance after Undo returns to a stored mark and Redo cannot submit an old clear" {
+    for stored in [false, true] { accept_restored_mask(stored, true) }
+}
+
+test "acceptance after retyping the submitted value drops history without another save" {
+    for stored in [false, true] { accept_restored_mask(stored, false) }
+}
+
+priv fn accept_newer_mask(stored: bool, clear: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = submitted_mask(mut scene, stored)
+    if !clear { mask_history(mut scene, mut app, false) }
+    edit(mut scene, mut app, "value-0", "abc")
+    press(mut scene, mut app, .Char { ch: 'd' })
+    mask_history(mut scene, mut app, false)
+    assert app.screen.form.text.value == "abc"
+    finish(mut scene, mut app, 0, .Saved)
+    assert scene.focused() == id_of(app, "value-0")
+    check_reset_history(mut scene, mut app, "abc", false)
+    assert display_field(app.screen, .Value(0)).value == "•••" && field_changed(app.screen.form)
+    press(mut scene, mut app, .Enter)
+    private_first_request(app, 1, "abc")
+    finish(mut scene, mut app, 1, .Saved)
+    assert !can_relabel(app.screen.form, 0) && app.screen.pending.is_empty()
+}
+
+test "acceptance drops both histories but keeps newer masked text through its own save" {
+    for stored in [false, true] {
+        for clear in [false, true] { accept_newer_mask(stored, clear) }
+    }
+}
+
+test "Undo and Redo can cross a clear until its earlier submission succeeds" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = submitted_mask(mut scene, true)
+    for _ in 0..2 {
+        mask_history(mut scene, mut app, false)
+        assert app.screen.form.text.value == "xy" && !field_changed(app.screen.form)
+        assert display_field(app.screen, .Value(0)).value == "••"
+        mask_history(mut scene, mut app, true)
+        assert app.screen.form.text.value.is_empty() && field_changed(app.screen.form)
+    }
+    mask_history(mut scene, mut app, false)
+    finish(mut scene, mut app, 0, .Saved)
+    check_reset_history(mut scene, mut app, "", true)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+}
+
+test "an unrelated reply preserves local Undo and Redo until the matching save succeeds" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, .Queued, "xy")
+    press(mut scene, mut app, .End)
+    press(mut scene, mut app, .Backspace)
+    finish(mut scene, mut app, 0, .Saved)
+    private_first_request(app, 1, "xy")
+    mask_history(mut scene, mut app, false)
+    assert app.screen.form.text.value == "xy" && !field_changed(app.screen.form)
+    mask_history(mut scene, mut app, true)
+    assert app.screen.form.text.value == "x" && field_changed(app.screen.form)
+    finish(mut scene, mut app, 1, .Saved)
+    mask_history(mut scene, mut app, false)
+    assert app.screen.form.text.value == "x"
+    press(mut scene, mut app, .Enter)
+    private_first_request(app, 2, "x")
+    finish(mut scene, mut app, 2, .Saved)
+}
+
+@derive(Copy)
+priv enum FreshMask { Type, Commit, Paste }
+
+priv fn replace_restored_mask(kind: FreshMask, undo: bool, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = submitted_mask(mut scene, true)
+    mask_history(mut scene, mut app, false)
+    assert app.screen.form.text.value == "xy" && !field_changed(app.screen.form)
+    select_mask(mut scene, mut app)
+    match kind {
+        .Type => press(mut scene, mut app, .Char { ch: 'z' }),
+        .Commit => deliver(mut scene, mut app, .Commit { text: "z", composed: true }),
+        .Paste => {
+            scene.clipboard = "z"
+            press(mut scene, mut app, .Char { ch: 'v' }, ui.Mods { cmd: true })
+        },
+    }
+    assert app.screen.form.text.value == "z" && field_changed(app.screen.form)
+    if undo {
+        mask_history(mut scene, mut app, false)
+        assert app.screen.form.text.value.is_empty() && !field_changed(app.screen.form)
+        mask_history(mut scene, mut app, true)
+        assert app.screen.form.text.value == "z" && field_changed(app.screen.form)
+    }
+    select_mask(mut scene, mut app)
+    press(mut scene, mut app, .Backspace)
+    assert !field_changed(app.screen.form) && !can_relabel(app.screen.form, 0)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && !waiting_save(app)
+    resolve_first_choice(mut scene, mut app, 0, saved)
+    assert app.sent.len() == 1 && !waiting_save(app) && !can_relabel(app.screen.form, 0)
+    let at = next_enable(mut scene, mut app)
+    check_first_choice(app, at, "FIRST", "", true, true)
+    finish(mut scene, mut app, at, .Saved)
+}
+
+test "fresh typing over a restored selection starts empty history and erasure keeps the earlier save" {
+    for saved in [false, true] {
+        for undo in [false, true] { replace_restored_mask(.Type, undo, saved) }
+    }
+}
+
+test "a commit or paste over a restored selection keeps the original reference after erasure" {
+    for saved in [false, true] {
+        for undo in [false, true] {
+            replace_restored_mask(.Commit, undo, saved)
+            replace_restored_mask(.Paste, undo, saved)
+        }
+    }
+}

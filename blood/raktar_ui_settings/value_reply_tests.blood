@@ -112,3 +112,45 @@ test "a clear behind Enable deletes a stored reference and leaves the row unlock
 test "a second committed value can be cleared while the first private request owns the comparison" {
     clear_commit_orders(false)
 }
+
+priv fn change_during_clear(saved: bool, rename: bool, close: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, with_first())
+    let id = app.screen.form.variables[0].id
+    activate(mut scene, mut app, "enabled")
+    submit_field(mut scene, mut app, "value-0", "next-private")
+    submit_field(mut scene, mut app, "value-0", "")
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && app.screen.pending.len() == 1
+    check_first_choice(app, 1, "FIRST", "", true)
+    if rename { submit_field(mut scene, mut app, "name-0", "IRIS") }
+    else { set_maple_flag(mut scene, mut app, 0) }
+    if close { press(mut scene, mut app, .Escape) }
+    let at = if close { 3u64 } else { 2u64 }
+    assert app.sent.len() == at && waiting_save(app)
+    resolve_first_choice(mut scene, mut app, 1, saved)
+    let name = if rename { "IRIS" } else { "FIRST" }
+    assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+    check_single_name(app, at, name)
+    check_first_choice(app, at, name, "", rename)
+    finish(mut scene, mut app, at, .Saved)
+    if close { back_to_local(mut scene, mut app, .Window) }
+    assert app.screen.form.variables.len() == 1 && app.screen.form.variables[0].id == id
+    assert speaks(scene, app, "name-0", name) && app.screen.variable_sensitive(0) == rename
+    assert can_relabel(app.screen.form, 0) && !speaks(scene, app, "value-0", "Stored")
+    assert display_field(app.screen, .Value(0)).value.is_empty() && app.screen.pending.is_empty()
+    let later = next_enable(mut scene, mut app)
+    check_single_name(app, later, name)
+    check_first_choice(app, later, name, "", rename)
+    finish(mut scene, mut app, later, .Saved)
+}
+
+test "a new name or switch during an explicit clear carries that clear through either reply" {
+    for saved in [true, false] {
+        for close in [true, false] {
+            change_during_clear(saved, true, close)
+            change_during_clear(saved, false, close)
+        }
+    }
+}

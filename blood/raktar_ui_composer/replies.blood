@@ -1,12 +1,21 @@
 namespace raktar_ui_composer
 
 // Length prefixes keep the key unambiguous when an identifier contains the separator.
-priv fn message_notice_id(key: raktar_view.ThreadKey, message: str) -> str {
-    let machine = key.environment_id
+priv fn message_scope(machine: str) -> str {
+    let size = machine.len()
+    "message-$size-$machine"
+}
+
+pub fn message_notice_id(key: raktar_view.ThreadKey, message: str) -> str {
+    let scope = message_scope(key.environment_id)
     let thread_id = key.thread_id
-    let a = machine.len()
-    let b = thread_id.len()
-    "message-$a-$machine-$b-$thread_id-$message"
+    let size = thread_id.len()
+    "$scope-$size-$thread_id-$message"
+}
+
+pub fn message_notice_for(id: str, environment: str) -> bool {
+    let scope = message_scope(environment)
+    id.starts_with("$scope-")
 }
 
 priv fn reason_notice(id: str, message: str, copy: Option<str>) -> ComposerEffect {
@@ -180,6 +189,11 @@ priv fn repeat_command(mut state: Composer, src: ComposerSource, move item: Deli
         .Dispatch(command.clone())
     } else { return abort_send(mut state, item, UNCONFIRMED) }
     transmit(mut state, src, move item, move request)
+}
+
+// Shutdown can precede the next tick. Emit only removals that the composer already confirmed.
+pub fn Composer.take_cleanup(mut state: Composer) -> Vec<ComposerEffect> {
+    collect_cleanup(mut state)
 }
 
 pub fn Composer.tick(mut state: Composer, src: ComposerSource, client_clock: bool = false) -> Vec<ComposerEffect> {

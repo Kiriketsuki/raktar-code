@@ -126,13 +126,21 @@ pub fn Supervisor.take(mut client: Supervisor, ticket: u64) -> Option<Outcome> {
         remove_at(mut client.results, i)
         return .Some(result)
     }
-    // A pump can stop at an earlier failed job. Keep this conflict from draining before HTTP starts.
+    // The desktop drains live rows after collecting calls. A first send can be parked in any of these queues.
     if client.streams.observations.is_empty() && client.streams.catalog_batches.is_empty() { return .None }
-    for i in 0..client.jobs.len() {
-        let job = client.jobs[i]
-        if job.work != .Call(ticket) || job.sent || job.guard.is_none() { continue }
-        if (try check_send(client.streams, job.guard)) is .Err(reason) {
-            let _ = remove_job(mut client, i)
+    let ready = take_conflict(client.streams, mut client.jobs, ticket)
+    if ready.is_some() { return ready }
+    let renewing = take_conflict(client.streams, mut client.waiting, ticket)
+    if renewing.is_some() { return renewing }
+    take_conflict(client.streams, mut client.resend, ticket)
+}
+
+priv fn take_conflict(book: Streams, mut jobs: Vec<Job>, ticket: u64) -> Option<Outcome> {
+    for i in 0..jobs.len() {
+        let job = jobs[i]
+        if job.work != .Call(ticket) || job.guard.is_none() { continue }
+        if (try check_send(book, job.guard)) is .Err(reason) {
+            remove_at(mut jobs, i)
             return .Some(.Failed(Refusal { reason }))
         }
         break
@@ -327,6 +335,8 @@ priv fn ready_job(mut client: Supervisor, now: Time) -> Option<HttpJob>
     match try prepare_job(client, client.jobs[i], now) {
         .Ok(job) => {
             client.jobs[i].sent = true
+            // A retry resets sent but keeps the command ID so it can retrieve the original receipt.
+            client.jobs[i].guard = .None
             .Some(job)
         },
         .Err(reason) => {

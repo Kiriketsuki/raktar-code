@@ -14,6 +14,11 @@ priv struct Alerts {
 
 pub fn Settings.notices(s: Settings) -> Vec<raktar_view.Notice> { s.alerts.queue.visible() }
 
+// A persistent copy can wait below the three visible cards.
+pub fn Settings.unsent_notice_ids(s: Settings) -> Vec<str> {
+    [row.id.clone() for row in s.alerts.queue.notices if row.copy is .UnsentText(_)]
+}
+
 pub fn Settings.post_window_notice(mut s: Settings, move notice: raktar_view.Notice,
     tone: raktar_ui_base.Tone = .Neutral) {
     publish(mut s, move notice, tone)

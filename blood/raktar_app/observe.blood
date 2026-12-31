@@ -142,6 +142,7 @@ priv fn retired_job(item: Job, id: str) -> bool {
 }
 
 priv fn remove_environment(mut app: Desktop, id: str) {
+    withdraw_copies(mut app, |notice| raktar_ui_composer.message_notice_for(notice, id))
     discard_session(mut app, id)
     if app.page.catalogs.any({ row => row.environment.local && row.environment.environment_id == id }) {
         app.page.provider = raktar_ui_welcome.AgentStatus {}

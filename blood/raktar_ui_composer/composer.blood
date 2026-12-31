@@ -238,3 +238,9 @@ priv fn intent(value: raktar_view.ViewIntent) -> Vec<ComposerEffect> {
 priv fn problem(id: str, message: str) -> Vec<ComposerEffect> {
     intent(.Notify(raktar_view.Notice { id: id.clone(), message: message.clone() }))
 }
+
+// A command reply or a deletion event can arrive before the catalog removes the row.
+pub fn Composer.confirm_deletion(mut state: Composer, key: raktar_view.ThreadKey) -> Vec<ComposerEffect> {
+    remember_deletion(mut state, key, .Deleted)
+    collect_cleanup(mut state)
+}

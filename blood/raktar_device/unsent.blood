@@ -56,15 +56,23 @@ pub fn DeviceStore.save_unsent(store: DeviceStore, item: UnsentThreadText)
     write_book(store, item.environment_id, book)?
 }
 
-pub fn DeviceStore.prepare_send(store: DeviceStore, key: ThreadKey, message_id: str)
+// The editor can be ahead of its last save. Replace the composer and create the pending copy in one write.
+pub fn DeviceStore.prepare_send(store: DeviceStore, key: ThreadKey, message_id: str, latest: Option<str> = .None)
     needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
-    if !valid_id(message_id) { fail .InvalidRecord }
+    if !valid_id(key.thread_id) || !valid_id(message_id) || latest == .Some("") { fail .InvalidRecord }
     let lock = environment_lock(store.directory, key.environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
     let book = read_book(store, key.environment_id)?
-    let .Some(index) = text_index(book, key.thread_id, .None) else { fail .InvalidRecord }
-    if text_index(book, key.thread_id, .Some(message_id.clone())).is_some() { fail .InvalidRecord }
-    book.unsent[index].message_id = .Some(message_id.clone())
+    let id: Option<str> = .Some(message_id.clone())
+    if text_index(book, key.thread_id, id).is_some() { fail .InvalidRecord }
+    if text_index(book, key.thread_id, .None) is .Some(index) {
+        if latest is .Some(text) { book.unsent[index].text = text.clone() }
+        book.unsent[index].message_id = move id
+    } else {
+        let .Some(text) = latest else { fail .InvalidRecord }
+        book.unsent.push(.{ environment_id: key.environment_id.clone(), thread_id: key.thread_id.clone(),
+            text: text.clone(), message_id: move id })
+    }
     write_book(store, key.environment_id, book)?
 }
 

@@ -7,7 +7,6 @@ priv struct Work {
     environment: str,
     command_id: str,
     intent: raktar_view.ViewIntent,
-    clear: Option<raktar_view.ThreadText> = .None,
 }
 
 priv struct Pulse {
@@ -112,7 +111,7 @@ priv fn work_pulse(mut app: Desktop) -> Pulse {
     if !app.folder.ready { pulse.folder = app.folder.query.clone() }
     for job in app.outgoing {
         pulse.jobs.push(Work { key: job.key, environment: job.environment.clone(),
-            command_id: job.command_id.clone(), intent: job.intent.clone(), clear: job.clear.clone() })
+            command_id: job.command_id.clone(), intent: job.intent.clone() })
     }
     pulse
 }

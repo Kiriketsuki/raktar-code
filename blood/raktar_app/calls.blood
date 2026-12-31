@@ -53,6 +53,13 @@ priv struct CallTicket {
     access: bool,
     file: bool = false,
     reset: bool = false,
+    settings_save: bool = false,
+}
+
+priv fn saves_settings(intent: raktar_view.ViewIntent) -> bool {
+    let .Dispatch(command) = intent else { return false }
+    command.body is .SaveProviderConfig { .. } | .SaveServerSettings { .. } |
+        .SaveKeyboardBinding { .. } | .ResetKeyboardBinding { .. }
 }
 
 priv fn failed_call(request: CallTicket, reason: raktar_client.Failure, detail: Option<str>,
@@ -81,8 +88,9 @@ priv fn targets(peer: Peer, id: str) -> bool {
 
 priv fn queue_call(mut link: Link, store: raktar_device.DeviceStore, work: Work, mut batch: Batch)
     needs { raktar_ui_access.Crypto, std.sys.Fs } {
-    // The pending record is durable. Retire the previous composer value before the peer can accept the send.
-    if work.clear is .Some(item) && (try store.save_unsent(unsent(item, .None))).is_err() {
+    // A storage failure between turns must not send a message without its recovery record.
+    if work.intent is .Dispatch(command) && command.body is .SendMessage { thread_id, message_id, .. } &&
+        store.load_drafts(work.environment).send_text(thread_id, message_id).is_none() {
         batch.results.push(.{ key: work.key, result: refusal(.Storage, false) })
         return
     }
@@ -95,6 +103,7 @@ priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut 
         let request = CallTicket {
             key: work.key, ticket: 0, access: work.intent is .Access { .. }, file: work.intent is .ReadPanel(_),
             reset: work.intent is .Dispatch(cmd) && cmd.body is .ResetServerSettings,
+            settings_save: saves_settings(work.intent),
         }
         if work.intent is .RefreshThread(key) {
             let ok = resubscribe(mut link, mut client.streams, key.thread_id, now.ms)
@@ -125,6 +134,8 @@ priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut 
                 if request.reset && error.settings_repaired() {
                     link.repaired = true
                     .NoLongerRejected
+                } else if request.settings_save && error.settings_rejected() {
+                    .Failed("The server rejected the settings file (settings-file-rejected).")
                 } else { failed_call(request, error.reason, error.details.reason, error.resolved_path, link.local) }
             },
         }

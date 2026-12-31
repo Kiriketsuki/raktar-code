@@ -32,18 +32,12 @@ priv fn supersede(mut next: Job, mut old: Job) {
     }
 }
 
-// The composer pairs its first transmission with an empty text write. Replays have no such write.
-priv fn pair_clear(mut app: Desktop, change: raktar_view.ViewIntent) -> bool {
+// The pending record already replaced the composer. Do not schedule a second clear over a later edit.
+priv fn sent_clear(app: Desktop, change: raktar_view.ViewIntent) -> bool {
     let .Persist(.SaveThreadText(row)) = change else { return false }
     if !row.text.is_empty() { return false }
-    for job in mut app.outgoing {
-        if !(job.owner is .Composer(_)) || job.environment != row.key.environment_id { continue }
-        if job.intent is .Dispatch(cmd) && cmd.body is .SendMessage { thread_id, .. } && thread_id == row.key.thread_id {
-            job.clear = .Some(row.clone())
-            return true
-        }
-    }
-    false
+    app.outgoing.any({ job => job.owner is .Composer(_) && job.environment == row.key.environment_id &&
+        job.intent is .Dispatch(cmd) && cmd.body is .SendMessage { thread_id, .. } && thread_id == row.key.thread_id })
 }
 
 priv fn queue_edit(mut app: Desktop, mut job: Job) -> bool {
@@ -62,7 +56,7 @@ priv fn queue_edit(mut app: Desktop, mut job: Job) -> bool {
         supersede(mut job, mut old.job)
         break
     }
-    if delayed && pair_clear(mut app, job.intent) && job.removals.is_empty() { return true }
+    if delayed && job.removals.is_empty() && sent_clear(app, job.intent) { return true }
     if !delayed && ((backoff <= app.ticks && app.pending.len() < RESPONSE_LIMIT) || app.draining) { return false }
     let delay = if !delayed { 0u64 } else if target is .Sidebar { SIDEBAR_DELAY_NS } else { EDIT_DELAY_NS }
     let due = std.num.max(backoff, app.ticks.saturating_add(delay))
@@ -70,12 +64,30 @@ priv fn queue_edit(mut app: Desktop, mut job: Job) -> bool {
     true
 }
 
+// A typing deadline can expire in the same turn as the send. Let the atomic write settle first.
+priv fn preparing_send(app: Desktop, target: EditKey) -> bool {
+    let .Text(key) = target else { return false }
+    app.pending.any({ job => job.intent is .Persist(.SavePendingText { composer, .. }) && composer.key == key })
+}
+
+priv fn retire_saved_edit(mut app: Desktop, key: raktar_view.ThreadKey, request: u64) {
+    for i in 0..app.edits.len() {
+        if app.edits[i].target != .Text(key.clone()) || app.edits[i].job.key.request > request { continue }
+        let .Ok(edit) = try app.edits.swap_remove(i) else { return }
+        for id in edit.job.removals {
+            dispatch(mut app, .Persist(.RemovePendingText { key: key.clone(), message_id: id.clone() }))
+        }
+        return
+    }
+}
+
 // The bridge accepts one batch at a time. A later edit cannot race an in-flight write.
 priv fn stage_edits(mut app: Desktop) {
     let edits = std.mem.take(mut app.edits)
     let count = 0u64
     for item in move edits {
-        if count >= RESPONSE_LIMIT || (!app.draining && (item.due > app.ticks || app.pending.len() >= RESPONSE_LIMIT)) {
+        if count >= RESPONSE_LIMIT || preparing_send(app, item.target) ||
+            (!app.draining && (item.due > app.ticks || app.pending.len() >= RESPONSE_LIMIT)) {
             app.edits.push(move item)
             continue
         }
@@ -123,6 +135,11 @@ priv fn finish_edit(mut app: Desktop, job: Job, result: Answer) -> bool {
     if job.superseded {
         finish_replaced(mut app, target, job, result)
         return true
+    }
+    if job.intent is .Persist(.SavePendingText { composer, .. }) && job.owner is .Composer(_) {
+        // A failed preparation returns the text to normal draft saving. Never retry the command on its own.
+        if result is .Done { retire_saved_edit(mut app, composer.key, job.key.request) }
+        return false
     }
     let .Some(reason) = answer_error(result) else {
         if target is .Text(key) {

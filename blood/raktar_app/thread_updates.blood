@@ -5,6 +5,7 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
     if data.thread != key.thread_id || data.machine.environment_id != key.environment_id { return }
     if data.phase != .Live { app.recovery = .None }
     if data.phase == .Deleted {
+        confirmed_deletion(mut app, key)
         app.awaiting_catalog = .None
         let source = sidebar_source(app)
         if source.remote_removal(key, app.entries_ready) is .Some(intent) { dispatch(mut app, intent) }

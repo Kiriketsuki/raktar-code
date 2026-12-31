@@ -52,11 +52,30 @@ priv fn restart_arguments(restart: bool) -> Option<Vec<str>> {
     if restart { .Some([NETWORK_SLICE]) } else { .None }
 }
 
-priv fn finish_primary(code: u8, restart: bool) -> u8 needs { raktar_shell.ShellHost } {
-    if code != 0 { return code }
-    let .Some(arguments) = restart_arguments(restart) else { return code }
-    if (try raktar_shell.relaunch(arguments)).is_err() { return report_error("Could not restart the desktop.") }
-    code
+priv linear struct PrimaryExit {
+    code: u8,
+    arguments: Option<Vec<str>>,
+    pending: Option<raktar_shell.PendingLog>,
+}
+
+// Log writes are best effort. Only a failed launch or lock release prevents the restart.
+priv fn finish_primary(code: u8, restart: bool, move totals: Result<raktar_shell.LogTotals, raktar_shell.PendingLog>)
+    -> PrimaryExit {
+    let pending: Option<raktar_shell.PendingLog> = match move totals {
+        .Ok(_) => .None,
+        .Err(worker) => .Some(move worker),
+    }
+    PrimaryExit { code, arguments: restart_arguments(code == 0 && restart), pending: move pending }
+}
+
+priv fn leave_primary(move action: PrimaryExit) -> u8 needs { raktar_shell.ShellHost } {
+    let PrimaryExit { code, arguments, pending } = move action
+    let status = if arguments is .Some(args) && (try raktar_shell.relaunch(args)).is_err() {
+        report_error("Could not restart the desktop.")
+    } else { code }
+    let .Some(worker) = move pending else { return status }
+    worker.exit(status)
+    status
 }
 
 priv fn report_error(text: str) -> u8 needs { raktar_shell.ShellHost } {
@@ -84,14 +103,7 @@ priv fn run_primary(config: raktar_shell.ServerConfig, move primary: raktar_shel
     }
     let totals = log.close()
     if (try primary.close()).is_err() { code = LAUNCH_FAILURE }
-    match move totals {
-        .Ok(summary) => if summary.errors > 0 { LAUNCH_FAILURE } else { finish_primary(code, plan.restart) },
-        .Err(pending) => {
-            let result = finish_primary(code, plan.restart)
-            pending.exit(result)
-            result
-        },
-    }
+    leave_primary(finish_primary(code, plan.restart, move totals))
 }
 
 priv fn launch(config: raktar_shell.ServerConfig, mut primary: raktar_shell.Primary,

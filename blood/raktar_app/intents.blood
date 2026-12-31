@@ -32,7 +32,6 @@ priv struct Job {
     retry: raktar_device.SaveRetryTracker = raktar_device.SaveRetryTracker {},
     superseded: bool = false,
     removals: Vec<str> = [],
-    clear: Option<raktar_view.ThreadText> = .None,
 }
 
 priv fn notice(mut app: Desktop, notice: raktar_view.Notice) {

@@ -1,0 +1,28 @@
+namespace raktar_app
+
+// Startup copies have no open editor or live delivery until someone visits the thread.
+priv fn confirmed_deletion(mut app: Desktop, key: raktar_view.ThreadKey) {
+    let effects = app.editor.confirm_deletion(key)
+    compose(mut app, move effects)
+    let pending = std.mem.take(mut app.unsent)
+    for item in move pending {
+        if item.key == key { dispatch(mut app, item.remove()) }
+        else { app.unsent.push(move item) }
+    }
+}
+
+priv fn reconcile_pending_threads(mut app: Desktop, src: raktar_ui_composer.ComposerSource, catalog: raktar_view.Catalog) {
+    if app.unsent.is_empty() { return }
+    let pending = std.mem.take(mut app.unsent)
+    for item in move pending {
+        if item.key.environment_id != catalog.environment.environment_id ||
+            catalog.threads.any({ row => row.record.thread_id == item.key.thread_id && row.record.deleted_at.is_none() }) {
+            app.unsent.push(move item)
+            continue
+        }
+        // The composer distinguishes deletion from omission in a capped retired list.
+        let effects = app.editor.recover_message(src, item, item.key, .Missing)
+        if effects.is_empty() { app.unsent.push(move item) }
+        else { compose(mut app, move effects) }
+    }
+}

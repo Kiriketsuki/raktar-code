@@ -69,7 +69,12 @@ priv fn abort_send(mut state: Composer, item: Delivery, reason: str) -> Vec<Comp
     if item.first is .Some(start) { return restore_first(mut state, start.draft, reason) }
     if item.phase is .Sent | .Reconnect { return recover_text(mut state, item.pending, reason) }
     let effects: Vec<ComposerEffect> = []
-    if item.phase != .Approvals { effects.push(.Intent(item.pending.remove())) }
+    if item.phase != .Approvals {
+        // The pending write retired the previous composer. Keep any edit made while the send was waiting.
+        let current = saved_text(state.book, item.pending.key)
+        if !current.is_empty() { effects.push(save_text(mut state.book, item.pending.key, current)) }
+        effects.push(.Intent(item.pending.remove()))
+    }
     if !reason.is_empty() {
         effects.push(reason_notice(message_notice_id(item.pending.key, item.pending.message_id), reason, .None))
     }

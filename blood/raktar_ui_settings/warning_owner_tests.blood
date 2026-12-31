@@ -1,0 +1,339 @@
+namespace raktar_ui_settings
+
+priv fn observe_lily(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, value: str = "cloud") {
+    let local = server()
+    local.agent.lists.variables = [.{ name: "LILY", value: value.clone(), sensitive: false }]
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+}
+
+priv fn drop_failed_variable(early: bool, name: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    if name { submit_field(mut scene, mut app, "name-0", "IRIS") }
+    else { submit_field(mut scene, mut app, "value-0", "local") }
+    if early { observe_lily(mut scene, mut app) }
+    finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+    if !early {
+        exact_list_warning(scene, app, SAFE_FAILURE)
+        observe_lily(mut scene, mut app)
+    }
+    check_delimited_notice(mut app, SAFE_FAILURE, false)
+    assert app.screen.form.variables.len() == 1 && speaks(scene, app, "name-0", "LILY")
+    assert app.screen.form.variable_failure_ticket == NO_WRITE && variable_error(app.screen.form) is .None
+    assert id_of(app, "variable-error").is_none()
+    dismiss_one(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "snow")
+    check_remaining_variable(app, 1, "LILY", "snow")
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    check_remaining_variable(app, check, "LILY", "snow")
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "a dropped variable clears its name or value warning on either side of a refusal" {
+    for early in [false, true] {
+        drop_failed_variable(early, true)
+        drop_failed_variable(early, false)
+    }
+}
+
+test "a refused private draft loses its warning when the server drops that row" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    finish(mut scene, mut app, 0, .Failed("Rejected $SAMPLE."))
+    exact_list_warning(scene, app, PRIVATE_REFUSAL)
+    app.screen.observe([without_first()])
+    redraw(mut scene, mut app)
+    check_delimited_notice(mut app, "Rejected $SAMPLE.", true)
+    assert id_of(app, "variable-error").is_none() && variable_error(app.screen.form) is .None
+    dismiss_one(mut scene, mut app)
+    let check = next_enable(mut scene, mut app)
+    check_remaining_variable(app, check, "SECOND", "old")
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "a refused name stays with the separate draft when the original gains a stored value" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "name-0", "DRAFT")
+    finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+    dismiss_one(mut scene, mut app)
+    observe_first(mut scene, mut app)
+    exact_list_warning(scene, app, SAFE_FAILURE)
+    let owner = app.sent[0].ticket
+    let draft = app.screen.form.variables[0]
+    assert draft.failed_fields.name == owner && draft.refusal_ticket == owner
+    assert draft.reasons.len() == 1 && draft.reasons[0].ticket == owner
+    assert refusal_reason(app.screen.form.variables[1]) is .None
+    assert speaks(scene, app, "name-0", "DRAFT") && speaks(scene, app, "value-1", "Stored")
+    submit_field(mut scene, mut app, "name-0", "SECOND")
+    check_variable_pair(app, 1)
+    finish(mut scene, mut app, 1, .Saved)
+    assert variable_error(app.screen.form) is .None
+    revisit(mut scene, mut app, .Page)
+    let check = next_enable(mut scene, mut app)
+    check_variable_pair(app, check)
+    finish(mut scene, mut app, check, .Saved)
+}
+
+priv fn remaining_warning(first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visible_plain_error(mut scene, mut app, false)
+    dismiss_one(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-1", "snow")
+    finish(mut scene, mut app, 1, .Failed("Other row refused."))
+    dismiss_one(mut scene, mut app)
+    if first {
+        observe_lily(mut scene, mut app)
+        exact_list_warning(scene, app, "Other row refused.")
+        assert speaks(scene, app, "value-0", "snow")
+    } else {
+        let local = server()
+        local.agent.lists.variables = [.{ name: "ORCHID", value: "dawn", sensitive: false }]
+        app.screen.observe([local])
+        redraw(mut scene, mut app)
+        exact_list_warning(scene, app, SAFE_FAILURE)
+        assert speaks(scene, app, "value-0", "rose-73")
+    }
+    app.screen.observe([server()])
+    redraw(mut scene, mut app)
+    assert variable_error(app.screen.form) is .None && id_of(app, "variable-error").is_none()
+    revisit(mut scene, mut app, .Page)
+    let check = next_enable(mut scene, mut app)
+    assert provider_config(app, check).body is .SaveProviderConfig { config } && config.variables.is_empty()
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "a server deletion retires only the warning owned by the missing variable" {
+    remaining_warning(true)
+    remaining_warning(false)
+}
+
+priv fn observe_arguments_only(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, values: Vec<str>) {
+    let local = server()
+    local.agent.lists.arguments = values.clone()
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+}
+
+priv fn argument_note(scene: ui.Scene<SettingsEvent>, app: Fixture, present: bool) {
+    assert (app.screen.form.lists.argument_failure is .Some(_)) == present
+    assert (app.screen.form.argument_failure_ticket != NO_WRITE) == present
+    assert id_of(app, "argument-error").is_none() != present
+    if present { assert speaks(scene, app, "argument-error", SAFE_FAILURE) }
+}
+
+priv fn dropped_argument(early: bool, sibling: bool, updated: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let before: Vec<str> = ["old"]
+    let after: Vec<str> = []
+    if updated { after.push("external") }
+    if sibling {
+        before.push("other")
+        after.push("other")
+    }
+    visit_arguments(mut scene, mut app, move before)
+    submit_field(mut scene, mut app, "arg-0", "draft")
+    if early { observe_arguments_only(mut scene, mut app, after) }
+    finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+    if !early {
+        argument_note(scene, app, true)
+        observe_arguments_only(mut scene, mut app, after)
+    }
+    argument_note(scene, app, false)
+    check_delimited_notice(mut app, SAFE_FAILURE, false)
+    assert app.screen.form.lists.arguments == after
+    dismiss_one(mut scene, mut app)
+    let check = next_enable(mut scene, mut app)
+    argument_snapshot(app, check, after)
+    finish(mut scene, mut app, check, .Saved)
+    revisit(mut scene, mut app, .Page)
+    revisit(mut scene, mut app, .Window)
+    assert app.screen.form.lists.arguments == after
+    argument_note(scene, app, false)
+}
+
+test "deleting the only edited argument settles the list even when another argument remains" {
+    for early in [false, true] {
+        dropped_argument(early, false, false)
+        dropped_argument(early, true, false)
+    }
+}
+
+test "a new server argument replaces a refused draft in either reply order" {
+    for early in [false, true] {
+        dropped_argument(early, false, true)
+        dropped_argument(early, true, true)
+    }
+}
+
+priv fn argument_removal_reply(early: bool, changed: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_arguments(mut scene, mut app, ["old", "last"])
+    activate(mut scene, mut app, "remove-arg-0")
+    argument_snapshot(app, 0, ["last"])
+    let after: Vec<str> = if changed { ["external", "last"] } else { ["last"] }
+    if early { observe_arguments_only(mut scene, mut app, after) }
+    finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+    if !early {
+        argument_note(scene, app, true)
+        observe_arguments_only(mut scene, mut app, after)
+    }
+    argument_note(scene, app, changed)
+    check_delimited_notice(mut app, SAFE_FAILURE, false)
+    dismiss_one(mut scene, mut app)
+    let check = next_enable(mut scene, mut app)
+    argument_snapshot(app, check, after)
+    finish(mut scene, mut app, check, .Saved)
+    argument_note(scene, app, changed)
+    if changed {
+        observe_arguments_only(mut scene, mut app, ["last"])
+        argument_note(scene, app, false)
+    }
+    revisit(mut scene, mut app, .Window)
+    let later = next_enable(mut scene, mut app)
+    argument_snapshot(app, later, ["last"])
+    finish(mut scene, mut app, later, .Saved)
+}
+
+test "an absent argument resolves its removal while a changed argument keeps the conflict" {
+    for early in [false, true] {
+        argument_removal_reply(early, false)
+        argument_removal_reply(early, true)
+    }
+}
+
+priv fn failed_argument_add_and_remove(first: bool, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-argument")
+    if first { resolve_first_choice(mut scene, mut app, 0, saved) }
+    activate(mut scene, mut app, "remove-arg-0")
+    if !first {
+        assert app.sent.len() == 1 && waiting_save(app)
+        resolve_first_choice(mut scene, mut app, 0, saved)
+    }
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Failed(SAFE_FAILURE))
+    dismiss_one(mut scene, mut app)
+    argument_note(scene, app, saved)
+    assert app.screen.form.removed_arguments.is_empty() != saved
+    revisit(mut scene, mut app, .Page)
+    let check = next_enable(mut scene, mut app)
+    if saved { argument_snapshot(app, check, [""]) }
+    else { argument_snapshot(app, check, []) }
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "a failed argument addition and removal leave no warning for a row that never arrived" {
+    for first in [false, true] {
+        failed_argument_add_and_remove(first, false)
+        failed_argument_add_and_remove(first, true)
+    }
+}
+
+@derive(Copy, Eq)
+priv enum ArgumentFollowup { Enable, Sibling, Edit, Remove }
+
+priv fn conflicting_argument_removal(early: bool, action: ArgumentFollowup) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_arguments(mut scene, mut app, ["old", "last"])
+    let id = app.screen.form.arguments[0].id
+    activate(mut scene, mut app, "remove-arg-0")
+    argument_snapshot(app, 0, ["last"])
+    observe_arguments_only(mut scene, mut app, ["external", "last"])
+    assert app.screen.form.arguments[0].id == id && app.screen.form.removed_arguments.is_empty()
+    if early {
+        finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+        check_delimited_notice(mut app, SAFE_FAILURE, false)
+        dismiss_one(mut scene, mut app)
+        argument_note(scene, app, true)
+    }
+    let expected: Vec<str> = ["external", "last"]
+    match action {
+        .Enable => { activate(mut scene, mut app, "enabled") },
+        .Sibling => {
+            submit_field(mut scene, mut app, "arg-1", "other")
+            expected[1] = "other"
+        },
+        .Edit => {
+            submit_field(mut scene, mut app, "arg-0", "chosen")
+            expected[0] = "chosen"
+        },
+        .Remove => {
+            activate(mut scene, mut app, "remove-arg-0")
+            expected = ["last"]
+        },
+    }
+    if !early {
+        assert app.sent.len() == 1 && waiting_save(app)
+        finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+        check_delimited_notice(mut app, SAFE_FAILURE, false)
+        dismiss_one(mut scene, mut app)
+    }
+    argument_snapshot(app, 1, expected)
+    finish(mut scene, mut app, 1, .Saved)
+    let unresolved = action == .Enable || action == .Sibling
+    argument_note(scene, app, unresolved)
+    let check = next_enable(mut scene, mut app)
+    argument_snapshot(app, check, expected)
+    finish(mut scene, mut app, check, .Saved)
+    argument_note(scene, app, unresolved)
+}
+
+test "a sibling or Enable save cannot settle a refused argument removal after a server edit" {
+    for early in [false, true] {
+        conflicting_argument_removal(early, .Enable)
+        conflicting_argument_removal(early, .Sibling)
+    }
+}
+
+test "editing or removing the changed argument resolves even a later removal refusal" {
+    for early in [false, true] {
+        conflicting_argument_removal(early, .Edit)
+        conflicting_argument_removal(early, .Remove)
+    }
+}
+
+test "removing a changed argument again gives the new refusal its own reason" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_arguments(mut scene, mut app, ["old", "last"])
+    activate(mut scene, mut app, "remove-arg-0")
+    finish(mut scene, mut app, 0, .Failed("First removal refused."))
+    dismiss_one(mut scene, mut app)
+    observe_arguments_only(mut scene, mut app, ["external", "last"])
+    assert speaks(scene, app, "argument-error", "First removal refused.")
+    activate(mut scene, mut app, "remove-arg-0")
+    argument_snapshot(app, 1, ["last"])
+    finish(mut scene, mut app, 1, .Failed(SAFE_FAILURE))
+    argument_note(scene, app, true)
+    assert app.screen.form.argument_failure_ticket == app.sent[1].ticket
+    assert app.screen.form.refused_argument_removals.len() == 1
+    dismiss_one(mut scene, mut app)
+    observe_arguments_only(mut scene, mut app, ["last"])
+    argument_note(scene, app, false)
+}

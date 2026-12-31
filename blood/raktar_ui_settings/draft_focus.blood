@@ -1,0 +1,73 @@
+namespace raktar_ui_settings
+
+priv fn row_key(s: Settings) -> str {
+    if !s.focus.requested.is_empty() { return s.focus.requested.clone() }
+    let .Some(i) = focus_index(s.focus.stops, s.focus.current) else { return "" }
+    s.focus.stops[i].key.clone()
+}
+
+// A field can disappear between typing and Enter. A nearby Remove button must not receive that Enter.
+priv fn focus_surviving_field(mut s: Settings, part: Part, old: u64) {
+    let count = if part == .Variables { s.form.variables.len() } else { s.form.arguments.len() }
+    if count == 0 {
+        s.request_focus("executable")
+        return
+    }
+    let at = if old < count { old } else { count - 1 }
+    if part == .Variables { s.request_focus("value-$at") }
+    else { s.request_focus("arg-$at") }
+}
+
+priv fn follow_rows(mut s: Settings, part: Part, positions: Vec<Option<u64>>) {
+    let key = row_key(s)
+    let prefixes: Vec<str> = if part == .Variables { ["name", "value", "sensitive", "remove-var"] }
+        else { ["arg", "remove-arg"] }
+    for old in 0..positions.len() {
+        if positions[old] == .Some(old) { continue }
+        for prefix in prefixes {
+            if key != "$prefix-$old" { continue }
+            if positions[old] is .Some(now) { s.request_focus("$prefix-$now") }
+            else { focus_surviving_field(mut s, part, old) }
+        }
+    }
+    if editing_part(s.form) != .Some(part) { return }
+    let .Some(field) = s.form.editing else { return }
+    let index = match field {
+        .Argument(i) => i,
+        .Name(i) => i,
+        .Value(i) => i,
+        _ => { return },
+    }
+    let .Some(at) = positions[index] else {
+        end_edit(mut s.form)
+        return
+    }
+    // A stored name can lock during typing. Enter must not press a nearby button.
+    if field is .Name(_) && !can_relabel(s.form, at) {
+        if key == "name-$index" { s.request_focus("value-$at") }
+        end_edit(mut s.form)
+        return
+    }
+    s.form.editing = match field {
+        .Argument(_) => .Some(.Argument(at)),
+        .Name(_) => .Some(.Name(at)),
+        .Value(_) => .Some(.Value(at)),
+        _ => .None,
+    }
+}
+
+priv fn field_identity(form: ProviderForm, field: Field) -> u64 {
+    match field {
+        .Argument(i) if i < form.arguments.len() => form.arguments[i].id,
+        .Name(i) | .Value(i) => if i < form.variables.len() { form.variables[i].id } else { NO_WRITE },
+        _ => NO_WRITE,
+    }
+}
+
+priv fn action_identity(form: ProviderForm, action: Action) -> u64 {
+    match action {
+        .Provider(.RemoveArgument(i)) => field_identity(form, .Argument(i)),
+        .Provider(.Sensitive(i)) | .Provider(.RemoveVariable(i)) => field_identity(form, .Value(i)),
+        _ => NO_WRITE,
+    }
+}

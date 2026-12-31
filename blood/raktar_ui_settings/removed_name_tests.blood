@@ -1,0 +1,140 @@
+namespace raktar_ui_settings
+
+priv fn start_name_reuse(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, added: bool, masked: bool) -> u64 {
+    activate(mut scene, mut app, "enabled")
+    let removed = app.screen.form.variables[0].id
+    let surviving = app.screen.form.variables[1].id
+    activate(mut scene, mut app, "remove-var-0")
+    assert app.screen.form.removed_variables == [removed] && app.screen.form.variables[0].id == surviving
+    if added { activate(mut scene, mut app, "add-variable") }
+    let at = if added { 1u64 } else { 0u64 }
+    if masked != app.screen.variable_sensitive(at) { set_maple_flag(mut scene, mut app, at) }
+    assert app.sent.len() == 1 && app.screen.pending.len() == 1
+    at
+}
+
+priv fn check_reused_name(app: Fixture, at: u64, added: bool, masked: bool, stored: bool) {
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    let expected = if added { 2u64 } else { 1u64 }
+    assert config.variables.len() == expected
+    let i = if config.variables[0].name == "A" { 0u64 } else { 1u64 }
+    let chosen = config.variables[i]
+    assert chosen.name == "A" && chosen.sensitive == masked && chosen.redacted == stored
+    if stored { assert chosen.value is .None }
+    else { assert chosen.value == .Some("edited") }
+    if added {
+        let sibling = config.variables[1 - i]
+        assert sibling.name == "B" && sibling.value == .Some("beta") && !sibling.sensitive
+    }
+}
+
+priv fn reuse_name(added: bool, masked: bool, close: bool, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    let i = start_name_reuse(mut scene, mut app, added, masked)
+    let id = app.screen.form.variables[i].id
+    submit_field(mut scene, mut app, "name-$i", " A ")
+    edit(mut scene, mut app, "value-$i", "edited")
+    if close { close_waiting_form(mut scene, mut app, .Escape) }
+    else { press(mut scene, mut app, .Enter) }
+    let at = app.sent.len()
+    resolve_first_choice(mut scene, mut app, 0, saved)
+    assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+    check_reused_name(app, at, added, masked, false)
+    if !close { assert app.screen.form.variables[i].id == id }
+    finish(mut scene, mut app, at, .Saved)
+    if close { back_to_local(mut scene, mut app, .Window) }
+    assert app.screen.form.variables[i].id == id && app.screen.form.removed_variables.is_empty()
+    assert speaks(scene, app, "name-$i", "A") && !speaks(scene, app, "value-$i", "alpha")
+    assert speaks(scene, app, "value-$i", "edited") != masked
+    let later = next_enable(mut scene, mut app)
+    check_reused_name(app, later, added, masked, masked)
+    finish(mut scene, mut app, later, .Saved)
+    assert app.screen.pending.is_empty() && app.screen.notices().is_empty()
+}
+
+test "renaming a surviving row to a removed name preserves its edited value and identity" {
+    for saved in [true, false] {
+        reuse_name(false, false, false, saved)
+        reuse_name(false, false, true, saved)
+    }
+}
+
+test "a new plain row can reuse a removed name without restoring the old value" {
+    for saved in [true, false] {
+        reuse_name(true, false, false, saved)
+        reuse_name(true, false, true, saved)
+    }
+}
+
+test "a masked replacement stays with the new owner of a removed name on Enter and Escape" {
+    for added in [true, false] {
+        reuse_name(added, true, false, true)
+        reuse_name(added, true, true, false)
+    }
+}
+
+priv fn refresh_name_reuse(added: bool, typing_name: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    let i = start_name_reuse(mut scene, mut app, added, false)
+    let id = app.screen.form.variables[i].id
+    if typing_name {
+        submit_field(mut scene, mut app, "value-$i", "edited")
+        edit(mut scene, mut app, "name-$i", "A")
+    } else {
+        submit_field(mut scene, mut app, "name-$i", "A")
+        edit(mut scene, mut app, "value-$i", "edited")
+    }
+    let local = rename_rows()
+    local.agent.executable = "updated-path"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    let key = if typing_name { "name-$i" } else { "value-$i" }
+    let text = if typing_name { "A" } else { "edited" }
+    assert scene.focused() == id_of(app, key) && app.screen.form.text.value == text
+    assert app.screen.form.variables[i].id == id && field_changed(app.screen.form)
+    press(mut scene, mut app, .Tab)
+    assert app.sent.len() == 1 && app.screen.pending.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    check_reused_name(app, 1, added, false, false)
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.screen.form.variables[i].id == id && app.screen.pending.is_empty()
+}
+
+test "a refresh while reusing a removed name cannot reset the name or value input" {
+    for added in [true, false] {
+        refresh_name_reuse(added, true)
+        refresh_name_reuse(added, false)
+    }
+}
+
+priv fn competing_name_after_value(stored: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, orchard())
+    let source = app.screen.form.variables[0].id
+    activate(mut scene, mut app, "enabled")
+    submit_field(mut scene, mut app, "value-0", "new-a")
+    edit(mut scene, mut app, "name-0", "FIG")
+    app.screen.observe([orchard_update(stored, true)])
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && app.screen.form.variables[0].id == source
+    assert speaks(scene, app, "name-0", "PEAR") && speaks(scene, app, "value-0", "new-a")
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_request(app, 1, stored, "old-b", "server-fig", "new-a")
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.screen.pending.is_empty() && app.screen.form.variables[0].id == source
+}
+
+test "an arriving name cannot take a value already committed on another server row" {
+    competing_name_after_value(true)
+    competing_name_after_value(false)
+}

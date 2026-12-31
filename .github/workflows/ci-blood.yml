@@ -56,7 +56,7 @@ env:
   BLOOD_NO_VERDICT_CACHE: "1"
   BLOOD_JOBS: "2"
   BLOOD_THREADS: "2"
-  UI_PACKAGES: "raktar_ui_base raktar_shell raktar_ui_welcome raktar_ui_sidebar raktar_ui_requests raktar_ui_operations raktar_ui_timeline raktar_ui_files raktar_ui_access raktar_ui_composer"
+  UI_PACKAGES: "raktar_ui_base raktar_shell raktar_ui_welcome raktar_ui_sidebar raktar_ui_requests raktar_ui_operations raktar_ui_settings raktar_ui_timeline raktar_ui_files raktar_ui_access raktar_ui_composer"
   WINDOWS_HEAVY_PACKAGES: "raktar_store raktar_runtime raktar_engine raktar_queries raktar_git"
 
 concurrency:
@@ -169,6 +169,11 @@ jobs:
           blood lint --frozen 2>&1 | tee "$lint_log"
           if ! grep -Fxq 'ok: 0 lint findings' "$lint_log"; then
             echo "Expected ok: 0 lint findings" >&2
+            exit 1
+          fi
+          blood lint raktar_ui_settings --frozen 2>&1 | tee "$lint_log"
+          if ! grep -Fxq 'ok: 0 lint findings' "$lint_log"; then
+            echo "Expected zero lint findings for raktar_ui_settings" >&2
             exit 1
           fi
           git diff --exit-code -- package.lock
@@ -374,6 +379,7 @@ jobs:
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105
             raktar_ui_operations = 101
+            raktar_ui_settings = 667
             raktar_ui_timeline = 126
             raktar_ui_files = 85
             raktar_ui_access = 256
@@ -588,6 +594,7 @@ jobs:
           blood check
           if ($LASTEXITCODE -ne 0) { throw 'Blood workspace check failed' }
           Assert-ZeroLintFindings @('--frozen')
+          Assert-ZeroLintFindings @('raktar_ui_settings', '--frozen')
           git diff --exit-code -- package.lock
           if ($LASTEXITCODE -ne 0) { throw 'The package lock file changed' }
       - name: Test the static crypto and TLS adapters on Windows
@@ -764,6 +771,7 @@ jobs:
             raktar_ui_sidebar = 95
             raktar_ui_requests = 105
             raktar_ui_operations = 101
+            raktar_ui_settings = 667
             raktar_ui_timeline = 126
             raktar_ui_files = 85
             raktar_ui_access = 256

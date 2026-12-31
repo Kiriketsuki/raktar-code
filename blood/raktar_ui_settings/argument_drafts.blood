@@ -1,0 +1,111 @@
+namespace raktar_ui_settings
+
+// Another save can carry a refused plain edit. It must omit a refused switch or private write.
+priv enum RowRefusal { None, Carried(str), Held(str) }
+
+// The local submission owns its private text. Pending server snapshots contain only redacted values.
+priv struct PrivateSubmission {
+    ticket: u64 = NO_WRITE,
+    text: str = "",
+}
+
+priv struct RowDraft {
+    id: u64,
+    stored: bool = false,
+    dirty: bool = false,
+    name_changed: bool = false,
+    value_edit: ValueEdit = .Untouched,
+    sensitivity_changed: bool = false,
+    ticket: u64 = NO_WRITE,
+    sent_rev: u64 = 0,
+    reference: bool = false,
+    replacement: PrivateSubmission = PrivateSubmission {},
+    source: ValueSource = .Plain,
+    refusal: RowRefusal = .None,
+    refusal_ticket: u64 = NO_WRITE,
+    field_tickets: FieldTickets = FieldTickets {},
+    // A private save can discard the plain draft while its request still owns a possible warning.
+    plain_draft: u64 = NO_WRITE,
+    masked_value: u64 = NO_WRITE,
+    failed_fields: FieldTickets = FieldTickets {},
+    reasons: Vec<FieldReason> = [],
+}
+
+priv fn locked_ticket(row: RowDraft) -> u64 {
+    if row.value_edit != .Untouched { NO_WRITE } else { row.replacement.ticket }
+}
+
+priv fn draft_index(rows: Vec<RowDraft>, id: u64) -> Option<u64> {
+    for i in 0..rows.len() {
+        if rows[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn waiting(row: RowDraft, confirmed: RowVersion) -> bool {
+    row.ticket > confirmed.accepted_seq && row.sent_rev >= confirmed.confirmed_rev
+}
+
+priv fn position_map(count: u64) -> Vec<Option<u64>> {
+    let positions: Vec<Option<u64>> = []
+    for _ in 0..count { positions.push(.None) }
+    positions
+}
+
+// A partial echo of a later addition must not move it ahead of a refused one.
+priv fn first_addition(rows: Vec<RowDraft>) -> u64 {
+    for i in 0..rows.len() {
+        if !rows[i].stored { return i }
+    }
+    rows.len()
+}
+
+priv fn argument_order(form: ProviderForm, profile: ProfileRevision) -> Vec<u64> {
+    let order: Vec<u64> = []
+    let first = first_addition(form.arguments)
+    for slot in profile.arguments {
+        if form.removed_arguments.contains(slot.id) { continue }
+        if draft_index(form.arguments, slot.id) is .Some(i) && i >= first { continue }
+        order.push(slot.id)
+    }
+    for i in first..form.arguments.len() {
+        let row = form.arguments[i]
+        if row.stored && row_at(profile.arguments, row.id) is .None { continue }
+        if !profile.retired.contains(row.id) { order.push(row.id) }
+    }
+    order
+}
+
+priv fn sync_arguments(mut form: ProviderForm, incoming: Vec<str>, profile: ProfileRevision) -> Vec<Option<u64>> {
+    let rows: Vec<str> = []
+    let states: Vec<RowDraft> = []
+    let positions = position_map(form.arguments.len())
+    for id in argument_order(form, profile) {
+        let at = row_at(profile.arguments, id)
+        let .Some(i) = draft_index(form.arguments, id) else {
+            if at is .Some(j) {
+                rows.push(incoming[j].clone())
+                states.push(RowDraft { id, stored: true })
+            }
+            continue
+        }
+        positions[i] = .Some(rows.len())
+        let draft = form.arguments[i]
+        if at is .Some(j) {
+            let confirmed = profile.arguments[j]
+            let refused = draft.refusal_ticket != NO_WRITE && draft.sent_rev >= confirmed.confirmed_rev
+            if !draft.dirty && !refused && !waiting(draft, confirmed) {
+                rows.push(incoming[j].clone())
+                states.push(RowDraft { id, stored: true })
+                continue
+            }
+        }
+        rows.push(form.lists.arguments[i].clone())
+        let state = draft.clone()
+        state.stored = at is .Some(_)
+        states.push(move state)
+    }
+    form.lists.arguments = move rows
+    form.arguments = move states
+    positions
+}

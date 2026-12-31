@@ -1,0 +1,154 @@
+namespace raktar_ui_settings
+
+// Removed rows have no field draft to hold a refusal. A later save can repeat the same deletion.
+priv struct RefusedRemoval {
+    id: u64,
+    ticket: u64,
+    reason: str,
+}
+
+// A restored row can keep its ID. Only requests after the latest deliberate Remove can settle that action.
+@derive(Copy)
+priv struct RemovalAction {
+    id: u64,
+    after: u64,
+}
+
+priv fn begin_removal(mut form: ProviderForm, id: u64, after: u64) {
+    for action in mut form.removal_actions {
+        if action.id != id { continue }
+        action.after = after
+        return
+    }
+    form.removal_actions.push(RemovalAction { id, after })
+}
+
+priv fn owns_removal(actions: Vec<RemovalAction>, id: u64, ticket: u64) -> bool {
+    for action in actions {
+        if action.id == id { return ticket > action.after }
+    }
+    true
+}
+
+priv fn unconfirmed_removals(actions: Vec<RemovalAction>, removed: Vec<u64>, sent: SentRows,
+    rows: Vec<RowVersion>) -> Vec<u64> {
+    let remaining: Vec<u64> = []
+    for id in removed {
+        let confirmed = sent.removed.contains(id) && owns_removal(actions, id, sent.ticket)
+        if !confirmed || row_at(rows, id) is .Some(_) { remaining.push(id) }
+    }
+    remaining
+}
+
+priv fn refused_removal(form: ProviderForm, id: u64) -> bool {
+    for failure in form.refused_removals {
+        if failure.id == id { return true }
+    }
+    false
+}
+
+// A fresh removal of the restored row supersedes the conflict for its previous version.
+priv fn forget_removal(mut form: ProviderForm, id: u64) {
+    let ticket = forget_removal_ticket(mut form.refused_removals, id)
+    clear_variable_error(mut form, ticket)
+}
+
+priv fn forget_removal_ticket(mut failures: Vec<RefusedRemoval>, id: u64) -> u64 {
+    for i in 0..failures.len() {
+        if failures[i].id != id { continue }
+        if take_at(mut failures, i) is .Some(failure) { return failure.ticket }
+        break
+    }
+    NO_WRITE
+}
+
+priv fn refuse_removals(mut form: ProviderForm, sent: SentRows, rows: Vec<RowVersion>, reason: str) -> bool {
+    let kept: Vec<u64> = []
+    for id in form.removed_variables {
+        // A name collision omits the original only for the rename. A refusal restores its server row.
+        if !sent.removed.contains(id) || explicit_removal(form.removal_actions, id) { kept.push(id) }
+    }
+    form.removed_variables = move kept
+    record_removals(mut form.refused_removals, form.removed_variables, form.removal_actions, sent, rows, reason)
+}
+
+priv fn explicit_removal(actions: Vec<RemovalAction>, id: u64) -> bool {
+    for action in actions {
+        if action.id == id { return true }
+    }
+    false
+}
+
+priv fn record_removals(mut failures: Vec<RefusedRemoval>, removed: Vec<u64>, actions: Vec<RemovalAction>,
+    sent: SentRows, rows: Vec<RowVersion>, reason: str) -> bool {
+    let unresolved = false
+    for id in sent.removed {
+        if !owns_removal(actions, id, sent.ticket) { continue }
+        if !removal_unresolved(rows, removed, id, sent.ticket) { continue }
+        unresolved = true
+        let known = false
+        for failure in failures {
+            if failure.id == id { known = true }
+        }
+        if !known { failures.push(RefusedRemoval { id, ticket: sent.ticket, reason: reason.clone() }) }
+    }
+    unresolved
+}
+
+// A server edit can restore a row. Only absence or a later deliberate edit resolves the conflict.
+priv fn removal_unresolved(rows: Vec<RowVersion>, removed: Vec<u64>, id: u64, ticket: u64) -> bool {
+    if row_at(rows, id) is .Some(i) { return rows[i].edited_seq <= ticket }
+    removed.contains(id)
+}
+
+priv fn retain_removal_errors(mut form: ProviderForm, rows: Vec<RowVersion>) {
+    if form.refused_removals.is_empty() { return }
+    let retained: Vec<RefusedRemoval> = []
+    let resolved = NO_WRITE
+    for failure in form.refused_removals {
+        if removal_unresolved(rows, form.removed_variables, failure.id, failure.ticket) {
+            retained.push(failure.clone())
+        } else if failure.ticket == form.variable_failure_ticket { resolved = failure.ticket }
+    }
+    form.refused_removals = move retained
+    clear_variable_error(mut form, resolved)
+}
+
+priv fn current_removals(removed: Vec<u64>, rows: Vec<RowVersion>, revision: u64) -> Vec<u64> {
+    let current: Vec<u64> = []
+    for id in removed {
+        if row_at(rows, id) is .Some(i) && rows[i].confirmed_rev == revision && rows[i].accepted_seq == NO_WRITE {
+            continue
+        }
+        current.push(id)
+    }
+    current
+}
+
+priv fn live_removals(s: Settings, index: u64, ids: Vec<u64>, rows: Vec<RowVersion>) -> Vec<u64> {
+    let remaining: Vec<u64> = []
+    let active = active_save(s, index)
+    for id in ids {
+        if row_at(rows, id) is .Some(_) {
+            remaining.push(id)
+        } else if active is .Some(at) && s.pending[at].kind is .Provider(save) {
+            if s.profiles[index].retired.contains(id) { continue }
+            if save.arguments.ids.contains(id) || save.variables.ids.contains(id) { remaining.push(id) }
+        }
+    }
+    remaining
+}
+
+priv fn settle_absent_removals(mut s: Settings, index: u64) {
+    let args = live_removals(s, index, s.form.removed_arguments, s.profiles[index].arguments)
+    let vars = live_removals(s, index, s.form.removed_variables, s.profiles[index].variables)
+    s.form.removed_arguments = move args
+    s.form.removed_variables = move vars
+    retain_argument_removals(mut s.form, s.profiles[index].arguments)
+    retain_removal_errors(mut s.form, s.profiles[index].variables)
+}
+
+priv fn confirm_removals(mut form: ProviderForm, save: ProviderSave, rows: Vec<RowVersion>) {
+    form.removed_variables = unconfirmed_removals(form.removal_actions, form.removed_variables, save.variables, rows)
+    retain_removal_errors(mut form, rows)
+}

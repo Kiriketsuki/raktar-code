@@ -1,0 +1,218 @@
+namespace raktar_ui_settings
+
+priv fn remove_orchid(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) -> u64 {
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    let id = app.screen.form.variables[0].id
+    focus(mut scene, mut app, "remove-var-0")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && app.screen.form.removed_variables.contains(id)
+    check_remaining_variable(app, 0, "LILY", "cloud")
+    id
+}
+
+priv fn refuse_orchid_removal(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    finish(mut scene, mut app, 0, .Failed("Removal refused."))
+    dismiss_save_reason(mut scene, mut app, "Removal refused.")
+}
+
+priv fn changed_orchid(text: str, stored: bool, lily: str = "cloud") -> Server {
+    let next = carry_pair(text, lily)
+    if stored { next.agent.lists.variables[0] = .{ name: "ORCHID", sensitive: true, redacted: true } }
+    next
+}
+
+priv fn orchid_conflict(scene: ui.Scene<SettingsEvent>, app: Fixture, id: u64, text: str, stored: bool) {
+    let form = app.screen.form
+    assert form.variables.len() == 2 && form.removed_variables.is_empty()
+    let .Some(i) = draft_index(form.variables, id) else {
+        assert false
+        return
+    }
+    assert named_row(form.lists.variables, "ORCHID") == .Some(i)
+    assert speaks(scene, app, "name-$i", "ORCHID") && app.screen.variable_sensitive(i) == stored
+    if stored {
+        assert speaks(scene, app, "value-$i", "Stored") && !can_relabel(form, i)
+        assert !speaks(scene, app, "value-$i", "dawn") && !speaks(scene, app, "value-$i", text)
+    } else { assert speaks(scene, app, "value-$i", text) }
+    assert speaks(scene, app, "variable-error", "Removal refused.")
+    assert speaks(scene, app, "removal-conflict-$i", "server changed this variable")
+    assert app.screen.notices().is_empty() && invalid_names(app.screen).is_empty()
+}
+
+priv fn saved_with_orchid(app: Fixture, at: u64, text: str, stored: bool, lily: str = "snow") {
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 2
+    let orchid = false
+    let surviving = false
+    for item in config.variables {
+        if item.name == "ORCHID" {
+            orchid = true
+            assert item.sensitive == stored && item.redacted == stored
+            if stored { assert item.value is .None }
+            else { assert item.value == .Some(text.clone()) }
+        }
+        if item.name == "LILY" { surviving = item.value == .Some(lily.clone()) }
+    }
+    assert orchid && surviving
+}
+
+priv fn edit_flower(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, name: str, text: str) {
+    let .Some(i) = named_row(app.screen.form.lists.variables, name) else {
+        assert false
+        return
+    }
+    submit_field(mut scene, mut app, "value-$i", text)
+}
+
+priv fn resolve_orchid(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, id: u64, remove: bool) {
+    let .Some(i) = draft_index(app.screen.form.variables, id) else {
+        assert false
+        return
+    }
+    let count = app.sent.len()
+    if remove {
+        focus(mut scene, mut app, "remove-var-$i")
+        press(mut scene, mut app, .Enter)
+        check_remaining_variable(app, count, "LILY", "snow")
+    } else {
+        edit_flower(mut scene, mut app, "ORCHID", "choice")
+        saved_with_orchid(app, count, "choice", false)
+    }
+    assert app.sent.len() == count + 1
+    finish(mut scene, mut app, count, .Saved)
+    assert id_of(app, "variable-error").is_none() && id_of(app, "removal-conflict-$i").is_none()
+    assert app.screen.form.refused_removals.is_empty()
+    if remove { assert draft_index(app.screen.form.variables, id) is .None }
+    else { assert draft_index(app.screen.form.variables, id) is .Some(_) }
+    revisit(mut scene, mut app, .Window)
+    if remove { assert draft_index(app.screen.form.variables, id) is .None }
+    else { assert draft_index(app.screen.form.variables, id) is .Some(_) }
+}
+
+priv fn competing_removal(early: bool, stored: bool, remove: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    let id = remove_orchid(mut scene, mut app)
+    if !early { refuse_orchid_removal(mut scene, mut app) }
+    app.screen.observe([changed_orchid("outside", stored)])
+    redraw(mut scene, mut app)
+    if early { refuse_orchid_removal(mut scene, mut app) }
+    orchid_conflict(scene, app, id, "outside", stored)
+    assert app.sent.len() == 1 && !waiting_save(app)
+    let next = changed_orchid("again", stored)
+    next.agent.version = "later"
+    app.screen.observe([next])
+    redraw(mut scene, mut app)
+    orchid_conflict(scene, app, id, "again", stored)
+    edit_flower(mut scene, mut app, "LILY", "snow")
+    assert app.sent.len() == 2
+    saved_with_orchid(app, 1, "again", stored)
+    finish(mut scene, mut app, 1, .Saved)
+    orchid_conflict(scene, app, id, "again", stored)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    assert app.sent.len() == 3
+    saved_with_orchid(app, 2, "again", stored)
+    finish(mut scene, mut app, 2, .Saved)
+    orchid_conflict(scene, app, id, "again", stored)
+    resolve_orchid(mut scene, mut app, id, remove)
+}
+
+test "a changed server value keeps the removal warning until a deliberate edit succeeds" {
+    for early in [false, true] {
+        competing_removal(early, false, false, true)
+        competing_removal(early, false, false, false)
+    }
+}
+
+test "a changed server value requires a new removal before another save can delete it" {
+    for early in [false, true] {
+        competing_removal(early, false, true, true)
+        competing_removal(early, false, true, false)
+    }
+}
+
+test "a new stored reference survives sibling saves and keeps the removal conflict visible" {
+    for early in [false, true] {
+        competing_removal(early, true, true, false)
+        competing_removal(early, true, true, true)
+    }
+}
+
+priv fn absence_after_removal(early: bool, changed: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let id = remove_orchid(mut scene, mut app)
+    if !early { refuse_orchid_removal(mut scene, mut app) }
+    if changed {
+        app.screen.observe([carry_pair("outside")])
+        redraw(mut scene, mut app)
+        if !early { orchid_conflict(scene, app, id, "outside", false) }
+    }
+    let next = server()
+    next.agent.lists.variables = [.{ name: "LILY", sensitive: false, value: "cloud" }]
+    app.screen.observe([next])
+    redraw(mut scene, mut app)
+    if early { finish(mut scene, mut app, 0, .Failed("Removal refused.")) }
+    assert app.screen.form.variables.len() == 1 && speaks(scene, app, "name-0", "LILY")
+    assert id_of(app, "variable-error").is_none() && app.screen.form.refused_removals.is_empty()
+    assert app.screen.form.removed_variables.is_empty() && app.sent.len() == 1
+    edit_flower(mut scene, mut app, "LILY", "snow")
+    check_remaining_variable(app, 1, "LILY", "snow")
+    assert app.sent.len() == 2
+}
+
+test "a server deletion resolves the removal before or after a refusal or a competing edit" {
+    for early in [false, true] {
+        absence_after_removal(early, false)
+        absence_after_removal(early, true)
+    }
+}
+
+priv fn stale_removal_reply(early: bool, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let id = remove_orchid(mut scene, mut app)
+    edit_flower(mut scene, mut app, "LILY", "snow")
+    assert app.sent.len() == 1 && waiting_save(app)
+    if !early {
+        refuse_orchid_removal(mut scene, mut app)
+        check_remaining_variable(app, 1, "LILY", "snow")
+    }
+    app.screen.observe([carry_pair("outside")])
+    redraw(mut scene, mut app)
+    if early {
+        refuse_orchid_removal(mut scene, mut app)
+        saved_with_orchid(app, 1, "outside", false, "snow")
+    }
+    orchid_conflict(scene, app, id, "outside", false)
+    if saved { finish(mut scene, mut app, 1, .Saved) }
+    else {
+        finish(mut scene, mut app, 1, .Failed("Edit refused."))
+        dismiss_save_reason(mut scene, mut app, "Edit refused.")
+    }
+    orchid_conflict(scene, app, id, "outside", false)
+    assert app.sent.len() == 2
+    edit_flower(mut scene, mut app, "LILY", "hail")
+    saved_with_orchid(app, 2, "outside", false, "hail")
+    finish(mut scene, mut app, 2, .Saved)
+    orchid_conflict(scene, app, id, "outside", false)
+    revisit(mut scene, mut app, .Window)
+    assert app.screen.form.refused_removals.is_empty()
+}
+
+test "an older sibling request cannot confirm the deletion of a changed server row" {
+    for early in [false, true] {
+        stale_removal_reply(early, false)
+        stale_removal_reply(early, true)
+    }
+}

@@ -1,0 +1,185 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum WaitingEdit { Value, Rename, Sensitive, Removal, SameRow, Untouched, Undo, ToggleBack }
+
+@derive(Copy, Eq)
+priv enum CorrectionUpdate { Version, Time, Checking, Stored, Twice, Earlier, None }
+
+priv fn wait_for_name(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, change: WaitingEdit) {
+    let before = app.sent.len()
+    submit_field(mut scene, mut app, "name-1", "9BAD")
+    assert app.sent.len() == before && speaks(scene, app, "invalid-1", "name")
+    match change {
+        .Value => submit_field(mut scene, mut app, "value-0", "changed"),
+        .Rename => submit_field(mut scene, mut app, "name-0", "LIME"),
+        .Sensitive | .ToggleBack => {
+            focus(mut scene, mut app, "sensitive-0")
+            press(mut scene, mut app, .Space)
+            assert app.screen.variable_sensitive(0)
+            if change == .ToggleBack { press(mut scene, mut app, .Space) }
+        },
+        .Removal => {
+            focus(mut scene, mut app, "remove-var-0")
+            press(mut scene, mut app, .Enter)
+        },
+        .SameRow => submit_field(mut scene, mut app, "value-1", "changed"),
+        .Undo => {
+            submit_field(mut scene, mut app, "value-0", "changed")
+            submit_field(mut scene, mut app, "value-0", "old-a")
+        },
+        .Untouched => {},
+    }
+    assert app.sent.len() == before
+}
+
+priv fn observe_correction(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, refresh: CorrectionUpdate) {
+    let local = orchard()
+    match refresh {
+        .Version | .Earlier | .Twice => { local.agent.version = "2.1" },
+        .Time => { local.agent.checked_at = .Some(1_000) },
+        .Checking => { local.agent.checking = true },
+        .Stored => { local = orchard_update(true, true) },
+        .None => { return },
+    }
+    app.screen.observe([local.clone()])
+    redraw(mut scene, mut app)
+    if refresh == .Twice {
+        local.agent.checked_at = .Some(1_000)
+        app.screen.observe([local])
+        redraw(mut scene, mut app)
+    }
+}
+
+priv fn check_correction(app: Fixture, at: u64, change: WaitingEdit, fig: bool, confirmed: bool) {
+    assert app.sent.len() == at + 1
+    let request = provider_config(app, at)
+    assert request.environment_id == "local"
+    let .SaveProviderConfig { config } = request.body else {
+        assert false
+        return
+    }
+    let pear = false
+    let plum = false
+    let stored = false
+    for row in config.variables {
+        if row.name == "FIG" {
+            assert !stored && row.redacted && row.sensitive && row.value is .None
+            stored = true
+        } else if row.name == "PLUM" {
+            let value = if change == .SameRow { "changed" } else { "old-b" }
+            assert !plum && !row.sensitive && !row.redacted && row.value == .Some(value)
+            plum = true
+        } else {
+            let name = if change == .Rename { "LIME" } else { "PEAR" }
+            let value = if change == .Value { "changed" } else { "old-a" }
+            let private = change == .Sensitive
+            assert !pear && row.name == name && row.sensitive == private
+            if private && confirmed { assert row.redacted && row.value is .None }
+            else { assert !row.redacted && row.value == .Some(value) }
+            pear = true
+        }
+    }
+    assert plum && stored == fig && pear == (change != .Removal)
+}
+
+priv fn corrected_name(change: WaitingEdit, refresh: CorrectionUpdate, compact: bool, key: ui.KeyIn) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([orchard()])
+    providers(mut scene, mut app)
+    wait_for_name(mut scene, mut app, change)
+    let name = if change == .Removal { "name-0" } else { "name-1" }
+    if refresh == .Earlier { observe_correction(mut scene, mut app, refresh) }
+    edit(mut scene, mut app, name, "PLUM")
+    if refresh != .Earlier { observe_correction(mut scene, mut app, refresh) }
+    assert scene.focused() == id_of(app, name) && app.sent.is_empty()
+    press(mut scene, mut app, key)
+    let fig = refresh == .Stored
+    if change is .Untouched | .Undo | .ToggleBack {
+        assert app.sent.is_empty()
+    } else {
+        check_correction(app, 0, change, fig, false)
+        finish(mut scene, mut app, 0, .Saved)
+        assert app.sent.len() == 1
+    }
+    revisit(mut scene, mut app, .Window)
+    let next = app.sent.len()
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    check_correction(app, next, change, fig, true)
+}
+
+priv fn correction_updates(change: WaitingEdit, key: ui.KeyIn) {
+    let updates: Vec<CorrectionUpdate> = [.Version, .Time, .Checking, .Stored, .Twice, .Earlier, .None]
+    for refresh in updates {
+        for compact in [false, true] { corrected_name(change, refresh, compact, key) }
+    }
+}
+
+test "Enter on the restored name saves a waiting value" {
+    correction_updates(.Value, .Enter)
+}
+
+test "Tab on the restored name saves a waiting value" {
+    correction_updates(.Value, .Tab)
+}
+
+test "Enter on the restored name saves a waiting rename" {
+    correction_updates(.Rename, .Enter)
+}
+
+test "Tab on the restored name saves a waiting rename" {
+    correction_updates(.Rename, .Tab)
+}
+
+test "Enter on the restored name saves a waiting Sensitive switch" {
+    correction_updates(.Sensitive, .Enter)
+}
+
+test "Tab on the restored name saves a waiting Sensitive switch" {
+    correction_updates(.Sensitive, .Tab)
+}
+
+test "Enter on the restored name saves a waiting removal" {
+    correction_updates(.Removal, .Enter)
+}
+
+test "Tab on the restored name saves a waiting removal" {
+    correction_updates(.Removal, .Tab)
+}
+
+test "Enter on the restored name saves a waiting value on the corrected row" {
+    correction_updates(.SameRow, .Enter)
+}
+
+test "Tab on the restored name saves a waiting value on the corrected row" {
+    correction_updates(.SameRow, .Tab)
+}
+
+test "Enter on the restored name saves nothing for the correction alone" {
+    correction_updates(.Untouched, .Enter)
+}
+
+test "Tab on the restored name saves nothing for the correction alone" {
+    correction_updates(.Untouched, .Tab)
+}
+
+test "Enter on the restored name saves nothing after the waiting value returns to its original text" {
+    correction_updates(.Undo, .Enter)
+}
+
+test "Tab on the restored name saves nothing after the waiting value returns to its original text" {
+    correction_updates(.Undo, .Tab)
+}
+
+test "Enter on the restored name saves nothing after two opposite Sensitive changes" {
+    correction_updates(.ToggleBack, .Enter)
+}
+
+test "Tab on the restored name saves nothing after two opposite Sensitive changes" {
+    correction_updates(.ToggleBack, .Tab)
+}

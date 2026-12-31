@@ -1,0 +1,202 @@
+namespace raktar_ui_settings
+
+priv fn rejected() -> Server {
+    let local = server()
+    local.rejected = true
+    local
+}
+
+priv fn reset_dialog(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    app.screen.observe([rejected()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "reset-file")
+    assert app.screen.confirming() && scene.focused() == id_of(app, "cancel")
+}
+
+test "the local rejection notice persists across reconnect and can start recovery" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = rejected()
+    app.screen.observe([local.clone()])
+    redraw(mut scene, mut app)
+    assert app.screen.notices().len() == 1 && app.screen.notices()[0].persistent
+    assert app.screen.announcements().len() == 1
+    app.screen.tick_notices(scene, root(), 9_000, true, .None)
+    assert app.screen.notices().len() == 1
+    local.catalog.environment.connection = .Reconnecting
+    app.screen.observe([local])
+    app.screen.observe([rejected()])
+    redraw(mut scene, mut app)
+    assert app.screen.announcements().is_empty()
+    activate(mut scene, mut app, "reset-notice")
+    assert app.screen.confirming() && app.sent.is_empty()
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.confirming() && app.sent.is_empty()
+}
+
+test "Cancel returns to the rejection notice when settings was already closed" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([rejected()])
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.open
+    click(mut scene, mut app, "reset-notice")
+    assert app.screen.confirming() && scene.focused() == id_of(app, "cancel")
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.blocks_background() && scene.focused() == id_of(app, "reset-notice")
+    assert app.sent.len() == 1 && app.sent[0].intent == .CloseSettings
+}
+
+test "dismissal leaves the page warning until a clean snapshot and a new problem warns again" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([rejected()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "dismiss-rejection")
+    app.screen.observe([rejected()])
+    redraw(mut scene, mut app)
+    assert app.screen.notices().is_empty() && speaks(scene, app, "rejection", "default")
+    assert scene.control(id_of(app, "reset-file")) is .Some(_)
+    app.screen.observe([server()])
+    redraw(mut scene, mut app)
+    assert scene.rect_of(id_of(app, "rejection")) is .None
+    app.screen.observe([rejected()])
+    assert app.screen.notices().len() == 1
+}
+
+test "the confirmation explains the loss and Cancel returns to its opener" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    reset_dialog(mut scene, mut app)
+    for part in ["display name", "local agent", "cannot", "Projects", "threads", "keyboard bindings"] {
+        assert speaks(scene, app, "detail", part)
+    }
+    click(mut scene, mut app, "cancel")
+    assert !app.screen.confirming() && app.sent.is_empty()
+    assert scene.focused() == id_of(app, "reset-file")
+}
+
+test "a confirmed file reset disables both buttons until a successful reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    reset_dialog(mut scene, mut app)
+    activate(mut scene, mut app, "confirm")
+    assert app.sent.len() == 1
+    assert app.sent[0].intent is .Dispatch(c) && c.environment_id == "local" && c.body is .ResetServerSettings
+    assert speaks(scene, app, "confirm", "Resetting") && speaks(scene, app, "confirm", "dimmed")
+    assert speaks(scene, app, "cancel", "dimmed")
+    press(mut scene, mut app, .Escape)
+    assert app.screen.confirming()
+    finish(mut scene, mut app, 0, .Saved)
+    assert !app.screen.confirming() && app.screen.notices().len() == 1
+    assert app.screen.notices()[0].message.contains("save")
+    assert scene.control(scene.focused()) is .Some(_)
+}
+
+test "a reset refusal permits retry and a competing reset closes without false success" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    reset_dialog(mut scene, mut app)
+    activate(mut scene, mut app, "confirm")
+    finish(mut scene, mut app, 0, .Failed("The disk is full."))
+    assert app.screen.confirming() && app.screen.notices()[0].message.contains("disk")
+    assert scene.control(id_of(app, "cancel")) is .Some(_) && scene.control(id_of(app, "confirm")) is .Some(_)
+    activate(mut scene, mut app, "confirm")
+    finish(mut scene, mut app, 1, .NoLongerRejected)
+    assert !app.screen.confirming() && app.screen.notices()[0].message.contains("no longer")
+}
+
+test "a busy reset keeps focus on the visible dialog while both buttons are disabled" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    reset_dialog(mut scene, mut app)
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    assert scene.control(dialog_id(root())) is .Some(_)
+    assert scene.focused() == dialog_id(root())
+    assert scene.a11y.speak(scene.focused()).contains("Resetting")
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .Space)
+    assert scene.focused() == dialog_id(root()) && app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Failed("Retry later."))
+    assert scene.focused() == id_of(app, "cancel")
+}
+
+test "a clean snapshot retires the pending question without a success notice" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    reset_dialog(mut scene, mut app)
+    app.screen.observe([server()])
+    redraw(mut scene, mut app)
+    assert !app.screen.confirming() && app.screen.notices().is_empty() && app.sent.is_empty()
+    assert scene.control(scene.focused()) is .Some(_)
+}
+
+test "both file scopes are required again at confirmation" {
+    for scope in ["settings-update", "providers-configure"] {
+        let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+        defer scene.close()
+        let app = fixture()
+        reset_dialog(mut scene, mut app)
+        let confirm = id_of(app, "confirm")
+        let local = rejected()
+        local.catalog.environment.scopes = .Some(["state-read", scope.clone()])
+        app.screen.observe([local])
+        redraw(mut scene, mut app)
+        deliver(mut scene, mut app, .Activate { id: confirm })
+        assert app.sent.is_empty()
+        if app.screen.confirming() { press(mut scene, mut app, .Escape) }
+        assert scene.control(id_of(app, "reset-file")) is .None
+        assert scene.control(id_of(app, "reset-notice")) is .None
+    }
+}
+
+test "a remote rejection has no reset and a disconnect hides its warning" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    let other = server("second")
+    other.rejected = true
+    app.screen.observe([server(), other.clone()])
+    providers(mut scene, mut app)
+    choose(mut scene, mut app, "target-second")
+    assert speaks(scene, app, "rejection", "default") && app.screen.notices().is_empty()
+    assert scene.rect_of(id_of(app, "reset-file")) is .None
+    other.catalog.environment.connection = .Off
+    app.screen.observe([server(), other])
+    redraw(mut scene, mut app)
+    assert scene.rect_of(id_of(app, "rejection")) is .None && speaks(scene, app, "offline", "second")
+}
+
+test "error notices stay within the top right limit and pause for hover focus and inactive windows" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    click(mut scene, mut app, "check")
+    finish(mut scene, mut app, 0, .Failed("Check failed."))
+    let id = app.screen.notices()[0].id
+    let box = scene.rect_of(notice_area(root()).child(id)).unwrap_or(ui.Rect.zero())
+    assert box.w > 0.0 && box.w <= 360.0 && box.y >= 40.0 && box.right() > WIDE - 40.0
+    app.screen.tick_notices(scene, root(), 5_000, false, .None)
+    app.screen.tick_notices(scene, root(), 5_000, true, .Some((box.x + 2.0, box.y + 2.0)))
+    assert app.screen.notices().len() == 1
+    focus(mut scene, mut app, "dismiss-$id")
+    app.screen.tick_notices(scene, root(), 5_000, true, .None)
+    assert app.screen.notices().len() == 1
+    focus(mut scene, mut app, "check")
+    app.screen.tick_notices(scene, root(), 4_999, true, .None)
+    assert app.screen.notices().len() == 1
+    app.screen.tick_notices(scene, root(), 1, true, .None)
+    assert app.screen.notices().is_empty()
+}

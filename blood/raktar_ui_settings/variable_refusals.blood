@@ -1,0 +1,140 @@
+namespace raktar_ui_settings
+
+// A later full save can confirm an older field while another field on the same row still needs a retry.
+@derive(Copy)
+priv struct FieldTickets {
+    name: u64 = NO_WRITE,
+    value: u64 = NO_WRITE,
+    sensitive: u64 = NO_WRITE,
+}
+
+priv struct FieldReason {
+    ticket: u64,
+    reason: str,
+}
+
+priv fn retains_refused_value(row: RowDraft) -> bool {
+    row.plain_draft != NO_WRITE && row.plain_draft == row.failed_fields.value
+}
+
+priv fn release_value_ticket(mut form: ProviderForm, i: u64) {
+    form.variables[i].plain_draft = NO_WRITE
+    form.variables[i].masked_value = NO_WRITE
+    form.variables[i].field_tickets.value = NO_WRITE
+    form.variables[i].failed_fields.value = NO_WRITE
+}
+
+priv fn has_field_tickets(fields: FieldTickets) -> bool {
+    fields.name != NO_WRITE || fields.value != NO_WRITE || fields.sensitive != NO_WRITE
+}
+
+priv fn refusal_reason(row: RowDraft) -> Option<str> {
+    match row.refusal {
+        .Carried(reason) => .Some(reason.clone()),
+        .Held(reason) => .Some(reason.clone()),
+        .None => .None,
+    }
+}
+
+priv fn owns_field(fields: FieldTickets, ticket: u64) -> bool {
+    ticket != NO_WRITE && (fields.name == ticket || fields.value == ticket || fields.sensitive == ticket)
+}
+
+// A second request can carry a field from the first. Keep each original reason until its field resolves.
+priv fn retain_field_reasons(mut form: ProviderForm, i: u64) {
+    let row = form.variables[i]
+    if row.reasons.is_empty() { return }
+    let live: Vec<FieldReason> = []
+    let resolved = NO_WRITE
+    let replace = false
+    for note in row.reasons {
+        if owns_field(row.failed_fields, note.ticket) { live.push(note.clone()) }
+        else {
+            if form.variable_failure_ticket == note.ticket { resolved = note.ticket }
+            if note.ticket == row.refusal_ticket { replace = true }
+        }
+    }
+    if replace && !live.is_empty() {
+        let last = live[live.len() - 1]
+        let held = row.refusal is .Held(_)
+        form.variables[i].refusal_ticket = last.ticket
+        form.variables[i].refusal = if held { .Held(last.reason.clone()) } else { .Carried(last.reason.clone()) }
+    }
+    form.variables[i].reasons = move live
+    clear_variable_error(mut form, resolved)
+}
+
+priv fn release_refusal(mut form: ProviderForm, i: u64) {
+    retain_field_reasons(mut form, i)
+    let row = form.variables[i]
+    if has_field_tickets(row.failed_fields) {
+        if row.failed_fields.sensitive == NO_WRITE && !form.lists.variables[i].sensitive &&
+            row.refusal is .Held(reason) {
+            let retained = reason.clone()
+            form.variables[i].refusal = .Carried(move retained)
+        }
+        return
+    }
+    if row.refusal is .None { return }
+    let ticket = row.refusal_ticket
+    form.variables[i].refusal = .None
+    form.variables[i].refusal_ticket = NO_WRITE
+    clear_variable_error(mut form, ticket)
+}
+
+// A refused replacement must never become the input to a later, unrelated save.
+priv fn settle_private(mut form: ProviderForm, i: u64, ticket: u64, saved: bool,
+    agent: Agent, profile: ProfileRevision) {
+    if form.variables[i].replacement.ticket != ticket { return }
+    form.variables[i].replacement = PrivateSubmission {}
+    if form.variables[i].value_edit != .Untouched || form.variables[i].sensitivity_changed { return }
+    if form.relabel == .Some(i) {
+        form.relabel_saved = saved
+        return
+    }
+    form.variables[i].source = .Plain
+    restore_refused_value(mut form, i, agent, profile)
+}
+
+priv fn fail_variable(mut form: ProviderForm, i: u64, ticket: u64, reason: str, private: bool) {
+    let row = form.variables[i]
+    let fields = row.field_tickets
+    let failed = row.failed_fields
+    if fields.name == ticket { failed.name = ticket }
+    if fields.value == ticket { failed.value = ticket }
+    if fields.sensitive == ticket { failed.sensitive = ticket }
+    if !owns_field(failed, ticket) { return }
+    form.variables[i].failed_fields = failed
+    retain_field_reasons(mut form, i)
+    form.variables[i].reasons.push(FieldReason { ticket, reason: reason.clone() })
+    let held = private || failed.sensitive != NO_WRITE
+    form.variables[i].refusal = if held { .Held(reason.clone()) } else { .Carried(reason.clone()) }
+    form.variables[i].refusal_ticket = ticket
+}
+
+priv fn accept_variable(mut form: ProviderForm, i: u64) {
+    if !form.variables[i].name_changed { form.variables[i].failed_fields.name = NO_WRITE }
+    if form.variables[i].value_edit is .Untouched { release_value_ticket(mut form, i) }
+    if !form.variables[i].sensitivity_changed { form.variables[i].failed_fields.sensitive = NO_WRITE }
+    if !form.variables[i].dirty && form.relabel != .Some(i) { form.variables[i].source = .Plain }
+    form.variables[i].field_tickets = FieldTickets {}
+    release_refusal(mut form, i)
+}
+
+priv fn settle_variables(mut form: ProviderForm, save: ProviderSave, error: Option<str>,
+    agent: Agent, profile: ProfileRevision) {
+    let sent = save.variables
+    for id in sent.edited {
+        let .Some(i) = draft_index(form.variables, id) else { continue }
+        if error is .None { accept_masked_edit(mut form, i, save) }
+        if form.variables[i].ticket != sent.ticket { continue }
+        form.variables[i].ticket = NO_WRITE
+        let current = row_is_current(profile.variables, profile.retired, id, save.sent_rev)
+        if current && error is .Some(reason) {
+            fail_variable(mut form, i, sent.ticket, reason, save.private_rows.contains(id))
+        } else if error is .None {
+            accept_variable(mut form, i)
+        }
+        settle_private(mut form, i, sent.ticket, error is .None && current, agent, profile)
+    }
+}

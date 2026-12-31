@@ -1,0 +1,218 @@
+namespace raktar_ui_settings
+
+priv fn accept_rename(stored: bool, first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    pending_rename(mut scene, mut app)
+    observe_fig(mut scene, mut app, stored, first)
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_after_reopen(mut scene, mut app, stored, "old-b")
+    assert provider_config(app, app.sent.len() - 1).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2
+}
+
+test "a rename accepted before leaving Providers cannot replace a newer stored reference" {
+    accept_rename(true, true)
+    accept_rename(true, false)
+}
+
+test "a rename accepted before leaving Providers cannot replace a newer plain variable" {
+    accept_rename(false, true)
+    accept_rename(false, false)
+}
+
+priv fn keep_original(stored: bool, changed: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    pending_rename(mut scene, mut app)
+    revisit(mut scene, mut app, .Page)
+    let local = orchard_update(stored, false)
+    let pear = if changed { "fresh-pear" } else { "old-a" }
+    local.agent.lists.variables[0].value = pear.clone()
+    app.screen.observe([local, server("second")])
+    redraw(mut scene, mut app)
+    if changed { finish(mut scene, mut app, 0, .Saved) }
+    else { finish(mut scene, mut app, 0, .Failed("Rename refused.")) }
+    check_fig_after_reopen(mut scene, mut app, stored, "old-b", pear)
+    let source = orchard_row(mut scene, mut app, "PEAR")
+    focus(mut scene, mut app, "value-$source")
+    assert speaks(scene, app, "value-$source", pear)
+}
+
+test "a rejected rename restores the source and leaves the newer target in place" {
+    keep_original(true, false)
+    keep_original(false, false)
+}
+
+test "changes to both server rows survive acceptance of a stale rename" {
+    keep_original(true, true)
+    keep_original(false, true)
+}
+
+test "a newer server reference arriving during a sibling edit preserves focus and text" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    pending_rename(mut scene, mut app)
+    revisit(mut scene, mut app, .Window)
+    edit(mut scene, mut app, "value-1", "typing")
+    observe_fig(mut scene, mut app, true, false)
+    let plum = if speaks(scene, app, "name-0", "PLUM") { "value-0" } else { "value-1" }
+    assert scene.focused() == id_of(app, plum) && speaks(scene, app, plum, "typing")
+    press(mut scene, mut app, .Tab)
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_request(app, 2, true, "typing")
+    accept_visits(mut scene, mut app, 0, 2, true)
+    check_fig_after_reopen(mut scene, mut app, true, "typing")
+}
+
+test "a later explicit edit can change a plain target despite the older pending rename" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    visit_orchard(mut scene, mut app, .{ path: .Page, stored: false, first: false, after: true })
+    let fig = orchard_row(mut scene, mut app, "FIG")
+    submit_field(mut scene, mut app, "value-$fig", "chosen")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Failed("Rename refused."))
+    check_fig_request(app, 1, false, "old-b", "chosen", "old-a")
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Page)
+    check_fig_form(mut scene, mut app, false, "chosen")
+    focus(mut scene, mut app, "add-argument")
+    press(mut scene, mut app, .Enter)
+    check_fig_request(app, 2, false, "old-b", "chosen", "old-a")
+}
+
+test "a later explicit private replacement is sent once and becomes a reference" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    visit_orchard(mut scene, mut app, .{ path: .Environment, stored: true, first: false, after: false })
+    let fig = orchard_row(mut scene, mut app, "FIG")
+    submit_field(mut scene, mut app, "value-$fig", SAMPLE)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    let target = orchard_row(mut scene, mut app, "FIG")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2 && config.variables[target].name == "FIG" && config.variables[target].sensitive &&
+        !config.variables[target].redacted && config.variables[target].value == .Some(SAMPLE)
+    assert !speaks(scene, app, "value-$target", SAMPLE)
+    accept_visits(mut scene, mut app, 0, 1, true)
+    check_fig_after_reopen(mut scene, mut app, true, "old-b")
+}
+
+test "an argument queued behind a refused flag keeps the authoritative target" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    visit_orchard(mut scene, mut app, .{ path: .Page, stored: true, first: false, after: true })
+    let plum = orchard_row(mut scene, mut app, "PLUM")
+    focus(mut scene, mut app, "sensitive-$plum")
+    press(mut scene, mut app, .Space)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    focus(mut scene, mut app, "add-argument")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Failed("Flag refused."))
+    argument_snapshot(app, 2, [""])
+    check_fig_request(app, 2, true, "old-b")
+    accept_visits(mut scene, mut app, 0, 2, true)
+    check_fig_after_reopen(mut scene, mut app, true, "old-b")
+}
+
+test "name trimming cannot hide a collision with a newer stored reference" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    pending_rename(mut scene, mut app, "  FIG  ")
+    observe_fig(mut scene, mut app, true, false)
+    revisit(mut scene, mut app, .Page)
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_request(app, 1, true, "old-b")
+    accept_visits(mut scene, mut app, 0, 1, true)
+    check_fig_after_reopen(mut scene, mut app, true, "old-b")
+}
+
+priv fn accepted_names(add_argument: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    visit_orchard(mut scene, mut app, .{ path: .Page, stored: true, first: true, after: false })
+    if add_argument { activate(mut scene, mut app, "add-argument") }
+    else {
+        let plum = orchard_row(mut scene, mut app, "PLUM")
+        submit_field(mut scene, mut app, "value-$plum", "chosen")
+    }
+    let value = if add_argument { "old-b" } else { "chosen" }
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Failed("Rename refused."))
+    check_fig_request(app, 1, true, value, "server-fig", "old-a")
+    let .SaveProviderConfig { config } = provider_config(app, 1).body else {
+        assert false
+        return
+    }
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Failed("Rename refused."))
+    check_fig_after_reopen(mut scene, mut app, true, value, "old-a")
+    let previous = config.variables.len()
+    assert provider_config(app, 3).body is .SaveProviderConfig { config } && config.variables.len() == previous
+}
+
+test "a successful argument request cannot bring back a name missing from the accepted configuration" {
+    accepted_names(true)
+}
+
+test "a successful sibling request cannot bring back a name missing from the accepted configuration" {
+    accepted_names(false)
+}
+
+test "a newer change to the source defeats the removal carried by the sibling request" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    visit_orchard(mut scene, mut app, .{ path: .Page, stored: true, first: false, after: false })
+    let plum = orchard_row(mut scene, mut app, "PLUM")
+    submit_field(mut scene, mut app, "value-$plum", "chosen")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_request(app, 1, true, "chosen")
+    let changed = orchard_update(true, false)
+    changed.agent.lists.variables[0].value = "fresh-pear"
+    app.screen.observe([changed, server("second")])
+    redraw(mut scene, mut app)
+    accept_visits(mut scene, mut app, 0, 1, false)
+    check_fig_after_reopen(mut scene, mut app, true, "chosen", "fresh-pear")
+}
+
+priv fn late_target(stored: bool, first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    pending_rename(mut scene, mut app)
+    revisit(mut scene, mut app, .Page)
+    submit_field(mut scene, mut app, "value-1", "chosen")
+    assert app.sent.len() == 1 && waiting_save(app)
+    observe_fig(mut scene, mut app, stored, false)
+    check_fig_form(mut scene, mut app, stored)
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_request(app, 1, stored, "chosen")
+    accept_visits(mut scene, mut app, 0, 1, first)
+    check_fig_after_reopen(mut scene, mut app, stored, "chosen")
+}
+
+test "a stored reference that arrives after both requests wins in either reply order" {
+    late_target(true, false)
+    late_target(true, true)
+}
+
+test "a plain variable that arrives after both requests wins in either reply order" {
+    late_target(false, false)
+    late_target(false, true)
+}

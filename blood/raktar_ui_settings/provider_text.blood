@@ -1,0 +1,34 @@
+namespace raktar_ui_settings
+
+// The server also trims Unicode separators and the byte order mark. U+0085 stays in the input.
+priv fn provider_space(ch: u32) -> bool {
+    (ch >= 0x0009 && ch <= 0x000D) || ch == 0x0020 || ch == 0x00A0 || ch == 0x1680 ||
+        (ch >= 0x2000 && ch <= 0x200A) || ch == 0x2028 || ch == 0x2029 || ch == 0x202F ||
+        ch == 0x205F || ch == 0x3000 || ch == 0xFEFF
+}
+
+priv fn provider_text(text: str) -> str {
+    let first: u64 = text.len()
+    let last: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let scalar = std.text.decode_char(text, at)
+        if !provider_space(scalar.c) {
+            if at < first { first = at }
+            last = at + scalar.len
+        }
+        at += scalar.len
+    }
+    if first >= last { return "" }
+    text[first..last].clone()
+}
+
+priv fn duplicate_variable(lists: raktar_view.ProviderLists) -> bool {
+    let names: Vec<str> = []
+    for row in lists.variables {
+        let name = provider_text(row.name)
+        if names.contains(name) { return true }
+        names.push(move name)
+    }
+    false
+}

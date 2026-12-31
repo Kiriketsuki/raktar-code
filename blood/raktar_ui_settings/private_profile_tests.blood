@@ -1,0 +1,212 @@
+namespace raktar_ui_settings
+
+priv fn unlocked_first() -> Server {
+    let local = server()
+    local.agent.lists.variables = [.{ name: "FIRST", sensitive: true }]
+    local
+}
+
+priv fn plain_pair() -> Server {
+    let local = variable_pair()
+    local.agent.lists.variables[0] = .{ name: "FIRST", sensitive: false, value: "plain" }
+    local
+}
+
+priv fn submit_field(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str, text: str) {
+    edit(mut scene, mut app, key, text)
+    press(mut scene, mut app, .Enter)
+}
+
+test "confirming a first private value while its unlocked name changes preserves both names" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    edit(mut scene, mut app, "name-0", "SECOND")
+    finish(mut scene, mut app, 0, .Saved)
+    assert scene.focused() == id_of(app, "name-0")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 2
+    check_variable_pair(app, 1)
+    assert speaks(scene, app, "value-1", "Stored") && speaks(scene, app, "name-1", "dimmed")
+    assert !speaks(scene, app, "value-0", SAMPLE)
+    finish(mut scene, mut app, 1, .Saved)
+    activate(mut scene, mut app, "enabled")
+    check_variable_pair(app, 2)
+}
+
+test "a newly stored value survives correction of an invalid local rename" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "name-0", "9BAD")
+    observe_first(mut scene, mut app)
+    assert app.sent.is_empty() && speaks(scene, app, "invalid-0", "name")
+    submit_field(mut scene, mut app, "name-0", "SECOND")
+    check_variable_pair(app, 0)
+    assert speaks(scene, app, "value-1", "Stored")
+}
+
+test "a refused rename cannot displace the original when its first stored value arrives" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "name-0", "DRAFT")
+    finish(mut scene, mut app, 0, .Failed("Name refused."))
+    observe_first(mut scene, mut app)
+    assert speaks(scene, app, "variable-error", "Name refused")
+    submit_field(mut scene, mut app, "name-0", "SECOND")
+    check_variable_pair(app, 1)
+}
+
+priv fn late_private_reply(next: Server, move result: Outcome) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "private-change")
+    app.screen.observe([next.clone()])
+    redraw(mut scene, mut app)
+    finish(mut scene, mut app, 0, move result)
+    let other = if speaks(scene, app, "name-0", "SECOND") { "value-0" } else { "value-1" }
+    submit_field(mut scene, mut app, other, "updated")
+    assert app.sent.len() == 2
+    let .SaveProviderConfig { config } = provider_config(app, 1).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == next.agent.lists.variables.len()
+    for row in config.variables {
+        if row.name == "SECOND" {
+            assert row.value == .Some("updated")
+        } else if row.name == "FIRST" {
+            assert !row.redacted && !row.sensitive && row.value == .Some("plain")
+        } else {
+            assert row.name == "THIRD" && row.redacted && row.value is .None
+        }
+    }
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+    assert !speaks(scene, app, "value-0", "private-change")
+    finish(mut scene, mut app, 1, .Saved)
+    activate(mut scene, mut app, "enabled")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config: after } &&
+        after.variables == config.variables
+}
+
+priv fn without_first() -> Server {
+    let local = server()
+    local.agent.lists.variables = [.{ name: "SECOND", value: "old", sensitive: false }]
+    local
+}
+
+priv fn renamed_first() -> Server {
+    let local = variable_pair()
+    local.agent.lists.variables[0].name = "THIRD"
+    local
+}
+
+test "a private success cannot turn a newer plain variable back into a stored reference" {
+    late_private_reply(plain_pair(), .Saved)
+}
+
+test "a private refusal cannot turn a newer plain variable back into a stored reference" {
+    late_private_reply(plain_pair(), .Failed("Refused."))
+}
+
+test "a private success cannot resurrect a deleted variable" {
+    late_private_reply(without_first(), .Saved)
+}
+
+test "a private refusal cannot resurrect a deleted variable" {
+    late_private_reply(without_first(), .Failed("Refused."))
+}
+
+test "a private success cannot resurrect the old name after a remote rename" {
+    late_private_reply(renamed_first(), .Saved)
+}
+
+test "a private refusal cannot resurrect the old name after a remote rename" {
+    late_private_reply(renamed_first(), .Failed("Refused."))
+}
+
+priv fn check_plain_pair(app: Fixture, at: u64, text: str) {
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 2
+    assert config.variables[0].name == "FIRST" && !config.variables[0].sensitive
+    assert !config.variables[0].redacted && config.variables[0].value == .Some("plain")
+    assert config.variables[1].name == "SECOND" && config.variables[1].value == .Some(text.clone())
+}
+
+test "an unrelated edit uses the confirmed plain value after a Sensitive refusal" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, plain_pair())
+    activate(mut scene, mut app, "sensitive-0")
+    finish(mut scene, mut app, 0, .Failed("Refused."))
+    assert app.screen.variable_sensitive(0) && !speaks(scene, app, "value-0", "plain")
+    submit_field(mut scene, mut app, "value-1", "updated")
+    check_plain_pair(app, 1, "updated")
+    finish(mut scene, mut app, 1, .Saved)
+    assert speaks(scene, app, "variable-error", "Refused.")
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", "plain")
+}
+
+priv fn refused_flag_overlap(refuse_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, plain_pair())
+    activate(mut scene, mut app, "sensitive-0")
+    if refuse_first { finish(mut scene, mut app, 0, .Failed("Refused.")) }
+    submit_field(mut scene, mut app, "value-1", "before")
+    if !refuse_first {
+        assert app.sent.len() == 1
+        finish(mut scene, mut app, 0, .Failed("Refused."))
+    }
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Failed("Duplicate refusal."))
+    submit_field(mut scene, mut app, "value-1", "after")
+    check_plain_pair(app, 2, "after")
+    assert speaks(scene, app, "variable-error", "Refused.")
+    check_plain_pair(app, 1, "before")
+}
+
+test "a refused Sensitive switch before a sibling success never creates a stored value" {
+    refused_flag_overlap(true)
+}
+
+test "a refused Sensitive switch with a queued sibling never creates a stored value" {
+    refused_flag_overlap(false)
+}
+
+test "accepting a plain replacement clears the refused private blur note" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, with_first())
+    edit(mut scene, mut app, "value-0", "fresh-text")
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == id_of(app, "sensitive-0")
+    finish(mut scene, mut app, 0, .Failed("Refused."))
+    assert speaks(scene, app, "variable-error", "Refused.")
+    press(mut scene, mut app, .Space)
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        !config.variables[0].sensitive && config.variables[0].value == .Some("fresh-text")
+    finish(mut scene, mut app, 1, .Saved)
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+    assert speaks(scene, app, "value-0", "fresh-text")
+}

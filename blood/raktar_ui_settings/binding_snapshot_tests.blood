@@ -1,0 +1,58 @@
+namespace raktar_ui_settings
+
+priv fn first_chord(text: str, target: str = "local") -> Server {
+    let local = server(target)
+    for binding in mut local.bindings {
+        if binding.rule.action != NEW_THREAD { continue }
+        binding.rule.chord = text.clone()
+        break
+    }
+    local
+}
+
+test "an older shortcut reply cannot restore the rule that a newer snapshot replaced" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    chord(mut scene, mut app, 'j')
+    activate(mut scene, mut app, "save-binding")
+    app.screen.observe([first_chord("ctrl+j")])
+    app.screen.observe([first_chord("ctrl+k")])
+    finish(mut scene, mut app, 0, .Saved)
+    assert scene.control(id_of(app, "binding-2")) is .None
+    assert speaks(scene, app, "binding-0", "ctrl+k")
+    chord(mut scene, mut app, 'p')
+    activate(mut scene, mut app, "save-binding")
+    assert app.sent.len() == 2 && app.sent[1].intent is .Dispatch(command) &&
+        command.body is .SaveKeyboardBinding { replaces: .Some(old), .. } && old.chord == "ctrl+k"
+}
+
+test "a shortcut snapshot for another environment leaves the local reply current" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    app.screen.observe([server(), server("other")])
+    bindings(mut app, mut scene)
+    choose(mut scene, mut app, "target-local")
+    chord(mut scene, mut app, 'j')
+    activate(mut scene, mut app, "save-binding")
+    app.screen.observe([first_chord("ctrl+k", "other"), server()])
+    finish(mut scene, mut app, 0, .Saved)
+    assert speaks(scene, app, "binding-0", "ctrl+j")
+    choose(mut scene, mut app, "target-other")
+    assert speaks(scene, app, "binding-0", "ctrl+k")
+}
+
+test "a late reset reply cannot overwrite a replacement from the same environment" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([first_chord("ctrl+j")])
+    bindings(mut app, mut scene)
+    activate(mut scene, mut app, "reset-0")
+    app.screen.observe([first_chord("ctrl+k")])
+    finish(mut scene, mut app, 0, .Saved)
+    assert scene.control(id_of(app, "binding-2")) is .None
+    assert speaks(scene, app, "binding-0", "ctrl+k")
+}

@@ -1,0 +1,134 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum ProfileChange { Replacement, Return, Removal }
+
+priv fn begin_provider_check(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, provider: str) -> u64 {
+    let at = app.sent.len()
+    assert !speaks(scene, app, "check", "Checking") && !speaks(scene, app, "check", "dimmed")
+    focus(mut scene, mut app, "check")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == at + 1 && speaks(scene, app, "check", "Checking")
+    assert app.sent[at].intent is .Dispatch(command) && command.environment_id == "local" &&
+        command.body is .RequestProviderCheck { provider_id: .Some(id) } && id == provider
+    at
+}
+
+priv fn swap_checked_profile(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, change: ProfileChange) {
+    let replacement = server()
+    replacement.agent.provider_id = "replacement"
+    if change == .Removal { app.screen.observe([]) }
+    else { app.screen.observe([replacement.clone()]) }
+    let current = if change == .Replacement { replacement.clone() } else { server() }
+    current.agent.checked_at = .Some(1_000)
+    app.screen.observe([current])
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "check", "9 s ago")
+}
+
+priv fn try_pending_check(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    let id = id_of(app, "check")
+    assert !id.is_none() && speaks(scene, app, "check", "dimmed")
+    deliver(mut scene, mut app, .Activate { id })
+}
+
+priv fn stale_check(change: ProfileChange, earlier: bool, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    let old = begin_provider_check(mut scene, mut app, "acp")
+    app.screen.now = 10_000
+    swap_checked_profile(mut scene, mut app, change)
+    let provider = if change == .Replacement { "replacement" } else { "acp" }
+    let fresh = begin_provider_check(mut scene, mut app, provider)
+    let result: Outcome = if saved { .Saved } else { .Failed("Earlier provider refused.") }
+    if earlier {
+        finish(mut scene, mut app, old, result.clone())
+        assert speaks(scene, app, "check", "Checking") && app.screen.servers[0].agent.checked_at == .Some(1_000)
+        try_pending_check(mut scene, mut app)
+        assert app.sent.len() == 2
+    }
+    finish(mut scene, mut app, fresh, .Saved)
+    app.screen.now = 15_000
+    if !earlier { finish(mut scene, mut app, old, move result) }
+    assert app.screen.servers[0].agent.checked_at == .Some(10_000)
+    assert app.screen.notices().is_empty() && app.screen.announcements().is_empty()
+    assert app.screen.pending.is_empty()
+    revisit(mut scene, mut app, .Window)
+    assert speaks(scene, app, "check", "5 s ago") && !speaks(scene, app, "check", "dimmed")
+    let next = begin_provider_check(mut scene, mut app, provider)
+    finish(mut scene, mut app, next, .Failed("Current provider refused."))
+    assert app.screen.notices().len() == 1 && app.screen.notices()[0].message == "Current provider refused."
+    assert app.screen.servers[0].agent.checked_at == .Some(10_000)
+}
+
+priv fn stale_check_orders(change: ProfileChange) {
+    for earlier in [false, true] {
+        stale_check(change, earlier, false)
+        stale_check(change, earlier, true)
+    }
+}
+
+test "the replacement provider can start Check immediately and owns its time and refusal" {
+    stale_check_orders(.Replacement)
+}
+
+test "a returning provider ignores Check from before a different provider or a missing environment" {
+    stale_check_orders(.Return)
+    stale_check_orders(.Removal)
+}
+
+test "a current Check stays pending across a visit and an unrelated profile update" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    let check = begin_provider_check(mut scene, mut app, "acp")
+    let update = server()
+    update.agent.version = "2.0"
+    update.agent.display_name = "Updated"
+    app.screen.observe([update])
+    redraw(mut scene, mut app)
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "check", "Checking")
+    try_pending_check(mut scene, mut app)
+    assert app.sent.len() == 1
+    app.screen.now = 8_000
+    finish(mut scene, mut app, check, .Saved)
+    assert app.screen.servers[0].agent.checked_at == .Some(8_000)
+    assert speaks(scene, app, "check", "0 s ago")
+}
+
+test "an obsolete Check cannot interrupt a stationary press for the new provider" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    let check = begin_provider_check(mut scene, mut app, "acp")
+    app.screen.now = 10_000
+    swap_checked_profile(mut scene, mut app, .Return)
+    let (x, y) = center(scene, id_of(app, "enabled"))
+    deliver(mut scene, mut app, .Down { x, y })
+    finish(mut scene, mut app, check, .Failed("Earlier provider refused."))
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.screen.notices().is_empty() && app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } && !config.enabled
+    finish(mut scene, mut app, 1, .Saved)
+}
+
+test "a reply while the environment is absent cannot report a check failure or change its next visit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    let old = begin_provider_check(mut scene, mut app, "acp")
+    app.screen.observe([])
+    finish(mut scene, mut app, old, .Failed("Gone."))
+    assert app.screen.notices().is_empty() && app.screen.announcements().is_empty()
+    app.screen.observe([server()])
+    redraw(mut scene, mut app)
+    let current = begin_provider_check(mut scene, mut app, "acp")
+    finish(mut scene, mut app, current, .Saved)
+    assert app.screen.pending.is_empty()
+}

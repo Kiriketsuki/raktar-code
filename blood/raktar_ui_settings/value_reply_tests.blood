@@ -1,0 +1,156 @@
+namespace raktar_ui_settings
+
+priv fn check_switch_rows(scene: ui.Scene<SettingsEvent>, app: Fixture, id: u64, name: str) {
+    let form = app.screen.form
+    assert form.variables.len() == 2 && form.lists.variables.len() == 2 && form.variables[0].id == id
+    assert form.lists.variables[0].name == name && speaks(scene, app, "name-0", name)
+    assert form.lists.variables[1].name == "B" && speaks(scene, app, "name-1", "B")
+    assert id_of(app, "name-2").is_none() && !speaks(scene, app, "value-0", "next-private")
+}
+
+priv fn erase_beside_switch(renamed: bool, saved: bool, early: bool, how: MaskedExit) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    let id = app.screen.form.variables[0].id
+    submit_field(mut scene, mut app, "name-0", "C")
+    revisit(mut scene, mut app, .Page)
+    set_maple_flag(mut scene, mut app, 0)
+    edit(mut scene, mut app, "value-0", "next-private")
+    resolve_first_choice(mut scene, mut app, 0, renamed)
+    let name = if renamed { "C" } else { "A" }
+    assert app.sent.len() == 2 && app.screen.pending.len() == 1
+    check_first_choice(app, 1, name, "alpha", true)
+    check_switch_rows(scene, app, id, "A")
+    if early { resolve_first_choice(mut scene, mut app, 1, saved) }
+    edit(mut scene, mut app, "value-0", "")
+    check_switch_rows(scene, app, id, name)
+    leave_masked_input(mut scene, mut app, how)
+    if !early { resolve_first_choice(mut scene, mut app, 1, saved) }
+    let at = if how == .Escape { 3u64 } else { 2u64 }
+    assert app.sent.len() == at && app.screen.pending.is_empty()
+    if how == .Escape { back_to_local(mut scene, mut app, .Window) }
+    check_switch_rows(scene, app, id, name)
+    if saved { assert speaks(scene, app, "value-0", "Stored") && !can_relabel(app.screen.form, 0) }
+    submit_field(mut scene, mut app, "value-1", "changed")
+    assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+    check_first_choice(app, at, name, "alpha", saved, saved)
+    assert provider_config(app, at).body is .SaveProviderConfig { config } && config.variables.len() == 2 &&
+        config.variables[1].name == "B" && !config.variables[1].sensitive && !config.variables[1].redacted &&
+        config.variables[1].value == .Some("changed")
+    finish(mut scene, mut app, at, .Saved)
+    revisit(mut scene, mut app, .Page)
+    check_switch_rows(scene, app, id, name)
+    assert speaks(scene, app, "value-0", "Stored") == saved && speaks(scene, app, "value-1", "changed")
+    assert app.screen.pending.is_empty()
+}
+
+priv fn erase_switch_orders(saved: bool) {
+    let exits: Vec<MaskedExit> = [.Enter, .Tab, .Pointer, .Escape]
+    for renamed in [true, false] {
+        for early in [false, true] {
+            for how in exits { erase_beside_switch(renamed, saved, early, how) }
+        }
+    }
+}
+
+test "erasing an active value before or after a switch reply keeps one row at the confirmed name" {
+    erase_switch_orders(true)
+}
+
+test "a refused switch cannot turn an erased editor name into an extra row" {
+    erase_switch_orders(false)
+}
+
+priv fn clear_after_commit(stored: bool, enable: bool, saved: bool, how: MaskedExit, echo: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let local = if stored { with_first() } else { unlocked_first() }
+    let app = provider_fixture(mut scene, move local)
+    let id = app.screen.form.variables[0].id
+    if enable {
+        activate(mut scene, mut app, "enabled")
+        check_first_choice(app, 0, "FIRST", "", true, stored)
+    } else {
+        submit_field(mut scene, mut app, "value-0", "first-private")
+        private_first_request(app, 0, "first-private")
+    }
+    submit_field(mut scene, mut app, "value-0", "next-private")
+    assert app.sent.len() == 1 && waiting_save(app)
+    if echo { observe_first(mut scene, mut app) }
+    edit(mut scene, mut app, "value-0", "")
+    assert field_changed(app.screen.form)
+    leave_masked_input(mut scene, mut app, how)
+    let at = if how == .Escape { 2u64 } else { 1u64 }
+    assert app.sent.len() == at && app.screen.pending.len() == 1
+    if how != .Escape { sensitive_empty(scene, app) }
+    resolve_first_choice(mut scene, mut app, 0, saved)
+    confirm_erased_value(mut scene, mut app, at, "FIRST")
+    assert app.screen.form.variables[0].id == id
+    sensitive_empty(scene, app)
+    revisit(mut scene, mut app, .Window)
+    sensitive_empty(scene, app)
+    assert app.screen.form.variables.len() == 1 && can_relabel(app.screen.form, 0)
+}
+
+priv fn clear_commit_orders(enable: bool) {
+    let exits: Vec<MaskedExit> = [.Enter, .Tab, .Pointer, .Escape]
+    for stored in [false, true] {
+        for saved in [false, true] {
+            for how in exits {
+                clear_after_commit(stored, enable, saved, how, false)
+                if !enable && saved { clear_after_commit(stored, enable, saved, how, true) }
+            }
+        }
+    }
+}
+
+test "a clear behind Enable deletes a stored reference and leaves the row unlocked on return" {
+    clear_commit_orders(true)
+}
+
+test "a second committed value can be cleared while the first private request owns the comparison" {
+    clear_commit_orders(false)
+}
+
+priv fn change_during_clear(saved: bool, rename: bool, close: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, with_first())
+    let id = app.screen.form.variables[0].id
+    activate(mut scene, mut app, "enabled")
+    submit_field(mut scene, mut app, "value-0", "next-private")
+    submit_field(mut scene, mut app, "value-0", "")
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && app.screen.pending.len() == 1
+    check_first_choice(app, 1, "FIRST", "", true)
+    if rename { submit_field(mut scene, mut app, "name-0", "IRIS") }
+    else { set_maple_flag(mut scene, mut app, 0) }
+    if close { press(mut scene, mut app, .Escape) }
+    let at = if close { 3u64 } else { 2u64 }
+    assert app.sent.len() == at && waiting_save(app)
+    resolve_first_choice(mut scene, mut app, 1, saved)
+    let name = if rename { "IRIS" } else { "FIRST" }
+    assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+    check_single_name(app, at, name)
+    check_first_choice(app, at, name, "", rename)
+    finish(mut scene, mut app, at, .Saved)
+    if close { back_to_local(mut scene, mut app, .Window) }
+    assert app.screen.form.variables.len() == 1 && app.screen.form.variables[0].id == id
+    assert speaks(scene, app, "name-0", name) && app.screen.variable_sensitive(0) == rename
+    assert can_relabel(app.screen.form, 0) && !speaks(scene, app, "value-0", "Stored")
+    assert display_field(app.screen, .Value(0)).value.is_empty() && app.screen.pending.is_empty()
+    let later = next_enable(mut scene, mut app)
+    check_single_name(app, later, name)
+    check_first_choice(app, later, name, "", rename)
+    finish(mut scene, mut app, later, .Saved)
+}
+
+test "a new name or switch during an explicit clear carries that clear through either reply" {
+    for saved in [true, false] {
+        for close in [true, false] {
+            change_during_clear(saved, true, close)
+            change_during_clear(saved, false, close)
+        }
+    }
+}

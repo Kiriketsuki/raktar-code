@@ -1,0 +1,173 @@
+namespace raktar_ui_settings
+
+priv fn check_path_action(app: Fixture, key: str, index: u64) {
+    assert app.sent.len() == index + 1
+    if key == "close" {
+        assert !app.screen.modal.open && app.sent[index].intent == .CloseSettings
+    } else if key == "check" {
+        assert app.sent[index].intent is .Dispatch(command) && command.body is .RequestProviderCheck { .. }
+    } else {
+        assert provider_config(app, index).body is .SaveProviderConfig { config } &&
+            config.executable == "path" && (key != "enabled" || !config.enabled) &&
+            (key != "add-argument" || config.arguments == [""]) &&
+            (key != "sensitive-0" || config.variables[0].sensitive)
+    }
+}
+
+priv fn enter_path_press(key: str, reply_held: bool, earlier: bool = false) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = plain_pair()
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    if earlier { submit_field(mut scene, mut app, "executable", "first-path") }
+    let index = app.sent.len()
+    let pad = if reply_held { std.text.from_scalar(0xFEFF) } else { " " }
+    submit_field(mut scene, mut app, "executable", "${pad}path$pad")
+    if earlier {
+        assert app.sent.len() == 1 && waiting_save(app)
+        finish(mut scene, mut app, 0, .Saved)
+    }
+    assert app.sent.len() == index + 1
+    let id = id_of(app, key)
+    let (x, y) = center(scene, id)
+    deliver(mut scene, mut app, .Down { x, y })
+    assert app.sent.len() == index + 1
+    local.agent.executable = "path"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    if reply_held { finish(mut scene, mut app, index, .Saved) }
+    let (after_x, after_y) = center(scene, id)
+    assert after_x == x && after_y == y
+    deliver(mut scene, mut app, .Up { x, y })
+    if !reply_held {
+        if key != "close" && key != "check" { assert app.sent.len() == index + 1 && waiting_save(app) }
+        finish(mut scene, mut app, index, .Saved)
+    }
+    check_path_action(app, key, index + 1)
+    if earlier { finish(mut scene, mut app, 0, .Saved) }
+    assert app.sent.len() == index + 2
+}
+
+test "Enable survives the trimmed echo of a path submitted with Enter" {
+    enter_path_press("enabled", false)
+    enter_path_press("enabled", true)
+}
+
+test "Add argument survives the trimmed echo of a path submitted with Enter" {
+    enter_path_press("add-argument", false)
+    enter_path_press("add-argument", true)
+}
+
+test "Check survives the trimmed echo of a path submitted with Enter" {
+    enter_path_press("check", false)
+    enter_path_press("check", true)
+}
+
+test "Close survives the trimmed echo of a path submitted with Enter" {
+    enter_path_press("close", false)
+    enter_path_press("close", true)
+}
+
+test "Sensitive survives the trimmed echo of a path submitted with Enter" {
+    enter_path_press("sensitive-0", false)
+    enter_path_press("sensitive-0", true)
+}
+
+test "a different pending path cannot hide the matching Enter submission" {
+    enter_path_press("enabled", true, true)
+}
+
+test "an Enter path echo cannot revive a moved button after the window returns to its old size" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "executable", " path ")
+    let id = id_of(app, "enabled")
+    let (x, y) = center(scene, id)
+    deliver(mut scene, mut app, .Down { x, y })
+    deliver(mut scene, mut app, .Resize { width: WIDE + 480.0, height: TALL + 230.0 })
+    let (moved_x, moved_y) = center(scene, id)
+    assert moved_x != x || moved_y != y
+    deliver(mut scene, mut app, .Resize { width: WIDE, height: TALL })
+    let local = server()
+    local.agent.executable = "path"
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 1
+    click(mut scene, mut app, "enabled")
+    check_path_action(app, "enabled", 1)
+}
+
+priv fn replace_pressed_variable(before_press: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.variables = [.{ name: "FIRST", sensitive: false, value: "plain" }]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "executable", " path ")
+    if before_press {
+        let different = local.clone()
+        different.agent.lists.variables[0].name = "OTHER"
+        app.screen.observe([different])
+        redraw(mut scene, mut app)
+        assert speaks(scene, app, "name-0", "OTHER")
+    }
+    let (x, y) = center(scene, id_of(app, "sensitive-0"))
+    deliver(mut scene, mut app, .Down { x, y })
+    local.agent.executable = "path"
+    if !before_press { local.agent.lists.variables[0].name = "OTHER" }
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    let (after_x, after_y) = center(scene, id_of(app, "sensitive-0"))
+    assert x == after_x && y == after_y
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 1 && !app.screen.variable_sensitive(0)
+    let expected = if before_press { "FIRST" } else { "OTHER" }
+    assert speaks(scene, app, "name-0", expected)
+}
+
+test "an Enter path echo cannot transfer Sensitive to another variable at the same position" {
+    replace_pressed_variable(false)
+    replace_pressed_variable(true)
+}
+
+test "an earlier visit cannot validate a stationary press through a matching path" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "executable", " path ")
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    let (x, y) = center(scene, id_of(app, "enabled"))
+    deliver(mut scene, mut app, .Down { x, y })
+    let local = server()
+    local.agent.executable = "path"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 1
+}
+
+test "a matching path on a replacement provider cannot release the original press" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "executable", " path ")
+    let (x, y) = center(scene, id_of(app, "enabled"))
+    deliver(mut scene, mut app, .Down { x, y })
+    let local = server()
+    local.agent.executable = "path"
+    local.agent.provider_id = "different"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 1 && app.screen.modal.open
+}

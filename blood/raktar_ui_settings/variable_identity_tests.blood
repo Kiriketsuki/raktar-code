@@ -1,0 +1,142 @@
+namespace raktar_ui_settings
+
+priv fn blocked_collision(order: Vec<u64>, stored: bool, compact: bool, key: ui.KeyIn, typing: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([orchard()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "name-1", "9BAD")
+    submit_field(mut scene, mut app, "name-0", "FIG")
+    assert app.sent.is_empty()
+    if typing { edit(mut scene, mut app, "name-1", "LIME") }
+    app.screen.observe([incoming_orchard(stored, order)])
+    redraw(mut scene, mut app)
+    if !typing { edit(mut scene, mut app, "name-1", "LIME") }
+    assert app.sent.is_empty() && scene.focused() == id_of(app, "name-1")
+    press(mut scene, mut app, key)
+    check_fig_request(app, 0, stored, "old-b", "server-fig", "old-a", "LIME")
+    check_fig_form(mut scene, mut app, stored)
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_after_reopen(mut scene, mut app, stored, "old-b", "old-a", "LIME")
+}
+
+priv fn source_collision(order: Vec<u64>, stored: bool, compact: bool, key: ui.KeyIn, first: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    submitted_pear(mut scene, mut app)
+    edit(mut scene, mut app, "name-0", "FIG")
+    app.screen.observe([incoming_orchard(stored, order)])
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, key)
+    assert app.sent.len() == 1
+    let plum = orchard_row(mut scene, mut app, "PLUM")
+    submit_field(mut scene, mut app, "value-$plum", "chosen")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_request(app, 1, stored, "chosen", "server-fig", "new-a")
+    accept_visits(mut scene, mut app, 0, 1, first)
+    check_fig_after_reopen(mut scene, mut app, stored, "chosen", "new-a")
+    let pear = orchard_row(mut scene, mut app, "PEAR")
+    focus(mut scene, mut app, "value-$pear")
+    assert speaks(scene, app, "value-$pear", "new-a")
+}
+
+priv fn padded_pear(pad: str, compact: bool, key: ui.KeyIn) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.variables = [.{ name: "PEAR", sensitive: false, value: "old-a" }]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "name-0", "PEAR$pad")
+    local.agent.lists.variables[0] = .{ name: "PEAR", sensitive: true, redacted: true }
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert app.sent.is_empty()
+    press(mut scene, mut app, key)
+    assert app.sent.is_empty()
+    focus(mut scene, mut app, "value-0")
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", "old-a")
+    assert speaks(scene, app, "name-0", "dimmed") && speaks(scene, app, "sensitive-0", "dimmed")
+    revisit(mut scene, mut app, .Window)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 1 && config.variables[0].name == "PEAR" && config.variables[0].sensitive &&
+        config.variables[0].redacted && config.variables[0].value is .None
+}
+
+priv fn blocked_orders(stored: bool, key: ui.KeyIn) {
+    for order in orchard_orders() {
+        for compact in [false, true] {
+            for typing in [false, true] {
+                blocked_collision(order, stored, compact, key, typing)
+            }
+        }
+    }
+}
+
+priv fn source_orders(stored: bool, key: ui.KeyIn) {
+    for order in orchard_orders() {
+        for compact in [false, true] {
+            for first in [false, true] {
+                source_collision(order, stored, compact, key, first)
+            }
+        }
+    }
+}
+
+test "Enter after an invalid sibling preserves the stored target across a blocked rename" {
+    blocked_orders(true, .Enter)
+}
+
+test "Tab after an invalid sibling preserves the stored target across a blocked rename" {
+    blocked_orders(true, .Tab)
+}
+
+test "Enter after an invalid sibling preserves the plain target across a blocked rename" {
+    blocked_orders(false, .Enter)
+}
+
+test "Tab after an invalid sibling preserves the plain target across a blocked rename" {
+    blocked_orders(false, .Tab)
+}
+
+test "Enter on a matching stored name keeps the submitted source in either reply order" {
+    source_orders(true, .Enter)
+}
+
+test "Tab on a matching stored name keeps the submitted source in either reply order" {
+    source_orders(true, .Tab)
+}
+
+test "Enter on a matching plain name keeps the submitted source in either reply order" {
+    source_orders(false, .Enter)
+}
+
+test "Tab on a matching plain name keeps the submitted source in either reply order" {
+    source_orders(false, .Tab)
+}
+
+test "Enter cannot replace a stored variable after trailing spaces in its name" {
+    for compact in [false, true] {
+        padded_pear(" ", compact, .Enter)
+        padded_pear(std.text.from_scalar(0x3000), compact, .Enter)
+    }
+}
+
+test "Tab cannot replace a stored variable after trailing spaces in its name" {
+    for compact in [false, true] {
+        padded_pear(" ", compact, .Tab)
+        padded_pear(std.text.from_scalar(0x3000), compact, .Tab)
+    }
+}

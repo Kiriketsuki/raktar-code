@@ -1,0 +1,177 @@
+namespace raktar_ui_settings
+
+priv fn erase_waiting_value(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, how: MaskedExit) {
+    press(mut scene, mut app, .Enter)
+    let entered = app.screen.form.variables[0]
+    assert entered.value_edit == .ExplicitValue("chosen-private") && pins_name(entered.value_edit, entered.source)
+    edit(mut scene, mut app, "value-0", "")
+    leave_masked_input(mut scene, mut app, how)
+    assert app.screen.pending.len() == 1
+    if how == .Escape {
+        let edits = app.screen.pending[0].closing.variables
+        assert edits.len() == 1 && edits[0].value_edit is .ExplicitClear && !pins_name(edits[0].value_edit, edits[0].source)
+    } else {
+        let row = app.screen.form.variables[0]
+        assert row.value_edit is .ExplicitClear && !pins_name(row.value_edit, row.source)
+        assert app.screen.form.lists.variables[0].value.is_empty()
+        assert !speaks(scene, app, "value-0", "chosen-private")
+    }
+}
+
+priv fn confirm_erased_value(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, at: u64, name: str) {
+    assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+    check_single_name(app, at, name)
+    check_first_choice(app, at, name, "", true)
+    finish(mut scene, mut app, at, .Saved)
+    if !app.screen.modal.open { back_to_local(mut scene, mut app, .Window) }
+    assert app.screen.pending.is_empty() && app.screen.form.variables.len() == 1
+    assert speaks(scene, app, "name-0", name) && can_relabel(app.screen.form, 0)
+    assert !speaks(scene, app, "value-0", "Stored") && display_field(app.screen, .Value(0)).value.is_empty()
+    let check = next_enable(mut scene, mut app)
+    check_single_name(app, check, name)
+    check_first_choice(app, check, name, "", true)
+    finish(mut scene, mut app, check, .Saved)
+    assert app.screen.pending.is_empty() && app.screen.notices().is_empty()
+}
+
+priv fn erase_during_rename(how: MaskedExit, saved: bool, echo: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, unlocked_first())
+    let name = value_during_rename(mut scene, mut app, true)
+    assert name == "FIRST"
+    erase_waiting_value(mut scene, mut app, how)
+    let at = app.sent.len()
+    if echo { observe_iris(mut scene, mut app) }
+    resolve_first_choice(mut scene, mut app, 0, saved)
+    confirm_erased_value(mut scene, mut app, at, if saved { "IRIS" } else { "FIRST" })
+}
+
+test "Enter and Escape release the earlier name after a queued masked value is erased" {
+    for echo in [false, true] {
+        erase_during_rename(.Enter, true, echo)
+        erase_during_rename(.Escape, true, echo)
+    }
+}
+
+test "Tab and pointer blur release the earlier name when the last masked edit is empty" {
+    for echo in [false, true] {
+        erase_during_rename(.Tab, true, echo)
+        erase_during_rename(.Pointer, true, echo)
+    }
+}
+
+test "a refused rename keeps the confirmed name after the returning visit clears its value" {
+    erase_during_rename(.Enter, false, false)
+    erase_during_rename(.Escape, false, false)
+}
+
+priv fn erase_after_closed_rename(how: MaskedExit, saved: bool, earlier_value: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, unlocked_first())
+    activate(mut scene, mut app, "enabled")
+    submit_field(mut scene, mut app, "name-0", "IRIS")
+    if earlier_value { edit(mut scene, mut app, "value-0", "earlier-private") }
+    close_waiting_form(mut scene, mut app, .Escape)
+    back_to_local(mut scene, mut app, .Window)
+    assert speaks(scene, app, "name-0", "FIRST") && !speaks(scene, app, "value-0", "earlier-private")
+    edit(mut scene, mut app, "value-0", "chosen-private")
+    erase_waiting_value(mut scene, mut app, how)
+    if how != .Escape { press(mut scene, mut app, .Escape) }
+    assert !app.screen.modal.open && app.sent.len() == 3
+    let edits = app.screen.pending[0].closing.variables
+    assert edits.len() == 1 && edits[0].name && edits[0].label == "IRIS"
+    assert edits[0].value_edit is .ExplicitClear && !pins_name(edits[0].value_edit, edits[0].source)
+    resolve_first_choice(mut scene, mut app, 0, saved)
+    confirm_erased_value(mut scene, mut app, 3, "IRIS")
+}
+
+test "a closed rename behind Enable survives an explicit erase on Enter or Escape in the next visit" {
+    for saved in [true, false] {
+        erase_after_closed_rename(.Enter, saved, false)
+        erase_after_closed_rename(.Escape, saved, false)
+    }
+}
+
+test "a closed rename behind Enable survives an explicit erase on Tab or pointer blur" {
+    for saved in [true, false] {
+        erase_after_closed_rename(.Tab, saved, false)
+        erase_after_closed_rename(.Pointer, saved, false)
+    }
+}
+
+test "an erase replaces an older private value without replacing the earlier explicit name" {
+    erase_after_closed_rename(.Escape, true, true)
+    erase_after_closed_rename(.Tab, false, true)
+}
+
+test "a name entered after a private erase still overrides the earlier rename" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, unlocked_first())
+    let name = value_during_rename(mut scene, mut app, true)
+    assert name == "FIRST"
+    erase_waiting_value(mut scene, mut app, .Enter)
+    edit(mut scene, mut app, "name-0", "LILY")
+    close_waiting_form(mut scene, mut app, .Escape)
+    finish(mut scene, mut app, 0, .Saved)
+    confirm_erased_value(mut scene, mut app, 2, "LILY")
+}
+
+test "a fresh masked value after an erase still uses its displayed name" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, unlocked_first())
+    let name = value_during_rename(mut scene, mut app, true)
+    assert name == "FIRST"
+    erase_waiting_value(mut scene, mut app, .Enter)
+    edit(mut scene, mut app, "value-0", "chosen-private")
+    close_waiting_form(mut scene, mut app, .Escape)
+    finish(mut scene, mut app, 0, .Saved)
+    confirm_named_value(mut scene, mut app, 2, name)
+}
+
+priv fn erase_after_conversion(close: bool, masked: bool, earlier: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, unlocked_first())
+    if earlier { activate(mut scene, mut app, "enabled") }
+    submit_field(mut scene, mut app, "name-0", "IRIS")
+    revisit(mut scene, mut app, .Page)
+    edit(mut scene, mut app, "value-0", "chosen-private")
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .Space)
+    assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", "chosen-private")
+    submit_field(mut scene, mut app, "value-0", "")
+    if masked { set_maple_flag(mut scene, mut app, 0) }
+    if close { close_waiting_form(mut scene, mut app, .Escape) }
+    let at = app.sent.len()
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+    check_single_name(app, at, "IRIS")
+    check_first_choice(app, at, "IRIS", "", masked)
+    finish(mut scene, mut app, at, .Saved)
+    if close { back_to_local(mut scene, mut app, .Window) }
+    assert app.screen.pending.is_empty() && speaks(scene, app, "name-0", "IRIS")
+    assert app.screen.variable_sensitive(0) == masked && display_field(app.screen, .Value(0)).value.is_empty()
+}
+
+test "a clear after a switch keeps the confirmed name even if Sensitive turns on again" {
+    for masked in [true, false] {
+        erase_after_conversion(false, masked, false)
+        erase_after_conversion(true, masked, false)
+        erase_after_conversion(true, masked, true)
+    }
+}
+
+test "an explicit clear after a switch can still replace a stored value on close" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let id = begin_empty_choice(mut scene, mut app, true)
+    close_waiting_form(mut scene, mut app, .Escape)
+    finish(mut scene, mut app, 0, .Saved)
+    confirm_erased_value(mut scene, mut app, 2, "FIRST")
+    assert app.screen.form.variables[0].id == id
+}

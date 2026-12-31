@@ -1,0 +1,402 @@
+namespace raktar_ui_settings
+
+test "erasing a private draft keeps a stored reference that arrived during typing" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let initial = variable_pair()
+    initial.agent.lists.variables[0].redacted = false
+    initial.agent.lists.variables[0].value = ""
+    app.screen.observe([initial])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "temporary")
+    app.screen.observe([variable_pair()])
+    redraw(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.is_empty()
+    edit(mut scene, mut app, "value-1", "later")
+    press(mut scene, mut app, .Enter)
+    check_reference(app, 0, "later")
+    assert speaks(scene, app, "value-0", "Stored") && speaks(scene, app, "name-0", "dimmed")
+}
+
+priv fn variable_pair() -> Server {
+    let local = with_first()
+    local.agent.lists.variables.push(.{ name: "SECOND", sensitive: false, value: "old" })
+    local
+}
+
+priv fn check_reference(app: Fixture, at: u64, plain: str) {
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 2
+    assert config.variables[0].name == "FIRST" && config.variables[0].sensitive
+    assert config.variables[0].redacted && config.variables[0].value is .None
+    assert config.variables[1].name == "SECOND" && config.variables[1].value == .Some(plain.clone())
+}
+
+test "erasing an unsent private replacement restores the stored reference and locks the row" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "temporary")
+    assert !speaks(scene, app, "name-0", "dimmed")
+    edit(mut scene, mut app, "value-0", "")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.is_empty()
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", "temporary")
+    assert speaks(scene, app, "name-0", "dimmed") && speaks(scene, app, "sensitive-0", "dimmed")
+}
+
+test "editing another variable cannot delete a stored value after erasing its draft" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "temporary")
+    edit(mut scene, mut app, "value-0", "")
+    press(mut scene, mut app, .Tab)
+    assert app.sent.is_empty()
+    edit(mut scene, mut app, "value-1", "another")
+    press(mut scene, mut app, .Enter)
+    check_reference(app, 0, "another")
+}
+
+priv fn private_refusal(refuse_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "refused-value")
+    press(mut scene, mut app, .Enter)
+    if refuse_first { finish(mut scene, mut app, 0, .Failed("Rejected refused-value.")) }
+    submit_field(mut scene, mut app, "value-1", "new")
+    if !refuse_first {
+        assert app.sent.len() == 1
+        finish(mut scene, mut app, 0, .Failed("Rejected refused-value."))
+    }
+    assert app.sent.len() == 2
+    check_reference(app, 1, "new")
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Failed("Duplicate refusal."))
+    edit(mut scene, mut app, "value-1", "later")
+    press(mut scene, mut app, .Enter)
+    check_reference(app, 2, "later")
+    assert speaks(scene, app, "variable-error", "sensitive") && !speaks(scene, app, "variable-error", "refused-value")
+    assert !app.screen.notices()[0].message.contains("refused-value")
+    finish(mut scene, mut app, 2, .Saved)
+    assert speaks(scene, app, "variable-error", "sensitive")
+    edit(mut scene, mut app, "value-0", "explicit-retry")
+    press(mut scene, mut app, .Enter)
+    assert provider_config(app, 3).body is .SaveProviderConfig { config } &&
+        config.variables[0].value == .Some("explicit-retry")
+    finish(mut scene, mut app, 3, .Saved)
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+    assert speaks(scene, app, "value-0", "Stored")
+}
+
+test "a private refusal with a queued sibling cannot replay through another edit" {
+    private_refusal(false)
+}
+
+test "a private refusal before a sibling success keeps its note without replay" {
+    private_refusal(true)
+}
+
+test "a private refusal cannot mark a newer accepted replacement as unsaved" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "first-replacement")
+    press(mut scene, mut app, .Enter)
+    edit(mut scene, mut app, "value-0", "second-replacement")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Failed("Refused first-replacement."))
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Failed("Refused first-replacement."))
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+    edit(mut scene, mut app, "value-1", "later")
+    press(mut scene, mut app, .Enter)
+    check_reference(app, 2, "later")
+}
+
+priv fn private_maple_request(app: Fixture, index: u64, value: str) {
+    assert app.sent.len() == index + 1 && provider_config(app, index).body is .SaveProviderConfig { config } &&
+        config.enabled && config.variables.len() == 2 && config.variables[1].name == "MAPLE" &&
+        config.variables[1].sensitive && !config.variables[1].redacted &&
+        config.variables[1].value == .Some(value.clone())
+}
+
+priv fn echo_private_maple(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    let stored = maple_server(true, "")
+    stored.agent.lists.variables[1].sensitive = true
+    stored.agent.lists.variables[1].redacted = true
+    stored.agent.version = "updated"
+    app.screen.observe([stored])
+    redraw(mut scene, mut app)
+}
+
+priv fn masked_maple(scene: ui.Scene<SettingsEvent>, app: Fixture) {
+    assert app.screen.variable_sensitive(1)
+    for text in ["first-private", "second-private"] {
+        assert !speaks(scene, app, "value-1", text)
+        for notice in app.screen.notices() { assert !notice.message.contains(text) }
+    }
+}
+
+priv fn private_maple_echo(early: bool, how: LeaveVariable, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, .Flag, true)
+    submit_field(mut scene, mut app, "value-1", "first-private")
+    private_maple_request(app, 1, "first-private")
+    edit(mut scene, mut app, "value-1", "second-private")
+    if early { echo_private_maple(mut scene, mut app) }
+    masked_maple(scene, app)
+    assert app.screen.form.editing == .Some(.Value(1)) && scene.focused() == id_of(app, "value-1")
+    finish(mut scene, mut app, 1, .Saved)
+    if !early { echo_private_maple(mut scene, mut app) }
+    assert app.sent.len() == 2 && scene.focused() == id_of(app, "value-1")
+    assert app.screen.form.editing == .Some(.Value(1)) && app.screen.form.variables[1].replacement.ticket == NO_WRITE
+    masked_maple(scene, app)
+    leave_variable(mut scene, mut app, how)
+    private_maple_request(app, 2, "second-private")
+    finish(mut scene, mut app, 1, .Failed("Duplicate first-private."))
+    assert app.screen.form.variables[1].replacement.ticket == app.sent[2].ticket
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.form.variables[1].replacement.ticket == NO_WRITE
+    focus(mut scene, mut app, "value-0")
+    assert speaks(scene, app, "value-1", "Stored") && speaks(scene, app, "name-1", "dimmed")
+    masked_maple(scene, app)
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    assert app.sent.len() == 4 && provider_config(app, 3).body is .SaveProviderConfig { config } &&
+        config.variables[0].value == .Some("local-X") && config.variables[1].redacted &&
+        config.variables[1].value is .None
+}
+
+test "a redacted echo before the first reply keeps the second private edit until Enter" {
+    for compact in [false, true] { private_maple_echo(true, .Enter, compact) }
+}
+
+test "a redacted echo after the first reply keeps the second private edit until Enter" {
+    for compact in [false, true] { private_maple_echo(false, .Enter, compact) }
+}
+
+test "Tab submits the second private edit once in either echo order" {
+    for early in [false, true] { private_maple_echo(early, .Tab, false) }
+}
+
+test "a click submits the second private edit once in either echo order" {
+    for early in [false, true] { private_maple_echo(early, .Pointer, true) }
+}
+
+test "an early redacted echo cannot cancel a second private edit that already waits in the queue" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, .Flag, true)
+    submit_field(mut scene, mut app, "value-1", "first-private")
+    submit_field(mut scene, mut app, "value-1", "second-private")
+    assert app.sent.len() == 2
+    echo_private_maple(mut scene, mut app)
+    finish(mut scene, mut app, 1, .Saved)
+    private_maple_request(app, 2, "second-private")
+    assert app.screen.form.variables[1].replacement.ticket == app.sent[2].ticket
+    masked_maple(scene, app)
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.form.variables[1].replacement.ticket == NO_WRITE
+    assert speaks(scene, app, "value-1", "Stored") && id_of(app, "variable-error").is_none()
+}
+
+test "a private value queued behind a refused empty flag keeps the flag after both refusals" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([maple_server(true, "")])
+    providers(mut scene, mut app)
+    set_maple_flag(mut scene, mut app, 1)
+    submit_field(mut scene, mut app, "value-1", "first-private")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Failed("Flag refused."))
+    private_maple_request(app, 1, "first-private")
+    finish(mut scene, mut app, 1, .Failed("Rejected first-private."))
+    let row = app.screen.form.variables[1]
+    assert row.failed_fields.sensitive == app.sent[0].ticket && row.replacement.ticket == NO_WRITE
+    app.screen.observe([maple_server(true, "external-Y")])
+    redraw(mut scene, mut app)
+    retained_flag(scene, app, "MAPLE")
+    masked_maple(scene, app)
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 2, true)
+}
+
+priv fn finish_superseded_maple(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, saved: bool) {
+    if saved {
+        finish(mut scene, mut app, 1, .Saved)
+        return
+    }
+    finish(mut scene, mut app, 1, .Failed("Rejected manual-Y."))
+    let notices = app.screen.notices()
+    assert notices.len() == 1 && notices[0].message == PRIVATE_REFUSAL && notices[0].copy is .None
+    let lines = app.screen.announcements()
+    assert !lines.is_empty() && lines[lines.len() - 1].contains(PRIVATE_REFUSAL)
+    for line in lines { assert !line.contains("manual-Y") }
+    assert speaks(scene, app, "variable-error", "Variable refused.")
+    dismiss_one(mut scene, mut app)
+}
+
+priv fn check_superseded_maple(scene: ui.Scene<SettingsEvent>, app: Fixture) {
+    let row = app.screen.form.variables[1]
+    assert row.replacement.ticket == NO_WRITE && !row.reference
+    assert row.failed_fields.value == app.sent[0].ticket && row.failed_fields.sensitive == NO_WRITE
+    assert !speaks(scene, app, "name-1", "dimmed") && !speaks(scene, app, "sensitive-1", "dimmed")
+    assert can_relabel(app.screen.form, 1) && app.screen.variable_sensitive(1)
+    assert !speaks(scene, app, "value-1", "manual-Y") && !speaks(scene, app, "variable-error", "manual-Y")
+    assert speaks(scene, app, "variable-error", "Variable refused.") && app.screen.notices().is_empty()
+}
+
+priv fn superseded_maple(saved: bool, queued: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, .Value, true)
+    set_maple_flag(mut scene, mut app, 1)
+    private_maple_request(app, 1, "manual-Y")
+    assert app.screen.form.variables[1].replacement.ticket == app.sent[1].ticket
+    if queued { submit_field(mut scene, mut app, "value-0", "local-X") }
+    app.screen.observe([maple_server(true, "external-Y")])
+    redraw(mut scene, mut app)
+    assert app.sent.len() == 2 && !speaks(scene, app, "value-1", "manual-Y")
+    finish_superseded_maple(mut scene, mut app, saved)
+    check_superseded_maple(scene, app)
+    if !queued { submit_field(mut scene, mut app, "value-0", "local-X") }
+    maple_request(app, 2, true)
+    finish(mut scene, mut app, 2, .Saved)
+    check_superseded_maple(scene, app)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    maple_request(app, 3, true)
+    enabled_request(app, 3, false)
+    finish(mut scene, mut app, 3, .Saved)
+    check_superseded_maple(scene, app)
+    set_maple_flag(mut scene, mut app, 1)
+    maple_request(app, 4, true, "MAPLE", "manual-Y")
+    enabled_request(app, 4, false)
+    finish(mut scene, mut app, 4, .Saved)
+    assert id_of(app, "variable-error").is_none() && !app.screen.variable_sensitive(1)
+}
+
+test "a superseded private success releases its lock without replaying an earlier refused draft" {
+    for queued in [false, true] {
+        for compact in [false, true] { superseded_maple(true, queued, compact) }
+    }
+}
+
+test "a superseded private refusal releases its lock without replaying an earlier refused draft" {
+    for queued in [false, true] {
+        for compact in [false, true] { superseded_maple(false, queued, compact) }
+    }
+}
+
+test "a refused replacement on a stored row releases its ticket and requires fresh input" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    finish(mut scene, mut app, 0, .Failed("Rejected first-private."))
+    assert app.screen.form.variables[0].replacement.ticket == NO_WRITE
+    assert app.screen.form.lists.variables[0].value.is_empty()
+    assert speaks(scene, app, "value-0", "Stored") && speaks(scene, app, "name-0", "dimmed")
+    assert !speaks(scene, app, "variable-error", "first-private")
+    submit_field(mut scene, mut app, "value-1", "other")
+    check_reference(app, 1, "other")
+}
+
+test "erasing a newer replacement cannot restore an earlier refused ticket" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    edit(mut scene, mut app, "value-0", "second-private")
+    finish(mut scene, mut app, 0, .Failed("Rejected first-private."))
+    assert app.screen.form.variables[0].replacement.ticket == NO_WRITE
+    edit(mut scene, mut app, "value-0", "")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && app.screen.form.variables[0].replacement.ticket == NO_WRITE
+    assert speaks(scene, app, "value-0", "Stored")
+    submit_field(mut scene, mut app, "value-1", "other")
+    check_reference(app, 1, "other")
+}
+
+test "discarding a queued private change releases its ticket and keeps an earlier refused name" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, .Name, true)
+    set_maple_flag(mut scene, mut app, 1)
+    submit_field(mut scene, mut app, "value-1", "second-private")
+    assert app.sent.len() == 2 && waiting_save(app)
+    assert app.screen.form.variables[1].value_edit == .ExplicitValue("second-private")
+    app.screen.observe([maple_server(true, "external-Y")])
+    redraw(mut scene, mut app)
+    finish(mut scene, mut app, 1, .Saved)
+    let row = app.screen.form.variables[1]
+    assert row.replacement.ticket == NO_WRITE && row.failed_fields.name == app.sent[0].ticket
+    assert can_relabel(app.screen.form, 1) && !app.screen.variable_sensitive(1)
+    assert speaks(scene, app, "name-1", "LARCH") && speaks(scene, app, "value-1", "external-Y")
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 2, true, "LARCH")
+}
+
+priv fn remove_beside_replacement(reverse: bool, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "first-private")
+    press(mut scene, mut app, .Tab, ui.Mods { shift: reverse })
+    assert app.sent.len() == 1
+    if saved { finish(mut scene, mut app, 0, .Saved) }
+    else { finish(mut scene, mut app, 0, .Failed("Rejected first-private.")) }
+    let key = if reverse { "name-0" } else { "sensitive-0" }
+    assert scene.focused() == id_of(app, key) && app.screen.form.relabel == .Some(0)
+    assert app.screen.form.variables[0].replacement.ticket == NO_WRITE
+    let remove = id_of(app, "remove-var-1")
+    if raktar_ui_base.reveal_input(scene, viewport(page_area(root())), remove) is .Some(wheel) {
+        deliver(mut scene, mut app, move wheel)
+    }
+    activate(mut scene, mut app, "remove-var-1")
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 1 && config.variables[0].name == "FIRST" &&
+        config.variables[0].redacted && config.variables[0].value is .None
+    assert app.screen.form.variables[0].replacement.ticket == NO_WRITE
+    assert !speaks(scene, app, "value-0", "first-private")
+}
+
+test "removing a sibling while the adjacent control has focus never resends a private value" {
+    for reverse in [false, true] {
+        remove_beside_replacement(reverse, true)
+        remove_beside_replacement(reverse, false)
+    }
+}

@@ -1,0 +1,118 @@
+namespace raktar_ui_settings
+
+priv fn rename_rows(third: str = "") -> Server {
+    let local = server()
+    local.agent.lists.variables = [
+        .{ name: "A", value: "alpha", sensitive: false },
+        .{ name: "B", value: "beta", sensitive: false },
+    ]
+    if !third.is_empty() {
+        local.agent.lists.variables.push(.{ name: third.clone(), value: "gamma", sensitive: false })
+    }
+    local
+}
+
+priv fn check_rename_rows(app: Fixture, names: Vec<str>) {
+    assert app.sent.len() == 3 && app.screen.pending.len() == 1
+    let .SaveProviderConfig { config } = provider_config(app, 2).body else {
+        assert false
+        return
+    }
+    let values: Vec<str> = ["alpha", "beta", "gamma"]
+    assert config.variables.len() == names.len()
+    for i in 0..names.len() {
+        let row = config.variables[i]
+        assert row.name == names[i] && row.value == .Some(values[i].clone())
+        assert !row.sensitive && !row.redacted
+    }
+}
+
+priv fn close_rename_pair(swap: bool, how: FormExit, accepted: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    activate(mut scene, mut app, "enabled")
+    if swap {
+        submit_field(mut scene, mut app, "name-0", "B")
+        assert app.screen.form.variables_blocked && app.sent.len() == 1
+        edit(mut scene, mut app, "name-1", "A")
+    } else {
+        submit_field(mut scene, mut app, "name-1", "C")
+        edit(mut scene, mut app, "name-0", "B")
+    }
+    close_waiting_form(mut scene, mut app, how)
+    resolve_first_choice(mut scene, mut app, 0, accepted)
+    let second = if swap { "A" } else { "C" }
+    check_rename_rows(app, ["B", second.clone()])
+    finish(mut scene, mut app, 2, .Saved)
+    back_to_local(mut scene, mut app, .Window)
+    assert app.screen.form.lists.variables[0].name == "B" && app.screen.form.lists.variables[0].value == "alpha"
+    assert app.screen.form.lists.variables[1].name == second && app.screen.form.lists.variables[1].value == "beta"
+    assert app.screen.notices().is_empty() && app.screen.pending.is_empty()
+}
+
+test "a name vacated by a later row is available to the first row on close" {
+    close_rename_pair(false, .Escape, true)
+    close_rename_pair(false, .Close, false)
+    close_rename_pair(false, .Margin, true)
+}
+
+test "a swap completed on close keeps both values with their rows" {
+    close_rename_pair(true, .Escape, true)
+    close_rename_pair(true, .Close, true)
+    close_rename_pair(true, .Margin, false)
+}
+
+priv fn close_three_names(last: str) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows("C"))
+    activate(mut scene, mut app, "enabled")
+    submit_field(mut scene, mut app, "name-2", last)
+    submit_field(mut scene, mut app, "name-1", "C")
+    edit(mut scene, mut app, "name-0", " B ")
+    close_waiting_form(mut scene, mut app, .Escape)
+    finish(mut scene, mut app, 0, .Saved)
+    check_rename_rows(app, ["B", "C", last.clone()])
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.pending.is_empty() && app.screen.notices().is_empty()
+}
+
+test "a three row rename can end at a new name or the original first name" {
+    close_three_names("D")
+    close_three_names("A")
+}
+
+priv fn competing_closed_name(stored: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows("OTHER"))
+    activate(mut scene, mut app, "enabled")
+    submit_path(mut scene, mut app, "next")
+    submit_field(mut scene, mut app, "name-1", "C")
+    edit(mut scene, mut app, "name-0", "B")
+    close_waiting_form(mut scene, mut app, .Escape)
+    let local = rename_rows("C")
+    if stored { local.agent.lists.variables[2] = .{ name: "C", sensitive: true, redacted: true } }
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 3
+    let .SaveProviderConfig { config } = provider_config(app, 2).body else {
+        assert false
+        return
+    }
+    assert config.executable == "next" && config.variables.len() == 3
+    assert config.variables[0].name == "A" && config.variables[0].value == .Some("alpha")
+    assert config.variables[1].name == "B" && config.variables[1].value == .Some("beta")
+    let other = config.variables[2]
+    assert other.name == "C" && other.redacted == stored && other.sensitive == stored
+    if stored { assert other.value is .None }
+    else { assert other.value == .Some("gamma") }
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.pending.is_empty()
+}
+
+test "a competing server rename blocks the dependent names and preserves the other field on close" {
+    competing_closed_name(false)
+    competing_closed_name(true)
+}

@@ -1,0 +1,261 @@
+namespace raktar_ui_settings
+
+priv const NO_WRITE: u64 = 0
+
+@derive(Copy, Eq)
+priv enum Field { Search, DisplayName, Executable, Argument(u64), Name(u64), Value(u64) }
+
+@derive(Copy)
+priv enum FormAction { Switch, AddArgument, RemoveArgument(u64), AddVariable, RemoveVariable(u64), Sensitive(u64) }
+
+priv struct ProviderForm {
+    target: str = "",
+    generation: u64 = NO_WRITE,
+    changes: Changes = Changes {},
+    name: str = "",
+    executable: str = "",
+    enabled: bool = false,
+    lists: raktar_view.ProviderLists = raktar_view.ProviderLists {},
+    arguments: Vec<RowDraft> = [],
+    variables: Vec<RowDraft> = [],
+    removal_actions: Vec<RemovalAction> = [],
+    removed_arguments: Vec<u64> = [],
+    refused_argument_removals: Vec<RefusedRemoval> = [],
+    removed_variables: Vec<u64> = [],
+    refused_removals: Vec<RefusedRemoval> = [],
+    argument_failure_ticket: u64 = NO_WRITE,
+    variable_ticket: u64 = NO_WRITE,
+    variable_failure_ticket: u64 = NO_WRITE,
+    variables_blocked: bool = false,
+    relabel: Option<u64> = .None,
+    relabel_saved: bool = false,
+    editing: Option<Field> = .None,
+    input: EditStatus = .Selection,
+    undo: bool = false,
+    text: ui.TextField = ui.TextField {},
+    pristine: Option<u64> = .None,
+}
+
+// A refused rename still sends the original reference with any later change to a sibling.
+priv fn reserved_names(s: Settings) -> Vec<str> {
+    let names: Vec<str> = []
+    let .Some(at) = index_of(s, s.form.target) else { return names }
+    for i in 0..s.form.variables.len() {
+        let row = s.form.variables[i]
+        if !(row.refusal is .Held(_)) || row.dirty { continue }
+        let .Some(j) = row_at(s.profiles[at].variables, row.id) else { continue }
+        let name = s.servers[at].agent.lists.variables[j].name
+        if name != provider_text(s.form.lists.variables[i].name) { names.push(name.clone()) }
+    }
+    names
+}
+
+priv fn invalid_names(s: Settings) -> Vec<u64> {
+    let form = s.form
+    let reserved = reserved_names(s)
+    let input = raktar_view.ProviderLists {}
+    for i in 0..form.variables.len() { input.variables.push(.{ name: visible_name(form, i) }) }
+    let invalid = input.invalid_names()
+    for i in 0..form.lists.variables.len() {
+        if form.pristine == .Some(i) || invalid.contains(i) { continue }
+        let name = input.variables[i].name
+        if name.is_empty() || reserved.contains(name) || named_row(input.variables, name) != .Some(i) {
+            invalid.push(i)
+        }
+    }
+    invalid
+}
+
+priv fn stored_lists(lists: raktar_view.ProviderLists) -> raktar_view.ProviderLists {
+    let result = raktar_view.ProviderLists { arguments: lists.arguments.clone() }
+    for item in lists.variables {
+        let value = item.clone()
+        value.name = provider_text(item.name)
+        if item.sensitive || item.redacted {
+            value.sensitive = true
+            value.redacted = item.redacted || !item.value.is_empty()
+            value.value = ""
+        }
+        if named_row(result.variables, value.name) is .Some(previous) {
+            if value.redacted { result.variables[previous] = move value }
+        } else { result.variables.push(move value) }
+    }
+    result
+}
+
+pub fn Settings.variable_sensitive(s: Settings, i: u64) -> bool {
+    i < s.form.lists.variables.len() && s.form.lists.variables[i].sensitive
+}
+
+priv fn field_value(form: ProviderForm, field: Field) -> str {
+    match field {
+        .DisplayName => form.name.clone(),
+        .Executable => form.executable.clone(),
+        .Argument(i) => form.lists.arguments[i].clone(),
+        .Name(i) => form.lists.variables[i].name.clone(),
+        .Value(i) if locked_ticket(form.variables[i]) != NO_WRITE => "",
+        .Value(i) => form.lists.variables[i].value.clone(),
+        .Search => "",
+    }
+}
+
+priv fn display_field(s: Settings, field: Field) -> ui.TextField {
+    if field == .Search { return s.search.clone() }
+    if field is .Value(i) && s.variable_sensitive(i) { return masked_field(s.form, i) }
+    if s.form.editing == .Some(field) { return s.form.text.clone() }
+    ui.TextField { value: field_value(s.form, field) }
+}
+
+priv fn begin_field(mut s: Settings, field: Field) {
+    let value = field_value(s.form, field)
+    s.form.text = ui.TextField { value: move value }
+    s.form.editing = .Some(field)
+    s.form.input = .Selection
+}
+
+priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: Vec<Request>) {
+    let .Some(row) = active_row(s, key) else { return }
+    let .Field(field) = row.kind else { return }
+    if field == .Search {
+        save_field(mut s, mut out)
+        let _ = s.search.apply_change(change)
+        if s.modal.query != s.search.value {
+            s.modal.query = s.search.value.clone()
+            s.revision += 1
+        }
+        return
+    }
+    if s.form.editing != .Some(field) {
+        let target = field_identity(s.form, field)
+        save_field(mut s, mut out)
+        if target != field_identity(s.form, field) { return }
+        begin_field(mut s, field)
+    }
+    if change.basis is .Some(rev) && rev != s.form.text.rev { return }
+    let input = change.clone()
+    let status: EditStatus = if field is .Value(i) && s.variable_sensitive(i) {
+        masked_input(mut s.form, i, mut input)
+    } else { .Changed }
+    let previous = s.form.text.value.clone()
+    if s.form.text.apply_change(input) is .Pass { return }
+    let text = s.form.text.value.clone()
+    if text == previous { return }
+    if field is .Name(i) && s.form.pristine == .Some(i) { s.form.pristine = .None }
+    if field is .Value(i) && s.form.pristine == .Some(i) { s.form.pristine = .None }
+    s.form.input = status
+    s.form.undo = false
+    refresh_edit(mut s)
+}
+
+priv fn field_changed(form: ProviderForm) -> bool {
+    let changed = form.input == .Changed || form.input == .EditingValue
+    form.editing is .Some(_) && (changed || !form.text.marked_line.is_empty())
+}
+
+priv fn end_edit(mut form: ProviderForm) {
+    form.editing = .None
+    form.text = ui.TextField {}
+    form.input = .Selection
+    form.undo = false
+}
+
+priv fn selection_matches(form: ProviderForm) -> bool {
+    let .Some(field) = form.editing else { return false }
+    if field is .Argument(i) && i >= form.lists.arguments.len() { return false }
+    if field is .Name(i) && i >= form.lists.variables.len() { return false }
+    if field is .Value(i) && i >= form.lists.variables.len() { return false }
+    if field is .Value(i) && locked_ticket(form.variables[i]) != NO_WRITE { return !field_changed(form) }
+    if field is .Name(_) { return provider_text(form.text.value) == field_value(form, field) }
+    form.text.value == field_value(form, field)
+}
+
+priv fn form_action(mut s: Settings, mut out: Vec<Request>, action: FormAction) {
+    let .Some(i) = selected_server(s) else { return }
+    if !can_edit(s, s.servers[i]) || server_id(s.servers[i]) != s.form.target { return }
+    s.revision += 1
+    match action {
+        .Switch => {
+            s.form.enabled = !s.form.enabled
+            write_agent(mut s, mut out, .Enabled)
+        },
+        .AddArgument => {
+            let index = s.form.lists.arguments.len()
+            s.form.lists.arguments.push("")
+            let id = allocate_row(mut s)
+            s.form.arguments.push(RowDraft { id, dirty: true })
+            write_agent(mut s, mut out, .Arguments)
+            s.request_focus("arg-$index")
+        },
+        .RemoveArgument(index) => {
+            let .Some(row) = take_at(mut s.form.arguments, index) else { return }
+            begin_removal(mut s.form, row.id, s.next)
+            let _ = forget_removal_ticket(mut s.form.refused_argument_removals, row.id)
+            refresh_argument_warning(mut s.form)
+            s.form.removed_arguments.push(row.id)
+            if take_at(mut s.form.lists.arguments, index) is .None { return }
+            write_agent(mut s, mut out, .Arguments)
+        },
+        .AddVariable => s.add_variable(),
+        .RemoveVariable(index) => s.remove_variable(mut out, index),
+        .Sensitive(index) => s.toggle_variable(mut out, index),
+    }
+}
+
+priv fn Settings.add_variable(mut s: Settings) {
+    let index = s.form.lists.variables.len()
+    if s.form.pristine is .Some(blank) {
+        s.request_focus("name-$blank")
+        return
+    }
+    s.form.pristine = .Some(index)
+    s.form.lists.variables.push(raktar_view.VariableField {})
+    let id = allocate_row(mut s)
+    s.form.variables.push(RowDraft { id })
+    s.request_focus("name-$index")
+}
+
+priv fn Settings.remove_variable(mut s: Settings, mut out: Vec<Request>, index: u64) {
+    if index >= s.form.lists.variables.len() || index >= s.form.variables.len() { return }
+    if s.form.relabel is .Some(i) {
+        if index == i { use_replacement(mut s.form, i) }
+        else if index < i { s.form.relabel = .Some(i - 1) }
+    }
+    let .Some(row) = take_at(mut s.form.variables, index) else { return }
+    if take_at(mut s.form.lists.variables, index) is .None { return }
+    if s.form.pristine == .Some(index) {
+        s.form.pristine = .None
+        return
+    }
+    begin_removal(mut s.form, row.id, s.next)
+    forget_removal(mut s.form, row.id)
+    recheck_variable_warning(mut s.form)
+    s.form.removed_variables.push(row.id)
+    if s.form.pristine is .Some(blank) && index < blank { s.form.pristine = .Some(blank - 1) }
+    write_variables(mut s, mut out)
+}
+
+priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: u64) {
+    if !can_relabel(s.form, index) { return }
+    use_replacement(mut s.form, index)
+    s.form.variables[index].replacement = PrivateSubmission {}
+    let sensitive = s.variable_sensitive(index)
+    if s.form.pristine == .Some(index) { s.form.pristine = .None }
+    s.form.lists.variables[index].sensitive = !sensitive
+    if !sensitive {
+        let id = s.form.variables[index].id
+        mask_variable(mut s, id)
+    }
+    let row = s.form.variables[index]
+    if row.value_edit is .Untouched && row.plain_draft != NO_WRITE {
+        if masked_draft(row) && row.source == .Plain { s.form.variables[index].source = .ReturnedPlain }
+        s.form.variables[index].value_edit = entered_value(s.form.lists.variables[index].value)
+    }
+    if s.form.variables[index].ticket == NO_WRITE { s.form.variables[index].field_tickets.sensitive = NO_WRITE }
+    if s.form.variables[index].failed_fields.sensitive != NO_WRITE {
+        s.form.variables[index].failed_fields.sensitive = NO_WRITE
+        release_refusal(mut s.form, index)
+    }
+    s.form.variables[index].dirty = true
+    s.form.variables[index].sensitivity_changed = true
+    write_variables(mut s, mut out)
+}

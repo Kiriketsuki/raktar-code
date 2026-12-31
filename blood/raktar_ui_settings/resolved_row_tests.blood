@@ -1,0 +1,216 @@
+namespace raktar_ui_settings
+
+priv fn check_orchard_rows(app: Fixture, at: u64, stored: bool, pear: str, plum: bool, replacement: str = "") {
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    let seen: Vec<str> = []
+    for item in config.variables {
+        assert !seen.contains(item.name)
+        seen.push(item.name.clone())
+        if item.name == "PEAR" {
+            assert !pear.is_empty() && !item.sensitive && item.value == .Some(pear.clone())
+        } else if item.name == "FIG" {
+            assert item.sensitive == stored && item.redacted == stored
+            if stored { assert item.value is .None }
+            else { assert item.value == .Some("server-fig") }
+        } else {
+            assert item.name == "PLUM" && item.sensitive == plum
+            if !replacement.is_empty() { assert !item.redacted && item.value == .Some(replacement.clone()) }
+            else if plum { assert item.redacted && item.value is .None }
+            else { assert item.value == .Some("old-b") }
+        }
+    }
+    assert seen.contains("FIG") && seen.contains("PLUM") && seen.contains("PEAR") != pear.is_empty()
+}
+
+priv fn queued_collision(stored: bool, first: bool, saved: bool, changed: bool, plum: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    app.screen.observe([orchard(), server("second")])
+    providers(mut scene, mut app)
+    set_maple_flag(mut scene, mut app, 1)
+    submit_field(mut scene, mut app, "name-0", "FIG")
+    assert app.sent.len() == 1 && waiting_save(app)
+    observe_fig(mut scene, mut app, stored, first)
+    let rename = release_returned(mut scene, mut app, 0, plum)
+    check_orchard_rows(app, rename, stored, "", plum)
+    if changed {
+        let local = app.screen.servers[0].clone()
+        let at = named_row(local.agent.lists.variables, "PEAR").unwrap_or(0)
+        local.agent.lists.variables[at].value = "new-pear"
+        app.screen.observe([local, server("second")])
+        redraw(mut scene, mut app)
+    }
+    resolve_first_choice(mut scene, mut app, rename, saved)
+    let pear = if changed { "new-pear" } else if saved { "" } else { "old-a" }
+    let check = next_enable(mut scene, mut app)
+    check_orchard_rows(app, check, stored, pear, plum)
+    finish(mut scene, mut app, check, .Saved)
+    revisit(mut scene, mut app, .Page)
+    check_fig_form(mut scene, mut app, stored)
+    revisit(mut scene, mut app, .Window)
+    assert (named_row(app.screen.form.lists.variables, "PEAR") is .None) == pear.is_empty()
+    let later = next_enable(mut scene, mut app)
+    check_orchard_rows(app, later, stored, pear, plum)
+}
+
+priv fn collision_outcomes(stored: bool, first: bool, plum: bool) {
+    for saved in [false, true] {
+        queued_collision(stored, first, saved, false, plum)
+        queued_collision(stored, first, saved, true, plum)
+    }
+}
+
+test "a queued rename keeps a competing stored target and removes only the accepted source revision" {
+    for first in [false, true] {
+        collision_outcomes(true, first, true)
+        collision_outcomes(true, first, false)
+    }
+}
+
+test "a queued rename keeps a competing plain target and restores the source after refusal" {
+    for first in [false, true] {
+        collision_outcomes(false, first, true)
+        collision_outcomes(false, first, false)
+    }
+}
+
+priv fn refused_collision_sibling(stored: bool, first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    app.screen.observe([orchard(), server("second")])
+    providers(mut scene, mut app)
+    set_maple_flag(mut scene, mut app, 1)
+    submit_field(mut scene, mut app, "name-0", "FIG")
+    observe_fig(mut scene, mut app, stored, first)
+    let rename = release_returned(mut scene, mut app, 0, false)
+    check_orchard_rows(app, rename, stored, "", false)
+    resolve_first_choice(mut scene, mut app, rename, false)
+    let plum = orchard_row(mut scene, mut app, "PLUM")
+    submit_field(mut scene, mut app, "value-$plum", "chosen")
+    check_orchard_rows(app, 2, stored, "old-a", true, "chosen")
+    finish(mut scene, mut app, 2, .Saved)
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    check_orchard_rows(app, check, stored, "old-a", true)
+}
+
+test "a sibling variable save cannot repeat the source removal of a refused queued rename" {
+    for first in [false, true] {
+        refused_collision_sibling(true, first)
+        refused_collision_sibling(false, first)
+    }
+}
+
+priv fn resolved_removal(plain: bool, queued: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, carry_pair())
+    if plain {
+        submit_field(mut scene, mut app, "name-0", "9BAD")
+        submit_field(mut scene, mut app, "value-1", "chosen")
+        activate(mut scene, mut app, "remove-var-0")
+    } else { remove_invalid_mask(mut scene, mut app, 0) }
+    assert app.sent.len() == 1
+    if queued { activate(mut scene, mut app, "enabled") }
+    let local = server()
+    local.agent.lists.variables = [.{ name: "LILY", value: "snow", sensitive: false }]
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+    check_delimited_notice(mut app, SAFE_FAILURE, false)
+    assert app.screen.form.removed_variables.is_empty() && app.screen.form.refused_removals.is_empty()
+    assert app.screen.form.lists.variable_failure is .None && id_of(app, "variable-error").is_none()
+    assert app.screen.form.variables.len() == 1 && speaks(scene, app, "value-0", "snow")
+    dismiss_one(mut scene, mut app)
+    if !queued { let _ = next_enable(mut scene, mut app) }
+    check_remaining_variable(app, 1, "LILY", "snow")
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Page)
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    check_remaining_variable(app, check, "LILY", "snow")
+}
+
+test "an absent removal and a superseded switch keep the notice without an unsaved list warning" {
+    resolved_removal(false, false)
+    resolved_removal(false, true)
+}
+
+test "an absent removal and a superseded plain edit have no unresolved list owner" {
+    resolved_removal(true, false)
+}
+
+priv fn superseded_plain_warning(rename: bool, gone: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([carry_pair()])
+    providers(mut scene, mut app)
+    if rename { submit_field(mut scene, mut app, "name-0", "IRIS") }
+    else { submit_field(mut scene, mut app, "value-0", "local") }
+    let next = carry_pair("external")
+    if gone { next.agent.lists.variables = [.{ name: "LILY", sensitive: false, value: "cloud" }] }
+    app.screen.observe([next])
+    redraw(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Failed(SAFE_FAILURE))
+    check_delimited_notice(mut app, SAFE_FAILURE, false)
+    assert variable_error(app.screen.form) is .None && id_of(app, "variable-error").is_none()
+    dismiss_one(mut scene, mut app)
+    revisit(mut scene, mut app, .Page)
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    if gone { check_remaining_variable(app, check, "LILY", "cloud") }
+    else { check_carried_pair(app, check, "external", "cloud") }
+}
+
+test "a plain refusal reports the reason without reviving a deleted or superseded draft" {
+    for gone in [false, true] {
+        superseded_plain_warning(false, gone)
+        superseded_plain_warning(true, gone)
+    }
+}
+
+priv fn refuse_new_removal(first: bool, added: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    check_single_name(app, 0, "FIRST")
+    if first { resolve_first_choice(mut scene, mut app, 0, added) }
+    focus(mut scene, mut app, "remove-var-0")
+    press(mut scene, mut app, .Enter)
+    if !first {
+        assert app.sent.len() == 1 && waiting_save(app)
+        resolve_first_choice(mut scene, mut app, 0, added)
+    }
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables.is_empty()
+    finish(mut scene, mut app, 1, .Failed(SAFE_FAILURE))
+    assert app.screen.notices().len() == 1 && app.screen.notices()[0].message == SAFE_FAILURE
+    dismiss_one(mut scene, mut app)
+    assert (variable_error(app.screen.form) is .Some(_)) == added
+    assert app.screen.form.removed_variables.is_empty() != added
+    assert app.screen.form.refused_removals.is_empty() != added
+    revisit(mut scene, mut app, .Page)
+    revisit(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    if added { check_single_name(app, check, "FIRST") }
+    else {
+        assert provider_config(app, check).body is .SaveProviderConfig { config: empty } && empty.variables.is_empty()
+    }
+    finish(mut scene, mut app, check, .Saved)
+}
+
+test "a refused removal needs an existing row or a pending addition to keep its warning" {
+    for first in [false, true] {
+        refuse_new_removal(first, false)
+        refuse_new_removal(first, true)
+    }
+}

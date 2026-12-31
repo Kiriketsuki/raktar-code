@@ -1,0 +1,47 @@
+namespace raktar_ui_settings
+
+priv fn margin_during_reveal(x: f32, y: f32, drag: bool, closes: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let local = carry_pair()
+    for i in 0..18 { local.agent.lists.arguments.push("item-$i") }
+    let app = provider_fixture(mut scene, move local)
+    let check = begin_provider_check(mut scene, mut app, "acp")
+    let displaced = scene.focused()
+    let (cx, cy) = center(scene, viewport(page_area(root())))
+    deliver(mut scene, mut app, .Wheel { x: cx, y: cy, dy: 420.0 })
+    let offset = app.screen.scroll.page.offset
+    assert offset > 0.0 && scene.focused() == displaced
+    deliver(mut scene, mut app, .Down { x: 10.0, y: 200.0 })
+    assert app.screen.pointer.down && app.screen.pointer.outside
+    if drag {
+        deliver(mut scene, mut app, .Move { x: cx, y: cy })
+        deliver(mut scene, mut app, .Move { x: 10.0, y: 200.0 })
+    }
+    finish(mut scene, mut app, check, .Saved)
+    assert scene.focused() == id_of(app, "check") && app.screen.scroll.page.offset < offset
+    assert app.screen.modal.open
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.screen.modal.open != closes && app.background_hits == 0
+    if closes { assert app.sent.len() == 2 && app.sent[1].intent == .CloseSettings }
+    else { assert app.sent.len() == 1 }
+}
+
+test "scrolling Check back into view keeps a stationary margin press valid" {
+    margin_during_reveal(10.0, 200.0, false, true)
+}
+
+test "a restored Check cannot close Settings on release over the page or window strip" {
+    margin_during_reveal(800.0, 600.0, false, false)
+    margin_during_reveal(10.0, 10.0, false, false)
+}
+
+test "a drag from the dim margin into the page and back cancels the press" {
+    margin_during_reveal(10.0, 200.0, true, false)
+}
+
+test "a release beyond the window misses the dim margin" {
+    margin_during_reveal(-1.0, 200.0, false, false)
+    margin_during_reveal(WIDE, 200.0, false, false)
+    margin_during_reveal(10.0, TALL, false, false)
+}

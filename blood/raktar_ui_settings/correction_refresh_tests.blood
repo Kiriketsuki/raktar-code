@@ -1,0 +1,164 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum PlumUpdate { Plain, Stored, Gone }
+
+@derive(Copy)
+priv struct CorrectionCase {
+    update: PlumUpdate,
+    change: WaitingEdit,
+    alone: bool = false,
+    earlier: bool = false,
+    padded: bool = false,
+}
+
+priv fn correction_server(alone: bool) -> Server {
+    let server = orchard()
+    if alone { server.agent.lists.variables = [server.agent.lists.variables[1].clone()] }
+    server
+}
+
+priv fn correction_snapshot(c: CorrectionCase, order: Vec<u64>) -> Server {
+    let local = if order.is_empty() { correction_server(c.alone) } else { incoming_orchard(true, order) }
+    let rows: Vec<raktar_view.VariableField> = []
+    for row in local.agent.lists.variables {
+        if row.name != "PLUM" { rows.push(row.clone()) }
+        else if c.update == .Plain { rows.push(.{ name: "PLUM", sensitive: false, value: "server-b" }) }
+        else if c.update == .Stored { rows.push(.{ name: "PLUM", sensitive: true, redacted: true }) }
+    }
+    local.agent.lists.variables = move rows
+    local
+}
+
+priv fn verify_correction_save(app: Fixture, at: u64, c: CorrectionCase, fig: bool, saved: bool,
+    initial: str = "old-a") {
+    assert app.sent.len() == at + 1
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    let pear = false
+    let plum = false
+    let extra = false
+    for row in config.variables {
+        if row.name == "FIG" {
+            assert !extra && row.sensitive && row.redacted && row.value is .None
+            extra = true
+        } else if row.name == "PLUM" {
+            assert !plum
+            if c.update == .Stored { assert row.sensitive && row.redacted && row.value is .None }
+            else {
+                let value = if c.change == .SameRow { "changed" } else { "server-b" }
+                assert !row.sensitive && !row.redacted && row.value == .Some(value)
+            }
+            plum = true
+        } else {
+            let name = if c.change == .Rename { "LIME" } else { "PEAR" }
+            let value = if c.change == .Value { "changed" } else { initial.clone() }
+            assert !pear && row.name == name && row.sensitive == (c.change == .Sensitive)
+            if row.sensitive && saved { assert row.redacted && row.value is .None }
+            else { assert !row.redacted && row.value == .Some(value) }
+            pear = true
+        }
+    }
+    assert extra == fig && plum == (c.update != .Gone)
+    assert pear == (!c.alone && c.change != .Removal)
+}
+
+priv fn check_correction_focus(scene: ui.Scene<SettingsEvent>, app: Fixture, c: CorrectionCase, name: str) {
+    let id = scene.focused()
+    assert !id.is_none() && app.sent.is_empty()
+    if c.update == .Plain { assert id == id_of(app, name) }
+    else if c.update == .Stored {
+        let key = if c.change == .Removal || c.alone { "value-0" } else { "value-1" }
+        assert id == id_of(app, key) && speaks(scene, app, key, "Stored")
+    } else {
+        assert id == id_of(app, "value-0") || id == id_of(app, "value-1") || id == id_of(app, "executable")
+    }
+}
+
+priv fn refresh_correction(c: CorrectionCase, compact: bool, key: ui.KeyIn, order: Vec<u64>) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([correction_server(c.alone)])
+    providers(mut scene, mut app)
+    if c.alone { submit_field(mut scene, mut app, "name-0", "9BAD") }
+    else { wait_for_name(mut scene, mut app, c.change) }
+    let name = if c.change == .Removal || c.alone { "name-0" } else { "name-1" }
+    let text = if c.padded { "  PLUM " } else { "PLUM" }
+    if !c.earlier { edit(mut scene, mut app, name, text) }
+    app.screen.observe([correction_snapshot(c, order)])
+    redraw(mut scene, mut app)
+    if c.earlier { edit(mut scene, mut app, name, text) }
+    check_correction_focus(scene, app, c, name)
+    press(mut scene, mut app, key)
+    let fig = !order.is_empty()
+    if c.change is .Untouched | .Undo | .ToggleBack { assert app.sent.is_empty() }
+    else {
+        verify_correction_save(app, 0, c, fig, false)
+        finish(mut scene, mut app, 0, .Saved)
+        assert app.sent.len() == 1
+    }
+    revisit(mut scene, mut app, .Window)
+    let next = app.sent.len()
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    verify_correction_save(app, next, c, fig, true)
+}
+
+priv fn correction_layouts(c: CorrectionCase, key: ui.KeyIn) {
+    for compact in [false, true] {
+        refresh_correction(c, compact, key, [])
+        if c.alone { continue }
+        for order in orchard_orders() { refresh_correction(c, compact, key, order) }
+    }
+}
+
+priv fn plain_corrections(key: ui.KeyIn, earlier: bool) {
+    for padded in [false, true] {
+        correction_layouts(.{ update: .Plain, change: .Untouched, alone: true, earlier, padded }, key)
+        let edits: Vec<WaitingEdit> = [.Untouched, .Value, .Rename, .Sensitive, .Removal, .SameRow, .Undo, .ToggleBack]
+        for change in edits { correction_layouts(.{ update: .Plain, change, earlier, padded }, key) }
+    }
+}
+
+priv fn lost_editor_corrections(update: PlumUpdate, key: ui.KeyIn) {
+    correction_layouts(.{ update, change: .Untouched, alone: true }, key)
+    let edits: Vec<WaitingEdit> = [.Value, .Rename, .Sensitive, .Removal, .Untouched, .Undo, .ToggleBack]
+    for change in edits { correction_layouts(.{ update, change }, key) }
+}
+
+test "Enter keeps a refreshed value that arrived before the name correction" {
+    plain_corrections(.Enter, true)
+}
+
+test "Tab keeps a refreshed value that arrived before the name correction" {
+    plain_corrections(.Tab, true)
+}
+
+test "Enter keeps a refreshed value that arrived after the name correction" {
+    plain_corrections(.Enter, false)
+}
+
+test "Tab keeps a refreshed value that arrived after the name correction" {
+    plain_corrections(.Tab, false)
+}
+
+test "Enter saves waiting edits after the corrected name locks" {
+    lost_editor_corrections(.Stored, .Enter)
+}
+
+test "Tab saves waiting edits after the corrected name locks" {
+    lost_editor_corrections(.Stored, .Tab)
+}
+
+test "Enter preserves surviving rows when the corrected row disappears" {
+    lost_editor_corrections(.Gone, .Enter)
+}
+
+test "Tab saves waiting edits when the corrected row disappears" {
+    lost_editor_corrections(.Gone, .Tab)
+}

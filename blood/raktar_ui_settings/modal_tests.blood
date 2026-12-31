@@ -1,0 +1,198 @@
+namespace raktar_ui_settings
+
+priv fn check_size(width: f32, height: f32, left: f32, top: f32, w: f32, h: f32, nav: f32) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    let panel = panel_id(root())
+    assert scene.a11y.speak(panel).contains("dialog")
+    let frame = scene.rect_of(panel).unwrap_or(ui.Rect.zero())
+    assert frame.x == left && frame.y == top && frame.w == w && frame.h == h
+    assert scene.rect_of(nav_area(root())).unwrap_or(ui.Rect.zero()).w == nav
+    let close = scene.rect_of(id_of(app, "close")).unwrap_or(ui.Rect.zero())
+    assert close.right() <= frame.right() && close.x > frame.x + w * 0.5
+    assert scene.control(opener()) is .None
+    assert !scene.focused().is_none()
+}
+
+test "a large window centers the capped modal" {
+    check_size(1600.0, 1200.0, 160.0, 120.0, 1280.0, 960.0, 240.0)
+}
+
+test "a wide window keeps a forty point margin" {
+    check_size(WIDE, TALL, 40.0, 40.0, 1020.0, 700.0, 240.0)
+}
+
+test "a medium window leaves the window buttons free" {
+    check_size(1000.0, TALL, 24.0, 40.0, 952.0, 700.0, 240.0)
+}
+
+test "a phone fills the area below the window strip and uses the icon rail" {
+    check_size(639.0, TALL, 0.0, 40.0, 639.0, 740.0, 56.0)
+}
+
+test "the first group has an accessible heading and the agents heading is visible" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    let y = 0.0
+    for key in ["basic", "look", "composer", "keyboard", "agents", "providers"] {
+        let r = scene.rect_of(id_of(app, key)).unwrap_or(ui.Rect.zero())
+        assert r.y > y && r.h > 0.0
+        y = r.y
+    }
+    assert speaks(scene, app, "agents", "Agents")
+    assert scene.rect_of(id_of(app, "access")) is .None
+    assert app.screen.modal.page == .Basic
+    click(mut scene, mut app, "look")
+    assert app.screen.modal.page == .Look
+    click(mut scene, mut app, "close")
+    assert app.sent.len() == 1 && app.sent[0].intent == .CloseSettings
+    assert scene.focused() == opener()
+    app.screen.open(opener(), composer())
+    redraw(mut scene, mut app)
+    assert app.screen.modal.page == .Basic
+}
+
+test "the two remote pages select typed slots in the same group" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    redraw(mut scene, mut app)
+    let env = scene.rect_of(id_of(app, "environments")).unwrap_or(ui.Rect.zero())
+    let access = scene.rect_of(id_of(app, "access")).unwrap_or(ui.Rect.zero())
+    assert env.y < access.y && env.h > 0.0
+    click(mut scene, mut app, "environments")
+    assert app.screen.slot() is .Some(.Environments)
+    assert scene.rect_of(id_of(app, "environment")) is .None
+    click(mut scene, mut app, "access")
+    assert app.screen.slot() is .Some(.Access)
+    click(mut scene, mut app, "basic")
+    assert app.screen.slot() is .None && app.sent.is_empty()
+}
+
+test "compact search hides the access slot and restores it on Escape" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "access")
+    assert app.screen.slot() == .Some(.Access)
+    click(mut scene, mut app, "find")
+    assert app.screen.slot() is .None && scene.focused() == id_of(app, "search")
+    press(mut scene, mut app, .Escape)
+    assert app.screen.slot() == .Some(.Access) && scene.focused() == id_of(app, "find")
+}
+
+test "wide search filters live and keeps its match after a jump to a setting" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    edit(mut scene, mut app, "search", "appearance")
+    assert app.screen.modal.query == "appearance"
+    assert speaks(scene, app, "result-0", "Appearance")
+    click(mut scene, mut app, "result-0")
+    assert app.screen.modal.page == .Look && app.screen.modal.query == "appearance"
+    assert scene.focused() == id_of(app, "system")
+    assert !app.screen.modal.anchor.is_empty()
+    press(mut scene, mut app, .Escape)
+    assert app.screen.modal.open && app.screen.modal.query.is_empty()
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.open && scene.focused() == opener()
+}
+
+test "an empty search result keeps the text field and cannot activate a vanished result" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    edit(mut scene, mut app, "search", "clock")
+    let result = id_of(app, "result-0")
+    edit(mut scene, mut app, "search", "zz-no-such-setting")
+    assert scene.focused() == id_of(app, "search")
+    assert speaks(scene, app, "no-match", "No settings match")
+    deliver(mut scene, mut app, .Activate { id: result })
+    assert app.screen.modal.page == .Basic && app.screen.modal.anchor.is_empty()
+}
+
+test "compact search covers the page and leaves no old query after a selection" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, 767.0, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "keyboard", "Keyboard")
+    click(mut scene, mut app, "find")
+    assert app.screen.modal.search_overlay && scene.focused() == id_of(app, "search")
+    assert scene.control(id_of(app, "english")) is .None
+    deliver(mut scene, mut app, .Commit { text: "clock" })
+    click(mut scene, mut app, "result-0")
+    assert app.screen.modal.query.is_empty() && !app.screen.modal.search_overlay
+    assert scene.focused() == id_of(app, "clock-system")
+    click(mut scene, mut app, "find")
+    assert app.screen.modal.query.is_empty()
+    press(mut scene, mut app, .Escape)
+    assert app.screen.modal.open && scene.focused() == id_of(app, "find")
+}
+
+test "Tab wraps in both directions without visiting the dim region" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    focus(mut scene, mut app, "close")
+    press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    assert scene.focused() == id_of(app, "time-24")
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == id_of(app, "close")
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == id_of(app, "search")
+    assert app.background_hits == 0
+}
+
+test "a press in the dim region keeps focus and closes only if it ends there" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    let before = scene.focused()
+    deliver(mut scene, mut app, .Down { x: 10.0, y: 200.0 })
+    assert scene.focused() == before
+    deliver(mut scene, mut app, .Up { x: 800.0, y: 600.0 })
+    assert app.screen.modal.open
+    deliver(mut scene, mut app, .Down { x: 800.0, y: 600.0 })
+    deliver(mut scene, mut app, .Up { x: 10.0, y: 200.0 })
+    assert app.screen.modal.open
+    deliver(mut scene, mut app, .Down { x: 10.0, y: 200.0 })
+    deliver(mut scene, mut app, .Up { x: 10.0, y: 200.0 })
+    assert !app.screen.modal.open && app.background_hits == 0
+}
+
+test "held Escape is ignored and a missing opener returns focus to the main area" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.opener = false
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, .Escape, ui.Mods {}, true)
+    assert app.screen.modal.open
+    press(mut scene, mut app, .Escape)
+    assert scene.focused() == composer() && !app.screen.modal.open
+}
+
+test "only the sidebar shortcut passes through the settings screen" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    let primary = ui.Mods { ctrl: true }
+    press(mut scene, mut app, .Char { ch: 'n' }, primary)
+    press(mut scene, mut app, .Char { ch: 'w' }, primary)
+    press(mut scene, mut app, .Char { ch: 'b' }, ui.Mods { ctrl: true, opt: true })
+    assert !app.screen.take_sidebar_toggle() && app.sent.is_empty()
+    press(mut scene, mut app, .Char { ch: 'b' }, primary)
+    assert app.screen.take_sidebar_toggle() && !app.screen.take_sidebar_toggle()
+    assert app.background_hits == 0 && app.screen.modal.open
+}

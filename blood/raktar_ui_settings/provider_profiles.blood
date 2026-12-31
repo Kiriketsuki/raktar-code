@@ -1,0 +1,127 @@
+namespace raktar_ui_settings
+
+// The server entry owns the confirmed values. Its profile only records their identity and order.
+@derive(Copy, Eq)
+priv struct RowVersion {
+    id: u64,
+    confirmed_rev: u64,
+    accepted_seq: u64 = NO_WRITE,
+    // A full save can carry this row without a deliberate edit to it.
+    edited_seq: u64 = NO_WRITE,
+}
+
+priv struct ProfileRevision {
+    since: u64,
+    bindings_rev: u64,
+    confirmed_rev: u64,
+    enabled: u64 = 0,
+    name: u64 = 0,
+    path: u64 = 0,
+    arguments: Vec<RowVersion> = [],
+    variables: Vec<RowVersion> = [],
+    retired: Vec<u64> = [],
+    masked_rows: Vec<u64> = [],
+}
+
+priv fn allocate_row(mut s: Settings) -> u64 {
+    s.next_row += 1
+    s.next_row
+}
+
+priv fn row_at(rows: Vec<RowVersion>, id: u64) -> Option<u64> {
+    for i in 0..rows.len() {
+        if rows[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn fresh_profile(mut s: Settings, agent: Agent) -> ProfileRevision {
+    let now = s.revision
+    let profile = ProfileRevision { since: now, bindings_rev: now, confirmed_rev: now,
+        enabled: now, name: now, path: now }
+    for _ in agent.lists.arguments {
+        profile.arguments.push(RowVersion { id: allocate_row(mut s), confirmed_rev: now })
+    }
+    for _ in agent.lists.variables {
+        profile.variables.push(RowVersion { id: allocate_row(mut s), confirmed_rev: now })
+    }
+    profile
+}
+
+priv fn next_revision(mut s: Settings, server: Server) -> ProfileRevision {
+    let target = server_id(server)
+    let .Some(i) = index_of(s, target) else { return fresh_profile(mut s, server.agent) }
+    let previous = s.servers[i].agent.clone()
+    let next = server.agent
+    let profile = s.profiles[i].clone()
+    if s.servers[i].bindings != server.bindings { profile.bindings_rev = s.revision }
+    if previous.provider_id != next.provider_id {
+        let fresh = fresh_profile(mut s, next)
+        fresh.bindings_rev = profile.bindings_rev
+        return fresh
+    }
+    if previous == next { return profile }
+    profile.confirmed_rev = s.revision
+    if previous.enabled != next.enabled { profile.enabled = s.revision }
+    if previous.display_name != next.display_name { profile.name = s.revision }
+    if previous.executable != next.executable { profile.path = s.revision }
+    if previous.lists.arguments != next.lists.arguments {
+        let rows = observed_arguments(mut s, target, profile, previous.lists.arguments, next.lists.arguments)
+        for row in mut rows {
+            if row_at(profile.arguments, row.id) is .Some(j) { row.edited_seq = profile.arguments[j].edited_seq }
+        }
+        retire_missing(mut profile.retired, profile.arguments, rows)
+        profile.arguments = move rows
+    }
+    if previous.lists.variables != next.lists.variables {
+        let rows = observed_variables(mut s, i, profile, previous.lists.variables, next.lists.variables)
+        for row in mut rows {
+            if row_at(profile.variables, row.id) is .Some(j) { row.edited_seq = profile.variables[j].edited_seq }
+        }
+        if active_save(s, i) is .Some(at) {
+            refresh_closed_variables(mut s.pending[at].closing, profile, rows, previous.lists.variables, next.lists.variables)
+        }
+        profile.masked_rows = confirmed_masks(s, i, rows, next.lists.variables)
+        retire_missing(mut profile.retired, profile.variables, rows)
+        profile.variables = move rows
+    }
+    if active_save(s, i) is .None { profile.retired.clear() }
+    profile
+}
+
+priv fn replace_profiles(mut s: Settings, move next: Vec<Server>) {
+    let profiles: Vec<ProfileRevision> = []
+    s.revision += 1
+    for server in next {
+        let profile = next_revision(mut s, server)
+        profiles.push(move profile)
+    }
+    s.profiles = move profiles
+    s.servers = move next
+}
+
+priv fn confirm_display_name(mut agent: Agent, name: str) {
+    agent.display_name = provider_text(name)
+    if agent.record is .Some(current) {
+        let record = current.clone()
+        record.name = agent_heading(agent.display_name)
+        agent.record = .Some(move record)
+    }
+}
+
+priv fn accept_config(mut s: Settings, index: u64, call: Pending, save: ProviderSave) {
+    let profile = s.profiles[index].clone()
+    let agent = s.servers[index].agent.clone()
+    if save.parts.enabled && profile.enabled <= save.sent_rev { agent.enabled = save.enabled }
+    if save.parts.name && profile.name <= save.sent_rev { confirm_display_name(mut agent, save.display_name) }
+    if save.parts.path && profile.path <= save.sent_rev { agent.executable = provider_text(save.executable) }
+    if save.parts.arguments { apply_arguments(mut agent.lists, mut profile, save) }
+    if save.parts.variables {
+        apply_variables(mut agent.lists, mut profile, save)
+        profile.masked_rows = confirmed_masks(s, index, profile.variables, agent.lists.variables)
+        accept_masks(mut profile, agent, save, call.masked_rows)
+    }
+    profile.confirmed_rev = s.revision
+    s.servers[index].agent = move agent
+    s.profiles[index] = move profile
+}

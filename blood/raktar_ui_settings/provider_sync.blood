@@ -1,0 +1,115 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum Part { Enabled, Name, Executable, Arguments, Variables }
+
+priv fn editing_part(form: ProviderForm) -> Option<Part> {
+    match form.editing {
+        .Some(.DisplayName) => .Some(.Name),
+        .Some(.Executable) => .Some(.Executable),
+        .Some(.Argument(_)) => .Some(.Arguments),
+        .Some(.Name(_)) | .Some(.Value(_)) => .Some(.Variables),
+        _ => .None,
+    }
+}
+
+priv fn clear_variable_error(mut form: ProviderForm, ticket: u64) {
+    if ticket == NO_WRITE || form.variable_failure_ticket != ticket { return }
+    form.variable_failure_ticket = NO_WRITE
+    form.lists = form.lists.saved(.Variables, .None)
+}
+
+priv fn unresolved_field(form: ProviderForm, ticket: u64) -> bool {
+    for row in form.variables {
+        if owns_field(row.failed_fields, ticket) { return true }
+        if row.refusal_ticket == ticket && row.refusal is .Held(_) { return true }
+    }
+    false
+}
+
+priv fn recheck_variable_warning(mut form: ProviderForm) {
+    let ticket = form.variable_failure_ticket
+    if ticket == NO_WRITE || unresolved_field(form, ticket) { return }
+    for removal in form.refused_removals {
+        if removal.ticket == ticket { return }
+    }
+    clear_variable_error(mut form, ticket)
+}
+
+priv fn active_change(s: Settings, part: Part) -> bool {
+    let .Some(i) = index_of(s, s.form.target) else { return false }
+    let .Some(at) = active_save(s, i) else { return false }
+    let call = s.pending[at]
+    if !same_visit(s, call) { return false }
+    let .Provider(save) = call.kind else { return false }
+    let profile = s.profiles[i]
+    match part {
+        .Enabled => save.parts.enabled && profile.enabled <= save.sent_rev,
+        .Name => save.parts.name && profile.name <= save.sent_rev,
+        .Executable => save.parts.path && profile.path <= save.sent_rev,
+        .Arguments => save.parts.arguments,
+        .Variables => save.parts.variables,
+    }
+}
+
+priv fn reconcile_form(mut s: Settings, index: u64) {
+    let agent = s.servers[index].agent
+    let profile = s.profiles[index]
+    if !s.form.changes.enabled && !active_change(s, .Enabled) { s.form.enabled = agent.enabled }
+    if !s.form.changes.path && !active_change(s, .Executable) { s.form.executable = agent.executable.clone() }
+    if !s.form.changes.name && !active_change(s, .Name) { s.form.name = agent.display_name.clone() }
+    let args = sync_arguments(mut s.form, agent.lists.arguments, profile)
+    follow_rows(mut s, .Arguments, args)
+    refresh_argument_warning(mut s.form)
+    let vars = sync_variables(mut s.form, agent.lists.variables, profile, mut s.next_row)
+    follow_rows(mut s, .Variables, vars)
+    recheck_variable_warning(mut s.form)
+    if s.form.editing is .Some(field) && !field_changed(s.form) && !selection_matches(s.form) {
+        if !s.form.undo { end_edit(mut s.form) }
+        else if !retry_field(s.form, field) {
+            s.form.input = .Changed
+            s.form.undo = false
+        }
+    }
+    refresh_edit(mut s)
+}
+
+priv fn settle_lists(mut form: ProviderForm, save: ProviderSave, error: Option<str>,
+    agent: Agent, profile: ProfileRevision) {
+    if save.parts.arguments { reconcile_arguments(mut form, save, error, profile) }
+    if !save.parts.variables { return }
+    let ticket = save.variables.ticket
+    settle_variables(mut form, save, error, agent, profile)
+    if error is .Some(reason) {
+        let unresolved = refuse_removals(mut form, save.variables, profile.variables, reason)
+        if !unresolved && !unresolved_field(form, ticket) { return }
+        form.variable_failure_ticket = ticket
+        form.lists.variable_failure = .Some(reason.clone())
+    } else {
+        confirm_removals(mut form, save, profile.variables)
+        recheck_variable_warning(mut form)
+    }
+}
+
+priv fn provider_reply(mut s: Settings, mut out: Vec<Request>, call: Pending, save: ProviderSave, result: Outcome) {
+    let .Some(i) = index_of(s, call.target) else { return }
+    if !same_destination(s, i, save) { return }
+    let error: Option<str> = .None
+    if result is .Saved { accept_config(mut s, i, call, save) }
+    else if result is .Failed(reason) {
+        // A newer row can retire the list warning. The failed request still needs a notice.
+        error = .Some(report_refusal(mut s, i, call, save, reason))
+    }
+    let current = s.modal.open && s.modal.page == .Providers && s.form.target == call.target
+    if current {
+        if same_visit(s, call) && (error is .Some(_) || result is .Saved) {
+            remember_draft_masks(mut s.form, save, call.masked_rows)
+            settle_lists(mut s.form, save, error, s.servers[i].agent, s.profiles[i])
+        }
+        settle_absent_removals(mut s, i)
+        reconcile_form(mut s, i)
+    }
+    flush_closed(mut s, mut out, i, call.closing)
+    s.profiles[i].retired.clear()
+    if current { flush_form(mut s, mut out) }
+}

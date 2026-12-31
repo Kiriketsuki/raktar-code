@@ -1,0 +1,267 @@
+namespace raktar_ui_settings
+
+priv fn begin_adjacent_maple(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, rename: bool) {
+    refuse_maple(mut scene, mut app, .Flag, true)
+    edit(mut scene, mut app, "value-1", "first-private")
+    press(mut scene, mut app, .Tab, ui.Mods { shift: rename })
+    private_maple_request(app, 1, "first-private")
+    let key = if rename { "name-1" } else { "sensitive-1" }
+    assert scene.focused() == id_of(app, key) && app.screen.form.relabel == .Some(1)
+}
+
+priv fn active_maple_name(scene: ui.Scene<SettingsEvent>, app: Fixture) {
+    assert app.screen.form.editing == .Some(.Name(1)) && app.screen.form.relabel == .Some(1)
+    assert scene.focused() == id_of(app, "name-1") && speaks(scene, app, "name-1", "LARCH")
+    assert can_relabel(app.screen.form, 1)
+    masked_maple(scene, app)
+}
+
+priv fn adjacent_maple_name(early: bool, queued: bool, how: LeaveVariable, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    begin_adjacent_maple(mut scene, mut app, true)
+    edit(mut scene, mut app, "name-1", "LARCH")
+    if !early { finish(mut scene, mut app, 1, .Saved) }
+    echo_private_maple(mut scene, mut app)
+    active_maple_name(scene, app)
+    if queued {
+        leave_variable(mut scene, mut app, how)
+        assert app.sent.len() == 2 && waiting_save(app)
+    }
+    if early { finish(mut scene, mut app, 1, .Saved) }
+    if !queued {
+        active_maple_name(scene, app)
+        leave_variable(mut scene, mut app, how)
+    }
+    assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2 && config.variables[1].name == "LARCH" &&
+        config.variables[1].sensitive && !config.variables[1].redacted &&
+        config.variables[1].value == .Some("first-private")
+    finish(mut scene, mut app, 2, .Saved)
+    focus(mut scene, mut app, "value-1")
+    assert speaks(scene, app, "name-1", "LARCH") && speaks(scene, app, "value-1", "Stored")
+    assert app.sent.len() == 3 && !can_relabel(app.screen.form, 1)
+    masked_maple(scene, app)
+}
+
+priv fn adjacent_name_orders(how: LeaveVariable) {
+    for compact in [false, true] {
+        adjacent_maple_name(true, false, how, compact)
+        adjacent_maple_name(false, false, how, compact)
+        adjacent_maple_name(true, true, how, compact)
+    }
+}
+
+test "Enter saves the adjacent rename once across a private echo and reply" {
+    adjacent_name_orders(.Enter)
+}
+
+test "Tab saves the adjacent rename once across a private echo and reply" {
+    adjacent_name_orders(.Tab)
+}
+
+test "a click saves the adjacent rename once across a private echo and reply" {
+    adjacent_name_orders(.Pointer)
+}
+
+priv fn adjacent_maple_switch(early: bool, queued: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    begin_adjacent_maple(mut scene, mut app, false)
+    if !early { finish(mut scene, mut app, 1, .Saved) }
+    echo_private_maple(mut scene, mut app)
+    assert scene.focused() == id_of(app, "sensitive-1") && can_relabel(app.screen.form, 1)
+    masked_maple(scene, app)
+    if queued { press(mut scene, mut app, .Space) }
+    if early { finish(mut scene, mut app, 1, .Saved) }
+    if !queued { press(mut scene, mut app, .Space) }
+    maple_request(app, 2, true, "MAPLE", "first-private", "original-X")
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.sent.len() == 3 && !app.screen.variable_sensitive(1)
+}
+
+test "only the adjacent switch can make a replacement plain after its matching echo" {
+    adjacent_maple_switch(true, false)
+    adjacent_maple_switch(false, false)
+    adjacent_maple_switch(true, true)
+}
+
+priv fn fresh_stored_maple(scene: ui.Scene<SettingsEvent>, app: Fixture) {
+    let row = app.screen.form.variables[1]
+    let item = app.screen.form.lists.variables[1]
+    assert row.reference && row.replacement.ticket == NO_WRITE && row.failed_fields.value == NO_WRITE
+    assert item.redacted && item.sensitive && item.value.is_empty() && !can_relabel(app.screen.form, 1)
+    assert speaks(scene, app, "value-1", "Stored") && !speaks(scene, app, "value-1", "manual-Y")
+    assert speaks(scene, app, "name-1", "dimmed") && speaks(scene, app, "sensitive-1", "dimmed")
+}
+
+priv fn newer_stored_maple(saved: bool, compact: bool, queued: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, .Value, true)
+    set_maple_flag(mut scene, mut app, 1)
+    private_maple_request(app, 1, "manual-Y")
+    if queued { submit_field(mut scene, mut app, "value-0", "local-X") }
+    app.screen.observe([maple_server(true, "external-Y")])
+    redraw(mut scene, mut app)
+    finish_superseded_maple(mut scene, mut app, saved)
+    if queued { finish(mut scene, mut app, 2, .Saved) }
+    check_superseded_maple(scene, app)
+    let count = app.sent.len()
+    echo_private_maple(mut scene, mut app)
+    focus(mut scene, mut app, "value-1")
+    fresh_stored_maple(scene, app)
+    let revision = app.screen.revision
+    dispatch(mut app, .Press { key: "sensitive-1", revision })
+    assert app.sent.len() == count
+    submit_field(mut scene, mut app, "value-0", "other-X")
+    assert app.sent.len() == count + 1 && provider_config(app, count).body is .SaveProviderConfig { config } &&
+        config.variables[1].name == "MAPLE" && config.variables[1].sensitive &&
+        config.variables[1].redacted && config.variables[1].value is .None
+    finish(mut scene, mut app, count, .Saved)
+    focus(mut scene, mut app, "value-1")
+    fresh_stored_maple(scene, app)
+    edit(mut scene, mut app, "value-1", "second-private")
+    assert can_relabel(app.screen.form, 1)
+    masked_maple(scene, app)
+    press(mut scene, mut app, .Enter)
+    private_maple_request(app, count + 1, "second-private")
+}
+
+test "a fresh server redaction locks a masked plain draft after a superseded private success" {
+    for compact in [false, true] {
+        newer_stored_maple(true, compact, false)
+        newer_stored_maple(true, compact, true)
+    }
+}
+
+test "a fresh server redaction locks a masked plain draft after a superseded private failure" {
+    for compact in [false, true] {
+        newer_stored_maple(false, compact, false)
+        newer_stored_maple(false, compact, true)
+    }
+}
+
+@derive(Copy, Eq)
+priv enum PrivateExit { Queued, EchoFirst, ReplyFirst, AfterEcho }
+
+priv fn second_private_edit(order: PrivateExit, how: LeaveVariable, compact: bool, next: str) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, .Flag, true)
+    submit_field(mut scene, mut app, "value-1", "first-private")
+    private_maple_request(app, 1, "first-private")
+    edit(mut scene, mut app, "value-1", next)
+    assert field_changed(app.screen.form) && !speaks(scene, app, "value-1", next)
+    let queued = order == .Queued || order == .AfterEcho
+    if order == .Queued { leave_variable(mut scene, mut app, how) }
+    if order == .ReplyFirst { finish(mut scene, mut app, 1, .Saved) }
+    echo_private_maple(mut scene, mut app)
+    if order == .AfterEcho { leave_variable(mut scene, mut app, how) }
+    if queued { assert app.sent.len() == 2 && waiting_save(app) }
+    if order != .ReplyFirst { finish(mut scene, mut app, 1, .Saved) }
+    if !queued {
+        assert app.sent.len() == 2 && scene.focused() == id_of(app, "value-1")
+        assert app.screen.form.editing == .Some(.Value(1)) && field_changed(app.screen.form)
+        leave_variable(mut scene, mut app, how)
+    }
+    private_maple_request(app, 2, next)
+    assert !waiting_save(app) && !speaks(scene, app, "value-1", next)
+    finish(mut scene, mut app, 2, .Saved)
+    focus(mut scene, mut app, "value-0")
+    assert app.sent.len() == 3 && speaks(scene, app, "value-1", "Stored")
+    assert app.screen.form.variables[1].replacement.ticket == NO_WRITE && !can_relabel(app.screen.form, 1)
+    masked_maple(scene, app)
+}
+
+priv fn second_private_orders(how: LeaveVariable) {
+    for compact in [false, true] {
+        second_private_edit(.Queued, how, compact, "second-private")
+        second_private_edit(.Queued, how, compact, "original-Y")
+        second_private_edit(.EchoFirst, how, compact, "original-Y")
+        second_private_edit(.ReplyFirst, how, compact, "original-Y")
+        second_private_edit(.AfterEcho, how, compact, "original-Y")
+    }
+}
+
+test "Enter submits a second private edit equal to the old plain value once" {
+    second_private_orders(.Enter)
+}
+
+test "Tab submits a queued second private edit once even if it matches the old plain value" {
+    second_private_orders(.Tab)
+}
+
+test "a click submits a queued second private edit once even if it matches the old plain value" {
+    second_private_orders(.Pointer)
+}
+
+priv fn unchanged_private_maple(how: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, .Flag, true)
+    submit_field(mut scene, mut app, "value-1", "first-private")
+    private_maple_request(app, 1, "first-private")
+    edit(mut scene, mut app, "value-1", "second-private")
+    edit(mut scene, mut app, "value-1", "first-private")
+    leave_variable(mut scene, mut app, how)
+    assert app.sent.len() == 2 && !waiting_save(app)
+    assert app.screen.form.variables[1].replacement.ticket == app.sent[1].ticket
+    masked_maple(scene, app)
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 2 && speaks(scene, app, "value-1", "Stored")
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    assert app.sent.len() == 3 && provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        config.variables[1].redacted && config.variables[1].value is .None
+}
+
+test "reverting a private edit to its pending text leaves only the first replacement" {
+    unchanged_private_maple(.Enter)
+    unchanged_private_maple(.Tab)
+    unchanged_private_maple(.Pointer)
+}
+
+priv fn stored_during_masked_rename(saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, .Value, true)
+    set_maple_flag(mut scene, mut app, 1)
+    app.screen.observe([maple_server(true, "external-Y")])
+    redraw(mut scene, mut app)
+    finish_superseded_maple(mut scene, mut app, saved)
+    check_superseded_maple(scene, app)
+    edit(mut scene, mut app, "name-1", "LARCH")
+    echo_private_maple(mut scene, mut app)
+    assert scene.focused() == id_of(app, "name-1")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 3
+    let .SaveProviderConfig { config } = provider_config(app, 2).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 3
+    let maple = false
+    let larch = false
+    for item in config.variables {
+        if item.name == "MAPLE" { maple = item.sensitive && item.redacted && item.value is .None }
+        if item.name == "LARCH" { larch = item.sensitive && !item.redacted && item.value != .Some("manual-Y") }
+    }
+    assert maple && larch
+}
+
+test "a new stored value during a rename cannot transfer a stale masked draft to the new name" {
+    stored_during_masked_rename(true)
+    stored_during_masked_rename(false)
+}

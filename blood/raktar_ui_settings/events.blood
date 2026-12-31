@@ -1,0 +1,119 @@
+namespace raktar_ui_settings
+
+priv fn Settings.escape(mut s: Settings, mut out: Vec<Request>) {
+    if s.confirming() {
+        dismiss_question(mut s)
+    } else if s.choosing {
+        s.choosing = false
+        s.revision += 1
+        s.request_focus("environment")
+    } else if s.recording() {
+        capture_key(mut s, "Escape")
+    } else if !s.modal.query.is_empty() {
+        s.modal.query = ""
+        s.search = ui.TextField {}
+        s.request_focus("search")
+        s.revision += 1
+    } else if s.modal.search_overlay {
+        clear_search(mut s)
+        s.request_focus("find")
+    } else {
+        close_modal(mut s, mut out)
+    }
+}
+
+priv fn Settings.activate(mut s: Settings, key: str, mut out: Vec<Request>) {
+    if key == "reset-notice" && !s.confirming() {
+        for row in s.notices() {
+            if row.id == REJECTION_ID {
+                let target = s.alerts.rejected.clone()
+                ask_confirmation(mut s, key, .Reset(move target))
+                return
+            }
+        }
+    }
+    let .Some(row) = active_row(s, key) else { return }
+    if row.kind is .Field(_) { return }
+    let target = action_identity(s.form, row.action)
+    save_field(mut s, mut out)
+    if target != action_identity(s.form, row.action) { return }
+    if target != NO_WRITE && active_row(s, key) is .None { return }
+    match row.action {
+        .Close => close_modal(mut s, mut out),
+        .OpenSearch => find_settings(mut s),
+        .Page(page) => show_page(mut s, page, .None),
+        .Result(item) => show_page(mut s, item.page, .Some(item.clone())),
+        .Change(value) => change_preference(mut s, mut out, value),
+        .Restore => ask_confirmation(mut s, key, .Restore(s.preferences)),
+        .Menu => {
+            if s.recording() { s.binding = BindingDraft {} }
+            s.choosing = !s.choosing
+            s.revision += 1
+            s.request_focus("environment")
+        },
+        .Choose(target) => select_environment(mut s, target),
+        .Record(index) => begin_record(mut s, index),
+        .SaveBinding => save_binding(mut s, mut out, .None),
+        .DefaultBinding(index) => save_binding(mut s, mut out, .Some(index)),
+        .Check => check_agent(mut s, mut out),
+        .Provider(action) => form_action(mut s, mut out, action),
+        .Reset => ask_confirmation(mut s, key, .Reset(local_id(s))),
+        .Cancel => dismiss_question(mut s),
+        .Confirm => confirm_action(mut s, mut out),
+        .None => {},
+    }
+}
+
+priv fn leaving_field(s: Settings, key: str) -> bool {
+    let .Some(row) = active_row(s, key) else { return false }
+    let .Field(field) = row.kind else { return false }
+    if s.form.editing is .Some(active) { return active == field }
+    // A click can leave the field that received focus after a refresh. The focus transfer alone must not save.
+    let press = s.pointer
+    s.form.variables_blocked && press.down && !press.outside && press.revision == s.revision && row_key(s) == key
+}
+
+pub fn Settings.handle(mut s: Settings, move event: SettingsEvent) -> Vec<Request> {
+    defer refresh_rows(mut s)
+    let out: Vec<Request> = []
+    if event is .Notice(input) {
+        notice_event(mut s, mut out, input.clone())
+        return out
+    }
+    if event is .Press { key, revision } {
+        if s.pointer.suppress || s.revision != revision { return out }
+        if s.pointer.released {
+            if key != s.pointer.target.key { return out }
+            s.pointer = Pointer {}
+        }
+        s.activate(key, mut out)
+        return out
+    }
+    if !s.blocks_background() { return out }
+    match move event {
+        .Tab(reverse) => {
+            allow_relabel(mut s.form)
+            let revision = s.revision
+            save_field(mut s, mut out)
+            if revision == s.revision { cycle_focus(mut s, reverse) }
+        },
+        .Escape => s.escape(mut out),
+        .Scroll(request) => { s.scroll.request = .Some(request) },
+        .Find if !s.confirming() => {
+            save_field(mut s, mut out)
+            find_settings(mut s)
+        },
+        .Close => close_modal(mut s, mut out),
+        .Sidebar if !s.confirming() => { s.sidebar = !s.sidebar },
+        .Submit if !s.confirming() => save_field(mut s, mut out),
+        .Blur { key, revision } if !s.confirming() && revision == s.revision => {
+            if leaving_field(s, key) { save_field(mut s, mut out) }
+        },
+        .Capture(chord) if !s.confirming() => capture_key(mut s, chord),
+        .Change { key, revision, change } if !s.confirming() && revision == s.revision => {
+            edit_field(mut s, key, change, mut out)
+        },
+        _ => {},
+    }
+    out
+}

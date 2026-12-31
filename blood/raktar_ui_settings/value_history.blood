@@ -1,0 +1,85 @@
+namespace raktar_ui_settings
+
+// A mask follows the same text on the same row. The history never stores another copy of that text.
+priv fn masked_copy(source: ProviderSave, masked: Vec<u64>, id: u64, value: str) -> bool {
+    if !masked.contains(id) { return false }
+    let .Some(i) = submitted_index(source.variables.ids, id) else { return false }
+    source.lists.variables[i].value == value
+}
+
+// A refusal can leave the draft as the only owner of the value. Keep its ticket without another copy.
+priv fn remember_draft_masks(mut form: ProviderForm, save: ProviderSave, marked: Vec<u64>) {
+    for id in marked {
+        let .Some(i) = draft_index(form.variables, id) else { continue }
+        let owner = form.variables[i].plain_draft
+        if owner == NO_WRITE { continue }
+        if owner == save.variables.ticket {
+            form.variables[i].masked_value = owner
+        }
+    }
+}
+
+priv fn masked_draft(row: RowDraft) -> bool {
+    row.masked_value != NO_WRITE && row.masked_value == row.plain_draft && row.value_edit is .Untouched
+}
+
+priv fn masked_draft_value(form: ProviderForm, id: u64, value: str) -> bool {
+    let .Some(i) = draft_index(form.variables, id) else { return false }
+    let row = form.variables[i]
+    if !masked_draft(row) { return false }
+    form.lists.variables[i].value == value
+}
+
+priv fn inherited_mask(s: Settings, index: u64, id: u64, value: str) -> bool {
+    let profile = s.profiles[index]
+    if masked_draft_value(s.form, id, value) { return true }
+    if profile.masked_rows.contains(id) && row_at(profile.variables, id) is .Some(i) &&
+        s.servers[index].agent.lists.variables[i].value == value { return true }
+    for call in s.pending {
+        if call.kind is .Provider(save) && masked_copy(save, call.masked_rows, id, value) { return true }
+    }
+    false
+}
+
+priv fn inherited_masks(s: Settings, index: u64, save: ProviderSave, form: ProviderForm) -> Vec<u64> {
+    let marked: Vec<u64> = []
+    for i in 0..save.variables.ids.len() {
+        let id = save.variables.ids[i]
+        let value = save.lists.variables[i].value
+        if value.is_empty() { continue }
+        let returned = draft_index(form.variables, id) is .Some(j) &&
+            form.lists.variables[j].value == value && form.variables[j].source != .Plain
+        if returned || inherited_mask(s, index, id, value) { marked.push(id) }
+    }
+    marked
+}
+
+// An observation and a successful reply can both make a submitted value the next server value.
+priv fn confirmed_masks(s: Settings, index: u64, rows: Vec<RowVersion>, items: Vec<raktar_view.VariableField>) -> Vec<u64> {
+    let kept: Vec<u64> = []
+    for i in 0..rows.len() {
+        let id = rows[i].id
+        let value = items[i].value
+        if value.is_empty() { continue }
+        if inherited_mask(s, index, id, value) { kept.push(id) }
+    }
+    kept
+}
+
+priv fn accept_masks(mut profile: ProfileRevision, agent: Agent, save: ProviderSave, marked: Vec<u64>) {
+    for id in marked {
+        if profile.masked_rows.contains(id) { continue }
+        let .Some(i) = row_at(profile.variables, id) else { continue }
+        let value = agent.lists.variables[i].value
+        if !value.is_empty() && masked_copy(save, marked, id, value) { profile.masked_rows.push(id) }
+    }
+}
+
+priv fn mask_confirmed(mut s: Settings, id: u64) {
+    let .Some(i) = index_of(s, s.form.target) else { return }
+    let .Some(at) = row_at(s.profiles[i].variables, id) else { return }
+    let .Some(j) = draft_index(s.form.variables, id) else { return }
+    let text = s.servers[i].agent.lists.variables[at].value
+    if text.is_empty() || text != s.form.lists.variables[j].value || s.profiles[i].masked_rows.contains(id) { return }
+    s.profiles[i].masked_rows.push(id)
+}

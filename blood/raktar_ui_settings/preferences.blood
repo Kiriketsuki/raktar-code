@@ -1,0 +1,96 @@
+namespace raktar_ui_settings
+
+priv fn basic_rows(s: Settings, mut rows: Vec<Row>) {
+    let prefs = s.preferences
+    rows.push(heading("language", "Interface language"))
+    rows.push(value_row("language-system", "System default (English)", prefs.language == .System, .Language(.System)))
+    rows.push(value_row("english", "English", prefs.language == .English, .Language(.English)))
+    rows.push(heading("clock", "Clock format"))
+    let clock = if s.system_clock == .TwentyFourHour { "24 hour" } else { "12 hour" }
+    rows.push(value_row("clock-system", "System default ($clock)", prefs.clock == .System, .Clock(.System)))
+    rows.push(value_row("time-12", "12 hour", prefs.clock == .TwelveHour, .Clock(.TwelveHour)))
+    rows.push(value_row("time-24", "24 hour", prefs.clock == .TwentyFourHour, .Clock(.TwentyFourHour)))
+    if !prefs.changed().is_empty() {
+        rows.push(heading("device", "This device"))
+        rows.push(button("restore", "Restore device defaults", .Restore))
+    }
+}
+
+priv fn appearance_rows(s: Settings, mut rows: Vec<Row>) {
+    let mode = s.preferences.appearance
+    rows.push(heading("appearance", "Appearance"))
+    rows.push(value_row("system", "System", mode == .System, .Appearance(.System)))
+    rows.push(value_row("light", "Light", mode == .Light, .Appearance(.Light)))
+    rows.push(value_row("dark", "Dark", mode == .Dark, .Appearance(.Dark)))
+}
+
+priv fn composer_rows(s: Settings, mut rows: Vec<Row>) {
+    let shortcut = s.preferences.shortcut
+    let primary = if s.platform == .Mac { "Command" } else { "Ctrl" }
+    rows.push(heading("send", "Send shortcut"))
+    rows.push(value_row("enter", "Enter", shortcut == .Enter, .Shortcut(.Enter)))
+    rows.push(value_row("multiline", "$primary + Enter for multiline prompts", shortcut == .Multiline,
+        .Shortcut(.Multiline)))
+    rows.push(value_row("always", "Always use $primary + Enter", shortcut == .Always, .Shortcut(.Always)))
+}
+
+@derive(Copy)
+priv struct ThemeWrites {
+    saved: raktar_view.Appearance = .System,
+    confirmed: u64 = 0,
+    latest: u64 = 0,
+    waiting: bool = false,
+}
+
+priv fn theme_reply(mut s: Settings, ticket: u64, mode: raktar_view.Appearance, result: Outcome) {
+    if ticket <= s.theme.confirmed { return }
+    if result is .Saved {
+        s.theme.saved = mode
+        s.theme.confirmed = ticket
+        if ticket >= s.theme.latest { s.theme.waiting = false }
+    } else if ticket == s.theme.latest {
+        s.theme.waiting = false
+        if result is .Failed(_) { show_error(mut s, "The app could not save the theme selection.") }
+    } else { return }
+    if !s.theme.waiting { s.preferences.appearance = s.theme.saved }
+}
+
+priv fn persist(mut s: Settings, mut out: Vec<Request>, next: raktar_view.Preferences, reset: bool) {
+    let previous = s.preferences
+    if previous == next { return }
+    s.preferences = next
+    let change: raktar_view.DeviceChange = if reset { .ResetPreferences } else { .Preferences(next) }
+    issue_request(mut s, mut out, "", .Device(next.appearance), .Persist(move change))
+    if previous.appearance != next.appearance {
+        if !s.theme.waiting { s.theme.saved = previous.appearance }
+        s.theme.latest = s.next
+        s.theme.waiting = true
+    }
+    s.revision += 1
+}
+
+priv fn change_preference(mut s: Settings, mut out: Vec<Request>, value: DeviceValue) {
+    let next = s.preferences
+    match value {
+        .Language(language) => { next.language = language },
+        .Clock(clock) => { next.clock = clock },
+        .Appearance(appearance) => { next.appearance = appearance },
+        .Shortcut(shortcut) => { next.shortcut = shortcut },
+    }
+    persist(mut s, mut out, next, false)
+}
+
+priv fn restore_detail(prefs: raktar_view.Preferences) -> str {
+    let message = "Restore these device settings to their defaults?"
+    for key in prefs.changed() {
+        let name = match key {
+            .Language => "Interface language",
+            .Clock => "Clock format",
+            .Appearance => "Appearance",
+            .SendShortcut => "Send shortcut",
+            .ConfirmDelete => "Delete confirmation",
+        }
+        message = "$message\n$name"
+    }
+    message
+}

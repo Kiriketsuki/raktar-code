@@ -1,0 +1,85 @@
+namespace raktar_ui_settings
+
+priv fn check_mask_mark(scene: ui.Scene<SettingsEvent>, app: Fixture, line: str) {
+    assert scene.focused() == id_of(app, "value-0")
+    let bullet = "•"
+    assert scene.eph.preedit is .Some(mark) && mark.field == scene.focused() &&
+        mark.cursor_start == bullet.len().to_u32() && mark.cursor_end == bullet.len().to_u32() * 2
+    assert std.text.from_utf8_lossy(scene.eph.preedit_text()) == "••"
+    assert scene.slab.shown.field_preedit_node != ui.NO_NODE
+    assert std.text.from_utf8_lossy(scene.slab.shown.field_text.view_of()) == line
+    assert !scene.slab.shown.field_paints.is_empty()
+    assert !speaks(scene, app, "value-0", "𐐷") && !speaks(scene, app, "value-0", "山")
+    assert !app.screen.form.text.value.contains("山") && app.screen.notices().is_empty()
+    assert app.sent.is_empty()
+}
+
+priv fn open_mask_mark(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, line: str) {
+    deliver(mut scene, mut app, .Preedit { text: "a" })
+    assert std.text.from_utf8_lossy(scene.eph.preedit_text()) == "•"
+    deliver(mut scene, mut app, .Preedit { text: "𐐷山", cursor_start: 4, cursor_end: 7 })
+    check_mask_mark(scene, app, line)
+    press(mut scene, mut app, .Enter)
+    check_mask_mark(scene, app, line)
+}
+
+priv fn no_mask_mark(scene: ui.Scene<SettingsEvent>, app: Fixture) {
+    assert scene.eph.preedit is .None && scene.eph.preedit_text().is_empty()
+    assert scene.slab.shown.field_preedit_node == ui.NO_NODE && scene.slab.shown.field_text.is_empty()
+    assert app.screen.composing.is_none() && app.screen.notices().is_empty()
+    assert app.screen.modal.open && app.sent.is_empty()
+}
+
+test "masked composition paints a bullet mark over the selected range until commit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, .Active, "abcd")
+    press(mut scene, mut app, .End)
+    press(mut scene, mut app, .Left)
+    press(mut scene, mut app, .Left, ui.Mods { shift: true })
+    open_mask_mark(mut scene, mut app, "•••••")
+    assert app.screen.form.text.value == "abcd"
+    deliver(mut scene, mut app, .Commit { text: "𐐷山", composed: true })
+    no_mask_mark(scene, app)
+    assert !speaks(scene, app, "value-0", "𐐷山")
+    assert display_field(app.screen, .Value(0)).value == "•••••"
+    mask_history(mut scene, mut app, false)
+    assert app.screen.form.text.value == "abcd"
+    mask_history(mut scene, mut app, true)
+    submit_mask_edit(mut scene, mut app, "ab𐐷山d")
+}
+
+priv fn drop_mask_mark(move input: ui.Input) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, unlocked_first())
+    focus(mut scene, mut app, "value-0")
+    open_mask_mark(mut scene, mut app, "••")
+    deliver(mut scene, mut app, move input)
+    no_mask_mark(scene, app)
+    assert !field_changed(app.screen.form)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.is_empty()
+}
+
+test "Cancel, an empty update and Escape remove the masked mark without a save" {
+    drop_mask_mark(.Cancel)
+    drop_mask_mark(.Preedit { text: "" })
+    drop_mask_mark(.Key { key: .Escape })
+}
+
+test "leaving a composing stored field removes the mark without unlocking the row" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, with_first())
+    focus(mut scene, mut app, "value-0")
+    open_mask_mark(mut scene, mut app, "••••••••")
+    assert !field_changed(app.screen.form) && !can_relabel(app.screen.form, 0)
+    focus(mut scene, mut app, "executable")
+    no_mask_mark(scene, app)
+    focus(mut scene, mut app, "value-0")
+    no_mask_mark(scene, app)
+    assert display_field(app.screen, .Value(0)).value == "••••••"
+    press(mut scene, mut app, .Enter)
+    assert app.sent.is_empty() && !can_relabel(app.screen.form, 0)
+}

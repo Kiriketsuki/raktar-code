@@ -1,0 +1,204 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum MaskedBuffer { Active, Queued, Submitted }
+
+priv fn select_mask(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    press(mut scene, mut app, .Char { ch: 'a' }, ui.Mods { cmd: true })
+}
+
+priv fn mask_history(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, redo: bool) {
+    press(mut scene, mut app, .Char { ch: 'z' }, ui.Mods { cmd: true, shift: redo })
+}
+
+priv fn mask_fixture(mut scene: ui.Scene<SettingsEvent>, buffer: MaskedBuffer, text: str) -> Fixture {
+    let app = provider_fixture(mut scene, with_first())
+    if buffer == .Queued { activate(mut scene, mut app, "enabled") }
+    edit(mut scene, mut app, "value-0", text)
+    if buffer != .Active { press(mut scene, mut app, .Enter) }
+    if buffer == .Submitted { private_first_request(app, 0, text) }
+    focus(mut scene, mut app, "value-0")
+    assert !speaks(scene, app, "value-0", text)
+    app
+}
+
+priv fn submit_mask_edit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, text: str) {
+    let at = app.sent.len()
+    assert app.screen.form.text.value == text && field_changed(app.screen.form)
+    assert !speaks(scene, app, "value-0", text)
+    press(mut scene, mut app, .Enter)
+    if at > 0 {
+        assert app.sent.len() == at && waiting_save(app)
+        finish(mut scene, mut app, 0, .Saved)
+    }
+    private_first_request(app, at, text)
+    finish(mut scene, mut app, at, .Saved)
+    assert display_field(app.screen, .Value(0)).value == "••••••"
+    assert !can_relabel(app.screen.form, 0) && !waiting_save(app)
+}
+
+priv fn delete_mask_end(buffer: MaskedBuffer, text: str, prefix: str, select: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, buffer, text)
+    assert display_field(app.screen, .Value(0)).value == "••••"
+    press(mut scene, mut app, .End)
+    press(mut scene, mut app, .Left, ui.Mods { shift: select })
+    if select { press(mut scene, mut app, .Backspace) }
+    else { press(mut scene, mut app, .Delete) }
+    let display = display_field(app.screen, .Value(0))
+    assert display.value == "•••" && display.selection.empty() && display.selection.caret == display.value.len()
+    submit_mask_edit(mut scene, mut app, prefix)
+}
+
+test "a partial backward selection removes only the last masked character" {
+    for buffer in [MaskedBuffer.Active, MaskedBuffer.Queued, MaskedBuffer.Submitted] {
+        delete_mask_end(buffer, "abcd", "abc", true)
+        delete_mask_end(buffer, "é車a𐐷", "é車a", true)
+    }
+}
+
+test "forward delete from an interior masked caret respects the byte widths on both sides" {
+    for buffer in [MaskedBuffer.Active, MaskedBuffer.Queued, MaskedBuffer.Submitted] {
+        delete_mask_end(buffer, "abcd", "abc", false)
+        delete_mask_end(buffer, "z𐐷é車", "z𐐷é", false)
+    }
+}
+
+priv fn replace_mask_middle(buffer: MaskedBuffer, backward: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, buffer, "é車𐐷b")
+    let edge: ui.KeyIn = if backward { .End } else { .Home }
+    let step: ui.KeyIn = if backward { .Left } else { .Right }
+    press(mut scene, mut app, edge)
+    press(mut scene, mut app, step)
+    press(mut scene, mut app, step, ui.Mods { shift: true })
+    press(mut scene, mut app, step, ui.Mods { shift: true })
+    deliver(mut scene, mut app, .Commit { text: "山", composed: true })
+    assert app.screen.form.text.value == "é山b"
+    let bullet = "•"
+    assert display_field(app.screen, .Value(0)).selection.caret == bullet.len() * 2
+    mask_history(mut scene, mut app, false)
+    let selected = display_field(app.screen, .Value(0)).selection
+    assert app.screen.form.text.value == "é車𐐷b"
+    assert selected.start() == bullet.len() && selected.end() == bullet.len() * 3
+    assert (selected.anchor > selected.caret) == backward
+    mask_history(mut scene, mut app, true)
+    press(mut scene, mut app, .Char { ch: 't' })
+    submit_mask_edit(mut scene, mut app, "é山tb")
+}
+
+test "a masked edit and its history keep the direction and both ends of a multibyte selection" {
+    for buffer in [MaskedBuffer.Active, MaskedBuffer.Queued, MaskedBuffer.Submitted] {
+        for backward in [false, true] { replace_mask_middle(buffer, backward) }
+    }
+}
+
+test "a cut copies only the selected bullets and a paste uses the resulting interior caret" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, .Submitted, "a車𐐷b")
+    press(mut scene, mut app, .Home)
+    press(mut scene, mut app, .Right)
+    press(mut scene, mut app, .Right, ui.Mods { shift: true })
+    press(mut scene, mut app, .Char { ch: 'x' }, ui.Mods { cmd: true })
+    assert scene.clipboard == "•" && app.screen.form.text.value == "a𐐷b"
+    scene.clipboard = "été"
+    press(mut scene, mut app, .Char { ch: 'v' }, ui.Mods { cmd: true })
+    submit_mask_edit(mut scene, mut app, "aété𐐷b")
+}
+
+test "a stored mark has no editable characters even when a local value has the same width" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, with_first())
+    focus(mut scene, mut app, "value-0")
+    assert display_field(app.screen, .Value(0)).value == "••••••"
+    press(mut scene, mut app, .End)
+    press(mut scene, mut app, .Left, ui.Mods { shift: true })
+    press(mut scene, mut app, .Backspace)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.is_empty() && !can_relabel(app.screen.form, 0)
+    edit(mut scene, mut app, "value-0", "ab車def")
+    assert display_field(app.screen, .Value(0)).value == "••••••"
+    press(mut scene, mut app, .Home)
+    press(mut scene, mut app, .Right)
+    press(mut scene, mut app, .Right)
+    press(mut scene, mut app, .Delete)
+    submit_mask_edit(mut scene, mut app, "abdef")
+}
+
+test "a masked caret can insert into submitted text without replacing the whole field" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, .Submitted, "車𐐷")
+    press(mut scene, mut app, .End)
+    press(mut scene, mut app, .Left)
+    press(mut scene, mut app, .Char { ch: 'x' })
+    submit_mask_edit(mut scene, mut app, "車x𐐷")
+}
+
+test "a combining sequence occupies one masked position and is removed as a unit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, .Active, "aéb")
+    check_mask_span(scene, app, "•••")
+    press(mut scene, mut app, .End)
+    press(mut scene, mut app, .Left)
+    press(mut scene, mut app, .Backspace)
+    assert app.screen.form.text.value == "ab"
+    mask_history(mut scene, mut app, false)
+    assert app.screen.form.text.value == "aéb" && app.screen.form.text.selection.empty()
+    press(mut scene, mut app, .Home)
+    press(mut scene, mut app, .Right)
+    press(mut scene, mut app, .Right, ui.Mods { shift: true })
+    press(mut scene, mut app, .Delete)
+    assert app.screen.form.text.value == "ab"
+    press(mut scene, mut app, .Char { ch: 'e' })
+    submit_mask_edit(mut scene, mut app, "aeb")
+}
+
+test "the screen reader keeps the field name while masked navigation and copy follow the visible characters" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, .Active, "a車")
+    let id = id_of(app, "value-0")
+    let spoken = scene.a11y.speak(id)
+    assert spoken.contains("Sensitive value 1")
+    check_mask_span(scene, app, "••")
+    deliver(mut scene, mut app, .Commit { text: "def𐐷ghi" })
+    assert scene.a11y.speak(id).contains("Sensitive value 1")
+    check_mask_span(scene, app, "•••••••••")
+    press(mut scene, mut app, .Home)
+    press(mut scene, mut app, .Right)
+    press(mut scene, mut app, .End, ui.Mods { shift: true })
+    press(mut scene, mut app, .Char { ch: 'c' }, ui.Mods { cmd: true })
+    assert scene.clipboard == "••••••••" && app.screen.form.text.value == "a車def𐐷ghi"
+    press(mut scene, mut app, .Left)
+    press(mut scene, mut app, .Right)
+    press(mut scene, mut app, .Delete, ui.Mods { opt: true })
+    assert scene.a11y.speak(id) == spoken
+    check_mask_span(scene, app, "••")
+    submit_mask_edit(mut scene, mut app, "a車")
+}
+
+test "replacing a combining sequence leaves the masked caret before the untouched suffix" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, .Submitted, "aébb")
+    press(mut scene, mut app, .Home)
+    press(mut scene, mut app, .Right)
+    press(mut scene, mut app, .Right, ui.Mods { shift: true })
+    press(mut scene, mut app, .Char { ch: 'k' })
+    assert app.screen.form.text.value == "akbb"
+    let two = "••"
+    assert display_field(app.screen, .Value(0)).selection.caret == two.len()
+    press(mut scene, mut app, .Delete)
+    assert app.screen.form.text.value == "akb"
+    mask_history(mut scene, mut app, false)
+    assert app.screen.form.text.value == "akbb"
+    assert display_field(app.screen, .Value(0)).selection.caret == two.len()
+    mask_history(mut scene, mut app, true)
+    submit_mask_edit(mut scene, mut app, "akb")
+}

@@ -1,0 +1,196 @@
+namespace raktar_ui_settings
+
+priv fn repeat_first(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    check_single_name(app, 0, "FIRST")
+    check_first_choice(app, 0, "FIRST", "", true)
+    revisit(mut scene, mut app, .Page)
+    assert id_of(app, "name-0").is_none()
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", " FIRST ")
+    assert app.sent.len() == 1 && waiting_save(app) && app.screen.pending.len() == 1
+}
+
+priv fn accept_repeat(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, at: u64, masked: bool) {
+    assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+    check_single_name(app, at, "FIRST")
+    check_first_choice(app, at, "FIRST", "new-value", masked)
+    finish(mut scene, mut app, at, .Saved)
+    if !app.screen.modal.open { back_to_local(mut scene, mut app, .Window) }
+    assert app.screen.pending.is_empty() && app.screen.form.variables.len() == 1
+    assert speaks(scene, app, "name-0", "FIRST") && !waiting_save(app)
+    if masked { assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", "new-value") }
+    else { assert speaks(scene, app, "value-0", "new-value") }
+    let later = next_enable(mut scene, mut app)
+    check_single_name(app, later, "FIRST")
+    if masked { check_first_choice(app, later, "FIRST", "", true, true) }
+    else { check_first_choice(app, later, "FIRST", "new-value", false) }
+    finish(mut scene, mut app, later, .Saved)
+    assert app.screen.pending.is_empty() && app.screen.notices().is_empty()
+}
+
+priv fn repeated_value(close: bool, echo: bool, masked: bool, reopen: bool = false) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    repeat_first(mut scene, mut app)
+    if !masked { set_maple_flag(mut scene, mut app, 0) }
+    edit(mut scene, mut app, "value-0", "new-value")
+    if close { close_waiting_form(mut scene, mut app, .Escape) }
+    else { press(mut scene, mut app, .Enter) }
+    let at = app.sent.len()
+    if reopen { back_to_local(mut scene, mut app, .Window) }
+    if echo {
+        app.screen.observe([unlocked_first()])
+        redraw(mut scene, mut app)
+    }
+    assert app.sent.len() == at && app.screen.pending.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    accept_repeat(mut scene, mut app, at, masked)
+}
+
+test "a masked value entered for the same addition on return survives the earlier confirmation" {
+    for echo in [false, true] {
+        repeated_value(false, echo, true)
+        repeated_value(true, echo, true)
+        repeated_value(true, echo, true, true)
+    }
+}
+
+test "a repeated addition keeps its explicit plain value and switch across close or Enter" {
+    for echo in [false, true] {
+        repeated_value(false, echo, false)
+        repeated_value(true, echo, false)
+        repeated_value(true, echo, false, true)
+    }
+}
+
+priv fn echo_during_repeat(close: bool, masked: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    repeat_first(mut scene, mut app)
+    if !masked { set_maple_flag(mut scene, mut app, 0) }
+    edit(mut scene, mut app, "value-0", "new-value")
+    app.screen.observe([unlocked_first()])
+    redraw(mut scene, mut app)
+    assert scene.focused() == id_of(app, "value-0") && app.screen.form.text.value == "new-value"
+    assert app.screen.variable_sensitive(0) == masked && speaks(scene, app, "value-0", "new-value") != masked
+    if close { close_waiting_form(mut scene, mut app, .Margin) }
+    else { press(mut scene, mut app, .Enter) }
+    let at = app.sent.len()
+    finish(mut scene, mut app, 0, .Saved)
+    accept_repeat(mut scene, mut app, at, masked)
+}
+
+test "an earlier name echo cannot clear the value still being typed on return" {
+    for masked in [false, true] {
+        echo_during_repeat(false, masked)
+        echo_during_repeat(true, masked)
+    }
+}
+
+priv fn only_repeat(close: bool, echo: bool, change_flag: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    repeat_first(mut scene, mut app)
+    if change_flag { set_maple_flag(mut scene, mut app, 0) }
+    if close { close_waiting_form(mut scene, mut app, .Close) }
+    let at = app.sent.len()
+    if echo { app.screen.observe([unlocked_first()]) }
+    finish(mut scene, mut app, 0, .Saved)
+    if change_flag {
+        assert app.sent.len() == at + 1
+        check_single_name(app, at, "FIRST")
+        check_first_choice(app, at, "FIRST", "", false)
+        finish(mut scene, mut app, at, .Saved)
+    } else { assert app.sent.len() == at }
+    if close { back_to_local(mut scene, mut app, .Window) }
+    assert app.screen.form.variables.len() == 1 && app.screen.variable_sensitive(0) != change_flag
+    assert app.screen.pending.is_empty() && !waiting_save(app)
+}
+
+test "a second blank addition needs no save after the first name succeeds" {
+    for echo in [false, true] {
+        only_repeat(false, echo, false)
+        only_repeat(true, echo, false)
+    }
+}
+
+test "a change only to Sensitive survives the earlier name confirmation" {
+    for echo in [false, true] {
+        only_repeat(false, echo, true)
+        only_repeat(true, echo, true)
+    }
+}
+
+priv fn refused_repeat(close: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    repeat_first(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "new-value")
+    if close { close_waiting_form(mut scene, mut app, .Escape) }
+    let at = app.sent.len()
+    resolve_first_choice(mut scene, mut app, 0, false)
+    assert app.sent.len() == at + 1
+    accept_repeat(mut scene, mut app, at, true)
+}
+
+test "a refusal of the first addition leaves the new visit free to save its value" {
+    refused_repeat(false)
+    refused_repeat(true)
+}
+
+priv fn competing_addition(close: bool, stored: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    repeat_first(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "new-value")
+    if close { close_waiting_form(mut scene, mut app, .Escape) }
+    let at = app.sent.len()
+    let local = with_first()
+    if !stored { local.agent.lists.variables[0] = .{ name: "FIRST", value: "external", sensitive: false } }
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == at && app.screen.pending.is_empty()
+    if close { back_to_local(mut scene, mut app, .Window) }
+    let later = next_enable(mut scene, mut app)
+    check_single_name(app, later, "FIRST")
+    if stored { check_first_choice(app, later, "FIRST", "", true, true) }
+    else { check_first_choice(app, later, "FIRST", "external", false) }
+    assert !speaks(scene, app, "value-0", "new-value")
+    finish(mut scene, mut app, later, .Saved)
+}
+
+test "a competing value under the same new name takes precedence over the unconfirmed addition" {
+    for stored in [false, true] {
+        competing_addition(false, stored)
+        competing_addition(true, stored)
+    }
+}
+
+test "two closed visits can complete the same new variable behind a switch save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    activate(mut scene, mut app, "add-variable")
+    edit(mut scene, mut app, "name-0", "FIRST")
+    close_waiting_form(mut scene, mut app, .Escape)
+    back_to_local(mut scene, mut app, .Window)
+    assert id_of(app, "name-0").is_none()
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    edit(mut scene, mut app, "value-0", "new-value")
+    press(mut scene, mut app, .Escape)
+    assert app.sent.len() == 3 && !app.screen.modal.open
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 4
+    accept_repeat(mut scene, mut app, 3, true)
+}

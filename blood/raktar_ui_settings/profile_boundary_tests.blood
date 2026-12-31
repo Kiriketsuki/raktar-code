@@ -1,0 +1,183 @@
+namespace raktar_ui_settings
+
+test "a stored value that arrives after rename submission wins over its late success" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "name-0", "SECOND")
+    observe_first(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Saved)
+    assert speaks(scene, app, "name-0", "SECOND")
+    assert speaks(scene, app, "name-1", "FIRST") && speaks(scene, app, "value-1", "Stored")
+    submit_field(mut scene, mut app, "value-0", "second-value")
+    check_variable_pair(app, 1)
+    finish(mut scene, mut app, 1, .Saved)
+    activate(mut scene, mut app, "enabled")
+    check_variable_pair(app, 2)
+}
+
+priv fn superseded_private_refusal(reason: str, quoted: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, variable_pair())
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    app.screen.observe([plain_pair()])
+    app.screen.observe([variable_pair()])
+    finish(mut scene, mut app, 0, .Failed(reason.clone()))
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", SAMPLE)
+    check_delimited_notice(mut app, reason, quoted)
+    dismiss_one(mut scene, mut app)
+    assert id_of(app, "variable-error").is_none() && !can_relabel(app.screen.form, 0)
+    submit_field(mut scene, mut app, "value-1", "updated")
+    check_reference(app, 1, "updated")
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.screen.notices().is_empty() && app.screen.pending.is_empty()
+}
+
+test "a newer stored value keeps its mark and the refused save still gives a notice" {
+    superseded_private_refusal("Private refusal.", false)
+    superseded_private_refusal("settings-file-rejected", false)
+}
+
+test "a superseded private refusal scrubs the quoted value without an obsolete list note" {
+    superseded_private_refusal("Cannot save ❝$SAMPLE❞.", true)
+}
+
+test "a replacement profile receives no refusal notice from the discarded provider" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, variable_pair())
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    app.screen.observe([])
+    app.screen.observe([variable_pair()])
+    finish(mut scene, mut app, 0, .Failed("Old save refused."))
+    assert app.screen.notices().is_empty() && app.screen.announcements().is_empty()
+    assert id_of(app, "variable-error").is_none() && speaks(scene, app, "value-0", "Stored")
+}
+
+test "turning off a refused Sensitive flag can save the confirmed plain value again" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([plain_pair()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "sensitive-0")
+    finish(mut scene, mut app, 0, .Failed("Rejected."))
+    assert !speaks(scene, app, "sensitive-0", "dimmed")
+    activate(mut scene, mut app, "sensitive-0")
+    assert app.sent.len() == 2 && !app.screen.variable_sensitive(0)
+    check_plain_pair(app, 1, "old")
+    finish(mut scene, mut app, 1, .Saved)
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+}
+
+test "a late flag success cannot override a newer accepted plain snapshot" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([plain_pair()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "sensitive-0")
+    submit_field(mut scene, mut app, "value-1", "newer")
+    assert app.sent.len() == 1
+    app.screen.observe([variable_pair()])
+    app.screen.observe([plain_pair()])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    check_plain_pair(app, 1, "newer")
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    submit_field(mut scene, mut app, "value-1", "later")
+    check_plain_pair(app, 2, "later")
+    assert !speaks(scene, app, "value-0", "Stored")
+}
+
+test "a remote rename cancels the old switch without exposing its private draft" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([with_first()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", SAMPLE)
+    let (x, y) = center(scene, id_of(app, "sensitive-0"))
+    deliver(mut scene, mut app, .Down { x, y })
+    let local = with_first()
+    local.agent.lists.variables[0].name = "OTHER"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Saved)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 1 && app.screen.variable_sensitive(0)
+    assert speaks(scene, app, "name-0", "OTHER") && speaks(scene, app, "value-0", "Stored")
+    assert !speaks(scene, app, "value-0", SAMPLE) && scene.control(id_of(app, "name-1")) is .None
+}
+
+test "a matching blur profile with a new sibling preserves a stationary Enable press" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "executable", "agent-new")
+    let id = id_of(app, "enabled")
+    let (x, y) = center(scene, id)
+    deliver(mut scene, mut app, .Down { x, y })
+    let local = with_first()
+    local.agent.executable = "agent-new"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Saved)
+    let (after_x, after_y) = center(scene, id)
+    assert x == after_x && y == after_y
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        !config.enabled && config.executable == "agent-new" && config.variables[0].redacted
+}
+
+test "a matching path echo cannot validate a removal on a replacement argument" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["old"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "executable", "agent-new")
+    let (x, y) = center(scene, id_of(app, "remove-arg-0"))
+    deliver(mut scene, mut app, .Down { x, y })
+    local.agent.executable = "agent-new"
+    local.agent.lists.arguments = ["other"]
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Saved)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 1 && speaks(scene, app, "arg-0", "other")
+}
+
+test "a later profile supersedes an echoed argument during its next save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-argument")
+    submit_field(mut scene, mut app, "arg-0", "once")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    submit_field(mut scene, mut app, "arg-0", "twice")
+    let local = server()
+    local.agent.lists.arguments = ["once"]
+    app.screen.observe([local.clone()])
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Saved)
+    local.agent.lists.arguments = ["later"]
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    finish(mut scene, mut app, 2, .Saved)
+    finish(mut scene, mut app, 1, .Saved)
+    activate(mut scene, mut app, "enabled")
+    check_single_argument(app, 3, "later")
+    assert speaks(scene, app, "arg-0", "later")
+}

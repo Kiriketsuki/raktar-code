@@ -1,0 +1,129 @@
+namespace raktar_ui_settings
+
+priv struct Alerts {
+    queue: raktar_view.NoticeQueue = raktar_view.NoticeQueue {},
+    selection: raktar_ui_base.NoticeSelection = raktar_ui_base.NoticeSelection.new(),
+    styles: Vec<raktar_ui_base.NoticeStyle> = [],
+    bindings: raktar_view.BindingWarnings = raktar_view.BindingWarnings {},
+    rejected: str = "",
+    generation: u64 = 0,
+    announcements: Vec<str> = [],
+    quotes: Vec<QuotedReply> = [],
+    sequence: u64 = 0,
+}
+
+pub fn Settings.notices(s: Settings) -> Vec<raktar_view.Notice> { s.alerts.queue.visible() }
+
+pub fn Settings.announcements(mut s: Settings) -> Vec<str> {
+    for quote in mut s.alerts.quotes {
+        quote.first = 0
+        quote.end = 0
+    }
+    std.mem.take(mut s.alerts.announcements)
+}
+
+pub fn Settings.copied(mut s: Settings, id: str) {
+    s.alerts.queue = s.alerts.queue.copied(id)
+}
+
+pub fn Settings.tick_notices<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id,
+    elapsed_ms: u64, active: bool, pointer: Option<(f32, f32)>) {
+    let area = notice_area(root)
+    let queue = s.alerts.queue
+    if queue.notices.is_empty() { return }
+    s.alerts.queue = raktar_ui_base.notice_tick(queue, scene, area, elapsed_ms, active, pointer)
+    s.alerts.prune()
+}
+
+priv fn Alerts.prune(mut alerts: Alerts) {
+    let keep: Vec<raktar_ui_base.NoticeStyle> = []
+    for style in alerts.styles {
+        for row in alerts.queue.notices {
+            if row.id == style.id { keep.push(style.clone()) }
+        }
+    }
+    alerts.styles = move keep
+}
+
+priv fn publish(mut s: Settings, move row: raktar_view.Notice, tone: raktar_ui_base.Tone) {
+    let previous = s.alerts.queue.clone()
+    s.alerts.prune()
+    s.alerts.styles.push(raktar_ui_base.NoticeStyle { id: row.id.clone(), tone, dismissible: true })
+    s.alerts.queue = previous.post(row)
+    for line in raktar_ui_base.announcements(previous, s.alerts.queue) {
+        s.alerts.announcements.push(line.clone())
+    }
+}
+
+priv fn post_notice(mut s: Settings, text: str, tone: raktar_ui_base.Tone, copy: bool = false) {
+    s.alerts.sequence += 1
+    let sequence = s.alerts.sequence
+    let row = raktar_view.Notice { id: "notice-$sequence", message: text.clone() }
+    if copy { row.copy = .Reason(text.clone()) }
+    publish(mut s, move row, tone)
+}
+
+priv fn show_error(mut s: Settings, reason: str) {
+    if reason.is_empty() { post_notice(mut s, "The app could not save the change.", .Danger) }
+    else { post_notice(mut s, reason, .Danger, true) }
+}
+
+priv fn notice_event(mut s: Settings, mut out: Vec<Request>, move event: raktar_ui_base.NoticeEvent) {
+    let result = s.alerts.selection.handle(s.alerts.queue, move event)
+    let .Some(intent) = result else { return }
+    if intent is .CloseNotice(id) {
+        s.alerts.queue = s.alerts.queue.close(id)
+        s.alerts.prune()
+    } else {
+        out.push(Request { ticket: 0, intent: intent.clone() })
+    }
+}
+
+priv fn notice_area(root: ui.Id) -> ui.Id { root.child("messages").child("notices") }
+
+priv fn rejection_card<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.Palette,
+    send: |move SettingsEvent| -> Msg from {}) {
+    let style = surface(mut v, p)
+    v.col(REJECTION_ID, ui.Box { style, gap: GAP, pad: ui.Insets.all(PAD) }) { mut v =>
+        label(mut v, "warning", REJECTION_TEXT, p.warning)
+        if !s.confirming() {
+            let reset = send(.Press { key: "reset-notice", revision: s.revision })
+            let disabled = !reset_allowed(s, s.alerts.rejected)
+            raktar_ui_base.button(mut v, "reset", "Reset settings file", p, move reset, .{ disabled })
+        }
+        let dismiss = send(.Notice(.Dismiss(REJECTION_ID)))
+        raktar_ui_base.button(mut v, "dismiss", "Close notice", p, move dismiss)
+    }
+}
+
+priv fn show_notice<Msg>(mut v: ui.View<Msg>, alerts: Alerts, id: str,
+    p: raktar_ui_base.Palette, width: f32, height: f32, send: |move raktar_ui_base.NoticeEvent| -> Msg from {}) {
+    for i in 0..alerts.queue.notices.len() {
+        if alerts.queue.notices[i].id != id { continue }
+        for j in 0..alerts.styles.len() {
+            if alerts.styles[j].id != id { continue }
+            raktar_ui_base.notice_banner(mut v, alerts.queue.notices[i], alerts.styles[j],
+                alerts.selection, p, width, height, send)
+            return
+        }
+    }
+}
+
+priv fn notices_view<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.Palette,
+    send: |move SettingsEvent| -> Msg from {}) {
+    if s.alerts.queue.notices.is_empty() { return }
+    let width = std.f32.min(raktar_view.NOTICE_MAX_WIDTH.to_f32(), ui.nonneg_f32(v.width() - GAP * 2.0))
+    let side = ui.Insets { right: GAP, top: WINDOW_STRIP + GAP }
+    let h = ui.nonneg_f32(v.height() - WINDOW_STRIP - PAD)
+    v.col("messages", ui.Box { h: .Fill, align: .End, pad: side }) { mut v =>
+        v.col("notices", ui.Box { w: .Fixed(width), gap: GAP }) { mut v =>
+            for row in s.notices() {
+                if row.id == REJECTION_ID {
+                    rejection_card(mut v, s, p, send)
+                    continue
+                }
+                show_notice(mut v, s.alerts, row.id, p, width, h, |move event| send(.Notice(move event)))
+            }
+        }
+    }
+}

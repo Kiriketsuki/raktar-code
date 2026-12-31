@@ -1,0 +1,82 @@
+namespace raktar_ui_settings
+
+priv fn remove_pending_first(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    private_first_request(app, 0, "first-private")
+    focus(mut scene, mut app, "remove-var-0")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && waiting_save(app)
+    assert app.screen.form.removed_variables.len() == 1
+    assert speaks(scene, app, "name-0", "SECOND") && id_of(app, "name-1").is_none()
+}
+
+priv fn correct_remaining_name(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, how: LeaveVariable) {
+    submit_field(mut scene, mut app, "name-0", "9BAD")
+    assert app.screen.form.variables_blocked && speaks(scene, app, "invalid-0", "name")
+    edit(mut scene, mut app, "name-0", "SECOND")
+    leave_variable(mut scene, mut app, how)
+    assert !app.screen.form.variables_blocked && speaks(scene, app, "name-0", "SECOND")
+    assert speaks(scene, app, "value-0", "old")
+}
+
+priv fn finish_private_removal(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, saved: bool) {
+    check_remaining_variable(app, 1, "SECOND", "old")
+    assert app.sent.len() == 2 && !waiting_save(app)
+    if saved { finish(mut scene, mut app, 1, .Saved) }
+    else { finish(mut scene, mut app, 1, .Failed("Removal refused.")) }
+    assert app.sent.len() == 2 && !waiting_save(app)
+    assert speaks(scene, app, "name-0", "SECOND") && id_of(app, "name-1").is_none()
+    let notices = app.screen.notices()
+    if saved {
+        assert notices.is_empty() && id_of(app, "variable-error").is_none()
+    } else {
+        assert notices.len() == 1 && notices[0].message == "Removal refused."
+        dispatch(mut app, .Notice(.Dismiss(notices[0].id.clone())))
+        redraw(mut scene, mut app)
+        assert speaks(scene, app, "variable-error", "Removal refused.") && app.screen.notices().is_empty()
+    }
+    revisit(mut scene, mut app, .Window)
+    assert id_of(app, "variable-error").is_none()
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    assert app.sent.len() == 4
+    if saved { check_remaining_variable(app, 3, "SECOND", "old") }
+    else {
+        check_reference(app, 3, "old")
+        masked_first(scene, app)
+        assert speaks(scene, app, "value-0", "Stored")
+    }
+}
+
+priv fn restore_after_removal(saved: bool, released: bool, how: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    remove_pending_first(mut scene, mut app)
+    if released { finish(mut scene, mut app, 0, .Saved) }
+    correct_remaining_name(mut scene, mut app, how)
+    if !released {
+        assert app.sent.len() == 1 && waiting_save(app)
+        finish(mut scene, mut app, 0, .Saved)
+    }
+    assert app.sent[1].ticket > app.sent[0].ticket && app.screen.form.variable_ticket == app.sent[1].ticket
+    finish_private_removal(mut scene, mut app, saved)
+}
+
+priv fn removal_reply_orders(saved: bool) {
+    for released in [false, true] {
+        restore_after_removal(saved, released, .Enter)
+        restore_after_removal(saved, released, .Tab)
+        restore_after_removal(saved, released, .Pointer)
+    }
+}
+
+test "restoring the remaining name after a private removal cannot resend a refused removal" {
+    removal_reply_orders(false)
+}
+
+test "restoring the remaining name after a private removal cannot warn about a newer change on success" {
+    removal_reply_orders(true)
+}

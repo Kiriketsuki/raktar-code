@@ -1,0 +1,87 @@
+namespace raktar_ui_settings
+
+priv fn check_delimited_notice(mut app: Fixture, reason: str, quoted: bool) {
+    let notices = app.screen.notices()
+    let message = if quoted { PRIVATE_REFUSAL } else { reason.clone() }
+    assert notices.len() == 1 && notices[0].message == message
+    if quoted { assert notices[0].copy is .None }
+    else { assert notices[0].copy is .Reason(text) && text == reason }
+    let lines = app.screen.announcements()
+    assert lines.len() == 1 && lines[0].contains(message)
+    if quoted && !PRIVATE_REFUSAL.contains(reason) { assert !lines[0].contains(reason) }
+}
+
+priv fn exact_list_warning(scene: ui.Scene<SettingsEvent>, app: Fixture, expected: str) {
+    let label = "The app could not save the variables. $expected"
+    assert variable_error(app.screen.form) == .Some(expected.clone())
+    assert speaks(scene, app, "variable-error", "The app could not save the variables.")
+    if expected == PRIVATE_REFUSAL || expected == SAFE_FAILURE {
+        assert speaks(scene, app, "variable-error", expected)
+    }
+    for row in page_rows(app.screen) {
+        if row.key == "variable-error" {
+            assert row.label == label
+            return
+        }
+    }
+    assert false
+}
+
+priv fn match_warning(value: str, reason: str, quoted: bool, early: bool, queued: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, carry_pair())
+    submit_field(mut scene, mut app, "value-0", value)
+    if early {
+        finish(mut scene, mut app, 0, .Failed(reason.clone()))
+        exact_list_warning(scene, app, reason)
+    }
+    if queued { set_maple_flag(mut scene, mut app, 1) }
+    set_maple_flag(mut scene, mut app, 0)
+    assert waiting_save(app) == (!early || queued)
+    if !early { finish(mut scene, mut app, 0, .Failed(reason.clone())) }
+    check_delimited_notice(mut app, reason, quoted)
+    let expected = if quoted { PRIVATE_REFUSAL } else { reason.clone() }
+    exact_list_warning(scene, app, expected)
+    dismiss_one(mut scene, mut app)
+    exact_list_warning(scene, app, expected)
+}
+
+priv fn warning_orders(value: str, reason: str, quoted: bool) {
+    for early in [false, true] {
+        match_warning(value, reason, quoted, early, false)
+        match_warning(value, reason, quoted, early, true)
+    }
+}
+
+test "the middle of a word cannot turn a safe refusal into a private warning" {
+    warning_orders("use", SAFE_FAILURE, false)
+    warning_orders("e", "Request declined.", false)
+    warning_orders("use", "Check reusable names.", false)
+    warning_orders("use", "Enable user mode.", false)
+    warning_orders("use", "Check misuse.", false)
+}
+
+test "digits, underscore and letters next to a short value remain part of the word" {
+    warning_orders("a", "Check a2.", false)
+    warning_orders("part", "Check sub_part.", false)
+    warning_orders("fin", "Check fini.", false)
+    warning_orders("use", "Check éuse.", false)
+    warning_orders("use", "Check use中.", false)
+}
+
+test "delimiters and exact matches identify a short submitted value" {
+    warning_orders("use", "use", true)
+    warning_orders("use", "Rejected use.", true)
+    warning_orders("use", "Rejected 'use'.", true)
+    warning_orders("use", "Value=use", true)
+    warning_orders("use", "Plain refused. Rejected [use].", true)
+}
+
+test "a quoted value can contain spaces, punctuation and non-ASCII text" {
+    warning_orders("use", "Rejected “use”.", true)
+    warning_orders("é中", "Rejected «é中».", true)
+    warning_orders("a b", "Rejected (a b).", true)
+    warning_orders("rose-73", QUOTED_FAILURE, true)
+    warning_orders("one.two", "The value 'one.two' failed.", true)
+}

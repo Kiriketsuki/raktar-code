@@ -1,0 +1,141 @@
+namespace raktar_ui_settings
+
+priv fn stationary_after_reply(key: str, space: u32, metadata: bool = false) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = plain_pair()
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    let pad = std.text.from_scalar(space)
+    let text = if metadata { "path" } else { "${pad}path$pad" }
+    edit(mut scene, mut app, "executable", text)
+    let id = id_of(app, key)
+    let (x, y) = center(scene, id)
+    deliver(mut scene, mut app, .Down { x, y })
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    local.agent.executable = "path"
+    if metadata { local.agent.checked_at = .Some(112) }
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    let (after_x, after_y) = center(scene, id)
+    assert x == after_x && y == after_y
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 2
+    if key == "close" {
+        assert !app.screen.modal.open && app.sent[1].intent == .CloseSettings
+    } else if key == "check" {
+        assert app.sent[1].intent is .Dispatch(command) && command.body is .RequestProviderCheck { .. }
+    } else {
+        assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+            config.executable == "path" && (key != "enabled" || !config.enabled) &&
+            (key != "add-argument" || config.arguments == [""]) &&
+            (key != "sensitive-0" || config.variables[0].sensitive)
+    }
+}
+
+test "Enable survives a trimmed path after the blur reply" {
+    stationary_after_reply("enabled", 0x20)
+}
+
+test "Add argument survives a path echo without nonbreaking spaces" {
+    stationary_after_reply("add-argument", 0xA0)
+}
+
+test "Check survives a path echo without byte order marks" {
+    stationary_after_reply("check", 0xFEFF)
+}
+
+test "Close survives a path echo without ideographic spaces" {
+    stationary_after_reply("close", 0x3000)
+}
+
+test "a stationary Sensitive switch survives a newer check time after the blur reply" {
+    stationary_after_reply("sensitive-0", 0x20, true)
+}
+
+priv fn moved_without_edit(key: str, back: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["kept"]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    let id = id_of(app, key)
+    let (x, y) = center(scene, id)
+    deliver(mut scene, mut app, .Down { x, y })
+    deliver(mut scene, mut app, .Resize { width: WIDE + 480.0, height: TALL + 230.0 })
+    let (next_x, next_y) = center(scene, id)
+    assert next_x != x || next_y != y
+    if back { deliver(mut scene, mut app, .Resize { width: WIDE, height: TALL }) }
+    let (up_x, up_y) = center(scene, id)
+    deliver(mut scene, mut app, .Up { x: up_x, y: up_y })
+    assert app.sent.is_empty() && app.screen.modal.open && speaks(scene, app, "arg-0", "kept")
+    click(mut scene, mut app, key)
+    assert app.sent.len() == 1
+}
+
+test "moving Remove argument cancels a press without a text edit" {
+    moved_without_edit("remove-arg-0", false)
+}
+
+test "moving Enable away and back cancels a press without a text edit" {
+    moved_without_edit("enabled", true)
+}
+
+test "moving Close away and back cancels a press without a text edit" {
+    moved_without_edit("close", true)
+}
+
+test "a check time update preserves a stationary Enable press without a text edit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    let (x, y) = center(scene, id_of(app, "enabled"))
+    deliver(mut scene, mut app, .Down { x, y })
+    let local = server()
+    local.agent.checked_at = .Some(110)
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 1 && provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        !config.enabled
+}
+
+test "an earlier path success leaves a stationary press intact without an active edit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "executable", "path")
+    let (x, y) = center(scene, id_of(app, "enabled"))
+    deliver(mut scene, mut app, .Down { x, y })
+    finish(mut scene, mut app, 0, .Saved)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        !config.enabled && config.executable == "path"
+}
+
+test "a metadata refresh and a normalized echo before the blur reply preserve a stationary press" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    let pad = std.text.from_scalar(0xFEFF)
+    edit(mut scene, mut app, "executable", "${pad}path$pad")
+    let (x, y) = center(scene, id_of(app, "enabled"))
+    deliver(mut scene, mut app, .Down { x, y })
+    let local = server()
+    local.agent.checked_at = .Some(142)
+    app.screen.observe([local.clone()])
+    redraw(mut scene, mut app)
+    local.agent.executable = "path"
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        !config.enabled && config.executable == "path"
+}

@@ -1,0 +1,30 @@
+namespace raktar_ui_settings
+
+// Empty input describes a clear only when the user edits a value that the form owns.
+@derive(Eq)
+priv enum ValueEdit { Untouched, ExplicitClear, ExplicitValue(str) }
+
+// A switch can change the display of private text without changing its origin.
+@derive(Copy, Eq)
+priv enum ValueSource { Plain, Private, ReturnedPlain }
+
+priv fn entered_value(text: str) -> ValueEdit {
+    if text.is_empty() { .ExplicitClear } else { .ExplicitValue(text.clone()) }
+}
+
+priv fn pins_name(edit: ValueEdit, source: ValueSource) -> bool {
+    source == .Private && edit is .ExplicitValue(_)
+}
+
+priv fn replaces_stored(edit: ValueEdit, source: ValueSource) -> bool {
+    source == .Private && edit != .Untouched
+}
+
+priv fn apply_value_edit(edit: ValueEdit, mut item: raktar_view.VariableField) {
+    match edit {
+        .Untouched => { return },
+        .ExplicitClear => { item.value = "" },
+        .ExplicitValue(text) => { item.value = text.clone() },
+    }
+    item.redacted = false
+}

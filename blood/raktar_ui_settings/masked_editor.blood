@@ -1,0 +1,104 @@
+namespace raktar_ui_settings
+
+priv const MASK_BULLET: str = "•"
+priv const STORED_MASK: str = "••••••"
+
+// Both fields use UTF-8 byte positions. Only the number of graphemes is shared.
+priv fn mask_line(text: str, selection: ui.FieldSelection) -> ui.TextField {
+    let display = ui.TextField {}
+    let at = 0u64
+    while at < text.len() {
+        at = text.next_grapheme(at)
+        display.value.push(MASK_BULLET)
+        if at <= selection.anchor { display.selection.anchor = display.value.len() }
+        if at <= selection.caret { display.selection.caret = display.value.len() }
+    }
+    display
+}
+
+priv fn masked_field(form: ProviderForm, i: u64) -> ui.TextField {
+    let active = form.editing == .Some(.Value(i))
+    let selection = if active { form.text.selection } else { ui.FieldSelection {} }
+    let item = form.lists.variables[i]
+    let row = form.variables[i]
+    let display = if active && field_changed(form) { mask_line(form.text.value, selection) }
+        else if locked_ticket(row) != NO_WRITE { mask_line(row.replacement.text, selection) }
+        else if item.redacted { ui.TextField { value: STORED_MASK } }
+        else { mask_line(item.value, selection) }
+    if active { display.rev = form.text.rev }
+    display
+}
+
+priv fn local_offset(text: str, masked: u64) -> u64 {
+    let at = 0u64
+    let count = masked / MASK_BULLET.len()
+    for _ in 0..count {
+        if at == text.len() { break }
+        at = text.next_grapheme(at)
+    }
+    at
+}
+
+priv fn local_selection(text: str, range: ui.FieldSelection) -> ui.FieldSelection {
+    let caret = local_offset(text, range.caret)
+    let anchor = if range.empty() { caret } else { local_offset(text, range.anchor) }
+    .{ anchor, caret }
+}
+
+priv fn masked_input(mut form: ProviderForm, i: u64, mut input: ui.FieldChange) -> EditStatus {
+    let row = form.variables[i]
+    let active = field_changed(form)
+    let history = input.operation is .Undo | .Redo
+    if !active && !history && form.text.value.is_empty() {
+        if locked_ticket(row) != NO_WRITE { form.text.value = row.replacement.text.clone() }
+        else if !form.lists.variables[i].redacted { form.text.value = form.lists.variables[i].value.clone() }
+    }
+    let range = local_selection(form.text.value, input.selection)
+    let writing = input.operation is .Type | .Commit | .Paste
+    let full = range.start() == 0 && range.end() == form.text.value.len()
+    let protected = row.replacement.ticket != NO_WRITE || row.value_edit is .Untouched
+    // A whole replacement starts a new edit even after Undo restored the submitted text.
+    if !active && writing && full && protected && !ui.field_single_line(input.text).is_empty() {
+        form.text = ui.TextField { rev: form.text.rev }
+        input.selection = ui.FieldSelection {}
+    } else {
+        input.selection = range
+    }
+    if active { return form.input }
+    if form.text.value.is_empty() { .Changed } else { .EditingValue }
+}
+
+priv fn discard_queued_value(mut form: ProviderForm, i: u64) {
+    let row = form.variables[i]
+    if row.value_edit is .Untouched { return }
+    if row.name_changed || row.sensitivity_changed {
+        // A rename or switch needs the value the user retyped. A stored mark cannot supply it.
+        let text = form.text.value.clone()
+        commit_variable(mut form, i, text, false)
+        return
+    }
+    form.variables[i].value_edit = .Untouched
+    form.variables[i].dirty = false
+    if !dirty_variables(form) && form.removed_variables.is_empty() { form.changes.variables = false }
+}
+
+// A snapshot can release the ticket before the reply. Only the current save can replace a queued edit.
+priv fn accept_masked_edit(mut form: ProviderForm, i: u64, save: ProviderSave) {
+    if form.editing != .Some(.Value(i)) || !form.lists.variables[i].sensitive { return }
+    let row = form.variables[i]
+    let submitted = submitted_index(save.private_rows, row.id)
+    if submitted is .None && !save.masked_clears.contains(row.id) { return }
+    let same = if submitted is .Some(at) { form.text.value == save.protected[at] }
+        else { field_changed(form) && form.text.value.is_empty() }
+    let restored = row.ticket == save.variables.ticket && same
+    if restored { discard_queued_value(mut form, i) }
+    if !field_changed(form) || restored {
+        end_edit(mut form)
+        return
+    }
+    form.text = ui.TextField {
+        value: form.text.value.clone(),
+        selection: form.text.selection,
+        rev: form.text.rev,
+    }
+}

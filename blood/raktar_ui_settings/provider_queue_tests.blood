@@ -1,0 +1,221 @@
+namespace raktar_ui_settings
+
+priv fn empty_pair() -> Server {
+    let local = variable_pair()
+    local.agent.lists.variables[0] = .{ name: "FIRST", sensitive: true }
+    local
+}
+
+priv fn queued_sibling(flag: bool, enabled: bool, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = if flag { plain_pair() } else { empty_pair() }
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    if flag { activate(mut scene, mut app, "sensitive-0") }
+    else { submit_field(mut scene, mut app, "value-0", SAMPLE) }
+    if enabled { activate(mut scene, mut app, "enabled") }
+    else { submit_field(mut scene, mut app, "value-1", "updated") }
+    assert app.sent.len() == 1 && !speaks(scene, app, "value-0", SAMPLE)
+    if saved { finish(mut scene, mut app, 0, .Saved) }
+    else { finish(mut scene, mut app, 0, .Failed("Refused.")) }
+    assert app.sent.len() == 2
+    let text = if enabled { "old" } else { "updated" }
+    if saved { check_reference(app, 1, text) }
+    else if flag { check_plain_pair(app, 1, text) }
+    else {
+        assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+            config.variables.len() == 2 && config.variables[0].sensitive && !config.variables[0].redacted &&
+            config.variables[0].value == .Some("") && config.variables[1].value == .Some(text.clone())
+    }
+    finish(mut scene, mut app, 1, .Saved)
+    activate(mut scene, mut app, "add-argument")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config: after } &&
+        after.enabled != enabled && after.arguments == [""] &&
+        provider_config(app, 1).body is .SaveProviderConfig { config: prior } && prior.variables == after.variables
+    if !saved { assert speaks(scene, app, "variable-error", "Refused.") }
+}
+
+test "saving the first private value blocks a sibling edit until the server confirms storage" {
+    queued_sibling(false, false, true)
+}
+
+test "saving the first private value blocks Enable until the server confirms storage" {
+    queued_sibling(false, true, true)
+}
+
+test "a refused first private value leaves an empty value in the next sibling save" {
+    queued_sibling(false, false, false)
+}
+
+test "making a plain value sensitive protects the next sibling save" {
+    queued_sibling(true, false, true)
+}
+
+test "making a plain value sensitive protects the next Enable save" {
+    queued_sibling(true, true, true)
+}
+
+test "a refused Sensitive switch restores the plain value in the next Enable save" {
+    queued_sibling(true, true, false)
+}
+
+test "a Sensitive switch on an empty value blocks other writes until its reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([empty_pair()])
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "sensitive-0")
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        !config.enabled && !config.variables[0].sensitive && config.variables[0].value == .Some("")
+}
+
+test "the next private value and switch share a single save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, empty_pair())
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    submit_field(mut scene, mut app, "value-0", "next-private")
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        !config.enabled && config.variables[0].value == .Some("next-private")
+    finish(mut scene, mut app, 1, .Failed("Refused next-private."))
+    assert app.sent.len() == 2 && !speaks(scene, app, "variable-error", "next-private")
+    activate(mut scene, mut app, "enabled")
+    check_reference(app, 2, "old")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config: after } && !after.enabled
+}
+
+test "a pending private write blocks only its own environment and survives a page change" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    app.screen.observe([empty_pair(), server("second")])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    choose(mut scene, mut app, "target-second")
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 2 && provider_config(app, 1).environment_id == "second"
+    choose(mut scene, mut app, "target-local")
+    submit_field(mut scene, mut app, "value-1", "after")
+    click(mut scene, mut app, "basic")
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 3 && provider_config(app, 2).environment_id == "local"
+    check_reference(app, 2, "after")
+}
+
+test "the queue rechecks write access before releasing an edit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = empty_pair()
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    activate(mut scene, mut app, "enabled")
+    local.catalog.environment.scopes = .Some(["state-read"])
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 1 && !app.screen.notices().is_empty()
+}
+
+test "a deferred variable edit uses arguments and the path from the latest profile" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([empty_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    submit_field(mut scene, mut app, "value-1", "after")
+    let local = variable_pair()
+    local.agent.lists.arguments = ["fresh"]
+    local.agent.executable = "updated-path"
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    check_reference(app, 1, "after")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.arguments == ["fresh"] && config.executable == "updated-path"
+}
+
+test "a queued switch carries the latest sibling edit when both wait for a private reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, empty_pair())
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    submit_field(mut scene, mut app, "value-1", "edited")
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2
+    check_reference(app, 1, "edited")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } && !config.enabled
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && !waiting_save(app)
+}
+
+test "a queued path keeps its submitted text while another draft remains in the field" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([empty_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    submit_field(mut scene, mut app, "executable", "submit-me")
+    edit(mut scene, mut app, "executable", "still-editing")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.executable == "submit-me"
+    check_reference(app, 1, "old")
+    finish(mut scene, mut app, 1, .Saved)
+    assert speaks(scene, app, "executable", "still-editing") && app.sent.len() == 2
+}
+
+test "a deferred argument includes new server siblings after the private reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = empty_pair()
+    local.agent.lists.arguments = ["old"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    submit_field(mut scene, mut app, "arg-0", "edited")
+    assert app.sent.len() == 1
+    local.agent.lists.arguments.push("sibling")
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.arguments == ["edited", "sibling"]
+    check_reference(app, 1, "old")
+}
+
+test "a queued change never moves to a replacement provider in the same environment" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([empty_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    submit_field(mut scene, mut app, "value-1", "edited")
+    let next = server()
+    next.agent.provider_id = "other"
+    app.screen.observe([next])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 1 && !app.screen.notices().is_empty()
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.provider_id == "other" && config.variables.is_empty()
+}

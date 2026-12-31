@@ -1,0 +1,93 @@
+namespace raktar_ui_settings
+
+priv fn echo_press(key: str, echo_first: bool = true, move_back: bool = false) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.variables = [.{ name: "PLAIN", sensitive: false, value: "plain-value" }]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "executable", "new-path")
+    let id = id_of(app, key)
+    let (x, y) = center(scene, id)
+    deliver(mut scene, mut app, .Down { x, y })
+    assert app.sent.len() == 1
+    if !echo_first { finish(mut scene, mut app, 0, .Saved) }
+    local.agent.executable = "new-path"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    if echo_first { finish(mut scene, mut app, 0, .Saved) }
+    if move_back {
+        deliver(mut scene, mut app, .Resize { width: WIDE + 600.0, height: TALL + 420.0 })
+        let (away_x, away_y) = center(scene, id)
+        assert away_x != x || away_y != y
+        deliver(mut scene, mut app, .Resize { width: WIDE, height: TALL })
+    }
+    let (after_x, after_y) = center(scene, id)
+    assert x == after_x && y == after_y
+    deliver(mut scene, mut app, .Up { x, y })
+    if move_back {
+        assert app.sent.len() == 1
+        return
+    }
+    assert app.sent.len() == 2
+    if key == "close" {
+        assert !app.screen.modal.open && app.sent[1].intent == .CloseSettings
+    } else if key == "check" {
+        assert app.sent[1].intent is .Dispatch(command) && command.body is .RequestProviderCheck { .. }
+    } else {
+        assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+            config.executable == "new-path" && (key != "enabled" || !config.enabled) &&
+            (key != "add-argument" || config.arguments == [""]) &&
+            (key != "sensitive-0" || config.variables[0].sensitive)
+    }
+}
+
+test "Enable survives the matching profile before the blur success" {
+    echo_press("enabled")
+}
+
+test "Add argument survives the matching profile before the blur success" {
+    echo_press("add-argument")
+}
+
+test "Check survives the matching profile before the blur success" {
+    echo_press("check")
+}
+
+test "Close survives the matching profile before the blur success" {
+    echo_press("close")
+}
+
+test "Sensitive survives the matching profile before the blur success" {
+    echo_press("sensitive-0")
+}
+
+test "a matching profile after the blur success preserves the original press" {
+    echo_press("enabled", false)
+}
+
+test "moving a control away and back cancels a press even after a matching profile" {
+    echo_press("enabled", true, true)
+}
+
+test "an echoed plain variable edit preserves its stationary Sensitive switch" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = plain_pair()
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "updated")
+    let (x, y) = center(scene, id_of(app, "sensitive-0"))
+    deliver(mut scene, mut app, .Down { x, y })
+    local.agent.lists.variables[0].value = "updated"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Saved)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.len() == 2 && app.screen.variable_sensitive(0)
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables[0].value == .Some("updated") && config.variables[0].sensitive
+}

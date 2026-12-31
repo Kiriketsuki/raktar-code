@@ -1,0 +1,196 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum StoredUpdate { BeforeCorrection, AfterCorrection, Reply }
+
+priv fn block_second(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    private_first_request(app, 0, "first-private")
+    submit_field(mut scene, mut app, "name-1", "9BAD")
+    assert app.screen.form.variables_blocked && speaks(scene, app, "invalid-1", "name")
+}
+
+priv fn restore_second(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, order: StoredUpdate) {
+    let count = app.sent.len()
+    assert !waiting_save(app) && app.screen.form.variables_blocked
+    if order == .BeforeCorrection { finish(mut scene, mut app, 0, .Saved) }
+    submit_field(mut scene, mut app, "name-1", "SECOND")
+    assert !app.screen.form.variables_blocked
+    if order == .AfterCorrection {
+        app.screen.observe([variable_pair()])
+        redraw(mut scene, mut app)
+    }
+    if order != .BeforeCorrection {
+        assert app.sent.len() == count
+        finish(mut scene, mut app, 0, .Saved)
+    }
+    assert !waiting_save(app)
+}
+
+priv fn block_after_revisit(order: StoredUpdate, sibling: bool, path: ReturnPath) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([empty_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    private_first_request(app, 0, "first-private")
+    revisit(mut scene, mut app, path)
+    let count = app.sent.len()
+    submit_field(mut scene, mut app, "name-1", "9BAD")
+    set_maple_flag(mut scene, mut app, 0)
+    submit_field(mut scene, mut app, "value-0", "new-plain")
+    plain_first_field(scene, app, "new-plain")
+    if sibling { submit_field(mut scene, mut app, "value-1", "later") }
+    assert app.sent.len() == count
+    restore_second(mut scene, mut app, order)
+    masked_first(scene, app)
+    assert speaks(scene, app, "value-0", "Stored") && !can_relabel(app.screen.form, 0)
+    assert !speaks(scene, app, "value-0", "new-plain")
+    if !sibling {
+        assert app.sent.len() == count
+        submit_field(mut scene, mut app, "value-1", "later")
+    }
+    assert app.sent.len() == count + 1
+    check_reference(app, count, "later")
+    finish(mut scene, mut app, count, .Saved)
+    revisit(mut scene, mut app, .Window)
+    assert speaks(scene, app, "value-0", "Stored") && speaks(scene, app, "value-1", "later")
+    masked_first(scene, app)
+}
+
+priv fn blocked_revisit_orders(sibling: bool) {
+    block_after_revisit(.Reply, sibling, .Page)
+    block_after_revisit(.BeforeCorrection, sibling, .Page)
+    block_after_revisit(.AfterCorrection, sibling, .Page)
+    block_after_revisit(.Reply, sibling, .Window)
+    block_after_revisit(.BeforeCorrection, sibling, .Window)
+    block_after_revisit(.AfterCorrection, sibling, .Window)
+}
+
+test "a blocked plain change after a new visit cannot replace a newly stored value" {
+    blocked_revisit_orders(false)
+}
+
+test "a valid sibling in the same batch saves only its own change after a new visit" {
+    blocked_revisit_orders(true)
+}
+
+priv fn converted_pair(app: Fixture, at: u64, text: str) {
+    assert app.sent.len() == at + 1
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 2
+    let first = config.variables[0]
+    assert first.name == "FIRST" && !first.sensitive && !first.redacted && first.value == .Some(text.clone())
+    assert config.variables[1].name == "SECOND" && config.variables[1].value == .Some("old")
+}
+
+priv fn convert_blocked(order: StoredUpdate, stored: bool, text: str) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    if stored { app.screen.observe([variable_pair()]) }
+    else { app.screen.observe([empty_pair()]) }
+    providers(mut scene, mut app)
+    block_second(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "next-private")
+    press(mut scene, mut app, .Tab)
+    masked_first(scene, app)
+    assert scene.focused() == id_of(app, "sensitive-0") && can_relabel(app.screen.form, 0)
+    press(mut scene, mut app, .Space)
+    plain_first_field(scene, app, "next-private")
+    if text != "next-private" { submit_field(mut scene, mut app, "value-0", text) }
+    assert app.sent.len() == 1
+    restore_second(mut scene, mut app, order)
+    converted_pair(app, 1, text)
+    plain_first_field(scene, app, text)
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 2 && !waiting_save(app)
+    revisit(mut scene, mut app, .Window)
+    plain_first_field(scene, app, text)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    converted_pair(app, 3, text)
+}
+
+priv fn conversion_orders(text: str) {
+    for stored in [false, true] {
+        convert_blocked(.Reply, stored, text)
+        convert_blocked(.BeforeCorrection, stored, text)
+        convert_blocked(.AfterCorrection, stored, text)
+    }
+}
+
+test "clearing an authorized plain conversion still sends an explicit empty value after correction" {
+    conversion_orders("")
+}
+
+test "a fresh replacement on a blocked row authorizes exactly its own plain switch" {
+    conversion_orders("next-private")
+    conversion_orders("new-plain")
+}
+
+priv fn restore_original_plain(order: StoredUpdate) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([plain_pair()])
+    providers(mut scene, mut app)
+    set_maple_flag(mut scene, mut app, 0)
+    private_first_request(app, 0, "plain")
+    submit_field(mut scene, mut app, "name-1", "9BAD")
+    edit(mut scene, mut app, "value-0", "next-private")
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .Space)
+    plain_first_field(scene, app, "next-private")
+    submit_field(mut scene, mut app, "value-0", "plain")
+    assert app.sent.len() == 1
+    restore_second(mut scene, mut app, order)
+    converted_pair(app, 1, "plain")
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Page)
+    plain_first_field(scene, app, "plain")
+}
+
+test "a blocked switch back to the original plain text reverses the pending private request" {
+    restore_original_plain(.Reply)
+    restore_original_plain(.BeforeCorrection)
+    restore_original_plain(.AfterCorrection)
+}
+
+priv fn cancel_blocked_input(stored: bool, text: str, early: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    if stored { app.screen.observe([variable_pair()]) }
+    else { app.screen.observe([empty_pair()]) }
+    providers(mut scene, mut app)
+    block_second(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "next-private")
+    assert app.screen.form.variables_blocked && app.sent.len() == 1
+    if early { echo_stored_pair(mut scene, mut app) }
+    submit_field(mut scene, mut app, "value-0", text)
+    assert !waiting_save(app) && !can_relabel(app.screen.form, 0)
+    masked_first(scene, app)
+    submit_field(mut scene, mut app, "name-1", "SECOND")
+    assert !waiting_save(app) && app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 1 && speaks(scene, app, "value-0", "Stored")
+    submit_field(mut scene, mut app, "value-1", "later")
+    check_reference(app, 1, "later")
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Page)
+    masked_first(scene, app)
+}
+
+test "erasing or restoring a blocked replacement keeps the pending private submission" {
+    for stored in [false, true] {
+        for early in [false, true] {
+            cancel_blocked_input(stored, "", early)
+            cancel_blocked_input(stored, "first-private", early)
+        }
+    }
+}

@@ -1,0 +1,229 @@
+namespace raktar_ui_settings
+
+priv struct Pointer {
+    down: bool = false,
+    released: bool = false,
+    outside: bool = false,
+    revision: u64 = 0,
+    suppress: bool = false,
+    moved: bool = false,
+    control: ui.Id = ui.Id.none(),
+    target: PressTarget = PressTarget {},
+    field: Option<Field> = .None,
+    mask: Option<MaskPress> = .None,
+    mask_move: Option<f32> = .None,
+    bounds: ui.Rect = ui.Rect.zero(),
+    path_revision: u64 = NO_WRITE,
+    submitted_path: Option<str> = .None,
+}
+
+priv fn inside_stop<Msg>(scene: ui.Scene<Msg>, stop: Stop, x: f32, y: f32) -> bool {
+    if stop.area.is_none() { return true }
+    scene.rect_of(viewport(stop.area)) is .Some(view) && contains_point(view, x, y)
+}
+
+priv fn pressed_control<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id, x: f32, y: f32) {
+    let notice = over_notice(s, scene, root, x, y)
+    for stop in s.focus.stops {
+        if notice && stop.key != "reset-notice" { continue }
+        let .Some(rect) = scene.rect_of(stop.id) else { continue }
+        if !contains_point(rect, x, y) || !in_view(scene, stop) || !inside_stop(scene, stop, x, y) { continue }
+        let .Some(row) = press_row(s, stop.key) else { continue }
+        if row.kind is .Field(field) {
+            s.pointer.field = .Some(field)
+            return
+        }
+        s.pointer.control = stop.id
+        s.pointer.target = press_target(s, row)
+        s.pointer.bounds = rect
+        if row.action is .Provider(.Switch) | .Check { remember_path(mut s) }
+        return
+    }
+}
+
+priv fn press_moved<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let held = s.pointer
+    if held.control.is_none() { return false }
+    let .Some(index) = focus_index(s.focus.stops, held.control) else { return true }
+    let stop = s.focus.stops[index]
+    if stop.key != held.target.key || !in_view(scene, stop) { return true }
+    if control_id(s, root, stop.key) != held.control || !same_target(s) { return true }
+    let .Some(now) = scene.rect_of(held.control) else { return true }
+    let old = held.bounds
+    now.x != old.x || now.y != old.y || now.w != old.w || now.h != old.h
+}
+
+priv fn same_visit(s: Settings, call: Pending) -> bool {
+    call.visit == s.visit && call.target == s.form.target
+}
+
+priv fn contains_point(rect: ui.Rect, x: f32, y: f32) -> bool {
+    x >= rect.x && y >= rect.y && x < rect.right() && y < rect.bottom()
+}
+
+priv fn over_notice<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id, x: f32, y: f32) -> bool {
+    for notice in s.notices() {
+        if scene.rect_of(notice_area(root).child(notice.id)) is .Some(rect) && contains_point(rect, x, y) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn Settings.outside<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id, x: f32, y: f32) -> bool {
+    if !s.modal.open || x < 0.0 || x >= scene.vp().w || y < WINDOW_STRIP || y >= scene.vp().h { return false }
+    let .Some(panel) = scene.rect_of(panel_id(root)) else { return false }
+    !contains_point(panel, x, y) && !over_notice(s, scene, root, x, y)
+}
+
+priv fn release_inside<Msg>(held: Pointer, stops: Vec<Stop>, scene: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    let .Some(i) = focus_index(stops, held.control) else { return false }
+    contains_point(held.bounds, x, y) && inside_stop(scene, stops[i], x, y)
+}
+
+priv fn key_name(key: ui.KeyIn) -> str {
+    match key {
+        .Char { ch } if ch > 0 && ch <= 0x10FFFF && !(ch >= 0xD800 && ch <= 0xDFFF) => std.text.from_scalar(ch),
+        .Escape => "Escape",
+        .Enter => "Enter",
+        .Tab => "Tab",
+        .Space => "Space",
+        .Delete => "Delete",
+        .Backspace => "Backspace",
+        .Insert => "Insert",
+        .Home => "Home",
+        .End => "End",
+        .PageUp => "PageUp",
+        .PageDown => "PageDown",
+        .Left => "Left",
+        .Right => "Right",
+        .Up => "Up",
+        .Down => "Down",
+        .F { n } => "F$n",
+        _ => "",
+    }
+}
+
+priv fn Settings.native_chord(s: Settings, key: ui.KeyIn, mods: ui.Mods) -> str {
+    let name = key_name(key)
+    if name.is_empty() { return "" }
+    let ctrl = if mods.ctrl || (mods.cmd && s.platform != .Mac) { "ctrl+" } else { "" }
+    let command = if mods.cmd && s.platform == .Mac { "cmd+" } else { "" }
+    let alt = if mods.opt { "alt+" } else { "" }
+    let shift = if mods.shift { "shift+" } else { "" }
+    "$ctrl$command$alt$shift$name"
+}
+
+priv fn sidebar_key(s: Settings, chord: str) -> bool {
+    let rules = raktar_view.default_bindings()
+    if index_of(s, local_id(s)) is .Some(i) {
+        rules.clear()
+        for edit in s.servers[i].bindings { rules.push(edit.rule.clone()) }
+    }
+    let context = raktar_view.ShortcutContext { platform: s.platform, settings: true }
+    raktar_view.resolve_shortcut(rules, chord, context) == .Some("sidebar_show_hide")
+}
+
+priv fn Settings.key_event(s: Settings, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> Option<SettingsEvent> {
+    if repeat && (key == .Escape || s.recording()) { return .Some(.Ignore) }
+    if !s.search.marked_line.is_empty() || !s.form.text.marked_line.is_empty() { return .None }
+    if !s.confirming() && s.recording() {
+        let chord = s.native_chord(key, mods)
+        if chord.is_empty() { return .Some(.Ignore) }
+        return .Some(.Capture(move chord))
+    }
+    if key == .Escape && (mods == ui.Mods {}) { return .Some(.Escape) }
+    if key == .Tab && !mods.ctrl && !mods.cmd && !mods.opt { return .Some(.Tab(mods.shift)) }
+    if s.confirming() { return .None }
+    if sidebar_key(s, s.native_chord(key, mods)) {
+        return if repeat { .Some(.Ignore) } else { .Some(.Sidebar) }
+    }
+    let primary = mods.cmd || (mods.ctrl && s.platform != .Mac)
+    let symbol = if key is .Char { ch } { ch } else { 0u32 }
+    if primary && !mods.shift && !mods.opt {
+        if symbol == 'f' { return .Some(.Find) }
+        if symbol == 'n' || symbol == 'w' { return .Some(.Ignore) }
+    }
+    if primary && mods.opt && symbol == 'b' { return .Some(.Ignore) }
+    if primary && mods.shift && symbol == 'o' { return .Some(.Ignore) }
+    .None
+}
+
+priv fn Settings.composition<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id, input: ui.Input) -> bool {
+    if input is .Preedit { text, cursor_start, cursor_end } {
+        let id = scene.focused()
+        s.composing = if text.is_empty() { ui.Id.none() } else { id }
+        s.masked_preedit = .None
+        if id.is_none() { return false }
+        for i in 0..s.form.lists.variables.len() {
+            if !s.variable_sensitive(i) || id != control_id(s, root, "value-$i") { continue }
+            // Let the scene paint its native mark without giving it the composed characters.
+            let mask = mask_line(text, .{ anchor: cursor_start.to_u64(), caret: cursor_end.to_u64() })
+            s.masked_preedit = .Some(.Preedit {
+                text: move mask.value,
+                cursor_start: mask.selection.anchor.to_u32(),
+                cursor_end: mask.selection.caret.to_u32(),
+            })
+            return true
+        }
+    }
+    if input is .Commit { .. } || scene.focused() != s.composing {
+        s.composing = ui.Id.none()
+        s.masked_preedit = .None
+    }
+    if s.composing.is_none() { return false }
+    if input is .Cancel | .Key { key: .Escape, .. } {
+        s.composing = ui.Id.none()
+        s.masked_preedit = .Some(.Preedit { text: "" })
+        return input is .Key { .. }
+    }
+    input is .Key { key: .Enter, .. }
+}
+
+// The curtain owns no node in the focus order. Pair its two pointer edges before scene dispatch.
+pub fn Settings.intercept<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id, input: ui.Input,
+    repeat: bool = false) -> Option<SettingsEvent> {
+    s.pointer.suppress = false
+    if input is .Cancel || s.pointer.released { s.pointer = Pointer {} }
+    if !s.blocks_background() { return .None }
+    if s.composition(scene, root, input) { return .Some(.Ignore) }
+    if input is .Down { .. } | .Focus { .. } | .Activate { .. } { relabel_input(mut s, scene, root, input) }
+    if input is .Key { key, mods } { return s.key_event(key, mods, repeat) }
+    if input is .Commit { text, .. } && s.recording() && !s.confirming() {
+        if !single_character(text) { return .Some(.Ignore) }
+        return .Some(.Capture(text.clone()))
+    }
+    if input is .Down { x, y } {
+        let outside = s.outside(scene, root, x, y)
+        s.pointer = Pointer { down: true, outside, revision: s.revision }
+        if outside { return .Some(.Ignore) }
+        pressed_control(mut s, scene, root, x, y)
+    }
+    if input is .Move { x, .. } && s.pointer.mask is .Some(_) { s.pointer.mask_move = .Some(x) }
+    if input is .Move { x, y } && s.pointer.down && s.pointer.outside {
+        if !s.outside(scene, root, x, y) { s.pointer.moved = true }
+        return .Some(.Ignore)
+    }
+    if input is .Up { x, y } && s.pointer.down {
+        let outside = s.pointer.outside
+        let raw = !outside && s.pointer.control.is_none() && s.pointer.revision != s.revision
+        let stale = s.pointer.moved || raw || press_moved(s, scene, root)
+        if !stale && !s.pointer.control.is_none() {
+            if release_inside(s.pointer, s.focus.stops, scene, x, y) {
+                s.pointer.down = false
+                s.pointer.released = true
+                return .None
+            }
+            stale = true
+        }
+        s.pointer = Pointer { suppress: stale }
+        if outside {
+            if !s.pointer.suppress && s.outside(scene, root, x, y) && !s.confirming() {
+                if s.choosing || s.modal.search_overlay { return .Some(.Escape) }
+                return .Some(.Close)
+            }
+            return .Some(.Ignore)
+        }
+    }
+    .None
+}

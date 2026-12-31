@@ -1,0 +1,219 @@
+namespace raktar_ui_settings
+
+priv const NEW_THREAD: str = "new_thread"
+priv const MAX_CHORD: u64 = 64
+
+priv struct BindingSave {
+    edit: raktar_view.ShortcutEdit,
+    sent_rev: u64,
+}
+
+priv struct BindingDraft {
+    index: u64 = 0,
+    edit: Option<raktar_view.ShortcutEdit> = .None,
+}
+
+pub fn Settings.recording(s: Settings) -> bool {
+    !s.choosing && s.binding.edit is .Some(edit) && edit.recording
+}
+
+priv fn new_thread_rules(server: Server) -> Vec<raktar_view.ShortcutEdit> {
+    let rows: Vec<raktar_view.ShortcutEdit> = []
+    for binding in server.bindings {
+        if binding.rule.action == NEW_THREAD { rows.push(raktar_view.ShortcutEdit.begin(binding.rule)) }
+    }
+    // An accepted rule moves to the end. Keep the untouched default in its original control.
+    if rows.len() == 2 && (default_slot(rows[0]) == .Some(1) || default_slot(rows[1]) == .Some(0)) {
+        return [rows[1].clone(), rows[0].clone()]
+    }
+    rows
+}
+
+priv fn Server.reset_rule(server: Server, edit: raktar_view.ShortcutEdit) -> raktar_view.ShortcutEdit {
+    let rules = raktar_view.default_bindings()
+    rules.clear()
+    for binding in server.bindings { rules.push(binding.rule.clone()) }
+    let next = edit.clone()
+    next.rule = raktar_view.reset_binding(rules)
+    next.recording = false
+    next
+}
+
+priv fn Settings.binding_enabled(s: Settings) -> bool {
+    s.modal.page == .KeyboardBindings && binding_available(s, binding_targets(s))
+}
+
+priv fn binding_available(s: Settings, targets: raktar_view.BindingTargets) -> bool {
+    if !targets.editable || targets.destinations.is_empty() { return false }
+    for id in targets.destinations {
+        let .Some(i) = index_of(s, id) else { return false }
+        let server = s.servers[i]
+        if !connected(server) || !server.catalog.environment.has_scope(raktar_view.SETTINGS_UPDATE) { return false }
+        for call in s.pending {
+            if call.target == id && call.kind is .Binding(_) { return false }
+        }
+    }
+    true
+}
+
+priv fn begin_record(mut s: Settings, index: u64) {
+    if !s.binding_enabled() { return }
+    let .Some(i) = selected_server(s) else { return }
+    let rules = new_thread_rules(s.servers[i])
+    if index >= rules.len() { return }
+    s.binding = BindingDraft { index, edit: .Some(rules[index].clone()) }
+    s.revision += 1
+    s.request_focus("binding-$index")
+}
+
+priv fn capture_key(mut s: Settings, chord: str) {
+    if !s.recording() || !s.binding_enabled() { return }
+    let modifiers: Vec<str> = ["Shift", "Alt", "Control", "Ctrl", "Command", "Meta", "Primary"]
+    if modifiers.contains(chord) { return }
+    if chord == "Escape" {
+        s.binding = BindingDraft {}
+    } else if s.binding.edit is .Some(edit) {
+        let updated = edit.press(chord)
+        updated.recording = false
+        updated.rule.chord = chord.clone()
+        s.binding.edit = .Some(move updated)
+    }
+    s.revision += 1
+}
+
+priv fn single_character(text: str) -> bool {
+    if text.is_empty() { return false }
+    let scalar = std.text.decode_char(text, 0u64)
+    scalar.len == text.len() && scalar.c > ' ' && !(scalar.c >= 0x7F && scalar.c <= 0x9F)
+}
+
+priv fn shortcut_key(key: str) -> bool {
+    if single_character(key) { return true }
+    let names: Vec<str> = ["escape", "enter", "tab", "space", "delete", "backspace", "insert", "home",
+        "end", "pageup", "pagedown", "left", "right", "up", "down"]
+    if names.contains(key) { return true }
+    for n in 1..25 {
+        if key == "f$n" { return true }
+    }
+    false
+}
+
+priv fn Settings.valid_chord(s: Settings, edit: raktar_view.ShortcutEdit) -> bool {
+    let text = edit.rule.chord
+    if !edit.save_enabled() || text.len() > MAX_CHORD { return false }
+    let .Some(chord) = raktar_view.parse_chord(text, s.platform) else { return false }
+    shortcut_key(chord.key)
+}
+
+priv fn action_label(action: str) -> str {
+    if action == "sidebar_show_hide" { return "show or hide the sidebar" }
+    if action == "work_panel_show_hide" { return "show or hide the work panel" }
+    if action == "close_panel_tab" { return "close the work panel tab" }
+    if action == "stop_work" { return "stop work" }
+    "new thread"
+}
+
+priv fn Settings.conflict(s: Settings, edit: raktar_view.ShortcutEdit) -> Option<str> {
+    for id in binding_targets(s).destinations {
+        let .Some(i) = index_of(s, id) else { continue }
+        let server = s.servers[i]
+        for row in server.bindings {
+            if raktar_view.same_binding(edit.original, row.rule) { continue }
+            if raktar_view.binding_conflict(edit.rule, row.rule, s.platform) {
+                let label = action_label(row.rule.action)
+                let name = server.catalog.environment.display_name
+                return .Some("This shortcut also applies to $label on $name.")
+            }
+        }
+    }
+    .None
+}
+
+priv fn Settings.draft_rows(s: Settings, mut rows: Vec<Row>, edit: raktar_view.ShortcutEdit) {
+    if edit.recording || raktar_view.same_binding(edit.original, edit.rule) { return }
+    let valid = s.valid_chord(edit)
+    if !valid {
+        rows.push(note("chord-error", "Use one key and optional modifiers.", .Danger))
+    } else if s.conflict(edit) is .Some(message) {
+        rows.push(note("conflict", message, .Warning))
+    }
+    rows.push(Row { key: "save-binding", label: "Save", kind: .Primary,
+        action: .SaveBinding, enabled: valid && s.binding_enabled() })
+}
+
+priv fn default_slot(edit: raktar_view.ShortcutEdit) -> Option<u64> {
+    let index = 0u64
+    for rule in raktar_view.default_bindings() {
+        if rule.action != NEW_THREAD { continue }
+        if raktar_view.same_binding(edit.original, rule) { return .Some(index) }
+        index += 1
+    }
+    .None
+}
+
+priv fn keyboard_rows(s: Settings, mut rows: Vec<Row>, server: Server) {
+    let allowed = s.binding_enabled()
+    if !binding_targets(s).editable {
+        rows.push(note("read-only", "This connection cannot change keyboard bindings.", .Warning))
+    }
+    rows.push(heading("new-thread", "New thread"))
+    let list = new_thread_rules(server)
+    for i in 0..list.len() {
+        let chord = list[i].rule.chord.clone()
+        if s.binding.index == i && s.binding.edit is .Some(edit) {
+            chord = if edit.recording { "Press a key" } else { edit.rule.chord.clone() }
+        }
+        rows.push(button("binding-$i", "New thread · $chord", .Record(i), allowed))
+        if s.binding.index == i && s.binding.edit is .Some(edit) { s.draft_rows(mut rows, edit) }
+        if default_slot(list[i]) is .None {
+            rows.push(button("reset-$i", "Reset shortcut", .DefaultBinding(i), allowed))
+        }
+    }
+}
+
+priv fn save_binding(mut s: Settings, mut out: Vec<Request>, reset: Option<u64>) {
+    if !s.binding_enabled() { return }
+    let .Some(i) = selected_server(s) else { return }
+    let server = s.servers[i]
+    let rules = new_thread_rules(server)
+    let draft = s.binding.edit.clone()
+    if reset is .Some(index) {
+        if index >= rules.len() || default_slot(rules[index]) is .Some(_) { return }
+        draft = .Some(server.reset_rule(rules[index]))
+    }
+    let .Some(edit) = draft else { return }
+    if !s.valid_chord(edit) || raktar_view.same_binding(edit.rule, edit.original) { return }
+    let destinations = binding_targets(s).destinations
+    for target in destinations {
+        let .Some(at) = index_of(s, target) else { continue }
+        let command = raktar_view.ServerCommand {
+            environment_id: target.clone(),
+            body: if reset is .Some(_) {
+                .ResetKeyboardBinding { rule: edit.rule.clone(), replaces: edit.original.clone() }
+            } else { .SaveKeyboardBinding { rule: edit.rule.clone(), replaces: .Some(edit.original.clone()) } },
+        }
+        if command.intent(s.servers[at].catalog.environment) is .Some(intent) {
+            let save = BindingSave { edit: edit.clone(), sent_rev: s.profiles[at].bindings_rev }
+            issue_request(mut s, mut out, target, .Binding(move save), move intent)
+        }
+    }
+    s.binding = BindingDraft {}
+    s.revision += 1
+}
+
+priv fn binding_reply(mut s: Settings, target: str, save: BindingSave, result: Outcome) {
+    if result is .Failed(reason) {
+        show_error(mut s, reason)
+        return
+    }
+    let .Some(i) = index_of(s, target) else { return }
+    if save.sent_rev < s.profiles[i].bindings_rev { return }
+    let edit = save.edit
+    let list: Vec<raktar_view.ShortcutEdit> = []
+    for row in s.servers[i].bindings {
+        if raktar_view.same_binding(row.rule, edit.original) || raktar_view.same_binding(row.rule, edit.rule) { continue }
+        list.push(row.clone())
+    }
+    list.push(raktar_view.ShortcutEdit.begin(edit.rule))
+    s.servers[i].bindings = move list
+}

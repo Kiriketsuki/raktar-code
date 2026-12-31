@@ -1,0 +1,267 @@
+namespace raktar_ui_settings
+
+priv fn named_row(rows: Vec<raktar_view.VariableField>, name: str) -> Option<u64> {
+    let key = provider_text(name)
+    if key.is_empty() { return .None }
+    for i in 0..rows.len() {
+        if provider_text(rows[i].name) == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn editing_variable(form: ProviderForm, i: u64) -> bool {
+    form.editing == .Some(.Name(i)) || form.editing == .Some(.Value(i))
+}
+
+priv fn live_name(form: ProviderForm, profile: ProfileRevision, incoming: Vec<raktar_view.VariableField>,
+    name: str) -> Option<u64> {
+    let .Some(at) = named_row(incoming, name) else { return .None }
+    if form.removed_variables.contains(profile.variables[at].id) { return .None }
+    .Some(at)
+}
+
+// Only an addition can join a confirmation. A competing rename target owns a separate server row.
+priv fn arriving_variable(form: ProviderForm, i: u64, source: Option<u64>, profile: ProfileRevision,
+    incoming: Vec<raktar_view.VariableField>) -> Option<u64> {
+    let row = form.variables[i]
+    let typing = form.editing == .Some(.Name(i)) && field_changed(form)
+    if source is .Some(_) && !row.name_changed && row.field_tickets.name == NO_WRITE && !typing { return .None }
+    let name = if source is .Some(_) { visible_name(form, i) } else { form.lists.variables[i].name.clone() }
+    let .Some(at) = live_name(form, profile, incoming, name) else { return .None }
+    let slot = profile.variables[at]
+    if source is .Some(_) && slot.accepted_seq != NO_WRITE { return .None }
+    if draft_index(form.variables, slot.id) is .Some(_) { return .None }
+    .Some(at)
+}
+
+priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_view.VariableField) {
+    let row = form.variables[i]
+    let converted = row.source == .Private && (row.dirty || !form.lists.variables[i].sensitive)
+    let flag = converted || row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
+    let value = converted || row.value_edit != .Untouched || retains_refused_value(row)
+    let named = pins_name(row.value_edit, row.source) || replacement(form) == .Some(i)
+    if !named && !row.name_changed && row.failed_fields.name == NO_WRITE {
+        form.lists.variables[i].name = incoming.name.clone()
+    }
+    if !value {
+        form.lists.variables[i].value = incoming.value.clone()
+        form.lists.variables[i].redacted = incoming.redacted
+        form.variables[i].source = .Plain
+    }
+    let typing = field_changed(form) && form.editing == .Some(.Value(i))
+    if !flag && !((typing || value) && form.lists.variables[i].sensitive) {
+        form.lists.variables[i].sensitive = incoming.sensitive
+    }
+}
+
+// A newer plain observation supersedes only the private submission. Retain independent refused fields.
+priv fn keep_refused_variable(mut form: ProviderForm, i: u64, incoming: raktar_view.VariableField) {
+    form.variables[i].replacement = PrivateSubmission {}
+    form.variables[i].ticket = NO_WRITE
+    form.variables[i].reference = false
+    form.variables[i].source = .Plain
+    form.variables[i].value_edit = .Untouched
+    form.variables[i].sensitivity_changed = false
+    form.variables[i].dirty = form.variables[i].name_changed
+    if retains_refused_value(form.variables[i]) && refusal_reason(form.variables[i]) is .Some(reason) {
+        form.variables[i].refusal = .Held(move reason)
+    }
+    if form.relabel == .Some(i) {
+        form.relabel = .None
+        form.relabel_saved = false
+    }
+    refresh_clean_fields(mut form, i, incoming)
+}
+
+priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion, value: raktar_view.VariableField) {
+    let row = form.variables[i]
+    let active = field_changed(form) && editing_variable(form, i)
+    let pending = row.ticket != NO_WRITE && row.sent_rev >= confirmed.confirmed_rev
+    let adjacent = form.relabel == .Some(i)
+    let sensitive = form.lists.variables[i].sensitive
+    let stale = row.ticket != NO_WRITE && row.sent_rev < confirmed.confirmed_rev
+    let typed = active && form.editing == .Some(.Value(i)) && sensitive && !form.text.value.is_empty()
+    let local = row.source == .Private && (row.dirty || pending || adjacent)
+    let lock = value.redacted && !row.reference && !local && !typed && !pending
+    let obsolete = stale && (row.replacement.ticket != NO_WRITE || row.source == .Private)
+    if obsolete && !value.redacted && has_field_tickets(row.failed_fields) {
+        keep_refused_variable(mut form, i, value)
+        return
+    }
+    let keep = active || row.dirty || pending || has_field_tickets(row.failed_fields) || adjacent
+    let reset = !keep || lock || obsolete
+    let same_mask = sensitive && form.input == .Restored && row.ticket == NO_WRITE &&
+        form.lists.variables[i] == value
+    if reset {
+        form.lists.variables[i] = value.clone()
+        form.variables[i] = RowDraft { id: confirmed.id }
+        if adjacent {
+            form.relabel = .None
+            form.relabel_saved = false
+        }
+    } else if !pending && !adjacent {
+        refresh_clean_fields(mut form, i, value)
+    }
+    if form.editing == .Some(.Value(i)) {
+        if typed && !value.sensitive {
+            form.lists.variables[i].sensitive = true
+        } else if sensitive != form.lists.variables[i].sensitive || (reset && !active && !form.undo && !same_mask) {
+            end_edit(mut form)
+        }
+    }
+    form.variables[i].stored = true
+    form.variables[i].reference = value.redacted
+}
+
+// A newly stored original must keep its name and reference. A different typed name is an ordinary new row.
+priv fn new_named_variable(mut form: ProviderForm, i: u64, id: u64) {
+    let previous = form.variables[i]
+    let name = if form.editing == .Some(.Name(i)) { "" } else { form.lists.variables[i].name.clone() }
+    let row = RowDraft { id, name_changed: previous.name_changed, dirty: previous.dirty }
+    let item = raktar_view.VariableField { name }
+    if previous.failed_fields.name != NO_WRITE {
+        row.failed_fields.name = previous.failed_fields.name
+        row.refusal_ticket = previous.failed_fields.name
+        for note in previous.reasons {
+            if note.ticket == row.refusal_ticket {
+                row.refusal = .Carried(note.reason.clone())
+                row.reasons.push(note.clone())
+            }
+        }
+    }
+    form.variables[i] = move row
+    form.lists.variables[i] = move item
+}
+
+// A repeated addition can join a confirmed submission, but never a competing server row.
+priv fn join_addition(mut row: RowDraft, slot: RowVersion) {
+    if row.stored || !row.name_changed || row.ticket != NO_WRITE || slot.accepted_seq == NO_WRITE { return }
+    row.id = slot.id
+    row.name_changed = false
+    row.dirty = row.value_edit != .Untouched || row.sensitivity_changed
+}
+
+// Both new drafts and incoming rows append to the form. A name already present before Add stays a duplicate.
+priv fn commit_added_name(mut s: Settings, i: u64) {
+    let row = s.form.variables[i]
+    if row.stored || row.ticket != NO_WRITE || row.refusal_ticket != NO_WRITE { return }
+    let .Some(index) = index_of(s, s.form.target) else { return }
+    let profile = s.profiles[index]
+    let items = s.servers[index].agent.lists.variables
+    let name = s.form.lists.variables[i].name
+    let .Some(at) = live_name(s.form, profile, items, name) else { return }
+    let slot = profile.variables[at]
+    let .Some(other) = draft_index(s.form.variables, slot.id) else { return }
+    let owner = s.form.variables[other]
+    if other <= i || !owner.stored || owner.dirty || owner.ticket != NO_WRITE || owner.refusal_ticket != NO_WRITE { return }
+    if slot.accepted_seq == NO_WRITE && (row.value_edit != .Untouched || row.sensitivity_changed) { return }
+    let confirmed = items[at].clone()
+    if slot.accepted_seq == NO_WRITE {
+        s.form.variables[i] = RowDraft { id: slot.id, stored: true, reference: confirmed.redacted }
+        s.form.lists.variables[i] = move confirmed
+    } else {
+        join_addition(mut s.form.variables[i], slot)
+        bind_variable(mut s.form, i, slot, confirmed)
+    }
+    let _ = take_at(mut s.form.variables, other)
+    let _ = take_at(mut s.form.lists.variables, other)
+    if s.form.pristine is .Some(blank) && blank > other { s.form.pristine = .Some(blank - 1) }
+}
+
+// A competing server value takes the displayed position without acquiring the old draft or its input.
+priv fn release_position(mut form: ProviderForm, i: u64, source: Option<u64>,
+    incoming: Vec<raktar_view.VariableField>) {
+    let row = form.variables[i]
+    if source is .Some(old) && row.name_changed && !form.variables_blocked && !incoming[old].redacted {
+        form.removed_variables.push(row.id)
+    }
+    if form.editing == .Some(.Name(i)) { form.input = .Selection }
+    if form.editing == .Some(.Value(i)) { end_edit(mut form) }
+    if form.relabel == .Some(i) {
+        form.relabel = .None
+        form.relabel_saved = false
+    }
+}
+
+priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.VariableField>,
+    profile: ProfileRevision, mut next_row: u64, mut arrivals: Vec<Option<u64>>) -> Vec<u64> {
+    let used: Vec<u64> = []
+    for i in 0..form.variables.len() {
+        let state = form.variables[i].clone()
+        let source = row_at(profile.variables, state.id)
+        if source is .None && (state.stored || profile.retired.contains(state.id)) { continue }
+        if arriving_variable(form, i, source, profile, incoming) is .Some(other) {
+            let slot = profile.variables[other]
+            if used.contains(slot.id) { continue }
+            if source is .None { join_addition(mut form.variables[i], slot) }
+            let retain = state.ticket != NO_WRITE || state.dirty || state.refusal_ticket != NO_WRITE
+            if source is .Some(_) && retain && form.editing == .Some(.Name(i)) {
+                // Only the typed name conflicts. Keep independent edits and their original tickets.
+                end_edit(mut form)
+            } else if form.variables[i].id == slot.id {
+                source = .Some(other)
+            } else {
+                release_position(mut form, i, source, incoming)
+                arrivals[i] = .Some(other)
+                used.push(slot.id)
+                continue
+            }
+        }
+        let .Some(at) = source else { continue }
+        let slot = profile.variables[at]
+        let value = incoming[at]
+        let naming = state.name_changed || state.field_tickets.name != NO_WRITE || state.failed_fields.name != NO_WRITE ||
+            (form.editing == .Some(.Name(i)) && field_changed(form))
+        if naming && value.redacted && !state.reference && state.source != .Private && replacement(form) != .Some(i) &&
+            form.relabel != .Some(i) && visible_name(form, i) != value.name {
+            next_row += 1
+            new_named_variable(mut form, i, next_row)
+            continue
+        }
+        bind_variable(mut form, i, slot, value)
+        used.push(slot.id)
+    }
+    used
+}
+
+priv fn dirty_variables(form: ProviderForm) -> bool {
+    for row in form.variables {
+        if row.dirty { return true }
+    }
+    false
+}
+
+priv fn sync_variables(mut form: ProviderForm, incoming: Vec<raktar_view.VariableField>,
+    profile: ProfileRevision, mut next_row: u64) -> Vec<Option<u64>> {
+    let draft_changed = dirty_variables(form)
+    let arrivals = position_map(form.variables.len())
+    let used = bind_variables(mut form, incoming, profile, mut next_row, mut arrivals)
+    let rows: Vec<raktar_view.VariableField> = []
+    let states: Vec<RowDraft> = []
+    let positions = position_map(form.variables.len())
+    for i in 0..form.variables.len() {
+        if arrivals[i] is .Some(at) {
+            positions[i] = .Some(rows.len())
+            rows.push(incoming[at].clone())
+            states.push(RowDraft { id: profile.variables[at].id, stored: true, reference: incoming[at].redacted })
+            continue
+        }
+        let state = form.variables[i]
+        if !used.contains(state.id) && (state.stored || profile.retired.contains(state.id)) { continue }
+        positions[i] = .Some(rows.len())
+        rows.push(form.lists.variables[i].clone())
+        states.push(state.clone())
+    }
+    for i in 0..incoming.len() {
+        let id = profile.variables[i].id
+        if used.contains(id) || form.removed_variables.contains(id) { continue }
+        rows.push(incoming[i].clone())
+        states.push(RowDraft { id, stored: true, reference: incoming[i].redacted })
+    }
+    form.lists.variables = move rows
+    form.variables = move states
+    if draft_changed && !dirty_variables(form) && form.removed_variables.is_empty() { form.changes.variables = false }
+    if form.pristine is .Some(i) { form.pristine = positions[i] }
+    if form.relabel is .Some(i) { form.relabel = positions[i] }
+    positions
+}

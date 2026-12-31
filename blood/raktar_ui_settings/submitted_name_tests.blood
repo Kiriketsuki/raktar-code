@@ -1,0 +1,209 @@
+namespace raktar_ui_settings
+
+priv fn sent_name_pair(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, second: str) {
+    submit_field(mut scene, mut app, "name-0", "B")
+    assert app.sent.is_empty() && app.screen.form.variables_blocked
+    submit_field(mut scene, mut app, "name-1", second)
+    assert app.sent.len() == 1 && !app.screen.form.variables_blocked
+    check_first_choice(app, 0, "B", "alpha", false)
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables[1].name == second && config.variables[1].value == .Some("beta")
+}
+
+priv fn name_pair_echo(second: str) -> Server {
+    let local = rename_rows()
+    local.agent.lists.variables[0].name = "B"
+    local.agent.lists.variables[1].name = second.clone()
+    local
+}
+
+priv fn check_name_pair(app: Fixture, at: u64, second: str, first_value: str, second_value: str) {
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 2
+    let first = if config.variables[0].name == "B" { 0u64 } else { 1u64 }
+    assert config.variables[first].name == "B" && config.variables[first].value == .Some(first_value.clone())
+    assert config.variables[1 - first].name == second && config.variables[1 - first].value == .Some(second_value.clone())
+}
+
+priv fn after_name_pair(second: str, close: bool, reopen: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    sent_name_pair(mut scene, mut app, second)
+    edit(mut scene, mut app, "value-0", "edited")
+    if close { close_waiting_form(mut scene, mut app, .Escape) }
+    else { press(mut scene, mut app, .Enter) }
+    let at = app.sent.len()
+    if reopen { back_to_local(mut scene, mut app, .Window) }
+    app.screen.observe([name_pair_echo(second)])
+    redraw(mut scene, mut app)
+    assert app.sent.len() == at && app.screen.pending.len() == 1
+    if !close { assert speaks(scene, app, "value-0", "edited") && speaks(scene, app, "name-0", "B") }
+    if reopen { assert speaks(scene, app, "value-0", "alpha") && speaks(scene, app, "name-0", "B") }
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+    check_name_pair(app, at, second, "edited", "beta")
+    finish(mut scene, mut app, at, .Saved)
+    if !app.screen.modal.open { back_to_local(mut scene, mut app, .Window) }
+    assert app.screen.pending.is_empty() && app.screen.notices().is_empty()
+    let later = next_enable(mut scene, mut app)
+    check_name_pair(app, later, second, "edited", "beta")
+    finish(mut scene, mut app, later, .Saved)
+}
+
+test "a swap echo keeps the edit committed on Escape with the first submitted row" {
+    after_name_pair("A", true, false)
+    after_name_pair("A", true, true)
+}
+
+test "a chain echo cannot retire the row with the value committed on Escape" {
+    after_name_pair("C", true, false)
+    after_name_pair("C", true, true)
+}
+
+test "Enter keeps the new value on the submitted row across a swap or chain echo" {
+    after_name_pair("A", false, false)
+    after_name_pair("C", false, false)
+}
+
+priv fn editing_during_echo(second: str, reverse: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    sent_name_pair(mut scene, mut app, second)
+    edit(mut scene, mut app, "value-0", "typing")
+    let local = name_pair_echo(second)
+    if reverse {
+        let first = local.agent.lists.variables[0].clone()
+        local.agent.lists.variables[0] = local.agent.lists.variables[1].clone()
+        local.agent.lists.variables[1] = move first
+    }
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert scene.focused() == id_of(app, "value-0") && speaks(scene, app, "value-0", "typing")
+    press(mut scene, mut app, .Tab)
+    edit(mut scene, mut app, "value-1", "other")
+    close_waiting_form(mut scene, mut app, .Close)
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 3
+    check_name_pair(app, 2, second, "typing", "other")
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.pending.is_empty()
+}
+
+test "both fields follow the submitted names when an echo arrives during typing" {
+    for reverse in [true, false] {
+        editing_during_echo("A", reverse)
+        editing_during_echo("C", reverse)
+    }
+}
+
+priv fn three_name_echo(last: str) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows("C"))
+    submit_field(mut scene, mut app, "name-0", "B")
+    submit_field(mut scene, mut app, "name-1", "C")
+    submit_field(mut scene, mut app, "name-2", last)
+    assert app.sent.len() == 1
+    submit_field(mut scene, mut app, "value-0", "new-first")
+    edit(mut scene, mut app, "value-2", "new-last")
+    close_waiting_form(mut scene, mut app, .Margin)
+    let local = name_pair_echo("C")
+    local.agent.lists.variables.push(.{ name: last.clone(), value: "gamma", sensitive: false })
+    local.agent.lists.variables.push(.{ name: "MORE", value: "server", sensitive: false })
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 3
+    let .SaveProviderConfig { config } = provider_config(app, 2).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 4
+    let names: Vec<str> = ["B", "C", last.clone(), "MORE"]
+    let values: Vec<str> = ["new-first", "beta", "new-last", "server"]
+    for i in 0..names.len() {
+        assert config.variables[i].name == names[i] && config.variables[i].value == .Some(values[i].clone())
+    }
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.pending.is_empty()
+}
+
+test "a third rename and a new server row keep the submitted edits in order" {
+    three_name_echo("A")
+    three_name_echo("D")
+}
+
+priv fn flag_after_echo(close: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    sent_name_pair(mut scene, mut app, "A")
+    set_maple_flag(mut scene, mut app, 0)
+    if close { close_waiting_form(mut scene, mut app, .Escape) }
+    let at = app.sent.len()
+    app.screen.observe([name_pair_echo("A")])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == at + 1
+    check_first_choice(app, at, "B", "alpha", true)
+    let local = name_pair_echo("A")
+    local.agent.lists.variables[0] = .{ name: "B", sensitive: true, redacted: true }
+    app.screen.observe([local])
+    finish(mut scene, mut app, at, .Saved)
+    if close { back_to_local(mut scene, mut app, .Window) }
+    assert speaks(scene, app, "value-0", "Stored") && !can_relabel(app.screen.form, 0)
+    assert speaks(scene, app, "value-1", "beta") && app.screen.pending.is_empty()
+    let later = next_enable(mut scene, mut app)
+    check_first_choice(app, later, "B", "", true, true)
+}
+
+test "a swap echo and a later Sensitive echo keep the stored mark on the intended name" {
+    flag_after_echo(true)
+    flag_after_echo(false)
+}
+
+test "an intervening removal cannot give two swapped names the same row" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    sent_name_pair(mut scene, mut app, "A")
+    close_waiting_form(mut scene, mut app, .Escape)
+    let one = server()
+    one.agent.lists.variables = [.{ name: "B", value: "beta", sensitive: false }]
+    app.screen.observe([one])
+    app.screen.observe([name_pair_echo("A")])
+    let rows = app.screen.profiles[0].variables
+    assert rows.len() == 2 && rows[0].id != rows[1].id
+    finish(mut scene, mut app, 0, .Saved)
+    back_to_local(mut scene, mut app, .Window)
+    let check = next_enable(mut scene, mut app)
+    check_name_pair(app, check, "A", "alpha", "beta")
+    finish(mut scene, mut app, check, .Saved)
+    assert app.screen.pending.is_empty()
+}
+
+test "a competing third value cannot break the independent swap in the same snapshot" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows("D"))
+    submit_field(mut scene, mut app, "name-0", "B")
+    submit_field(mut scene, mut app, "name-2", "E")
+    submit_field(mut scene, mut app, "name-1", "A")
+    assert app.sent.len() == 1
+    edit(mut scene, mut app, "value-0", "edited")
+    close_waiting_form(mut scene, mut app, .Escape)
+    let local = name_pair_echo("A")
+    local.agent.lists.variables.push(.{ name: "E", value: "external", sensitive: false })
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 3
+    check_first_choice(app, 2, "B", "edited", false)
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        config.variables[1].name == "A" && config.variables[1].value == .Some("beta") &&
+        config.variables[2].name == "E" && config.variables[2].value == .Some("external")
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.pending.is_empty()
+}

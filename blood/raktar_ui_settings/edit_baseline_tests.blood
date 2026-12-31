@@ -1,0 +1,238 @@
+namespace raktar_ui_settings
+
+priv fn maple_text_key(rename: bool) -> str {
+    if rename { "name-1" } else { "value-1" }
+}
+
+priv fn maple_draft(rename: bool) -> str {
+    if rename { "LARCH" } else { "manual-Y" }
+}
+
+priv fn maple_original(rename: bool) -> str {
+    if rename { "MAPLE" } else { "original-Y" }
+}
+
+priv fn edit_and_restore(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, rename: bool, how: LeaveVariable) {
+    let key = maple_text_key(rename)
+    edit(mut scene, mut app, key, "TEMP")
+    edit(mut scene, mut app, key, maple_draft(rename))
+    leave_variable(mut scene, mut app, how)
+}
+
+priv fn reverted_maple(rename: bool, newest: bool, compact: bool, how: LeaveVariable) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([maple_server(true)])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, maple_text_key(rename), maple_draft(rename))
+    edit_and_restore(mut scene, mut app, rename, how)
+    assert app.sent.len() == 1
+    let ticket = app.sent[0].ticket
+    let first = app.screen.form.variables[1].field_tickets
+    if rename { assert first.name == ticket }
+    else { assert first.value == ticket }
+    submit_field(mut scene, mut app, maple_text_key(!rename), maple_draft(!rename))
+    assert app.sent.len() == 1 && app.screen.form.changes.variables
+    finish(mut scene, mut app, 0, .Failed("First refused."))
+    maple_request(app, 1, true, "LARCH", "manual-Y", "original-X")
+    if newest { finish(mut scene, mut app, 0, .Saved) }
+    finish(mut scene, mut app, 1, .Failed("Second refused."))
+    let failed = app.screen.form.variables[1].failed_fields
+    if rename { assert failed.name == ticket && failed.value == app.sent[1].ticket }
+    else { assert failed.value == ticket && failed.name == app.sent[1].ticket }
+    app.screen.observe([maple_server(true, "external-Y")])
+    redraw(mut scene, mut app)
+    focus(mut scene, mut app, "value-1")
+    assert speaks(scene, app, "name-1", "LARCH") && speaks(scene, app, "value-1", "manual-Y")
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 2, true, "LARCH", "manual-Y")
+    finish(mut scene, mut app, 2, .Saved)
+    assert id_of(app, "variable-error").is_none()
+}
+
+priv fn reverted_layouts(how: LeaveVariable) {
+    for rename in [false, true] {
+        for newest in [false, true] {
+            reverted_maple(rename, newest, false, how)
+            reverted_maple(rename, newest, true, how)
+        }
+    }
+}
+
+test "Enter keeps the pending ticket after temporary typing in either variable field" {
+    reverted_layouts(.Enter)
+}
+
+test "Tab keeps the pending ticket after temporary typing in either variable field" {
+    reverted_layouts(.Tab)
+}
+
+test "a click keeps the pending ticket after temporary typing in either variable field" {
+    reverted_layouts(.Pointer)
+}
+
+priv fn reverted_name_and_flag(flag_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([maple_server(true, "")])
+    providers(mut scene, mut app)
+    if flag_first { set_maple_flag(mut scene, mut app, 1) }
+    submit_field(mut scene, mut app, "name-1", "LARCH")
+    edit_and_restore(mut scene, mut app, true, .Enter)
+    assert app.sent.len() == 1
+    if !flag_first { set_maple_flag(mut scene, mut app, 1) }
+    finish(mut scene, mut app, 0, .Failed("First refused."))
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Failed("Second refused."))
+    let failed = app.screen.form.variables[1].failed_fields
+    if flag_first { assert failed.sensitive == app.sent[0].ticket && failed.name == app.sent[1].ticket }
+    else { assert failed.name == app.sent[0].ticket && failed.sensitive == app.sent[1].ticket }
+    app.screen.observe([maple_server(true, "external-Y")])
+    redraw(mut scene, mut app)
+    retained_flag(scene, app, "LARCH")
+}
+
+test "a temporary name edit keeps pending and queued name tickets beside a Sensitive change" {
+    reverted_name_and_flag(true)
+    reverted_name_and_flag(false)
+}
+
+priv fn retry_maple_field(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, rename: bool) {
+    let key = maple_text_key(rename)
+    edit(mut scene, mut app, key, "TEMP")
+    submit_field(mut scene, mut app, key, maple_draft(rename))
+}
+
+priv fn maple_retry_request(app: Fixture, at: u64, rename: bool) {
+    let name = if rename { "LARCH" } else { "MAPLE" }
+    let value = if rename { "original-Y" } else { "manual-Y" }
+    maple_request(app, at, true, name, value, "original-X")
+}
+
+priv fn reverse_retry(rename: bool, before_exit: bool, echo: bool, how: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    let kind: RefusedEdit = if rename { .Name } else { .Value }
+    refuse_maple(mut scene, mut app, kind, true)
+    retry_maple_field(mut scene, mut app, rename)
+    maple_retry_request(app, 1, rename)
+    edit_and_restore(mut scene, mut app, rename, .Enter)
+    assert app.sent.len() == 2
+    let key = maple_text_key(rename)
+    edit(mut scene, mut app, key, maple_original(rename))
+    if echo {
+        let incoming = maple_server(true)
+        if rename { incoming.agent.lists.variables[1].name = "LARCH" }
+        else { incoming.agent.lists.variables[1].value = "manual-Y" }
+        app.screen.observe([incoming])
+        redraw(mut scene, mut app)
+    }
+    if before_exit { finish(mut scene, mut app, 1, .Saved) }
+    assert app.sent.len() == 2 && scene.focused() == id_of(app, key)
+    assert speaks(scene, app, key, maple_original(rename))
+    leave_variable(mut scene, mut app, how)
+    if !before_exit { finish(mut scene, mut app, 1, .Saved) }
+    maple_request(app, 2, true, "MAPLE", "original-Y", "original-X")
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.sent.len() == 3 && id_of(app, "variable-error").is_none()
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 3, true, "MAPLE", "original-Y")
+}
+
+priv fn reverse_retry_orders(how: LeaveVariable) {
+    for rename in [false, true] {
+        for echo in [false, true] {
+            reverse_retry(rename, true, echo, how)
+            reverse_retry(rename, false, echo, how)
+        }
+    }
+}
+
+test "Enter can reverse a pending plain retry before or after its confirmation" {
+    reverse_retry_orders(.Enter)
+}
+
+test "Tab can reverse a pending plain retry before or after its confirmation" {
+    reverse_retry_orders(.Tab)
+}
+
+test "a click can reverse a pending plain retry before or after its confirmation" {
+    reverse_retry_orders(.Pointer)
+}
+
+priv fn reverse_queued_retry(rename: bool, how: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let kind: RefusedEdit = if rename { .Name } else { .Value }
+    refuse_maple(mut scene, mut app, kind, true)
+    set_maple_flag(mut scene, mut app, 0)
+    let key = maple_text_key(rename)
+    let queued = if rename { "CEDAR" } else { "queued-Y" }
+    submit_field(mut scene, mut app, key, queued)
+    assert app.sent.len() == 2 && waiting_save(app)
+    edit(mut scene, mut app, key, "TEMP")
+    edit(mut scene, mut app, key, queued)
+    leave_variable(mut scene, mut app, how)
+    assert waiting_save(app)
+    edit(mut scene, mut app, key, maple_original(rename))
+    leave_variable(mut scene, mut app, how)
+    assert app.sent.len() == 2 && waiting_save(app)
+    finish(mut scene, mut app, 1, .Failed("Switch refused."))
+    maple_request(app, 2, true, "MAPLE", "original-Y", "original-X")
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.sent.len() == 3 && app.screen.pending.is_empty()
+}
+
+test "a second queued plain edit compares with the retry ahead of it" {
+    for rename in [false, true] {
+        reverse_queued_retry(rename, .Enter)
+        reverse_queued_retry(rename, .Tab)
+        reverse_queued_retry(rename, .Pointer)
+    }
+}
+
+priv fn confirmed_while_typing(rename: bool, carried: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([maple_server(true)])
+    providers(mut scene, mut app)
+    let key = maple_text_key(rename)
+    submit_field(mut scene, mut app, key, maple_draft(rename))
+    if carried {
+        focus(mut scene, mut app, "enabled")
+        press(mut scene, mut app, .Space)
+    }
+    assert app.sent.len() == 1
+    edit(mut scene, mut app, key, "TEMP")
+    finish(mut scene, mut app, 0, .Saved)
+    if carried { finish(mut scene, mut app, 1, .Saved) }
+    let count = app.sent.len()
+    assert scene.focused() == id_of(app, key) && speaks(scene, app, key, "TEMP")
+    edit(mut scene, mut app, key, maple_draft(rename))
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == count && !has_field_tickets(app.screen.form.variables[1].field_tickets)
+    submit_field(mut scene, mut app, maple_text_key(!rename), maple_draft(!rename))
+    finish(mut scene, mut app, count, .Failed("Later refusal."))
+    let failed = app.screen.form.variables[1].failed_fields
+    if rename { assert failed.name == NO_WRITE && failed.value == app.sent[count].ticket }
+    else { assert failed.value == NO_WRITE && failed.name == app.sent[count].ticket }
+    let name = if rename { "LARCH" } else { "MAPLE" }
+    let value = if rename { "manual-Y" } else { "external-Y" }
+    observe_maple(mut scene, mut app, name, carried)
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, count + 1, true, "LARCH", value)
+}
+
+test "a confirmation during temporary typing retires only the submitted field" {
+    for rename in [false, true] {
+        confirmed_while_typing(rename, true)
+        confirmed_while_typing(rename, false)
+    }
+}

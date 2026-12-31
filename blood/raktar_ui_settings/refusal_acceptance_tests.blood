@@ -1,0 +1,269 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum PlainFields { Name, Value, Both }
+
+priv fn carry_maple(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, fields: PlainFields, toggle: bool) {
+    app.screen.observe([maple_server(true)])
+    providers(mut scene, mut app)
+    if fields == .Both { submit_field(mut scene, mut app, "name-1", "3bad") }
+    if fields != .Name { submit_field(mut scene, mut app, "value-1", "manual-Y") }
+    if fields != .Value { submit_field(mut scene, mut app, "name-1", "LARCH") }
+    let name = if fields == .Value { "MAPLE" } else { "LARCH" }
+    let value = if fields == .Name { "original-Y" } else { "manual-Y" }
+    maple_request(app, 0, true, name, value, "original-X")
+    enabled_request(app, 0, true)
+    if toggle {
+        focus(mut scene, mut app, "enabled")
+        press(mut scene, mut app, .Space)
+    } else {
+        focus(mut scene, mut app, "add-argument")
+        press(mut scene, mut app, .Enter)
+    }
+    if fields == .Name {
+        submit_field(mut scene, mut app, "name-1", "TEMP")
+        submit_field(mut scene, mut app, "name-1", "LARCH")
+    } else {
+        submit_field(mut scene, mut app, "value-1", "temporary")
+        submit_field(mut scene, mut app, "value-1", "manual-Y")
+    }
+    assert app.sent.len() == 1 && waiting_save(app)
+    finish(mut scene, mut app, 0, .Failed("First save refused."))
+    assert app.sent.len() == 2
+    maple_request(app, 1, true, name, value, "original-X")
+    enabled_request(app, 1, !toggle)
+    if !toggle { argument_snapshot(app, 1, [""]) }
+    assert !id_of(app, "variable-error").is_none()
+    let failed = app.screen.form.variables[1].failed_fields
+    assert (failed.name != NO_WRITE) == (fields != .Value) && (failed.value != NO_WRITE) == (fields != .Name)
+    assert failed.sensitive == NO_WRITE
+    let notices = app.screen.notices()
+    assert notices.len() == 1
+    dispatch(mut app, .Notice(.Dismiss(notices[0].id.clone())))
+    redraw(mut scene, mut app)
+}
+
+priv fn observe_maple(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, name: str, toggle: bool) {
+    let next = maple_server(true, "external-Y")
+    next.agent.lists.variables[1].name = name.clone()
+    next.agent.enabled = !toggle
+    if !toggle { next.agent.lists.arguments = [""] }
+    app.screen.observe([next])
+    redraw(mut scene, mut app)
+}
+
+priv fn accept_maple(fields: PlainFields, toggle: bool, earlier: bool, compact: bool, how: LeaveVariable) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    carry_maple(mut scene, mut app, fields, toggle)
+    let name = if fields == .Value { "MAPLE" } else { "LARCH" }
+    if earlier { observe_maple(mut scene, mut app, name, toggle) }
+    finish(mut scene, mut app, 1, .Saved)
+    assert id_of(app, "variable-error").is_none()
+    let failed = app.screen.form.variables[1].failed_fields
+    assert failed.name == NO_WRITE && failed.value == NO_WRITE && failed.sensitive == NO_WRITE
+    if !earlier { observe_maple(mut scene, mut app, name, toggle) }
+    edit(mut scene, mut app, "value-0", "local-X")
+    leave_variable(mut scene, mut app, how)
+    maple_request(app, 2, true, name)
+    enabled_request(app, 2, !toggle)
+    if !toggle { argument_snapshot(app, 2, [""]) }
+    finish(mut scene, mut app, 2, .Saved)
+    check_maple_reopen(mut scene, mut app, true, name, "external-Y", toggle)
+}
+
+priv fn carried_layouts(fields: PlainFields, toggle: bool) {
+    for compact in [false, true] {
+        for earlier in [false, true] {
+            accept_maple(fields, toggle, earlier, compact, .Enter)
+            accept_maple(fields, toggle, earlier, compact, .Tab)
+            accept_maple(fields, toggle, earlier, compact, .Pointer)
+        }
+    }
+}
+
+test "Enable confirms a refused plain value before the next sibling edit in the same visit" {
+    carried_layouts(.Value, true)
+}
+
+test "an argument save confirms a refused plain value in the same visit" {
+    carried_layouts(.Value, false)
+}
+
+test "Enable confirms a refused rename without freezing the row" {
+    carried_layouts(.Name, true)
+}
+
+test "an argument save confirms a refused rename without freezing the row" {
+    carried_layouts(.Name, false)
+}
+
+test "Enable confirms a refused rename and value together" {
+    carried_layouts(.Both, true)
+}
+
+test "an argument save confirms a refused rename and value together" {
+    carried_layouts(.Both, false)
+}
+
+priv fn newer_maple_refusal(field: RefusedEdit, first: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    carry_maple(mut scene, mut app, .Value, true)
+    if first { finish(mut scene, mut app, 1, .Saved) }
+    match field {
+        .Name => submit_field(mut scene, mut app, "name-1", "LARCH"),
+        .Value => submit_field(mut scene, mut app, "value-1", "later-Y"),
+        .Flag => set_maple_flag(mut scene, mut app, 1),
+    }
+    if !first {
+        assert app.sent.len() == 2 && waiting_save(app)
+        finish(mut scene, mut app, 1, .Saved)
+    }
+    assert app.sent.len() == 3
+    enabled_request(app, 2, false)
+    finish(mut scene, mut app, 2, .Failed("Latest save refused."))
+    observe_maple(mut scene, mut app, "MAPLE", true)
+    assert !id_of(app, "variable-error").is_none()
+    let name = if field == .Name { "LARCH" } else { "MAPLE" }
+    let value = if field == .Value { "later-Y" } else { "external-Y" }
+    focus(mut scene, mut app, "value-1")
+    assert speaks(scene, app, "name-1", name)
+    assert app.screen.variable_sensitive(1) == (field == .Flag)
+    assert speaks(scene, app, "value-1", value) == (field != .Flag)
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 3, true, name, value)
+    enabled_request(app, 3, false)
+    finish(mut scene, mut app, 3, .Saved)
+    assert id_of(app, "variable-error").is_none() == (field != .Flag)
+    check_maple_reopen(mut scene, mut app, true, name, value, true)
+}
+
+priv fn check_newer_refusal(field: RefusedEdit) {
+    for compact in [false, true] {
+        for first in [false, true] { newer_maple_refusal(field, first, compact) }
+    }
+}
+
+test "a carried value can succeed without confirming a later refused name" {
+    check_newer_refusal(.Name)
+}
+
+test "a carried value can succeed without confirming a later refused value" {
+    check_newer_refusal(.Value)
+}
+
+test "a carried value can succeed without confirming a later refused Sensitive change" {
+    check_newer_refusal(.Flag)
+}
+
+priv fn edit_during_acceptance(how: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    carry_maple(mut scene, mut app, .Value, true)
+    edit(mut scene, mut app, "value-1", "typing-Y")
+    finish(mut scene, mut app, 1, .Saved)
+    observe_maple(mut scene, mut app, "MAPLE", true)
+    assert scene.focused() == id_of(app, "value-1") && speaks(scene, app, "value-1", "typing-Y")
+    assert app.sent.len() == 2 && id_of(app, "variable-error").is_none()
+    leave_variable(mut scene, mut app, how)
+    maple_request(app, 2, true, "MAPLE", "typing-Y", "original-X")
+    enabled_request(app, 2, false)
+}
+
+test "a carried success keeps the active edit and saves it only when the user leaves the field" {
+    edit_during_acceptance(.Enter)
+    edit_during_acceptance(.Tab)
+    edit_during_acceptance(.Pointer)
+}
+
+priv fn retyped_value(first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    carry_maple(mut scene, mut app, .Value, true)
+    if first { finish(mut scene, mut app, 1, .Failed("Retry needed.")) }
+    else { submit_field(mut scene, mut app, "value-1", "temporary") }
+    edit(mut scene, mut app, "value-1", "temporary")
+    submit_field(mut scene, mut app, "value-1", "manual-Y")
+    if !first { finish(mut scene, mut app, 1, .Saved) }
+    maple_request(app, 2, true, "MAPLE", "manual-Y", "original-X")
+    finish(mut scene, mut app, 2, .Failed("Retry refused."))
+    if !first { finish(mut scene, mut app, 1, .Saved) }
+    observe_maple(mut scene, mut app, "MAPLE", true)
+    assert !id_of(app, "variable-error").is_none()
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 3, true, "MAPLE", "manual-Y")
+    enabled_request(app, 3, false)
+}
+
+test "an older success cannot clear a refused value that the user typed again" {
+    retyped_value(true)
+    retyped_value(false)
+}
+
+test "two refused renames keep the value confirmed with Enable" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    carry_maple(mut scene, mut app, .Value, true)
+    submit_field(mut scene, mut app, "name-1", "LARCH")
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 1, .Saved)
+    maple_request(app, 2, true, "LARCH", "manual-Y", "original-X")
+    submit_field(mut scene, mut app, "name-1", "ELM")
+    assert app.sent.len() == 3
+    finish(mut scene, mut app, 2, .Failed("Earlier name refused."))
+    maple_request(app, 3, true, "ELM", "manual-Y", "original-X")
+    finish(mut scene, mut app, 3, .Failed("Latest name refused."))
+    finish(mut scene, mut app, 1, .Saved)
+    observe_maple(mut scene, mut app, "MAPLE", true)
+    assert !id_of(app, "variable-error").is_none()
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 4, true, "ELM")
+    enabled_request(app, 4, false)
+}
+
+test "a successful Sensitive save seals a refused plain value and leaves only a stored reference" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, .Value, true)
+    set_maple_flag(mut scene, mut app, 1)
+    finish(mut scene, mut app, 1, .Saved)
+    assert id_of(app, "variable-error").is_none() && speaks(scene, app, "value-1", "Stored")
+    assert !speaks(scene, app, "value-1", "manual-Y") && speaks(scene, app, "sensitive-1", "dimmed")
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } && config.variables.len() == 2 &&
+        config.variables[0].value == .Some("local-X") && config.variables[1].name == "MAPLE" &&
+        config.variables[1].sensitive && config.variables[1].redacted && config.variables[1].value is .None
+}
+
+test "accepting a retry of an empty Sensitive change lets a later plain update through" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([maple_server(true, "")])
+    providers(mut scene, mut app)
+    set_maple_flag(mut scene, mut app, 1)
+    finish(mut scene, mut app, 0, .Failed("Flag refused."))
+    submit_field(mut scene, mut app, "name-1", "LARCH")
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables[1].name == "LARCH" && config.variables[1].sensitive && config.variables[1].value == .Some("")
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.screen.variable_sensitive(1) && id_of(app, "variable-error").is_none()
+    let next = maple_server(true, "external-Y")
+    next.agent.lists.variables[1].name = "LARCH"
+    app.screen.observe([next])
+    redraw(mut scene, mut app)
+    assert !app.screen.variable_sensitive(1)
+    submit_field(mut scene, mut app, "value-0", "local-X")
+    maple_request(app, 2, true, "LARCH")
+}

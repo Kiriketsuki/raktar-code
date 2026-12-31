@@ -1,0 +1,90 @@
+namespace raktar_ui_settings
+
+priv struct Scroll {
+    nav: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    page: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    dialog: raktar_ui_base.ScrollMetrics = raktar_ui_base.ScrollMetrics {},
+    request: Option<raktar_ui_base.ScrollRequest> = .None,
+}
+
+pub fn Settings.scroll_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>) -> Option<ui.Input> {
+    if s.scroll.request is .Some(request) {
+        s.scroll.request = .None
+        if request.area.is_none() {
+            let i = focus_index(s.focus.stops, scene.focused())?
+            let area = list_area(s.focus.stops[i].area)
+            let key = raktar_ui_base.ScrollRequest { area, step: request.step }
+            return key.input(scene)
+        }
+        return request.input(scene)
+    }
+    s.alerts.selection.scroll_input(scene)
+}
+
+priv fn Settings.resize(mut s: Settings, compact: bool) -> bool {
+    if s.compact == compact { return false }
+    s.compact = compact
+    s.revision += 1
+    if !compact {
+        s.modal.search_overlay = false
+    } else if !s.modal.query.is_empty() {
+        s.modal.search_overlay = true
+        s.request_focus("search")
+    }
+    true
+}
+
+priv fn fit_page<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let compact = scene.vp().w < raktar_view.SETTINGS_COMPACT_WIDTH.to_f32()
+    // Send the blur while the wide form and its field callback still exist.
+    if compact && !s.compact && !s.modal.query.is_empty() && s.form.editing is .Some(field) &&
+        scene.focused() == control_id(s, root, field_key(field)) && !scene.focused().is_none() {
+        s.request_focus("search")
+        return false
+    }
+    s.resize(compact)
+}
+
+pub fn Settings.sync_scroll<Msg>(mut s: Settings, mut scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let changed = fit_page(mut s, scene, root)
+    if sync_mask_pointer(mut s, mut scene, root) { changed = true }
+    if s.recording() && s.focus.requested.is_empty() && !scene.focused().is_none() &&
+        scene.focused() == control_id(s, root, "search") {
+        s.binding = BindingDraft {}
+        s.revision += 1
+        changed = true
+    }
+    if finish_relabel(mut s, scene, root) { changed = true }
+    if s.question.action is .Restore(before) && !s.question.busy && before != s.preferences {
+        dismiss_question(mut s)
+        changed = true
+    }
+    if changed || s.rows.preferences != s.preferences || s.rows.clock != s.system_clock ||
+        s.rows.appearance != s.system_appearance || s.rows.now != s.now {
+        refresh_rows(mut s)
+        changed = true
+    }
+    let banner = s.alerts.selection.sync_scroll(mut scene, notice_area(root), s.alerts.queue)
+    if s.modal.open {
+        if s.pointer.down && press_moved(s, scene, root) { s.pointer.moved = true }
+        let nav = raktar_ui_base.measure_scroll(scene, list_area(nav_area(root)))
+        let page = raktar_ui_base.measure_scroll(scene, list_area(page_area(root)))
+        let scrolled = nav.offset != s.scroll.nav.offset || page.offset != s.scroll.page.offset
+        if s.pointer.down && !s.pointer.outside && s.pointer.control.is_none() && scrolled {
+            s.pointer.moved = true
+        }
+        changed = changed || nav != s.scroll.nav || page != s.scroll.page
+        s.scroll.nav = nav
+        s.scroll.page = page
+    }
+    if s.confirming() {
+        let dialog = raktar_ui_base.measure_scroll(scene, list_area(dialog_id(root)))
+        if s.pointer.down && !s.pointer.outside && s.pointer.control.is_none() && dialog.offset != s.scroll.dialog.offset {
+            s.pointer.moved = true
+        }
+        changed = changed || dialog != s.scroll.dialog
+        s.scroll.dialog = dialog
+    }
+    if changed { scene.invalidate() }
+    changed || banner
+}

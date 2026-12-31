@@ -1,0 +1,262 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum RenameProbe { Form, Sibling, Argument }
+
+@derive(Copy)
+priv struct RenameCase {
+    path: ReturnPath,
+    stored: bool,
+    first: bool,
+    after: bool,
+}
+
+priv fn orchard() -> Server {
+    let local = server()
+    local.agent.lists.variables = [
+        .{ name: "PEAR", sensitive: false, value: "old-a" },
+        .{ name: "PLUM", sensitive: false, value: "old-b" },
+    ]
+    local
+}
+
+priv fn orchard_update(stored: bool, first: bool) -> Server {
+    let local = orchard()
+    let fig = raktar_view.VariableField { name: "FIG", redacted: stored, sensitive: stored,
+        value: if stored { "" } else { "server-fig" } }
+    if first {
+        let original = local.agent.lists.variables
+        local.agent.lists.variables = [move fig, original[0].clone(), original[1].clone()]
+    } else { local.agent.lists.variables.push(move fig) }
+    local
+}
+
+priv fn pending_rename(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, name: str = "FIG") {
+    app.screen.observe([orchard(), server("second")])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "name-0", name)
+    assert app.sent.len() == 1 && provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2 && config.variables[0].name == "FIG" &&
+        config.variables[0].value == .Some("old-a") && config.variables[1].name == "PLUM"
+}
+
+priv fn observe_fig(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, stored: bool, first: bool) {
+    app.screen.observe([orchard_update(stored, first), server("second")])
+    redraw(mut scene, mut app)
+}
+
+priv fn visit_orchard(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, sample: RenameCase) {
+    pending_rename(mut scene, mut app)
+    if !sample.after { observe_fig(mut scene, mut app, sample.stored, sample.first) }
+    revisit(mut scene, mut app, sample.path)
+    if sample.after { observe_fig(mut scene, mut app, sample.stored, sample.first) }
+}
+
+priv fn orchard_row(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, name: str) -> u64 {
+    let found: Option<u64> = .None
+    for i in 0..3 {
+        if id_of(app, "value-$i").is_none() { break }
+        focus(mut scene, mut app, "value-$i")
+        if speaks(scene, app, "name-$i", name) {
+            assert found is .None
+            found = .Some(i)
+        }
+    }
+    assert found is .Some(_)
+    found.unwrap_or(0)
+}
+
+priv fn check_fig_form(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, stored: bool, plain: str = "server-fig") {
+    let at = orchard_row(mut scene, mut app, "FIG")
+    focus(mut scene, mut app, "value-$at")
+    assert app.screen.variable_sensitive(at) == stored && !speaks(scene, app, "value-$at", "old-a")
+    if stored {
+        assert speaks(scene, app, "value-$at", "Stored")
+        assert speaks(scene, app, "sensitive-$at", "dimmed")
+    } else { assert speaks(scene, app, "value-$at", plain) }
+}
+
+priv fn check_fig_request(app: Fixture, at: u64, stored: bool, plum: str, plain: str = "server-fig",
+    pear: str = "", sibling: str = "PLUM") {
+    assert app.sent.len() == at + 1
+    let command = provider_config(app, at)
+    assert command.environment_id == "local"
+    let .SaveProviderConfig { config } = command.body else {
+        assert false
+        return
+    }
+    let fig_found = false
+    let plum_found = false
+    let pear_found = false
+    for row in config.variables {
+        if row.name == "FIG" {
+            assert !fig_found && row.sensitive == stored && row.redacted == stored
+            if stored { assert row.value is .None }
+            else { assert row.value == .Some(plain.clone()) }
+            fig_found = true
+        } else if row.name == sibling {
+            assert !plum_found && !row.sensitive && !row.redacted && row.value == .Some(plum.clone())
+            plum_found = true
+        } else {
+            assert !pear_found && row.name == "PEAR" && !row.sensitive && !row.redacted
+            assert row.value == .Some(pear.clone())
+            pear_found = true
+        }
+    }
+    assert fig_found && plum_found && pear_found == !pear.is_empty()
+}
+
+priv fn check_fig_after_reopen(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, stored: bool, plum: str,
+    pear: str = "", sibling: str = "PLUM") {
+    revisit(mut scene, mut app, .Window)
+    check_fig_form(mut scene, mut app, stored)
+    let next = app.sent.len()
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    check_fig_request(app, next, stored, plum, "server-fig", pear, sibling)
+}
+
+priv fn probe_rename(sample: RenameCase, probe: RenameProbe, refuse: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture(true)
+    visit_orchard(mut scene, mut app, sample)
+    if probe == .Form {
+        check_fig_form(mut scene, mut app, sample.stored)
+        return
+    }
+    let next = app.sent.len()
+    if probe == .Sibling {
+        let i = orchard_row(mut scene, mut app, "PLUM")
+        edit(mut scene, mut app, "value-$i", "chosen")
+        press(mut scene, mut app, if sample.after { .Enter } else { .Tab })
+    } else {
+        focus(mut scene, mut app, "add-argument")
+        press(mut scene, mut app, .Enter)
+    }
+    assert app.sent.len() == next && waiting_save(app)
+    if refuse { finish(mut scene, mut app, 0, .Failed("Rename refused.")) }
+    else { finish(mut scene, mut app, 0, .Saved) }
+    if probe == .Argument { argument_snapshot(app, next, [""]) }
+    let plum = if probe == .Sibling { "chosen" } else { "old-b" }
+    let pear = if refuse { "old-a" } else { "" }
+    check_fig_request(app, next, sample.stored, plum, "server-fig", pear)
+    finish(mut scene, mut app, next, .Saved)
+    check_fig_after_reopen(mut scene, mut app, sample.stored, plum, pear)
+}
+
+priv fn rename_orders(path: ReturnPath, stored: bool, probe: RenameProbe, first: bool = false) {
+    for after in [false, true] {
+        let sample = RenameCase { path, stored, first, after }
+        probe_rename(sample, probe, false)
+        if probe != .Form { probe_rename(sample, probe, true) }
+    }
+}
+
+test "after a page change the form shows the newer stored reference listed after a pending rename" {
+    rename_orders(.Page, true, .Form)
+}
+
+test "after a page change a sibling edit keeps the newer stored reference listed after a pending rename" {
+    rename_orders(.Page, true, .Sibling)
+}
+
+test "after a page change a new argument keeps the newer stored reference listed after a pending rename" {
+    rename_orders(.Page, true, .Argument)
+}
+
+test "a stored reference listed before a pending rename survives a page change and both save types" {
+    rename_orders(.Page, true, .Form, true)
+    rename_orders(.Page, true, .Sibling, true)
+    rename_orders(.Page, true, .Argument, true)
+}
+
+test "after a page change the form shows the newer plain value listed after a pending rename" {
+    rename_orders(.Page, false, .Form)
+}
+
+test "after a page change a sibling edit keeps the newer plain value listed after a pending rename" {
+    rename_orders(.Page, false, .Sibling)
+}
+
+test "after a page change a new argument keeps the newer plain value listed after a pending rename" {
+    rename_orders(.Page, false, .Argument)
+}
+
+test "a plain value listed before a pending rename survives a page change and both save types" {
+    rename_orders(.Page, false, .Form, true)
+    rename_orders(.Page, false, .Sibling, true)
+    rename_orders(.Page, false, .Argument, true)
+}
+
+test "after reopening Settings the form shows the newer stored reference listed after a pending rename" {
+    rename_orders(.Window, true, .Form)
+}
+
+test "after reopening Settings a sibling edit keeps the newer stored reference listed after a pending rename" {
+    rename_orders(.Window, true, .Sibling)
+}
+
+test "after reopening Settings a new argument keeps the newer stored reference listed after a pending rename" {
+    rename_orders(.Window, true, .Argument)
+}
+
+test "a stored reference listed before a pending rename survives reopening Settings and both save types" {
+    rename_orders(.Window, true, .Form, true)
+    rename_orders(.Window, true, .Sibling, true)
+    rename_orders(.Window, true, .Argument, true)
+}
+
+test "after reopening Settings the form shows the newer plain value listed after a pending rename" {
+    rename_orders(.Window, false, .Form)
+}
+
+test "after reopening Settings a sibling edit keeps the newer plain value listed after a pending rename" {
+    rename_orders(.Window, false, .Sibling)
+}
+
+test "after reopening Settings a new argument keeps the newer plain value listed after a pending rename" {
+    rename_orders(.Window, false, .Argument)
+}
+
+test "a plain value listed before a pending rename survives reopening Settings and both save types" {
+    rename_orders(.Window, false, .Form, true)
+    rename_orders(.Window, false, .Sibling, true)
+    rename_orders(.Window, false, .Argument, true)
+}
+
+test "after an environment switch the form shows the newer stored reference listed after a pending rename" {
+    rename_orders(.Environment, true, .Form)
+}
+
+test "after an environment switch a sibling edit keeps the newer stored reference listed after a pending rename" {
+    rename_orders(.Environment, true, .Sibling)
+}
+
+test "after an environment switch a new argument keeps the newer stored reference listed after a pending rename" {
+    rename_orders(.Environment, true, .Argument)
+}
+
+test "a stored reference listed before a pending rename survives an environment switch and both save types" {
+    rename_orders(.Environment, true, .Form, true)
+    rename_orders(.Environment, true, .Sibling, true)
+    rename_orders(.Environment, true, .Argument, true)
+}
+
+test "after an environment switch the form shows the newer plain value listed after a pending rename" {
+    rename_orders(.Environment, false, .Form)
+}
+
+test "after an environment switch a sibling edit keeps the newer plain value listed after a pending rename" {
+    rename_orders(.Environment, false, .Sibling)
+}
+
+test "after an environment switch a new argument keeps the newer plain value listed after a pending rename" {
+    rename_orders(.Environment, false, .Argument)
+}
+
+test "a plain value listed before a pending rename survives an environment switch and both save types" {
+    rename_orders(.Environment, false, .Form, true)
+    rename_orders(.Environment, false, .Sibling, true)
+    rename_orders(.Environment, false, .Argument, true)
+}

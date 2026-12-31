@@ -1,0 +1,112 @@
+namespace raktar_ui_settings
+
+// A request records the row order and the fields the user submitted. An observation can update other rows first.
+priv struct SentRows {
+    ticket: u64 = NO_WRITE,
+    ids: Vec<u64> = [],
+    removed: Vec<u64> = [],
+    edited: Vec<u64> = [],
+    append_from: Option<u64> = .None,
+}
+
+priv fn submitted_index(ids: Vec<u64>, id: u64) -> Option<u64> {
+    for i in 0..ids.len() {
+        if ids[i] == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn row_is_current(rows: Vec<RowVersion>, retired: Vec<u64>, id: u64, revision: u64) -> bool {
+    if retired.contains(id) { return false }
+    let .Some(i) = row_at(rows, id) else { return true }
+    rows[i].confirmed_rev <= revision
+}
+
+@derive(Copy)
+priv struct RowSource {
+    row: RowVersion,
+    index: u64,
+    submitted: bool = false,
+}
+
+// The confirmed order wins when the server added or moved rows. New arguments always append in form order.
+priv fn resolved_rows(current: Vec<RowVersion>, retired: Vec<u64>, sent: SentRows,
+    sent_rev: u64) -> Vec<RowSource> {
+    let result: Vec<RowSource> = []
+    for i in 0..current.len() {
+        let row = current[i]
+        if row.confirmed_rev <= sent_rev {
+            if sent.removed.contains(row.id) { continue }
+            if submitted_index(sent.ids, row.id) is .Some(index) {
+                if sent.append_from is .Some(start) && index >= start { continue }
+                row.accepted_seq = sent.ticket
+                if sent.edited.contains(row.id) { row.edited_seq = sent.ticket }
+                result.push(RowSource { row, index, submitted: true })
+                continue
+            }
+        }
+        result.push(RowSource { row, index: i })
+    }
+    for i in 0..sent.ids.len() {
+        let id = sent.ids[i]
+        if retired.contains(id) { continue }
+        if row_at(current, id) is .Some(j) {
+            if i < sent.append_from.unwrap_or(sent.ids.len()) || current[j].confirmed_rev > sent_rev { continue }
+        }
+        let row = RowVersion { id, confirmed_rev: sent_rev, accepted_seq: sent.ticket, edited_seq: sent.ticket }
+        result.push(RowSource { row, index: i, submitted: true })
+    }
+    result
+}
+
+priv fn apply_arguments(mut lists: raktar_view.ProviderLists, mut profile: ProfileRevision, save: ProviderSave) {
+    let source = resolved_rows(profile.arguments, profile.retired, save.arguments, save.sent_rev)
+    let rows: Vec<RowVersion> = []
+    let items: Vec<str> = []
+    for entry in source {
+        rows.push(entry.row)
+        if entry.submitted { items.push(save.lists.arguments[entry.index].clone()) }
+        else { items.push(lists.arguments[entry.index].clone()) }
+    }
+    profile.arguments = move rows
+    lists.arguments = move items
+}
+
+priv fn taken_name(source: Vec<RowSource>, current: Vec<raktar_view.VariableField>, name: str) -> bool {
+    for other in source {
+        if !other.submitted && current[other.index].name == name { return true }
+    }
+    false
+}
+
+priv fn submitted_variables(current: Vec<RowVersion>, sent: SentRows, revision: u64) -> Vec<RowVersion> {
+    let result: Vec<RowVersion> = []
+    for id in sent.ids {
+        let row = RowVersion { id, confirmed_rev: revision, accepted_seq: sent.ticket }
+        if row_at(current, id) is .Some(i) { row.edited_seq = current[i].edited_seq }
+        if sent.edited.contains(id) { row.edited_seq = sent.ticket }
+        result.push(row)
+    }
+    result
+}
+
+priv fn apply_variables(mut lists: raktar_view.ProviderLists, mut profile: ProfileRevision, save: ProviderSave) {
+    if profile.confirmed_rev == save.sent_rev {
+        profile.variables = submitted_variables(profile.variables, save.variables, save.sent_rev)
+        lists.variables = save.lists.variables.clone()
+        return
+    }
+    let source = resolved_rows(profile.variables, profile.retired, save.variables, save.sent_rev)
+    let rows: Vec<RowVersion> = []
+    let items: Vec<raktar_view.VariableField> = []
+    for entry in source {
+        let item = if entry.submitted { save.lists.variables[entry.index].clone() }
+            else { lists.variables[entry.index].clone() }
+        if entry.submitted && taken_name(source, lists.variables, item.name) { continue }
+        if named_row(items, item.name) is .Some(_) { continue }
+        rows.push(entry.row)
+        items.push(move item)
+    }
+    profile.variables = move rows
+    lists.variables = move items
+}

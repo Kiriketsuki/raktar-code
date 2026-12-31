@@ -1,0 +1,204 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum ValueStart { Plain, Masked, Stored }
+
+@derive(Copy, Eq)
+priv enum ValueStep { Type, Temporary, Erase(MaskedExit), Twice, Convert }
+
+@derive(Copy, Eq)
+priv enum LaterVisit { Current, Rename, Switch }
+
+@derive(Copy, Eq)
+priv enum FirstSave { Enable, Rename, Switch }
+
+priv fn value_start(start: ValueStart) -> Server {
+    let local = rename_rows()
+    if start != .Plain {
+        local.agent.lists.variables[0] = .{ name: "A", sensitive: true, redacted: start == .Stored }
+    }
+    local
+}
+
+priv fn begin_value_case(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, first: FirstSave, start: ValueStart) {
+    match first {
+        .Enable => activate(mut scene, mut app, "enabled"),
+        .Rename => submit_field(mut scene, mut app, "name-1", "D"),
+        .Switch => set_maple_flag(mut scene, mut app, 1),
+    }
+    assert app.sent.len() == 1 && app.screen.pending.len() == 1
+    let value = if start == .Plain { "alpha" } else { "" }
+    check_first_choice(app, 0, "A", value, start != .Plain, start == .Stored)
+    let .SaveProviderConfig { config } = provider_config(app, 0).body else {
+        assert false
+        return
+    }
+    let name = if first == .Rename { "D" } else { "B" }
+    assert config.variables.len() == 2 && config.variables[1].name == name
+    assert config.variables[1].sensitive == (first == .Switch) && !config.variables[1].redacted
+    assert config.variables[1].value == .Some("beta") && config.enabled == (first != .Enable)
+    if first != .Enable { revisit(mut scene, mut app, .Page) }
+}
+
+priv fn make_value_edit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, step: ValueStep) {
+    if (step == .Twice || step == .Convert) && !app.screen.variable_sensitive(0) {
+        set_maple_flag(mut scene, mut app, 0)
+    }
+    if step == .Twice { submit_field(mut scene, mut app, "value-0", "first-private") }
+    edit(mut scene, mut app, "value-0", "next-private")
+    if app.screen.variable_sensitive(0) { masked_first(scene, app) }
+    if step == .Convert {
+        press(mut scene, mut app, .Tab)
+        press(mut scene, mut app, .Space)
+        plain_first_field(scene, app, "next-private")
+    } else if step != .Temporary { press(mut scene, mut app, .Enter) }
+    if step == .Type { return }
+    edit(mut scene, mut app, "value-0", "")
+    if step is .Erase(how) { leave_masked_input(mut scene, mut app, how) }
+    else { press(mut scene, mut app, .Enter) }
+}
+
+priv fn later_value_visit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, visit: LaterVisit, start: ValueStart) {
+    if visit == .Current { return }
+    if app.screen.modal.open { close_waiting_form(mut scene, mut app, .Escape) }
+    back_to_local(mut scene, mut app, .Window)
+    assert app.screen.form.variables.len() == 2 && speaks(scene, app, "name-0", "A")
+    assert app.screen.variable_sensitive(0) == (start != .Plain)
+    assert speaks(scene, app, "value-0", "Stored") == (start == .Stored)
+    if start == .Stored {
+        assert !can_relabel(app.screen.form, 0) && speaks(scene, app, "name-0", "dimmed")
+        assert speaks(scene, app, "sensitive-0", "dimmed")
+        let key = if visit == .Switch { "sensitive-0" } else { "name-0" }
+        let id = id_of(app, key)
+        deliver(mut scene, mut app, .Activate { id })
+        assert !app.screen.form.changes.variables
+    } else if visit == .Rename { submit_field(mut scene, mut app, "name-0", "C") }
+    else { set_maple_flag(mut scene, mut app, 0) }
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.open && app.sent.len() == 3 && app.sent[2].intent == .CloseSettings
+}
+
+// This describes the choices made in each visit independently of the form and its save tickets.
+priv fn expected_value(start: ValueStart, step: ValueStep, visit: LaterVisit) -> raktar_view.VariableField {
+    let rename = visit == .Rename && start != .Stored
+    let change = visit == .Switch && start != .Stored
+    let masked = if change { start == .Plain } else { step == .Twice || (start != .Plain && step != .Convert) }
+    let keep = step == .Type && (start == .Plain || (!rename && !change))
+    raktar_view.VariableField {
+        name: if rename { "C" } else { "A" }, sensitive: masked,
+        value: if keep { "next-private" } else { "" }, redacted: start == .Stored && step == .Temporary,
+    }
+}
+
+priv fn check_value_pair(app: Fixture, at: u64, expected: raktar_view.VariableField, first: FirstSave,
+    saved: bool, later: bool) {
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    let enabled = first != .Enable || !saved
+    assert config.variables.len() == 2 && config.enabled == (enabled != later)
+    let stored = expected.redacted || (later && expected.sensitive && !expected.value.is_empty())
+    check_first_choice(app, at, expected.name, expected.value, expected.sensitive, stored)
+    let other = config.variables[1]
+    let name = if first == .Rename && saved { "D" } else { "B" }
+    let masked = first == .Switch && saved
+    assert other.name == name && other.redacted == masked && other.sensitive == masked
+    if masked { assert other.value is .None }
+    else { assert other.value == .Some("beta") }
+}
+
+priv fn check_value_form(scene: ui.Scene<SettingsEvent>, app: Fixture, expected: raktar_view.VariableField,
+    first: FirstSave, saved: bool) {
+    let form = app.screen.form
+    assert form.variables.len() == 2 && form.lists.variables.len() == 2 && id_of(app, "name-2").is_none()
+    let item = form.lists.variables[0]
+    let stored = expected.redacted || (expected.sensitive && !expected.value.is_empty())
+    assert item.name == expected.name && item.sensitive == expected.sensitive && item.redacted == stored
+    assert speaks(scene, app, "name-0", expected.name) && speaks(scene, app, "value-0", "Stored") == stored
+    assert can_relabel(form, 0) != stored && speaks(scene, app, "sensitive-0", "dimmed") == stored
+    if item.sensitive { masked_first(scene, app) }
+    if stored { assert item.value.is_empty() && !display_field(app.screen, .Value(0)).value.is_empty() }
+    else { assert item.value == expected.value && display_field(app.screen, .Value(0)).value == expected.value }
+    let other = form.lists.variables[1]
+    let name = if first == .Rename && saved { "D" } else { "B" }
+    let masked = first == .Switch && saved
+    assert other.name == name && speaks(scene, app, "name-1", name)
+    assert other.sensitive == masked && other.redacted == masked && speaks(scene, app, "value-1", "Stored") == masked
+    let value = if masked { "" } else { "beta" }
+    assert other.value == value && speaks(scene, app, "value-1", "beta") != masked
+}
+
+priv fn run_value_case(start: ValueStart, step: ValueStep, visit: LaterVisit, first: FirstSave, saved: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, value_start(start))
+    let id = app.screen.form.variables[0].id
+    begin_value_case(mut scene, mut app, first, start)
+    make_value_edit(mut scene, mut app, step)
+    later_value_visit(mut scene, mut app, visit, start)
+    let at = app.sent.len()
+    assert app.screen.pending.len() == 1
+    for i in 1..at { assert app.sent[i].intent == .CloseSettings }
+    resolve_first_choice(mut scene, mut app, 0, saved)
+    let expected = expected_value(start, step, visit)
+    let unchanged = step == .Temporary && (start == .Stored || (start == .Masked && visit == .Current))
+    if unchanged { assert app.sent.len() == at }
+    else {
+        assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+        check_value_pair(app, at, expected, first, saved, false)
+        finish(mut scene, mut app, at, .Saved)
+    }
+    if !app.screen.modal.open { back_to_local(mut scene, mut app, .Window) }
+    assert app.screen.pending.is_empty() && app.screen.form.variables[0].id == id
+    check_value_form(scene, app, expected, first, saved)
+    let later = next_enable(mut scene, mut app)
+    check_value_pair(app, later, expected, first, saved, true)
+    finish(mut scene, mut app, later, .Saved)
+    assert app.screen.pending.is_empty() && app.screen.notices().is_empty()
+}
+
+priv fn value_cases(step: ValueStep) {
+    let starts: Vec<ValueStart> = [.Plain, .Masked, .Stored]
+    let visits: Vec<LaterVisit> = [.Current, .Rename, .Switch]
+    let requests: Vec<FirstSave> = [.Enable, .Rename, .Switch]
+    for start in starts {
+        for visit in visits {
+            for first in requests {
+                for saved in [true, false] { run_value_case(start, step, visit, first, saved) }
+            }
+        }
+    }
+}
+
+test "a committed value keeps its own visibility across visits and earlier replies" {
+    value_cases(.Type)
+}
+
+test "temporary typing and erasure protect untouched stored references through every earlier reply" {
+    value_cases(.Temporary)
+}
+
+test "Enter clears a committed value across visits and earlier replies" {
+    value_cases(.Erase(.Enter))
+}
+
+test "Tab clears a committed value across visits and earlier replies" {
+    value_cases(.Erase(.Tab))
+}
+
+test "pointer blur clears a committed value across visits and earlier replies" {
+    value_cases(.Erase(.Pointer))
+}
+
+test "Escape clears a committed value across visits and earlier replies" {
+    value_cases(.Erase(.Escape))
+}
+
+test "clearing the second masked value leaves neither value in the next request" {
+    value_cases(.Twice)
+}
+
+test "a clear after a plain conversion follows a later rename or switch" {
+    value_cases(.Convert)
+}

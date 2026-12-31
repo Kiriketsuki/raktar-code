@@ -1,0 +1,108 @@
+namespace raktar_ui_settings
+
+test "a pending plain edit and a new redacted sibling both reach the next full save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.variables = [.{ name: "SECOND", value: "old", sensitive: false }]
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", "edited")
+    press(mut scene, mut app, .Enter)
+    app.screen.observe([variable_pair()])
+    redraw(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    check_reference(app, 1, "edited")
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    activate(mut scene, mut app, "add-argument")
+    check_reference(app, 2, "edited")
+}
+
+test "accepting one argument after a sibling arrives confirms both in launch order" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["old"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "arg-0", "edited")
+    press(mut scene, mut app, .Enter)
+    local.agent.lists.arguments.push("sibling")
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "providers")
+    activate(mut scene, mut app, "enabled")
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.arguments == ["edited", "sibling"]
+}
+
+test "inserting a preceding argument moves the active edit with its original row" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["old"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "arg-0", "edited")
+    local.agent.lists.arguments = ["before", "old"]
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert scene.focused() == id_of(app, "arg-1")
+    press(mut scene, mut app, .Enter)
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.arguments == ["before", "edited"]
+}
+
+test "changing the first variable moves a later edit without exposing either stored value" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-1", "edited")
+    let next = variable_pair()
+    next.agent.lists.variables[0].name = "THIRD"
+    app.screen.observe([next])
+    redraw(mut scene, mut app)
+    assert scene.focused() == id_of(app, "value-0")
+    press(mut scene, mut app, .Enter)
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2 && config.variables[0].name == "SECOND" &&
+        config.variables[0].value == .Some("edited") && config.variables[1].name == "THIRD" &&
+        config.variables[1].redacted && config.variables[1].value is .None
+}
+
+test "a newer profile wins a direct conflict with the same argument and variable" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = variable_pair()
+    local.agent.lists.arguments = ["old"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "arg-0", "submitted")
+    press(mut scene, mut app, .Enter)
+    edit(mut scene, mut app, "value-1", "submitted")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    local.agent.lists.arguments = ["current"]
+    local.agent.lists.variables[1].value = "current"
+    app.screen.observe([local])
+    finish(mut scene, mut app, 0, .Saved)
+    finish(mut scene, mut app, 1, .Saved)
+    focus(mut scene, mut app, "enabled")
+    activate(mut scene, mut app, "enabled")
+    check_reference(app, 2, "current")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } && config.arguments == ["current"]
+    assert speaks(scene, app, "arg-0", "current")
+    focus(mut scene, mut app, "value-1")
+    assert speaks(scene, app, "value-1", "current")
+}

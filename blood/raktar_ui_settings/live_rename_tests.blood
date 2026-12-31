@@ -1,0 +1,244 @@
+namespace raktar_ui_settings
+
+priv fn incoming_orchard(stored: bool, order: Vec<u64>) -> Server {
+    let next = orchard_update(stored, false)
+    let rows = next.agent.lists.variables
+    next.agent.lists.variables = [rows[order[0]].clone(), rows[order[1]].clone(), rows[order[2]].clone()]
+    next
+}
+
+priv fn type_rename(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, move next: Server, name: str = "FIG") {
+    app.screen.observe([orchard()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "name-0", name)
+    assert app.sent.is_empty() && scene.focused() == id_of(app, "name-0")
+    app.screen.observe([move next])
+    redraw(mut scene, mut app)
+    assert app.sent.is_empty() && !scene.focused().is_none()
+}
+
+priv fn check_orchard_form(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, stored: bool) {
+    check_fig_form(mut scene, mut app, stored)
+    let pear = orchard_row(mut scene, mut app, "PEAR")
+    let plum = orchard_row(mut scene, mut app, "PLUM")
+    focus(mut scene, mut app, "value-$pear")
+    assert !app.screen.variable_sensitive(pear) && speaks(scene, app, "value-$pear", "old-a")
+    focus(mut scene, mut app, "value-$plum")
+    assert !app.screen.variable_sensitive(plum) && speaks(scene, app, "value-$plum", "old-b")
+    assert id_of(app, "name-3").is_none() && app.sent.is_empty()
+}
+
+priv fn live_rename(order: Vec<u64>, stored: bool, key: ui.KeyIn, probe: RenameProbe, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    type_rename(mut scene, mut app, incoming_orchard(stored, order))
+    press(mut scene, mut app, key)
+    assert app.sent.is_empty() && !scene.focused().is_none()
+    if probe == .Form {
+        check_orchard_form(mut scene, mut app, stored)
+        return
+    }
+    if probe == .Sibling {
+        let plum = orchard_row(mut scene, mut app, "PLUM")
+        submit_field(mut scene, mut app, "value-$plum", "chosen")
+    } else {
+        focus(mut scene, mut app, "add-argument")
+        press(mut scene, mut app, .Enter)
+        argument_snapshot(app, 0, [""])
+    }
+    let value = if probe == .Sibling { "chosen" } else { "old-b" }
+    check_fig_request(app, 0, stored, value, "server-fig", "old-a")
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_after_reopen(mut scene, mut app, stored, value, "old-a")
+}
+
+priv fn orchard_orders() -> Vec<Vec<u64>> {
+    let pear = 0u64
+    let plum = 1u64
+    let fig = 2u64
+    [
+        [pear, plum, fig], [pear, fig, plum], [plum, pear, fig],
+        [plum, fig, pear], [fig, pear, plum], [fig, plum, pear],
+    ]
+}
+
+priv fn live_rename_orders(stored: bool, key: ui.KeyIn, probe: RenameProbe) {
+    for compact in [false, true] {
+        for order in orchard_orders() { live_rename(order, stored, key, probe, compact) }
+    }
+}
+
+test "Enter leaves the incoming stored FIG reference in the form during a rename" {
+    live_rename_orders(true, .Enter, .Form)
+}
+
+test "after Enter a PLUM edit keeps the incoming stored FIG reference across a rename and reopen" {
+    live_rename_orders(true, .Enter, .Sibling)
+}
+
+test "after Enter a new argument keeps the incoming stored FIG reference across a rename and reopen" {
+    live_rename_orders(true, .Enter, .Argument)
+}
+
+test "Enter leaves the incoming plain FIG value in the form during a rename" {
+    live_rename_orders(false, .Enter, .Form)
+}
+
+test "after Enter a PLUM edit keeps the incoming plain FIG value across a rename and reopen" {
+    live_rename_orders(false, .Enter, .Sibling)
+}
+
+test "after Enter a new argument keeps the incoming plain FIG value across a rename and reopen" {
+    live_rename_orders(false, .Enter, .Argument)
+}
+
+test "Tab leaves the incoming stored FIG reference in the form during a rename" {
+    live_rename_orders(true, .Tab, .Form)
+}
+
+test "after Tab a PLUM edit keeps the incoming stored FIG reference across a rename and reopen" {
+    live_rename_orders(true, .Tab, .Sibling)
+}
+
+test "after Tab a new argument keeps the incoming stored FIG reference across a rename and reopen" {
+    live_rename_orders(true, .Tab, .Argument)
+}
+
+test "Tab leaves the incoming plain FIG value in the form during a rename" {
+    live_rename_orders(false, .Tab, .Form)
+}
+
+test "after Tab a PLUM edit keeps the incoming plain FIG value across a rename and reopen" {
+    live_rename_orders(false, .Tab, .Sibling)
+}
+
+test "after Tab a new argument keeps the incoming plain FIG value across a rename and reopen" {
+    live_rename_orders(false, .Tab, .Argument)
+}
+
+test "a compact form keeps the stored target when Enter follows another server reorder" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    type_rename(mut scene, mut app, orchard_update(true, false))
+    assert scene.focused() == id_of(app, "value-0")
+    app.screen.observe([orchard_update(true, true)])
+    redraw(mut scene, mut app)
+    assert scene.focused() == id_of(app, "value-0")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.is_empty()
+    let plum = orchard_row(mut scene, mut app, "PLUM")
+    submit_field(mut scene, mut app, "value-$plum", "chosen")
+    check_fig_request(app, 0, true, "chosen", "server-fig", "old-a")
+}
+
+test "a compact form keeps a plain target when Add argument takes focus before submission" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    type_rename(mut scene, mut app, orchard_update(false, true))
+    assert scene.focused() == id_of(app, "name-0")
+    focus(mut scene, mut app, "add-argument")
+    assert app.sent.is_empty()
+    press(mut scene, mut app, .Enter)
+    argument_snapshot(app, 0, [""])
+    check_fig_request(app, 0, false, "old-b", "server-fig", "old-a")
+}
+
+test "an unrelated server change keeps the active rename on its original row" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = orchard()
+    local.agent.lists.variables[1].value = "fresh-plum"
+    type_rename(mut scene, mut app, move local)
+    assert scene.focused() == id_of(app, "name-0") && speaks(scene, app, "name-0", "FIG")
+    press(mut scene, mut app, .Tab)
+    check_fig_request(app, 0, false, "fresh-plum", "old-a")
+    finish(mut scene, mut app, 0, .Saved)
+    revisit(mut scene, mut app, .Page)
+    activate(mut scene, mut app, "enabled")
+    check_fig_request(app, 1, false, "fresh-plum", "old-a")
+}
+
+test "Unicode spaces around a typed name cannot unlock a stored value or discard a source update" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = orchard_update(true, false)
+    local.agent.lists.variables[0].value = "fresh-pear"
+    let pad = std.text.from_scalar(0x3000)
+    type_rename(mut scene, mut app, move local, "${pad}FIG$pad")
+    assert scene.focused() != id_of(app, "name-0") && speaks(scene, app, "name-0", "dimmed")
+    press(mut scene, mut app, .Enter)
+    check_fig_form(mut scene, mut app, true)
+    let plum = orchard_row(mut scene, mut app, "PLUM")
+    submit_field(mut scene, mut app, "value-$plum", "chosen")
+    check_fig_request(app, 0, true, "chosen", "server-fig", "fresh-pear")
+}
+
+test "a user can replace an incoming stored value once after the typed name matches it" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    type_rename(mut scene, mut app, orchard_update(true, true))
+    press(mut scene, mut app, .Tab)
+    let fig = orchard_row(mut scene, mut app, "FIG")
+    submit_field(mut scene, mut app, "value-$fig", SAMPLE)
+    assert app.sent.len() == 1 && provider_config(app, 0).body is .SaveProviderConfig { config } &&
+        config.variables[fig].name == "FIG" && config.variables[fig].sensitive &&
+        !config.variables[fig].redacted && config.variables[fig].value == .Some(SAMPLE)
+    assert !speaks(scene, app, "value-$fig", SAMPLE)
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_after_reopen(mut scene, mut app, true, "old-b", "old-a")
+}
+
+test "a later explicit edit to an incoming plain value survives a new change to the original row" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    type_rename(mut scene, mut app, orchard_update(false, true))
+    press(mut scene, mut app, .Enter)
+    let fig = orchard_row(mut scene, mut app, "FIG")
+    edit(mut scene, mut app, "value-$fig", "revised")
+    let next = orchard_update(false, false)
+    next.agent.lists.variables[0].value = "fresh-pear"
+    app.screen.observe([next])
+    redraw(mut scene, mut app)
+    assert scene.focused() == id_of(app, "value-$fig") && speaks(scene, app, "value-$fig", "revised")
+    press(mut scene, mut app, .Tab)
+    check_fig_request(app, 0, false, "old-b", "revised", "fresh-pear")
+}
+
+test "permission to rename a private source cannot send its replacement to a different plain variable" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = orchard()
+    local.agent.lists.variables[0] = .{ name: "PEAR", redacted: true, sensitive: true }
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "value-0", SAMPLE)
+    press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    assert app.sent.len() == 1 && scene.focused() == id_of(app, "name-0")
+    finish(mut scene, mut app, 0, .Saved)
+    edit(mut scene, mut app, "name-0", "FIG")
+    local.agent.lists.variables.push(.{ name: "FIG", sensitive: false, value: "server-fig" })
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1
+    check_fig_form(mut scene, mut app, false)
+    let pear = orchard_row(mut scene, mut app, "PEAR")
+    let plum = orchard_row(mut scene, mut app, "PLUM")
+    let fig = orchard_row(mut scene, mut app, "FIG")
+    submit_field(mut scene, mut app, "value-$plum", "chosen")
+    assert app.sent.len() == 2 && provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 3 && config.variables[pear].name == "PEAR" &&
+        config.variables[pear].redacted && config.variables[pear].value is .None &&
+        config.variables[fig].name == "FIG" && !config.variables[fig].sensitive &&
+        config.variables[fig].value == .Some("server-fig") && config.variables[plum].value == .Some("chosen")
+}

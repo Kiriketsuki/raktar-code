@@ -1,0 +1,108 @@
+namespace raktar_ui_settings
+
+priv fn reopened_reversal(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, path: ReturnPath, stored: bool) {
+    revisit(mut scene, mut app, path)
+    masked_first(scene, app)
+    assert speaks(scene, app, "value-0", "Stored") == stored && can_relabel(app.screen.form, 0) != stored
+    assert id_of(app, "variable-error").is_none()
+    let index = app.sent.len()
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    assert app.sent.len() == index + 1
+    let .SaveProviderConfig { config } = provider_config(app, index).body else {
+        assert false
+        return
+    }
+    let first = config.variables[0]
+    assert first.name == "FIRST" && first.sensitive && first.redacted == stored
+    if stored { assert first.value is .None }
+    else { assert first.value == .Some("") }
+}
+
+priv fn reverse_pending_plain(stored: bool, accepted: bool, saved: bool, path: ReturnPath) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    switch_first_plain(mut scene, mut app, stored, accepted)
+    if !accepted {
+        assert app.sent.len() == 1 && app.screen.form.changes.variables
+        finish(mut scene, mut app, 0, .Saved)
+    }
+    first_plain_request(app, 1, "first-private")
+    set_maple_flag(mut scene, mut app, 0)
+    masked_first(scene, app)
+    assert app.screen.form.changes.variables
+    if saved { finish(mut scene, mut app, 1, .Saved) }
+    else { finish(mut scene, mut app, 1, .Failed("Plain request refused.")) }
+    private_first_request(app, 2, "first-private")
+    assert app.sent[2].ticket > app.sent[1].ticket && !waiting_save(app)
+    masked_first(scene, app)
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.sent.len() == 3 && id_of(app, "variable-error").is_none()
+    if saved { assert app.screen.notices().is_empty() }
+    masked_first(scene, app)
+    reopened_reversal(mut scene, mut app, path, true)
+}
+
+priv fn reverse_pending_orders(saved: bool) {
+    for stored in [false, true] {
+        for accepted in [false, true] {
+            reverse_pending_plain(stored, accepted, saved, .Page)
+            reverse_pending_plain(stored, accepted, saved, .Window)
+        }
+    }
+}
+
+test "turning Sensitive on again restores the replacement after the pending plain save succeeds" {
+    reverse_pending_orders(true)
+}
+
+test "a refused plain save still releases the queued Sensitive reversal" {
+    reverse_pending_orders(false)
+}
+
+priv fn reverse_blocked_plain(text: str, how: LeaveVariable, twice: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = provider_fixture(mut scene, variable_pair())
+    submit_field(mut scene, mut app, "name-1", "9BAD")
+    edit(mut scene, mut app, "value-0", "first-private")
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == id_of(app, "sensitive-0") && app.screen.form.variables_blocked
+    press(mut scene, mut app, .Space)
+    plain_first_field(scene, app, "first-private")
+    if text != "first-private" { submit_field(mut scene, mut app, "value-0", text) }
+    set_maple_flag(mut scene, mut app, 0)
+    if twice {
+        set_maple_flag(mut scene, mut app, 0)
+        plain_first_field(scene, app, text)
+        set_maple_flag(mut scene, mut app, 0)
+    }
+    assert app.sent.is_empty() && !waiting_save(app)
+    masked_first(scene, app)
+    edit(mut scene, mut app, "name-1", "SECOND")
+    leave_variable(mut scene, mut app, how)
+    private_first_request(app, 0, text)
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.variables.len() == 2 &&
+        config.variables[1].name == "SECOND" && config.variables[1].value == .Some("old")
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 1 && !waiting_save(app) && app.screen.notices().is_empty()
+    reopened_reversal(mut scene, mut app, .Window, !text.is_empty())
+}
+
+priv fn reverse_blocked_orders(text: str) {
+    for twice in [false, true] {
+        reverse_blocked_plain(text, .Enter, twice)
+        reverse_blocked_plain(text, .Tab, twice)
+        reverse_blocked_plain(text, .Pointer, twice)
+    }
+}
+
+test "reversing a blocked plain switch keeps the replacement on the original stored row" {
+    reverse_blocked_orders("first-private")
+}
+
+test "reversing a blocked plain switch uses the latest explicit text including an empty value" {
+    reverse_blocked_orders("next-private")
+    reverse_blocked_orders("")
+}

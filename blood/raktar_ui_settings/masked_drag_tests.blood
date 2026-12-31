@@ -1,0 +1,62 @@
+namespace raktar_ui_settings
+
+priv fn wide_mask_stop(scene: ui.Scene<SettingsEvent>, app: Fixture, count: u64, fraction: f32) -> u64 {
+    let id = id_of(app, "value-0")
+    for field in scene.routing.displayed.fields {
+        if field.target.owner.key != id.bits { continue }
+        assert field.wide_field && field.line_w > field.text_rect.w * 2.0
+        let advance = field.line_w / count.to_f32()
+        let target = field.text_rect.w * fraction - field.slide_dx
+        let index = std.f32.floor(target / advance).to_u64()
+        assert index > 0 && index < count
+        return index
+    }
+    assert false
+    0
+}
+
+priv fn check_stopped_drag(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, first: u64, last: u64) {
+    let bullet = "•"
+    for _ in 0..4 {
+        assert scene.eph.selection is .Some(range) && range.field == id_of(app, "value-0") &&
+            range.anchor.to_u64() == first * bullet.len() && range.head.to_u64() == last * bullet.len()
+        redraw(mut scene, mut app)
+    }
+}
+
+priv fn wide_mask_drag(reverse: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let line = ""
+    for _ in 0..128 { line.push("abcd") }
+    let app = mask_fixture(mut scene, .Active, line)
+    let edge: ui.KeyIn = if reverse { .End } else { .Home }
+    press(mut scene, mut app, edge)
+    let first = if reverse { line.len() } else { 0u64 }
+    let (x, y) = mask_point(scene, app, first.to_f32())
+    deliver(mut scene, mut app, .Down { x, y })
+    let middle = wide_mask_stop(scene, app, line.len(), 0.5)
+    let (mid, _) = mask_point(scene, app, middle.to_f32())
+    deliver(mut scene, mut app, .Move { x: mid, y })
+    check_stopped_drag(mut scene, mut app, first, middle)
+    let last = wide_mask_stop(scene, app, line.len(), if reverse { 0.25 } else { 0.75 })
+    assert last != middle && (last < middle) == reverse
+    let (end, _) = mask_point(scene, app, last.to_f32())
+    deliver(mut scene, mut app, .Move { x: end, y })
+    check_stopped_drag(mut scene, mut app, first, last)
+    deliver(mut scene, mut app, .Up { x: end, y })
+    check_stopped_drag(mut scene, mut app, first, last)
+    let expected = if reverse { line[0..last].clone() } else { "" }
+    expected.push("z")
+    if !reverse { expected.push(line[last..line.len()]) }
+    press(mut scene, mut app, .Char { ch: 'z' })
+    submit_mask_edit(mut scene, mut app, expected)
+}
+
+test "a reverse drag on a wide mask stops at the measured position until the pointer moves again" {
+    wide_mask_drag(true)
+}
+
+test "a forward drag on a wide mask keeps its selection through redraws and follows the next move" {
+    wide_mask_drag(false)
+}

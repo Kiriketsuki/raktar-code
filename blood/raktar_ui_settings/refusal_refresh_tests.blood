@@ -1,0 +1,166 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv enum RefusedEdit { Flag, Name, Value }
+
+@derive(Copy, Eq)
+priv enum LeaveVariable { Enter, Tab, Pointer }
+
+priv fn maple_server(sibling: bool, value: str = "original-Y") -> Server {
+    let local = server()
+    if sibling { local.agent.lists.variables.push(.{ name: "BIRCH", sensitive: false, value: "original-X" }) }
+    local.agent.lists.variables.push(.{ name: "MAPLE", sensitive: false, value: value.clone() })
+    local
+}
+
+priv fn set_maple_flag(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, at: u64) {
+    focus(mut scene, mut app, "sensitive-$at")
+    press(mut scene, mut app, .Space)
+}
+
+priv fn refuse_maple(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, field: RefusedEdit, sibling: bool) {
+    app.screen.observe([maple_server(sibling)])
+    providers(mut scene, mut app)
+    let at = if sibling { 1u64 } else { 0u64 }
+    match field {
+        .Flag => set_maple_flag(mut scene, mut app, at),
+        .Name => submit_field(mut scene, mut app, "name-$at", "LARCH"),
+        .Value => submit_field(mut scene, mut app, "value-$at", "manual-Y"),
+    }
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Failed("Variable refused."))
+    let notices = app.screen.notices()
+    assert notices.len() == 1
+    dispatch(mut app, .Notice(.Dismiss(notices[0].id.clone())))
+    redraw(mut scene, mut app)
+    assert app.screen.notices().is_empty()
+    assert !id_of(app, "variable-error").is_none()
+    if field == .Flag {
+        assert app.screen.variable_sensitive(at) && !speaks(scene, app, "value-$at", "original-Y")
+    }
+}
+
+priv fn leave_variable(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, how: LeaveVariable) {
+    match how {
+        .Enter => press(mut scene, mut app, .Enter),
+        .Tab => press(mut scene, mut app, .Tab),
+        .Pointer => {
+            let id = id_of(app, "executable")
+            if raktar_ui_base.reveal_input(scene, viewport(page_area(root())), id) is .Some(wheel) {
+                deliver(mut scene, mut app, move wheel)
+            }
+            click(mut scene, mut app, "executable")
+            assert scene.focused() == id
+        },
+    }
+}
+
+priv fn enabled_request(app: Fixture, index: u64, enabled: bool) {
+    assert app.sent.len() > index && provider_config(app, index).body is .SaveProviderConfig { config } &&
+        config.enabled == enabled
+}
+
+priv fn maple_request(app: Fixture, index: u64, sibling: bool, name: str = "MAPLE", value: str = "external-Y",
+    birch_value: str = "local-X") {
+    assert app.sent.len() == index + 1
+    let .SaveProviderConfig { config } = provider_config(app, index).body else {
+        assert false
+        return
+    }
+    let birch = false
+    let maple = false
+    for row in config.variables {
+        assert !row.sensitive && !row.redacted
+        if row.name == "BIRCH" {
+            assert !birch && row.value == .Some(birch_value.clone())
+            birch = true
+        } else {
+            assert !maple && row.name == name && row.value == .Some(value.clone())
+            maple = true
+        }
+    }
+    assert maple && birch == sibling
+}
+
+priv fn check_maple_reopen(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, sibling: bool,
+    name: str = "MAPLE", value: str = "external-Y", enabled: bool = false) {
+    revisit(mut scene, mut app, .Window)
+    let index = app.sent.len()
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    maple_request(app, index, sibling, name, value)
+    enabled_request(app, index, enabled)
+}
+
+priv fn reverse_while_blocked(field: RefusedEdit, how: LeaveVariable, sibling: bool, compact: bool, earlier: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, field, sibling)
+    let at = if sibling { 1u64 } else { 0u64 }
+    let name = "name-$at"
+    submit_field(mut scene, mut app, name, "3bad")
+    assert app.sent.len() == 1 && speaks(scene, app, "invalid-$at", "name")
+    if field == .Flag { set_maple_flag(mut scene, mut app, at) }
+    if field == .Value { submit_field(mut scene, mut app, "value-$at", "original-Y") }
+    assert !app.screen.variable_sensitive(at)
+    if sibling { submit_field(mut scene, mut app, "value-0", "local-X") }
+    if !earlier { edit(mut scene, mut app, name, "MAPLE") }
+    app.screen.observe([maple_server(sibling, "external-Y")])
+    redraw(mut scene, mut app)
+    if earlier { edit(mut scene, mut app, name, "MAPLE") }
+    assert scene.focused() == id_of(app, name) && app.sent.len() == 1
+    leave_variable(mut scene, mut app, how)
+    if sibling {
+        maple_request(app, 1, true)
+        finish(mut scene, mut app, 1, .Saved)
+        assert id_of(app, "variable-error").is_none() && app.sent.len() == 2
+    } else { assert app.sent.len() == 1 }
+    check_maple_reopen(mut scene, mut app, sibling)
+}
+
+priv fn blocked_reversals(field: RefusedEdit, how: LeaveVariable) {
+    for sibling in [false, true] {
+        for compact in [false, true] {
+            for earlier in [false, true] { reverse_while_blocked(field, how, sibling, compact, earlier) }
+        }
+    }
+}
+
+test "Enter keeps a server update after the user reverses a refused Sensitive change while blocked" {
+    blocked_reversals(.Flag, .Enter)
+}
+
+test "Tab keeps a server update after the user reverses a refused Sensitive change while blocked" {
+    blocked_reversals(.Flag, .Tab)
+}
+
+test "A click keeps a server update after the user reverses a refused Sensitive change while blocked" {
+    blocked_reversals(.Flag, .Pointer)
+}
+
+test "Enter keeps a server update after the user reverses a refused rename while blocked" {
+    blocked_reversals(.Name, .Enter)
+}
+
+test "Tab keeps a server update after the user reverses a refused rename while blocked" {
+    blocked_reversals(.Name, .Tab)
+}
+
+test "A click keeps a server update after the user reverses a refused rename while blocked" {
+    blocked_reversals(.Name, .Pointer)
+}
+
+test "Enter keeps a server update after the user reverses a refused value change while blocked" {
+    blocked_reversals(.Value, .Enter)
+}
+
+test "Tab keeps a server update after the user reverses a refused value change while blocked" {
+    blocked_reversals(.Value, .Tab)
+}
+
+test "A click keeps a server update after the user reverses a refused value change while blocked" {
+    blocked_reversals(.Value, .Pointer)
+}

@@ -1,0 +1,241 @@
+namespace raktar_ui_settings
+
+priv fn surviving_row(scene: ui.Scene<SettingsEvent>, app: Fixture, name: str, value: str, refused: bool) {
+    assert app.screen.form.variables.len() == 1 && id_of(app, "name-1").is_none()
+    assert speaks(scene, app, "name-0", name) && speaks(scene, app, "value-0", value)
+    assert !app.screen.variable_sensitive(0) && display_field(app.screen, .Value(0)).value == value
+    assert !speaks(scene, app, "value-0", "first-private") && !speaks(scene, app, "name-0", "FIRST")
+    if refused {
+        assert speaks(scene, app, "variable-error", "Removal refused.")
+        assert !speaks(scene, app, "variable-error", "first-private")
+    } else { assert id_of(app, "variable-error").is_none() }
+}
+
+priv fn refuse_first_removal(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, name: str, text: str) {
+    check_remaining_variable(app, 1, "SECOND", "old")
+    finish(mut scene, mut app, 1, .Failed("Removal refused."))
+    surviving_row(scene, app, name, text, true)
+    dismiss_save_reason(mut scene, mut app, "Removal refused.")
+    surviving_row(scene, app, name, text, true)
+}
+
+priv fn restore_after_refusal(how: LeaveVariable, before: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    remove_pending_first(mut scene, mut app)
+    if !before { finish(mut scene, mut app, 0, .Saved) }
+    submit_field(mut scene, mut app, "name-0", "9BAD")
+    if before { finish(mut scene, mut app, 0, .Saved) }
+    assert app.screen.form.variables_blocked && speaks(scene, app, "invalid-0", "name")
+    surviving_row(scene, app, "9BAD", "old", false)
+    if before { assert app.sent.len() == 1 }
+    else { refuse_first_removal(mut scene, mut app, "9BAD", "old") }
+    edit(mut scene, mut app, "name-0", "SECOND")
+    leave_variable(mut scene, mut app, how)
+    if before { refuse_first_removal(mut scene, mut app, "SECOND", "old") }
+    assert !app.screen.form.variables_blocked && !waiting_save(app)
+    assert app.sent.len() == 2 && app.screen.notices().is_empty()
+    surviving_row(scene, app, "SECOND", "old", true)
+    correct_remaining_name(mut scene, mut app, how)
+    assert app.sent.len() == 2 && !waiting_save(app)
+    surviving_row(scene, app, "SECOND", "old", true)
+    submit_field(mut scene, mut app, "value-0", "retry")
+    check_remaining_variable(app, 2, "SECOND", "retry")
+    surviving_row(scene, app, "SECOND", "retry", true)
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.sent.len() == 3 && app.screen.notices().is_empty()
+    surviving_row(scene, app, "SECOND", "retry", false)
+    revisit(mut scene, mut app, .Window)
+    surviving_row(scene, app, "SECOND", "retry", false)
+}
+
+priv fn restore_refused_orders(how: LeaveVariable) {
+    for before in [false, true] {
+        restore_after_refusal(how, before, true)
+        restore_after_refusal(how, before, false)
+    }
+}
+
+test "Enter cannot retry a failed removal when the surviving name returns to its original text" {
+    restore_refused_orders(.Enter)
+}
+
+test "Tab cannot retry a failed removal when the surviving name returns to its original text" {
+    restore_refused_orders(.Tab)
+}
+
+test "a click cannot retry a failed removal when the surviving name returns to its original text" {
+    restore_refused_orders(.Pointer)
+}
+
+priv fn change_survivor(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, rename: bool, queued: bool) {
+    remove_pending_first(mut scene, mut app)
+    if queued { assert app.sent.len() == 1 && app.screen.form.changes.variables }
+    finish(mut scene, mut app, 0, .Saved)
+    if rename { submit_field(mut scene, mut app, "name-0", "LAST") }
+    else { submit_field(mut scene, mut app, "value-0", "new") }
+    if !queued { assert app.sent.len() == 2 }
+    assert app.sent.len() == 2 && waiting_save(app)
+    let name = if rename { "LAST" } else { "SECOND" }
+    let value = if rename { "old" } else { "new" }
+    surviving_row(scene, app, name, value, false)
+    let ticket = app.sent[1].ticket
+    assert app.screen.form.variable_ticket == ticket
+    refuse_first_removal(mut scene, mut app, name, value)
+    assert app.sent.len() == 3 && app.sent[2].ticket > ticket && !waiting_save(app)
+    check_remaining_variable(app, 2, name, value)
+}
+
+priv fn survivor_reply(rename: bool, saved: bool, queued: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    change_survivor(mut scene, mut app, rename, queued)
+    let name = if rename { "LAST" } else { "SECOND" }
+    let text = if rename { "old" } else { "new" }
+    if saved {
+        finish(mut scene, mut app, 2, .Saved)
+        surviving_row(scene, app, name, text, false)
+    } else {
+        finish(mut scene, mut app, 2, .Failed("Later edit refused."))
+        surviving_row(scene, app, name, text, true)
+        dismiss_save_reason(mut scene, mut app, "Later edit refused.")
+        surviving_row(scene, app, name, text, true)
+        if rename { submit_field(mut scene, mut app, "name-0", "SECOND") }
+        else { submit_field(mut scene, mut app, "value-0", "old") }
+        assert !speaks(scene, app, "variable-error", "Later edit refused.")
+        surviving_row(scene, app, "SECOND", "old", true)
+    }
+    assert app.sent.len() == 3 && app.screen.notices().is_empty()
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    if saved { check_remaining_variable(app, 3, name, text) }
+    else { check_reference(app, 3, "old") }
+    finish(mut scene, mut app, 3, .Saved)
+    if saved { surviving_row(scene, app, name, text, false) }
+    else { surviving_row(scene, app, "SECOND", "old", true) }
+    revisit(mut scene, mut app, .Window)
+    if saved { surviving_row(scene, app, name, text, false) }
+    else {
+        masked_first(scene, app)
+        assert id_of(app, "variable-error").is_none() && speaks(scene, app, "value-0", "Stored")
+        assert speaks(scene, app, "name-1", "SECOND") && speaks(scene, app, "value-1", "old")
+    }
+}
+
+priv fn survivor_orders(rename: bool, saved: bool) {
+    for queued in [false, true] {
+        survivor_reply(rename, saved, queued, false)
+        survivor_reply(rename, saved, queued, true)
+    }
+}
+
+test "a refused removal keeps its reason until a queued value save confirms the deletion" {
+    survivor_orders(false, true)
+}
+
+test "a refused removal keeps its reason until a queued rename confirms the deletion" {
+    survivor_orders(true, true)
+}
+
+test "reversing a second refused value cannot clear the earlier removal warning" {
+    survivor_orders(false, false)
+}
+
+test "reversing a second refused name cannot clear the earlier removal warning" {
+    survivor_orders(true, false)
+}
+
+priv fn overlapping_removal(earlier_saved: bool, later_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, variable_pair())
+    focus(mut scene, mut app, "remove-var-0")
+    press(mut scene, mut app, .Enter)
+    submit_field(mut scene, mut app, "value-0", "new")
+    assert app.sent.len() == 1 && waiting_save(app)
+    check_remaining_variable(app, 0, "SECOND", "old")
+    if earlier_saved { finish(mut scene, mut app, 0, .Saved) }
+    else {
+        finish(mut scene, mut app, 0, .Failed("Removal refused."))
+        dismiss_save_reason(mut scene, mut app, "Removal refused.")
+    }
+    check_remaining_variable(app, 1, "SECOND", "new")
+    if later_first { finish(mut scene, mut app, 0, .Saved) }
+    if !earlier_saved { finish(mut scene, mut app, 1, .Saved) }
+    else {
+        finish(mut scene, mut app, 1, .Failed("Value refused."))
+        dismiss_save_reason(mut scene, mut app, "Value refused.")
+    }
+    assert app.sent.len() == 2 && id_of(app, "name-1").is_none()
+    assert speaks(scene, app, "name-0", "SECOND") && speaks(scene, app, "value-0", "new")
+    if earlier_saved {
+        assert speaks(scene, app, "variable-error", "Value refused.")
+        submit_field(mut scene, mut app, "value-0", "old")
+    }
+    assert app.sent.len() == 2 && id_of(app, "variable-error").is_none()
+    revisit(mut scene, mut app, .Window)
+    let text = if earlier_saved { "old" } else { "new" }
+    surviving_row(scene, app, "SECOND", text, false)
+}
+
+test "only the accepted fields lose their warnings when two direct saves include the removal" {
+    for earlier_saved in [false, true] {
+        overlapping_removal(earlier_saved, false)
+        overlapping_removal(earlier_saved, true)
+    }
+}
+
+test "confirming a removal clears its warning before a later rename reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    remove_pending_first(mut scene, mut app)
+    finish(mut scene, mut app, 0, .Saved)
+    refuse_first_removal(mut scene, mut app, "SECOND", "old")
+    submit_field(mut scene, mut app, "value-0", "retry")
+    check_remaining_variable(app, 2, "SECOND", "retry")
+    submit_field(mut scene, mut app, "name-0", "LAST")
+    assert app.sent.len() == 3 && waiting_save(app)
+    surviving_row(scene, app, "LAST", "retry", true)
+    finish(mut scene, mut app, 2, .Saved)
+    check_remaining_variable(app, 3, "LAST", "retry")
+    surviving_row(scene, app, "LAST", "retry", false)
+    finish(mut scene, mut app, 3, .Failed("Rename refused."))
+    dismiss_save_reason(mut scene, mut app, "Rename refused.")
+    assert !speaks(scene, app, "variable-error", "Removal refused.")
+    submit_field(mut scene, mut app, "name-0", "SECOND")
+    assert app.sent.len() == 4
+    surviving_row(scene, app, "SECOND", "retry", false)
+}
+
+test "a refused removal cannot hide a new removal waiting on another name" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = variable_pair()
+    local.agent.lists.variables.push(.{ name: "THIRD", sensitive: false, value: "last" })
+    app.screen.observe([local])
+    providers(mut scene, mut app)
+    focus(mut scene, mut app, "remove-var-0")
+    assert scene.control(id_of(app, "remove-var-0")) is .Some(_)
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 0, .Failed("Removal refused."))
+    dismiss_save_reason(mut scene, mut app, "Removal refused.")
+    submit_field(mut scene, mut app, "name-0", "9BAD")
+    focus(mut scene, mut app, "remove-var-1")
+    assert scene.control(id_of(app, "remove-var-1")) is .Some(_)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && app.screen.form.variables_blocked
+    surviving_row(scene, app, "9BAD", "old", true)
+    submit_field(mut scene, mut app, "name-0", "SECOND")
+    assert app.sent.len() == 2
+    check_remaining_variable(app, 1, "SECOND", "old")
+    finish(mut scene, mut app, 1, .Saved)
+    surviving_row(scene, app, "SECOND", "old", false)
+}

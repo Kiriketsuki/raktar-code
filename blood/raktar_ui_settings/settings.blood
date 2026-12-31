@@ -1,0 +1,196 @@
+namespace raktar_ui_settings
+
+pub const WINDOW_STRIP: f32 = 40.0
+
+pub struct SettingsInput {
+    pub servers: Vec<Server> = [],
+    pub preferences: raktar_view.Preferences = raktar_view.Preferences {},
+    pub platform: raktar_view.Platform,
+    pub remote: bool = false,
+    pub system_appearance: raktar_view.Appearance = .Light,
+    pub system_clock: raktar_view.ClockFormat = .TwelveHour,
+    pub now: i64 = 0,
+}
+
+pub struct Request {
+    pub ticket: u64,
+    pub intent: raktar_view.ViewIntent,
+}
+
+pub enum Outcome { Saved, Failed(str), NoLongerRejected }
+
+pub enum SettingsEvent {
+    Press { key: str, revision: u64 },
+    Change { key: str, revision: u64, change: ui.FieldChange },
+    Blur { key: str, revision: u64 },
+    Capture(str),
+    Tab(bool),
+    Escape,
+    Close,
+    Submit,
+    Sidebar,
+    Find,
+    Scroll(raktar_ui_base.ScrollRequest),
+    Notice(raktar_ui_base.NoticeEvent),
+    Ignore,
+}
+
+priv enum PendingKind {
+    Device(raktar_view.Appearance),
+    Provider(ProviderSave),
+    Binding(BindingSave),
+    Check(ProviderCheck),
+    Reset(u64),
+}
+
+priv struct Pending {
+    ticket: u64,
+    target: str,
+    visit: u64,
+    kind: PendingKind,
+    masked_rows: Vec<u64> = [],
+    closing: ClosingChanges = ClosingChanges {},
+}
+
+pub struct Settings {
+    pub modal: raktar_view.SettingsModal = raktar_view.SettingsModal.new(),
+    pub preferences: raktar_view.Preferences,
+    pub platform: raktar_view.Platform,
+    pub system_appearance: raktar_view.Appearance,
+    pub system_clock: raktar_view.ClockFormat,
+    pub now: i64,
+    priv remote: bool,
+    priv servers: Vec<Server> = [],
+    priv profiles: Vec<ProfileRevision> = [],
+    priv next: u64 = 0,
+    priv closed_through: u64 = 0,
+    priv next_row: u64 = 0,
+    priv revision: u64 = 1,
+    priv visit: u64 = 1,
+    priv theme: ThemeWrites = ThemeWrites {},
+    priv pending: Vec<Pending> = [],
+    priv search: ui.TextField = ui.TextField {},
+    priv composing: ui.Id = ui.Id.none(),
+    priv masked_preedit: Option<ui.Input> = .None,
+    priv compact: bool = false,
+    priv choosing: bool = false,
+    priv sidebar: bool = false,
+    priv binding: BindingDraft = BindingDraft {},
+    priv form: ProviderForm = ProviderForm {},
+    priv question: Question = Question {},
+    priv alerts: Alerts = Alerts {},
+    priv focus: Focus = Focus {},
+    priv pointer: Pointer = Pointer {},
+    priv scroll: Scroll = Scroll {},
+    priv rows: Rendered = Rendered {},
+}
+
+pub fn Settings.new(input: SettingsInput, opener: ui.Id, fallback: ui.Id) -> Settings {
+    let s = Settings {
+        preferences: input.preferences, platform: input.platform, remote: input.remote,
+        system_appearance: input.system_appearance, system_clock: input.system_clock, now: input.now,
+        focus: Focus { opener, fallback },
+    }
+    s.observe(input.servers)
+    s
+}
+
+pub fn Settings.open(mut s: Settings, opener: ui.Id, fallback: ui.Id, provider: Option<str> = .None) {
+    s.modal = match provider {
+        .Some(id) => raktar_view.SettingsModal.providers(id),
+        .None => raktar_view.SettingsModal.new(),
+    }
+    s.question = Question {}
+    s.focus = Focus { opener, fallback }
+    s.search = ui.TextField {}
+    s.scroll = Scroll {}
+    s.pointer = Pointer {}
+    s.sidebar = false
+    new_visit(mut s)
+    refresh_rows(mut s)
+}
+
+pub fn Settings.blocks_background(s: Settings) -> bool { s.modal.open || s.confirming() }
+
+pub fn Settings.palette(s: Settings) -> raktar_ui_base.Palette {
+    raktar_ui_base.palette(s.preferences, s.system_appearance)
+}
+
+pub fn Settings.slot(s: Settings) -> Option<raktar_view.SettingsPage> {
+    if !s.remote || !s.modal.open || s.modal.search_overlay { return .None }
+    if s.modal.page is .Environments | .Access { return .Some(s.modal.page) }
+    .None
+}
+
+pub fn Settings.take_sidebar_toggle(mut s: Settings) -> bool {
+    let pending = s.sidebar
+    s.sidebar = false
+    pending
+}
+
+priv fn new_visit(mut s: Settings) {
+    leave_provider(mut s)
+    s.visit += 1
+    s.revision += 1
+    s.composing = ui.Id.none()
+    s.masked_preedit = .None
+    s.binding = BindingDraft {}
+    s.form = ProviderForm {}
+    s.choosing = false
+    s.scroll.page = raktar_ui_base.ScrollMetrics {}
+    if s.modal.open && s.modal.page == .Providers { load_agent(mut s) }
+}
+
+priv fn issue_request(mut s: Settings, mut out: Vec<Request>, target: str,
+    move kind: PendingKind, move intent: raktar_view.ViewIntent) {
+    s.next += 1
+    s.pending.push(Pending { ticket: s.next, target: target.clone(), visit: s.visit, kind: move kind })
+    out.push(Request { ticket: s.next, intent: move intent })
+}
+
+priv fn close_modal(mut s: Settings, mut out: Vec<Request>) {
+    if !s.modal.open || s.confirming() { return }
+    save_field(mut s, mut out)
+    s.closed_through = s.next
+    s.modal = s.modal.close()
+    new_visit(mut s)
+    s.focus.returning = true
+    s.search = ui.TextField {}
+    out.push(Request { ticket: 0, intent: .CloseSettings })
+}
+
+priv fn take_at<T>(mut rows: Vec<T>, index: u64) -> Option<T> {
+    try {
+        let row = rows.remove(index)?
+        .Some(move row)
+    } catch { std.NotFound {} => .None }
+}
+
+priv fn Settings.take_pending(mut s: Settings, ticket: u64) -> Option<Pending> {
+    for i in 0..s.pending.len() {
+        if s.pending[i].ticket != ticket { continue }
+        return take_at(mut s.pending, i)
+    }
+    .None
+}
+
+pub fn Settings.complete(mut s: Settings, ticket: u64, move result: Outcome) -> Vec<Request> {
+    let out: Vec<Request> = []
+    let .Some(call) = s.take_pending(ticket) else { return out }
+    if !current_provider_call(s, call) { return out }
+    defer refresh_rows(mut s)
+    s.revision += 1
+    match call.kind {
+        .Device(mode) => theme_reply(mut s, ticket, mode, result),
+        .Reset(generation) => reset_reply(mut s, call.target, ticket, generation, result),
+        .Binding(save) => binding_reply(mut s, call.target, save, result),
+        .Provider(save) => {
+            provider_reply(mut s, mut out, call, save, result)
+        },
+        .Check(_) => {
+            if result is .Failed(reason) { show_error(mut s, reason) }
+            else if index_of(s, call.target) is .Some(i) { s.servers[i].agent.checked_at = .Some(s.now) }
+        },
+    }
+    out
+}

@@ -1,0 +1,210 @@
+namespace raktar_ui_settings
+
+test "a companion save sets the rollback mode without replacing a newer theme draft" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "look")
+    click(mut scene, mut app, "dark")
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "time-24")
+    click(mut scene, mut app, "look")
+    click(mut scene, mut app, "light")
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Failed("Earlier refusal."))
+    assert app.screen.preferences.appearance == .Light
+    finish(mut scene, mut app, 2, .Failed("Latest refusal."))
+    assert app.screen.preferences.appearance == .Dark && app.screen.preferences.clock == .TwentyFourHour
+}
+
+priv fn check_saved_theme(refuse_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "look")
+    click(mut scene, mut app, "dark")
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "time-24")
+    assert app.sent[1].intent is .Persist(.Preferences(p)) && p.appearance == .Dark
+    if refuse_first { finish(mut scene, mut app, 0, .Failed("Old refusal.")) }
+    finish(mut scene, mut app, 1, .Saved)
+    if !refuse_first { finish(mut scene, mut app, 0, .Failed("Old refusal.")) }
+    assert app.screen.preferences.appearance == .Dark
+    assert app.screen.preferences.clock == .TwentyFourHour
+    click(mut scene, mut app, "time-12")
+    assert app.sent[2].intent is .Persist(.Preferences(p)) && p.appearance == .Dark
+}
+
+test "an accepted clock write confirms the theme before the theme write fails" {
+    check_saved_theme(false)
+}
+
+test "an accepted clock write restores its theme after the theme write fails" {
+    check_saved_theme(true)
+}
+
+test "language starts in English and System default still resolves to English" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    assert app.screen.preferences.language == .English
+    assert speaks(scene, app, "english", "English")
+    assert speaks(scene, app, "language-system", "English")
+    click(mut scene, mut app, "english")
+    assert app.sent.is_empty()
+    click(mut scene, mut app, "language-system")
+    assert app.sent.len() == 1
+    assert app.sent[0].intent is .Persist(.Preferences(p)) && p.language == .System
+    finish(mut scene, mut app, 0, .Failed("Device write failed."))
+    assert app.screen.preferences.language == .System && app.screen.notices().is_empty()
+}
+
+test "the system clock label follows Linux observations without a device write" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.system_clock = .TwentyFourHour
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "clock-system", "24 hour")
+    app.screen.system_clock = .TwelveHour
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "clock-system", "12 hour")
+    assert app.sent.is_empty() && app.screen.preferences.clock == .System
+}
+
+test "clock changes save immediately and a failed write keeps the window value" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "time-12")
+    assert app.sent[0].intent is .Persist(.Preferences(p)) && p.clock == .TwelveHour
+    click(mut scene, mut app, "time-24")
+    assert app.sent[1].intent is .Persist(.Preferences(p)) && p.clock == .TwentyFourHour
+    finish(mut scene, mut app, 1, .Failed("Disk full."))
+    assert app.screen.preferences.clock == .TwentyFourHour && app.screen.notices().is_empty()
+    click(mut scene, mut app, "clock-system")
+    assert app.sent[2].intent is .Persist(.Preferences(p)) && p.clock == .System
+}
+
+test "appearance follows the system and uses a typed device preference for each mode" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "look")
+    assert app.screen.preferences.appearance == .System
+    app.screen.system_appearance = .Dark
+    redraw(mut scene, mut app)
+    assert app.screen.palette().canvas == raktar_ui_base.dark().canvas
+    click(mut scene, mut app, "light")
+    assert app.screen.palette().canvas == raktar_ui_base.light().canvas
+    click(mut scene, mut app, "dark")
+    click(mut scene, mut app, "system")
+    assert app.sent.len() == 3
+    assert app.sent[0].intent is .Persist(.Preferences(p)) && p.appearance == .Light
+    assert app.sent[1].intent is .Persist(.Preferences(p)) && p.appearance == .Dark
+    assert app.sent[2].intent is .Persist(.Preferences(p)) && p.appearance == .System
+}
+
+test "theme failure restores the old mode without undoing later clock changes" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "look")
+    click(mut scene, mut app, "dark")
+    click(mut scene, mut app, "basic")
+    click(mut scene, mut app, "time-24")
+    finish(mut scene, mut app, 0, .Failed("No space."))
+    assert app.screen.preferences.appearance == .System && app.screen.preferences.clock == .TwentyFourHour
+    assert app.screen.notices().len() == 1
+    assert app.screen.notices()[0].message.contains("theme")
+    assert app.screen.announcements().len() == 1 && app.screen.announcements().is_empty()
+}
+
+test "an old theme failure cannot undo a newer saved choice" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "look")
+    click(mut scene, mut app, "dark")
+    click(mut scene, mut app, "light")
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Failed("Old failure."))
+    assert app.screen.preferences.appearance == .Light
+}
+
+test "all three send shortcuts stay on the device" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([])
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "composer")
+    assert app.screen.preferences.shortcut == .Enter
+    assert speaks(scene, app, "multiline", "Ctrl")
+    click(mut scene, mut app, "multiline")
+    assert app.sent[0].intent is .Persist(.Preferences(p)) && p.shortcut == .Multiline
+    click(mut scene, mut app, "always")
+    assert app.sent[1].intent is .Persist(.Preferences(p)) && p.shortcut == .Always
+    finish(mut scene, mut app, 1, .Failed("No space."))
+    assert app.screen.preferences.shortcut == .Always && app.screen.notices().is_empty()
+    click(mut scene, mut app, "enter")
+    assert app.sent[2].intent is .Persist(.Preferences(p)) && p.shortcut == .Enter
+}
+
+test "Restore lists only changed device settings and gives Cancel initial focus" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    redraw(mut scene, mut app)
+    assert scene.rect_of(id_of(app, "restore")) is .None
+    click(mut scene, mut app, "time-24")
+    click(mut scene, mut app, "restore")
+    assert app.screen.confirming() && scene.focused() == id_of(app, "cancel")
+    assert speaks(scene, app, "detail", "Clock format")
+    assert !speaks(scene, app, "detail", "Appearance")
+    assert scene.control(id_of(app, "close")) is .None
+    press(mut scene, mut app, .Tab, ui.Mods { shift: true })
+    assert scene.focused() == id_of(app, "confirm")
+    press(mut scene, mut app, .Escape)
+    assert scene.focused() == id_of(app, "restore") && app.sent.len() == 1
+    assert app.screen.preferences.clock == .TwentyFourHour
+}
+
+test "Restore confirms once and leaves focus on a surviving control" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    app.screen.preferences = .{ language: .System, appearance: .Light, clock: .TwelveHour, shortcut: .Always }
+    redraw(mut scene, mut app)
+    focus(mut scene, mut app, "restore")
+    press(mut scene, mut app, .Enter)
+    assert speaks(scene, app, "detail", "Send shortcut") && speaks(scene, app, "detail", "Appearance")
+    let old = id_of(app, "confirm")
+    activate(mut scene, mut app, "confirm")
+    deliver(mut scene, mut app, .Activate { id: old })
+    assert app.sent.len() == 1 && app.sent[0].intent == .Persist(.ResetPreferences)
+    assert app.screen.preferences == raktar_view.Preferences {}
+    assert !app.screen.confirming() && scene.control(scene.focused()) is .Some(_)
+}
+
+test "a stale restore confirmation cannot apply to a new set of preferences" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.preferences.clock = .TwelveHour
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "restore")
+    let (x, y) = center(scene, id_of(app, "confirm"))
+    deliver(mut scene, mut app, .Down { x, y })
+    app.screen.preferences.appearance = .Dark
+    redraw(mut scene, mut app)
+    deliver(mut scene, mut app, .Up { x, y })
+    assert app.sent.is_empty() && app.screen.preferences.appearance == .Dark
+}

@@ -1,0 +1,338 @@
+namespace raktar_ui_settings
+
+priv fn confirmed_form(server: Server, profile: ProfileRevision) -> ProviderForm {
+    let agent = server.agent
+    let form = ProviderForm { target: server_id(server), generation: profile.since, enabled: agent.enabled,
+        name: agent.display_name.clone(), executable: agent.executable.clone(), lists: agent.lists.clone() }
+    for row in profile.arguments { form.arguments.push(RowDraft { id: row.id, stored: true }) }
+    for i in 0..profile.variables.len() {
+        form.variables.push(RowDraft { id: profile.variables[i].id, stored: true,
+            reference: agent.lists.variables[i].redacted })
+    }
+    form
+}
+
+priv fn load_agent(mut s: Settings) {
+    let .Some(i) = selected_server(s) else { return }
+    if connected(s.servers[i]) { s.form = confirmed_form(s.servers[i], s.profiles[i]) }
+}
+
+// A close can precede the reply. Keep only the last committed change per field until that reply.
+priv struct ClosingChanges {
+    visit: u64 = NO_WRITE,
+    enabled: Option<bool> = .None,
+    name: Option<str> = .None,
+    path: Option<str> = .None,
+    arguments: Vec<ClosingArgument> = [],
+    variables: Vec<ClosingVariable> = [],
+    removed: Vec<u64> = [],
+}
+
+priv struct ClosingArgument {
+    id: u64,
+    text: str,
+    edited: bool,
+    appended: bool,
+}
+
+priv struct ClosingVariable {
+    id: u64,
+    added: bool,
+    label: str,
+    sensitive: bool,
+    name: bool,
+    flag: bool,
+    value_edit: ValueEdit,
+    source: ValueSource,
+}
+
+priv fn supersede_removal(mut changes: ClosingChanges, id: u64) {
+    if submitted_index(changes.removed, id) is .Some(at) { let _ = take_at(mut changes.removed, at) }
+}
+
+priv fn keep_argument(mut changes: ClosingChanges, move edit: ClosingArgument) {
+    if edit.edited { supersede_removal(mut changes, edit.id) }
+    for i in 0..changes.arguments.len() {
+        if changes.arguments[i].id != edit.id { continue }
+        if edit.edited { changes.arguments[i] = move edit }
+        return
+    }
+    changes.arguments.push(move edit)
+}
+
+// A clear can follow a later name or switch. Private text cannot move to a different name or become plain.
+priv fn combine_variable(mut next: ClosingVariable, earlier: ClosingVariable) {
+    if pins_name(next.value_edit, next.source) { return }
+    if earlier.name && !next.name {
+        next.name = true
+        next.label = earlier.label.clone()
+    }
+    if earlier.flag && !next.flag {
+        next.flag = true
+        next.sensitive = earlier.sensitive
+    }
+    if next.value_edit != .Untouched || earlier.value_edit is .Untouched { return }
+    if earlier.value_edit is .ExplicitValue(_) && earlier.source != .Plain &&
+        (next.label != earlier.label || next.sensitive != earlier.sensitive) { return }
+    next.value_edit = earlier.value_edit.clone()
+    next.source = earlier.source
+}
+
+priv fn keep_variable(mut changes: ClosingChanges, form: ProviderForm, i: u64) {
+    let row = form.variables[i]
+    let item = form.lists.variables[i]
+    let next = ClosingVariable {
+        id: row.id, added: !row.stored, label: item.name.clone(), sensitive: item.sensitive,
+        name: row.name_changed, flag: row.sensitivity_changed, value_edit: row.value_edit.clone(), source: row.source,
+    }
+    supersede_removal(mut changes, row.id)
+    for j in 0..changes.variables.len() {
+        let earlier = changes.variables[j]
+        let repeated = next.added && earlier.added && next.label == earlier.label
+        if earlier.id != row.id && !repeated { continue }
+        combine_variable(mut next, earlier)
+        changes.variables[j] = move next
+        return
+    }
+    changes.variables.push(move next)
+}
+
+priv fn keep_changes(mut changes: ClosingChanges, form: ProviderForm, parts: Changes, visit: u64) {
+    changes.visit = visit
+    if parts.enabled { changes.enabled = .Some(form.enabled) }
+    if parts.name { changes.name = .Some(form.name.clone()) }
+    if parts.path { changes.path = .Some(form.executable.clone()) }
+    if parts.arguments {
+        let first = first_addition(form.arguments)
+        for i in 0..form.arguments.len() {
+            let row = form.arguments[i]
+            if !row.dirty && i < first { continue }
+            keep_argument(mut changes, ClosingArgument {
+                id: row.id, text: form.lists.arguments[i].clone(), edited: row.dirty, appended: i >= first,
+            })
+        }
+        for id in form.removed_arguments {
+            if !changes.removed.contains(id) { changes.removed.push(id) }
+        }
+    }
+    if !parts.variables { return }
+    for i in 0..form.variables.len() {
+        if form.variables[i].dirty { keep_variable(mut changes, form, i) }
+    }
+    for id in form.removed_variables {
+        for i in 0..changes.variables.len() {
+            if changes.variables[i].id == id {
+                let _ = take_at(mut changes.variables, i)
+                break
+            }
+        }
+        if !changes.removed.contains(id) { changes.removed.push(id) }
+    }
+}
+
+// An external change supersedes only the fields it changed after the visit ended.
+priv fn refresh_closed_variables(mut changes: ClosingChanges, profile: ProfileRevision, rows: Vec<RowVersion>,
+    old: Vec<raktar_view.VariableField>, incoming: Vec<raktar_view.VariableField>) {
+    for edit in mut changes.variables {
+        let .Some(i) = row_at(rows, edit.id) else { continue }
+        if rows[i].confirmed_rev != profile.confirmed_rev { continue }
+        let .Some(j) = row_at(profile.variables, edit.id) else { continue }
+        let switched = old[j].sensitive != incoming[i].sensitive
+        if switched { edit.flag = false }
+        let changed = old[j].value != incoming[i].value || old[j].redacted != incoming[i].redacted
+        if changed || (switched && pins_name(edit.value_edit, edit.source)) {
+            edit.value_edit = .Untouched
+            edit.source = .Plain
+        }
+    }
+}
+
+priv fn leave_provider(mut s: Settings) {
+    if s.form.changes == (Changes {}) { return }
+    let .Some(i) = index_of(s, s.form.target) else { return }
+    if s.profiles[i].since != s.form.generation || !can_save_provider(s.servers[i]) { return }
+    let .Some(at) = active_save(s, i) else { return }
+    let parts = form_changes(s)
+    if parts == (Changes {}) { return }
+    keep_changes(mut s.pending[at].closing, s.form, parts, s.visit)
+}
+
+priv fn discard_unavailable(mut s: Settings) {
+    let report = false
+    if s.form.changes != (Changes {}) {
+        if index_of(s, s.form.target) is .Some(i) {
+            report = s.form.generation != s.profiles[i].since || !can_save_provider(s.servers[i])
+        } else { report = true }
+    }
+    let at: u64 = 0
+    while at < s.pending.len() {
+        let call = s.pending[at]
+        if !current_provider_call(s, call) {
+            if call.closing.visit != NO_WRITE { report = true }
+            if take_at(mut s.pending, at) is .None { break }
+            continue
+        }
+        if call.closing.visit != NO_WRITE && index_of(s, call.target) is .Some(i) && !can_save_provider(s.servers[i]) {
+            s.pending[at].closing = ClosingChanges {}
+            report = true
+        }
+        at += 1
+    }
+    if report { show_error(mut s, "This connection can no longer change the local agent.") }
+}
+
+priv fn close_removals(mut form: ProviderForm, changes: ClosingChanges) {
+    for id in changes.removed {
+        if draft_index(form.arguments, id) is .Some(i) {
+            let _ = take_at(mut form.arguments, i)
+            let _ = take_at(mut form.lists.arguments, i)
+            form.removed_arguments.push(id)
+            form.changes.arguments = true
+        }
+        if draft_index(form.variables, id) is .Some(i) {
+            let _ = take_at(mut form.variables, i)
+            let _ = take_at(mut form.lists.variables, i)
+            form.removed_variables.push(id)
+            form.changes.variables = true
+        }
+    }
+}
+
+// Reserve names together so a swap never collides with a name that another row vacates.
+priv fn close_variable_names(mut form: ProviderForm, changes: ClosingChanges) {
+    if changes.variables.is_empty() { return }
+    let names: Vec<str> = []
+    let held: Vec<str> = []
+    for i in 0..form.variables.len() {
+        let stored = form.lists.variables[i]
+        let name = stored.name.clone()
+        for edit in changes.variables {
+            if edit.id != form.variables[i].id || (!edit.name && !pins_name(edit.value_edit, edit.source)) { continue }
+            if !stored.redacted || replaces_stored(edit.value_edit, edit.source) { name = edit.label.clone() }
+            break
+        }
+        if name == stored.name || names.contains(name) {
+            name = stored.name.clone()
+            held.push(name.clone())
+        }
+        names.push(move name)
+    }
+    // A competing server row can prevent an entire chain from moving.
+    let at: u64 = 0
+    while at < held.len() {
+        for i in 0..names.len() {
+            let original = form.lists.variables[i].name
+            if names[i] == original || names[i] != held[at] { continue }
+            names[i] = original.clone()
+            held.push(original.clone())
+        }
+        at += 1
+    }
+    for i in 0..names.len() { form.lists.variables[i].name = names[i].clone() }
+}
+
+priv fn close_variable(mut form: ProviderForm, edit: ClosingVariable, profile: ProfileRevision, mut next_row: u64) {
+    if !edit.name && edit.value_edit is .Untouched && !edit.flag { return }
+    let row = RowDraft { id: edit.id, dirty: true, name_changed: edit.name,
+        value_edit: edit.value_edit.clone(), source: edit.source, sensitivity_changed: edit.flag }
+    let at = draft_index(form.variables, edit.id)
+    let item = raktar_view.VariableField { name: edit.label.clone(), sensitive: edit.sensitive }
+    if edit.added && at is .None && named_row(form.lists.variables, item.name) is .Some(other) {
+        let .Some(j) = row_at(profile.variables, form.variables[other].id) else { return }
+        join_addition(mut row, profile.variables[j])
+        if row.id != form.variables[other].id || !row.dirty { return }
+        at = .Some(other)
+    }
+    if at is .Some(i) {
+        let stored = form.lists.variables[i]
+        if stored.redacted && !replaces_stored(edit.value_edit, edit.source) {
+            // A name typed before the stored mark arrived can only create a new, empty row.
+            if edit.name && named_row(form.lists.variables, item.name) is .None {
+                next_row += 1
+                form.variables.push(RowDraft { id: next_row, dirty: true, name_changed: true })
+                form.lists.variables.push(.{ name: item.name.clone() })
+                form.changes.variables = true
+            }
+            return
+        }
+        if !edit.name && !pins_name(edit.value_edit, edit.source) { item.name = stored.name.clone() }
+        if edit.value_edit is .Untouched {
+            item.value = stored.value.clone()
+            item.redacted = stored.redacted
+        }
+        if !edit.flag && !replaces_stored(edit.value_edit, edit.source) { item.sensitive = stored.sensitive }
+    }
+    if named_row(form.lists.variables, item.name) is .Some(other) {
+        if at != .Some(other) { return }
+    }
+    apply_value_edit(edit.value_edit, mut item)
+    if at is .Some(i) {
+        form.variables[i] = move row
+        form.lists.variables[i] = move item
+    } else {
+        form.variables.push(move row)
+        form.lists.variables.push(move item)
+    }
+    form.changes.variables = true
+}
+
+// Once a missing addition is restored, later echoes must follow it in launch order.
+priv fn close_arguments(mut form: ProviderForm, changes: ClosingChanges, profile: ProfileRevision) {
+    let missing = false
+    for edit in changes.arguments {
+        let id = edit.id
+        if changes.removed.contains(id) || profile.retired.contains(id) { continue }
+        if draft_index(form.arguments, id) is .Some(i) {
+            if edit.edited {
+                form.lists.arguments[i] = edit.text.clone()
+                form.arguments[i].dirty = true
+                form.changes.arguments = true
+            }
+            if !missing || !edit.appended { continue }
+            let .Some(row) = take_at(mut form.arguments, i) else { return }
+            let .Some(text) = take_at(mut form.lists.arguments, i) else { return }
+            form.arguments.push(move row)
+            form.lists.arguments.push(move text)
+        } else {
+            if edit.appended { missing = true }
+            form.arguments.push(RowDraft { id, dirty: true })
+            form.lists.arguments.push(edit.text.clone())
+            form.changes.arguments = true
+        }
+    }
+}
+
+priv fn close_changes(mut form: ProviderForm, changes: ClosingChanges, profile: ProfileRevision, mut next_row: u64) {
+    if changes.enabled is .Some(value) {
+        form.enabled = value
+        form.changes.enabled = true
+    }
+    if changes.name is .Some(name) {
+        form.name = name.clone()
+        form.changes.name = true
+    }
+    if changes.path is .Some(path) {
+        form.executable = path.clone()
+        form.changes.path = true
+    }
+    close_removals(mut form, changes)
+    close_arguments(mut form, changes, profile)
+    close_variable_names(mut form, changes)
+    for edit in changes.variables {
+        if changes.removed.contains(edit.id) || profile.retired.contains(edit.id) { continue }
+        close_variable(mut form, edit, profile, mut next_row)
+    }
+}
+
+priv fn flush_closed(mut s: Settings, mut out: Vec<Request>, index: u64, changes: ClosingChanges) {
+    if changes.visit == NO_WRITE || !can_save_provider(s.servers[index]) { return }
+    let profile = s.profiles[index]
+    let form = confirmed_form(s.servers[index], profile)
+    let next_row = s.next_row
+    close_changes(mut form, changes, profile, mut next_row)
+    if form.changes == (Changes {}) { return }
+    let save = save_from_form(form, s.servers[index].agent, profile, form.changes, s.next + 1)
+    s.next_row = next_row
+    let masks = inherited_masks(s, index, save, form)
+    send_provider(mut s, mut out, index, move save, changes.visit, move masks)
+}

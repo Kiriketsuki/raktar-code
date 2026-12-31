@@ -1,0 +1,103 @@
+namespace raktar_ui_settings
+
+priv fn find_after_edit(width: f32) {
+    let height = if width == PHONE { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "executable", "new-path")
+    press(mut scene, mut app, .Char { ch: 'f' }, ui.Mods { ctrl: true })
+    assert scene.focused() == id_of(app, "search")
+    assert app.sent.len() == 1
+    assert provider_config(app, 0).body is .SaveProviderConfig { config } && config.executable == "new-path"
+    press(mut scene, mut app, .Escape)
+    if width == PHONE { assert app.sent.len() == 1 && !app.screen.modal.search_overlay }
+    else { assert app.sent.len() == 2 && app.sent[1].intent == .CloseSettings }
+}
+
+test "Find submits a changed provider path once on a compact page" {
+    find_after_edit(PHONE)
+}
+
+test "Find submits a changed provider path once on a wide page" {
+    find_after_edit(WIDE)
+}
+
+test "clicking wide search during recording sends the next text to search" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    click(mut scene, mut app, "binding-0")
+    assert app.screen.recording()
+    click(mut scene, mut app, "search")
+    deliver(mut scene, mut app, .Commit { text: "clock" })
+    assert app.screen.modal.query == "clock" && !app.screen.recording()
+    assert scene.focused() == id_of(app, "search")
+    assert scene.control(id_of(app, "save-binding")) is .None
+    assert app.sent.is_empty()
+}
+
+test "compact search takes text and Escape from a shortcut recording" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    click(mut scene, mut app, "binding-1")
+    assert app.screen.recording()
+    click(mut scene, mut app, "find")
+    deliver(mut scene, mut app, .Commit { text: "clock" })
+    assert app.screen.modal.query == "clock" && !app.screen.recording()
+    press(mut scene, mut app, .Escape)
+    assert app.screen.modal.query.is_empty()
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.search_overlay && scene.focused() == id_of(app, "find")
+    assert scene.control(id_of(app, "save-binding")) is .None && app.sent.is_empty()
+}
+
+test "Escape leaves empty compact search in one press after recording" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    click(mut scene, mut app, "binding-0")
+    click(mut scene, mut app, "find")
+    press(mut scene, mut app, .Escape)
+    assert app.screen.modal.open && !app.screen.modal.search_overlay
+    assert scene.focused() == id_of(app, "find") && !app.screen.recording()
+}
+
+test "a pending keyboard save hides its disabled setting until the reply" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    bindings(mut app, mut scene)
+    chord(mut scene, mut app, 'j')
+    activate(mut scene, mut app, "save-binding")
+    assert speaks(scene, app, "binding-0", "dimmed")
+    click(mut scene, mut app, "basic")
+    edit(mut scene, mut app, "search", "New thread")
+    assert !speaks(scene, app, "result-0", "New thread")
+    finish(mut scene, mut app, 0, .Saved)
+    assert speaks(scene, app, "result-0", "New thread")
+    activate(mut scene, mut app, "result-0")
+    assert scene.focused() == id_of(app, "binding-0")
+}
+
+test "a check-only provider search result focuses Check instead of a disabled field" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.catalog.environment.scopes = .Some(["state-read", "state-operate"])
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    edit(mut scene, mut app, "search", "Providers")
+    assert scene.control(id_of(app, "result-0")) is .Some(_)
+    activate(mut scene, mut app, "result-0")
+    assert app.screen.modal.page == .Providers && scene.focused() == id_of(app, "check")
+    assert speaks(scene, app, "enabled", "dimmed")
+    edit(mut scene, mut app, "search", "Executable")
+    assert scene.control(id_of(app, "result-0")) is .None
+}

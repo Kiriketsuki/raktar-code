@@ -1,0 +1,84 @@
+namespace raktar_ui_settings
+
+// A blur still writes the replacement. Only the adjacent name or flag can use that draft again.
+priv fn replacement(form: ProviderForm) -> Option<u64> {
+    let .Some(.Value(i)) = form.editing else { return .None }
+    if i >= form.lists.variables.len() || !field_changed(form) { return .None }
+    if !form.lists.variables[i].sensitive || form.text.value.is_empty() { return .None }
+    .Some(i)
+}
+
+priv fn allow_relabel(mut form: ProviderForm) {
+    let .Some(i) = replacement(form) else { return }
+    form.relabel = .Some(i)
+    form.relabel_saved = false
+}
+
+priv fn relabel_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id, input: ui.Input) {
+    let .Some(i) = replacement(s.form) else { return }
+    for key in ["name-$i", "sensitive-$i"] {
+        let id = control_id(s, root, key)
+        if id.is_none() { continue }
+        if input is .Down { x, y } && scene.rect_of(id) is .Some(rect) && contains_point(rect, x, y) {
+            allow_relabel(mut s.form)
+        }
+        if input is .Activate { id: target } && target == id { allow_relabel(mut s.form) }
+        if input is .Focus { id: target } && target == id { allow_relabel(mut s.form) }
+    }
+}
+
+priv fn can_relabel(form: ProviderForm, i: u64) -> bool {
+    if replacement(form) == .Some(i) { return true }
+    if i >= form.lists.variables.len() || !form.lists.variables[i].can_relabel() { return false }
+    let row = form.variables[i]
+    let item = form.lists.variables[i]
+    let pending = row.value_edit is .ExplicitValue(_) && row.replacement.ticket != NO_WRITE && item.sensitive
+    form.relabel == .Some(i) || (!pending && locked_ticket(row) == NO_WRITE)
+}
+
+priv fn use_replacement(mut form: ProviderForm, i: u64) {
+    let row = form.variables[i]
+    // A rename or switch can follow a clear before its reply. Carry the chosen value with that action.
+    if row.source == .Private && row.value_edit is .Untouched && !form.lists.variables[i].redacted {
+        form.variables[i].value_edit = entered_value(form.lists.variables[i].value)
+    }
+    if form.relabel != .Some(i) { return }
+    form.variables[i].replacement = PrivateSubmission {}
+    form.relabel = .None
+    form.relabel_saved = false
+}
+
+priv fn restore_refused_value(mut form: ProviderForm, i: u64, agent: Agent, profile: ProfileRevision) {
+    // A refused private input cannot become the draft for a later save.
+    let row = form.variables[i]
+    if retains_refused_value(row) { return }
+    let .Some(at) = row_at(profile.variables, row.id) else {
+        form.lists.variables[i].value = ""
+        return
+    }
+    let stored = agent.lists.variables[at]
+    form.lists.variables[i].value = stored.value.clone()
+    form.lists.variables[i].redacted = stored.redacted
+    if stored.redacted { form.lists.variables[i].sensitive = true }
+}
+
+priv fn finish_relabel<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> bool {
+    let .Some(i) = s.form.relabel else { return false }
+    if s.pointer.down || !s.focus.requested.is_empty() { return false }
+    let focused = scene.focused()
+    if !focused.is_none() && (focused == control_id(s, root, "name-$i") ||
+        focused == control_id(s, root, "sensitive-$i")) { return false }
+    if s.form.relabel_saved && i < s.form.lists.variables.len() {
+        s.form.variables[i].replacement = PrivateSubmission {}
+        s.form.variables[i].source = .Plain
+        s.form.lists.variables[i].value = ""
+        s.form.lists.variables[i].redacted = true
+    } else if i < s.form.variables.len() && s.form.variables[i].refusal is .Held(_) &&
+        locked_ticket(s.form.variables[i]) == NO_WRITE && index_of(s, s.form.target) is .Some(index) {
+        s.form.variables[i].source = .Plain
+        restore_refused_value(mut s.form, i, s.servers[index].agent, s.profiles[index])
+    }
+    s.form.relabel = .None
+    s.form.relabel_saved = false
+    true
+}

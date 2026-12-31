@@ -1,0 +1,68 @@
+namespace raktar_ui_settings
+
+test "the first of two equal argument occurrences keeps its launch position across an echo" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.agent.lists.arguments = ["old", "same"]
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "arg-0", "same")
+    submit_field(mut scene, mut app, "arg-0", "changed")
+    local.agent.lists.arguments = ["same", "same"]
+    app.screen.observe([local])
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    finish(mut scene, mut app, 1, .Saved)
+    finish(mut scene, mut app, 0, .Saved)
+    activate(mut scene, mut app, "enabled")
+    assert provider_config(app, 2).body is .SaveProviderConfig { config } &&
+        config.arguments == ["changed", "same"]
+    assert speaks(scene, app, "arg-0", "changed") && speaks(scene, app, "arg-1", "same")
+}
+
+test "a typed name that matches an incoming stored variable cannot erase its value" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    edit(mut scene, mut app, "name-0", "FIRST")
+    observe_first(mut scene, mut app)
+    press(mut scene, mut app, .Enter)
+    assert speaks(scene, app, "value-0", "Stored") && speaks(scene, app, "sensitive-0", "dimmed")
+    assert !speaks(scene, app, "value-0", SAMPLE) && scene.control(id_of(app, "name-1")) is .None
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-1", "SECOND")
+    check_variable_pair(app, app.sent.len() - 1)
+}
+
+priv fn simultaneous_rename(submitted: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([unlocked_first()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, "name-0", "SECOND")
+    if submitted { press(mut scene, mut app, .Enter) }
+    let local = with_first()
+    local.agent.lists.variables.push(.{ name: "SECOND", sensitive: true })
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    if submitted { finish(mut scene, mut app, 0, .Saved) }
+    else { press(mut scene, mut app, .Enter) }
+    assert scene.control(id_of(app, "name-2")) is .None
+    let value = if speaks(scene, app, "name-0", "SECOND") { "value-0" } else { "value-1" }
+    submit_field(mut scene, mut app, value, "private-text")
+    check_variable_pair(app, app.sent.len() - 1)
+    assert !speaks(scene, app, value, "private-text")
+}
+
+test "a local rename joins an incoming row with that name when the original becomes stored" {
+    simultaneous_rename(false)
+}
+
+test "a pending rename joins one matching incoming row and preserves the newly stored original" {
+    simultaneous_rename(true)
+}

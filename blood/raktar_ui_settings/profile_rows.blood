@@ -1,0 +1,177 @@
+namespace raktar_ui_settings
+
+priv fn retire_missing(mut retired: Vec<u64>, previous: Vec<RowVersion>, current: Vec<RowVersion>) {
+    for row in previous {
+        if row_at(current, row.id) is .None && !retired.contains(row.id) { retired.push(row.id) }
+    }
+}
+
+priv fn echoed_row(rows: Vec<RowVersion>, id: u64, sent_rev: u64, seq: u64) -> Option<RowVersion> {
+    if row_at(rows, id) is .Some(at) {
+        if rows[at].confirmed_rev > sent_rev { return .None }
+        return .Some(RowVersion { id, confirmed_rev: rows[at].confirmed_rev, accepted_seq: seq })
+    }
+    .Some(RowVersion { id, confirmed_rev: sent_rev, accepted_seq: seq })
+}
+
+priv fn argument_echo(s: Settings, target: str, profile: ProfileRevision, text: str,
+    used: Vec<u64>) -> Option<RowVersion> {
+    for call in s.pending {
+        if call.target != target { continue }
+        let .Provider(save) = call.kind else { continue }
+        if save.generation != profile.since || save.arguments.ticket == NO_WRITE { continue }
+        for i in 0..save.arguments.ids.len() {
+            let id = save.arguments.ids[i]
+            if save.lists.arguments[i] != text || used.contains(id) || profile.retired.contains(id) { continue }
+            if echoed_row(profile.arguments, id, save.sent_rev, save.arguments.ticket) is .Some(row) {
+                return .Some(row)
+            }
+        }
+    }
+    .None
+}
+
+// A swap can reuse both names. A row that stays in place keeps its name and blocks any dependent moves.
+priv fn reserve_owners(mut matches: Vec<Option<RowVersion>>, owners: Vec<u64>) {
+    let moving: Vec<u64> = []
+    let held: Vec<u64> = []
+    for found in matches {
+        if found is .Some(row) { moving.push(row.id) }
+    }
+    for i in 0..owners.len() {
+        if owners[i] == NO_WRITE { continue }
+        if matches[i] is .Some(_) && moving.contains(owners[i]) { continue }
+        matches[i] = .None
+        held.push(owners[i])
+    }
+    let at: u64 = 0
+    while at < held.len() {
+        for i in 0..matches.len() {
+            let .Some(row) = matches[i] else { continue }
+            if row.id != held[at] { continue }
+            matches[i] = .None
+            if owners[i] != NO_WRITE { held.push(owners[i]) }
+            break
+        }
+        at += 1
+    }
+}
+
+priv fn variable_echoes(s: Settings, index: u64, profile: ProfileRevision, old: Vec<raktar_view.VariableField>,
+    incoming: Vec<raktar_view.VariableField>) -> Vec<Option<RowVersion>> {
+    let .Some(at) = active_save(s, index) else { return [] }
+    let .Provider(save) = s.pending[at].kind else { return [] }
+    let sent = save.variables
+    if sent.ticket == NO_WRITE { return [] }
+    let matches: Vec<Option<RowVersion>> = []
+    let owners: Vec<u64> = []
+    for i in 0..incoming.len() {
+        let value = incoming[i]
+        let previous = named_row(old, value.name)
+        let owner = if previous is .Some(k) { profile.variables[k].id } else { NO_WRITE }
+        owners.push(owner)
+        matches.push(.None)
+        let .Some(j) = named_row(save.lists.variables, value.name) else { continue }
+        let id = sent.ids[j]
+        if profile.retired.contains(id) || !sent.edited.contains(id) { continue }
+        if owner == id && previous is .Some(k) && old[k] == value { continue }
+        let .Some(row) = echoed_row(profile.variables, id, save.sent_rev, sent.ticket) else { continue }
+        if save.lists.variables[j] == value {
+            matches[i] = .Some(row)
+            if sent.removed.contains(owner) { owners[i] = NO_WRITE }
+        } else if owner == NO_WRITE || owner == id {
+            matches[i] = .Some(RowVersion { id, confirmed_rev: profile.confirmed_rev })
+        }
+    }
+    reserve_owners(mut matches, owners)
+    matches
+}
+
+// An exact removal echo identifies the surviving occurrence even when two arguments are equal.
+priv fn removal_echo(s: Settings, target: str, profile: ProfileRevision,
+    incoming: Vec<str>) -> Option<Vec<RowVersion>> {
+    for call in s.pending {
+        if call.target != target { continue }
+        let .Provider(save) = call.kind else { continue }
+        let sent = save.arguments
+        if save.generation != profile.since || sent.removed.is_empty() || save.lists.arguments != incoming { continue }
+        let rows: Vec<RowVersion> = []
+        for id in sent.ids {
+            if profile.retired.contains(id) { break }
+            let .Some(row) = echoed_row(profile.arguments, id, save.sent_rev, sent.ticket) else { break }
+            rows.push(row)
+        }
+        if rows.len() == incoming.len() { return .Some(move rows) }
+    }
+    .None
+}
+
+priv fn observed_arguments(mut s: Settings, target: str, profile: ProfileRevision,
+    old: Vec<str>, incoming: Vec<str>) -> Vec<RowVersion> {
+    if removal_echo(s, target, profile, incoming) is .Some(rows) { return move rows }
+    let matched: Vec<Option<RowVersion>> = []
+    let used: Vec<u64> = []
+    // Reserve exact positions before matching repeated arguments elsewhere in the list.
+    for i in 0..incoming.len() {
+        if i < old.len() && old[i] == incoming[i] {
+            matched.push(.Some(profile.arguments[i]))
+            used.push(profile.arguments[i].id)
+        } else {
+            matched.push(.None)
+        }
+    }
+    for i in 0..incoming.len() {
+        if matched[i] is .Some(_) { continue }
+        for j in 0..old.len() {
+            let slot = profile.arguments[j]
+            if old[j] == incoming[i] && !used.contains(slot.id) {
+                matched[i] = .Some(slot)
+                used.push(slot.id)
+                break
+            }
+        }
+    }
+    for i in 0..incoming.len() {
+        if matched[i] is .Some(_) { continue }
+        if argument_echo(s, target, profile, incoming[i], used) is .Some(row) {
+            matched[i] = .Some(row)
+            used.push(row.id)
+        }
+    }
+    let rows: Vec<RowVersion> = []
+    for i in 0..incoming.len() {
+        if matched[i] is .Some(row) {
+            rows.push(row)
+        } else {
+            let id = if i < old.len() && !used.contains(profile.arguments[i].id) {
+                profile.arguments[i].id
+            } else { allocate_row(mut s) }
+            rows.push(RowVersion { id, confirmed_rev: profile.confirmed_rev })
+        }
+    }
+    rows
+}
+
+priv fn observed_variables(mut s: Settings, index: u64, profile: ProfileRevision,
+    old: Vec<raktar_view.VariableField>, incoming: Vec<raktar_view.VariableField>) -> Vec<RowVersion> {
+    let echoes = variable_echoes(s, index, profile, old, incoming)
+    let rows: Vec<RowVersion> = []
+    for i in 0..incoming.len() {
+        if i < echoes.len() && echoes[i] is .Some(row) {
+            rows.push(row)
+            continue
+        }
+        let value = incoming[i]
+        let id = NO_WRITE
+        if named_row(old, value.name) is .Some(j) {
+            id = profile.variables[j].id
+            if old[j] == value {
+                rows.push(profile.variables[j])
+                continue
+            }
+        }
+        if id == NO_WRITE { id = allocate_row(mut s) }
+        rows.push(RowVersion { id, confirmed_rev: profile.confirmed_rev })
+    }
+    rows
+}

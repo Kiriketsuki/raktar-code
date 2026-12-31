@@ -1,0 +1,132 @@
+namespace raktar_ui_settings
+
+priv const SCENE_LIMIT: u64 = 1_024
+priv const SETTLE_LIMIT: u64 = 16
+priv const WIDE: f32 = 1_100.0
+priv const TALL: f32 = 780.0
+priv const PHONE: f32 = 400.0
+priv const SHORT: f32 = 360.0
+
+priv struct Fixture {
+    pub screen: Settings,
+    pub sent: Vec<Request> = [],
+    pub opener: bool = true,
+    pub background_hits: u64 = 0,
+}
+
+priv fn server(id: str = "local") -> Server {
+    let machine = raktar_view.Environment {
+        environment_id: id.clone(), display_name: "Machine $id", connection: .Connected, local: id == "local",
+        scopes: .Some(["state-read", "state-operate", "settings-update", "providers-configure"]),
+    }
+    let catalog = raktar_view.Catalog { environment: machine, first_catalog: true, live: true }
+    Server { catalog, agent: Agent { provider_id: "acp", executable: "agent" } }
+}
+
+priv fn root() -> ui.Id { ui.key("app").child("settings") }
+priv fn opener() -> ui.Id { ui.key("app").child("behind").child("open") }
+priv fn composer() -> ui.Id { ui.key("app").child("behind").child("composer") }
+
+priv fn fixture(remote: bool = false) -> Fixture {
+    let input = SettingsInput { servers: [server()], remote, platform: .Linux }
+    Fixture { screen: Settings.new(input, opener(), composer()) }
+}
+
+priv fn draw(app: Fixture, mut v: ui.View<SettingsEvent>) {
+    v.stack("app", ui.Box.fill()) { mut v =>
+        raktar_ui_base.modal_background(mut v, "behind", app.screen.blocks_background(), |mut v| {
+            if app.opener { v.button("open", "Open settings", .Ignore) }
+            v.button("composer", "Composer", .Ignore)
+        })
+        settings(mut v, "settings", app.screen, |move event| move event, |r| .Scroll(r))
+    }
+}
+
+priv fn dispatch(mut app: Fixture, move event: SettingsEvent) {
+    for request in app.screen.handle(move event) { app.sent.push(request.clone()) }
+}
+
+priv fn update(mut app: Fixture, move event: SettingsEvent,
+    move cmds: ui.Cmds<SettingsEvent>) -> ui.Cmds<SettingsEvent> {
+    if event is .Ignore { app.background_hits += 1 }
+    else { dispatch(mut app, move event) }
+    move cmds
+}
+
+priv fn settle(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    let shell = ui.FakeShell {}
+    for _ in 0..SETTLE_LIMIT {
+        let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
+        if app.screen.sync_scroll(mut scene, root()) { continue }
+        let .Some(input) = app.screen.focus_input(scene, root()) else { return }
+        scene.input_with(mut app, input, draw, update)
+    }
+    assert false
+}
+
+priv fn redraw(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    scene.prefer(.Instant)
+    scene.invalidate()
+    settle(mut scene, mut app)
+}
+
+priv fn deliver(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, move input: ui.Input,
+    repeat: bool = false) {
+    if app.screen.intercept(scene, root(), input, repeat) is .Some(event) {
+        dispatch(mut app, move event)
+        scene.invalidate()
+    } else {
+        scene.input_with(mut app, input, draw, update)
+    }
+    if app.screen.scroll_input(scene) is .Some(wheel) { scene.input_with(mut app, wheel, draw, update) }
+    settle(mut scene, mut app)
+}
+
+priv fn press(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: ui.KeyIn,
+    mods: ui.Mods = ui.Mods {}, repeat: bool = false) {
+    deliver(mut scene, mut app, .Key { key, mods }, repeat)
+}
+
+priv fn id_of(app: Fixture, key: str) -> ui.Id { control_id(app.screen, root(), key) }
+
+priv fn activate(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str) {
+    let id = id_of(app, key)
+    assert scene.control(id) is .Some(_)
+    deliver(mut scene, mut app, .Activate { id })
+}
+
+priv fn focus(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str) {
+    let id = id_of(app, key)
+    app.screen.request_focus(key)
+    redraw(mut scene, mut app)
+    assert !id.is_none() && scene.focused() == id
+}
+
+priv fn center(scene: ui.Scene<SettingsEvent>, id: ui.Id) -> (f32, f32) {
+    let box = scene.rect_of(id).unwrap_or(ui.Rect.zero())
+    assert box.w > 0.0 && box.h > 0.0
+    (box.x + box.w * 0.5, box.y + box.h * 0.5)
+}
+
+priv fn click(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str) {
+    let (x, y) = center(scene, id_of(app, key))
+    deliver(mut scene, mut app, .Down { x, y })
+    deliver(mut scene, mut app, .Up { x, y })
+}
+
+priv fn edit(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, key: str, text: str) {
+    focus(mut scene, mut app, key)
+    press(mut scene, mut app, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    if text.is_empty() { press(mut scene, mut app, .Backspace) }
+    else { deliver(mut scene, mut app, .Commit { text: text.clone() }) }
+}
+
+priv fn speaks(scene: ui.Scene<SettingsEvent>, app: Fixture, key: str, part: str) -> bool {
+    scene.a11y.speak(id_of(app, key)).contains(part)
+}
+
+priv fn finish(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, index: u64, move result: Outcome) {
+    let ticket = app.sent[index].ticket
+    for request in app.screen.complete(ticket, move result) { app.sent.push(request.clone()) }
+    redraw(mut scene, mut app)
+}

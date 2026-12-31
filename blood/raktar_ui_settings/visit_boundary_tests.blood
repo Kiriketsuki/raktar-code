@@ -1,0 +1,108 @@
+namespace raktar_ui_settings
+
+test "a late refusal rolls back only the inherited row while the user edits its sibling" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, carry_pair())
+    submit_field(mut scene, mut app, "value-0", "rose-73")
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "value-0", "dawn")
+    edit(mut scene, mut app, "value-1", "snow")
+    finish(mut scene, mut app, 0, .Failed("Earlier visit refused."))
+    assert speaks(scene, app, "value-0", "dawn") && scene.focused() == id_of(app, "value-1")
+    assert scene.rect_of(id_of(app, "variable-error")) is .None
+    press(mut scene, mut app, .Tab)
+    check_carried_pair(app, 1, "dawn", "snow")
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "value-0", "dawn") && speaks(scene, app, "value-1", "snow")
+}
+
+test "a refused addition disappears from a new visit when no later write includes it" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_arguments(mut scene, mut app, ["first"])
+    activate(mut scene, mut app, "add-argument")
+    revisit(mut scene, mut app, .Window)
+    assert id_of(app, "arg-1").is_none()
+    finish(mut scene, mut app, 0, .Failed("Earlier addition refused."))
+    assert id_of(app, "arg-1").is_none() && scene.rect_of(id_of(app, "argument-error")) is .None
+    submit_field(mut scene, mut app, "arg-0", "changed")
+    argument_snapshot(app, 2, ["changed"])
+}
+
+test "a failed removal from another visit cannot transfer the active argument to an earlier row" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    visit_arguments(mut scene, mut app, ["first", "last"])
+    activate(mut scene, mut app, "remove-arg-0")
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "arg-1", "last")
+    edit(mut scene, mut app, "arg-1", "edited")
+    finish(mut scene, mut app, 0, .Failed("Removal refused."))
+    assert scene.focused() == id_of(app, "arg-1") && speaks(scene, app, "arg-1", "edited")
+    press(mut scene, mut app, .Enter)
+    argument_snapshot(app, 1, ["first", "edited"])
+}
+
+test "a previous private replacement stays hidden and a stored success protects the next save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", SAMPLE)
+    revisit(mut scene, mut app, .Window)
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", SAMPLE)
+    submit_field(mut scene, mut app, "value-1", "queued")
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 0, .Saved)
+    check_reference(app, 2, "queued")
+    finish(mut scene, mut app, 2, .Saved)
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", SAMPLE)
+    submit_field(mut scene, mut app, "value-1", "next")
+    check_reference(app, 3, "next")
+}
+
+test "a newer stored reference supersedes a pending plain value in another visit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, carry_pair())
+    submit_field(mut scene, mut app, "value-0", "rose-73")
+    revisit(mut scene, mut app, .Window)
+    let local = carry_pair()
+    local.agent.lists.variables[0] = .{ name: "ORCHID", sensitive: true, redacted: true }
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "value-0", "Stored") && !speaks(scene, app, "value-0", "rose-73")
+    submit_field(mut scene, mut app, "value-1", "snow")
+    assert app.sent.len() == 2
+    finish(mut scene, mut app, 0, .Saved)
+    check_stored_orchid(app, 2)
+    finish(mut scene, mut app, 2, .Saved)
+    activate(mut scene, mut app, "add-argument")
+    check_stored_orchid(app, 3)
+}
+
+test "a new server value wins over a pending removal before returning to Providers" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, carry_pair())
+    activate(mut scene, mut app, "remove-var-0")
+    click(mut scene, mut app, "basic")
+    app.screen.observe([carry_pair("outside")])
+    redraw(mut scene, mut app)
+    click(mut scene, mut app, "providers")
+    submit_field(mut scene, mut app, "value-1", "snow")
+    assert app.sent.len() == 1
+    finish(mut scene, mut app, 0, .Saved)
+    check_carried_pair(app, 1, "outside", "snow")
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Page)
+    assert speaks(scene, app, "value-0", "outside")
+    activate(mut scene, mut app, "add-argument")
+    check_carried_pair(app, 2, "outside", "snow")
+}

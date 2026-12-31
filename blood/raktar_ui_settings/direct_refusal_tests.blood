@@ -1,0 +1,184 @@
+namespace raktar_ui_settings
+
+priv fn direct_second(app: Fixture, at: u64, rename: bool) {
+    let .SaveProviderConfig { config } = provider_config(app, at).body else {
+        assert false
+        return
+    }
+    let name = if rename { "RENAMED" } else { "SECOND" }
+    let value = if rename { "old" } else { "new" }
+    assert config.variables.len() == 2 && config.variables[1].name == name
+    assert config.variables[1].value == .Some(value.clone()) && !config.variables[1].sensitive
+}
+
+priv fn start_direct_overlap(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, rename: bool) {
+    app.screen.observe([variable_pair()])
+    providers(mut scene, mut app)
+    if rename { submit_field(mut scene, mut app, "name-1", "RENAMED") }
+    else { submit_field(mut scene, mut app, "value-1", "new") }
+    assert app.sent.len() == 1
+    direct_second(app, 0, rename)
+    submit_field(mut scene, mut app, "value-0", "next-private")
+    assert app.sent.len() == 1 && app.screen.form.changes.variables && app.screen.pending.len() == 1
+    let row = app.screen.form.variables[1]
+    assert row.ticket == app.sent[0].ticket && app.screen.form.variable_ticket == row.ticket
+    let origin = if rename { row.field_tickets.name } else { row.field_tickets.value }
+    assert origin == app.sent[0].ticket && id_of(app, "variable-error").is_none()
+}
+
+priv fn direct_second_draft(scene: ui.Scene<SettingsEvent>, app: Fixture, rename: bool, failed: bool) {
+    masked_first(scene, app)
+    let name = if rename { "RENAMED" } else { "SECOND" }
+    let text = if rename { "old" } else { "new" }
+    assert speaks(scene, app, "name-1", name) && speaks(scene, app, "value-1", text)
+    assert !app.screen.variable_sensitive(1) && display_field(app.screen, .Value(1)).value == text
+    let fields = app.screen.form.variables[1].failed_fields
+    if failed {
+        let ticket = if rename { fields.name } else { fields.value }
+        assert ticket == app.sent[0].ticket && speaks(scene, app, "variable-error", "Second refused.")
+        assert !speaks(scene, app, "variable-error", "next-private")
+    } else {
+        assert !has_field_tickets(fields) && id_of(app, "variable-error").is_none()
+    }
+}
+
+priv fn first_direct_refusal(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, rename: bool) {
+    finish(mut scene, mut app, 0, .Failed("Second refused."))
+    private_first_request(app, 1, "next-private")
+    direct_second(app, 1, rename)
+    direct_second_draft(scene, app, rename, true)
+    dismiss_save_reason(mut scene, mut app, "Second refused.")
+    direct_second_draft(scene, app, rename, true)
+    assert app.sent.len() == 2 && !waiting_save(app)
+}
+
+priv fn private_direct_refusal(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture) {
+    finish(mut scene, mut app, 1, .Failed("Rejected next-private."))
+    masked_first(scene, app)
+    dismiss_save_reason(mut scene, mut app, PRIVATE_REFUSAL)
+    assert app.sent.len() == 2 && !speaks(scene, app, "variable-error", "next-private")
+}
+
+priv fn overlapping_direct_save(rename: bool, saved: bool, later_first: bool, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    start_direct_overlap(mut scene, mut app, rename)
+    first_direct_refusal(mut scene, mut app, rename)
+    if saved {
+        finish(mut scene, mut app, 1, .Saved)
+        direct_second_draft(scene, app, rename, false)
+        if later_first {
+            finish(mut scene, mut app, 0, .Failed("Second refused."))
+            direct_second_draft(scene, app, rename, false)
+        }
+    } else {
+        private_direct_refusal(mut scene, mut app)
+        if later_first { finish(mut scene, mut app, 0, .Saved) }
+        direct_second_draft(scene, app, rename, true)
+        assert speaks(scene, app, "variable-error", "sensitive")
+    }
+    assert app.sent.len() == 2
+    revisit(mut scene, mut app, .Window)
+    assert id_of(app, "variable-error").is_none() && speaks(scene, app, "value-0", "Stored")
+    masked_first(scene, app)
+    if saved { direct_second_draft(scene, app, rename, false) }
+    else { assert speaks(scene, app, "name-1", "SECOND") && speaks(scene, app, "value-1", "old") }
+}
+
+priv fn direct_save_orders(rename: bool, saved: bool) {
+    for later_first in [false, true] {
+        overlapping_direct_save(rename, saved, later_first, false)
+        overlapping_direct_save(rename, saved, later_first, true)
+    }
+}
+
+test "a direct value refusal stays visible until a second direct save confirms it" {
+    direct_save_orders(false, true)
+}
+
+test "a direct rename refusal stays visible until a second direct save confirms it" {
+    direct_save_orders(true, true)
+}
+
+test "a direct value refusal keeps its reason beside a private refusal in either order" {
+    direct_save_orders(false, false)
+}
+
+test "a direct rename refusal keeps its reason beside a private refusal in either order" {
+    direct_save_orders(true, false)
+}
+
+priv fn failed_direct_retry(rename: bool, undo: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    start_direct_overlap(mut scene, mut app, rename)
+    first_direct_refusal(mut scene, mut app, rename)
+    private_direct_refusal(mut scene, mut app)
+    direct_second_draft(scene, app, rename, true)
+    if undo {
+        let original = if rename { "SECOND" } else { "old" }
+        submit_field(mut scene, mut app, maple_text_key(rename), original)
+        assert app.sent.len() == 2
+    } else {
+        submit_field(mut scene, mut app, "value-1", "retry")
+        assert provider_config(app, 2).body is .SaveProviderConfig { config } &&
+            config.variables[0].redacted && config.variables[1].value == .Some("retry")
+        finish(mut scene, mut app, 2, .Saved)
+    }
+    assert !speaks(scene, app, "variable-error", "Second refused.")
+    assert speaks(scene, app, "variable-error", "sensitive")
+    assert !has_field_tickets(app.screen.form.variables[1].failed_fields)
+    submit_field(mut scene, mut app, "value-0", "fresh")
+    let last = app.sent.len() - 1
+    private_first_request(app, last, "fresh")
+    finish(mut scene, mut app, last, .Saved)
+    assert id_of(app, "variable-error").is_none()
+}
+
+test "a changed or reversed direct edit releases only the warning that belongs to its field" {
+    for rename in [false, true] {
+        failed_direct_retry(rename, true)
+        failed_direct_retry(rename, false)
+    }
+}
+
+priv fn separate_field_reasons(rename: bool, later_first: bool, undo_later: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([maple_server(true)])
+    providers(mut scene, mut app)
+    submit_field(mut scene, mut app, maple_text_key(rename), maple_draft(rename))
+    submit_field(mut scene, mut app, maple_text_key(!rename), maple_draft(!rename))
+    assert app.sent.len() == 1 && app.screen.form.changes.variables
+    for at in 0..2 {
+        if later_first && at == 1 { finish(mut scene, mut app, 0, .Saved) }
+        let text = if at == 0 { "First refused." } else { "Later refused." }
+        finish(mut scene, mut app, at, .Failed(text.clone()))
+        dismiss_save_reason(mut scene, mut app, text)
+        assert speaks(scene, app, "name-1", "LARCH") && speaks(scene, app, "value-1", "manual-Y")
+    }
+    assert speaks(scene, app, "variable-error", "First refused.")
+    assert speaks(scene, app, "variable-error", "Later refused.")
+    let undo_name = rename != undo_later
+    let removed = if undo_later { "Later refused." } else { "First refused." }
+    let kept = if undo_later { "First refused." } else { "Later refused." }
+    submit_field(mut scene, mut app, maple_text_key(undo_name), maple_original(undo_name))
+    assert app.sent.len() == 2 && !speaks(scene, app, "variable-error", removed)
+    assert speaks(scene, app, "variable-error", kept)
+    submit_field(mut scene, mut app, maple_text_key(!undo_name), maple_original(!undo_name))
+    assert app.sent.len() == 2 && id_of(app, "variable-error").is_none()
+}
+
+test "overlapping name and value refusals release their separate reasons in either reply order" {
+    for rename in [false, true] {
+        for undo_later in [false, true] {
+            separate_field_reasons(rename, true, undo_later)
+            separate_field_reasons(rename, false, undo_later)
+        }
+    }
+}

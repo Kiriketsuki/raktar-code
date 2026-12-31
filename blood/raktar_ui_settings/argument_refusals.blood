@@ -1,0 +1,81 @@
+namespace raktar_ui_settings
+
+// A full argument list repeats unchanged rows. Only a changed field or an unresolved removal owns a refusal.
+priv fn refresh_argument_warning(mut form: ProviderForm) {
+    let ticket = NO_WRITE
+    let reason: Option<str> = .None
+    for row in form.arguments {
+        if row.refusal_ticket <= ticket { continue }
+        ticket = row.refusal_ticket
+        reason = refusal_reason(row)
+    }
+    for failure in form.refused_argument_removals {
+        if failure.ticket <= ticket { continue }
+        ticket = failure.ticket
+        reason = .Some(failure.reason.clone())
+    }
+    if ticket == form.argument_failure_ticket { return }
+    form.argument_failure_ticket = ticket
+    form.lists = form.lists.saved(.Arguments, reason)
+}
+
+priv fn clear_argument_refusal(mut row: RowDraft) {
+    row.refusal = .None
+    row.refusal_ticket = NO_WRITE
+    row.field_tickets.value = NO_WRITE
+}
+
+priv fn undo_argument(mut form: ProviderForm, i: u64) {
+    let row = form.arguments[i]
+    if row.refusal_ticket == NO_WRITE || row.refusal_ticket != row.field_tickets.value { return }
+    if row.ticket == row.refusal_ticket { form.arguments[i].ticket = NO_WRITE }
+    clear_argument_refusal(mut form.arguments[i])
+    refresh_argument_warning(mut form)
+}
+
+priv fn refuse_arguments(mut form: ProviderForm, save: ProviderSave, profile: ProfileRevision, reason: str) {
+    let sent = save.arguments
+    for row in mut form.arguments {
+        if row.field_tickets.value != sent.ticket || !sent.ids.contains(row.id) { continue }
+        if !row_is_current(profile.arguments, profile.retired, row.id, save.sent_rev) { continue }
+        row.ticket = NO_WRITE
+        row.refusal_ticket = sent.ticket
+        row.refusal = .Carried(reason.clone())
+    }
+    refuse_argument_removals(mut form, sent, profile.arguments, reason)
+}
+
+priv fn refuse_argument_removals(mut form: ProviderForm, sent: SentRows, rows: Vec<RowVersion>, reason: str) {
+    let _ = record_removals(mut form.refused_argument_removals, form.removed_arguments,
+        form.removal_actions, sent, rows, reason)
+    refresh_argument_warning(mut form)
+}
+
+priv fn confirm_arguments(mut form: ProviderForm, sent: SentRows, rows: Vec<RowVersion>) {
+    form.removed_arguments = unconfirmed_removals(form.removal_actions, form.removed_arguments, sent, rows)
+    for row in mut form.arguments {
+        if !sent.edited.contains(row.id) || row.field_tickets.value > sent.ticket { continue }
+        let .Some(i) = row_at(rows, row.id) else { continue }
+        if rows[i].edited_seq < row.field_tickets.value { continue }
+        clear_argument_refusal(mut row)
+    }
+    retain_argument_removals(mut form, rows)
+}
+
+priv fn reconcile_arguments(mut form: ProviderForm, save: ProviderSave, error: Option<str>, profile: ProfileRevision) {
+    if save.arguments.ticket == NO_WRITE { return }
+    if error is .Some(reason) {
+        refuse_arguments(mut form, save, profile, reason)
+    } else { confirm_arguments(mut form, save.arguments, profile.arguments) }
+}
+
+priv fn retain_argument_removals(mut form: ProviderForm, rows: Vec<RowVersion>) {
+    let retained: Vec<RefusedRemoval> = []
+    for failure in form.refused_argument_removals {
+        if removal_unresolved(rows, form.removed_arguments, failure.id, failure.ticket) {
+            retained.push(failure.clone())
+        }
+    }
+    form.refused_argument_removals = move retained
+    refresh_argument_warning(mut form)
+}

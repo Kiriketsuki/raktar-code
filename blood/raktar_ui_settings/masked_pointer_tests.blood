@@ -1,0 +1,129 @@
+namespace raktar_ui_settings
+
+priv fn mask_point(scene: ui.Scene<SettingsEvent>, app: Fixture, position: f32) -> (f32, f32) {
+    let id = id_of(app, "value-0")
+    for field in scene.routing.displayed.fields {
+        if field.target.owner.key != id.bits { continue }
+        let bullet = "•"
+        let count = field.value_len.to_u64() / bullet.len()
+        assert count > 0 && position <= count.to_f32() && field.line_w > 0.0
+        let x = field.text_rect.x + field.slide_dx + field.line_w * position / count.to_f32()
+        let y = field.text_rect.y + field.text_rect.h * 0.5
+        return (x, y)
+    }
+    assert false
+    (0.0, 0.0)
+}
+
+priv fn click_mask(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, position: f32, count: u64) {
+    let (x, y) = mask_point(scene, app, position)
+    for _ in 0..count {
+        deliver(mut scene, mut app, .Down { x, y })
+        deliver(mut scene, mut app, .Up { x, y })
+    }
+    assert scene.focused() == id_of(app, "value-0")
+}
+
+priv fn insert_at_click(buffer: MaskedBuffer, text: str, expected: str) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, buffer, text)
+    check_mask_span(scene, app, "••••")
+    click_mask(mut scene, mut app, 2.0, 1)
+    press(mut scene, mut app, .Char { ch: 'z' })
+    check_mask_span(scene, app, "•••••")
+    assert scene.clipboard.is_empty() && app.screen.notices().is_empty()
+    submit_mask_edit(mut scene, mut app, expected)
+}
+
+test "a single click inside a local mask inserts at the measured grapheme boundary" {
+    for buffer in [MaskedBuffer.Active, MaskedBuffer.Queued, MaskedBuffer.Submitted] {
+        insert_at_click(buffer, "abcd", "abzcd")
+        insert_at_click(buffer, "a${JOINED}車d", "a${JOINED}z車d")
+    }
+}
+
+priv fn replace_drag(buffer: MaskedBuffer, text: str, backward: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, buffer, text)
+    let (left, y) = mask_point(scene, app, 1.0)
+    let (right, _) = mask_point(scene, app, 3.0)
+    let start = if backward { right } else { left }
+    let end = if backward { left } else { right }
+    deliver(mut scene, mut app, .Down { x: start, y })
+    deliver(mut scene, mut app, .Move { x: end, y })
+    deliver(mut scene, mut app, .Up { x: end, y })
+    assert scene.eph.selection is .Some(range) && (range.head < range.anchor) == backward
+    press(mut scene, mut app, .Char { ch: 'c' }, ui.Mods { cmd: true })
+    assert scene.clipboard == "••" && app.screen.notices().is_empty()
+    press(mut scene, mut app, .Char { ch: 'z' })
+    check_mask_span(scene, app, "•••")
+    submit_mask_edit(mut scene, mut app, "azd")
+}
+
+priv fn extend_mask_word(backward: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, .Active, "ab cd ef")
+    click_mask(mut scene, mut app, 3.25, 1)
+    let (x, y) = mask_point(scene, app, 3.25)
+    let (end, _) = mask_point(scene, app, if backward { 1.0 } else { 7.0 })
+    deliver(mut scene, mut app, .Down { x, y })
+    deliver(mut scene, mut app, .Move { x: end, y })
+    deliver(mut scene, mut app, .Up { x: end, y })
+    press(mut scene, mut app, .Char { ch: 'c' }, ui.Mods { cmd: true })
+    assert scene.clipboard == "••••••••"
+    press(mut scene, mut app, .Char { ch: 'z' })
+    submit_mask_edit(mut scene, mut app, "z")
+}
+
+test "dragging either way copies only bullets and replaces just the selected graphemes" {
+    for backward in [false, true] { extend_mask_word(backward) }
+    for buffer in [MaskedBuffer.Active, MaskedBuffer.Queued, MaskedBuffer.Submitted] {
+        replace_drag(buffer, "abcd", false)
+        replace_drag(buffer, "a${JOINED}車d", true)
+    }
+}
+
+priv fn replace_clicks(buffer: MaskedBuffer, text: str, count: u64, copied: str, expected: str, at: f32 = 1.0) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, buffer, text)
+    click_mask(mut scene, mut app, at, count)
+    press(mut scene, mut app, .Char { ch: 'c' }, ui.Mods { cmd: true })
+    assert scene.clipboard == copied && app.screen.notices().is_empty()
+    press(mut scene, mut app, .Char { ch: 'z' })
+    submit_mask_edit(mut scene, mut app, expected)
+}
+
+test "a double click replaces the full mask across spaces and joined symbols" {
+    for buffer in [MaskedBuffer.Active, MaskedBuffer.Queued, MaskedBuffer.Submitted] {
+        replace_clicks(buffer, "abcd", 2, "••••", "z")
+        replace_clicks(buffer, "a${JOINED}車d", 2, "••••", "z")
+    }
+    replace_clicks(.Active, "ab cd", 2, "•••••", "z")
+    replace_clicks(.Active, "ab cd", 2, "•••••", "z", 1.75)
+    replace_clicks(.Submitted, "a${JOINED}車d", 2, "••••", "z", 1.75)
+}
+
+test "a triple click replaces the entire local line across word and symbol boundaries" {
+    for buffer in [MaskedBuffer.Active, MaskedBuffer.Queued, MaskedBuffer.Submitted] {
+        replace_clicks(buffer, "abcd", 3, "••••", "z")
+        replace_clicks(buffer, "a${JOINED}車d", 3, "••••", "z")
+    }
+}
+
+test "clicking a stored mark starts a fresh replacement without a stored prefix or suffix" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, with_first())
+    check_mask_span(scene, app, "••••••")
+    click_mask(mut scene, mut app, 3.0, 1)
+    press(mut scene, mut app, .Delete)
+    check_mask_span(scene, app, "••••••")
+    assert app.sent.is_empty() && !field_changed(app.screen.form)
+    press(mut scene, mut app, .Char { ch: 'z' })
+    check_mask_span(scene, app, "•")
+    submit_mask_edit(mut scene, mut app, "z")
+}

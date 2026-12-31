@@ -1,0 +1,227 @@
+namespace raktar_ui_settings
+
+@derive(Copy, Eq)
+priv struct Changes {
+    enabled: bool = false,
+    name: bool = false,
+    path: bool = false,
+    arguments: bool = false,
+    variables: bool = false,
+}
+
+priv struct ProviderSave {
+    provider_id: str,
+    generation: u64,
+    sent_rev: u64,
+    parts: Changes,
+    enabled: bool,
+    display_name: str,
+    executable: str,
+    lists: raktar_view.ProviderLists = raktar_view.ProviderLists {},
+    arguments: SentRows = SentRows {},
+    variables: SentRows = SentRows {},
+    // A rename can release the local replacement before the reply. Both lists keep the same row order.
+    protected: Vec<str> = [],
+    private_rows: Vec<u64> = [],
+    masked_clears: Vec<u64> = [],
+}
+
+priv fn same_destination(s: Settings, index: u64, save: ProviderSave) -> bool {
+    s.servers[index].agent.provider_id == save.provider_id && s.profiles[index].since == save.generation
+}
+
+priv fn active_save(s: Settings, index: u64) -> Option<u64> {
+    let target = server_id(s.servers[index])
+    for i in 0..s.pending.len() {
+        let call = s.pending[i]
+        if call.target == target && call.kind is .Provider(save) && same_destination(s, index, save) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn form_changes(s: Settings) -> Changes {
+    let parts = s.form.changes
+    if s.form.variables_blocked || !invalid_names(s).is_empty() { parts.variables = false }
+    parts
+}
+
+priv fn save_from_form(form: ProviderForm, agent: Agent, profile: ProfileRevision,
+    parts: Changes, ticket: u64) -> ProviderSave {
+    let save = ProviderSave {
+        provider_id: agent.provider_id.clone(), generation: profile.since, sent_rev: profile.confirmed_rev, parts,
+        enabled: if parts.enabled { form.enabled } else { agent.enabled },
+        display_name: if parts.name { form.name.clone() } else { agent.display_name.clone() },
+        executable: if parts.path { form.executable.clone() } else { agent.executable.clone() },
+    }
+    if parts.arguments {
+        save.arguments.ticket = ticket
+        save.arguments.append_from = .Some(first_addition(form.arguments))
+        save.arguments.removed = form.removed_arguments.clone()
+        for i in 0..form.arguments.len() {
+            let row = form.arguments[i]
+            save.arguments.ids.push(row.id)
+            if row.dirty || row.refusal_ticket != NO_WRITE { save.arguments.edited.push(row.id) }
+            save.lists.arguments.push(form.lists.arguments[i].clone())
+        }
+    } else { save.lists.arguments = agent.lists.arguments.clone() }
+    if parts.variables { submit_variables(mut save, form, agent, profile, ticket) }
+    else {
+        save.lists.variables = agent.lists.variables.clone()
+        for row in profile.variables { save.variables.ids.push(row.id) }
+    }
+    save
+}
+
+priv fn retrying_variables(form: ProviderForm, agent: Agent, profile: ProfileRevision) -> bool {
+    for i in 0..form.variables.len() {
+        let row = form.variables[i]
+        if !row.dirty || row.refusal_ticket == NO_WRITE { continue }
+        let .Some(j) = row_at(profile.variables, row.id) else { return true }
+        if form.lists.variables[i] != agent.lists.variables[j] { return true }
+    }
+    false
+}
+
+// A list retry may protect a confirmed plain value. Never copy a rejected private replacement into that request.
+priv fn retry_mask(row: RowDraft, item: raktar_view.VariableField, stored: raktar_view.VariableField) -> bool {
+    let failed = row.failed_fields
+    if failed.sensitive == NO_WRITE || failed.value != NO_WRITE || failed.name != NO_WRITE { return false }
+    item.sensitive && !stored.sensitive && item.value == stored.value && item.name == stored.name
+}
+
+priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agent,
+    profile: ProfileRevision, ticket: u64) {
+    let retry = retrying_variables(form, agent, profile)
+    save.variables.ticket = ticket
+    save.variables.removed = form.removed_variables.clone()
+    for i in 0..form.variables.len() {
+        if form.pristine == .Some(i) { continue }
+        let row = form.variables[i]
+        let item = form.lists.variables[i].clone()
+        let at = row_at(profile.variables, row.id)
+        // The editor keeps the displayed name until commit. A sibling save uses the confirmed row.
+        let typing = replacement(form) == .Some(i) && at is .Some(_)
+        let held = !row.dirty && (typing || row.refusal is .Held(_) || form.relabel == .Some(i))
+        if held {
+            let .Some(j) = at else { continue }
+            let stored = agent.lists.variables[j]
+            if retry && retry_mask(row, item, stored) { save.variables.edited.push(row.id) }
+            else { item = stored.clone() }
+        } else if at is .Some(j) && agent.lists.variables[j].redacted && !replaces_stored(row.value_edit, row.source) {
+            item = agent.lists.variables[j].clone()
+        } else if row.dirty || has_field_tickets(row.failed_fields) {
+            apply_value_edit(row.value_edit, mut item)
+            let named = row.name_changed || pins_name(row.value_edit, row.source)
+            if typing && !named && at is .Some(j) { item.name = agent.lists.variables[j].name.clone() }
+            save.variables.edited.push(row.id)
+        }
+        if item.sensitive && !item.redacted && !item.value.is_empty() {
+            save.private_rows.push(row.id)
+            save.protected.push(item.value.clone())
+        } else if item.sensitive && row.value_edit is .ExplicitClear {
+            save.masked_clears.push(row.id)
+        }
+        save.variables.ids.push(row.id)
+        save.lists.variables.push(move item)
+    }
+}
+
+priv fn track_variable(mut form: ProviderForm, i: u64, save: ProviderSave, ticket: u64) {
+    let row = form.variables[i]
+    if !save.variables.edited.contains(row.id) { return }
+    let fields = row.failed_fields
+    if row.name_changed { fields.name = ticket }
+    // A switch can carry a refused plain edit. Its original ticket still owns the warning.
+    if row.value_edit != .Untouched && !retains_refused_value(row) { fields.value = ticket }
+    if row.sensitivity_changed { fields.sensitive = ticket }
+    let private = save.private_rows.contains(row.id)
+    form.variables[i].field_tickets = fields
+    if fields.value == ticket && !private { form.variables[i].plain_draft = ticket }
+    form.variables[i].name_changed = false
+    form.variables[i].value_edit = .Untouched
+    form.variables[i].sensitivity_changed = false
+    form.variables[i].ticket = ticket
+    form.variables[i].sent_rev = save.sent_rev
+    form.variables[i].dirty = false
+    if private {
+        let input = form.lists.variables[i].value.clone()
+        form.variables[i].replacement = PrivateSubmission { ticket, text: move input }
+        if form.relabel != .Some(i) && !retains_refused_value(form.variables[i]) {
+            form.lists.variables[i].value = ""
+        }
+    } else { form.variables[i].replacement = PrivateSubmission {} }
+}
+
+priv fn track_submission(mut form: ProviderForm, save: ProviderSave, ticket: u64) {
+    form.changes = Changes { variables: form.changes.variables && !save.parts.variables }
+    if save.parts.arguments {
+        for row in mut form.arguments {
+            if !save.arguments.edited.contains(row.id) { continue }
+            if row.dirty { row.field_tickets.value = ticket }
+            row.ticket = ticket
+            row.sent_rev = save.sent_rev
+            row.dirty = false
+        }
+    }
+    if !save.parts.variables { return }
+    form.variable_ticket = ticket
+    for i in 0..form.variables.len() { track_variable(mut form, i, save, ticket) }
+}
+
+priv fn write_agent(mut s: Settings, mut out: Vec<Request>, part: Part) {
+    match part {
+        .Enabled => { s.form.changes.enabled = true },
+        .Name => { s.form.changes.name = true },
+        .Executable => { s.form.changes.path = true },
+        .Arguments => { s.form.changes.arguments = true },
+        .Variables => { s.form.changes.variables = true },
+    }
+    flush_form(mut s, mut out)
+}
+
+priv fn flush_form(mut s: Settings, mut out: Vec<Request>) {
+    let .Some(i) = index_of(s, s.form.target) else { return }
+    if !can_edit(s, s.servers[i]) || active_save(s, i) is .Some(_) { return }
+    let parts = form_changes(s)
+    if parts == (Changes {}) { return }
+    let save = save_from_form(s.form, s.servers[i].agent, s.profiles[i], parts, s.next + 1)
+    let masks = inherited_masks(s, i, save, s.form)
+    send_provider(mut s, mut out, i, move save, s.visit, move masks)
+}
+
+priv fn send_provider(mut s: Settings, mut out: Vec<Request>, index: u64, move save: ProviderSave,
+    visit: u64, move masks: Vec<u64>) {
+    let server = s.servers[index]
+    if !same_destination(s, index, save) || !can_save_provider(server) || active_save(s, index) is .Some(_) { return }
+    if duplicate_variable(save.lists) {
+        show_error(mut s, "Use a different name for each environment variable.")
+        return
+    }
+    let .Some(variables) = save.lists.inputs() else {
+        show_error(mut s, "Check the environment variable names.")
+        return
+    }
+    let name: Option<str> = if provider_text(save.display_name).is_empty() { .None } else { .Some(save.display_name.clone()) }
+    let command = raktar_view.ServerCommand {
+        environment_id: server_id(server),
+        body: .SaveProviderConfig { config: .{
+            provider_id: save.provider_id.clone(), enabled: save.enabled, display_name: move name,
+            executable: save.executable.clone(), arguments: save.lists.arguments.clone(), variables: move variables,
+        } },
+    }
+    let .Some(intent) = command.intent(server.catalog.environment) else {
+        show_error(mut s, "This connection cannot change the local agent.")
+        return
+    }
+    s.next += 1
+    if visit == s.visit && s.form.target == command.environment_id {
+        track_submission(mut s.form, save, s.next)
+        remember_draft_masks(mut s.form, save, masks)
+    }
+    save.lists = stored_lists(save.lists)
+    s.pending.push(Pending { ticket: s.next, target: command.environment_id.clone(), visit,
+        kind: .Provider(move save), masked_rows: move masks })
+    out.push(Request { ticket: s.next, intent: move intent })
+}

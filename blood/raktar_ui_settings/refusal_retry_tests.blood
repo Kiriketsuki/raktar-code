@@ -1,0 +1,133 @@
+namespace raktar_ui_settings
+
+priv fn check_flag_refresh(compact: bool, earlier: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, .Flag, false)
+    if earlier {
+        app.screen.observe([maple_server(false, "external-Y")])
+        redraw(mut scene, mut app)
+        assert app.screen.variable_sensitive(0) && !speaks(scene, app, "value-0", "external-Y")
+        assert !id_of(app, "variable-error").is_none() && app.sent.len() == 1
+    }
+    set_maple_flag(mut scene, mut app, 0)
+    let expected = if earlier { "external-Y" } else { "original-Y" }
+    maple_request(app, 1, false, "MAPLE", expected)
+    if !earlier {
+        app.screen.observe([maple_server(false, "external-Y")])
+        redraw(mut scene, mut app)
+    }
+    finish(mut scene, mut app, 1, .Saved)
+    focus(mut scene, mut app, "value-0")
+    assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", "external-Y")
+    assert id_of(app, "variable-error").is_none()
+    check_maple_reopen(mut scene, mut app, false)
+}
+
+test "a refused flag keeps its mask until the user reverses it after a plain update" {
+    for compact in [false, true] { check_flag_refresh(compact, true) }
+}
+
+test "a plain update wins over a late reply to the reversal of a refused flag" {
+    for compact in [false, true] { check_flag_refresh(compact, false) }
+}
+
+priv fn retry_maple_text(field: RefusedEdit, compact: bool, how: LeaveVariable) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, field, true)
+    let rename = field == .Name
+    let incoming = if rename { "external-Y" } else { "original-Y" }
+    let local = maple_server(true, incoming)
+    local.agent.lists.variables[0].value = "local-X"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    let name = if rename { "LARCH" } else { "MAPLE" }
+    let value = if rename { "external-Y" } else { "manual-Y" }
+    let key = if rename { "name-1" } else { "value-1" }
+    focus(mut scene, mut app, key)
+    assert speaks(scene, app, "name-1", name) && speaks(scene, app, "value-1", value)
+    assert !id_of(app, "variable-error").is_none() && app.sent.len() == 1
+    edit(mut scene, mut app, key, "TEMP")
+    let retry = if rename { name.clone() } else { value.clone() }
+    edit(mut scene, mut app, key, retry)
+    leave_variable(mut scene, mut app, how)
+    maple_request(app, 1, true, name, value)
+    finish(mut scene, mut app, 1, .Saved)
+    assert id_of(app, "variable-error").is_none()
+    check_maple_reopen(mut scene, mut app, true, name, value)
+}
+
+priv fn retry_maple_layouts(field: RefusedEdit) {
+    for compact in [false, true] {
+        retry_maple_text(field, compact, .Enter)
+        retry_maple_text(field, compact, .Tab)
+        retry_maple_text(field, compact, .Pointer)
+    }
+}
+
+test "a refused name remains available for retry with the latest server value" {
+    retry_maple_layouts(.Name)
+}
+
+test "a refused value remains available for retry after a sibling update" {
+    retry_maple_layouts(.Value)
+}
+
+priv fn refresh_before_decision(reverse: bool, sibling: bool, how: LeaveVariable, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    refuse_maple(mut scene, mut app, .Flag, sibling)
+    let at = if sibling { 1u64 } else { 0u64 }
+    let name = "name-$at"
+    submit_field(mut scene, mut app, name, "3bad")
+    if sibling { submit_field(mut scene, mut app, "value-0", "local-X") }
+    app.screen.observe([maple_server(sibling, "external-Y")])
+    redraw(mut scene, mut app)
+    assert app.screen.variable_sensitive(at) && !speaks(scene, app, "value-$at", "external-Y")
+    if reverse { set_maple_flag(mut scene, mut app, at) }
+    edit(mut scene, mut app, name, "MAPLE")
+    leave_variable(mut scene, mut app, how)
+    if sibling {
+        maple_request(app, 1, true)
+        finish(mut scene, mut app, 1, .Saved)
+    } else { assert app.sent.len() == 1 }
+    if !reverse {
+        assert app.screen.variable_sensitive(at) && !speaks(scene, app, "value-$at", "external-Y")
+        assert !id_of(app, "variable-error").is_none()
+        let next = app.sent.len()
+        set_maple_flag(mut scene, mut app, at)
+        maple_request(app, next, sibling)
+        finish(mut scene, mut app, next, .Saved)
+    }
+    focus(mut scene, mut app, "value-$at")
+    assert !app.screen.variable_sensitive(at) && speaks(scene, app, "value-$at", "external-Y")
+    check_maple_reopen(mut scene, mut app, sibling)
+}
+
+priv fn flag_decisions(reverse: bool) {
+    for sibling in [false, true] {
+        for compact in [false, true] {
+            refresh_before_decision(reverse, sibling, .Enter, compact)
+            refresh_before_decision(reverse, sibling, .Tab, compact)
+            refresh_before_decision(reverse, sibling, .Pointer, compact)
+        }
+    }
+}
+
+test "correcting a name alone cannot retry a refused flag or send the masked value" {
+    flag_decisions(false)
+}
+
+test "a plain update before the blocked reversal of a refused flag supplies the value" {
+    flag_decisions(true)
+}

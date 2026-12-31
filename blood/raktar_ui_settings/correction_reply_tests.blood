@@ -1,0 +1,120 @@
+namespace raktar_ui_settings
+
+priv fn agent_fields() -> Server {
+    let local = orchard()
+    local.agent.display_name = "Agent"
+    local.agent.lists.arguments = ["first"]
+    local
+}
+
+priv fn independent_edit(key: str, submit: ui.KeyIn) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    app.screen.observe([agent_fields()])
+    providers(mut scene, mut app)
+    wait_for_name(mut scene, mut app, .Value)
+    submit_field(mut scene, mut app, key, "next")
+    check_correction(app, 0, .Untouched, false, true)
+    edit(mut scene, mut app, "name-1", "PLUM")
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 1 && scene.focused() == id_of(app, "name-1")
+    press(mut scene, mut app, submit)
+    check_correction(app, 1, .Value, false, false)
+    let .SaveProviderConfig { config } = provider_config(app, 1).body else {
+        assert false
+        return
+    }
+    if key == "display-name" { assert config.display_name == .Some("next") }
+    if key == "executable" { assert config.executable == "next" }
+    if key == "arg-0" { assert config.arguments == ["next"] }
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Window)
+    focus(mut scene, mut app, key)
+    assert speaks(scene, app, key, "next")
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    check_correction(app, 3, .Value, false, true)
+}
+
+test "a display name reply cannot consume the variable change that waits for a valid name" {
+    independent_edit("display-name", .Enter)
+    independent_edit("display-name", .Tab)
+}
+
+test "an executable reply cannot consume the variable change that waits for a valid name" {
+    independent_edit("executable", .Enter)
+    independent_edit("executable", .Tab)
+}
+
+test "an argument reply cannot consume the variable change that waits for a valid name" {
+    independent_edit("arg-0", .Enter)
+    independent_edit("arg-0", .Tab)
+}
+
+priv fn unchanged_field(key: str, value: str, submit: ui.KeyIn, compact: bool) {
+    let width = if compact { PHONE } else { WIDE }
+    let height = if compact { SHORT } else { TALL }
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, width, height)
+    defer scene.close()
+    let app = fixture()
+    let local = agent_fields()
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    edit(mut scene, mut app, key, "temporary")
+    edit(mut scene, mut app, key, value)
+    local.agent.version = "2.1"
+    app.screen.observe([local])
+    redraw(mut scene, mut app)
+    assert app.sent.is_empty() && scene.focused() == id_of(app, key)
+    press(mut scene, mut app, submit)
+    assert app.sent.is_empty()
+    revisit(mut scene, mut app, .Window)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    check_correction(app, 1, .Untouched, false, true)
+    assert provider_config(app, 1).body is .SaveProviderConfig { config } &&
+        config.executable == "agent" && config.display_name == .Some("Agent") && config.arguments == ["first"]
+}
+
+test "an unrelated refresh does not submit a restored provider field" {
+    for compact in [true, false] {
+        let keys: Vec<ui.KeyIn> = [.Enter, .Tab]
+        for submit in keys {
+            unchanged_field("display-name", "Agent", submit, compact)
+            unchanged_field("executable", "agent", submit, compact)
+            unchanged_field("arg-0", "first", submit, compact)
+            unchanged_field("name-0", " PEAR ", submit, compact)
+            unchanged_field("value-0", "old-a", submit, compact)
+        }
+    }
+}
+
+priv fn pending_then_removed(submit: ui.KeyIn, before: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, PHONE, SHORT)
+    defer scene.close()
+    let app = fixture()
+    submitted_pear(mut scene, mut app)
+    wait_for_name(mut scene, mut app, .Removal)
+    if before { finish(mut scene, mut app, 0, .Saved) }
+    edit(mut scene, mut app, "name-0", "PLUM")
+    if !before { finish(mut scene, mut app, 0, .Saved) }
+    assert scene.focused() == id_of(app, "name-0") && app.sent.len() == 1
+    press(mut scene, mut app, submit)
+    check_correction(app, 1, .Removal, false, false)
+    finish(mut scene, mut app, 1, .Saved)
+    revisit(mut scene, mut app, .Window)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Space)
+    check_correction(app, 3, .Removal, false, true)
+}
+
+test "a variable reply before a correction cannot restore a later removal that awaits a valid name" {
+    pending_then_removed(.Enter, true)
+    pending_then_removed(.Tab, true)
+}
+
+test "a variable reply during a correction cannot restore a later removal that awaits a valid name" {
+    pending_then_removed(.Enter, false)
+    pending_then_removed(.Tab, false)
+}

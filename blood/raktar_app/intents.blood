@@ -29,6 +29,9 @@ priv struct Job {
     command_id: str,
     intent: raktar_view.ViewIntent,
     owner: Owner,
+    retry: raktar_device.SaveRetryTracker = raktar_device.SaveRetryTracker {},
+    superseded: bool = false,
+    removals: Vec<str> = [],
 }
 
 priv fn notice(mut app: Desktop, notice: raktar_view.Notice) {
@@ -121,7 +124,7 @@ priv fn dispatch(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner 
     }
 }
 
-priv fn enqueue(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner, id: str) {
+priv fn enqueue(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner, id: str, removals: Vec<str> = []) {
     let environment = destination(app, intent)
     let command_id = if id.is_empty() { fresh(mut app) } else { id.clone() }
     app.serial += 1
@@ -132,8 +135,8 @@ priv fn enqueue(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner, 
     let local = slot > 0 && app.page.catalogs[slot - 1].environment.local
     let generation = if local && client_job(intent) { app.connection } else { 0u64 }
     let key = raktar_shell.EventKey { environment: slot, generation, request: app.serial }
-    let job = Job { key, environment, command_id, intent: intent.clone(), owner: owner.clone() }
-    if queue_edit(mut app, job) { return }
+    let job = Job { key, environment, command_id, intent: intent.clone(), owner: owner.clone(), removals: removals.clone() }
+    if queue_edit(mut app, mut job) { return }
     if !app.draining && app.pending.len() >= RESPONSE_LIMIT {
         resolve(mut app, job, .Failed("Too many pending actions. Try again."))
         return
@@ -168,9 +171,10 @@ priv fn destination(app: Desktop, intent: raktar_view.ViewIntent) -> str {
 }
 
 priv fn compose(mut app: Desktop, move effects: Vec<raktar_ui_composer.ComposerEffect>) {
+    let restores = restored_messages(effects)
     for effect in move effects {
         match move effect {
-            .Intent(intent) => dispatch(mut app, intent),
+            .Intent(intent) => if !save_restored(mut app, intent, restores) { dispatch(mut app, intent) },
             .AddProject(_) => app.deferred.push(.AddProject),
             .Check { environment_id, provider_id } => {
                 dispatch(mut app, .Dispatch(.{ environment_id, body: .RequestProviderCheck { provider_id: .Some(provider_id) } }))

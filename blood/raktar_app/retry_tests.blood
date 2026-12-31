@@ -1,0 +1,128 @@
+namespace raktar_app
+
+priv fn reply_to_write(mut app: Desktop, result: Answer) {
+    assert app.outgoing.len() == 1
+    let key = app.outgoing[0].key
+    app.outgoing = []
+    assert complete(mut app, key, result)
+    assert !complete(mut app, key, .Done)
+}
+
+test "a failed draft warns only on the fourth failure and keeps retrying until it saves" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene()
+        defer scene.close()
+        let draft = move_fixture()
+        dispatch(mut app, .Persist(.SaveDraft(draft.clone())))
+        app.ticks = 300 * NS_PER_MS
+        stage_edits(mut app)
+        for attempt in 1..6 {
+            assert app.outgoing[0].intent == .Persist(.SaveDraft(draft.clone()))
+            let key = app.outgoing[0].key
+            reply_to_write(mut app, .Failed("Could not save the draft."))
+            paint(mut scene, mut app)
+            assert app.edits.len() == 1
+            let expected = if attempt < 4 { 0u64 } else { 1u64 }
+            assert app.settings.notices().len() == expected
+            let delay = if attempt < 4 { 1_000u64 } else { 30_000u64 }
+            app.ticks += delay * NS_PER_MS - 1
+            stage_edits(mut app)
+            assert app.outgoing.is_empty()
+            app.ticks += 1
+            stage_edits(mut app)
+            assert app.outgoing.len() == 1 && app.outgoing[0].key != key
+        }
+        reply_to_write(mut app, .Done)
+        assert app.edits.is_empty() && app.pending.is_empty()
+        dispatch(mut app, .Persist(.SaveDraft(draft)))
+        app.ticks += 300 * NS_PER_MS
+        stage_edits(mut app)
+        reply_to_write(mut app, .Failed("Temporary failure."))
+        assert app.edits[0].due == app.ticks + 1_000 * NS_PER_MS
+        assert app.settings.notices().len() == 1
+    }
+}
+
+test "a newer edit supersedes a failed write and independent retries keep separate clocks" {
+    let app = fixture()
+    edit_message(mut app, "Earlier")
+    app.ticks = 300 * NS_PER_MS
+    stage_edits(mut app)
+    reply_to_write(mut app, .Failed("First failure."))
+    assert app.edits.len() == 1 && app.settings.notices().is_empty()
+    edit_message(mut app, "Latest")
+    dispatch(mut app, .Persist(.SidebarOpen(false)))
+    app.ticks += 300 * NS_PER_MS
+    stage_edits(mut app)
+    assert app.outgoing[0].intent is .Persist(.SaveThreadText(item)) && item.text == "Latest"
+    reply_to_write(mut app, .Done)
+    app.ticks += 200 * NS_PER_MS
+    stage_edits(mut app)
+    reply_to_write(mut app, .Failed("Sidebar failure."))
+    assert app.settings.notices().is_empty()
+    app.ticks += 1_000 * NS_PER_MS
+    stage_edits(mut app)
+    assert app.outgoing[0].intent is .Persist(.SidebarOpen(false))
+    reply_to_write(mut app, .Done)
+    assert app.edits.is_empty() && app.pending.is_empty() && app.flushed
+}
+
+test "quit retries a failed active write and saves the text before its retry deadline" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.LinuxWorkerStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-save-retry")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let app = fixture()
+        edit_message(mut app, "Recovered")
+        app.ticks = 300 * NS_PER_MS
+        stage_edits(mut app)
+        reply_to_write(mut app, .Failed("Try again."))
+        let bridge = start_bridge(store)?
+        assert flush_device(move bridge, mut app)
+        assert store.load_drafts("local").composer_text("t") == .Some("Recovered")
+        assert app.flushed && app.settings.notices().is_empty()
+    }
+}
+
+test "quit cannot report a clean flush when the draft still fails to save" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.LinuxWorkerStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-save-error")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let app = fixture()
+        let draft = move_fixture()
+        draft.project.project_id = ""
+        dispatch(mut app, .Persist(.SaveDraft(draft)))
+        app.ticks = 300 * NS_PER_MS
+        stage_edits(mut app)
+        reply_to_write(mut app, .Failed("Invalid draft."))
+        edit_message(mut app, "Independent")
+        let bridge = start_bridge(store)?
+        let ok = flush_device(move bridge, mut app)
+        assert !ok && !app.flushed && app.settings.notices().len() == 1
+        assert store.load_drafts("local").composer_text("t") == .Some("Independent")
+    }
+}
+
+test "a failed promotion write does not start a command until the retry succeeds" {
+    let app = fixture()
+    enable_sending(mut app)?
+    app.page.catalogs[0].projects = [std.json.decode(TEST_PROJECT)?]
+    app.editor = raktar_ui_composer.Composer.new(.{ drafts: [move_fixture()] })
+    dispatch(mut app, .Navigate { route: .Draft("moving"), change: .Replace })
+    reconcile(mut app)
+    let src = composer_source(app)
+    let rev = app.editor.revision
+    let ids = raktar_view.PromotionIds { thread_id: "t", command_id: "send", message_id: "user" }
+    let effects = app.editor.begin(src, rev, ids, "permission")
+    compose(mut app, move effects)
+    reply_to_write(mut app, .Failed("Try again."))
+    assert app.outgoing.is_empty() && app.settings.notices().is_empty()
+    app.ticks += 1_000 * NS_PER_MS
+    stage_edits(mut app)
+    assert app.outgoing[0].intent is .Persist(.SaveDraft(_))
+    reply_to_write(mut app, .Done)
+    assert app.outgoing.len() == 1 && app.outgoing[0].intent is .Promote { .. }
+    assert app.outgoing[0].command_id == "send"
+}

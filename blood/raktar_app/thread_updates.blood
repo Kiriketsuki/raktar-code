@@ -60,7 +60,19 @@ priv fn recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, page: Pag
             app.unsent.push(move item)
             continue
         }
+        if evidence == .Missing && already_restored(app, item) {
+            dispatch(mut app, item.remove())
+            continue
+        }
         let effects = app.editor.recover_message(src, item, key, evidence)
         compose(mut app, move effects)
     }
+}
+
+// A crash after the replacement write can leave the same text in both durable records.
+priv fn already_restored(app: Desktop, item: raktar_view.PendingText) -> bool {
+    let key = EditKey.Text(item.key.clone())
+    if app.edits.any({ edit => edit.target == key }) { return false }
+    if app.pending.any({ job => edit_key(job.intent) == .Some(key.clone()) }) { return false }
+    app.editor.book.texts.any({ row => row.key == item.key && row.text == item.text })
 }

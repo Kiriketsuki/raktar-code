@@ -93,7 +93,8 @@ test "two local writes may complete in reverse order" {
     let last = app.outgoing[1].key
     assert first != last && complete(mut app, last, .Done)
     assert complete(mut app, first, .Failed("Could not save the sidebar."))
-    assert !complete(mut app, last, .Done) && app.settings.notices().len() == 1
+    assert !complete(mut app, last, .Done) && app.settings.notices().is_empty()
+    assert app.edits.is_empty()
 }
 
 test "an ended server retains navigation and a final stop rejects more work" {

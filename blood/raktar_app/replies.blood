@@ -21,6 +21,7 @@ priv fn complete(mut app: Desktop, key: raktar_shell.EventKey, result: Answer) -
     for i in 0..app.pending.len() {
         if app.pending[i].key != key { continue }
         let .Ok(job) = try app.pending.swap_remove(i) else { return false }
+        if finish_edit(mut app, job, result) { return true }
         if app.draining && job.intent is .Persist(_) && answer_error(result).is_some() { app.flushed = false }
         let stale = key.generation != 0 && key.generation != app.connection
         if stale { resolve(mut app, job, .Lost) } else { resolve(mut app, job, result) }

@@ -79,8 +79,7 @@ priv fn try_draft(mut app: Desktop) {
 }
 
 priv fn dispatch(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner = .Window, command_id: str = "") {
-    // The batch that closes the desktop can also confirm remote changes that need a final write.
-    if app.closing && !(intent is .Persist(_)) { return }
+    if app.closing && !(app.draining && intent is .Persist(_)) { return }
     app.dirty = true
     match intent {
         .Navigate { .. } => navigate(mut app, intent),
@@ -143,7 +142,7 @@ priv fn enqueue(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner, 
         intent: intent.clone(), owner: owner.clone(), removals: removals.clone(),
     }
     if queue_edit(mut app, mut job) { return }
-    if !app.closing && app.pending.len() >= RESPONSE_LIMIT {
+    if !app.draining && app.pending.len() >= RESPONSE_LIMIT {
         resolve(mut app, job, .Failed("Too many pending actions. Try again."))
         return
     }

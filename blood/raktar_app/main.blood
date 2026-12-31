@@ -157,6 +157,7 @@ priv fn poll_startup(mut bridge: Bridge, mut app: Desktop)
 
 priv fn flush_device(move bridge: Bridge, mut app: Desktop) -> bool needs { std.sys.Clock } {
     app.closing = true
+    app.draining = true
     while !app.final_sent || bridge.waiting.is_some() || !app.outgoing.is_empty() || !app.edits.is_empty() {
         receive_work(mut bridge, mut app)
         let effects = app.editor.take_cleanup()

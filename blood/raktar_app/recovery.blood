@@ -13,7 +13,7 @@ priv fn begin_recovery(mut app: Desktop, key: raktar_view.ThreadKey, generation:
 
 // Use the same in-flight, failure and generation checks as a person scrolling through history.
 priv fn stage_recovery(mut app: Desktop) {
-    if app.closing { return }
+    if app.draining { return }
     let .Some(read) = std.mem.replace(mut app.recovery, .None) else { return }
     let .Some(src) = app.thread else { return }
     if src.timeline.key != read.key || src.generation != read.generation || selected_thread(app) != .Some(read.key.clone()) {

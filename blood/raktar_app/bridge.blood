@@ -101,7 +101,7 @@ priv fn make_pulse(app: Desktop) -> Pulse {
     Pulse {
         placement: app.placement, selection: app.exposure, resume: app.resume, thread: selected_thread(app),
         access: selected, provider: provider_target(app), pending_counts: app.settings.pending_counts(),
-        draining: app.closing, launched: app.launched,
+        draining: app.draining, launched: app.launched,
     }
 }
 
@@ -133,7 +133,7 @@ priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
             app.outgoing = []
             app.placement = .None
             app.exposure = .None
-            if app.closing { app.final_sent = true }
+            if app.draining { app.final_sent = true }
             app.resume = false
             true
         },
@@ -169,6 +169,9 @@ priv fn apply_batch(mut app: Desktop, move next: Batch, generation: u64) {
         !next.results.is_empty() || !next.removed.is_empty() || !next.errors.is_empty()
     let current = generation == app.connection
     if current && next.server is .Some(frame) { apply_server(mut app, frame) }
+    // A terminal server event can share its batch with confirmed remote changes.
+    let was_draining = app.draining
+    if app.closing { app.draining = true }
     if next.device is .Some(saved) { restore(mut app, saved) }
     if next.folder is .Some(answer) { folder_result(mut app, answer) }
     for id in next.removed { remove_environment(mut app, id) }
@@ -182,4 +185,5 @@ priv fn apply_batch(mut app: Desktop, move next: Batch, generation: u64) {
     for completion in next.results { let _ = complete(mut app, completion.key, completion.result) }
     for reason in next.errors { warn(mut app, reason) }
     if changed { reconcile(mut app) }
+    app.draining = was_draining
 }

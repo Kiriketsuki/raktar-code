@@ -40,6 +40,9 @@ priv fn relaunch_on_removal(store: raktar_device.DeviceStore, copy: bool, marked
     traffic_turn(mut desk, .Some(.{ event: .Relaunch }))?
     assert desk.app.closing && desk.app.restart && restart_arguments(desk.app.restart).is_some()
     assert desk.app.settings.notices().any({ row => row.copy == .UnsentText("AB") }) == (copy && !marked)
+    let before = desk.app.serial
+    dispatch(mut desk.app, .Persist(.SidebarOpen(false)))
+    assert desk.app.serial == before
     let bridge = start_bridge(store)?
     assert flush_device(move bridge, mut desk.app)
     check_saved_restart(store, marked, copy)?

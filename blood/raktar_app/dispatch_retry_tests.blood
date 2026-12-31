@@ -135,6 +135,12 @@ priv fn lose_receipts(mut desk: TestDesk, lost: u64, drain: bool) -> str needs {
         let now = desk_time(desk)
         assert desk.peer.accept_send(now, false)? == id
         after_ms(mut desk.app, 700)
+        if attempt == 0 {
+            // Let delayed device writes finish while the peer still holds the first answer.
+            turn(mut desk)
+            assert desk.link.waiting.len() == 1 && desk.app.outgoing.is_empty()
+            no_request(mut desk)?
+        }
         let later = desk_time(desk)
         desk.peer.lose_send_reply(std.mem.take(mut changes), later)?
         if drain && attempt == 0 { traffic_turn(mut desk)? }

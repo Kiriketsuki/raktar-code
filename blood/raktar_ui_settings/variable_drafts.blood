@@ -192,13 +192,18 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
             let slot = profile.variables[other]
             if used.contains(slot.id) { continue }
             if source is .None { join_addition(mut form.variables[i], slot) }
-            if form.variables[i].id != slot.id {
+            let retain = state.ticket != NO_WRITE || state.dirty || state.refusal_ticket != NO_WRITE
+            if source is .Some(_) && retain && form.editing == .Some(.Name(i)) {
+                // Only the typed name conflicts. Keep independent edits and their original tickets.
+                end_edit(mut form)
+            } else if form.variables[i].id == slot.id {
+                source = .Some(other)
+            } else {
                 release_position(mut form, i, source, incoming)
                 arrivals[i] = .Some(other)
                 used.push(slot.id)
                 continue
             }
-            source = .Some(other)
         }
         let .Some(at) = source else { continue }
         let slot = profile.variables[at]

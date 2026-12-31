@@ -4,11 +4,18 @@ priv fn observed_key(id: str, thread: str) -> raktar_view.ThreadKey {
     raktar_view.ThreadKey { environment_id: id.clone(), thread_id: thread.clone() }
 }
 
+// These rows were live when the client accepted them. The current subscription can already be waiting.
+priv fn observed_catalog(source: raktar_ui_composer.ComposerSource, index: u64,
+    rows: raktar_client.Catalog) -> raktar_view.Catalog {
+    let machine = source.catalogs[index].environment.clone()
+    machine.connection = .Connected
+    view_catalog(Snapshot { machine, live: true, catalog: .Some(rows.clone()) })
+}
+
 // A worker turn can contain a snapshot and a revival. Only the snapshot sets the retired list limit.
 priv fn observe_replacement(mut app: Desktop, mut source: raktar_ui_composer.ComposerSource,
     index: u64, rows: raktar_client.Catalog) {
-    let machine = source.catalogs[index].environment.clone()
-    let original = view_catalog(Snapshot { machine, live: true, catalog: .Some(rows.clone()) })
+    let original = observed_catalog(source, index, rows)
     let current = std.mem.replace(mut source.catalogs[index], move original)
     app.editor.refresh(source, .Environment(current.environment.environment_id.clone()))
     source.catalogs[index] = move current
@@ -27,18 +34,30 @@ priv fn observe_row(mut app: Desktop, mut source: raktar_ui_composer.ComposerSou
     }
 }
 
+priv fn observe_changes(mut app: Desktop, mut source: raktar_ui_composer.ComposerSource,
+    index: u64, changes: [raktar_client.CatalogObservation]) {
+    for event in changes {
+        match event {
+            .Snapshot(rows) => observe_replacement(mut app, mut source, index, rows),
+            .Thread(row) => observe_row(mut app, mut source, index, row),
+            .Removed(thread) => {
+                let key = observed_key(source.catalogs[index].environment.environment_id, thread)
+                app.editor.refresh(source, .Removed(key))
+            },
+        }
+    }
+}
+
 priv fn observe_composer(mut app: Desktop, data: Snapshot, index: u64) {
     let source = composer_source(app)
-    if data.live {
-        for event in data.observations {
-            match event {
-                .Snapshot(rows) => observe_replacement(mut app, mut source, index, rows),
-                .Thread(row) => observe_row(mut app, mut source, index, row),
-                .Removed(thread) => {
-                    let key = observed_key(data.machine.environment_id, thread)
-                    app.editor.refresh(source, .Removed(key))
-                },
-            }
+    for batch in data.observations {
+        if batch.prior is .Some(rows) {
+            let prior = observed_catalog(source, index, rows)
+            let current = std.mem.replace(mut source.catalogs[index], move prior)
+            observe_changes(mut app, mut source, index, batch.changes)
+            source.catalogs[index] = move current
+        } else if data.live {
+            observe_changes(mut app, mut source, index, batch.changes)
         }
     }
     // A cursor, connection, provider or timeline update alone is not a new permission record.

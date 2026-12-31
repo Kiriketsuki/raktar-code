@@ -46,6 +46,8 @@ pub struct Streams {
     priv feeds: Vec<Feed> = []
     priv observe_catalog: bool = false
     priv observations: Vec<CatalogObservation> = []
+    priv pending_catalog: Vec<CatalogObservation> = []
+    priv catalog_batches: Vec<CatalogBatch> = []
     priv pages: Vec<ThreadPage> = []
     priv outbox: Vec<str> = []
     priv serial: u64 = 0
@@ -58,11 +60,25 @@ pub struct Streams {
     pub access: Option<Access> = .None
 }
 
-// Only a consumer that requests observations needs the history between worker turns.
-pub fn Streams.take_catalog_observations(mut book: Streams) -> Vec<CatalogObservation> {
+// Keep live changes with their own rows before the next subscription or snapshot can replace them.
+priv fn finish_catalog_batch(mut book: Streams, keep_rows: bool) {
+    if book.observations.is_empty() { return }
+    let prior = if keep_rows { book.catalog.clone() } else { .None }
+    let changes = std.mem.take(mut book.observations)
+    book.catalog_batches.push(.{ prior, changes })
+}
+
+priv fn record_catalog(mut book: Streams, i: u64, move event: CatalogObservation) {
+    if book.feeds[i].state.phase == .Live { book.observations.push(move event) }
+    else { book.pending_catalog.push(move event) }
+}
+
+// A retry cannot hide an earlier live change. Only the replay waits for its marker.
+pub fn Streams.take_catalog_observations(mut book: Streams) -> Vec<CatalogBatch> {
     book.observe_catalog = true
-    if book.status(.Catalog).phase != .Live { return [] }
-    std.mem.take(mut book.observations)
+    let interrupted = book.status(.Catalog).phase != .Live
+    finish_catalog_batch(mut book, interrupted)
+    std.mem.take(mut book.catalog_batches)
 }
 
 priv fn topic_name(topic: Topic) -> str {
@@ -139,6 +155,7 @@ priv fn subscribe(mut book: Streams, i: u64, now: u64) fails { Failure } {
             return
         }
     }
+    if topic is .Catalog { finish_catalog_batch(mut book, true) }
     let cursor = resume_cursor(book, book.feeds[i], now)
     let sub = raktar_wire.SubscribePayload {
         cursor, wait_for_marker: stream.supports_marker(),

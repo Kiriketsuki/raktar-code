@@ -38,7 +38,7 @@ priv struct Snapshot {
     routes: Vec<raktar_view.RouteEntry> = [],
     profile: Option<DisplayProfile> = .None,
     catalog: Option<raktar_client.Catalog> = .None,
-    observations: Vec<raktar_client.CatalogObservation> = [],
+    observations: Vec<raktar_client.CatalogBatch> = [],
     live: bool = false,
     catalog_failed: bool = false,
     thread: str = "",

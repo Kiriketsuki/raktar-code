@@ -72,6 +72,12 @@ priv fn remove_catalog_thread(mut rows: Vec<CatalogThread>, id: str) {
     }
 }
 
+// Replay reports the current location even when a move never reached this client.
+priv fn remove_thread_rows(mut state: Catalog, id: str) {
+    remove_catalog_thread(mut state.threads, id)
+    remove_catalog_thread(mut state.retired_threads, id)
+}
+
 priv fn apply_row(mut state: Catalog, change: RowChange) fails { Failure } {
     match change {
         .ProjectChanged { record } => {
@@ -88,20 +94,24 @@ priv fn apply_row(mut state: Catalog, change: RowChange) fails { Failure } {
         .ThreadChanged { record, location } => {
             let id = record.thread.thread_id
             if id.is_empty() { fail .InvalidReply }
-            remove_catalog_thread(mut state.threads, id)
-            remove_catalog_thread(mut state.retired_threads, id)
+            remove_thread_rows(mut state, id)
             if location == .Active { state.threads.push(record.clone()) }
             if location == .Retired { state.retired_threads.push(record.clone()) }
         },
         .ThreadRemoved { id, location } => {
-            if location == .Active { remove_catalog_thread(mut state.threads, id) }
-            if location == .Retired { remove_catalog_thread(mut state.retired_threads, id) }
+            if location != .Archived { remove_thread_rows(mut state, id) }
         },
     }
 }
 
 // The final catalog cannot distinguish a repeated row from a cursor advance.
 pub enum CatalogObservation { Snapshot(Catalog), Thread(CatalogThread), Removed(str) }
+
+// A batch uses the displayed rows unless a replacement or interruption ended its live interval.
+pub struct CatalogBatch {
+    pub prior: Option<Catalog>
+    pub changes: Vec<CatalogObservation>
+}
 
 priv fn thread_observation(move change: RowChange) -> Option<CatalogObservation> {
     match move change {

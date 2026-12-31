@@ -59,6 +59,7 @@ priv struct Desktop {
     panel_focus: bool = false,
     panel_overlay: bool = false,
     page_rect: ui.Rect = ui.Rect.zero(),
+    checked_folder: Option<FolderQuery> = .None,
     action_rect: ui.Rect = ui.Rect.zero(),
     editable: bool = false,
     side_popup: bool = false,
@@ -205,6 +206,7 @@ priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
     }
     app.home_since = app.now
     app.page.history = next
+    app.page.project.current = current_folder(app)
     selection_clock(mut app)
     show_created(mut app)
     app.side.frame = app.side.frame.close_overlay()
@@ -234,6 +236,8 @@ priv fn reconcile(mut app: Desktop) {
     if app.started && app.entries_ready && app.page.next_intent() is .Some(intent) {
         dispatch(mut app, intent)
     }
+    app.page.project.current = current_folder(app)
+    if !app.page.project_active(landing_root()) { app.checked_folder = .None }
     app.side.available = app.started && app.page.gate() == .App
     app.side.confirm_delete = app.settings.preferences.confirm_delete
     app.side.shortcuts = shortcuts(app)

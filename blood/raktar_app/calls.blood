@@ -42,7 +42,17 @@ priv fn refusal(reason: raktar_client.Failure, access: bool) -> Answer {
 }
 
 @derive(Copy)
-priv struct CallTicket { key: raktar_shell.EventKey, ticket: u64, access: bool }
+priv struct CallTicket { key: raktar_shell.EventKey, ticket: u64, access: bool, file: bool = false }
+
+priv fn failed_call(request: CallTicket, reason: raktar_client.Failure, detail: Option<str>,
+    resolved: Option<str>, local: bool) -> Answer {
+    if !request.file { return refusal(reason, request.access) }
+    if reason == .MissingScope { return .PanelFailure { reason: "scope-denied", resolved: .None } }
+    let .Some(label) = detail else { return refusal(reason, false) }
+    // The client exposes a resolved path only for a local link outside the folder.
+    let visible = local && label == "path-resolves-outside-folder"
+    .PanelFailure { reason: label.clone(), resolved: if visible { resolved.clone() } else { .None } }
+}
 
 priv fn queue_work(mut pool: Clients, work: Work, mut batch: Batch) {
     for i in 0..pool.peers.len() {
@@ -65,7 +75,7 @@ priv fn queue_call(mut peer: Peer, work: Work) {
 priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut batch: Batch, now: raktar_client.Time) {
     let queued = std.mem.take(mut link.queued)
     for work in queued {
-        let access = work.intent is .Access { .. }
+        let request = CallTicket { key: work.key, ticket: 0, access: work.intent is .Access { .. }, file: work.intent is .ReadPanel(_) }
         if work.intent is .RefreshThread(key) {
             let ok = resubscribe(mut link, mut client.streams, key.thread_id, now.ms)
             batch.results.push(.{ key: work.key, result: if ok { .Done } else { .Lost } })
@@ -76,8 +86,11 @@ priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut 
             continue
         }
         match try client.submit(call, now) {
-            .Ok(ticket) => link.waiting.push(.{ key: work.key, ticket, access }),
-            .Err(reason) => batch.results.push(.{ key: work.key, result: refusal(reason, access) }),
+            .Ok(ticket) => link.waiting.push(.{ ticket, ..request }),
+            .Err(reason) => {
+                let result = failed_call(request, reason, .None, .None, link.local)
+                batch.results.push(.{ key: work.key, result })
+            },
         }
     }
     let pending = std.mem.take(mut link.waiting)
@@ -88,7 +101,7 @@ priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut 
         }
         let result: Answer = match move outcome {
             .Done(output) => .Reply(move output),
-            .Failed(error) => refusal(error.reason, request.access),
+            .Failed(error) => failed_call(request, error.reason, error.details.reason, error.resolved_path, link.local),
         }
         batch.results.push(.{ key: request.key, result: move result })
     }

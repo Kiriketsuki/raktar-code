@@ -2,6 +2,9 @@ namespace raktar_app
 
 priv fn sidebar_row(item: raktar_client.CatalogThread) -> raktar_view.CatalogThread {
     let row = raktar_view.CatalogThread { record: item.thread.clone() }
+    if raktar_view.at_work(item.thread.status) && item.thread.status != .Queued {
+        row.in_flight_provider = .Some(item.thread.provider_id.clone())
+    }
     if item.latest_activity_at > item.thread.created_at { row.latest_person_message = .Some(item.latest_activity_at) }
     row
 }
@@ -25,8 +28,9 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
                 row.run_finished = run.completed_at
             }
         }
-        return catalog.with_in_flight(page.projection.runs)
+        if data.phase == .Live { apply_provider_work(mut catalog, provider_work(data.machine, page.projection)) }
     }
+    for work in data.queued_work { apply_provider_work(mut catalog, work) }
     catalog
 }
 

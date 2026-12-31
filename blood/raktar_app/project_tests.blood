@@ -1,0 +1,94 @@
+namespace raktar_app
+
+priv fn type_folder(mut scene: ui.Scene<Message>, mut app: Desktop, path: str)
+    needs { raktar_ui_access.Crypto } {
+    let fields = raktar_ui_base.dialog_panel(landing_root().child("project")).child("fields")
+    let field = fields.child("path").child("field")
+    assert scene.rect_of(field).is_some()
+    input(mut scene, mut app, .Focus { id: field })
+    input(mut scene, mut app, .Key { key: .Char { ch: 'a' }, mods: .{ cmd: true } })
+    input(mut scene, mut app, .Commit { text: path.clone() })
+    assert app.page.project.step.path == path
+}
+
+test "an explicit relative folder follows the draft environment after leaving a different thread" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        second_project(mut app)?
+        assert app.page.project.current is .Some(folder) && folder.root == "/work"
+        let item = move_fixture()
+        item.project.environment_id = "away"
+        app.editor.book.drafts = [item]
+        dispatch(mut app, .Navigate { route: .Draft("moving"), change: .Push })
+        reconcile(mut app)
+        assert app.page.project.current is .Some(root) && root.root == "/remote" && root.environment_id == "away"
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        ui.dispatch_with(mut scene, mut app, .AddProject, draw, update)
+        ui.dispatch_with(mut scene, mut app, .Landing(.Choose("away")), draw, update)
+        paint(mut scene, mut app)
+        type_folder(mut scene, mut app, "./new")
+        assert folder_query(app).is_none()
+        ui.dispatch_with(mut scene, mut app, .Landing(.SubmitPath), draw, update)
+        assert app.outgoing.any({ job => job.environment == "away" && job.intent is .Dispatch(cmd) &&
+            cmd.body is .CreateProject { workspace_root: "/remote/new", create_folder: true, .. } })
+        dispatch(mut app, .Navigate { route: .Home, change: .Replace })
+        assert app.page.project.current.is_none()
+    }
+}
+
+test "an empty home never uses the previous thread as a relative folder base" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        dispatch(mut app, .Navigate { route: .Home, change: .Replace })
+        app.page.catalogs[0].projects = []
+        app.page.catalogs[0].threads = []
+        reconcile(mut app)
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        ui.dispatch_with(mut scene, mut app, .AddProject, draw, update)
+        paint(mut scene, mut app)
+        type_folder(mut scene, mut app, "./child")
+        ui.dispatch_with(mut scene, mut app, .Landing(.SubmitPath), draw, update)
+        assert app.page.project.current.is_none() && app.outgoing.is_empty() && folder_query(app).is_none()
+    }
+}
+
+test "the worker checks the local folder and the dialog ignores a late result" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-project-note")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        store.save_welcome(.{ welcome_completed: true })?
+        let app = fixture()
+        app.page.catalogs[0].environment.windows = std.os.target() is .Windows
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        ui.dispatch_with(mut scene, mut app, .AddProject, draw, update)
+        paint(mut scene, mut app)
+        type_folder(mut scene, mut app, "~/new-project")
+        let .Some(query) = folder_query(app) else {
+            assert false
+            return
+        }
+        let bridge = start_bridge(store, false, home.path())?
+        defer { assert close_bridge(move bridge) }
+        assert submit_work(mut bridge, mut app)
+        let until = std.sys.Clock.now() + TEST_TIMEOUT_NS
+        while bridge.waiting.is_some() && std.sys.Clock.now() < until { receive_work(mut bridge, mut app) }
+        paint(mut scene, mut app)
+        let dialog = landing_root().child("project")
+        assert has_label(scene, dialog, "The app will create this folder.")
+        assert has_label(scene, dialog, "Create and add")
+        type_folder(mut scene, mut app, "~")
+        folder_result(mut app, .{ query, missing: true })
+        paint(mut scene, mut app)
+        assert !has_label(scene, dialog, "Create and add")
+        assert !std.sys.Fs.exists(home.join("new-project")?)?
+    }
+}

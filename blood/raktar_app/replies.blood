@@ -3,11 +3,12 @@ namespace raktar_app
 priv enum Answer {
     Done, Failed(str), Lost, TimedOut, Card(str), AccessError(raktar_ui_access.AccessFailure),
     Reply(raktar_client.Output), Folder(raktar_ui_welcome.FolderResult),
+    PanelFailure { reason: str, resolved: Option<str> },
 }
 
 priv fn answer_error(answer: Answer) -> Option<str> {
     match answer {
-        .Failed(reason) => .Some(reason.clone()),
+        .Failed(reason) | .PanelFailure { reason, .. } => .Some(reason.clone()),
         .Lost => .Some("The connection ended before the reply."),
         .TimedOut => .Some("The request timed out."),
         .AccessError(_) => .Some("The environment could not complete this action."),
@@ -142,6 +143,9 @@ priv fn access_reply(mut app: Desktop, ticket: u64, reply: raktar_ui_access.Acce
 }
 
 priv fn file_result(result: Answer) -> raktar_ui_files.FileReply {
+    if result is .PanelFailure { reason, resolved } {
+        return .Failed { reason: reason.clone(), resolved: resolved.clone() }
+    }
     if result is .Reply(.Content(file)) {
         return .Text { contents: file.contents.clone(), truncated: file.is_truncated }
     }

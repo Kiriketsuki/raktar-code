@@ -53,6 +53,7 @@ priv fn drive_clients(move task: Background) -> bool
             let _ = reply.post(move batch)
             return false
         }
+        if pulse.folder is .Some(query) { batch.folder = .Some(check_folder(query, task.home)) }
         process_pulse(mut pool, pulse, mut batch)
         if !batch.errors.is_empty() && task.input.is_closed() { ok = false }
         if task.input.is_closed() && batch.results.any({ item => answer_error(item.result).is_some() }) { ok = false }

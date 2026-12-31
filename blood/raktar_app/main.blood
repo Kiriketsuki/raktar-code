@@ -81,7 +81,7 @@ priv fn launch(config: raktar_shell.ServerConfig, mut primary: raktar_shell.Prim
     app.settings.system_appearance = if system.dark { .Dark } else { .Light }
     app.settings.system_clock = if system.clock == .Hour24 { .TwentyFourHour } else { .TwelveHour }
     let store = raktar_device.DeviceStore { directory: config.home.clone() }
-    let bridge = match try start_bridge(store, true) {
+    let bridge = match try start_bridge(store, true, config.command.working_folder) {
         .Ok(background) => move background,
         .Err(error) => return .Some(raktar_shell.startup_error(error, config.home)),
     }

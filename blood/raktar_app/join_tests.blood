@@ -50,7 +50,7 @@ priv fn stalled_enrollment(mut pool: Clients, card: bool)
     let until = std.sys.Clock.now() + TEST_TIMEOUT_NS
     while pool.peers[0].link.thread != "t" && std.sys.Clock.now() < until {
         process_pulse(mut pool, pulse, mut batch)
-        std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+        let _ = pool.peers[0].client.access().with_mutex({ mut driver => driver.supervisor.state })
     }
     assert pool.peers[0].link.thread == "t" && pool.joins.len() == 1
     assert batch.results.len() == 1
@@ -69,11 +69,9 @@ test "a stalled card and join each leave the other peer and device live" {
             pool.peers[0].link.id = "local"
             stalled_enrollment(mut pool, card)?
             let batch = Batch {}
-            let until = std.sys.Clock.now() + TEST_TIMEOUT_NS
-            while !pool.joins.is_empty() && std.sys.Clock.now() < until {
-                collect_joins(mut pool, mut batch)
-                std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
-            }
+            let waiting = std.mem.take(mut pool.joins)
+            waiting.drain_with({ move worker => pool.arrivals.push(worker.join()) })
+            collect_joins(mut pool, mut batch)
             assert batch.results.len() == 1 && batch.results[0].key.request == 1
             assert batch.results[0].result is .AccessError(_) && pool.joins.is_empty()
         }

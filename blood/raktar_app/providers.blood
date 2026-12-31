@@ -1,0 +1,65 @@
+namespace raktar_app
+
+priv struct ProviderWork { thread: str, provider: Option<str> }
+
+@derive(Eq)
+priv struct ProviderMark { thread: str, feed: FeedMark }
+
+priv fn provider_target(app: Desktop) -> str {
+    let modal = app.settings.modal
+    if !modal.open || modal.page != .Providers { return "" }
+    let target = modal.target(.Providers, app.access_data.local.environment_id)
+    if target is .One(id) { return id.clone() }
+    ""
+}
+
+// A queued row may hide one active run. Only this case needs an extra reader on the provider page.
+priv fn queued_rows(link: Link, streams: raktar_client.Streams, target: str) -> Vec<str> {
+    if target.is_empty() || target != link.id { return [] }
+    let .Some(catalog) = streams.catalog else { return [] }
+    let ids: Vec<str> = []
+    for item in catalog.threads {
+        if item.thread.thread_id == link.thread || item.thread.deleted_at.is_some() { continue }
+        if item.thread.status == .Queued { ids.push(item.thread.thread_id.clone()) }
+    }
+    ids
+}
+
+priv fn sync_provider(mut link: Link, mut streams: raktar_client.Streams, target: str, now: u64)
+    fails { raktar_client.Failure } {
+    let requested = queued_rows(link, streams, target)
+    let current = link.queued_threads.clone()
+    for id in current {
+        if requested.contains(id) { continue }
+        streams.release(.Thread(id.clone()), now)?
+        link.queued_threads = [item.clone() for item in link.queued_threads if item != id]
+    }
+    for id in requested {
+        if link.queued_threads.contains(id) { continue }
+        streams.watch(.Thread(id.clone()), now)?
+        link.queued_threads.push(id.clone())
+    }
+}
+
+priv fn provider_marks(link: Link, streams: raktar_client.Streams) -> Vec<ProviderMark> {
+    let marks: Vec<ProviderMark> = []
+    for id in link.queued_threads {
+        marks.push(.{ thread: id.clone(), feed: feed(streams.status(.Thread(id.clone()))) })
+    }
+    marks
+}
+
+priv fn provider_work(machine: raktar_view.Environment, data: raktar_client.Projection) -> ProviderWork {
+    let catalog = raktar_view.Catalog { environment: machine.clone(), threads: [.{ record: data.thread.clone() }] }
+    let active = catalog.with_in_flight(data.runs)
+    ProviderWork { thread: data.thread.thread_id.clone(), provider: active.threads[0].in_flight_provider.clone() }
+}
+
+priv fn apply_provider_work(mut catalog: raktar_view.Catalog, work: ProviderWork) {
+    for row in mut catalog.threads {
+        if row.record.thread_id == work.thread {
+            row.in_flight_provider = work.provider.clone()
+            return
+        }
+    }
+}

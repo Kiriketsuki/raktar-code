@@ -97,9 +97,6 @@ priv fn refresh_thread(mut app: Desktop) {
         key: src.timeline.key.clone(), folder: folder.clone() ?? "", project_open: folder.is_some(),
         machine: src.machine.clone(), shortcuts: keys, bindings: bindings(app).files,
     }
-    app.page.project.current = if folder is .Some(path) {
-        .Some(.{ environment_id: src.timeline.key.environment_id.clone(), root: path.clone() })
-    } else { .None }
     app.thread = .Some(move src)
     sync_queue(mut app, source)
     let read = app.files.refresh(files)

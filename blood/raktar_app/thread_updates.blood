@@ -13,7 +13,7 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
         app.thread_failure = .Some("Could not load the conversation.")
         return
     }
-    if data.phase != .Live && app.thread is .Some(held) && held.timeline.key == key { return }
+    if data.phase != .Live && app.thread.is_some() { return }
     app.thread_failure = .None
     let .Some(page) = data.page else { return }
     if page.projection.thread.thread_id != key.thread_id { return }

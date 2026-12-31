@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($CI) {
     $Expected = @{
-        raktar_app = 68
+        raktar_app = 75
         raktar_ui_base = 114
         raktar_shell = if ($IsWindows) { 127 } else { 128 }
         raktar_ui_welcome = 69

@@ -17,6 +17,7 @@ priv struct Link {
     thread: str = "",
     access: bool = false,
     watch_catalog: bool = false,
+    queued_threads: Vec<str> = [],
     queued: Vec<Work> = [],
     waiting: Vec<CallTicket> = [],
     refreshing: bool = false,
@@ -132,6 +133,7 @@ priv fn subscribe(mut link: Link, mut streams: raktar_client.Streams, pulse: Pul
             link.thread = desired
         }
     }
+    sync_provider(mut link, mut streams, pulse.provider, now)?
     let access = !pulse.access.is_empty() && pulse.access == link.id
     if access != link.access {
         if access { streams.watch(.Access, now)? } else { streams.release(.Access, now)? }

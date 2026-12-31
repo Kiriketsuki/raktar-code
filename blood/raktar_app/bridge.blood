@@ -14,13 +14,16 @@ priv struct Pulse {
     resume: bool = false,
     thread: Option<raktar_view.ThreadKey>,
     access: str,
+    provider: str = "",
     jobs: Vec<Work> = [],
+    folder: Option<FolderQuery> = .None,
 }
 
 priv struct Completion { key: raktar_shell.EventKey, result: Answer }
 
 priv struct Batch {
     device: Option<DeviceSnapshot> = .None,
+    folder: Option<FolderAnswer> = .None,
     books: Vec<raktar_device.DraftBook> = [],
     ready: bool = false,
     secure: bool = false,
@@ -39,6 +42,7 @@ priv linear struct Turn {
 priv linear struct Background {
     store: raktar_device.DeviceStore,
     remotes: bool,
+    home: str,
     input: std.sync.Channel<Turn>,
 }
 
@@ -50,7 +54,7 @@ priv linear struct Bridge {
     serial: u64 = 0,
 }
 
-priv fn start_bridge(store: raktar_device.DeviceStore, remotes: bool = false) -> Bridge
+priv fn start_bridge(store: raktar_device.DeviceStore, remotes: bool = false, home: str = "") -> Bridge
     needs { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.WorkerStorage }
     fails { raktar_shell.ShellError } {
     let inbox = raktar_shell.new_inbox<Batch>(MAILBOX)?
@@ -58,7 +62,7 @@ priv fn start_bridge(store: raktar_device.DeviceStore, remotes: bool = false) ->
     let input = std.sync.Channel.new<Turn>(MAILBOX.to_u64())
     let requests = input.sink()
     errdefer requests.release()
-    let task = Background { store: store.clone(), remotes, input: move input }
+    let task = Background { store: store.clone(), remotes, home: home.clone(), input: move input }
     match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_bridge) {
         .Ok(worker) => Bridge { requests: move requests, inbox: move inbox, worker: move worker },
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {
@@ -87,6 +91,9 @@ priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
     let ticket = reply.ticket
     let selected = if app.settings.slot() == .Some(.Access) { app.access.selected() } else { "" }
     let pulse = Pulse { login: app.login.clone(), resume: app.resume, thread: selected_thread(app), access: selected }
+    pulse.provider = provider_target(app)
+    let folder = folder_query(app)
+    if folder != app.checked_folder { pulse.folder = folder.clone() }
     for job in app.outgoing {
         pulse.jobs.push(Work { key: job.key, environment: job.environment.clone(),
             command_id: job.command_id.clone(), intent: job.intent.clone() })
@@ -94,6 +101,7 @@ priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
     match bridge.requests.try_send(Turn { pulse: move pulse, reply: move reply }) {
         .Ok(_) => {
             bridge.waiting = .Some(key)
+            app.checked_folder = folder
             app.outgoing = []
             app.login = .None
             app.resume = false
@@ -130,6 +138,7 @@ priv fn apply_batch(mut app: Desktop, move next: Batch, generation: u64) {
     let changed = (next.ready && !app.entries_ready) || next.device.is_some() || !next.books.is_empty() || !next.catalog.is_empty() ||
         !next.results.is_empty() || !next.removed.is_empty() || !next.errors.is_empty()
     if next.device is .Some(saved) { restore(mut app, saved) }
+    if next.folder is .Some(answer) { folder_result(mut app, answer) }
     for id in next.removed { remove_environment(mut app, id) }
     for records in next.books { load_book(mut app, records) }
     app.access_data.secure_storage = next.secure

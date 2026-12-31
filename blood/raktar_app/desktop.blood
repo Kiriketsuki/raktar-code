@@ -203,6 +203,8 @@ priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
         app.thread = .None
         app.thread_failure = .None
         app.cursor = 0
+        app.changed_at = 0
+        app.last_visit = .None
         app.panel_width = 0
         app.panel_overlay = false
     }

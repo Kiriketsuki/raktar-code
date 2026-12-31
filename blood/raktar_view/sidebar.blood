@@ -21,7 +21,7 @@ pub fn relative_time(at: i64, now: i64) -> str {
 }
 
 pub fn latest_activity(row: CatalogThread) -> i64 {
-    let latest: Option<i64> = .None
+    let latest = row.latest_activity_at
     for time in [row.latest_user_message, row.latest_person_message, row.run_requested, row.run_started, row.run_finished] {
         if time is .Some(at) {
             if latest is .Some(old) && old >= at { continue }

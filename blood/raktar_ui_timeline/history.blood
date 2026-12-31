@@ -46,24 +46,39 @@ priv fn accepts(state: Timeline, src: TimelineSource, token: str, generation: u6
         src.older is .Some(expected) && expected == token
 }
 
+priv fn load_matches(src: TimelineSource, token: str, generation: u64) -> bool {
+    src.available && src.machine.environment_id == src.timeline.key.environment_id &&
+        src.generation == generation && src.older is .Some(cursor) && cursor == token
+}
+
 priv fn pending_visit(state: Timeline, src: TimelineSource, token: str, generation: u64) -> Option<u64> {
-    if !src.available || src.machine.environment_id != src.timeline.key.environment_id ||
-        src.generation != generation || !(src.older is .Some(cursor) && cursor == token) { return .None }
-    if state.key is .Some(key) && key == src.timeline.key { return .None }
+    if !load_matches(src, token, generation) { return .None }
+    saved_load(state, src.timeline.key, token, generation)
+}
+
+priv fn saved_load(state: Timeline, key: raktar_view.ThreadKey, token: str, generation: u64) -> Option<u64> {
+    if state.key == .Some(key.clone()) { return .None }
     for i in 0..state.visits.len() {
         let visit = state.visits[i]
-        if visit.key == src.timeline.key && visit.history.accepts(token, generation) { return .Some(i) }
+        if visit.key == key && visit.history.accepts(token, generation) { return .Some(i) }
     }
     .None
 }
 
-pub fn Timeline.failed(mut state: Timeline, src: TimelineSource, token: str, generation: u64, reason: str) {
-    if accepts(state, src, token, generation) {
+// A reply can arrive after navigation has released the source of the original request.
+pub fn Timeline.failed_load(mut state: Timeline, key: raktar_view.ThreadKey, token: str, generation: u64, reason: str) {
+    if state.key == .Some(key.clone()) {
+        if state.generation != generation || !state.history.accepts(token, generation) { return }
         state.history = state.history.fail_page(token, generation, reason)
         state.view.home = false
-    } else if pending_visit(state, src, token, generation) is .Some(i) {
+    } else if saved_load(state, key, token, generation) is .Some(i) {
         state.visits[i].history = state.visits[i].history.fail_page(token, generation, reason)
     }
+}
+
+pub fn Timeline.failed(mut state: Timeline, src: TimelineSource, token: str, generation: u64, reason: str) {
+    if !load_matches(src, token, generation) { return }
+    state.failed_load(src.timeline.key, token, generation, reason)
 }
 
 priv fn merge_page(mut data: raktar_view.TimelineInput, page: raktar_view.TimelineInput) {

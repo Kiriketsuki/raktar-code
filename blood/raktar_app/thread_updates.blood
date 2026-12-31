@@ -27,6 +27,26 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
     }
     let .Some(page) = data.page else { return }
     if page.projection.thread.thread_id != key.thread_id { return }
+    install_page(mut app, data, key, page, subscription)
+    if data.phase == .Live {
+        observe_stop_report(mut app, page)
+        recover_messages(mut app, key, page.has_older_items)
+        if page.has_older_items && app.unsent.any({ item => item.key == key }) {
+            begin_recovery(mut app, key, data.generation)
+        } else { app.recovery = .None }
+    }
+}
+
+// Both cursors are event sequences. A newer catalog can already include a rename or a visit.
+priv fn page_is_newer(data: Snapshot, page: PageView) -> bool {
+    let .Some(catalog) = data.catalog else { return true }
+    if page.cursor > catalog.cursor.sequence { return true }
+    !catalog.threads.any({ row => row.thread.thread_id == data.thread }) &&
+        !catalog.retired_threads.any({ row => row.thread.thread_id == data.thread })
+}
+
+priv fn install_page(mut app: Desktop, data: Snapshot, key: raktar_view.ThreadKey, page: PageView,
+    subscription: raktar_ui_timeline.SubscriptionNote) {
     let projection = page.projection
     let timeline = raktar_view.TimelineInput {
         key: key.clone(), items: projection.items.clone(), requests: projection.requests.clone(),
@@ -34,17 +54,29 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
         agent_running: projection.runs.any({ run => run.status is .Running }),
     }
     app.cursor = page.cursor
-    app.last_visit = projection.thread.last_visit_at
+    if page_is_newer(data, page) {
+        app.changed_at = projection.thread.updated_at
+        app.last_visit = projection.thread.last_visit_at
+    }
     app.thread = .Some(.{
         timeline, machine: data.machine.clone(), title: projection.thread.title.clone(),
         generation: data.generation, older: page.older_page_token.clone(), available: true, subscription,
     })
-    if data.phase == .Live {
-        recover_messages(mut app, key, page.has_older_items)
-        if page.has_older_items && app.unsent.any({ item => item.key == key }) {
-            begin_recovery(mut app, key, data.generation)
-        } else { app.recovery = .None }
+}
+
+priv fn observe_stop_report(mut app: Desktop, page: PageView) {
+    let id = if page.stop_event is .Some(event) { event.run_id.clone() }
+        else if page.projection.pending_stop is .Some(stop) { stop.run_id.clone() }
+        else { return }
+    let .Some(thread) = app.thread else { return }
+    let source = operation_source(app, thread)
+    let target = raktar_view.RunKey { thread: thread.timeline.key.clone(), run_id: id }
+    let state = raktar_view.StopState.Idle
+    if page.projection.pending_stop is .Some(stop) && stop.run_id == target.run_id {
+        state = .Pending { target: target.clone(), since: stop.requested_at }
     }
+    if page.stop_event is .Some(event) { state = state.event(target, event.payload, event.at) }
+    app.operations.observe_stop(source, state)
 }
 
 priv fn subscription_note(data: Snapshot) -> raktar_ui_timeline.SubscriptionNote {

@@ -2,11 +2,14 @@ namespace raktar_app
 
 priv fn shortcuts(app: Desktop) -> raktar_view.ShortcutContext {
     let composer = app.focus == editor_id(app)
+    let editing = app.operations.edit.is_some()
+    let composing = if editing { app.queue_area.composing() } else { app.editor.area.composing() }
+    let empty = if editing { app.queue_area.value().is_empty() } else { app.editor.text().is_empty() }
     raktar_view.ShortcutContext {
         platform: app.settings.platform, settings: app.settings.blocks_background(),
         popup: app.side_popup || app.editor.menu.kind != .Closed || app.page.project_active(landing_root()),
-        composing: app.composing || app.editor.area.composing(), work_panel: app.panel_focus,
-        editable: app.editable || composer, empty_composer: composer && app.editor.text().is_empty(),
+        composing: app.composing || composing, work_panel: app.panel_focus,
+        editable: app.editable || composer, empty_composer: composer && empty,
     }
 }
 

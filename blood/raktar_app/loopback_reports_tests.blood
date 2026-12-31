@@ -167,8 +167,9 @@ test "the loopback server reports background results and the same stop time live
         assert server.launch(mut log.writer)? is .Launched
         let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
         while server.state.phase != .Running && std.sys.Clock.now() < deadline {
-            let _ = server.advance(mut log.writer)?
-            std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+            let event = server.advance(mut log.writer)?
+            if event is .Ready { .. } { break }
+            assert !(event is .Ended { .. } | .Stopped | .Incompatible | .Owned)
         }
         let first = connect_live(home.path(), server.session()? ?? fail std.NotFound {}, "first")
         defer release_live(move first)

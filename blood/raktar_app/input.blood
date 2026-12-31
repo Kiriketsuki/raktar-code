@@ -53,6 +53,13 @@ priv fn intercept_key(mut scene: ui.Scene<Message>, mut app: Desktop, key: ui.Ke
     if context.settings || context.popup || context.composing { return false }
     if !repeat { app.held_since = app.ticks }
     if app.side.frame.overlay_open || app.panel_overlay { return false }
+    if key == .Escape && (mods == ui.Mods {}) && app.focus == editor_id(app) && app.operations.edit.is_some() {
+        let cancel = for item in app.operations.rows {
+            if item.row.editing { break item.event(.Cancel) }
+        } else { return true }
+        ui.dispatch_with(mut scene, mut app, .Operations(move cancel), draw, update)
+        return true
+    }
     if scroll_key(scene, mut app, key, mods) {
         scene.invalidate()
         return true

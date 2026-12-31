@@ -4,6 +4,10 @@ namespace raktar_client
 pub struct CatalogThread {
     pub thread: raktar_messages.ThreadRecord
     pub latest_activity_at: i64
+    @std.Json(omit_empty)
+    pub latest_person_message_at: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub presented_run_finished_at: Option<i64> = .None
 }
 
 @derive(std.Json)

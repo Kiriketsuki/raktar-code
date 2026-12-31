@@ -1,11 +1,13 @@
 namespace raktar_app
 
 priv fn sidebar_row(item: raktar_client.CatalogThread) -> raktar_view.CatalogThread {
-    let row = raktar_view.CatalogThread { record: item.thread.clone() }
+    let row = raktar_view.CatalogThread {
+        record: item.thread.clone(), latest_activity_at: .Some(item.latest_activity_at),
+        latest_person_message: item.latest_person_message_at, run_finished: item.presented_run_finished_at,
+    }
     if raktar_view.at_work(item.thread.status) && item.thread.status != .Queued {
         row.in_flight_provider = .Some(item.thread.provider_id.clone())
     }
-    if item.latest_activity_at > item.thread.created_at { row.latest_person_message = .Some(item.latest_activity_at) }
     row
 }
 
@@ -21,11 +23,10 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
     if data.page is .Some(page) {
         for row in mut catalog.threads {
             if row.record.thread_id != data.thread { continue }
-            for run in page.projection.runs {
-                if run.thread_id != data.thread || run.requested_at < (row.run_requested ?? 0) { continue }
+            if raktar_view.presented_run(data.thread, page.projection.runs, []) is .Some(run) {
                 row.run_requested = .Some(run.requested_at)
                 row.run_started = run.started_at
-                row.run_finished = run.completed_at
+                if page_is_newer(data, page) || row.run_finished.is_none() { row.run_finished = run.completed_at }
             }
         }
         if data.phase == .Live { apply_provider_work(mut catalog, provider_work(data.machine, page.projection)) }
@@ -52,7 +53,7 @@ priv fn observe(mut app: Desktop, data: Snapshot) {
     if selected_thread(app) is .Some(key) && key.environment_id == id {
         for row in catalog.threads {
             if row.record.thread_id == key.thread_id {
-                app.changed_at = row.latest_person_message ?? row.record.updated_at
+                app.changed_at = row.record.updated_at
                 app.last_visit = row.record.last_visit_at
             }
         }
@@ -121,6 +122,7 @@ priv fn discard_session(mut app: Desktop, id: str) {
     if app.recovery is .Some(read) && read.key.environment_id == id { app.recovery = .None }
     app.files.remove_environment(id)
     app.operations.remove_environment(id)
+    app.timeline.remove_environment(id)
     let .Some(key) = selected_thread(app) else { return }
     if key.environment_id != id { return }
     app.awaiting_catalog = .None
@@ -130,7 +132,6 @@ priv fn discard_session(mut app: Desktop, id: str) {
     app.cursor = 0
     app.changed_at = 0
     app.last_visit = .None
-    app.timeline = raktar_ui_timeline.Timeline.new()
     app.approvals = raktar_ui_requests.Requests.new()
     clear_queue_field(mut app)
 }

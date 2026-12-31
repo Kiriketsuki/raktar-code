@@ -108,17 +108,17 @@ priv fn window_reply(mut app: Desktop, intent: raktar_view.ViewIntent, result: A
         return
     }
     if intent is .LoadHistory { key, token, generation } {
+        let .History(history) = result else {
+            app.timeline.failed_load(key, token, generation, "Could not load older messages.")
+            return
+        }
         let .Some(thread) = std.mem.replace(mut app.thread, .None) else { return }
         if thread.timeline.key == key {
-            if result is .History(history) {
-                let page = raktar_view.TimelineInput { key: key.clone(), items: history.items.clone(), now: app.now }
-                if app.timeline.prepend(mut thread, page, token, generation, history.next_cursor) {
-                    app.thread = .Some(move thread)
-                    recover_messages(mut app, key, history.has_older_items)
-                    return
-                }
-            } else {
-                app.timeline.failed(thread, token, generation, "Could not load older messages.")
+            let page = raktar_view.TimelineInput { key: key.clone(), items: history.items.clone(), now: app.now }
+            if app.timeline.prepend(mut thread, page, token, generation, history.next_cursor) {
+                app.thread = .Some(move thread)
+                recover_messages(mut app, key, history.has_older_items)
+                return
             }
         }
         app.thread = .Some(move thread)

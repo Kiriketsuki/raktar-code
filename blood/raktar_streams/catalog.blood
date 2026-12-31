@@ -8,28 +8,14 @@ pub enum CatalogChange {
     RemoveThread { id: str, retired: bool },
 }
 
-@derive(std.Json)
-priv struct CatalogRow {
-    thread: raktar_messages.ThreadRecord,
-    latest_activity_at: i64,
-}
-
-priv fn catalog_rows(move rows: Vec<raktar_queries.CatalogThread>) -> Vec<CatalogRow> {
-    let result: Vec<CatalogRow> = Vec.with_capacity(rows.len())
-    for row in move rows {
-        result.push(CatalogRow { thread: row.thread, latest_activity_at: row.latest_activity_at })
-    }
-    move result
-}
-
 priv fn catalog_payload(view: raktar_queries.Projections) -> str {
     let catalog = raktar_queries.read_catalog(view)
     let out = std.json.Writer.new()
     out.begin_object()
     out.field_u64("cursor", catalog.cursor.latest_sequence.to_u64())
     out.field("projects", catalog.projects)
-    out.field("threads", catalog_rows(move catalog.threads))
-    out.field("retired_threads", catalog_rows(move catalog.retired_threads))
+    out.field("threads", catalog.threads)
+    out.field("retired_threads", catalog.retired_threads)
     out.end_object()
     out.finish()
 }
@@ -58,7 +44,7 @@ priv fn write_change(mut out: std.json.Writer, change: CatalogChange) {
         .Thread(row) => {
             out.field_str("type", "thread-changed")
             out.field("location", location(row.thread.retired))
-            out.field("record", CatalogRow { thread: row.thread.clone(), latest_activity_at: row.latest_activity_at })
+            out.field("record", row)
         },
         .RemoveProject(id) => {
             out.field_str("type", "project-removed")

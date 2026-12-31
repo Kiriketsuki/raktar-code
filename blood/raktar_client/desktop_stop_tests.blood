@@ -1,5 +1,6 @@
 namespace raktar_client
 
+@derive(Copy)
 pub enum DesktopStop { Person, Agent, ReplayAgent, Unanswered, Emergency }
 
 priv fn other_stop(kind: DesktopStop, seq: u64, when: i64, run: str) -> str fails { Failure } {
@@ -58,4 +59,26 @@ test "a snapshot cannot attach the stop time of a different run to this thread" 
     let report = r#"{"run_id":"other","requested_at":45}"#
     let raw = "{\"cursor\":5,\"projection\":{\"thread\":$thread,\"items\":[],\"pending_stop\":$report}}"
     assert (try read_thread("t", raw)).is_err()
+}
+
+test "a repeated stop replaces its start time and a terminal run removes it" {
+    let page = sample_page()
+    let run = raktar_messages.RunRecord {
+        run_id: "active", thread_id: "t", ordinal: 1, user_message_id: "input", status: .Running,
+        provider_id: "acp", model: "standard", requested_at: 2, started_at: .Some(3),
+    }
+    page.projection.runs.push(run.clone())
+    assert thread_change(mut page, other_stop(.Agent, 10, 20, "active")?)? == .Applied
+    assert thread_change(mut page, other_stop(.Person, 11, 35, "active")?)? == .Applied
+    assert thread_change(mut page, other_stop(.Agent, 10, 15, "active")?)? == .Ignored
+    assert thread_change(mut page, other_stop(.Unanswered, 12, 10_035, "active")?)? == .Applied
+    assert page.projection.pending_stop is .Some(report) && report.requested_at == 35
+    let copy = read_thread("t", std.json.encode(page))?
+    assert copy.projection.pending_stop is .Some(report) && report.run_id == "active" && report.requested_at == 35
+    run.status = .Interrupted
+    run.completed_at = .Some(10_100)
+    assert thread_change(mut page, event_text(13, .RunStatusChanged(run))?)? == .Applied
+    assert page.projection.pending_stop.is_none() && page.stop_event.is_none()
+    let _ = thread_change(mut page, other_stop(.Agent, 14, 10_150, "active")?)?
+    assert page.projection.pending_stop.is_none() && page.stop_event.is_none()
 }

@@ -89,7 +89,8 @@ priv fn first_frames<S: ?Discard + StateSource>(mut sub: Subscription, cut: Cut,
         sub.first = First {}
         sub.texts.clear()
     }
-    let payload = if sub.stream == .Catalog { catalog_payload(cut.view) } else { thread_payload(mut sub, cut.view)? }
+    let payload = if sub.stream == .Catalog { catalog_payload(cut.view) }
+        else { thread_payload(mut sub, cut.view, mut source)? }
     snapshot(mut sub, move payload, snapshot_id)?
     marker(mut sub, .None)?
 }

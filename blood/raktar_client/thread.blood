@@ -1,6 +1,19 @@
 namespace raktar_client
 
 @derive(std.Json)
+pub struct PendingStop {
+    pub run_id: str
+    pub requested_at: i64
+}
+
+// Keep the last notice for the view even when a replay delivers several events at once.
+pub struct StopEvent {
+    pub run_id: str
+    pub payload: raktar_messages.DomainEvent
+    pub at: i64
+}
+
+@derive(std.Json)
 pub struct Projection {
     pub thread: raktar_messages.ThreadRecord
     pub items: Vec<raktar_messages.ActivityItemRecord>
@@ -8,6 +21,8 @@ pub struct Projection {
     pub runs: Vec<raktar_messages.RunRecord> = []
     pub requests: Vec<raktar_messages.RequestRecord> = []
     pub attempts: Vec<raktar_messages.AttemptRecord> = []
+    @std.Json(omit_empty)
+    pub pending_stop: Option<PendingStop> = .None
 }
 
 @derive(Copy, Eq)
@@ -34,6 +49,7 @@ pub struct ThreadPage {
     priv active_stream: Option<StreamCache> = .None
     pub cursor: raktar_wire.Cursor
     pub projection: Projection
+    pub stop_event: Option<StopEvent> = .None
     pub older_page_token: Option<str> = .None
     pub has_older_items: bool = false
 }
@@ -309,6 +325,12 @@ priv fn update_run(mut page: ThreadPage, row: raktar_messages.RunRecord) -> Appl
             if has_standalone(page) || (removed && run_anchors_history(page, row.run_id)) { return .Refresh }
             if page.has_older_items { page.live_run_change = true }
         }
+        if row.status != .Running || row.completed_at.is_some() {
+            if page.projection.pending_stop is .Some(stop) && stop.run_id == row.run_id {
+                page.projection.pending_stop = .None
+            }
+            if page.stop_event is .Some(event) && event.run_id == row.run_id { page.stop_event = .None }
+        }
         page.projection.runs[i] = row.clone()
         if removed {
             remove_omitted(mut page.projection.items, row)
@@ -397,6 +419,27 @@ priv fn thread_event(mut row: raktar_messages.ThreadRecord, event: raktar_messag
     .Applied
 }
 
+priv fn running_target(runs: Vec<raktar_messages.RunRecord>, id: str) -> bool {
+    !id.trim_view().is_empty() && runs.any({ run =>
+        run.run_id == id && run.status == .Running && run.completed_at.is_none()
+    })
+}
+
+priv fn apply_stop(mut page: ThreadPage, notice: raktar_messages.StopNotice, envelope: raktar_messages.EventEnvelope)
+    -> Applied fails { Failure } {
+    if notice.thread_id != page.projection.thread.thread_id { fail .Mismatch }
+    let .Some(id) = notice.run_id else { return .Applied }
+    if !running_target(page.projection.runs, id) { return .Applied }
+    let at = envelope.occurred_at
+    if envelope.payload is .StopRequested(_) {
+        page.projection.pending_stop = .Some(.{ run_id: id.clone(), requested_at: at })
+    } else if envelope.payload is .EmergencyStopped(_) {
+        page.projection.pending_stop = .None
+    }
+    page.stop_event = .Some(.{ run_id: id.clone(), payload: envelope.payload.clone(), at })
+    .Applied
+}
+
 priv fn apply_event(mut page: ThreadPage, envelope: raktar_messages.EventEnvelope) -> Applied fails { Failure } {
     let id = page.projection.thread.thread_id
     if envelope.stream != id { fail .Mismatch }
@@ -409,6 +452,9 @@ priv fn apply_event(mut page: ThreadPage, envelope: raktar_messages.EventEnvelop
             .Some(row.complete), .Some(envelope.occurred_at)),
         .RunCreated(row) | .RunStatusChanged(row) | .MessageQueued(row) | .RunRecovered(row) => {
             update_run(mut page, row)?
+        },
+        .StopRequested(notice) | .StopUnanswered(notice) | .EmergencyStopped(notice) => {
+            apply_stop(mut page, notice, envelope)?
         },
         _ => apply_record(mut page.projection, envelope)?,
     }

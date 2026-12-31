@@ -2,9 +2,14 @@ namespace raktar_queries
 
 pub const RETIRED_LIMIT: u64 = 25
 
+@derive(std.Json)
 pub struct CatalogThread {
     pub thread: raktar_messages.ThreadRecord,
     pub latest_activity_at: i64,
+    @std.Json(omit_empty)
+    pub latest_person_message_at: Option<i64> = .None,
+    @std.Json(omit_empty)
+    pub presented_run_finished_at: Option<i64> = .None,
 }
 
 pub struct CatalogSnapshot {
@@ -14,19 +19,52 @@ pub struct CatalogSnapshot {
     pub retired_threads: Vec<CatalogThread>,
 }
 
-priv fn activity_times(view: Projections) -> Map<str, i64> {
-    let times = Map.new<str, i64>()
-    for run in view.runs {
+priv struct ActivityTimes {
+    latest: Option<i64> = .None,
+    person: Option<i64> = .None,
+    order: Vec<u64> = [],
+}
+
+priv fn later(current: Option<i64>, at: i64) -> Option<i64> {
+    .Some(std.num.max(current ?? at, at))
+}
+
+priv fn activity_times(view: Projections) -> Vec<ActivityTimes> {
+    let slots = Map.new<str, u64>()
+    let times: Vec<ActivityTimes> = Vec.with_capacity(view.threads.len())
+    for thread in view.threads {
+        slots.insert(thread.thread_id.clone(), times.len())
+        times.push(ActivityTimes {})
+    }
+    for i in 0..view.runs.len() {
+        let run = view.runs[i]
+        let .Some(slot) = slots.lookup(run.thread_id) else { continue }
+        times[slot].order.push(i)
         let last = std.num.max(run.requested_at, run.started_at ?? run.requested_at)
-        let end = std.num.max(last, run.completed_at ?? last)
-        if end >= (times.lookup(run.thread_id) ?? end) { times.insert(run.thread_id.clone(), end) }
+        times[slot].latest = later(times[slot].latest, std.num.max(last, run.completed_at ?? last))
+        if run.status == .Queued && run.queued_message is .Some(message) && message.maker == .User {
+            times[slot].person = later(times[slot].person, message.created_at)
+        }
     }
     for item in view.items {
         if item.item_type != .Message || item.body.role != .Some(.User) { continue }
         let .Some(at) = item.body.created_at else { continue }
-        if at >= (times.lookup(item.thread_id) ?? at) { times.insert(item.thread_id.clone(), at) }
+        let .Some(slot) = slots.lookup(item.thread_id) else { continue }
+        times[slot].latest = later(times[slot].latest, at)
+        if item.body.maker == .User { times[slot].person = later(times[slot].person, at) }
     }
     move times
+}
+
+priv fn presented_finish(runs: Vec<raktar_messages.RunRecord>, mut order: Vec<u64>) -> Option<i64> {
+    order.sort_by { a, b =>
+        let left = runs[a]
+        let right = runs[b]
+        if left.ordinal == right.ordinal { std.text.cmp(left.run_id, right.run_id) }
+        else { left.ordinal.cmp(right.ordinal) }
+    }
+    let .Some(index) = presented_indices(runs, order) else { return .None }
+    runs[index].completed_at
 }
 
 priv fn newest_retired(mut rows: Vec<CatalogThread>) {
@@ -54,11 +92,14 @@ pub fn read_catalog(view: Projections) -> CatalogSnapshot {
     let times = activity_times(view)
     let threads: Vec<CatalogThread> = []
     let retired_threads: Vec<CatalogThread> = []
-    for thread in view.threads {
+    for i in 0..view.threads.len() {
+        let thread = view.threads[i]
         if thread.deleted_at.is_some() { continue }
         let row = CatalogThread {
             thread: thread.clone(),
-            latest_activity_at: times.lookup(thread.thread_id) ?? thread.updated_at,
+            latest_activity_at: times[i].latest ?? thread.updated_at,
+            latest_person_message_at: times[i].person,
+            presented_run_finished_at: presented_finish(view.runs, mut times[i].order),
         }
         if thread.retired { retired_threads.push(move row) } else { threads.push(move row) }
     }

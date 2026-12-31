@@ -55,6 +55,7 @@ pub struct CatalogThread {
     pub record: raktar_messages.ThreadRecord,
     pub archived: bool = false,
     pub revived_at: Option<i64> = .None,
+    pub latest_activity_at: Option<i64> = .None,
     pub latest_person_message: Option<i64> = .None,
     pub latest_user_message: Option<i64> = .None,
     pub run_requested: Option<i64> = .None,

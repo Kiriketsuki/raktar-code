@@ -181,6 +181,16 @@ pub fn Timeline.leave(mut state: Timeline) {
     state = move next
 }
 
+pub fn Timeline.remove_environment(mut state: Timeline, id: str) {
+    if state.key is .Some(key) && key.environment_id == id {
+        // Forget this visit without evicting another thread from a full cache.
+        state.key = .None
+        state.leave()
+    }
+    state.cache.entries = [row.clone() for row in state.cache.entries if row.key.environment_id != id]
+    state.visits = [visit.clone() for visit in state.visits if visit.key.environment_id != id]
+}
+
 priv fn enter(mut state: Timeline, key: raktar_view.ThreadKey) {
     state.leave()
     state.key = .Some(key.clone())

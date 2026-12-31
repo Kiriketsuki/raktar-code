@@ -1,0 +1,90 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum FlowCase { Stay, Return, Remove, Create, Row, Editor }
+
+priv fn flow_project(mut desk: LiveDesk, root: str, peer: str, scenario: str) needs { ActionHost } {
+    let env = desk.app.access_data.local.environment_id.clone()
+    send_live(mut desk, .{ environment_id: env, body: .CreateProject {
+        project_id: "project", title: "Test project", workspace_root: root.clone(),
+    } })
+    prepare_live(mut desk, peer, scenario)
+}
+
+priv fn received_text(app: Desktop, text: str) -> bool {
+    app.thread is .Some(thread) && thread.timeline.items.any({ item =>
+        item.body.message_id.is_some() && item.body.text == .Some(text.clone())
+    })
+}
+
+priv fn press_enter(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    input(mut scene, mut app, .Key { key: .Enter })
+}
+
+priv fn take_commit(mut batch: Batch, key: raktar_shell.EventKey) -> Option<Completion> {
+    for i in 0..batch.results.len() {
+        if batch.results[i].key != key { continue }
+        assert batch.results[i].result is .Committed(_)
+        let .Ok(item) = try batch.results.swap_remove(i) else { return .None }
+        return .Some(move item)
+    }
+    .None
+}
+
+// The server has accepted the command. Only its UI completion waits for the next action.
+priv fn hold_decline(mut desk: LiveDesk, mut scene: ui.Scene<Message>) -> Completion
+    needs { ActionHost } fails { raktar_client.Failure } {
+    assert wait_live(mut desk, |a| a.approvals.rows.len() == 1 && a.approvals.rows[0].actions == .Enabled)
+    paint(mut scene, mut desk.app)
+    assert scene.rect_of(requests_root().child(desk.app.approvals.rows[0].key())).is_some()
+    type_message(mut scene, mut desk.app, "Continue")
+    press_enter(mut scene, mut desk.app)
+    let key = for job in desk.app.outgoing {
+        if job.owner is .Approval { sending: true, .. } && job.intent is .Dispatch(cmd) &&
+            cmd.body is .AnswerRequest { decision: .Decline, .. } { break job.key }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    assert desk.app.approval_send.is_some()
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        let batch = action_pulse(mut desk)
+        let reply = take_commit(mut batch, key)
+        deliver_action(mut desk, move batch)
+        if reply is .Some(item) { return item.clone() }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    fail .Timeout
+}
+
+priv fn release_commit(mut desk: LiveDesk, move reply: Completion) needs { ActionHost } {
+    deliver_action(mut desk, Batch { ready: true, secure: true, results: [move reply] })
+}
+
+priv fn run_flow(mode: FlowCase) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
+    let home = std.test.TempDir.with_prefix("flow-home")?
+    defer home.close_quiet()
+    let project = std.test.TempDir.with_prefix("flow-project")?
+    defer project.close_quiet()
+    let guest = std.test.TempDir.with_prefix("flow-guest")?
+    defer guest.close_quiet()
+    let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let desk = connect_live(home.path(), session, "host")
+    defer release_live(move desk)
+    let scene = test_scene(1480.0, 960.0)
+    defer scene.close()
+    let approval = mode is .Stay | .Return | .Remove
+    flow_project(mut desk, project.path(), peer, if approval || mode == .Create { "approval" } else { "basic" })
+    if approval { create_live(mut desk, "early") }
+    match mode {
+        .Stay | .Return => decline_flow(mut desk, mut scene, mode, guest.path(), session.port)?,
+        .Remove => remove_flow(mut desk, mut scene, guest.path(), peer, session.port)?,
+        .Create => opening_flow(mut desk, mut scene)?,
+        .Row | .Editor => focus_flow(mut desk, mut scene, mode),
+    }
+    assert server.shutdown(mut log.writer)? is .Stopped
+}

@@ -1,0 +1,57 @@
+namespace raktar_app
+
+// Return the real create receipt ahead of all catalog and thread updates.
+priv fn create_before_streams(mut desk: LiveDesk, key: raktar_shell.EventKey) -> Vec<Batch>
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let held: Vec<Batch> = []
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        let batch = action_pulse(mut desk)
+        let reply = take_commit(mut batch, key)
+        held.push(move batch)
+        if reply is .Some(item) {
+            release_commit(mut desk, item.clone())
+            return move held
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    fail .Timeout
+}
+
+priv fn opening_visit(app: Desktop, id: str, at: i64) -> bool {
+    app.outgoing.any({ job => job.intent is .Dispatch(cmd) &&
+        cmd.body is .RecordThreadVisit { thread_id, visited_at } && thread_id == id && visited_at == at })
+}
+
+priv fn opening_flow(mut desk: LiveDesk, mut scene: ui.Scene<Message>)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    assert wait_live(mut desk, |a| a.page.history.current() is .Draft(_) && a.editor.face.choice().is_some())
+    type_message(mut scene, mut desk.app, "Start a conversation")
+    press_enter(mut scene, mut desk.app)
+    assert wait_live(mut desk, |a| a.outgoing.any({ job => job.intent is .Promote { .. } }))
+    let key = for job in desk.app.outgoing {
+        if job.intent is .Promote { .. } { break job.key }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    let held = create_before_streams(mut desk, key)?
+    let .Some(created) = selected_thread(desk.app) else { fail .InvalidReply }
+    let id = created.thread_id.clone()
+    paint(mut scene, mut desk.app)
+    assert thread_ready(desk.app, id) && desk.app.awaiting_catalog == .Some(created.clone())
+    assert desk.app.changed_at == 0 && desk.app.ticks >= desk.app.refresh_at
+    let opened = desk.app.now
+    clock_tick(mut scene, mut desk.app)
+    assert !opening_visit(desk.app, id, 0)
+    for batch in move held { deliver_action(mut desk, move batch) }
+    assert wait_live(mut desk, |a| a.ticks >= a.refresh_at && thread_ready(a, id) &&
+        a.changed_at > 0 && a.approvals.waiting().is_some() && received_text(a, "Start a conversation"))
+    let at = desk.app.changed_at
+    assert desk.app.now - opened < raktar_view.VISIT_INTERVAL_MS
+    clock_tick(mut scene, mut desk.app)
+    assert opening_visit(desk.app, id, at)
+    assert wait_live(mut desk, |a| a.pending.is_empty() && a.last_visit == .Some(at))
+}
+
+@timeout(secs: 100)
+test "a create reply before both streams saves the opening visit for the real timestamp" {
+    provide { ActionFixture } { run_flow(.Create)? }
+}

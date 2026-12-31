@@ -1,0 +1,127 @@
+namespace raktar_app
+
+priv fn declined_here(app: Desktop) -> bool {
+    app.thread is .Some(thread) && thread.timeline.requests.any({ request =>
+        request.status == .Resolved && request.decision is .Some(.Decline)
+    })
+}
+
+priv fn decline_flow(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: FlowCase, guest: str, port: u16)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    create_idle(mut desk, "later")
+    open_action(mut scene, mut desk, "early")
+    let reply = hold_decline(mut desk, mut scene)?
+    if mode == .Return {
+        choose_row(mut scene, mut desk.app, "later")
+        choose_row(mut scene, mut desk.app, "early")
+        assert desk.pool.peers[0].link.thread == "early"
+        assert wait_live(mut desk, |a| thread_ready(a, "early"))
+        check_action_page(mut scene, mut desk.app, "early")
+        assert desk.app.editor.text() == "Continue"
+    }
+    release_commit(mut desk, move reply)
+    assert wait_live(mut desk, |a| a.pending.is_empty() && a.outgoing.is_empty())
+    let observer = join_live(mut desk, guest, port, "observer")?
+    defer release_live(move observer)
+    view_live(mut observer, "early")
+    assert declined_here(observer.app)
+    if mode == .Return {
+        assert observer.app.thread is .Some(page) && page.timeline.runs.len() == 1
+        assert !received_text(observer.app, "Continue") && desk.app.editor.text() == "Continue"
+        assert !desk.app.settings.notices().any({ note => note.id == "message-stopped" })
+        paint(mut scene, mut desk.app)
+        press_enter(mut scene, mut desk.app)
+    }
+    assert wait_live(mut desk, |a| a.pending.is_empty() && received_text(a, "Continue"))
+    assert wait_live(mut observer, |a| received_text(a, "Continue"))
+    assert observer.app.thread is .Some(page) && page.timeline.runs.len() == 2
+    assert desk.app.editor.text().is_empty()
+}
+
+priv fn remove_from_settings(mut scene: ui.Scene<Message>, mut app: Desktop, remote: str)
+    needs { raktar_ui_access.Crypto } {
+    let panel = side_root().child("body").child("layout").child("panel")
+    click_action(mut scene, mut app, panel.child("footer").child("settings"))
+    assert app.settings.modal.open
+    let nav = settings_root().child("screen").child("frame").child("panel").child("body").child("nav")
+    let rows = nav.child("list").child("viewport").child("content").child("items")
+    click_action(mut scene, mut app, rows.child("environments"))
+    assert app.settings.slot() == .Some(.Environments)
+    let actions: Vec<raktar_ui_access.Action> = [.Menu(remote.clone()), .Remove(remote.clone()), .Submit]
+    for action in actions {
+        let id = app.access.id(access_root(), action)
+        click_action(mut scene, mut app, id)
+    }
+    assert app.outgoing.any({ job => job.intent is .Environment { environment_id, action: .Remove } &&
+        environment_id == remote })
+}
+
+priv fn send_after_removal(mut desk: LiveDesk, mut scene: ui.Scene<Message>, remote: str)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    paint(mut scene, mut desk.app)
+    let button = action_row(desk.app, "early", 1).child("open")
+    click_action(mut scene, mut desk.app, button)
+    assert wait_live(mut desk, |a| thread_ready(a, "early"))
+    assert selected_thread(desk.app) is .Some(selected) && selected.environment_id == remote
+    let reply = hold_decline(mut desk, mut scene)?
+    open_action(mut scene, mut desk, "later")
+    assert desk.app.pending.any({ job => job.key == reply.key })
+    remove_from_settings(mut scene, mut desk.app, remote)
+    assert wait_live(mut desk, |a| a.page.catalogs.len() == 1 && a.pending.is_empty())
+    assert desk.pool.peers.len() == 1 && desk.app.access_data.entries.is_empty()
+    let entries = try desk.pool.store.load_environments()
+    assert entries is .Ok(saved) && saved.entries.is_empty()
+    paint(mut scene, mut desk.app)
+    input(mut scene, mut desk.app, .Key { key: .Escape })
+    assert !desk.app.settings.modal.open
+    check_action_page(mut scene, mut desk.app, "later")
+    type_message(mut scene, mut desk.app, "Local message")
+    press_enter(mut scene, mut desk.app)
+    assert !desk.app.settings.notices().any({ note => note.id == "message-busy" })
+    release_commit(mut desk, move reply)
+    assert wait_live(mut desk, |a| a.pending.is_empty() && received_text(a, "Local message"))
+    assert desk.app.editor.text().is_empty() && desk.app.page.catalogs.len() == 1
+}
+
+priv fn remove_flow(mut host: LiveDesk, mut scene: ui.Scene<Message>, root: str, peer: str, port: u16)
+    needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
+    let remote = host.app.access_data.local.environment_id.clone()
+    let home = std.test.TempDir.with_prefix("remove-server")?
+    defer home.close_quiet()
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let desk = connect_live(home.path(), session, "another")
+    defer release_live(move desk)
+    flow_project(mut desk, root, peer, "basic")
+    create_idle(mut desk, "later")
+    enroll_live(mut host, desk.pool.store, port, "linked")?
+    desk.pool.remotes = true
+    let batch = Batch {}
+    load_entries(mut desk.pool, mut batch)
+    assert batch.errors.is_empty() && desk.pool.peers.len() == 2
+    assert wait_live(mut desk, |a| a.page.catalogs.len() == 2 && a.page.catalogs[1].live &&
+        a.page.catalogs[1].threads.any({ row => row.record.thread_id == "early" }))
+    send_after_removal(mut desk, mut scene, remote)?
+    view_live(mut host, "early")
+    assert declined_here(host.app) && !received_text(host.app, "Continue")
+    assert server.shutdown(mut log.writer)? is .Stopped
+}
+
+@timeout(secs: 100)
+test "leaving and returning between worker pulses cancels a send after the final decline" {
+    provide { ActionFixture } { run_flow(.Return)? }
+}
+
+@timeout(secs: 100)
+test "staying in the conversation sends the message once after the final decline" {
+    provide { ActionFixture } { run_flow(.Stay)? }
+}
+
+@timeout(secs: 100)
+test "removing a remote with a decline in flight lets the open local conversation send" {
+    provide { ActionFixture } { run_flow(.Remove)? }
+}

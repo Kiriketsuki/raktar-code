@@ -173,3 +173,24 @@ test "a competing value under the same new name takes precedence over the unconf
         competing_addition(true, stored)
     }
 }
+
+test "two closed visits can complete the same new variable behind a switch save" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    activate(mut scene, mut app, "add-variable")
+    edit(mut scene, mut app, "name-0", "FIRST")
+    close_waiting_form(mut scene, mut app, .Escape)
+    back_to_local(mut scene, mut app, .Window)
+    assert id_of(app, "name-0").is_none()
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    edit(mut scene, mut app, "value-0", "new-value")
+    press(mut scene, mut app, .Escape)
+    assert app.sent.len() == 3 && !app.screen.modal.open
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 4
+    accept_repeat(mut scene, mut app, 3, true)
+}

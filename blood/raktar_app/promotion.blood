@@ -1,0 +1,84 @@
+namespace raktar_app
+
+// The reply, the thread stream and the catalog use independent channels.
+priv fn promotion(app: Desktop, key: raktar_view.ThreadKey) -> Option<raktar_view.PendingText> {
+    for draft in app.editor.book.drafts {
+        if draft.project.environment_id != key.environment_id { continue }
+        if draft.phase is .Promoting { thread_id, message_id, .. } && thread_id == key.thread_id {
+            return .Some(.{ key: key.clone(), message_id: message_id.clone(), text: draft.text.clone() })
+        }
+    }
+    .None
+}
+
+priv fn show_created(mut app: Desktop) {
+    let .Some(key) = selected_thread(app) else { return }
+    let .Some(row) = promotion(app, key) else { return }
+    for catalog in app.page.catalogs {
+        if catalog.environment.environment_id != key.environment_id { continue }
+        app.awaiting_catalog = .Some(key.clone())
+        app.thread = .Some(.{
+            timeline: .{ key: key.clone(), now: app.now }, machine: catalog.environment.clone(),
+            title: raktar_view.first_title(row.text),
+        })
+        return
+    }
+}
+
+priv fn waiting_for_catalog(app: Desktop, key: raktar_view.ThreadKey) -> bool {
+    if app.awaiting_catalog != .Some(key.clone()) { return false }
+    for catalog in app.page.catalogs {
+        if catalog.environment.environment_id != key.environment_id { continue }
+        return !catalog.threads.any({ row => row.record.thread_id == key.thread_id })
+    }
+    false
+}
+
+priv fn draft_history(app: Desktop) -> ui.Id {
+    editor_root(app).child("body").child("history").child("timeline")
+}
+
+priv fn draft_row(mut app: Desktop) {
+    let .Some(early) = app.editor.early() else {
+        if app.timeline.key.is_some() { app.timeline.leave() }
+        return
+    }
+    let data = raktar_view.TimelineInput { key: early.key.clone(), now: app.now }
+    add_early(app, mut data)
+    let machine = app.editor.face.machine.clone()
+    machine.scopes = .Some([])
+    app.timeline.refresh(.{ timeline: data, machine, title: raktar_view.first_title(early.text) })
+}
+
+priv fn add_early(app: Desktop, mut data: raktar_view.TimelineInput) {
+    let row = app.editor.early()
+    if row.is_none() { row = promotion(app, data.key) }
+    if row.is_none() { row = app.echo.clone() }
+    data.optimistic = .None
+    if row is .Some(item) && item.key == data.key {
+        data.optimistic = .Some(.{ message_id: item.message_id.clone(), text: item.text.clone(), created_at: app.sent_at })
+    }
+}
+
+priv fn tick_editor(mut app: Desktop) {
+    let source = composer_source(app)
+    let effects = app.editor.tick(source, true)
+    compose(mut app, move effects)
+    reconcile(mut app)
+}
+
+priv fn delivery_result(mut app: Desktop, job: Job, result: Answer) -> raktar_ui_composer.Reply {
+    let send = job.intent is .Dispatch(command) && command.body is .SendMessage { .. }
+    let create = job.intent is .Promote { .. }
+    // The client has already used its retry budget and its per-attempt deadlines.
+    if (send || create) && result is .Lost | .TimedOut {
+        return .Failed("The server did not confirm the message.")
+    }
+    if result is .Lost { return .Lost }
+    if answer_error(result) is .Some(reason) { return .Failed(reason.clone()) }
+    if job.intent is .Persist(_) { return .Saved }
+    if send && app.editor.early() is .Some(row) && selected_thread(app) == .Some(row.key.clone()) {
+        app.echo = .Some(row.clone())
+    }
+    .Accepted
+}

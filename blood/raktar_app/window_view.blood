@@ -54,7 +54,11 @@ priv fn content(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette
                 let active = app.page.project_active(landing_root())
                 raktar_ui_base.modal_background(mut v, "draft", active, |mut v| {
                     let space = conversation_space(app, v.width(), v.height(), false)
-                    raktar_ui_composer.composer(mut v, "composer", app.editor, space, p, editor_message, |mut _v| {})
+                    raktar_ui_composer.composer(mut v, "composer", app.editor, space, p, editor_message, |mut v| {
+                        if app.editor.early().is_some() {
+                            raktar_ui_timeline.timeline(mut v, "timeline", app.timeline, space.width.to_f32(), p, timeline_message)
+                        }
+                    })
                 })
             }
             raktar_ui_welcome.landing(mut v, "landing", app.page, p,

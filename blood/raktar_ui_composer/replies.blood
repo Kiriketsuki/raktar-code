@@ -165,8 +165,14 @@ priv fn repeat_command(mut state: Composer, src: ComposerSource, move item: Deli
     transmit(mut state, src, move item, move request)
 }
 
-pub fn Composer.tick(mut state: Composer, src: ComposerSource) -> Vec<ComposerEffect> {
+pub fn Composer.tick(mut state: Composer, src: ComposerSource, client_clock: bool = false) -> Vec<ComposerEffect> {
     observe_deletions(mut state, src)
+    // A client with its own send deadlines reports the terminal outcome once.
+    if client_clock {
+        let effects = collect_cleanup(mut state)
+        state.refresh(src, .ChangedRecords)
+        return effects
+    }
     let due: Vec<u64> = []
     for item in state.deliveries {
         if item.phase == .Reconnect {

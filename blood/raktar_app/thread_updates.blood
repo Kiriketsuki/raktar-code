@@ -4,6 +4,7 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
     let .Some(key) = selected_thread(app) else { return }
     if data.thread != key.thread_id || data.machine.environment_id != key.environment_id { return }
     if data.phase == .Deleted {
+        app.awaiting_catalog = .None
         let source = sidebar_source(app)
         if source.remote_removal(key, app.entries_ready) is .Some(intent) { dispatch(mut app, intent) }
         return
@@ -40,7 +41,8 @@ priv fn accepted_message(page: raktar_client.ThreadPage, id: str) -> bool {
 
 priv fn recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, page: raktar_client.ThreadPage) {
     let src = composer_source(app)
-    if app.editor.early() is .Some(first) && first.key == key {
+    if app.echo is .Some(row) && row.key == key && accepted_message(page, row.message_id) { app.echo = .None }
+    if promotion(app, key) is .Some(first) {
         let message: Option<str> = if accepted_message(page, first.message_id) { .Some(first.message_id.clone()) } else { .None }
         let effects = app.editor.observed(src, key, message, !page.projection.runs.is_empty())
         compose(mut app, move effects)

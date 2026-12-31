@@ -62,10 +62,7 @@ priv fn clock_tick(mut scene: ui.Scene<Message>, mut app: Desktop) needs { std.s
     }
     if now < app.refresh_at { return }
     app.refresh_at = now.saturating_add(REFRESH_NS)
-    let source = composer_source(app)
-    let effects = app.editor.tick(source)
-    compose(mut app, move effects)
-    reconcile(mut app)
+    tick_editor(mut app)
     visit(mut app)
 }
 

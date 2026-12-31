@@ -76,6 +76,7 @@ priv fn thread_folder(app: Desktop, key: raktar_view.ThreadKey) -> Option<str> {
 priv fn refresh_thread(mut app: Desktop) {
     let .Some(src) = std.mem.replace(mut app.thread, .None) else { return }
     src.timeline.now = app.now
+    add_early(app, mut src.timeline)
     src.timeline.catalogs = app.page.catalogs.clone()
     src.composing = app.composing
     for item in app.page.catalogs {

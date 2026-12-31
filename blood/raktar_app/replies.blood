@@ -1,7 +1,7 @@
 namespace raktar_app
 
 priv enum Answer {
-    Done, Failed(str), Lost, Card(str), AccessError(raktar_ui_access.AccessFailure),
+    Done, Failed(str), Lost, TimedOut, Card(str), AccessError(raktar_ui_access.AccessFailure),
     Reply(raktar_client.Output), Folder(raktar_ui_welcome.FolderResult),
 }
 
@@ -9,6 +9,7 @@ priv fn answer_error(answer: Answer) -> Option<str> {
     match answer {
         .Failed(reason) => .Some(reason.clone()),
         .Lost => .Some("The connection ended before the reply."),
+        .TimedOut => .Some("The request timed out."),
         .AccessError(_) => .Some("The environment could not complete this action."),
         _ => .None,
     }
@@ -59,9 +60,7 @@ priv fn resolve(mut app: Desktop, job: Job, result: Answer) {
             settings_requests(mut app, next)
         },
         .Composer(ticket) => {
-            let reply: raktar_ui_composer.Reply = if result is .Lost { .Lost }
-            else if error is .Some(reason) { .Failed(reason.clone()) }
-            else if job.intent is .Persist(_) { .Saved } else { .Accepted }
+            let reply = delivery_result(mut app, job, result)
             composer_reply(mut app, ticket, reply)
         },
         .Approval { ticket, source, sending } => approval_reply(mut app, source, ticket, error, sending),
@@ -107,6 +106,7 @@ priv fn operation_reply(mut app: Desktop, previous: raktar_ui_operations.Operati
         .Reply(.Command(commit)) => .Committed(commit.cursor.sequence),
         .Failed(reason) => .Failed(reason.clone()),
         .Lost => .Failed("The connection ended before the reply."),
+        .TimedOut => .Failed("The request timed out."),
         .AccessError(_) => .ScopeDenied,
         _ => .Accepted,
     }
@@ -130,6 +130,7 @@ priv fn access_result(intent: raktar_view.ViewIntent, result: Answer, now: i64) 
         .Reply(.Ended(count)) => .Ended(count),
         .AccessError(reason) => .Failed(reason),
         .Lost => .Failed(.Offline),
+        .TimedOut => .Failed(.Timeout),
         .Failed(_) => .Failed(.Rejected),
         _ => .Done,
     }

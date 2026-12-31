@@ -184,7 +184,10 @@ priv fn compose(mut app: Desktop, move effects: Vec<raktar_ui_composer.ComposerE
                 compose(mut app, move next)
             },
             .Store { ticket, write } => dispatch(mut app, write, .Composer(ticket)),
-            .Command { ticket, command_id, intent } => dispatch(mut app, intent, .Composer(ticket), command_id),
+            .Command { ticket, command_id, intent } => {
+                app.sent_at = app.now
+                dispatch(mut app, intent, .Composer(ticket), command_id)
+            },
             .Approvals { ticket, thread, text } => before_send(mut app, ticket, thread, text),
             .Stop { command, pending } => {
                 if app.thread is .Some(src) {

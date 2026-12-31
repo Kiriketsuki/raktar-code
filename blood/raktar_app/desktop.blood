@@ -84,6 +84,9 @@ priv struct Desktop {
     servers: Vec<raktar_ui_settings.Server> = [],
     order: Vec<raktar_view.ProjectKey> = [],
     thread: Option<raktar_ui_timeline.TimelineSource> = .None,
+    awaiting_catalog: Option<raktar_view.ThreadKey> = .None,
+    echo: Option<raktar_view.PendingText> = .None,
+    sent_at: i64 = 0,
     thread_failure: Option<str> = .None,
     cursor: u64 = 0,
     changed_at: i64 = 0,
@@ -156,7 +159,7 @@ priv fn current_screen(app: Desktop) -> Screen {
     if app.page.history.current() is .Draft(_) { return .Draft }
     let .Some(key) = selected_thread(app) else { return .Landing }
     match raktar_view.thread_view(key, app.page.catalogs, app.entries_ready) {
-        .Waiting | .ReplaceHome => return .Waiting,
+        .Waiting | .ReplaceHome => if !waiting_for_catalog(app, key) { return .Waiting },
         .NoConnection => return .Unavailable,
         .Failed(reason) => return .Failed(reason.clone()),
         .Show => (),
@@ -185,6 +188,8 @@ priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
     let next = app.page.history.apply(intent)
     if next.visit() == app.page.history.visit() { return }
     app.waiting_draft = .None
+    app.awaiting_catalog = .None
+    app.echo = .None
     if selected_thread(app).is_some() {
         app.timeline.leave()
         app.operations.leave(app.now)
@@ -196,6 +201,7 @@ priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
     }
     app.home_since = app.now
     app.page.history = next
+    show_created(mut app)
     app.side.frame = app.side.frame.close_overlay()
     let source = composer_source(app)
     let effects = app.editor.open(source, app.page.history.current())
@@ -208,7 +214,10 @@ priv fn reconcile(mut app: Desktop) {
     app.settings.now = app.now
     if selected_thread(app) is .Some(key) {
         let view = raktar_view.thread_view(key, app.page.catalogs, app.entries_ready)
-        if view is .ReplaceHome { navigate(mut app, raktar_view.return_home()) }
+        if !waiting_for_catalog(app, key) {
+            app.awaiting_catalog = .None
+            if view is .ReplaceHome { navigate(mut app, raktar_view.return_home()) }
+        }
     }
     app.page.drafts = app.editor.book.drafts.clone()
     let history = app.page.history.snapshot()
@@ -227,6 +236,7 @@ priv fn reconcile(mut app: Desktop) {
     app.side.refresh(sidebar)
     refresh_access(mut app)
     if current_screen(app) is .Thread { refresh_thread(mut app) }
+    if current_screen(app) is .Draft { draft_row(mut app) }
     let source = composer_source(app)
     app.editor.refresh(source, .None)
     app.dirty = true

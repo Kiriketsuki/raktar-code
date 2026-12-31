@@ -33,7 +33,7 @@ priv fn refusal(reason: raktar_client.Failure, access: bool) -> Answer {
     }
     match reason {
         .Break | .Network | .NotConnected | .Cancelled => .Lost,
-        .Timeout => .Failed("The request timed out."),
+        .Timeout => .TimedOut,
         .MissingScope => .Failed("This session does not have permission for the action."),
         .Storage => .Failed("Could not save the change on this device."),
         .WindowFull => .Failed("Too many requests. Try again."),

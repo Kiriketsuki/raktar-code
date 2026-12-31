@@ -1,0 +1,136 @@
+namespace raktar_app
+
+priv const TEST_MODEL: str = r#"{"id":"one","name":"First","is_default":true}"#
+
+priv fn enable_sending(mut app: Desktop) fails { std.json.Bad } {
+    let record = raktar_view.ProviderOption {
+        provider_id: "local", name: "Local agent", status: .Ready, models: [std.json.decode(TEST_MODEL)?],
+    }
+    app.profiles = [.{ environment_id: "local", agents: [.{ record }] }]
+}
+
+priv fn start_first(mut app: Desktop) fails { std.json.Bad } {
+    enable_sending(mut app)?
+    app.page.catalogs[0].projects = [std.json.decode(TEST_PROJECT)?]
+    let draft = raktar_view.Draft {
+        draft_id: "first", project: .{ environment_id: "local", project_id: "p" }, text: "Begin", created_at: 1,
+    }
+    app.editor = raktar_ui_composer.Composer.new(.{ drafts: [draft] })
+    dispatch(mut app, .Navigate { route: .Draft("first"), change: .Replace })
+    reconcile(mut app)
+    begin_test_send(mut app)
+}
+
+priv fn begin_test_send(mut app: Desktop) {
+    let src = composer_source(app)
+    let version = app.editor.revision
+    let ids = raktar_view.PromotionIds { thread_id: "t", command_id: "send", message_id: "user" }
+    let effects = app.editor.begin(src, version, ids, "permission")
+    compose(mut app, move effects)
+    reconcile(mut app)
+    assert app.outgoing.len() == 1 && app.outgoing[0].intent is .Persist(_)
+    let write = app.outgoing[0].key
+    app.outgoing = []
+    assert complete(mut app, write, .Done)
+    assert !app.outgoing.is_empty() && app.outgoing[0].owner is .Composer(_)
+}
+
+priv fn test_page() -> raktar_client.ThreadPage fails { std.json.Bad } {
+    raktar_client.ThreadPage {
+        cursor: std.json.decode("2")?,
+        projection: .{ thread: std.json.decode(TEST_THREAD)?, items: [], runs: [std.json.decode(RUNNING)?] },
+    }
+}
+
+priv fn show_run(mut app: Desktop) fails { std.json.Bad } {
+    let catalog = app.page.catalogs[0]
+    let response = Snapshot {
+        machine: catalog.environment.clone(), thread: "t", phase: .Live, page: .Some(test_page()?), live: true,
+    }
+    observe_thread(mut app, response)
+    reconcile(mut app)
+}
+
+priv fn optimistic(app: Desktop) -> bool {
+    app.timeline.rows.any({ row => row.record.kind is .Message(message) && message.optimistic && message.text == "Begin" })
+}
+
+test "an early create reply keeps the pending row and the text until the run arrives" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        start_first(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let history = editor_root(app).child("body").child("history").child("timeline")
+        assert scene.rect_of(history).is_some() && optimistic(app)
+        let id = editor_id(app)
+        input(mut scene, mut app, .Focus { id })
+        input(mut scene, mut app, .Commit { text: "After" })
+        assert app.outgoing[0].intent is .Promote { .. }
+        let sent = app.outgoing[0].key
+        assert complete(mut app, sent, .Done)
+        paint(mut scene, mut app)
+        assert app.page.history.current() == thread_key().route()
+        assert scene.rect_of(timeline_root()).is_some() && optimistic(app)
+        assert app.editor.text() == "After" && app.editor.book.drafts.len() == 1
+        show_run(mut app)?
+        assert app.editor.book.drafts.is_empty() && !optimistic(app)
+        assert app.page.history.current() == thread_key().route() && app.editor.text() == "After"
+        assert app.outgoing.any({ job => job.environment == "local" && job.intent is .Persist(.RemoveDraft("first")) })
+        app.page.catalogs[0].threads = [.{ record: std.json.decode(TEST_THREAD)? }]
+        reconcile(mut app)
+        assert current_screen(app) is .Thread
+        app.page.catalogs[0].threads = []
+        reconcile(mut app)
+        assert selected_thread(app).is_none()
+    }
+}
+
+test "a final lost create result cannot start another set of client attempts" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        start_first(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let sent = app.outgoing[0].key
+        app.outgoing = []
+        app.now += 180_001
+        tick_editor(mut app)
+        assert optimistic(app) && app.notices.visible().is_empty()
+        assert complete(mut app, sent, .Lost)
+        tick_editor(mut app)
+        assert !app.outgoing.any({ job => job.intent is .Promote { .. } })
+        assert app.editor.text() == "Begin" && app.editor.book.drafts[0].phase == .Saved
+    }
+}
+
+test "a client timed send keeps its early row until the final refusal" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        enable_sending(mut app)?
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let id = editor_id(app)
+        input(mut scene, mut app, .Focus { id })
+        input(mut scene, mut app, .Commit { text: "Begin" })
+        app.outgoing = []
+        app.pending = []
+        begin_test_send(mut app)
+        let sent = app.outgoing[0].key
+        app.outgoing = []
+        app.now += 120_001
+        tick_editor(mut app)
+        paint(mut scene, mut app)
+        assert optimistic(app) && app.editor.text().is_empty()
+        assert complete(mut app, sent, .TimedOut)
+        tick_editor(mut app)
+        paint(mut scene, mut app)
+        assert !optimistic(app) && app.editor.text() == "Begin"
+        assert app.notices.visible().any({ item => item.message.contains("did not confirm") })
+        assert !app.outgoing.any({ job => job.intent is .Dispatch(_) })
+    }
+}

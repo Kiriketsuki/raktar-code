@@ -64,6 +64,8 @@ priv fn sync_controls(mut scene: ui.Scene<Message>, mut app: Desktop) -> bool {
     if current_screen(app) is .Thread | .Draft {
         let editor = editor_root(app)
         if app.editor.sync_scroll(mut scene, editor) { changed = true }
+        if current_screen(app) is .Draft && app.editor.early().is_some() &&
+            app.timeline.sync_scroll(mut scene, draft_history(app)) { changed = true }
     }
     if current_screen(app) is .Thread {
         let areas = operation_areas(app)

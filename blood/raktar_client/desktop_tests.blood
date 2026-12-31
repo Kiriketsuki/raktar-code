@@ -407,3 +407,23 @@ test "the desktop reads only public settings conflict reasons from a matching re
         assert (try read_reply(request, 400, frame)) is .Err(wrong) && !wrong.settings_rejected() && !wrong.settings_repaired()
     }
 }
+
+pub fn DesktopFixture.catalog_frame(mut peer: DesktopFixture, text: str, now: Time, snapshot: bool = false)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    let kind: raktar_wire.EnvelopeKind = if snapshot { .Snapshot } else { .Update }
+    let frame = wire_frame(id, "catalog", kind, text) ?? fail Failure.InvalidReply
+    received(mut peer.client, peer.socket, frame, now)
+    assert peer.client.streams.status(.Catalog).phase == .Live
+}
+
+pub fn DesktopFixture.read_permission(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    assert peer.saving.is_none()
+    let job = http_job(mut peer.client, now)?
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    let cmd = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    assert job.name == "set-thread-permission-mode" && frame.id == job.command_id
+    assert cmd.body is .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst }
+    peer.saving = .Some(move job)
+}

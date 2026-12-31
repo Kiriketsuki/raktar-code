@@ -166,7 +166,10 @@ priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
         },
         .Name(i) | .Value(i) => {
             commit_variable(mut s.form, i, text, field is .Name(_))
-            write_variables(mut s, mut out)
+            if field is .Name(_) { commit_added_name(mut s, i) }
+            if s.form.variables[i].dirty || s.form.changes.variables || s.form.variables_blocked {
+                write_variables(mut s, mut out)
+            }
         },
         .Search => {},
     }

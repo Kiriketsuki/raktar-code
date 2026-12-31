@@ -75,6 +75,8 @@ A newer server value keeps its place without an earlier list warning.
 The screen checks the final variable names together so two rows can exchange names.
 When a snapshot confirms a rename, later edits follow the submitted row.
 A second visit can supply the missing value for a new variable without adding a duplicate.
+If the first save finishes during typing, the form waits for the final name before it joins the two additions.
+Reusing a removed name keeps the value and identity of the new owner.
 Changes to separate fields of a plain row share the next save.
 A private replacement keeps the name and sensitive flag that the user saw during that visit.
 
@@ -120,7 +122,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 778 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 799 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

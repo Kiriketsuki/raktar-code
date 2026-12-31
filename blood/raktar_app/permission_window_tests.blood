@@ -1,0 +1,77 @@
+namespace raktar_app
+
+priv fn permission_updates(desk: TestDesk, match_last: bool) -> Vec<str> fails { raktar_client.Failure } {
+    let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+    let restored = rows.threads[0].clone()
+    assert restored.thread.permission_mode == .Unrestricted
+    let request = restored.clone()
+    request.thread.permission_mode = .AskFirst
+    let updates = [active_change(request, 4), active_change(restored, 5)]
+    if match_last { updates.push(active_change(request, 6)) }
+    updates
+}
+
+priv fn verify_blocked_send(mut desk: TestDesk)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError, std.json.Bad } {
+    traffic_turn(mut desk)?
+    assert !desk.app.page.catalogs[0].live && desk.app.page.catalogs[0].environment.connection == .Connected
+    // Submit every effect before checking what actually reached the peer.
+    turn(mut desk)
+    turn(mut desk)
+    no_request(mut desk)?
+    assert desk.link.waiting.is_empty() && desk.app.outgoing.is_empty()
+    assert desk.app.editor.text() == "AB" && desk.app.settings.notices().len() == 1
+    let disk = raktar_device.DeviceStore { directory: desk.store.directory.clone() }
+    let saved = disk.load_drafts("east")
+    assert saved.composer_text("t") == .Some("AB") && saved.unsent.len() == 1
+    let reopened = wire_thread(disk, "")?
+    turn(mut reopened)
+    assert reopened.app.editor.text() == "AB" && reopened.app.unsent.is_empty()
+    assert reopened.app.settings.notices().is_empty()
+    no_request(mut reopened)?
+}
+
+test "a live permission reversal blocks the message when the catalog retries in the same driver step" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for match_last in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-mode-window")?
+            defer home.close_quiet()
+            let desk = waiting_desk(.{ directory: home.path().clone() })?
+            let updates = permission_updates(desk, match_last)?
+            let now = desk_time(desk)
+            desk.peer.accept_during_retry(updates, now, match_last)?
+            verify_blocked_send(mut desk)?
+        }
+    }
+}
+
+test "a repeated permission row remains a conflict when the catalog retries before the next turn" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-repeat-window")?
+        defer home.close_quiet()
+        let desk = waiting_desk(.{ directory: home.path().clone() })?
+        let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+        let now = desk_time(desk)
+        desk.peer.accept_during_retry([active_change(rows.threads[0], 4)], now, false)?
+        verify_blocked_send(mut desk)?
+    }
+}
+
+test "a cursor and a full catalog window alone do not cancel an approved message" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-cursor-window")?
+        defer home.close_quiet()
+        let desk = waiting_desk(.{ directory: home.path().clone() })?
+        let now = desk_time(desk)
+        desk.peer.accept_during_retry([r#"{"cursor":4}"#], now, false)?
+        traffic_turn(mut desk)?
+        turn(mut desk)
+        let (id, sent) = desk.peer.receive_message(now)?
+        assert sent == "AB" && desk.app.editor.text().is_empty()
+        no_request(mut desk)?
+        let reopened = wire_thread(desk.store, user_row(id, "AB", 1))?
+        turn(mut reopened)
+        assert reopened.app.editor.text().is_empty() && desk.store.load_drafts("east").unsent.is_empty()
+        no_request(mut reopened)?
+    }
+}

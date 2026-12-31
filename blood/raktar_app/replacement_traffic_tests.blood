@@ -1,0 +1,131 @@
+namespace raktar_app
+
+// Both records belong to the older retired thread. The peer received the first message without a reply.
+priv fn retired_desk(store: raktar_device.DeviceStore) -> (TestDesk, str)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError, std.json.Bad } {
+    let id = send_then_edit(store, "Later")?
+    let desk = wire_catalog(store)?
+    let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+    let retired = rows.threads[0].clone()
+    retired.thread.retired = true
+    rows.retired_threads.push(move retired)
+    rows.threads[0].thread.thread_id = "other"
+    rows.cursor.sequence = 4
+    let now = desk_time(desk)
+    desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+    traffic_turn(mut desk)?
+    assert selected_thread(desk.app).is_none() && desk.app.unsent.len() == 1
+    assert desk.app.page.catalogs[0].threads.any({ row => row.record.thread_id == "t" && row.record.retired })
+    let changed = rows.threads[0].clone()
+    changed.thread.title = "Changed elsewhere"
+    changed.thread.updated_at += 1
+    desk.peer.catalog_frame(active_change(changed, 5), now)?
+    (move desk, id)
+}
+
+priv fn drop_and_resume(mut desk: TestDesk, cursor: u64, deliver_gap: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError } {
+    let now = desk_time(desk)
+    desk.peer.drop_catalog_connection(now)?
+    if deliver_gap {
+        traffic_turn(mut desk)?
+        assert !desk.app.page.catalogs[0].live
+    }
+    after_ms(mut desk.app, 1_000)
+    let later = desk_time(desk)
+    desk.peer.resume_catalog(later, cursor)?
+}
+
+priv fn replace_retired(mut desk: TestDesk, reconnect: bool, revive: bool)
+    needs { FixtureHost } fails { raktar_client.Failure } {
+    let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+    assert rows.cursor.sequence == 5 && rows.threads[0].thread.title == "Changed elsewhere"
+    let old = rows.retired_threads[0].clone()
+    rows.retired_threads = []
+    for i in 0..25u64 {
+        let recent = old.clone()
+        recent.thread.thread_id = "recent-$i"
+        rows.retired_threads.push(move recent)
+    }
+    let now = desk_time(desk)
+    rows.cursor.sequence = 6
+    if reconnect { desk.peer.finish_snapshot(rows, now)? }
+    else { desk.peer.catalog_frame(std.json.encode(rows), now, true)? }
+    if !revive { return }
+    let back = rows.retired_threads[0].clone()
+    back.thread.retired = false
+    desk.peer.catalog_frame(active_change(back, 7), now)?
+    assert desk.peer.client.streams.catalog is .Some(list) && list.retired_threads.len() == 24
+}
+
+priv fn verify_retained(mut desk: TestDesk, id: str)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].live && selected_thread(desk.app).is_none()
+    assert !desk.app.page.catalogs[0].threads.any({ row => row.record.thread_id == "t" })
+    no_request(mut desk)?
+    let disk = raktar_device.DeviceStore { directory: desk.store.directory.clone() }
+    let saved = disk.load_drafts("east")
+    assert saved.composer_text("t") == .Some("Later")
+    assert saved.send_text("t", id) == .Some("AB")
+    let opened = wire_thread(disk, "")?
+    turn(mut opened)
+    assert opened.app.editor.text() == "Later"
+    assert opened.app.settings.notices().any({ note => note.copy == .UnsentText("AB") })
+    assert disk.load_drafts("east").send_text("t", id) == .Some("AB")
+    no_request(mut opened)?
+}
+
+test "an earlier active row cannot erase an omitted retired draft during a live catalog replacement" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for revive in [true, false] {
+            let home = std.test.TempDir.with_prefix("desktop-live-replacement")?
+            defer home.close_quiet()
+            let (desk, id) = retired_desk(.{ directory: home.path().clone() })?
+            replace_retired(mut desk, false, revive)?
+            traffic_turn(mut desk)?
+            verify_retained(mut desk, id)?
+        }
+    }
+}
+
+test "an active row before disconnect cannot erase either saved copy after a capped replacement and revival" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for gap in [true, false] {
+            let home = std.test.TempDir.with_prefix("desktop-resume-replacement")?
+            defer home.close_quiet()
+            let (desk, id) = retired_desk(.{ directory: home.path().clone() })?
+            drop_and_resume(mut desk, 5, gap)?
+            replace_retired(mut desk, true, true)?
+            traffic_turn(mut desk)?
+            verify_retained(mut desk, id)?
+        }
+    }
+}
+
+test "resumed retired removals delete an unopened active thread only after the marker" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-replay-delete")?
+        defer home.close_quiet()
+        let desk = unopened(.{ directory: home.path().clone() })?
+        drop_and_resume(mut desk, 3, true)?
+        let now = desk_time(desk)
+        let removed = r#"{"type":"thread-removed","location":"retired","id":"t"}"#
+        for cursor in [4u64, 5u64] {
+            desk.peer.replay_catalog("{\"cursor\":$cursor,\"change\":$removed}", now)?
+        }
+        traffic_turn(mut desk)?
+        assert !desk.app.page.catalogs[0].live
+        check_removed(mut desk, false)?
+        desk.peer.finish_replay(5, now)?
+        traffic_turn(mut desk)?
+        check_removed(mut desk, true)?
+        assert desk.app.page.catalogs[0].threads.is_empty()
+        let reopened = wire_thread(desk.store, "")?
+        assert reopened.app.editor.text().is_empty() && reopened.app.unsent.is_empty()
+        assert reopened.app.settings.notices().is_empty()
+        no_request(mut reopened)?
+    }
+}

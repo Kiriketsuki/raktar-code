@@ -466,3 +466,146 @@ test "a cursor advance or a stale removal cannot report a thread observation" {
     assert book.catalog is .Some(rows) && rows.cursor.sequence == 8
     assert book.take_catalog_observations().is_empty()
 }
+
+pub fn DesktopFixture.drop_catalog_connection(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    dropped(mut peer.client, peer.socket, .Break, now)
+    assert peer.client.state == .Reconnecting
+    assert next_action(mut peer.client, now)? is .Some(.Close(id)) && id == peer.socket
+}
+
+pub fn DesktopFixture.resume_catalog(mut peer: DesktopFixture, now: Time, cursor: u64)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let previous = peer.socket
+    peer.socket = resume_local(mut peer.client, now)?
+    assert previous != peer.socket && peer.client.state == .Connected
+    let .Some(.Send(text)) = next_action(mut peer.client, now)? else { fail .NotConnected }
+    let frame = raktar_wire.decode_client_frame(text) ?? fail Failure.InvalidRequest
+    assert frame.name == "catalog" && frame.kind == .Subscribe
+    let stream = raktar_wire.StreamName.parse(frame.name) ?? fail Failure.InvalidRequest
+    let sub = raktar_wire.SubscribePayload.decode(stream, frame.payload) ?? fail Failure.InvalidRequest
+    assert sub.wait_for_marker && sub.cursor is .Some(c) && c.sequence == cursor
+    assert frame.id == peer.client.streams.status(.Catalog).id
+    assert peer.client.streams.status(.Catalog).phase == .WaitingForMarker
+}
+
+priv fn resume_frame(mut peer: DesktopFixture, kind: raktar_wire.EnvelopeKind, payload: str, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    let frame = wire_frame(id, "catalog", kind, payload) ?? fail Failure.InvalidReply
+    received(mut peer.client, peer.socket, frame, now)
+    let status = peer.client.streams.status(.Catalog)
+    assert status.id == .Some(id) && peer.client.state == .Connected
+    assert status.phase == if kind == .Marker { .Live } else { .WaitingForMarker }
+}
+
+pub fn DesktopFixture.finish_snapshot(mut peer: DesktopFixture, rows: Catalog, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    resume_frame(mut peer, .Snapshot, std.json.encode(rows), now)?
+    resume_frame(mut peer, .Marker, "{}", now)?
+}
+
+pub fn DesktopFixture.replay_catalog(mut peer: DesktopFixture, text: str, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    resume_frame(mut peer, .Update, text, now)?
+}
+
+pub fn DesktopFixture.finish_replay(mut peer: DesktopFixture, cursor: u64, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    resume_frame(mut peer, .Marker, "{\"cursor\":$cursor}", now)?
+}
+
+// The socket updates, the subscription error and the HTTP reply share one driver drain.
+pub fn DesktopFixture.accept_during_retry(mut peer: DesktopFixture, updates: Vec<str>, now: Time, socket_full: bool)
+    needs { raktar_crypto.Crypto, std.sys.Threads, std.sys.Net, ClientHost, std.sys.Random, std.sys.Fs,
+        raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    assert job.name == "set-thread-permission-mode"
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    let driver = new_driver(peer.client.clone())
+    defer close_driver(move driver)
+    for update in updates {
+        let text = wire_frame(id, "catalog", .Update, update) ?? fail Failure.InvalidReply
+        assert driver.sender.try_send(.Text { id: peer.socket, text }) is .Ok(_)
+    }
+    let reason = if socket_full { raktar_wire.SOCKET_WINDOW_FULL } else { raktar_wire.WINDOW_FULL }
+    let error = wire_frame(id, "catalog", .Error, stream_error(reason)) ?? fail Failure.InvalidReply
+    assert driver.sender.try_send(.Text { id: peer.socket, text: error }) is .Ok(_)
+    let reply = response(job.name, r#"{"cursor":10}"#, job.command_id) ?? fail Failure.InvalidReply
+    let bytes: [u8] = reply
+    assert driver.sender.try_send(.Reply { id: job.id, status: 200, body: [byte for byte in bytes] }) is .Ok(_)
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.sleep(std.time.Duration { ns: (now.ms * NS_PER_MS).to_i64() })
+        driver_step(mut driver)?
+    }
+    assert driver.workers.is_empty()
+    peer.client = driver.supervisor.clone()
+    let feed = peer.client.streams.status(.Catalog)
+    assert peer.client.state == .Connected && feed.phase == .Retrying && feed.reason == .Some(.WindowFull)
+    assert peer.client.results.any({ result => result.result is .Done(.Command(_)) })
+}
+
+test "a live catalog row stays available through a window error while replay waits for its marker" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST)?
+    let _ = incoming(mut book, .Catalog, .Marker, "{}")?
+    assert book.take_catalog_observations().len() == 1
+    let row = std.json.encode(CatalogThread { thread: sample_thread(), latest_activity_at: 1 })
+    let change = "{\"cursor\":4,\"change\":{\"type\":\"thread-changed\",\"location\":\"active\",\"record\":$row}}"
+    let _ = incoming(mut book, .Catalog, .Update, change)?
+    let _ = incoming(mut book, .Catalog, .Error, stream_error("window-full"), 10)?
+    assert book.status(.Catalog).phase == .Retrying
+    let live = book.take_catalog_observations()
+    assert live.len() == 1 && live[0] is .Thread(t) && t.thread.thread_id == "t"
+    stream_tick(mut book, 260)?
+    let _ = incoming(mut book, .Catalog, .Update, change.replace("cursor\":4", "cursor\":5"), 261)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Marker, r#"{"cursor":5}"#, 262)?
+    let resumed = book.take_catalog_observations()
+    assert resumed.len() == 1 && resumed[0] is .Thread(t) && t.thread.thread_id == "t"
+    assert book.take_catalog_observations().is_empty()
+}
+
+test "a fresh catalog snapshot supersedes an incomplete replay after an interruption" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST)?
+    let _ = incoming(mut book, .Catalog, .Marker, "{}")?
+    assert book.take_catalog_observations().len() == 1
+    let _ = incoming(mut book, .Catalog, .Error, stream_error("window-full"), 10)?
+    stream_tick(mut book, 260)?
+    let removed = r#"{"cursor":4,"change":{"type":"thread-removed","location":"retired","id":"t"}}"#
+    let _ = incoming(mut book, .Catalog, .Update, removed, 261)?
+    let _ = incoming(mut book, .Catalog, .Error, stream_error("socket-window-full"), 262)?
+    assert book.take_catalog_observations().is_empty()
+    stream_tick(mut book, 800)?
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST.replace(":3", ":7"), 801)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Marker, "{}", 802)?
+    let changes = book.take_catalog_observations()
+    assert changes.len() == 1 && changes[0] is .Snapshot(rows) && rows.cursor.sequence == 7
+}
+
+test "a newer removal uses the thread ID even when replay names its other list" {
+    for retired in [false, true] {
+        let book = online()?
+        book.watch(.Catalog, 0)?
+        let rows = read_catalog(LIST)?
+        let target = CatalogThread { thread: sample_thread(), latest_activity_at: 1 }
+        target.thread.retired = retired
+        if retired { rows.retired_threads.push(move target) } else { rows.threads.push(move target) }
+        rows.threads.push(.{ thread: sample_thread("keep"), latest_activity_at: 2 })
+        let _ = incoming(mut book, .Catalog, .Snapshot, std.json.encode(rows))?
+        let _ = incoming(mut book, .Catalog, .Marker, "{}")?
+        let list = if retired { "active" } else { "retired" }
+        let change = "{\"type\":\"thread-removed\",\"location\":\"$list\",\"id\":\"t\"}"
+        for sequence in [4u64, 5u64] {
+            let _ = incoming(mut book, .Catalog, .Update, "{\"cursor\":$sequence,\"change\":$change}")?
+        }
+        assert book.catalog is .Some(final) && final.retired_threads.is_empty() &&
+            final.threads.len() == 1 && final.threads[0].thread.thread_id == "keep" && final.cursor.sequence == 5
+    }
+}

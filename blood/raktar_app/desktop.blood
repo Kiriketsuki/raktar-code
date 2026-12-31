@@ -96,6 +96,7 @@ priv struct Desktop {
     approval_send: Option<ApprovalSend> = .None,
     waiting_draft: Option<DraftTarget> = .None,
     login: Option<Login> = .None,
+    edits: Vec<Edit> = [],
     outgoing: Vec<Job> = [],
     host_jobs: Vec<Job> = [],
     pending: Vec<Job> = [],

@@ -1,0 +1,51 @@
+namespace raktar_app
+
+priv const EDIT_DELAY_NS: u64 = 300 * NS_PER_MS
+priv const SIDEBAR_DELAY_NS: u64 = 500 * NS_PER_MS
+
+@derive(Eq)
+priv enum EditKey { Draft(str), Text(raktar_view.ThreadKey), Sidebar }
+
+priv struct Edit { target: EditKey, job: Job, due: u64 }
+
+priv fn edit_key(intent: raktar_view.ViewIntent) -> Option<EditKey> {
+    match intent {
+        .Persist(.SaveDraft(draft)) => .Some(.Draft(draft.draft_id.clone())),
+        .Persist(.RemoveDraft(id)) => .Some(.Draft(id.clone())),
+        .Persist(.SaveThreadText(item)) => .Some(.Text(item.key.clone())),
+        .Persist(.SidebarOpen(_)) => .Some(.Sidebar),
+        _ => .None,
+    }
+}
+
+// A send or deletion supersedes any quiet-period save of the same draft.
+priv fn queue_edit(mut app: Desktop, job: Job) -> bool {
+    let .Some(target) = edit_key(job.intent) else { return false }
+    let delayed = job.owner is .Window && !(job.intent is .Persist(.RemoveDraft(_)))
+    if !delayed && app.pending.len() >= RESPONSE_LIMIT && !app.draining { return false }
+    for i in 0..app.edits.len() {
+        if app.edits[i].target == target {
+            let .Ok(_) = try app.edits.swap_remove(i) else { return false }
+            break
+        }
+    }
+    if !delayed { return false }
+    let delay = if target is .Sidebar { SIDEBAR_DELAY_NS } else { EDIT_DELAY_NS }
+    app.edits.push(.{ target, due: app.ticks.saturating_add(delay), job: job.clone() })
+    true
+}
+
+// The bridge accepts one batch at a time. A later edit cannot race an in-flight write.
+priv fn stage_edits(mut app: Desktop) {
+    let edits = std.mem.take(mut app.edits)
+    let count = 0u64
+    for item in move edits {
+        if count >= RESPONSE_LIMIT || (!app.draining && (item.due > app.ticks || app.pending.len() >= RESPONSE_LIMIT)) {
+            app.edits.push(move item)
+            continue
+        }
+        app.pending.push(item.job.clone())
+        app.outgoing.push(move item.job)
+        count += 1
+    }
+}

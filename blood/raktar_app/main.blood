@@ -135,14 +135,14 @@ priv fn poll_startup(mut control: Control, mut worker: raktar_shell.ServerWorker
 priv fn flush_device(move bridge: Bridge, mut app: Desktop) -> bool needs { std.sys.Clock } {
     app.closing = true
     app.draining = true
-    while bridge.waiting.is_some() || !app.outgoing.is_empty() {
+    while bridge.waiting.is_some() || !app.outgoing.is_empty() || !app.edits.is_empty() {
         receive_work(mut bridge, mut app)
         if bridge.worker.is_finished() {
             app.flushed = false
             break
         }
         app.outgoing = [item.clone() for item in app.outgoing if item.intent is .Persist(_)]
-        if !app.outgoing.is_empty() && !submit_work(mut bridge, mut app) {
+        if (!app.outgoing.is_empty() || !app.edits.is_empty()) && !submit_work(mut bridge, mut app) {
             app.flushed = false
             break
         }

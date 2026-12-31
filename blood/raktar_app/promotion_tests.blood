@@ -35,9 +35,9 @@ priv fn begin_test_send(mut app: Desktop) {
     assert !app.outgoing.is_empty() && app.outgoing[0].owner is .Composer(_)
 }
 
-priv fn test_page() -> raktar_client.ThreadPage fails { std.json.Bad } {
-    raktar_client.ThreadPage {
-        cursor: std.json.decode("2")?,
+priv fn test_page() -> PageView fails { std.json.Bad } {
+    PageView {
+        cursor: 2,
         projection: .{ thread: std.json.decode(TEST_THREAD)?, items: [], runs: [std.json.decode(RUNNING)?] },
     }
 }

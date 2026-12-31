@@ -22,7 +22,7 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
         attempts: projection.attempts.clone(), runs: projection.runs.clone(), now: app.now,
         agent_running: projection.runs.any({ run => run.status is .Running }),
     }
-    app.cursor = page.cursor.sequence
+    app.cursor = page.cursor
     app.last_visit = projection.thread.last_visit_at
     app.thread = .Some(.{
         timeline, machine: data.machine.clone(), title: projection.thread.title.clone(),
@@ -31,7 +31,7 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
     if data.phase == .Live { recover_messages(mut app, key, page) }
 }
 
-priv fn accepted_message(page: raktar_client.ThreadPage, id: str) -> bool {
+priv fn accepted_message(page: PageView, id: str) -> bool {
     for run in page.projection.runs { if run.user_message_id == id { return true } }
     for item in page.projection.items {
         if item.body.message_id == .Some(id.clone()) && item.body.role == .Some(.User) { return true }
@@ -39,7 +39,7 @@ priv fn accepted_message(page: raktar_client.ThreadPage, id: str) -> bool {
     false
 }
 
-priv fn recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, page: raktar_client.ThreadPage) {
+priv fn recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, page: PageView) {
     let src = composer_source(app)
     if app.echo is .Some(row) && row.key == key && accepted_message(page, row.message_id) { app.echo = .None }
     if promotion(app, key) is .Some(first) {

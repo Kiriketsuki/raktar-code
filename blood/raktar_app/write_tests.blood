@@ -1,0 +1,78 @@
+namespace raktar_app
+
+priv fn edit_message(mut app: Desktop, text: str, environment: str = "local") {
+    dispatch(mut app, .Persist(.SaveThreadText(.{ key: thread_key(environment), text: text.clone() })))
+}
+
+test "typing coalesces by thread and the sidebar uses its own deadline" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let id = editor_id(app)
+        input(mut scene, mut app, .Focus { id })
+        input(mut scene, mut app, .Commit { text: "A" })
+        edit_message(mut app, "Elsewhere", "away")
+        dispatch(mut app, .Persist(.SidebarOpen(false)))
+        app.ticks = 299 * NS_PER_MS
+        input(mut scene, mut app, .Commit { text: "B" })
+        stage_edits(mut app)
+        assert app.edits.len() == 3 && app.pending.is_empty()
+        app.ticks = 300 * NS_PER_MS
+        stage_edits(mut app)
+        assert app.outgoing.len() == 1 && app.outgoing[0].environment == "away"
+        app.ticks = 500 * NS_PER_MS
+        stage_edits(mut app)
+        assert app.outgoing.len() == 2 && app.outgoing[1].intent is .Persist(.SidebarOpen(false))
+        app.ticks = 599 * NS_PER_MS
+        stage_edits(mut app)
+        assert app.edits.is_empty() && app.outgoing.len() == 3
+        assert app.outgoing[2].intent is .Persist(.SaveThreadText(item)) && item.text == "AB"
+    }
+}
+
+test "quit drains a write in flight and the newest of several hundred edits" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.LinuxWorkerStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-last-edit")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let app = fixture()
+        let bridge = start_bridge(store)?
+        edit_message(mut app, "Previous")
+        app.ticks = 300 * NS_PER_MS
+        let submitted = submit_work(mut bridge, mut app)
+        let draft = raktar_view.Draft {
+            draft_id: "new", project: .{ environment_id: "local", project_id: "p" }, text: "First", created_at: 1,
+        }
+        for i in 0..(RESPONSE_LIMIT * 2) {
+            edit_message(mut app, "Edit $i")
+            draft.text = "Draft $i"
+            dispatch(mut app, .Persist(.SaveDraft(draft)))
+            dispatch(mut app, .Persist(.SidebarOpen(i == 0)))
+        }
+        let bounded = app.pending.len() == 1 && app.edits.len() == 3 && app.outgoing.is_empty()
+        let flushed = flush_device(move bridge, mut app)
+        assert submitted && flushed && bounded
+        let book = store.load_drafts("local")
+        assert book.composer_text("t") == .Some("Edit 255")
+        assert book.find("new") is .Some(record) && record.text == "Draft 255"
+        assert !store.load_sidebar().is_open()
+        assert app.notices.visible().is_empty() && app.edits.is_empty()
+    }
+}
+
+test "a deleted draft cannot reappear when its edit delay expires" {
+    let app = fixture()
+    let draft = raktar_view.Draft {
+        draft_id: "d", project: .{ environment_id: "local", project_id: "p" }, text: "discard", created_at: 1,
+    }
+    app.page.drafts = [draft]
+    dispatch(mut app, .Persist(.SaveDraft(draft)))
+    dispatch(mut app, .Persist(.RemoveDraft("d")))
+    app.ticks = 301 * NS_PER_MS
+    stage_edits(mut app)
+    assert app.edits.is_empty() && app.outgoing.len() == 1
+    assert app.outgoing[0].intent == .Persist(.RemoveDraft("d"))
+}

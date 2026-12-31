@@ -132,7 +132,8 @@ priv fn enqueue(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner, 
     let generation = if local && client_job(intent) { app.connection } else { 0u64 }
     let key = raktar_shell.EventKey { environment: slot, generation, request: app.serial }
     let job = Job { key, environment, command_id, intent: intent.clone(), owner: owner.clone() }
-    if app.pending.len() >= RESPONSE_LIMIT {
+    if queue_edit(mut app, job) { return }
+    if !app.draining && app.pending.len() >= RESPONSE_LIMIT {
         resolve(mut app, job, .Failed("Too many pending actions. Try again."))
         return
     }

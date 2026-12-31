@@ -19,6 +19,13 @@ priv struct Stamp {
     revision: u64,
 }
 
+priv struct PageView {
+    projection: raktar_client.Projection,
+    cursor: u64,
+    older_page_token: Option<str> = .None,
+    has_older_items: bool = false,
+}
+
 priv struct Snapshot {
     machine: raktar_view.Environment,
     failure: Option<raktar_view.ConnectionFailure> = .None,
@@ -29,7 +36,7 @@ priv struct Snapshot {
     thread: str = "",
     phase: raktar_client.StreamPhase = .Closed,
     generation: u64 = 0,
-    page: Option<raktar_client.ThreadPage> = .None,
+    page: Option<PageView> = .None,
     session: str = "",
     access: Option<raktar_ui_access.AccessStream> = .None,
 }
@@ -87,7 +94,12 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp) -> S
         thread: link.thread.clone(), phase: mark.page.phase, generation: mark.page.generation, session: mark.session.clone(),
     }
     if mark.reason is .Some(reason) { result.failure = .Some(.{ reason: failure_reason(reason) }) }
-    if !link.thread.is_empty() { result.page = client.streams.thread(link.thread) }
+    if !link.thread.is_empty() && client.streams.thread(link.thread) is .Some(page) {
+        result.page = .Some(.{
+            projection: page.projection.clone(), cursor: page.cursor.sequence,
+            older_page_token: page.older_page_token.clone(), has_older_items: page.has_older_items,
+        })
+    }
     if link.access { result.access = .Some(access_snapshot(link.id, mark.sessions.phase, client.streams.access)) }
     if !link.local {
         for route in link.routes {

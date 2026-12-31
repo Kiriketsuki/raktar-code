@@ -33,9 +33,9 @@ test "the wide sidebar saves the choice once and close tab never quits" {
         assert app.side.frame.inline_open
         key(mut scene, mut app, "Primary+B")
         assert !app.side.frame.inline_open
-        assert app.outgoing.len() == 1 && app.outgoing[0].intent == .Persist(.SidebarOpen(false))
+        assert app.edits.len() == 1 && app.edits[0].job.intent == .Persist(.SidebarOpen(false))
         key(mut scene, mut app, "Primary+W")
-        assert !app.closing && app.outgoing.len() == 1
+        assert !app.closing && app.edits.len() == 1
     }
 }
 

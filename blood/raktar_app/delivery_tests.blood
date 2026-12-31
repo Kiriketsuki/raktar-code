@@ -64,6 +64,8 @@ test "a failed welcome write preserves the gate for another attempt" {
 test "the request key rejects mismatched environments, obsolete generations and unknown requests" {
     let app = fixture()
     dispatch(mut app, .Persist(.SidebarOpen(false)))
+    app.ticks = 500 * NS_PER_MS
+    stage_edits(mut app)
     let id = app.outgoing[0].key
     let other = id
     other.environment += 1
@@ -81,7 +83,11 @@ test "the request key rejects mismatched environments, obsolete generations and 
 test "two local writes may complete in reverse order" {
     let app = fixture()
     dispatch(mut app, .Persist(.SidebarOpen(false)))
+    app.ticks = 500 * NS_PER_MS
+    stage_edits(mut app)
     dispatch(mut app, .Persist(.SidebarOpen(true)))
+    app.ticks += 500 * NS_PER_MS
+    stage_edits(mut app)
     assert app.outgoing.len() == 2
     let first = app.outgoing[0].key
     let last = app.outgoing[1].key
@@ -100,7 +106,7 @@ test "an ended server retains navigation and a final stop rejects more work" {
     assert app.closing
     let before = app.outgoing.len()
     dispatch(mut app, .Persist(.SidebarOpen(false)))
-    assert app.outgoing.len() == before
+    assert app.outgoing.len() == before && app.edits.is_empty()
 }
 
 test "the inbox releases a stale delivery without applying it to a newer window" {
@@ -125,6 +131,7 @@ test "a local device write survives a worker shutdown" {
         let app = fixture()
         dispatch(mut app, .Persist(.SidebarOpen(false)))
         let bridge = start_bridge(store)?
+        app.ticks = 500 * NS_PER_MS
         let submitted = submit_work(mut bridge, mut app)
         let flushed = close_bridge(move bridge)
         assert submitted && flushed

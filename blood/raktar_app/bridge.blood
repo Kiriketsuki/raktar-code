@@ -80,6 +80,7 @@ priv fn release_turn(move turn: Turn) {
 
 priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
     if bridge.waiting.is_some() { return true }
+    stage_edits(mut app)
     bridge.serial += 1
     let key = raktar_shell.EventKey { environment: 0, generation: app.connection, request: bridge.serial }
     let .Ok(reply) = try bridge.inbox.reserve(key) else { return false }

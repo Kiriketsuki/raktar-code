@@ -102,7 +102,7 @@ test "a cursor or an unrelated row during a retry lets one approved message reac
             target.thread.permission_mode = .AskFirst
             let other = rows.threads[0].clone()
             other.thread.thread_id = "someone-else"
-            let updates = [active_change(other, 4), r#"{"cursor":5}"#]
+            let updates: Vec<str> = [active_change(other, 4), r#"{"cursor":5}"#]
             if queued {
                 updates.push(active_change(target, 6))
                 before_http(mut desk, updates)?

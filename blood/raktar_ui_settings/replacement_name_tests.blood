@@ -18,6 +18,11 @@ priv fn confirm_named_value(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture
     check_first_choice(app, at, name, "chosen-private", true)
     finish(mut scene, mut app, at, .Saved)
     if !app.screen.modal.open { back_to_local(mut scene, mut app, .Window) }
+    if app.screen.form.relabel is .Some(_) {
+        assert scene.focused() == id_of(app, "sensitive-0") && can_relabel(app.screen.form, 0)
+        assert !speaks(scene, app, "value-0", "chosen-private")
+        focus(mut scene, mut app, "enabled")
+    }
     assert app.screen.pending.is_empty() && app.screen.form.variables.len() == 1
     assert speaks(scene, app, "name-0", name) && speaks(scene, app, "value-0", "Stored")
     assert !speaks(scene, app, "value-0", "chosen-private") && !can_relabel(app.screen.form, 0)

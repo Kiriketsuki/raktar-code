@@ -114,3 +114,27 @@ test "a refresh while reusing a removed name cannot reset the name or value inpu
         refresh_name_reuse(added, false)
     }
 }
+
+priv fn competing_name_after_value(stored: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, orchard())
+    let source = app.screen.form.variables[0].id
+    activate(mut scene, mut app, "enabled")
+    submit_field(mut scene, mut app, "value-0", "new-a")
+    edit(mut scene, mut app, "name-0", "FIG")
+    app.screen.observe([orchard_update(stored, true)])
+    redraw(mut scene, mut app)
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && app.screen.form.variables[0].id == source
+    assert speaks(scene, app, "name-0", "PEAR") && speaks(scene, app, "value-0", "new-a")
+    finish(mut scene, mut app, 0, .Saved)
+    check_fig_request(app, 1, stored, "old-b", "server-fig", "new-a")
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.screen.pending.is_empty() && app.screen.form.variables[0].id == source
+}
+
+test "an arriving name cannot take a value already committed on another server row" {
+    competing_name_after_value(true)
+    competing_name_after_value(false)
+}

@@ -153,12 +153,13 @@ priv fn commit_added_name(mut s: Settings, i: u64) {
     let owner = s.form.variables[other]
     if other <= i || !owner.stored || owner.dirty || owner.ticket != NO_WRITE || owner.refusal_ticket != NO_WRITE { return }
     if slot.accepted_seq == NO_WRITE && (row.value_changed || row.sensitivity_changed) { return }
-    join_addition(mut s.form.variables[i], slot)
-    if s.form.variables[i].id == slot.id {
-        bind_variable(mut s.form, i, slot, items[at])
+    let confirmed = items[at].clone()
+    if slot.accepted_seq == NO_WRITE {
+        s.form.variables[i] = RowDraft { id: slot.id, stored: true, reference: confirmed.redacted }
+        s.form.lists.variables[i] = move confirmed
     } else {
-        s.form.variables[i] = owner.clone()
-        s.form.lists.variables[i] = items[at].clone()
+        join_addition(mut s.form.variables[i], slot)
+        bind_variable(mut s.form, i, slot, confirmed)
     }
     let _ = take_at(mut s.form.variables, other)
     let _ = take_at(mut s.form.lists.variables, other)

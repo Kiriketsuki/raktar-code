@@ -42,13 +42,13 @@ priv fn submitting_field(form: ProviderForm, field: Field) -> bool {
     }
 }
 
-priv fn restore_plain_input(mut s: Settings, i: u64) {
+priv fn restore_cleared_input(mut s: Settings, i: u64) {
     let row = s.form.variables[i]
     if row.dirty || row.ticket != NO_WRITE || has_field_tickets(row.failed_fields) { return }
     let .Some(index) = index_of(s, s.form.target) else { return }
     let .Some(j) = row_at(s.profiles[index].variables, row.id) else { return }
     let incoming = s.servers[index].agent.lists.variables[j]
-    if incoming.sensitive { return }
+    if incoming.sensitive && incoming.name == s.form.lists.variables[i].name { return }
     s.form.lists.variables[i] = incoming.clone()
     end_edit(mut s.form)
 }
@@ -73,7 +73,7 @@ priv fn refresh_edit(mut s: Settings) {
         if unsent && text.is_empty() && !s.form.lists.variables[i].value.is_empty() { return }
         if text.is_empty() || current || (locked_ticket(row) != NO_WRITE && text == row.replacement.text) {
             s.form.input = .Restored
-            if text.is_empty() { restore_plain_input(mut s, i) }
+            if text.is_empty() { restore_cleared_input(mut s, i) }
         }
         return
     }

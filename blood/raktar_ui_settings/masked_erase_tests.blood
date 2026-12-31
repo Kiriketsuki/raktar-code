@@ -129,3 +129,47 @@ test "a fresh masked value after an erase still uses its displayed name" {
     finish(mut scene, mut app, 0, .Saved)
     confirm_named_value(mut scene, mut app, 2, name)
 }
+
+priv fn erase_after_conversion(close: bool, masked: bool, earlier: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, unlocked_first())
+    if earlier { activate(mut scene, mut app, "enabled") }
+    submit_field(mut scene, mut app, "name-0", "IRIS")
+    revisit(mut scene, mut app, .Page)
+    edit(mut scene, mut app, "value-0", "chosen-private")
+    press(mut scene, mut app, .Tab)
+    press(mut scene, mut app, .Space)
+    assert !app.screen.variable_sensitive(0) && speaks(scene, app, "value-0", "chosen-private")
+    submit_field(mut scene, mut app, "value-0", "")
+    if masked { set_maple_flag(mut scene, mut app, 0) }
+    if close { close_waiting_form(mut scene, mut app, .Escape) }
+    let at = app.sent.len()
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+    check_single_name(app, at, "IRIS")
+    check_first_choice(app, at, "IRIS", "", masked)
+    finish(mut scene, mut app, at, .Saved)
+    if close { back_to_local(mut scene, mut app, .Window) }
+    assert app.screen.pending.is_empty() && speaks(scene, app, "name-0", "IRIS")
+    assert app.screen.variable_sensitive(0) == masked && display_field(app.screen, .Value(0)).value.is_empty()
+}
+
+test "a clear after a switch keeps the confirmed name even if Sensitive turns on again" {
+    for masked in [true, false] {
+        erase_after_conversion(false, masked, false)
+        erase_after_conversion(true, masked, false)
+        erase_after_conversion(true, masked, true)
+    }
+}
+
+test "an explicit clear after a switch can still replace a stored value on close" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let id = begin_empty_choice(mut scene, mut app, true)
+    close_waiting_form(mut scene, mut app, .Escape)
+    finish(mut scene, mut app, 0, .Saved)
+    confirm_erased_value(mut scene, mut app, 2, "FIRST")
+    assert app.screen.form.variables[0].id == id
+}

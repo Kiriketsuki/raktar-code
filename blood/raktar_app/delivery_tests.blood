@@ -91,8 +91,8 @@ test "the inbox releases a stale delivery without applying it to a newer window"
     let old = raktar_shell.EventKey { environment: 0, generation: 1, request: 1 }
     let current = raktar_shell.EventKey { environment: 0, generation: 2, request: 2 }
     let first = inbox.reserve(old)?
-    let next = inbox.reserve(current)?
     assert first.post(Batch {})
+    let next = inbox.reserve(current)?
     assert next.post(Batch {})
     let delivered = inbox.drain(|k| k == current, 2)
     assert delivered.len() == 1 && delivered[0].key == current

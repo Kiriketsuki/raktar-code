@@ -41,6 +41,7 @@ priv struct Desktop {
     flushed: bool = true,
     restart: bool = false,
     active: bool = true,
+    resume: bool = false,
     composing: bool = false,
     held_since: u64 = 0,
     focus: ui.Id = ui.Id.none(),
@@ -68,7 +69,7 @@ priv struct Desktop {
     access_data: raktar_ui_access.AccessSource,
     access_dirty: bool = false,
     access_tasks: Vec<AccessTask> = [],
-    editor: raktar_ui_composer.Composer = raktar_ui_composer.Composer.new(),
+    editor: raktar_ui_composer.Composer,
     timeline: raktar_ui_timeline.Timeline = raktar_ui_timeline.Timeline.new(),
     operations: raktar_ui_operations.Operations = raktar_ui_operations.Operations.new(),
     queue_id: u64 = 0,
@@ -113,7 +114,7 @@ priv fn new_desktop(seed: str, now: i64) -> Desktop {
     let page = raktar_ui_welcome.Landing.new(.{ now }, [], 0)
     page.remember = true
     let app = Desktop {
-        seed: seed.clone(), now, home_since: now, settings, page,
+        seed: seed.clone(), now, home_since: now, settings, page, editor: raktar_ui_composer.Composer.new(),
         access_data: raktar_ui_access.AccessSource { page: .Basic, local, now },
     }
     app.side.available = false

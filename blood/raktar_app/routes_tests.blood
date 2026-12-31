@@ -91,6 +91,36 @@ test "a missing draft cannot keep an empty editor on screen" {
     assert app.editor.route == .Home
 }
 
+test "home offers a retry when the composer cannot open the first draft" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        app.page.catalogs[0].projects = [std.json.decode(TEST_PROJECT)?]
+        app.seed = " invalid"
+        reconcile(mut app)
+        assert app.page.home is .DraftFailure { .. }
+        assert app.page.history.current() == .Home && app.editor.book.drafts.is_empty()
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let retry = landing_root().child("main").child("home").child("retry")
+        assert scene.rect_of(retry).is_some()
+        app.seed = "valid"
+        input(mut scene, mut app, .Activate { id: retry })
+        assert app.page.history.current() is .Draft(_)
+        assert app.page.history.snapshot().entries.len() == 1
+    }
+}
+
+test "a delayed project cannot move an editor away from a later visit" {
+    let app = fixture()
+    let project = raktar_view.ProjectKey { environment_id: "local", project_id: "p" }
+    dispatch(mut app, .NewDraft { project, change: .Replace })
+    assert app.waiting_draft.is_some()
+    open_thread(mut app)?
+    assert app.page.history.current() == thread_key().route()
+    assert app.waiting_draft.is_none() && app.editor.book.drafts.is_empty()
+}
+
 test "a missing thread waits for live evidence before it returns home" {
     let app = fixture()
     app.page.catalogs[0].live = false

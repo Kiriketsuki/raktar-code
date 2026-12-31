@@ -11,6 +11,7 @@ priv struct Work {
 
 priv struct Pulse {
     login: Option<Login>,
+    resume: bool = false,
     thread: Option<raktar_view.ThreadKey>,
     access: str,
     jobs: Vec<Work> = [],
@@ -84,7 +85,7 @@ priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
     let .Ok(reply) = try bridge.inbox.reserve(key) else { return false }
     let ticket = reply.ticket
     let selected = if app.settings.slot() == .Some(.Access) { app.access.selected() } else { "" }
-    let pulse = Pulse { login: app.login.clone(), thread: selected_thread(app), access: selected }
+    let pulse = Pulse { login: app.login.clone(), resume: app.resume, thread: selected_thread(app), access: selected }
     for job in app.outgoing {
         pulse.jobs.push(Work { key: job.key, environment: job.environment.clone(),
             command_id: job.command_id.clone(), intent: job.intent.clone() })
@@ -94,6 +95,7 @@ priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
             bridge.waiting = .Some(key)
             app.outgoing = []
             app.login = .None
+            app.resume = false
             true
         },
         .Err(.Full(turn)) | .Err(.Closed(turn)) => {

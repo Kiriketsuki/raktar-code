@@ -81,17 +81,20 @@ priv fn start_pool(mut pool: Clients, mut batch: Batch) -> bool
 priv fn add_remote(mut pool: Clients, entry: raktar_device.EnvironmentEntry) -> bool
     needs { WorkerHost, raktar_device.WorkerStorage } {
     for peer in mut pool.peers {
-        if peer.link.id != entry.environment_id { continue }
-        if peer.link.local { return false }
-        let updated = peer.client.access().with_mutex({ mut d => try d.supervisor.refresh(entry) })
-        if updated.is_err() { return false }
-        peer.link.entry = .Some(entry.clone())
-        peer.link.previous = .None
-        return true
+        if peer.link.id == entry.environment_id { return update_remote(mut peer, entry) }
     }
     let .Ok(supervisor) = try raktar_client.Supervisor.remote(pool.store, entry) else { return false }
     let .Ok(peer) = try new_peer(move supervisor, .Some(entry.clone())) else { return false }
     pool.peers.push(move peer)
+    true
+}
+
+priv fn update_remote(mut peer: Peer, entry: raktar_device.EnvironmentEntry) -> bool {
+    if peer.link.local { return false }
+    let updated = peer.client.access().with_mutex({ mut d => try d.supervisor.refresh(entry) })
+    if updated.is_err() { return false }
+    peer.link.entry = .Some(entry.clone())
+    peer.link.previous = .None
     true
 }
 

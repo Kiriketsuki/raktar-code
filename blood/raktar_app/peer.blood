@@ -18,6 +18,8 @@ priv struct Link {
     queued: Vec<Work> = [],
     waiting: Vec<CallTicket> = [],
     refreshing: bool = false,
+    login: Option<Login> = .None,
+    resume: bool = false,
 }
 
 priv fn new_peer(move supervisor: raktar_client.Supervisor, entry: Option<raktar_device.EnvironmentEntry>) -> Peer
@@ -33,26 +35,40 @@ priv fn process_peer(mut peer: Peer, store: raktar_device.DeviceStore, pulse: Pu
     collect_change(mut peer, store, mut batch)
     if batch.removed.contains(peer.link.id) { return }
     let now = raktar_client.current_time()
-    peer.client.access().with_mutex { mut driver =>
+    remember_activity(mut peer.link, pulse)
+    let _ = peer.client.access().try_with_mutex { mut driver =>
         step_link(mut peer.link, mut driver.supervisor, pulse, mut batch, now)
     }
     if (try peer.client.pump()).is_err() { batch.errors.push("The environment client stopped.") }
 }
 
+// A busy keyring on one environment must not block other clients or lose a shell event.
+priv fn remember_activity(mut link: Link, pulse: Pulse) {
+    if link.local && pulse.login.is_some() { link.login = pulse.login.clone() }
+    if pulse.resume { link.resume = true }
+}
+
 priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: Pulse,
     mut batch: Batch, now: raktar_client.Time) {
-    if link.local && pulse.login is .Some(login) {
+    if link.resume {
+        client.network_changed()
+        link.resume = false
+    }
+    let pending = std.mem.replace(mut link.login, .None)
+    if pending is .Some(login) {
         match login {
             .Ended => client.process_ended(),
             .Ready(session) => {
-                if (try client.ready(session.port, session.token.expose())) is .Err(_) {
+                let value = session.token.expose().to_owned()
+                defer std.text.zeroize(mut value)
+                if (try client.ready(session.port, value)) is .Err(_) {
                     batch.errors.push("The local server did not accept the session.")
                 }
             },
         }
     }
     if client.environment_id() is .Some(id) { link.id = id.clone() }
-    if request_session(mut link, client.state, pulse.login.is_some()) { batch.refresh_session = true }
+    if request_session(mut link, client.state, pending.is_some()) { batch.refresh_session = true }
     if (try subscribe(mut link, mut client.streams, pulse, now.ms)) is .Err(_) {
         batch.errors.push("Could not subscribe to this view.")
     }

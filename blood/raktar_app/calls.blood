@@ -58,11 +58,15 @@ priv struct CallTicket { key: raktar_shell.EventKey, ticket: u64, access: bool }
 priv fn queue_work(mut pool: Clients, work: Work, mut batch: Batch) {
     for peer in mut pool.peers {
         if peer.link.id == work.environment || (work.environment.is_empty() && peer.link.local) {
-            peer.link.queued.push(work.clone())
+            queue_call(mut peer, work)
             return
         }
     }
     batch.results.push(.{ key: work.key, result: .Lost })
+}
+
+priv fn queue_call(mut peer: Peer, work: Work) {
+    peer.link.queued.push(work.clone())
 }
 
 priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut batch: Batch, now: raktar_client.Time) {

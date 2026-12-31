@@ -42,6 +42,7 @@ priv fn window_loop(mut window: raktar_shell.MainWindow, mut primary: raktar_she
 }
 
 priv fn activate(mut app: Desktop) {
+    if !app.active { app.resume = true }
     app.active = true
     let source = composer_source(app)
     app.editor.activated(source)

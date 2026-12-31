@@ -12,6 +12,19 @@ test "one reconnect requests one new local session until the client connects" {
     assert !request_session(mut link, .Reconnecting, false)
 }
 
+test "a busy client keeps a local process exit and a resume until its next turn" {
+    let local = Link { id: "local", local: true, entry: .None }
+    let remote = Link { id: "remote", local: false, entry: .None }
+    let change = Pulse { login: .Some(.Ended), thread: .None, access: "", resume: true }
+    let idle = Pulse { login: .None, thread: .None, access: "" }
+    remember_activity(mut local, change)
+    remember_activity(mut remote, change)
+    remember_activity(mut local, idle)
+    remember_activity(mut remote, idle)
+    assert local.login is .Some(.Ended) && local.resume
+    assert remote.login.is_none() && remote.resume
+}
+
 test "device preferences survive conversion in both directions" {
     let prefs = raktar_view.Preferences {
         appearance: .Dark, language: .System, clock: .TwentyFourHour, shortcut: .Always,

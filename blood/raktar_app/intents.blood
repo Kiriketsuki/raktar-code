@@ -65,6 +65,12 @@ priv fn try_draft(mut app: Desktop) {
     let id = fresh(mut app)
     let source = composer_source(app)
     let effects = app.editor.create(source, want.project, id, want.change)
+    for effect in effects {
+        if effect is .Intent(.Notify(notice)) {
+            app.page.draft_failed(want.project, notice.message, .Some(want.visit))
+            if app.page.home is .DraftFailure { .. } { return }
+        }
+    }
     compose(mut app, move effects)
 }
 
@@ -82,7 +88,7 @@ priv fn dispatch(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner 
             if app.settings.modal.open { settings_event(mut app, .Close) }
             refresh_access(mut app)
         },
-        .Notify(notice) => notice(mut app, notice),
+        .Notify(item) => notice(mut app, item),
         .CloseNotice(id) => {
             app.notices = app.notices.close(id)
             let effects = app.editor.close_notice(id)

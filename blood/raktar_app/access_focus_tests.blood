@@ -43,10 +43,10 @@ test "Tab and reverse Tab traverse every enabled Access control inside Settings"
         input(mut scene, mut app, .Focus { id: close })
         let prior = ui.Input.Key { key: .Tab, mods: .{ shift: true } }
         for i in 0..stops.len() {
-            input(mut scene, mut app, prior)
+            input(mut scene, mut app, prior.clone())
             assert scene.focused() == stops[stops.len() - i - 1]
         }
-        input(mut scene, mut app, prior)
+        input(mut scene, mut app, prior.clone())
         assert !stops.contains(scene.focused())
         for id in stops {
             input(mut scene, mut app, .Key { key: .Tab })

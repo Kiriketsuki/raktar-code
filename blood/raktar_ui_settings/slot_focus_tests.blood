@@ -17,7 +17,7 @@ test "the modal includes a rendered external page control only on the active slo
     let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_external)
     let external = ui.key("app").child("external")
     let absent = ui.key("absent")
-    let extra = [external, absent]
+    let extra: Vec<ui.Id> = [external, absent]
     let _ = app.screen.focus_input(scene, root(), extra)
     assert app.screen.focus.stops.any({ stop => stop.id == external })
     assert !app.screen.focus.stops.any({ stop => stop.id == absent })

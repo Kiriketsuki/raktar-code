@@ -157,3 +157,25 @@ test "a combining mark occupies one masked position and can be removed on its ow
     press(mut scene, mut app, .Delete)
     submit_mask_edit(mut scene, mut app, "aeb")
 }
+
+test "the screen reader keeps the field name while masked navigation and copy follow the visible characters" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = mask_fixture(mut scene, .Active, "a車")
+    let id = id_of(app, "value-0")
+    let spoken = scene.a11y.speak(id)
+    assert spoken.contains("Sensitive value 1")
+    assert scene.a11y.node(id) is .Some(node) && node.value_len == 0
+    deliver(mut scene, mut app, .Commit { text: "def𐐷ghi" })
+    assert scene.a11y.speak(id) == spoken && display_field(app.screen, .Value(0)).value == "•••••••••"
+    press(mut scene, mut app, .Home)
+    press(mut scene, mut app, .Right)
+    press(mut scene, mut app, .End, ui.Mods { shift: true })
+    press(mut scene, mut app, .Char { ch: 'c' }, ui.Mods { cmd: true })
+    assert scene.clipboard == "••••••••" && app.screen.form.text.value == "a車def𐐷ghi"
+    press(mut scene, mut app, .Left)
+    press(mut scene, mut app, .Right)
+    press(mut scene, mut app, .Delete, ui.Mods { opt: true })
+    assert scene.a11y.speak(id) == spoken
+    submit_mask_edit(mut scene, mut app, "a車")
+}

@@ -33,7 +33,8 @@ priv fn name_after_value(masked: bool, echo: bool, how: LeaveVariable) {
     let app = fixture()
     begin_second_addition(mut scene, mut app, masked, true)
     confirm_while_naming(mut scene, mut app, echo, "FIRST")
-    assert app.screen.form.variables[0].value_changed && app.screen.variable_sensitive(0) == masked
+    assert app.screen.form.variables[0].value_edit == .ExplicitValue("new-value")
+    assert app.screen.variable_sensitive(0) == masked
     assert speaks(scene, app, "value-0", "new-value") != masked
     leave_variable(mut scene, mut app, how)
     accept_repeat(mut scene, mut app, 1, masked)

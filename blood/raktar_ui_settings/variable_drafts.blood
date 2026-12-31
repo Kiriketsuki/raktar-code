@@ -34,24 +34,19 @@ priv fn arriving_variable(form: ProviderForm, i: u64, source: Option<u64>, profi
     .Some(at)
 }
 
-// A switch can authorize clearing a stored value. Only remaining private text also keeps its displayed name.
-priv fn pins_name(replaced: bool, item: raktar_view.VariableField) -> bool {
-    replaced && !item.value.is_empty()
-}
-
 priv fn refresh_clean_fields(mut form: ProviderForm, i: u64, incoming: raktar_view.VariableField) {
     let row = form.variables[i]
-    let converted = row.origin == .Replacement && (row.dirty || !form.lists.variables[i].sensitive)
+    let converted = row.source == .Private && (row.dirty || !form.lists.variables[i].sensitive)
     let flag = converted || row.sensitivity_changed || row.failed_fields.sensitive != NO_WRITE
-    let value = converted || row.value_changed || retains_refused_value(row)
-    let named = pins_name(converted, form.lists.variables[i]) || replacement(form) == .Some(i)
+    let value = converted || row.value_edit != .Untouched || retains_refused_value(row)
+    let named = row.value_edit.pins_name(row.source) || replacement(form) == .Some(i)
     if !named && !row.name_changed && row.failed_fields.name == NO_WRITE {
         form.lists.variables[i].name = incoming.name.clone()
     }
     if !value {
         form.lists.variables[i].value = incoming.value.clone()
         form.lists.variables[i].redacted = incoming.redacted
-        form.variables[i].origin = .Inherited
+        form.variables[i].source = .Plain
     }
     let typing = field_changed(form) && form.editing == .Some(.Value(i))
     if !flag && !((typing || value) && form.lists.variables[i].sensitive) {
@@ -64,8 +59,8 @@ priv fn keep_refused_variable(mut form: ProviderForm, i: u64, incoming: raktar_v
     form.variables[i].replacement = PrivateSubmission {}
     form.variables[i].ticket = NO_WRITE
     form.variables[i].reference = false
-    form.variables[i].origin = .Inherited
-    form.variables[i].value_changed = false
+    form.variables[i].source = .Plain
+    form.variables[i].value_edit = .Untouched
     form.variables[i].sensitivity_changed = false
     form.variables[i].dirty = form.variables[i].name_changed
     if retains_refused_value(form.variables[i]) && refusal_reason(form.variables[i]) is .Some(reason) {
@@ -86,9 +81,9 @@ priv fn bind_variable(mut form: ProviderForm, i: u64, confirmed: RowVersion, val
     let sensitive = form.lists.variables[i].sensitive
     let stale = row.ticket != NO_WRITE && row.sent_rev < confirmed.confirmed_rev
     let typed = active && form.editing == .Some(.Value(i)) && sensitive && !form.text.value.is_empty()
-    let local = row.origin == .Replacement && (row.dirty || pending || adjacent)
+    let local = row.source == .Private && (row.dirty || pending || adjacent)
     let lock = value.redacted && !row.reference && !local && !typed && !pending
-    let obsolete = stale && (row.replacement.ticket != NO_WRITE || row.origin == .Replacement)
+    let obsolete = stale && (row.replacement.ticket != NO_WRITE || row.source == .Private)
     if obsolete && !value.redacted && has_field_tickets(row.failed_fields) {
         keep_refused_variable(mut form, i, value)
         return
@@ -141,7 +136,7 @@ priv fn join_addition(mut row: RowDraft, slot: RowVersion) {
     if row.stored || !row.name_changed || row.ticket != NO_WRITE || slot.accepted_seq == NO_WRITE { return }
     row.id = slot.id
     row.name_changed = false
-    row.dirty = row.value_changed || row.sensitivity_changed
+    row.dirty = row.value_edit != .Untouched || row.sensitivity_changed
 }
 
 // Both new drafts and incoming rows append to the form. A name already present before Add stays a duplicate.
@@ -157,7 +152,7 @@ priv fn commit_added_name(mut s: Settings, i: u64) {
     let .Some(other) = draft_index(s.form.variables, slot.id) else { return }
     let owner = s.form.variables[other]
     if other <= i || !owner.stored || owner.dirty || owner.ticket != NO_WRITE || owner.refusal_ticket != NO_WRITE { return }
-    if slot.accepted_seq == NO_WRITE && (row.value_changed || row.sensitivity_changed) { return }
+    if slot.accepted_seq == NO_WRITE && (row.value_edit != .Untouched || row.sensitivity_changed) { return }
     let confirmed = items[at].clone()
     if slot.accepted_seq == NO_WRITE {
         s.form.variables[i] = RowDraft { id: slot.id, stored: true, reference: confirmed.redacted }
@@ -213,7 +208,9 @@ priv fn bind_variables(mut form: ProviderForm, incoming: Vec<raktar_view.Variabl
         let .Some(at) = source else { continue }
         let slot = profile.variables[at]
         let value = incoming[at]
-        if value.redacted && !state.reference && state.origin != .Replacement && replacement(form) != .Some(i) &&
+        let naming = state.name_changed || state.field_tickets.name != NO_WRITE || state.failed_fields.name != NO_WRITE ||
+            (form.editing == .Some(.Name(i)) && field_changed(form))
+        if naming && value.redacted && !state.reference && state.source != .Private && replacement(form) != .Some(i) &&
             form.relabel != .Some(i) && visible_name(form, i) != value.name {
             next_row += 1
             new_named_variable(mut form, i, next_row)

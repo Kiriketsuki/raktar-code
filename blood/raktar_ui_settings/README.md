@@ -80,6 +80,9 @@ If the first save finishes during typing, the form waits for the final name befo
 Reusing a removed name keeps the value and identity of the new owner.
 Changes to separate fields of a plain row share the next save.
 A private replacement keeps the name and sensitive flag that the user saw during that visit.
+The form distinguishes an untouched value, an explicit clear and new text.
+Erasing temporary input keeps the stored value.
+Clearing a committed edit removes that value, even after another visit changes the name.
 
 A refusal restores the confirmed switch, display name or executable.
 During the visit, the form keeps unsaved list edits and marks each affected list with a reason.
@@ -123,7 +126,7 @@ From `blood/`, fetch the locked packages and run the staged native tests.
 
 ```powershell
 blood pkg fetch
-./test-ui.ps1 -Expected @{ raktar_ui_settings = 819 }
+./test-ui.ps1 -Expected @{ raktar_ui_settings = 831 }
 ```
 
 The tests use `ui.Scene`, `ui.FakeShell` and `ui.OutlineText`.

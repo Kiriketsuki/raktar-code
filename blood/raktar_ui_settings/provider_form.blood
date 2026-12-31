@@ -150,6 +150,7 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
         let start = if input.selection.empty() { end } else { 0u64 }
         input.selection = .{ anchor: start, caret: end }
     }
+    let replacing = s.form.input == .Changed && !input.selection.empty()
     let previous = s.form.text.value.clone()
     if s.form.text.apply_change(input) is .Pass { return }
     let text = s.form.text.value.clone()
@@ -158,6 +159,12 @@ priv fn edit_field(mut s: Settings, key: str, change: ui.FieldChange, mut out: V
     if field is .Value(i) && s.form.pristine == .Some(i) { s.form.pristine = .None }
     s.form.input = .Changed
     s.form.undo = false
+    // Discarding a temporary selection leaves an earlier committed value intact.
+    if replacing && text.is_empty() && field is .Value(i) && s.variable_sensitive(i) {
+        s.form.input = .Restored
+        restore_cleared_input(mut s, i)
+        return
+    }
     refresh_edit(mut s)
 }
 
@@ -258,7 +265,12 @@ priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: 
         let id = s.form.variables[index].id
         mask_variable(mut s, id)
     }
-    if s.form.variables[index].ticket == NO_WRITE { s.form.variables[index].field_tickets.sensitive = NO_WRITE }
+    let row = s.form.variables[index]
+    if row.value_edit is .Untouched && row.plain_draft != NO_WRITE {
+        if masked_draft(row) && row.source == .Plain { s.form.variables[index].source = .ReturnedPlain }
+        s.form.variables[index].value_edit = entered_value(s.form.lists.variables[index].value)
+    }
+    if row.ticket == NO_WRITE { s.form.variables[index].field_tickets.sensitive = NO_WRITE }
     if s.form.variables[index].failed_fields.sensitive != NO_WRITE {
         s.form.variables[index].failed_fields.sensitive = NO_WRITE
         release_refusal(mut s.form, index)

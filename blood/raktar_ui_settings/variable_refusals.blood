@@ -87,12 +87,12 @@ priv fn settle_private(mut form: ProviderForm, i: u64, ticket: u64, saved: bool,
     agent: Agent, profile: ProfileRevision) {
     if form.variables[i].replacement.ticket != ticket { return }
     form.variables[i].replacement = PrivateSubmission {}
-    if form.variables[i].value_changed || form.variables[i].sensitivity_changed { return }
+    if form.variables[i].value_edit != .Untouched || form.variables[i].sensitivity_changed { return }
     if form.relabel == .Some(i) {
         form.relabel_saved = saved
         return
     }
-    form.variables[i].origin = .Inherited
+    form.variables[i].source = .Plain
     restore_refused_value(mut form, i, agent, profile)
 }
 
@@ -114,9 +114,9 @@ priv fn fail_variable(mut form: ProviderForm, i: u64, ticket: u64, reason: str, 
 
 priv fn accept_variable(mut form: ProviderForm, i: u64) {
     if !form.variables[i].name_changed { form.variables[i].failed_fields.name = NO_WRITE }
-    if !form.variables[i].value_changed { release_value_ticket(mut form, i) }
+    if form.variables[i].value_edit is .Untouched { release_value_ticket(mut form, i) }
     if !form.variables[i].sensitivity_changed { form.variables[i].failed_fields.sensitive = NO_WRITE }
-    if !form.variables[i].dirty && form.relabel != .Some(i) { form.variables[i].origin = .Inherited }
+    if !form.variables[i].dirty && form.relabel != .Some(i) { form.variables[i].source = .Plain }
     form.variables[i].field_tickets = FieldTickets {}
     release_refusal(mut form, i)
 }

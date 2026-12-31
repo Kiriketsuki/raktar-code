@@ -1,9 +1,5 @@
 namespace raktar_ui_settings
 
-// The switch changes how to save a replacement. Its origin stays with the value for this visit.
-@derive(Copy, Eq)
-priv enum ValueOrigin { Inherited, Replacement, ReturnedPlain }
-
 // Another save can carry a refused plain edit. It must omit a refused switch or private write.
 priv enum RowRefusal { None, Carried(str), Held(str) }
 
@@ -18,13 +14,13 @@ priv struct RowDraft {
     stored: bool = false,
     dirty: bool = false,
     name_changed: bool = false,
-    value_changed: bool = false,
+    value_edit: ValueEdit = .Untouched,
     sensitivity_changed: bool = false,
     ticket: u64 = NO_WRITE,
     sent_rev: u64 = 0,
     reference: bool = false,
     replacement: PrivateSubmission = PrivateSubmission {},
-    origin: ValueOrigin = .Inherited,
+    source: ValueSource = .Plain,
     refusal: RowRefusal = .None,
     refusal_ticket: u64 = NO_WRITE,
     field_tickets: FieldTickets = FieldTickets {},
@@ -36,7 +32,7 @@ priv struct RowDraft {
 }
 
 priv fn locked_ticket(row: RowDraft) -> u64 {
-    if row.value_changed { NO_WRITE } else { row.replacement.ticket }
+    if row.value_edit != .Untouched { NO_WRITE } else { row.replacement.ticket }
 }
 
 priv fn draft_index(rows: Vec<RowDraft>, id: u64) -> Option<u64> {

@@ -32,12 +32,16 @@ priv fn can_relabel(form: ProviderForm, i: u64) -> bool {
     if i >= form.lists.variables.len() || !form.lists.variables[i].can_relabel() { return false }
     let row = form.variables[i]
     let item = form.lists.variables[i]
-    let pending = row.value_changed && row.replacement.ticket != NO_WRITE && item.sensitive && !item.value.is_empty()
+    let pending = row.value_edit is .ExplicitValue(_) && row.replacement.ticket != NO_WRITE && item.sensitive
     form.relabel == .Some(i) || (!pending && locked_ticket(row) == NO_WRITE)
 }
 
 priv fn use_replacement(mut form: ProviderForm, i: u64) {
     if form.relabel != .Some(i) { return }
+    // A name or switch chosen next to the input includes the value that just left the field.
+    if form.variables[i].value_edit is .Untouched {
+        form.variables[i].value_edit = entered_value(form.lists.variables[i].value)
+    }
     form.variables[i].replacement = PrivateSubmission {}
     form.relabel = .None
     form.relabel_saved = false
@@ -65,12 +69,12 @@ priv fn finish_relabel<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) 
         focused == control_id(s, root, "sensitive-$i")) { return false }
     if s.form.relabel_saved && i < s.form.lists.variables.len() {
         s.form.variables[i].replacement = PrivateSubmission {}
-        s.form.variables[i].origin = .Inherited
+        s.form.variables[i].source = .Plain
         s.form.lists.variables[i].value = ""
         s.form.lists.variables[i].redacted = true
     } else if i < s.form.variables.len() && s.form.variables[i].refusal is .Held(_) &&
         locked_ticket(s.form.variables[i]) == NO_WRITE && index_of(s, s.form.target) is .Some(index) {
-        s.form.variables[i].origin = .Inherited
+        s.form.variables[i].source = .Plain
         restore_refused_value(mut s.form, i, s.servers[index].agent, s.profiles[index])
     }
     s.form.relabel = .None

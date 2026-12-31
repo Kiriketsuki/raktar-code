@@ -108,10 +108,11 @@ priv fn submit_variables(mut save: ProviderSave, form: ProviderForm, agent: Agen
             let stored = agent.lists.variables[j]
             if retry && retry_mask(row, item, stored) { save.variables.edited.push(row.id) }
             else { item = stored.clone() }
-        } else if at is .Some(j) && agent.lists.variables[j].redacted && row.origin != .Replacement {
+        } else if at is .Some(j) && agent.lists.variables[j].redacted && !row.value_edit.replaces_stored(row.source) {
             item = agent.lists.variables[j].clone()
         } else if row.dirty || has_field_tickets(row.failed_fields) {
-            let named = row.name_changed || pins_name(row.origin == .Replacement, item)
+            row.value_edit.apply_to(mut item)
+            let named = row.name_changed || row.value_edit.pins_name(row.source)
             if typing && !named && at is .Some(j) { item.name = agent.lists.variables[j].name.clone() }
             save.variables.edited.push(row.id)
         }
@@ -129,13 +130,13 @@ priv fn track_variable(mut form: ProviderForm, i: u64, save: ProviderSave, ticke
     if !save.variables.edited.contains(row.id) { return }
     let fields = row.failed_fields
     if row.name_changed { fields.name = ticket }
-    if row.value_changed || row.origin == .Replacement { fields.value = ticket }
+    if row.value_edit != .Untouched { fields.value = ticket }
     if row.sensitivity_changed { fields.sensitive = ticket }
     let private = save.private_rows.contains(row.id)
     form.variables[i].field_tickets = fields
     if fields.value == ticket && !private { form.variables[i].plain_draft = ticket }
     form.variables[i].name_changed = false
-    form.variables[i].value_changed = false
+    form.variables[i].value_edit = .Untouched
     form.variables[i].sensitivity_changed = false
     form.variables[i].ticket = ticket
     form.variables[i].sent_rev = save.sent_rev

@@ -2,16 +2,18 @@ namespace raktar_ui_settings
 
 priv fn erase_waiting_value(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, how: MaskedExit) {
     press(mut scene, mut app, .Enter)
-    assert app.screen.form.variables[0].origin == .Replacement && app.screen.form.variables[0].value_changed
+    let entered = app.screen.form.variables[0]
+    assert entered.value_edit == .ExplicitValue("chosen-private") && entered.value_edit.pins_name(entered.source)
     edit(mut scene, mut app, "value-0", "")
     leave_masked_input(mut scene, mut app, how)
     assert app.screen.pending.len() == 1
     if how == .Escape {
         let edits = app.screen.pending[0].closing.variables
-        assert edits.len() == 1 && edits[0].value && !edits[0].replacement && edits[0].item.value.is_empty()
+        assert edits.len() == 1 && edits[0].value_edit is .ExplicitClear && !edits[0].value_edit.pins_name(edits[0].source)
     } else {
         let row = app.screen.form.variables[0]
-        assert row.value_changed && row.origin != .Replacement && app.screen.form.lists.variables[0].value.is_empty()
+        assert row.value_edit is .ExplicitClear && !row.value_edit.pins_name(row.source)
+        assert app.screen.form.lists.variables[0].value.is_empty()
         assert !speaks(scene, app, "value-0", "chosen-private")
     }
 }
@@ -79,8 +81,8 @@ priv fn erase_after_closed_rename(how: MaskedExit, saved: bool, earlier_value: b
     if how != .Escape { press(mut scene, mut app, .Escape) }
     assert !app.screen.modal.open && app.sent.len() == 3
     let edits = app.screen.pending[0].closing.variables
-    assert edits.len() == 1 && edits[0].name && edits[0].item.name == "IRIS"
-    assert edits[0].value && edits[0].item.value.is_empty() && !edits[0].replacement
+    assert edits.len() == 1 && edits[0].name && edits[0].label == "IRIS"
+    assert edits[0].value_edit is .ExplicitClear && !edits[0].value_edit.pins_name(edits[0].source)
     resolve_first_choice(mut scene, mut app, 0, saved)
     confirm_erased_value(mut scene, mut app, 3, "IRIS")
 }

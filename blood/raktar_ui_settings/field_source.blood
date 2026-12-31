@@ -29,7 +29,7 @@ priv fn retry_field(form: ProviderForm, field: Field) -> bool {
     match field {
         .Argument(i) => form.arguments[i].refusal_ticket != NO_WRITE && !form.arguments[i].dirty,
         .Name(i) => form.variables[i].failed_fields.name != NO_WRITE && !form.variables[i].name_changed,
-        .Value(i) => form.variables[i].failed_fields.value != NO_WRITE && !form.variables[i].value_changed,
+        .Value(i) => form.variables[i].failed_fields.value != NO_WRITE && form.variables[i].value_edit is .Untouched,
         _ => false,
     }
 }
@@ -42,7 +42,16 @@ priv fn submitting_field(form: ProviderForm, field: Field) -> bool {
     }
 }
 
+// A temporary editor name can differ from the confirmed name even while a switch owns the row.
+priv fn release_input_name(mut s: Settings, i: u64) {
+    let row = s.form.variables[i]
+    if row.name_changed || row.field_tickets.name != NO_WRITE || row.failed_fields.name != NO_WRITE { return }
+    if row.value_edit.pins_name(row.source) { return }
+    if confirmed_text(s, .Name(i)) is .Some(name) { s.form.lists.variables[i].name = name.clone() }
+}
+
 priv fn restore_cleared_input(mut s: Settings, i: u64) {
+    release_input_name(mut s, i)
     let row = s.form.variables[i]
     if row.dirty || row.ticket != NO_WRITE || has_field_tickets(row.failed_fields) { return }
     let .Some(index) = index_of(s, s.form.target) else { return }
@@ -59,21 +68,22 @@ priv fn refresh_edit(mut s: Settings) {
     let text = if field is .Name(_) { provider_text(s.form.text.value) } else { s.form.text.value.clone() }
     if field is .Value(i) && s.variable_sensitive(i) {
         let row = s.form.variables[i]
-        if s.form.variables_blocked && row.value_changed && !row.sensitivity_changed &&
+        if s.form.variables_blocked && row.value_edit is .ExplicitValue(_) && !row.sensitivity_changed &&
             row.replacement.ticket != NO_WRITE && (text.is_empty() || text == row.replacement.text) {
-            s.form.variables[i].value_changed = false
+            s.form.variables[i].value_edit = .Untouched
             s.form.variables[i].dirty = s.form.variables[i].name_changed
             s.form.lists.variables[i].value = ""
             s.form.input = .Restored
             return
         }
-        let current = row.value_changed && text == s.form.lists.variables[i].value
-        // A new mask can hide an existing value before the row has a valid name.
-        let unsent = (row.value_changed || row.sensitivity_changed) && row.replacement.ticket == NO_WRITE
-        if unsent && text.is_empty() && !s.form.lists.variables[i].value.is_empty() { return }
-        if text.is_empty() || current || (locked_ticket(row) != NO_WRITE && text == row.replacement.text) {
+        if text.is_empty() {
+            if row.value_edit is .ExplicitValue(_) || row.sensitivity_changed { return }
             s.form.input = .Restored
-            if text.is_empty() { restore_cleared_input(mut s, i) }
+            restore_cleared_input(mut s, i)
+        } else if (row.value_edit is .ExplicitValue(current) && current == text) ||
+            (locked_ticket(row) != NO_WRITE && text == row.replacement.text) {
+            s.form.input = .Restored
+            release_input_name(mut s, i)
         }
         return
     }
@@ -123,17 +133,15 @@ priv fn commit_variable(mut form: ProviderForm, i: u64, text: str, name: bool) {
         let row = form.variables[i]
         let retry = masked_draft(row) && item.value == text
         let sensitive = item.sensitive
-        let previous = row.origin
-        form.lists.variables[i] = item.replace_value(text)
-        if sensitive {
-            form.variables[i].origin = if text.is_empty() { .Inherited } else { .Replacement }
-        } else if previous != .Replacement {
-            form.variables[i].origin = if retry { .ReturnedPlain } else { .Inherited }
-        }
+        let source: ValueSource = if sensitive || row.source == .Private { .Private }
+            else if retry { .ReturnedPlain } else { .Plain }
+        let edit = entered_value(text)
+        edit.apply_to(mut form.lists.variables[i])
+        form.variables[i].value_edit = move edit
+        form.variables[i].source = source
         let sent = form.variables[i].field_tickets.value
         release_value_ticket(mut form, i)
         if form.variables[i].ticket == sent { form.variables[i].field_tickets.value = sent }
-        form.variables[i].value_changed = true
     }
     form.variables[i].dirty = true
 }
@@ -168,6 +176,7 @@ priv fn save_field(mut s: Settings, mut out: Vec<Request>) {
         .Name(i) | .Value(i) => {
             commit_variable(mut s.form, i, text, field is .Name(_))
             if field is .Name(_) { commit_added_name(mut s, i) }
+            else if s.form.variables[i].value_edit is .ExplicitClear { release_input_name(mut s, i) }
             if s.form.variables[i].dirty || s.form.changes.variables || s.form.variables_blocked {
                 write_variables(mut s, mut out)
             }
@@ -201,10 +210,10 @@ priv fn blocked_changes(mut s: Settings) -> bool {
         let prior = pending_value(s, index, row.id).unwrap_or(agent.lists.variables[at].clone())
         let item = s.form.lists.variables[i]
         let name = row.name_changed && item.name != prior.name
-        let value = row.value_changed && (item.value != prior.value || item.redacted != prior.redacted)
-        let flag = row.sensitivity_changed && (item.sensitive != prior.sensitive || row.origin == .Replacement)
+        let value = row.value_edit != .Untouched && (item.value != prior.value || item.redacted != prior.redacted)
+        let flag = row.sensitivity_changed && (item.sensitive != prior.sensitive || row.source == .Private)
         s.form.variables[i].name_changed = name
-        s.form.variables[i].value_changed = value
+        if !value { s.form.variables[i].value_edit = .Untouched }
         s.form.variables[i].sensitivity_changed = flag
         s.form.variables[i].dirty = name || value || flag
         if s.form.variables[i].dirty { changed = true }

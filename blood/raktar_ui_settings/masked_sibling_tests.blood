@@ -145,3 +145,24 @@ test "erasing private input after refusal leaves the original name in the siblin
         sibling_then_erase(true, false, first, .Pointer)
     }
 }
+
+test "a queued switch uses the confirmed name while the next private value still has focus" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    submit_field(mut scene, mut app, "name-0", "C")
+    revisit(mut scene, mut app, .Page)
+    set_maple_flag(mut scene, mut app, 0)
+    edit(mut scene, mut app, "value-0", "chosen-private")
+    assert app.sent.len() == 1 && speaks(scene, app, "name-0", "A")
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 2 && app.screen.pending.len() == 1
+    check_first_choice(app, 1, "C", "alpha", true)
+    assert speaks(scene, app, "name-0", "A") && !speaks(scene, app, "value-0", "chosen-private")
+    press(mut scene, mut app, .Enter)
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.sent.len() == 3 && app.screen.pending.len() == 1
+    check_first_choice(app, 2, "A", "chosen-private", true)
+    finish(mut scene, mut app, 2, .Saved)
+    assert app.screen.pending.is_empty() && speaks(scene, app, "value-0", "Stored")
+}

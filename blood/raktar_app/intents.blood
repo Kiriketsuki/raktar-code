@@ -18,7 +18,7 @@ priv enum Owner {
     Window, Welcome, Project(raktar_view.ProjectKey), Folder(u64), Rename(u64),
     Composer(u64), Settings(u64), Access(u64),
     Disconnect { key: raktar_view.ThreadKey, visit: u64 },
-    Delete { key: raktar_view.ThreadKey, project: str }, SidebarRename,
+    Delete { key: raktar_view.ThreadKey, project: str, visit: u64 }, SidebarRename,
     Operation { ticket: u64 },
     Approval { ticket: u64, source: raktar_ui_requests.RequestSource, sending: bool },
 }

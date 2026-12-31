@@ -55,7 +55,8 @@ priv fn operation_source(app: Desktop, src: raktar_ui_timeline.TimelineSource) -
     context.popup = context.popup || app.side.frame.overlay_open || app.panel_overlay
     raktar_ui_operations.OperationSource {
         timeline: src.timeline.clone(), machine: src.machine.clone(), changed_at: app.changed_at,
-        thread_cursor: app.cursor, last_visit: app.last_visit, connection_id: src.generation,
+        thread_cursor: app.cursor, last_visit: app.last_visit,
+        connection_id: app.thread_connection ?? src.generation,
         shortcuts: context, draft: app.editor.text(),
         visible: !app.settings.blocks_background() && !app.side.frame.overlay_open && !app.panel_overlay,
         focused: app.active, pending_approval: .Some(app.approvals.waiting().is_some()),

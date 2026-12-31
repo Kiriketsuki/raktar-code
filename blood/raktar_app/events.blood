@@ -52,7 +52,8 @@ priv fn sidebar_intent(mut app: Desktop, source: raktar_ui_sidebar.SidebarSource
                 for row in catalog.threads {
                     if row.record.thread_id != id { continue }
                     let key = raktar_view.ThreadKey { environment_id: cmd.environment_id.clone(), thread_id: id.clone() }
-                    dispatch(mut app, intent, .Delete { key, project: row.record.project_id.clone() })
+                    let visit = app.page.history.visit()
+                    dispatch(mut app, intent, .Delete { key, project: row.record.project_id.clone(), visit })
                     return
                 }
             }

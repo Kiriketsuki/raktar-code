@@ -8,8 +8,31 @@ pub enum CatalogChange {
     RemoveThread { id: str, retired: bool },
 }
 
-priv fn catalog_payload(view: raktar_queries.Projections) -> str {
+// The projection clears the retirement time. Read only revivals committed by this catalog cursor.
+priv fn seed_revivals<S: ?Discard + StateSource>(mut sub: Subscription, cut: Cut, mut source: S)
+    fails { raktar_wire.ErrorPayload } {
+    if cut.head == 0 || cut.view.threads.is_empty() { return }
+    let batch = try {
+        source.events(.{ event_type: .Some("thread_reactivated"), end_seq: .Some(cut.head.to_i64()) })?
+    } catch { error => fail query_error(error) }
+    let times = Map.new<str, i64>()
+    for event in batch.events {
+        if event.event_sequence > cut.head { continue }
+        if event.payload is .ThreadReactivated(target) && target.thread_id == event.stream {
+            times.insert(target.thread_id.clone(), event.occurred_at)
+        }
+    }
+    for thread in cut.view.threads {
+        if thread.deleted_at.is_none() && times.lookup(thread.thread_id) is .Some(at) {
+            sub.revivals.insert(thread.thread_id.clone(), at)
+        }
+    }
+}
+
+priv fn catalog_payload(view: raktar_queries.Projections, revivals: Map<str, i64>) -> str {
     let catalog = raktar_queries.read_catalog(view)
+    for row in mut catalog.threads { row.revived_at = revivals.lookup(row.thread.thread_id) }
+    for row in mut catalog.retired_threads { row.revived_at = revivals.lookup(row.thread.thread_id) }
     let out = std.json.Writer.new()
     out.begin_object()
     out.field_u64("cursor", catalog.cursor.latest_sequence.to_u64())
@@ -34,7 +57,7 @@ priv fn location(retired: bool) -> raktar_wire.CatalogLocation {
     if retired { .Retired } else { .Active }
 }
 
-priv fn write_change(mut out: std.json.Writer, change: CatalogChange) {
+priv fn write_change(mut out: std.json.Writer, change: CatalogChange, revivals: Map<str, i64>) {
     match change {
         .Position => (),
         .Project(project) => {
@@ -44,7 +67,9 @@ priv fn write_change(mut out: std.json.Writer, change: CatalogChange) {
         .Thread(row) => {
             out.field_str("type", "thread-changed")
             out.field("location", location(row.thread.retired))
-            out.field("record", row)
+            if revivals.lookup(row.thread.thread_id) is .Some(at) {
+                out.field("record", raktar_queries.CatalogThread { revived_at: .Some(at), ..row.clone() })
+            } else { out.field("record", row) }
         },
         .RemoveProject(id) => {
             out.field_str("type", "project-removed")
@@ -58,14 +83,14 @@ priv fn write_change(mut out: std.json.Writer, change: CatalogChange) {
     }
 }
 
-priv fn catalog_update_payload(cursor: u64, change: CatalogChange) -> str {
+priv fn catalog_update_payload(cursor: u64, change: CatalogChange, revivals: Map<str, i64>) -> str {
     let out = std.json.Writer.new()
     out.begin_object()
     out.field_u64("cursor", cursor)
     if !(change is .Position) {
         out.key("change")
         out.begin_object()
-        write_change(mut out, change)
+        write_change(mut out, change, revivals)
         out.end_object()
     }
     out.end_object()
@@ -83,5 +108,11 @@ pub fn SocketStreams.catalog_update(mut socket: SocketStreams, id: str, cursor: 
         return
     }
     socket.streams[i].cursor = cursor
-    queue_live(mut socket, i, catalog_update_payload(cursor, change), row_key(change))?
+    // A later update for the same thread can replace the pending revival before delivery.
+    if change is .Thread(row) && row.revived_at is .Some(at) {
+        socket.streams[i].revivals.insert(row.thread.thread_id.clone(), at)
+    }
+    if change is .RemoveThread { id: thread, .. } { let _ = socket.streams[i].revivals.remove(thread) }
+    let payload = catalog_update_payload(cursor, change, socket.streams[i].revivals)
+    queue_live(mut socket, i, move payload, row_key(change))?
 }

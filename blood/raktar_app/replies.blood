@@ -67,13 +67,7 @@ priv fn resolve(mut app: Desktop, job: Job, result: Answer) {
             } else { .Created(key.clone()) }
             app.deferred.push(.Landing(event))
         },
-        .Delete { key, project } => {
-            if error is .Some(reason) { dispatch(mut app, raktar_ui_sidebar.SidebarFailure.Delete.notice(reason)) }
-            else {
-                confirmed_deletion(mut app, key)
-                if sidebar_source(app).deleted(key, project) is .Some(intent) { dispatch(mut app, intent) }
-            }
-        },
+        .Delete { key, project, visit } => delete_reply(mut app, key, project, visit, error),
         .SidebarRename => {
             if error is .Some(reason) { dispatch(mut app, raktar_ui_sidebar.SidebarFailure.Rename.notice(reason)) }
         },

@@ -10,6 +10,10 @@ pub struct CatalogThread {
     pub latest_person_message_at: Option<i64> = .None,
     @std.Json(omit_empty)
     pub presented_run_finished_at: Option<i64> = .None,
+    @std.Json(omit_empty)
+    pub presented_run_started_at: Option<i64> = .None,
+    @std.Json(omit_empty)
+    pub revived_at: Option<i64> = .None,
 }
 
 pub struct CatalogSnapshot {
@@ -56,15 +60,14 @@ priv fn activity_times(view: Projections) -> Vec<ActivityTimes> {
     move times
 }
 
-priv fn presented_finish(runs: Vec<raktar_messages.RunRecord>, mut order: Vec<u64>) -> Option<i64> {
+priv fn presented_index(runs: Vec<raktar_messages.RunRecord>, mut order: Vec<u64>) -> Option<u64> {
     order.sort_by { a, b =>
         let left = runs[a]
         let right = runs[b]
         if left.ordinal == right.ordinal { std.text.cmp(left.run_id, right.run_id) }
         else { left.ordinal.cmp(right.ordinal) }
     }
-    let .Some(index) = presented_indices(runs, order) else { return .None }
-    runs[index].completed_at
+    presented_indices(runs, order)
 }
 
 priv fn newest_retired(mut rows: Vec<CatalogThread>) {
@@ -99,7 +102,10 @@ pub fn read_catalog(view: Projections) -> CatalogSnapshot {
             thread: thread.clone(),
             latest_activity_at: times[i].latest ?? thread.updated_at,
             latest_person_message_at: times[i].person,
-            presented_run_finished_at: presented_finish(view.runs, mut times[i].order),
+        }
+        if presented_index(view.runs, mut times[i].order) is .Some(index) {
+            row.presented_run_started_at = view.runs[index].started_at
+            row.presented_run_finished_at = view.runs[index].completed_at
         }
         if thread.retired { retired_threads.push(move row) } else { threads.push(move row) }
     }

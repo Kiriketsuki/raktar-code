@@ -67,6 +67,7 @@ priv fn operation_event(mut app: Desktop, move event: raktar_ui_operations.Opera
 priv fn visit(mut app: Desktop) {
     if !(current_screen(app) is .Thread) { return }
     let .Some(thread) = app.thread else { return }
+    if thread.subscription != .Ready { return }
     let source = operation_source(app, thread)
     let effect = app.operations.visit(source)
     operation_effect(mut app, move effect)

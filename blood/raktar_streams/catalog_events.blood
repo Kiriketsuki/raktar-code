@@ -61,8 +61,10 @@ priv fn current_change(view: raktar_queries.Projections, mut index: CatalogIndex
         if t.retired && !index.rows.contains(id) {
             index.rows.insert(t.thread_id.clone(), older_row(view, t))
         }
-        if index.rows.get_view(id) is .Some(row) { return .Thread(row.to_owned()) }
-        return .Thread(.{ thread: t.clone(), latest_activity_at: t.updated_at })
+        let row = if index.rows.get_view(id) is .Some(entry) { entry.to_owned() }
+            else { raktar_queries.CatalogThread { thread: t.clone(), latest_activity_at: t.updated_at } }
+        if event.payload is .ThreadReactivated(_) { row.revived_at = .Some(event.occurred_at) }
+        return .Thread(move row)
     }
     if event.payload is .ThreadDeleted(_) { return .RemoveThread { id: id.to_owned(), retired: false } }
     .Position

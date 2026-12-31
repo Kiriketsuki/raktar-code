@@ -3,7 +3,8 @@ namespace raktar_app
 priv fn sidebar_row(item: raktar_client.CatalogThread) -> raktar_view.CatalogThread {
     let row = raktar_view.CatalogThread {
         record: item.thread.clone(), latest_activity_at: .Some(item.latest_activity_at),
-        latest_person_message: item.latest_person_message_at, run_finished: item.presented_run_finished_at,
+        latest_person_message: item.latest_person_message_at, revived_at: item.revived_at,
+        run_started: item.presented_run_started_at, run_finished: item.presented_run_finished_at,
     }
     if raktar_view.at_work(item.thread.status) && item.thread.status != .Queued {
         row.in_flight_provider = .Some(item.thread.provider_id.clone())
@@ -25,8 +26,9 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
             if row.record.thread_id != data.thread { continue }
             if raktar_view.presented_run(data.thread, page.projection.runs, []) is .Some(run) {
                 row.run_requested = .Some(run.requested_at)
-                row.run_started = run.started_at
-                if page_is_newer(data, page) || row.run_finished.is_none() { row.run_finished = run.completed_at }
+                let newer = page_is_newer(data, page)
+                if newer || row.run_started.is_none() { row.run_started = run.started_at }
+                if newer || row.run_finished.is_none() { row.run_finished = run.completed_at }
             }
         }
         if data.phase == .Live { apply_provider_work(mut catalog, provider_work(data.machine, page.projection)) }
@@ -132,6 +134,7 @@ priv fn discard_session(mut app: Desktop, id: str) {
     app.cursor = 0
     app.changed_at = 0
     app.last_visit = .None
+    app.thread_connection = .None
     app.approvals = raktar_ui_requests.Requests.new()
     clear_queue_field(mut app)
 }

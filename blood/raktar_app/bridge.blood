@@ -17,6 +17,7 @@ priv struct Pulse {
     launched: bool = false,
     resume: bool = false,
     thread: Option<raktar_view.ThreadKey>,
+    visit: u64 = 0,
     access: str,
     provider: str = "",
     pending_counts: Vec<str> = [],
@@ -101,7 +102,7 @@ priv fn make_pulse(app: Desktop) -> Pulse {
     Pulse {
         placement: app.placement, selection: app.exposure, resume: app.resume, thread: selected_thread(app),
         access: selected, provider: provider_target(app), pending_counts: app.settings.pending_counts(),
-        draining: app.draining, launched: app.launched,
+        draining: app.draining, launched: app.launched, visit: app.page.history.visit(),
     }
 }
 

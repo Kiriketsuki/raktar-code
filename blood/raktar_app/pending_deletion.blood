@@ -1,5 +1,21 @@
 namespace raktar_app
 
+// The stream can remove the row before the reply chooses its replacement.
+priv fn deleting_here(app: Desktop, key: raktar_view.ThreadKey) -> bool {
+    let current = app.page.history.visit()
+    app.pending.any({ job => job.owner is .Delete { key: target, visit, .. } && target == key && visit == current })
+}
+
+priv fn delete_reply(mut app: Desktop, key: raktar_view.ThreadKey, project: str, visit: u64, error: Option<str>) {
+    if error is .Some(reason) {
+        dispatch(mut app, raktar_ui_sidebar.SidebarFailure.Delete.notice(reason))
+        return
+    }
+    confirmed_deletion(mut app, key)
+    if visit != app.page.history.visit() { return }
+    if sidebar_source(app).deleted(key, project) is .Some(intent) { dispatch(mut app, intent) }
+}
+
 // Startup copies have no open editor or live delivery until someone visits the thread.
 priv fn confirmed_deletion(mut app: Desktop, key: raktar_view.ThreadKey) {
     let effects = app.editor.confirm_deletion(key)

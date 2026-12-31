@@ -98,6 +98,7 @@ priv struct Desktop {
     connection: u64 = 0,
     access_epoch: u64 = 0,
     last_visit: Option<i64> = .None,
+    thread_connection: Option<u64> = .None,
     approval_send: Option<ApprovalSend> = .None,
     waiting_draft: Option<DraftTarget> = .None,
     launched: bool = false,
@@ -205,6 +206,7 @@ priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
         app.cursor = 0
         app.changed_at = 0
         app.last_visit = .None
+        app.thread_connection = .None
         app.panel_width = 0
         app.panel_overlay = false
     }
@@ -227,7 +229,7 @@ priv fn reconcile(mut app: Desktop) {
         let view = raktar_view.thread_view(key, app.page.catalogs, app.entries_ready)
         if !waiting_for_catalog(app, key) {
             app.awaiting_catalog = .None
-            if view is .ReplaceHome { navigate(mut app, raktar_view.return_home()) }
+            if view is .ReplaceHome && !deleting_here(app, key) { navigate(mut app, raktar_view.return_home()) }
         }
     }
     selection_clock(mut app)

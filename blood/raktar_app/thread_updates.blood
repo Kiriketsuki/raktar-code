@@ -7,6 +7,7 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
     if data.phase == .Deleted {
         confirmed_deletion(mut app, key)
         app.awaiting_catalog = .None
+        if deleting_here(app, key) { return }
         let source = sidebar_source(app)
         if source.remote_removal(key, app.entries_ready) is .Some(intent) { dispatch(mut app, intent) }
         return
@@ -54,6 +55,7 @@ priv fn install_page(mut app: Desktop, data: Snapshot, key: raktar_view.ThreadKe
         agent_running: projection.runs.any({ run => run.status is .Running }),
     }
     app.cursor = page.cursor
+    app.thread_connection = data.connection_id
     if page_is_newer(data, page) {
         app.changed_at = projection.thread.updated_at
         app.last_visit = projection.thread.last_visit_at

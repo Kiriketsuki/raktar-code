@@ -8,6 +8,10 @@ pub struct CatalogThread {
     pub latest_person_message_at: Option<i64> = .None
     @std.Json(omit_empty)
     pub presented_run_finished_at: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub presented_run_started_at: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub revived_at: Option<i64> = .None
 }
 
 @derive(std.Json)

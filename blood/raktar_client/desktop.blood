@@ -14,6 +14,9 @@ pub fn Commit.emergency_outcome(commit: Commit) -> raktar_messages.EmergencyOutc
     outcome
 }
 
+// A cursor resume keeps the page generation. A fresh page can also use the same socket.
+pub fn Supervisor.connection_id(client: Supervisor) -> Option<u64> { client.socket }
+
 pub fn Supervisor.failed_attempts(client: Supervisor) -> u64 {
     if client.state == .Reconnecting { client.backoff.failures } else { 0 }
 }

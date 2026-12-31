@@ -1,0 +1,111 @@
+namespace raktar_ui_settings
+
+priv fn value_during_rename(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, returned: bool) -> str {
+    submit_field(mut scene, mut app, "name-0", "IRIS")
+    check_single_name(app, 0, "IRIS")
+    check_first_choice(app, 0, "IRIS", "", true)
+    if returned { revisit(mut scene, mut app, .Page) }
+    let name = if returned { "FIRST" } else { "IRIS" }
+    assert speaks(scene, app, "name-0", name) && app.screen.variable_sensitive(0)
+    edit(mut scene, mut app, "value-0", "chosen-private")
+    assert !speaks(scene, app, "value-0", "chosen-private") && app.sent.len() == 1
+    name.clone()
+}
+
+priv fn confirm_named_value(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, at: u64, name: str) {
+    assert app.sent.len() == at + 1 && app.screen.pending.len() == 1
+    check_single_name(app, at, name)
+    check_first_choice(app, at, name, "chosen-private", true)
+    finish(mut scene, mut app, at, .Saved)
+    if !app.screen.modal.open { back_to_local(mut scene, mut app, .Window) }
+    assert app.screen.pending.is_empty() && app.screen.form.variables.len() == 1
+    assert speaks(scene, app, "name-0", name) && speaks(scene, app, "value-0", "Stored")
+    assert !speaks(scene, app, "value-0", "chosen-private") && !can_relabel(app.screen.form, 0)
+    let later = next_enable(mut scene, mut app)
+    check_single_name(app, later, name)
+    check_first_choice(app, later, name, "", true, true)
+    finish(mut scene, mut app, later, .Saved)
+    assert app.screen.pending.is_empty() && app.screen.notices().is_empty()
+}
+
+priv fn settle_rename_after_value(returned: bool, saved: bool, close: bool, echo: bool = false) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, unlocked_first())
+    let name = value_during_rename(mut scene, mut app, returned)
+    if close { close_waiting_form(mut scene, mut app, .Escape) }
+    else { press(mut scene, mut app, .Enter) }
+    let at = app.sent.len()
+    if echo {
+        let local = unlocked_first()
+        local.agent.lists.variables[0].name = "IRIS"
+        app.screen.observe([local])
+        redraw(mut scene, mut app)
+    }
+    assert app.sent.len() == at && app.screen.pending.len() == 1
+    resolve_first_choice(mut scene, mut app, 0, saved)
+    confirm_named_value(mut scene, mut app, at, name)
+}
+
+test "a masked value entered on return keeps the displayed name when the rename succeeds" {
+    for close in [false, true] {
+        settle_rename_after_value(true, true, close)
+        settle_rename_after_value(true, true, close, true)
+    }
+}
+
+test "a masked value entered after a rename keeps the chosen name when the rename fails" {
+    settle_rename_after_value(false, false, false)
+    settle_rename_after_value(false, false, true)
+}
+
+test "a reply that leaves the displayed name unchanged sends the masked replacement exactly once" {
+    for close in [false, true] {
+        settle_rename_after_value(true, false, close)
+        settle_rename_after_value(false, true, close)
+    }
+}
+
+priv fn settle_rename_while_typing(returned: bool, echo: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, unlocked_first())
+    let name = value_during_rename(mut scene, mut app, returned)
+    if echo {
+        let local = unlocked_first()
+        local.agent.lists.variables[0].name = "IRIS"
+        app.screen.observe([local])
+        redraw(mut scene, mut app)
+    }
+    resolve_first_choice(mut scene, mut app, 0, returned)
+    assert app.sent.len() == 1 && app.screen.pending.is_empty()
+    assert scene.focused() == id_of(app, "value-0") && app.screen.form.text.value == "chosen-private"
+    assert speaks(scene, app, "name-0", name) && !speaks(scene, app, "value-0", "chosen-private")
+    press(mut scene, mut app, .Tab)
+    confirm_named_value(mut scene, mut app, 1, name)
+}
+
+test "a reply cannot change the name beside a masked input that still has focus" {
+    settle_rename_while_typing(true, false)
+    settle_rename_while_typing(true, true)
+    settle_rename_while_typing(false, false)
+}
+
+test "a refusal of a replacement after a rename cannot quote or replay the private input" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, unlocked_first())
+    let name = value_during_rename(mut scene, mut app, true)
+    close_waiting_form(mut scene, mut app, .Escape)
+    finish(mut scene, mut app, 0, .Saved)
+    check_single_name(app, 2, name)
+    check_first_choice(app, 2, name, "chosen-private", true)
+    finish(mut scene, mut app, 2, .Failed("Rejected chosen-private."))
+    check_delimited_notice(mut app, "Rejected chosen-private.", true)
+    back_to_local(mut scene, mut app, .Window)
+    assert speaks(scene, app, "name-0", "IRIS") && !speaks(scene, app, "value-0", "chosen-private")
+    let check = next_enable(mut scene, mut app)
+    check_first_choice(app, check, "IRIS", "", true)
+    finish(mut scene, mut app, check, .Saved)
+    assert app.screen.pending.is_empty()
+}

@@ -1,0 +1,119 @@
+namespace raktar_ui_settings
+
+priv fn begin_second_addition(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, masked: bool, value: bool) {
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    check_single_name(app, 0, "FIRST")
+    revisit(mut scene, mut app, .Page)
+    activate(mut scene, mut app, "add-variable")
+    if !masked { set_maple_flag(mut scene, mut app, 0) }
+    if value { submit_field(mut scene, mut app, "value-0", "new-value") }
+    assert app.sent.len() == 1 && app.screen.pending.len() == 1
+    assert app.screen.form.variables_blocked == (value || !masked)
+}
+
+priv fn confirm_while_naming(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, echo: bool, text: str) {
+    edit(mut scene, mut app, "name-0", text)
+    let id = app.screen.form.variables[0].id
+    if echo {
+        app.screen.observe([unlocked_first()])
+        redraw(mut scene, mut app)
+        assert app.screen.form.text.value == text && field_changed(app.screen.form)
+    }
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 1 && app.screen.pending.is_empty()
+    assert scene.focused() == id_of(app, "name-0") && app.screen.form.text.value == text
+    assert app.screen.form.variables[0].id == id && field_changed(app.screen.form)
+}
+
+priv fn name_after_value(masked: bool, echo: bool, how: LeaveVariable) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    begin_second_addition(mut scene, mut app, masked, true)
+    confirm_while_naming(mut scene, mut app, echo, "FIRST")
+    assert app.screen.form.variables[0].value_changed && app.screen.variable_sensitive(0) == masked
+    assert speaks(scene, app, "value-0", "new-value") != masked
+    leave_variable(mut scene, mut app, how)
+    accept_repeat(mut scene, mut app, 1, masked)
+}
+
+test "a confirmation before Enter preserves a value entered before the name" {
+    for masked in [true, false] {
+        name_after_value(masked, false, .Enter)
+        name_after_value(masked, true, .Enter)
+    }
+}
+
+test "a confirmation while typing a repeated name leaves the value for blur" {
+    for masked in [true, false] {
+        name_after_value(masked, true, .Tab)
+        name_after_value(masked, false, .Pointer)
+    }
+}
+
+priv fn finish_another_name(masked: bool, partial: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    begin_second_addition(mut scene, mut app, masked, true)
+    let text = if partial { "FIR" } else { "FIRST" }
+    confirm_while_naming(mut scene, mut app, true, text)
+    let next = if partial { "FIRST" } else { "SECOND" }
+    submit_field(mut scene, mut app, "name-0", next)
+    if partial {
+        accept_repeat(mut scene, mut app, 1, masked)
+        return
+    }
+    assert app.sent.len() == 2 && app.screen.pending.len() == 1
+    let .SaveProviderConfig { config } = provider_config(app, 1).body else {
+        assert false
+        return
+    }
+    assert config.variables.len() == 2
+    let i = if config.variables[0].name == "FIRST" { 0u64 } else { 1u64 }
+    assert config.variables[i].name == "FIRST" && config.variables[i].value == .Some("")
+    let other = config.variables[1 - i]
+    assert other.name == "SECOND" && other.sensitive == masked && other.value == .Some("new-value")
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.screen.form.variables.len() == 2 && app.screen.pending.is_empty()
+}
+
+test "an exact match during typing does not rename the confirmed row if the final name differs" {
+    finish_another_name(true, false)
+    finish_another_name(false, false)
+}
+
+test "a user can complete a partial name after the earlier addition arrives" {
+    finish_another_name(true, true)
+    finish_another_name(false, true)
+}
+
+test "a repeated empty addition needs no second save when the reply arrives before Enter" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    begin_second_addition(mut scene, mut app, true, false)
+    confirm_while_naming(mut scene, mut app, false, " FIRST ")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && app.screen.pending.is_empty() && !waiting_save(app)
+    assert app.screen.form.variables.len() == 1 && speaks(scene, app, "name-0", "FIRST")
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-1", "FIRST")
+    assert app.sent.len() == 1 && app.screen.form.variables_blocked && speaks(scene, app, "invalid-1", "name")
+}
+
+test "Escape commits just the earlier switch after a name confirmation during typing" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    begin_second_addition(mut scene, mut app, false, false)
+    confirm_while_naming(mut scene, mut app, true, "FIRST")
+    press(mut scene, mut app, .Escape)
+    assert !app.screen.modal.open && app.sent.len() == 3 && app.sent[2].intent == .CloseSettings
+    check_single_name(app, 1, "FIRST")
+    check_first_choice(app, 1, "FIRST", "", false)
+    finish(mut scene, mut app, 1, .Saved)
+    assert app.screen.pending.is_empty()
+}

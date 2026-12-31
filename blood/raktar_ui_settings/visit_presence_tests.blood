@@ -1,0 +1,108 @@
+namespace raktar_ui_settings
+
+priv fn close_three_fields(first: str, second: str, third: str, saved: bool, changed: bool = false) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = provider_fixture(mut scene, rename_rows())
+    activate(mut scene, mut app, "enabled")
+    edit_on_visit(mut scene, mut app, first)
+    revisit_original(mut scene, mut app)
+    edit_on_visit(mut scene, mut app, second)
+    revisit_original(mut scene, mut app)
+    edit_on_visit(mut scene, mut app, third)
+    assert app.sent.len() == 4 && app.screen.pending.len() == 1
+    if changed {
+        let local = rename_rows()
+        local.agent.lists.variables[0].value = "external"
+        app.screen.observe([local])
+    }
+    resolve_first_choice(mut scene, mut app, 0, saved)
+    assert app.sent.len() == 5 && app.screen.pending.len() == 1
+    let name = if third == "name" { "C" } else { "A" }
+    let chosen = if changed { "external" } else { "changed" }
+    check_first_choice(app, 4, name, chosen, true)
+    assert provider_config(app, 4).body is .SaveProviderConfig { config } &&
+        config.variables.len() == 2 && config.variables[1].name == "B" && config.variables[1].value == .Some("beta")
+    finish(mut scene, mut app, 4, .Saved)
+    back_to_local(mut scene, mut app, .Window)
+    assert speaks(scene, app, "name-0", name) && speaks(scene, app, "value-0", "Stored")
+    assert !speaks(scene, app, "value-0", chosen) && app.screen.pending.is_empty()
+}
+
+test "switching on Sensitive again in a third visit keeps the earlier plain edit" {
+    for saved in [true, false] {
+        close_three_fields("value", "flag", "flag", saved)
+        close_three_fields("flag", "value", "flag", saved)
+    }
+}
+
+test "a rename in a third visit keeps the plain value and switch in either order" {
+    for saved in [true, false] {
+        close_three_fields("value", "flag", "name", saved)
+        close_three_fields("flag", "value", "name", saved)
+    }
+}
+
+test "a newer server value supersedes only the plain value from three visits" {
+    close_three_fields("value", "flag", "name", true, true)
+    close_three_fields("flag", "value", "flag", false, true)
+}
+
+priv fn repeat_closed_name(count: u64, saved: bool, plain: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    if plain { set_maple_flag(mut scene, mut app, 0) }
+    edit(mut scene, mut app, "value-0", "new-value")
+    close_waiting_form(mut scene, mut app, .Escape)
+    for i in 0..count {
+        back_to_local(mut scene, mut app, .Window)
+        assert id_of(app, "name-0").is_none() && app.sent.len() == i + 2
+        activate(mut scene, mut app, "add-variable")
+        edit(mut scene, mut app, "name-0", " FIRST ")
+        press(mut scene, mut app, .Escape)
+        assert !app.screen.modal.open && app.screen.pending.len() == 1
+    }
+    resolve_first_choice(mut scene, mut app, 0, saved)
+    accept_repeat(mut scene, mut app, count + 2, !plain)
+}
+
+test "repeating only a new name across closed visits retains its masked replacement once" {
+    repeat_closed_name(1, true, false)
+    repeat_closed_name(3, false, false)
+}
+
+test "repeating only a new name across closed visits retains the plain edit and switch" {
+    repeat_closed_name(1, false, true)
+    repeat_closed_name(3, true, true)
+}
+
+test "a later switch on a repeated addition cannot expose a masked value from an earlier visit" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    providers(mut scene, mut app)
+    activate(mut scene, mut app, "enabled")
+    activate(mut scene, mut app, "add-variable")
+    submit_field(mut scene, mut app, "name-0", "FIRST")
+    edit(mut scene, mut app, "value-0", "hidden-earlier")
+    close_waiting_form(mut scene, mut app, .Escape)
+    for i in 0..2 {
+        back_to_local(mut scene, mut app, .Window)
+        activate(mut scene, mut app, "add-variable")
+        submit_field(mut scene, mut app, "name-0", "FIRST")
+        if i == 1 { set_maple_flag(mut scene, mut app, 0) }
+        press(mut scene, mut app, .Escape)
+    }
+    finish(mut scene, mut app, 0, .Saved)
+    assert app.sent.len() == 5 && app.screen.pending.len() == 1
+    check_single_name(app, 4, "FIRST")
+    check_first_choice(app, 4, "FIRST", "", false)
+    finish(mut scene, mut app, 4, .Saved)
+    back_to_local(mut scene, mut app, .Window)
+    assert !speaks(scene, app, "value-0", "hidden-earlier") && app.screen.pending.is_empty()
+}

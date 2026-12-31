@@ -32,7 +32,7 @@ priv fn thread_editor(mut v: ui.View<Message>, app: Desktop, editor: raktar_ui_c
     raktar_ui_composer.composer(mut v, "composer", editor, space, p, editor_message, |mut v| {
         raktar_ui_operations.operation_banners(mut v, "banners", app.operations, width, space.height.to_f32(), p,
             operation_message)
-        raktar_ui_timeline.timeline_with_requests(mut v, "timeline", app.timeline, width, p, timeline_message,
+        raktar_ui_timeline.timeline_with_tail(mut v, "timeline", app.timeline, width, p, timeline_message,
             |mut v, id, room| {
                 for row in app.approvals.rows {
                     if row.id == id {
@@ -40,8 +40,9 @@ priv fn thread_editor(mut v: ui.View<Message>, app: Desktop, editor: raktar_ui_c
                         break
                     }
                 }
+            }, |mut v, room| {
+                raktar_ui_operations.timeline_end(mut v, "tail", app.operations, room, p, operation_message)
             })
-        raktar_ui_operations.timeline_end(mut v, "tail", app.operations, width, p, operation_message)
         raktar_ui_requests.composer_warning(mut v, "warning", app.approvals, p)
     })
 }

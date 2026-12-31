@@ -80,8 +80,8 @@ priv fn start_pool(mut pool: Clients, mut batch: Batch) -> bool
 
 priv fn add_remote(mut pool: Clients, entry: raktar_device.EnvironmentEntry) -> bool
     needs { WorkerHost, raktar_device.WorkerStorage } {
-    for peer in mut pool.peers {
-        if peer.link.id == entry.environment_id { return update_remote(mut peer, entry) }
+    for i in 0..pool.peers.len() {
+        if pool.peers[i].link.id == entry.environment_id { return update_remote(mut pool.peers[i], entry) }
     }
     let .Ok(supervisor) = try raktar_client.Supervisor.remote(pool.store, entry) else { return false }
     let .Ok(peer) = try new_peer(move supervisor, .Some(entry.clone())) else { return false }
@@ -107,14 +107,14 @@ priv fn process_pulse(mut pool: Clients, pulse: Pulse, mut batch: Batch)
             if local_job(mut pool, work, mut batch) is .Some(answer) { batch.results.push(.{ key: work.key, result: move answer }) }
         } else { queue_work(mut pool, work, mut batch) }
     }
-    for peer in mut pool.peers {
-        process_peer(mut peer, pool.store, pulse, mut batch)
-        let id = peer.link.id
+    for i in 0..pool.peers.len() {
+        process_peer(mut pool.peers[i], pool.store, pulse, mut batch)
+        let id = pool.peers[i].link.id
         if !id.is_empty() && !pool.loaded.contains(id) {
             let _ = pool.loaded.insert(id.clone())
             batch.books.push(pool.store.load_drafts(id))
         }
-        if peer.link.local && !id.is_empty() { batch.ready = true }
+        if pool.peers[i].link.local && !id.is_empty() { batch.ready = true }
     }
     for id in batch.removed { let _ = pool.loaded.remove(id) }
     if !batch.removed.is_empty() { retire_peers(mut pool, batch.removed) }

@@ -27,25 +27,31 @@ priv fn local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Option<Ans
 priv fn manage(mut pool: Clients, work: Work, action: raktar_view.EnvironmentIntent) -> Option<Answer>
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     if action is .Join { origin, code, kind } { return .Some(join_environment(mut pool, work.environment, origin, code, kind)) }
-    for peer in mut pool.peers {
-        if peer.link.id != work.environment && !(peer.link.local && work.environment.is_empty()) { continue }
-        if action is .Pin(pinned) { return .Some(pin_entry(mut peer, pool.store, pinned)) }
-        let .Some(change) = management(peer.link, action) else { return .Some(.AccessError(.Rejected)) }
-        match try peer.client.manage(move change) {
-            .Ok(()) => peer.change = .Some(work.clone()),
-            .Err(reason) => return .Some(refusal(reason, true)),
+    for i in 0..pool.peers.len() {
+        if targets(pool.peers[i], work.environment) {
+            return manage_peer(mut pool.peers[i], pool.store, work, action)
         }
-        return .None
     }
     .Some(.AccessError(.Offline))
+}
+
+priv fn manage_peer(mut peer: Peer, store: raktar_device.DeviceStore, work: Work,
+    action: raktar_view.EnvironmentIntent) -> Option<Answer> needs { WorkerHost, raktar_device.SecureBackend } {
+    if action is .Pin(pinned) { return .Some(pin_entry(mut peer, store, pinned)) }
+    let .Some(change) = management(peer.link, action) else { return .Some(.AccessError(.Rejected)) }
+    match try peer.client.manage(move change) {
+        .Ok(()) => peer.change = .Some(work.clone()),
+        .Err(reason) => return .Some(refusal(reason, true)),
+    }
+    .None
 }
 
 priv fn join_environment(mut pool: Clients, identity: str, origin: str, code: str, kind: raktar_view.JoinIdentity) -> Answer
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     if !pool.remotes || !pool.secure { return .AccessError(.Save) }
     if !(kind is .AddEnvironment | .AddRoute | .ReplaceRoute) { return .AccessError(.Rejected) }
-    let local = for peer in pool.peers {
-        if peer.link.local { break peer.link.id.clone() }
+    let local = for i in 0..pool.peers.len() {
+        if pool.peers[i].link.local { break pool.peers[i].link.id.clone() }
     } else { "" }
     if local.is_empty() || local == identity { return .AccessError(.Rejected) }
     let request = raktar_client.Join {

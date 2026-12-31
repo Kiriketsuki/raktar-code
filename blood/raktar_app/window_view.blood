@@ -20,7 +20,7 @@ priv fn requests_root() -> ui.Id {
 }
 priv fn operation_areas(app: Desktop) -> raktar_ui_operations.OperationAreas {
     raktar_ui_operations.OperationAreas {
-        banners: history_root().child("banners"), tail: history_root().child("tail"),
+        banners: history_root().child("banners"), tail: requests_root().child("tail"),
         main: root().child("action").child("main"), composer: editor_id(app),
     }
 }

@@ -1,0 +1,24 @@
+namespace raktar_ui_timeline
+
+priv fn draw_tail(app: Window, mut v: ui.View<Message>) {
+    let width = v.width()
+    v.col("window", ui.Box.fill()) { mut v =>
+        timeline_with_tail(mut v, "timeline", app.state, width, app.palette, wrap,
+            |mut _v, _id, _room| {}, |mut v, room| {
+                v.spacer("queue", .Fixed(room), .Fixed(48.0))
+            })
+    }
+}
+
+test "the optional tail follows the last row inside the history scroll area" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 480.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let app = Window { src: make_items_source(1, false)? }
+    app.state.refresh(app.src)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_tail)
+    let item = bounds(scene, row(app, 0))
+    let tail = bounds(scene, column().child("queue"))
+    assert tail.y >= item.y + item.h && tail.w == item.w
+}

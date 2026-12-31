@@ -15,7 +15,7 @@ if ($CI) {
         raktar_ui_requests = 105
         raktar_ui_operations = 101
         raktar_ui_settings = 667
-        raktar_ui_timeline = 126
+        raktar_ui_timeline = 127
         raktar_ui_files = 85
         raktar_ui_access = 256
         raktar_ui_composer = 352

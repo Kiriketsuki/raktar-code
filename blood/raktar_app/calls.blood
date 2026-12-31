@@ -56,13 +56,17 @@ priv fn refusal(reason: raktar_client.Failure, access: bool) -> Answer {
 priv struct CallTicket { key: raktar_shell.EventKey, ticket: u64, access: bool }
 
 priv fn queue_work(mut pool: Clients, work: Work, mut batch: Batch) {
-    for peer in mut pool.peers {
-        if peer.link.id == work.environment || (work.environment.is_empty() && peer.link.local) {
-            queue_call(mut peer, work)
+    for i in 0..pool.peers.len() {
+        if targets(pool.peers[i], work.environment) {
+            queue_call(mut pool.peers[i], work)
             return
         }
     }
     batch.results.push(.{ key: work.key, result: .Lost })
+}
+
+priv fn targets(peer: Peer, id: str) -> bool {
+    peer.link.id == id || (id.is_empty() && peer.link.local)
 }
 
 priv fn queue_call(mut peer: Peer, work: Work) {

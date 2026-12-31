@@ -1,0 +1,114 @@
+namespace raktar_app
+
+priv fn offer_saved_copy(mut app: Desktop, store: raktar_device.DeviceStore, env: str, value: str) -> str
+    needs { WorkerHost } fails { raktar_device.DeviceError } {
+    let key = thread_key(env)
+    let pending = raktar_view.PendingText { key: key.clone(), message_id: "same", text: value.clone() }
+    store.save_unsent(.{ environment_id: env.clone(), thread_id: "t", message_id: .Some("same"), text: value.clone() })?
+    let src = composer_source(app)
+    let effects = app.editor.recover_message(src, pending, key, .Missing)
+    compose(mut app, move effects)
+    let row = app.settings.notices()[0]
+    assert row.copy == .UnsentText(value.clone()) && row.persistent
+    row.id.clone()
+}
+
+priv fn copy_control(id: str) -> ui.Id { notices_root().child(id).child("actions").child("copy") }
+
+priv fn queued_copy(app: Desktop, id: str, value: str) -> bool {
+    app.clipboard.any({ action => action is .Write { target: .Notice(key), text, .. } && key == id && text == value })
+}
+
+priv fn queue_copy_actions(mut scene: ui.Scene<Message>, mut app: Desktop, away: str, local: str, hidden: bool)
+    needs { raktar_ui_access.Crypto } {
+    paint(mut scene, mut app)
+    assert scene.control(copy_control(away)).is_some() && scene.control(copy_control(local)).is_some()
+    input(mut scene, mut app, .Activate { id: copy_control(local) })
+    assert queued_copy(app, local, "Local copy")
+    if hidden {
+        for id in ["one", "two", "three"] { post(mut app, id) }
+        paint(mut scene, mut app)
+        assert scene.control(copy_control(away)).is_none()
+        assert app.settings.notices().len() == 3
+    } else {
+        input(mut scene, mut app, .Activate { id: copy_control(away) })
+        assert queued_copy(app, away, "AB")
+    }
+}
+
+priv fn copies_after_removal(mut scene: ui.Scene<Message>, mut app: Desktop, away: str, local: str, hidden: bool)
+    needs { raktar_ui_access.Crypto } {
+    assert app.editor.close_notice(away).is_empty()
+    assert !app.settings.notices().any({ row => row.id == away })
+    assert scene.control(copy_control(away)).is_none()
+    assert app.clipboard.len() == 1 && queued_copy(app, local, "Local copy")
+    // A queued click still carries the old ID even when its card was below the visible stack.
+    settings_event(mut app, .Notice(.Copy(away.clone())))
+    assert !queued_copy(app, away, "AB")
+    if hidden {
+        for id in ["one", "two", "three"] {
+            assert app.settings.notices().any({ row => row.id == id })
+            dispatch(mut app, .CloseNotice(id.clone()))
+        }
+    }
+    dispatch(mut app, .OpenSettings { page: .Basic })
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    let queue = raktar_view.NoticeQueue { notices: app.settings.notices() }
+    assert queue.copy_text(away).is_none() && queue.copy_intent(away).is_none()
+    assert queue.copy_text(local) == .Some("Local copy")
+    assert scene.control(copy_control(away)).is_none() && scene.control(copy_control(local)).is_some()
+    app.clipboard = []
+    input(mut scene, mut app, .Activate { id: copy_control(local) })
+    assert app.clipboard.len() == 1 && queued_copy(app, local, "Local copy")
+    dispatch(mut app, .CloseSettings)
+    reconcile(mut app)
+    paint(mut scene, mut app)
+}
+
+priv fn forget_with_copies(store: raktar_device.DeviceStore, hidden: bool)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend }
+    fails { raktar_device.DeviceError, std.json.Bad } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true,
+        secure: true, entries_loaded: true }
+    defer close_pool(move pool)
+    let app = fixture()
+    let remote = panel_machine(mut app)?
+    let _ = save_machine_data(mut pool, mut app)?
+    load_book(mut app, store.load_drafts("local"))
+    let scene = test_scene(1680.0, 960.0)
+    defer scene.close()
+    let previous = open_files(mut scene, mut app, remote)
+    let local = offer_saved_copy(mut app, store, "local", "Local copy")?
+    let away = offer_saved_copy(mut app, store, "away", "AB")?
+    if hidden { visit_local_files(mut scene, mut app) }
+    queue_copy_actions(mut scene, mut app, away, local, hidden)
+    forget_machine(mut scene, mut app, mut pool)
+    assert store.load_drafts("away").unsent.is_empty() && store.load_drafts("away").drafts.is_empty()
+    assert store.load_drafts("local").send_text("t", "same") == .Some("Local copy")
+    assert store.load_drafts("local").composer_text("t") == .Some("Keep")
+    copies_after_removal(mut scene, mut app, away, local, hidden)
+    if !hidden { visit_local_files(mut scene, mut app) }
+    assert has_label(scene, panel_root(), "Kept")
+    restore_machine(mut pool, mut app, remote)?
+    check_returned_tabs(mut scene, mut app, previous)
+    settings_event(mut app, .Notice(.Copy(away.clone())))
+    assert !queued_copy(app, away, "AB") && queued_copy(app, local, "Local copy")
+    assert !app.settings.notices().any({ row => row.id == away })
+}
+
+test "Settings removal retires the remote copy button and its queued clipboard write only" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("desktop-forgotten-copy")?
+        defer home.close_quiet()
+        forget_with_copies(.{ directory: home.path().clone() }, false)?
+    }
+}
+
+test "a hidden remote copy cannot resurface after removal while the local work panel stays open" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("desktop-forgotten-hidden")?
+        defer home.close_quiet()
+        forget_with_copies(.{ directory: home.path().clone() }, true)?
+    }
+}

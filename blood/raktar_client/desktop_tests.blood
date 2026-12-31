@@ -176,6 +176,9 @@ pub struct DesktopFixture {
     pub client: Supervisor,
     priv socket: u64,
     priv saving: Option<HttpJob> = .None,
+    priv receipt: Option<(HttpJob, str)> = .None,
+    pub send_attempts: u64 = 0,
+    pub accepted_messages: u64 = 0,
 }
 
 priv fn fixture_environment(rejected: bool) -> str {
@@ -642,4 +645,112 @@ test "a newer removal uses the thread ID even when replay names its other list" 
         assert book.catalog is .Some(final) && final.retired_threads.is_empty() &&
             final.threads.len() == 1 && final.threads[0].thread.thread_id == "keep" && final.cursor.sequence == 5
     }
+}
+
+// Keep the session exchange on the scripted peer. Only the device records use the test directory.
+pub fn renewal_fixture(store: raktar_device.DeviceStore) -> DesktopFixture
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, raktar_device.DeviceError } {
+    let entry = saved(machine(), "loop", "https://127.0.0.1:8123")?
+    let _ = store.load_environments()?.put_entry(entry)?
+    let client = Supervisor.remote(store, entry)?
+    let card = http_job(mut client, at(0))?
+    reply(mut client, card, PROFILE, at(1))?
+    let socket = dial(mut client, at(2))?
+    verify_socket(mut client, socket, fixture_environment(false), at(3))?
+    let own = http_job(mut client, at(3))?
+    reply(mut client, own, OWN, at(4))?
+    assert client.state == .Connected && client.session.is_some()
+    DesktopFixture { client: move client, socket }
+}
+
+pub fn DesktopFixture.begin_renewal(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    assert peer.saving.is_none() && peer.client.jobs.is_empty()
+    request_renewal(mut peer.client, now)?
+    let job = http_job(mut peer.client, now)?
+    assert job.name == "session-renewal"
+    peer.saving = .Some(move job)
+}
+
+pub fn DesktopFixture.renew_before_send(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    reply(mut peer.client, job, TOKEN.replace("3600", "7100"), now)?
+    assert peer.client.waiting.len() == 1 && !peer.client.waiting[0].sent
+    assert peer.client.waiting[0].request.name == SEND_NAME && peer.client.session.is_none()
+    let own = http_job(mut peer.client, now)?
+    assert own.name == "own-session-read"
+    peer.saving = .Some(move own)
+}
+
+pub fn DesktopFixture.finish_renewal(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let own = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    reply(mut peer.client, own, OWN.replace("3600", "7100"), now)?
+    assert peer.client.session.is_some() && peer.client.waiting.is_empty()
+}
+
+pub fn DesktopFixture.park_send(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    peer.drop_catalog_connection(now)?
+    assert peer.client.resend.len() == 1 && !peer.client.resend[0].sent
+    assert peer.client.resend[0].request.name == SEND_NAME && peer.client.resend[0].retries == 0
+}
+
+pub fn DesktopFixture.resume_send(mut peer: DesktopFixture, now: Time, cursor: u64)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    peer.resume_catalog(now, cursor)?
+    let _ = next_subscription(mut peer, "thread", now)?
+    assert peer.client.resend.is_empty() && peer.client.streams.status(.Catalog).phase == .WaitingForMarker
+}
+
+// Only a repeat of the original command can obtain the stored receipt without adding a message.
+pub fn DesktopFixture.accept_send(mut peer: DesktopFixture, now: Time, answer: bool) -> str
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    assert job.name == SEND_NAME && job.request.timeout_ms == 60_000 && peer.saving.is_none()
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    let command = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    assert frame.id == job.command_id && frame.id == .Some(command.command_id.clone())
+    let .SendMessage { thread_id, message_id, text, .. } = command.body else { fail .InvalidRequest }
+    assert thread_id == "t" && text == "AB"
+    peer.send_attempts += 1
+    if peer.receipt is .Some(pair) {
+        let (original, _) = pair
+        assert original.id != job.id && original.command_id == job.command_id
+        assert original.request.body == job.request.body
+    } else {
+        let result = response(job.name, r#"{"cursor":11}"#, job.command_id) ?? fail Failure.InvalidReply
+        peer.receipt = .Some((job.clone(), result))
+        peer.accepted_messages += 1
+    }
+    if answer {
+        let .Some((_, receipt)) = peer.receipt else { fail .InvalidReply }
+        respond(mut peer.client, job.id, 200, receipt, now)
+        assert peer.client.results.any({ row => row.result is .Done(.Command(out)) && out.cursor.sequence == 11 })
+    } else { peer.saving = .Some(move job) }
+    message_id.clone()
+}
+
+pub fn DesktopFixture.lose_send_reply(mut peer: DesktopFixture, updates: Vec<str>, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    let driver = new_driver(peer.client.clone())
+    defer close_driver(move driver)
+    deliver(mut driver, .Failed { id: job.id, reason: .Break }, now)
+    for update in updates {
+        let text = wire_frame(id, "catalog", .Update, update) ?? fail Failure.InvalidReply
+        deliver(mut driver, .Text { id: peer.socket, text }, now)
+    }
+    peer.client = driver.supervisor.clone()
+    assert peer.client.state == .Connected && peer.client.streams.status(.Catalog).phase == .Live
+}
+
+pub fn DesktopFixture.left_thread(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let .Some(.Send(text)) = next_action(mut peer.client, now)? else { fail .NotConnected }
+    let frame = raktar_wire.decode_client_frame(text) ?? fail Failure.InvalidRequest
+    assert frame.kind == .Unsubscribe && frame.name == "thread"
 }

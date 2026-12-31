@@ -33,7 +33,8 @@ priv fn resolve(mut app: Desktop, job: Job, result: Answer) {
         .Window => window_reply(mut app, job.intent, result),
         .Welcome => app.page.welcome_saved(error.is_none()),
         .Folder(ticket) => {
-            let choice = if result is .Folder(value) { value.clone() } else { .Failed("Could not choose a folder.") }
+            let choice: raktar_ui_welcome.FolderResult = if result is .Folder(value) { value.clone() }
+            else { .Failed("Could not choose a folder.") }
             app.deferred.push(.Landing(.Folder { ticket, result: choice }))
         },
         .Project(key) => {
@@ -93,7 +94,8 @@ priv fn window_reply(mut app: Desktop, intent: raktar_view.ViewIntent, result: A
 priv fn approval_reply(mut app: Desktop, previous: raktar_ui_requests.RequestSource,
     ticket: u64, error: Option<str>, sending: bool) {
     let source = if app.thread is .Some(thread) { request_source(app, thread) } else { previous.clone() }
-    let reason = if app.thread.is_none() && sending { .Some("The conversation closed.") } else { error.clone() }
+    let reason: Option<str> = if app.thread.is_none() && sending { .Some("The conversation closed.") }
+    else { error.clone() }
     let effect = app.approvals.reply(source, ticket, reason)
     request_effect(mut app, source, move effect, sending)
 }

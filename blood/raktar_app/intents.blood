@@ -121,7 +121,8 @@ priv fn enqueue(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner, 
         return
     }
     app.pending.push(job.clone())
-    app.outgoing.push(move job)
+    if intent is .OpenWeb(_) | .FolderDialog { .. } { app.host_jobs.push(move job) }
+    else { app.outgoing.push(move job) }
 }
 
 priv fn destination(app: Desktop, intent: raktar_view.ViewIntent) -> str {

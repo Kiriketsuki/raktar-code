@@ -3,7 +3,6 @@ namespace raktar_app
 priv bundle WorkerHost = {
     raktar_ui_access.Crypto, std.sys.Threads.Live, std.sys.Net.Live, std.sys.Clock.Live,
     std.sys.Random.Live, std.sys.SystemFs, std.sys.SystemProcess, raktar_client.ClientHost,
-    raktar_shell.DesktopHost,
 }
 
 priv fn run_bridge(move task: Background) -> bool needs { WorkerHost, raktar_device.WorkerStorage } {
@@ -100,7 +99,7 @@ priv fn process_pulse(mut pool: Clients, pulse: Pulse, mut batch: Batch)
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     batch.secure = pool.secure
     for work in pulse.jobs {
-        if work.intent is .Persist(_) | .ReloadSettings | .ReloadStartup | .OpenWeb(_) | .FolderDialog { .. } |
+        if work.intent is .Persist(_) | .ReloadSettings | .ReloadStartup |
             .ReadEnvironmentCard(_) | .Environment { .. } {
             if local_job(mut pool, work, mut batch) is .Some(answer) { batch.results.push(.{ key: work.key, result: move answer }) }
         } else { queue_work(mut pool, work, mut batch) }
@@ -114,6 +113,7 @@ priv fn process_pulse(mut pool: Clients, pulse: Pulse, mut batch: Batch)
         }
         if peer.link.local && !id.is_empty() { batch.ready = true }
     }
+    for id in batch.removed { let _ = pool.loaded.remove(id) }
     if !batch.removed.is_empty() { retire_peers(mut pool, batch.removed) }
 }
 

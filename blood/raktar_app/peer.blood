@@ -42,7 +42,6 @@ priv fn process_peer(mut peer: Peer, store: raktar_device.DeviceStore, pulse: Pu
 priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: Pulse,
     mut batch: Batch, now: raktar_client.Time) {
     if link.local && pulse.login is .Some(login) {
-        link.refreshing = false
         match login {
             .Ended => client.process_ended(),
             .Ready(session) => {
@@ -53,11 +52,7 @@ priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
         }
     }
     if client.environment_id() is .Some(id) { link.id = id.clone() }
-    if link.local && client.state == .Reconnecting && !link.refreshing {
-        batch.refresh_session = true
-        link.refreshing = true
-    }
-    if client.state == .Connected { link.refreshing = false }
+    if request_session(mut link, client.state, pulse.login.is_some()) { batch.refresh_session = true }
     if (try subscribe(mut link, mut client.streams, pulse, now.ms)) is .Err(_) {
         batch.errors.push("Could not subscribe to this view.")
     }
@@ -68,6 +63,17 @@ priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
     link.profile = client.streams.environment.clone()
     batch.catalog.push(snapshot(link, client, mark))
     link.previous = .Some(move mark)
+}
+
+priv fn request_session(mut link: Link, state: raktar_client.State, delivered: bool) -> bool {
+    if !link.local { return false }
+    if state == .Connected { link.refreshing = false }
+    if state != .Reconnecting { return false }
+    // A new token can leave the client reconnecting until the next pump.
+    if delivered { link.refreshing = true }
+    if link.refreshing { return false }
+    link.refreshing = true
+    true
 }
 
 priv fn subscribe(mut link: Link, mut streams: raktar_client.Streams, pulse: Pulse, now: u64)

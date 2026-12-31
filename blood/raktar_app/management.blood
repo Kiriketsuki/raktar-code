@@ -14,19 +14,6 @@ priv fn local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Option<Ans
             if work.intent is .ReloadStartup { return manage(mut pool, work, .Retry) }
             .Some(.Done)
         },
-        .OpenWeb(url) => {
-            if (try raktar_shell.open_url(url)).is_err() { return .Some(.Failed("Could not open the link.")) }
-            .Some(.Done)
-        },
-        .FolderDialog { .. } => {
-            let local = pool.peers.any({ peer => peer.link.local && peer.link.id == work.environment })
-            if !local { return .Some(.Folder(.Failed("Enter a folder on the selected environment."))) }
-            let choice: raktar_ui_welcome.FolderResult = match try raktar_shell.pick(.Folder) {
-                .Ok(.Some(path)) => .Chosen(path.clone()), .Ok(.None) => .Cancelled,
-                .Err(_) => .Failed("Could not open the folder picker."),
-            }
-            .Some(.Folder(move choice))
-        },
         .ReadEnvironmentCard(origin) => {
             match try raktar_client.read_environment_card(pool.store, origin) {
                 .Ok(id) => .Some(.Card(id.clone())), .Err(error) => .Some(refusal(error.reason, true)),

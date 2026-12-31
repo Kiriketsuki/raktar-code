@@ -1,5 +1,17 @@
 namespace raktar_app
 
+test "one reconnect requests one new local session until the client connects" {
+    let link = Link { id: "local", local: true, entry: .None }
+    assert request_session(mut link, .Reconnecting, false)
+    assert !request_session(mut link, .Reconnecting, true)
+    assert !request_session(mut link, .Reconnecting, false)
+    assert !request_session(mut link, .Connected, false)
+    assert request_session(mut link, .Reconnecting, false)
+    link.local = false
+    assert !request_session(mut link, .Connected, false)
+    assert !request_session(mut link, .Reconnecting, false)
+}
+
 test "device preferences survive conversion in both directions" {
     let prefs = raktar_view.Preferences {
         appearance: .Dark, language: .System, clock: .TwentyFourHour, shortcut: .Always,

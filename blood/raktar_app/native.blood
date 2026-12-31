@@ -20,11 +20,12 @@ priv fn window_loop(mut window: raktar_shell.MainWindow, mut primary: raktar_she
         receive_work(mut bridge, mut app)
         if app.closing { break }
         if bridge.worker.is_finished() { fail .Transport }
-        if window.boot.can_paint() == false {
-            match try window.activate(mut primary) {
-                .Ok(true) => activate(mut app),
-                .Ok(false) => (),
-                .Err(_) => warn(mut app, "Could not activate the main window."),
+        if !window.boot.can_paint() {
+            let activated: Option<bool> = try window.activate(mut primary)
+            match activated {
+                .Some(true) => activate(mut app),
+                .Some(false) => (),
+                .None => warn(mut app, "Could not activate the main window."),
             }
         }
         clock_tick(mut scene, mut app)
@@ -110,10 +111,39 @@ priv fn present(mut scene: ui.Scene<Message>, mut window: raktar_shell.MainWindo
     }
     app.announcements = []
     copy_actions(mut app, window.surface)
+    host_actions(mut app)
     let action = std.mem.replace(mut app.action, .None)
     if action == .None { return }
     if action == .Close { app.closing = true }
-    else { window_result(mut app, try window.act(action)) }
+    else { let _ = window_result(mut app, try window.act(action)) }
+}
+
+priv fn host_actions(mut app: Desktop) needs { ui.desktop.Host, std.sys.Process } {
+    let jobs = std.mem.take(mut app.host_jobs)
+    for job in jobs {
+        let result: Answer = match job.intent {
+            .OpenWeb(url) => match try raktar_shell.open_url(url) {
+                .Ok(_) => .Done,
+                .Err(_) => .Failed("Could not open the link."),
+            },
+            .FolderDialog { .. } => {
+                let local = app.page.catalogs.any({ row =>
+                    row.environment.local && row.environment.environment_id == job.environment
+                })
+                if local { .Folder(choose_folder()) }
+                else { .Folder(.Failed("Enter a folder on the selected environment.")) }
+            },
+            _ => .Failed("This action is not available."),
+        }
+        let _ = complete(mut app, job.key, result)
+    }
+}
+
+priv fn choose_folder() -> raktar_ui_welcome.FolderResult needs { ui.desktop.Host, std.sys.Process } {
+    match try raktar_shell.pick(.Folder) {
+        .Ok(.Some(path)) => .Chosen(path.clone()), .Ok(.None) => .Cancelled,
+        .Err(_) => .Failed("Could not open the folder picker."),
+    }
 }
 
 priv fn handle_native(mut scene: ui.Scene<Message>, mut window: raktar_shell.MainWindow,

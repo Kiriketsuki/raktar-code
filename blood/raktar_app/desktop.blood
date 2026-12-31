@@ -93,6 +93,7 @@ priv struct Desktop {
     waiting_draft: Option<DraftTarget> = .None,
     login: Option<Login> = .None,
     outgoing: Vec<Job> = [],
+    host_jobs: Vec<Job> = [],
     pending: Vec<Job> = [],
     clipboard: Vec<Clipboard> = [],
     exposure: Option<(u64, raktar_shell.ServerRequest)> = .None,

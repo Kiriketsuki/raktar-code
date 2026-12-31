@@ -1,5 +1,18 @@
 namespace raktar_app
 
+test "the UI thread keeps folder and link requests out of the client worker" {
+    let app = fixture()
+    dispatch(mut app, .FolderDialog { environment_id: "local", start: .None })
+    dispatch(mut app, .OpenWeb("https://example.org"))
+    assert app.outgoing.is_empty() && app.host_jobs.len() == 2
+    assert app.host_jobs[0].owner is .Folder(_)
+    assert app.host_jobs[1].intent is .OpenWeb(_)
+    let id = app.host_jobs[0].key
+    assert complete(mut app, id, .Folder(.Cancelled))
+    assert !complete(mut app, id, .Folder(.Chosen("/other")))
+    assert app.deferred.len() == 1 && app.deferred[0] is .Landing(.Folder { result: .Cancelled, .. })
+}
+
 test "a welcome write receives exactly one completion" {
     provide { raktar_ui_access.Crypto } {
         let app = fixture(false)

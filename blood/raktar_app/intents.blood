@@ -97,9 +97,11 @@ priv fn Desktop.dispatch(mut app: Desktop, intent: raktar_view.ViewIntent, owner
         .ChangeExposure(mode) => app.change_exposure(owner, mode),
         .Persist(.FinishWelcome) => app.enqueue(intent, .Welcome, command_id),
         .FolderDialog { .. } => app.enqueue(intent, .Folder(app.page.project.ticket), command_id),
-        .Dispatch(cmd) if cmd.body is .CreateProject { project_id, .. } => {
-            let target = raktar_view.ProjectKey { environment_id: cmd.environment_id.clone(), project_id: project_id.clone() }
-            app.enqueue(intent, .Project(move target), command_id)
+        .Dispatch(cmd) => {
+            if cmd.body is .CreateProject { project_id, .. } {
+                let target = raktar_view.ProjectKey { environment_id: cmd.environment_id.clone(), project_id: project_id.clone() }
+                app.enqueue(intent, .Project(move target), command_id)
+            } else { app.enqueue(intent, owner, command_id) }
         },
         _ => app.enqueue(intent, owner, command_id),
     }

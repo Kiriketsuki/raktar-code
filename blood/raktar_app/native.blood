@@ -117,17 +117,17 @@ priv fn present(mut scene: ui.Scene<Message>, mut window: raktar_shell.MainWindo
 
 priv fn handle_native(mut scene: ui.Scene<Message>, mut window: raktar_shell.MainWindow,
     mut app: Desktop, event: ui.engine.HostEvent) needs { raktar_shell.ShellHost } {
-    if event.kind == ui.EV_QUIT {
+    if event.kind == ui.engine.EV_QUIT {
         app.closing = true
         return
     }
-    if event.kind == ui.EV_BLUR {
+    if event.kind == ui.engine.EV_BLUR {
         app.active = false
         app.composing = false
         app.press = .None
         app.reconcile()
     }
-    if event.kind == ui.EV_FOCUS {
+    if event.kind == ui.engine.EV_FOCUS {
         app.settings.system_appearance = if raktar_shell.system_dark() { .Dark } else { .Light }
         app.settings.observe(app.servers)
         app.activate()
@@ -138,14 +138,14 @@ priv fn handle_native(mut scene: ui.Scene<Message>, mut window: raktar_shell.Mai
         return
     }
     if input is .Resize { width, height } { geometry(mut window, mut app, .Some((width, height))) }
-    if input is .Down { .. } | .Up { .. } && ui.button_from_mods(event.mods) != .Left {
+    if input is .Down { .. } | .Up { .. } && ui.engine.button_from_mods(event.mods) != .Left {
         let _ = window.surface.route_event_with(event, mut scene, mut app, draw, update)
         return
     }
     if input is .Down { .. } | .Move { .. } | .Up { .. } | .Cancel {
         if native_pointer(scene, mut window, mut app, input, event.t_ns) { return }
     }
-    route_input(mut scene, mut app, input, (event.mods & ui.MOD_REPEAT) != 0)
+    route_input(mut scene, mut app, input, (event.mods & ui.engine.MOD_REPEAT) != 0)
 }
 
 priv fn native_pointer(scene: ui.Scene<Message>, mut window: raktar_shell.MainWindow, mut app: Desktop,

@@ -773,6 +773,10 @@ pub fn DesktopFixture.read_only(mut peer: DesktopFixture, now: Time)
 
 pub fn DesktopFixture.operation(mut peer: DesktopFixture, name: str, now: Time, releasing: Option<bool> = .None)
     needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    if name == "emergency-stop" {
+        assert next_action(mut peer.client, now)? is .Some(.Ping)
+        heard(mut peer.client, peer.socket, now)
+    }
     let job = http_job(mut peer.client, now)?
     let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
     let cmd = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest

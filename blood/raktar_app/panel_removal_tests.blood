@@ -15,7 +15,7 @@ priv fn saved_machine(route: str) -> raktar_device.EnvironmentEntry {
     entry
 }
 
-priv fn save_machine_data(mut pool: Clients, mut app: Desktop) -> str
+priv fn save_machine_data(mut pool: Clients, mut app: Desktop, prior: bool = true) -> str
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } fails { raktar_device.DeviceError } {
     let store = pool.store.clone()
     let entry = saved_machine("previous")
@@ -29,7 +29,7 @@ priv fn save_machine_data(mut pool: Clients, mut app: Desktop) -> str
     let draft = move_fixture()
     draft.project.environment_id = "away"
     store.save_draft(device_draft(draft))?
-    store.save_unsent(.{ environment_id: "away", thread_id: "t", message_id: .None, text: "Previous" })?
+    if prior { store.save_unsent(.{ environment_id: "away", thread_id: "t", message_id: .None, text: "Previous" })? }
     store.save_unsent(.{ environment_id: "away", thread_id: "other", message_id: .Some("pending"), text: "Pending" })?
     store.save_unsent(.{ environment_id: "local", thread_id: "t", message_id: .None, text: "Keep" })?
     load_book(mut app, store.load_drafts("away"))

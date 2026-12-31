@@ -71,12 +71,13 @@ priv fn forget_held(store: raktar_device.DeviceStore, selected: bool, running: b
     let app = fixture()
     let remote = panel_machine(mut app)?
     let local = app.page.catalogs[0].clone()
-    let _ = save_machine_data(mut pool, mut app)?
+    let _ = save_machine_data(mut pool, mut app, false)?
     let scene = test_scene(1680.0, 960.0)
     defer scene.close()
     show_queue(mut app, local)?
     edit_held(mut scene, mut app, "Local edit")
     show_queue(mut app, remote)?
+    assert app.editor.text().is_empty()
     edit_held(mut scene, mut app, "AB")
     copy_held(mut scene, mut app, "AB")
     if !selected { show_queue(mut app, local)? }
@@ -200,5 +201,54 @@ test "removing a remote with an unresolved shutdown leaves the rejoined run avai
         assert app.operations.can_stop() && app.operations.line.is_none()
         assert !complete(mut app, old, .Failed("Late shutdown"))
         assert app.operations.can_stop() && app.settings.notices().is_empty()
+    }
+}
+
+priv fn show_failed_turn(mut app: Desktop, catalog: raktar_view.Catalog) fails { std.json.Bad } {
+    display_thread(mut app, catalog)
+    let .Some(src) = app.thread.clone() else {
+        assert false
+        return
+    }
+    src.timeline.runs = [std.json.decode(RUNNING)?]
+    src.timeline.runs[0].status = .Failed
+    app.thread = .Some(move src)
+    reconcile(mut app)
+}
+
+priv fn dismiss_turn(mut app: Desktop) {
+    assert app.operations.banners.notices.len() == 1
+    let id = app.operations.banners.notices[0].id.clone()
+    operation_event(mut app, .Notice(.Dismiss(id)))
+    assert app.operations.banners.notices.is_empty()
+}
+
+test "removing an environment forgets only its dismissed run failures" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        for selected in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-forgotten-failure")?
+            defer home.close_quiet()
+            let store = raktar_device.DeviceStore { directory: home.path().clone() }
+            let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true,
+                secure: true, entries_loaded: true }
+            defer close_pool(move pool)
+            let app = fixture()
+            let remote = panel_machine(mut app)?
+            let local = app.page.catalogs[0].clone()
+            let _ = save_machine_data(mut pool, mut app)?
+            let scene = test_scene(1680.0, 960.0)
+            defer scene.close()
+            show_failed_turn(mut app, local)?
+            dismiss_turn(mut app)
+            show_failed_turn(mut app, remote)?
+            dismiss_turn(mut app)
+            if !selected { show_failed_turn(mut app, local)? }
+            forget_machine(mut scene, mut app, mut pool)
+            show_failed_turn(mut app, local)?
+            assert app.operations.banners.notices.is_empty()
+            rejoin_machine(mut pool, mut app, remote)?
+            show_failed_turn(mut app, remote)?
+            assert app.operations.banners.notices.len() == 1
+        }
     }
 }

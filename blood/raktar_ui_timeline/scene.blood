@@ -91,7 +91,10 @@ priv fn rows<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, paint: Pai
         }
     }
     if window.below > 0.0 { v.spacer("below", .Fill, .Fixed(window.below)) }
-    if state.sync_visible.is_some() { label(mut v, "sync", "Syncing this thread", paint.p.muted) }
+    if state.sync_visible.is_some() {
+        let text = if state.sync_failed { "Could not sync this thread." } else { "Syncing this thread" }
+        label(mut v, "sync", text, paint.p.muted)
+    }
 }
 
 priv fn link_hint<Msg: std.Storable>(mut v: ui.View<Msg>, hint: LinkHint, above: bool, p: raktar_ui_base.Palette) {

@@ -36,3 +36,11 @@ pub fn read_environment_card(store: raktar_device.DeviceStore, origin: str) -> s
     let card = try { profile(payload, .None)? } catch { reason => fail Refusal { reason } }
     card.environment_id
 }
+
+// Refreshing the running server does not start a new connection attempt.
+pub fn Supervisor.refresh_startup(mut client: Supervisor, port: u16, value: str) fails { Failure } {
+    if client.entry.is_some() || client.local.startup.is_none() || client.local.port != port || !valid_secret(value) {
+        fail .InvalidRequest
+    }
+    client.local.startup = .Some(value.clone())
+}

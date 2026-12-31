@@ -9,12 +9,17 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
         if source.remote_removal(key, app.entries_ready) is .Some(intent) { dispatch(mut app, intent) }
         return
     }
-    if data.phase == .Failed && data.machine.connection == .Connected {
+    let subscription = subscription_note(data)
+    app.thread_failure = .None
+    if data.phase != .Live && std.mem.replace(mut app.thread, .None) is .Some(held) {
+        held.subscription = subscription
+        app.thread = .Some(move held)
+        return
+    }
+    if subscription == .Failed && data.page.is_none() {
         app.thread_failure = .Some("Could not load the conversation.")
         return
     }
-    if data.phase != .Live && app.thread.is_some() { return }
-    app.thread_failure = .None
     let .Some(page) = data.page else { return }
     if page.projection.thread.thread_id != key.thread_id { return }
     let projection = page.projection
@@ -27,29 +32,40 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
     app.last_visit = projection.thread.last_visit_at
     app.thread = .Some(.{
         timeline, machine: data.machine.clone(), title: projection.thread.title.clone(),
-        generation: data.generation, older: page.older_page_token.clone(), available: true,
+        generation: data.generation, older: page.older_page_token.clone(), available: true, subscription,
     })
     if data.phase == .Live { recover_messages(mut app, key, page.has_older_items) }
 }
 
-priv fn accepted_message(page: raktar_view.TimelineInput, id: str) -> bool {
-    for run in page.runs { if run.user_message_id == id { return true } }
-    for item in page.items {
-        if item.body.message_id == .Some(id.clone()) && item.body.role == .Some(.User) { return true }
+priv fn subscription_note(data: Snapshot) -> raktar_ui_timeline.SubscriptionNote {
+    if data.machine.connection != .Connected { return .Ready }
+    match data.phase {
+        .Failed => .Failed,
+        .Retrying | .WaitingForSnapshot | .WaitingForMarker => .Syncing,
+        _ => .Ready,
     }
-    false
+}
+
+priv fn accepted_messages(page: raktar_view.TimelineInput) -> Set<str> {
+    let ids = Set.new<str>()
+    for run in page.runs { let _ = ids.insert(run.user_message_id.clone()) }
+    for item in page.items {
+        if item.body.message_id is .Some(id) && item.body.role == .Some(.User) { let _ = ids.insert(id.clone()) }
+    }
+    ids
 }
 
 priv fn recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, older: bool) {
     if app.unsent.is_empty() && app.echo.is_none() && promotion(app, key).is_none() { return }
     let .Some(thread) = app.thread else { return }
     if thread.timeline.key != key { return }
-    let page = thread.timeline
+    let accepted = accepted_messages(thread.timeline)
+    let has_run = !thread.timeline.runs.is_empty()
     let src = composer_source(app)
-    if app.echo is .Some(row) && row.key == key && accepted_message(page, row.message_id) { app.echo = .None }
+    if app.echo is .Some(row) && row.key == key && accepted.contains(row.message_id) { app.echo = .None }
     if promotion(app, key) is .Some(first) {
-        let message: Option<str> = if accepted_message(page, first.message_id) { .Some(first.message_id.clone()) } else { .None }
-        let effects = app.editor.observed(src, key, message, !page.runs.is_empty())
+        let message: Option<str> = if accepted.contains(first.message_id) { .Some(first.message_id.clone()) } else { .None }
+        let effects = app.editor.observed(src, key, message, has_run)
         compose(mut app, move effects)
     }
     let pending = std.mem.take(mut app.unsent)
@@ -58,7 +74,7 @@ priv fn recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, older: bo
             app.unsent.push(move item)
             continue
         }
-        let evidence: raktar_view.MessageEvidence = if accepted_message(page, item.message_id) { .Accepted }
+        let evidence: raktar_view.MessageEvidence = if accepted.contains(item.message_id) { .Accepted }
         else if older { .Waiting } else { .Missing }
         if evidence == .Waiting {
             app.unsent.push(move item)

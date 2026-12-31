@@ -3,13 +3,19 @@ namespace raktar_ui_timeline
 priv const SYNC_DELAY_MS: i64 = 400
 priv const SYNC_MINIMUM_MS: i64 = 400
 
-priv fn update_sync_note(mut state: Timeline) {
-    if state.syncing {
-        if state.sync_visible is .None && state.now.saturating_sub(state.sync_start) >= SYNC_DELAY_MS {
-            state.sync_visible = .Some(state.now)
-        }
-    } else if state.sync_visible is .Some(shown) && state.now.saturating_sub(shown) >= SYNC_MINIMUM_MS {
+priv fn update_sync_note(mut state: Timeline, subscription: SubscriptionNote) {
+    if state.subscription == .Ready && subscription != .Ready && !state.syncing { state.sync_start = state.now }
+    state.subscription = subscription
+    if state.sync_visible is .Some(shown) && state.now.saturating_sub(shown) < SYNC_MINIMUM_MS { return }
+    if !state.syncing && subscription == .Ready {
         state.sync_visible = .None
+        return
+    }
+    let failed = subscription == .Failed
+    if state.sync_visible.is_none() && state.now.saturating_sub(state.sync_start) < SYNC_DELAY_MS { return }
+    if state.sync_visible.is_none() || state.sync_failed != failed {
+        state.sync_failed = failed
+        state.sync_visible = .Some(state.now)
     }
 }
 

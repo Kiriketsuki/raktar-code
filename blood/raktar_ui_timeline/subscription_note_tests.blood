@@ -1,0 +1,47 @@
+namespace raktar_ui_timeline
+
+test "a failed subscription keeps the rows and uses the same delay and duration as a sync note" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 480.0)
+    defer scene.close()
+    let app = Window { src: make_items_source(1, false)? }
+    refresh(mut scene, mut app)
+    let held = row(app, 0)
+    let failed = "Could not sync this thread."
+    app.src.subscription = .Failed
+    refresh(mut scene, mut app)
+    app.src.timeline.now += 399
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), failed) && scene.rect_of(held).is_some()
+    app.src.timeline.now += 1
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), failed) && scene.rect_of(held).is_some()
+    app.src.subscription = .Syncing
+    app.src.timeline.now += 399
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), failed)
+    app.src.timeline.now += 1
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "Syncing this thread") && !shows(scene, root(), failed)
+    app.src.subscription = .Ready
+    app.src.generation += 1
+    app.src.timeline.now += 399
+    refresh(mut scene, mut app)
+    assert shows(scene, root(), "Syncing this thread")
+    app.src.timeline.now += 1
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), "Syncing this thread") && scene.rect_of(held).is_some()
+}
+
+test "a subscription that catches up in less than four hundred milliseconds shows no note" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 440.0, 440.0)
+    defer scene.close()
+    let app = Window { src: sample() }
+    app.src.subscription = .Syncing
+    refresh(mut scene, mut app)
+    app.src.timeline.now += 399
+    app.src.subscription = .Ready
+    refresh(mut scene, mut app)
+    app.src.timeline.now += 500
+    refresh(mut scene, mut app)
+    assert !shows(scene, root(), "Syncing this thread")
+}

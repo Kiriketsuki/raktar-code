@@ -123,3 +123,38 @@ test "a confirmed command after a restart returns through its original desktop t
         }
     }
 }
+
+test "a fresh local session keeps the card attempt count and the pending backoff deadline" {
+    provide { TestDevice } {
+        let client = local_ready()?
+        let now = 0u64
+        let count = 0u64
+        for delay in [1_000u64, 2_000u64, 4_000u64] {
+            let card = http_job(mut client, at(now))?
+            failed_job(mut client, card.id, .Network, at(now + 1))
+            count += 1
+            assert client.failed_attempts() == count
+            client.refresh_startup(8123, "refreshed")?
+            assert client.failed_attempts() == count && client.reason == .Some(.Network)
+            now += delay + 1
+            assert next_action(mut client, at(now - 1))?.is_none()
+        }
+        let _ = http_job(mut client, at(now))?
+        client.retry()?
+        assert client.failed_attempts() == 0
+        let _ = http_job(mut client, at(now + 1))?
+    }
+}
+
+test "a session refresh cannot replace readiness after the local server ends" {
+    provide { TestDevice } {
+        let client = local_ready()?
+        assert (try client.refresh_startup(8124, "other")).is_err()
+        client.process_ended()
+        assert (try client.refresh_startup(8123, "old")).is_err()
+        assert next_action(mut client, at(10))?.is_none()
+        client.ready(8124, "next")?
+        let first = http_job(mut client, at(10))?
+        assert first.request.url.starts_with("http://127.0.0.1:8124/")
+    }
+}

@@ -1,0 +1,51 @@
+namespace raktar_app
+
+priv fn test_session(mut peer: Peer, port: u16, refresh: bool) -> bool {
+    peer.client.access().with_mutex { mut driver =>
+        handoff_local(mut driver.supervisor, port, "fixture", refresh)
+    }
+}
+
+test "Home releases on the third failed loopback card even after a session refresh" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("desktop-failed-card")?
+        defer home.close_quiet()
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll)?
+        std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let pool = Clients { store, peers: Vec.new(), remotes: false }
+        defer close_pool(move pool)
+        let first = Batch {}
+        assert start_pool(mut pool, mut first) && test_session(mut pool.peers[0], port, false)
+        let app = fixture()
+        app.page.catalogs = []
+        app.page.input.local_live = false
+        let actual = 0u64
+        let refreshed = false
+        let until = std.sys.Clock.now() + TEST_TIMEOUT_NS
+        while actual <= 3 && std.sys.Clock.now() < until {
+            let batch = Batch {}
+            process_pulse(mut pool, Pulse { thread: .None, access: "" }, mut batch)
+            let generation = app.connection
+            apply_batch(mut app, move batch, generation)
+            if pool.peers[0].link.refresh {
+                pool.peers[0].link.refresh = false
+                assert !refreshed && test_session(mut pool.peers[0], port, true)
+                refreshed = true
+            }
+            if app.page.home is .Empty { break }
+            let events: Vec<std.sys.PollEvent> = []
+            if std.sys.Poll.wait(mut poll, mut events, .Some(5_000_000))? > 0 {
+                let socket = std.sys.Net.accept(listener)?
+                std.sys.Net.close_quiet(move socket)
+                actual += 1
+            }
+        }
+        assert refreshed && actual == 3 && app.page.home is .Empty
+        assert app.page.catalogs[0].environment.failed_attempts == 3
+    }
+}

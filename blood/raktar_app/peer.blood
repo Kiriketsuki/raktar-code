@@ -27,6 +27,7 @@ priv struct Link {
     waiting: Vec<CallTicket> = [],
     refreshing: bool = false,
     login: Option<raktar_shell.LocalSession> = .None,
+    renewal: bool = false,
     ended: bool = false,
     refresh: bool = false,
     resume: bool = false,
@@ -72,7 +73,8 @@ priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
         link.ended = false
     }
     let pending = std.mem.replace(mut link.login, .None)
-    if pending is .Some(session) && !session.handoff(|port, value| (try client.ready(port, value)).is_ok()) {
+    let renewal = std.mem.replace(mut link.renewal, false)
+    if pending is .Some(session) && !session.handoff(|port, value| handoff_local(mut client, port, value, renewal)) {
         batch.errors.push("The local server did not accept the session.")
     }
     if client.environment_id() is .Some(id) { adopt_identity(mut link, id, mut batch) }
@@ -89,6 +91,11 @@ priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
     link.profile = client.streams.environment.clone()
     batch.catalog.push(snapshot(link, client, mark))
     link.previous = .Some(move mark)
+}
+
+priv fn handoff_local(mut client: raktar_client.Supervisor, port: u16, value: str, renewal: bool) -> bool {
+    if renewal { return (try client.refresh_startup(port, value)).is_ok() }
+    (try client.ready(port, value)).is_ok()
 }
 
 priv fn retire_calls(link: Link, mut batch: Batch) {

@@ -133,6 +133,7 @@ priv fn shell_status(mut control: Control, mut link: Link, event: raktar_shell.S
         control.ready = false
         link.ended = true
         link.login = .None
+        link.renewal = false
         link.refresh = false
         link.refreshing = false
     }
@@ -161,6 +162,7 @@ priv fn server_frame(mut control: Control, mut link: Link, move result: raktar_s
     }
     if result.session.is_some() {
         link.login = std.mem.replace(mut result.session, .None)
+        link.renewal = control.request is .Session
         link.refresh = false
     }
     if control.request is .Discover {

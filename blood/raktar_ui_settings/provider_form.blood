@@ -270,7 +270,7 @@ priv fn Settings.toggle_variable(mut s: Settings, mut out: Vec<Request>, index: 
         if masked_draft(row) && row.source == .Plain { s.form.variables[index].source = .ReturnedPlain }
         s.form.variables[index].value_edit = entered_value(s.form.lists.variables[index].value)
     }
-    if row.ticket == NO_WRITE { s.form.variables[index].field_tickets.sensitive = NO_WRITE }
+    if s.form.variables[index].ticket == NO_WRITE { s.form.variables[index].field_tickets.sensitive = NO_WRITE }
     if s.form.variables[index].failed_fields.sensitive != NO_WRITE {
         s.form.variables[index].failed_fields.sensitive = NO_WRITE
         release_refusal(mut s.form, index)

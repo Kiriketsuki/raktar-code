@@ -37,11 +37,12 @@ priv fn can_relabel(form: ProviderForm, i: u64) -> bool {
 }
 
 priv fn use_replacement(mut form: ProviderForm, i: u64) {
-    if form.relabel != .Some(i) { return }
-    // A name or switch chosen next to the input includes the value that just left the field.
-    if form.variables[i].value_edit is .Untouched {
+    let row = form.variables[i]
+    // A rename or switch can follow a clear before its reply. Carry the chosen value with that action.
+    if row.source == .Private && row.value_edit is .Untouched && !form.lists.variables[i].redacted {
         form.variables[i].value_edit = entered_value(form.lists.variables[i].value)
     }
+    if form.relabel != .Some(i) { return }
     form.variables[i].replacement = PrivateSubmission {}
     form.relabel = .None
     form.relabel_saved = false

@@ -1,0 +1,245 @@
+namespace raktar_app
+
+priv fn operation_desk(store: raktar_device.DeviceStore, limited: bool = false) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = wire_catalog(store)?
+    let now = desk_time(desk)
+    if limited { desk.peer.read_only(now)? }
+    dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    let page = wire_page("")?
+    page.projection.runs = [std.json.decode(RUNNING)?, std.json.decode(QUEUED)?]
+    page.projection.runs[1].on_hold = true
+    desk.peer.thread(page, now)?
+    turn(mut desk)
+    assert desk.app.operations.can_stop() == !limited && desk.app.operations.rows.len() == 1
+    assert desk.app.settings.notices().is_empty() && desk.app.outgoing.is_empty()
+    desk
+}
+
+priv fn press_stop(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    paint(mut scene, mut app)
+    let id = operation_areas(app).main.child(app.operations.main_key())
+    assert app.operations.main_action() == .Stop && scene.control(id).is_some()
+    input(mut scene, mut app, .Activate { id })
+    assert app.outgoing.len() == 1
+    assert app.outgoing[0].intent is .Dispatch(cmd) && cmd.body is .StopThread("t")
+}
+
+priv fn press_emergency(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    after_ms(mut app, raktar_view.STOP_TIMEOUT_MS.to_u64())
+    paint(mut scene, mut app)
+    let id = operation_areas(app).tail.child("stop").child(app.operations.emergency_key())
+    assert app.operations.line is .Some(line) && line.emergency && scene.control(id).is_some()
+    input(mut scene, mut app, .Activate { id })
+    assert app.outgoing.len() == 1
+    assert app.outgoing[0].intent is .Dispatch(cmd) && cmd.body is .EmergencyStop { run_id: .Some("run"), .. }
+}
+
+priv fn emergency_request(mut scene: ui.Scene<Message>, mut desk: TestDesk)
+    needs { FixtureHost } fails { raktar_client.Failure } {
+    press_stop(mut scene, mut desk.app)
+    turn(mut desk)
+    let now = desk_time(desk)
+    desk.peer.operation("stop-thread", now)?
+    turn(mut desk)
+    assert desk.app.operations.line.is_some() && desk.app.settings.notices().is_empty()
+    press_emergency(mut scene, mut desk.app)
+    turn(mut desk)
+    assert desk.link.waiting.len() == 1
+}
+
+priv fn stop_outcome(store: raktar_device.DeviceStore, releasing: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad, raktar_shell.ShellError } {
+    let desk = operation_desk(store)?
+    let scene = test_scene(1480.0, 960.0)
+    defer scene.close()
+    emergency_request(mut scene, mut desk)?
+    let now = desk_time(desk)
+    desk.peer.operation("emergency-stop", now, .Some(releasing))?
+    traffic_turn(mut desk)?
+    paint(mut scene, mut desk.app)
+    assert desk.link.waiting.is_empty() && desk.app.operations.line.is_none()
+    assert !desk.app.operations.can_stop() && desk.app.operations.rows.len() == 1
+    assert desk.app.operations.main_action() == .Composer
+    let notices = desk.app.settings.notices()
+    if releasing {
+        assert notices.len() == 1
+        assert notices[0].message == "The turn stopped. The agent process is still shutting down."
+    } else { assert notices.is_empty() }
+    no_request(mut desk)?
+}
+
+test "a released emergency stop retires the stop control without a notice" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-released")?
+        defer home.close_quiet()
+        stop_outcome(.{ directory: home.path().clone() }, false)?
+    }
+}
+
+test "a releasing emergency stop reports the pending process shutdown exactly once" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-releasing")?
+        defer home.close_quiet()
+        stop_outcome(.{ directory: home.path().clone() }, true)?
+    }
+}
+
+test "a cursor without an emergency stop outcome cannot retire a running turn" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-stop-incomplete")?
+        defer home.close_quiet()
+        let desk = operation_desk(.{ directory: home.path().clone() })?
+        let scene = test_scene(1480.0, 960.0)
+        defer scene.close()
+        emergency_request(mut scene, mut desk)?
+        let now = desk_time(desk)
+        desk.peer.operation("emergency-stop", now)?
+        traffic_turn(mut desk)?
+        assert desk.app.operations.can_stop() && desk.app.operations.line.is_some()
+        assert desk.app.settings.notices().any({ row => row.message.contains("Emergency stop failed") })
+    }
+}
+
+priv fn refused_removal(mut scene: ui.Scene<Message>, mut desk: TestDesk)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError } {
+    queue_click(mut scene, mut desk.app, "remove")
+    assert desk.app.outgoing.len() == 1 && desk.app.outgoing[0].intent is .Dispatch(cmd) &&
+        cmd.body is .RemoveQueuedMessage { thread_id: "t", run_id: "later" }
+    turn(mut desk)
+    assert desk.link.waiting.len() == 1
+    let now = desk_time(desk)
+    desk.peer.operation("remove-queued-message", now)?
+    traffic_turn(mut desk)?
+    paint(mut scene, mut desk.app)
+    assert desk.link.waiting.is_empty() && desk.app.operations.rows.len() == 1
+    assert has_label(scene, operation_areas(desk.app).tail, "Next step")
+    assert desk.app.settings.notices().is_empty() && desk.app.operations.banners.notices.is_empty()
+    assert scene.control(queue_control(desk.app, "remove")).is_some()
+    no_request(mut desk)?
+}
+
+test "a read only session can cancel an edit and gets no notice after the server refuses removal" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-limited-queue")?
+        defer home.close_quiet()
+        let desk = operation_desk(.{ directory: home.path().clone() }, true)?
+        let scene = test_scene(1480.0, 960.0)
+        defer scene.close()
+        edit_held(mut scene, mut desk.app, "AB")
+        let id = operation_areas(desk.app).main.child(desk.app.operations.main_key())
+        assert desk.app.operations.main_action() == .DisabledUpdate && scene.a11y.speak(id).contains("dimmed")
+        input(mut scene, mut desk.app, .Key { key: .Enter })
+        assert desk.app.operations.edit.is_some() && desk.app.outgoing.is_empty()
+        queue_click(mut scene, mut desk.app, "cancel")
+        assert desk.app.operations.edit.is_none() && desk.app.editor.text().is_empty()
+        assert desk.app.outgoing.is_empty()
+        no_request(mut desk)?
+        refused_removal(mut scene, mut desk)?
+    }
+}
+
+test "a removal refused after dispatch leaves the queued message in place without an error notice" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-refused-remove")?
+        defer home.close_quiet()
+        let desk = operation_desk(.{ directory: home.path().clone() })?
+        let scene = test_scene(1480.0, 960.0)
+        defer scene.close()
+        refused_removal(mut scene, mut desk)?
+    }
+}
+
+test "an edit refused after dispatch shows the permission reason and keeps the typed text" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-refused-update")?
+        defer home.close_quiet()
+        let desk = operation_desk(.{ directory: home.path().clone() })?
+        let scene = test_scene(1480.0, 960.0)
+        defer scene.close()
+        edit_held(mut scene, mut desk.app, "AB")
+        let id = operation_areas(desk.app).main.child(desk.app.operations.main_key())
+        input(mut scene, mut desk.app, .Activate { id })
+        turn(mut desk)
+        let now = desk_time(desk)
+        desk.peer.operation("edit-queued-message", now)?
+        traffic_turn(mut desk)?
+        paint(mut scene, mut desk.app)
+        assert desk.app.operations.edit is .Some(edit) && !edit.sending && edit.text == "AB"
+        assert desk.app.queue_area.value() == "AB" && desk.app.settings.notices().is_empty()
+        let banners = desk.app.operations.banners.notices
+        assert banners.len() == 1 && banners[0].copy == .Reason("The session lacks permission.")
+        no_request(mut desk)?
+    }
+}
+
+priv fn late_stop(store: raktar_device.DeviceStore, home: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError, std.json.Bad } {
+    let desk = operation_desk(store)?
+    let scene = test_scene(1480.0, 960.0)
+    defer scene.close()
+    emergency_request(mut scene, mut desk)?
+    let now = desk_time(desk)
+    desk.peer.operation("emergency-stop", now, .Some(true))?
+    if home {
+        dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+        reconcile(mut desk.app)
+    } else {
+        let other = desk.app.page.catalogs[0].clone()
+        other.environment.environment_id = "away"
+        other.environment.local = false
+        desk.app.page.catalogs.push(other.clone())
+        show_queue(mut desk.app, other)?
+    }
+    traffic_turn(mut desk)?
+    paint(mut scene, mut desk.app)
+    let notices = desk.app.settings.notices()
+    assert notices.len() == 1
+    assert notices[0].message == "The turn in another thread stopped. The agent process is still shutting down."
+    assert desk.app.operations.line.is_none()
+    if home {
+        assert selected_thread(desk.app).is_none() && desk.app.operations.rows.is_empty()
+    } else {
+        assert selected_thread(desk.app) == .Some(thread_key("away"))
+        assert desk.app.operations.can_stop() && desk.app.operations.rows.len() == 1
+    }
+}
+
+test "a shutdown reply on Home reports a closed turn without reopening the previous view" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-stop-home")?
+        defer home.close_quiet()
+        late_stop(.{ directory: home.path().clone() }, true)?
+    }
+}
+
+test "a shutdown reply in another environment cannot retire the current stop control" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-stop-other")?
+        defer home.close_quiet()
+        late_stop(.{ directory: home.path().clone() }, false)?
+    }
+}
+
+test "a late stop reply on Home cannot renew the lifetime of an unrelated queue edit" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        active_thread(mut app, false)?
+        let local = app.page.catalogs[0].clone()
+        let scene = test_scene(1480.0, 960.0)
+        defer scene.close()
+        press_stop(mut scene, mut app)
+        let stop = app.outgoing[0].key
+        app.outgoing = []
+        edit_held(mut scene, mut app, "Closed")
+        dispatch(mut app, .Navigate { route: .Home, change: .Push })
+        reconcile(mut app)
+        after_ms(mut app, 300_001)
+        assert complete(mut app, stop, .Committed(11))
+        show_queue(mut app, local)?
+        paint(mut scene, mut app)
+        assert app.operations.edit.is_none() && app.queue_area.value().is_empty()
+    }
+}

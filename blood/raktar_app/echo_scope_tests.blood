@@ -1,0 +1,96 @@
+namespace raktar_app
+
+priv fn pending_send(mut scene: ui.Scene<Message>, mut app: Desktop, store: raktar_device.DeviceStore, text: str)
+    -> Job needs { FixtureHost } fails { raktar_device.DeviceError } {
+    type_message(mut scene, mut app, text)
+    input(mut scene, mut app, .Key { key: .Enter })
+    assert app.outgoing.len() == 1
+    let write = app.outgoing[0].clone()
+    app.outgoing = []
+    let .Persist(change) = write.intent else { fail .InvalidRecord }
+    assert change is .SavePendingText { composer, .. } && composer.text == text
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: false }
+    defer close_pool(move pool)
+    save_device(mut pool, write.environment, change)?
+    assert complete(mut app, write.key, .Done)
+    assert app.outgoing.len() == 1
+    let sent = app.outgoing[0].clone()
+    app.outgoing = []
+    assert sent.intent is .Dispatch(cmd) && cmd.body is .SendMessage { message_id, thread_id, .. } &&
+        store.load_drafts(sent.environment).send_text(thread_id, message_id) == .Some(text.clone())
+    paint(mut scene, mut app)
+    assert app.editor.early() is .Some(row) && row.text == text && app.editor.text().is_empty()
+    sent
+}
+
+priv fn second_conversation(mut app: Desktop, remote: raktar_view.Catalog, away: bool) -> raktar_view.ThreadKey {
+    if away {
+        let profile = app.profiles[0].clone()
+        profile.environment_id = "away"
+        app.profiles.push(move profile)
+        display_thread(mut app, remote)
+        return thread_key("away")
+    }
+    let next = app.page.catalogs[0].threads[0].clone()
+    next.record.thread_id = "second"
+    app.page.catalogs[0].threads.push(move next)
+    let key = raktar_view.ThreadKey { environment_id: "local", thread_id: "second" }
+    dispatch(mut app, .Navigate { route: key.route(), change: .Push })
+    app.thread = .Some(.{
+        timeline: .{ key: key.clone(), now: app.now }, machine: app.page.catalogs[0].environment.clone(), title: "Second",
+    })
+    reconcile(mut app)
+    key
+}
+
+priv fn check_late_send(store: raktar_device.DeviceStore, away: bool, newer: bool)
+    needs { FixtureHost, raktar_shell.ShellHost } fails { std.json.Bad, raktar_device.DeviceError, raktar_shell.ShellError } {
+    let app = fixture()
+    enable_sending(mut app)?
+    let remote = panel_machine(mut app)?
+    let scene = test_scene(1420.0, 900.0)
+    defer scene.close()
+    let first = pending_send(mut scene, mut app, store, "First")?
+    let key = second_conversation(mut app, remote, away)
+    let second = pending_send(mut scene, mut app, store, "Begin")?
+    assert first.command_id != second.command_id && optimistic(app)
+    if newer { type_message(mut scene, mut app, "Later") }
+    assert complete(mut app, first.key, .Committed(11))
+    paint(mut scene, mut app)
+    assert selected_thread(app) == .Some(key.clone()) && optimistic(app)
+    assert app.editor.early() is .Some(row) && row.key == key && row.text == "Begin"
+    assert complete(mut app, second.key, .TimedOut)
+    tick_editor(mut app)
+    paint(mut scene, mut app)
+    let expected = if newer { "Later" } else { "Begin" }
+    assert app.editor.text() == expected && app.editor.early().is_none()
+    assert !optimistic(app) && app.echo.is_none()
+    assert app.settings.notices().any({ item => item.copy == .UnsentText("Begin") }) == newer
+    let bridge = start_bridge(store)?
+    assert flush_device(move bridge, mut app)
+    let disk = store.load_drafts(key.environment_id)
+    assert disk.composer_text(key.thread_id) == .Some(expected.clone())
+    assert store.load_drafts("local").composer_text("t").is_none()
+    assert !disk.unsent.any({ item => item.text == "First" })
+    assert disk.unsent.any({ item => item.message_id.is_some() && item.text == "Begin" }) == newer
+}
+
+test "a reply to another thread cannot leave a failed message in the current timeline" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        for newer in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-thread-echo")?
+            defer home.close_quiet()
+            check_late_send(.{ directory: home.path().clone() }, false, newer)?
+        }
+    }
+}
+
+test "identical thread names in two environments cannot transfer a message echo" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        for newer in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-environment-echo")?
+            defer home.close_quiet()
+            check_late_send(.{ directory: home.path().clone() }, true, newer)?
+        }
+    }
+}

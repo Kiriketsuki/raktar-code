@@ -1,0 +1,204 @@
+namespace raktar_app
+
+priv fn held_runs(mut src: raktar_ui_timeline.TimelineSource) fails { std.json.Bad } {
+    src.timeline.runs = [std.json.decode(RUNNING)?, std.json.decode(QUEUED)?]
+    src.timeline.runs[1].on_hold = true
+}
+
+priv fn show_queue(mut app: Desktop, catalog: raktar_view.Catalog) fails { std.json.Bad } {
+    let key = thread_key(catalog.environment.environment_id)
+    dispatch(mut app, .Navigate { route: key.route(), change: .Push })
+    let src = raktar_ui_timeline.TimelineSource {
+        timeline: .{ key, now: app.now }, machine: catalog.environment.clone(), title: "Repair gate",
+    }
+    held_runs(mut src)?
+    app.thread = .Some(move src)
+    reconcile(mut app)
+    assert current_screen(app) is .Thread && app.operations.rows.len() == 1
+}
+
+priv fn queue_control(app: Desktop, name: str) -> ui.Id {
+    operation_areas(app).tail.child(app.operations.rows[0].key()).child("actions").child(name)
+}
+
+priv fn queue_click(mut scene: ui.Scene<Message>, mut app: Desktop, name: str) needs { raktar_ui_access.Crypto } {
+    paint(mut scene, mut app)
+    let id = queue_control(app, name)
+    assert scene.control(id).is_some()
+    input(mut scene, mut app, .Activate { id })
+}
+
+priv fn edit_held(mut scene: ui.Scene<Message>, mut app: Desktop, text: str) needs { raktar_ui_access.Crypto } {
+    queue_click(mut scene, mut app, "edit")
+    assert app.operations.edit.is_some() && app.queue_area.value() == "Next step"
+    let id = editor_id(app)
+    input(mut scene, mut app, .Focus { id })
+    input(mut scene, mut app, .Key { key: .Char { ch: 'a' }, mods: .{ cmd: true } })
+    input(mut scene, mut app, .Commit { text: text.clone() })
+    assert app.queue_area.value() == text && app.outgoing.is_empty()
+}
+
+priv fn copy_held(mut scene: ui.Scene<Message>, mut app: Desktop, text: str) needs { raktar_ui_access.Crypto } {
+    let id = editor_id(app)
+    input(mut scene, mut app, .Focus { id })
+    input(mut scene, mut app, .Key { key: .Char { ch: 'a' }, mods: .{ cmd: true } })
+    input(mut scene, mut app, .Key { key: .Char { ch: 'c' }, mods: .{ cmd: true } })
+    assert app.clipboard.any({ item => item is .Queue { action: .Copy(value), .. } && value == text })
+}
+
+priv fn queue_after_rejoin(mut scene: ui.Scene<Message>, mut app: Desktop, remote: raktar_view.Catalog, running: bool)
+    needs { raktar_ui_access.Crypto } fails { std.json.Bad } {
+    if running { show_queue(mut app, remote)? } else { display_thread(mut app, remote) }
+    paint(mut scene, mut app)
+    assert app.operations.edit.is_none() && app.queue_area.value().is_empty()
+    assert app.editor.text().is_empty() && app.queue_id == 0
+    assert !app.clipboard.any({ item => item is .Queue { action: .Copy("AB"), .. } })
+    if running {
+        assert scene.control(queue_control(app, "edit")).is_some()
+        queue_click(mut scene, mut app, "edit")
+        assert app.queue_area.value() == "Next step"
+        copy_held(mut scene, mut app, "Next step")
+        queue_click(mut scene, mut app, "cancel")
+    }
+}
+
+priv fn forget_held(store: raktar_device.DeviceStore, selected: bool, running: bool)
+    needs { WorkerHost, raktar_shell.ShellHost, raktar_device.WorkerStorage, raktar_device.SecureBackend }
+    fails { raktar_device.DeviceError, std.json.Bad, raktar_shell.ShellError } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true,
+        secure: true, entries_loaded: true }
+    defer close_pool(move pool)
+    let app = fixture()
+    let remote = panel_machine(mut app)?
+    let local = app.page.catalogs[0].clone()
+    let _ = save_machine_data(mut pool, mut app)?
+    let scene = test_scene(1680.0, 960.0)
+    defer scene.close()
+    show_queue(mut app, local)?
+    edit_held(mut scene, mut app, "Local edit")
+    show_queue(mut app, remote)?
+    edit_held(mut scene, mut app, "AB")
+    copy_held(mut scene, mut app, "AB")
+    if !selected { show_queue(mut app, local)? }
+    forget_machine(mut scene, mut app, mut pool)
+    if selected { show_queue(mut app, local)? }
+    paint(mut scene, mut app)
+    assert app.operations.edit.is_some() && app.queue_area.value() == "Local edit"
+    copy_held(mut scene, mut app, "Local edit")
+    rejoin_machine(mut pool, mut app, remote)?
+    queue_after_rejoin(mut scene, mut app, remote, running)?
+    let bridge = start_bridge(store)?
+    assert flush_device(move bridge, mut app)
+    assert store.load_drafts("away").unsent.is_empty() && store.load_drafts("away").drafts.is_empty()
+    assert store.load_drafts("local").composer_text("t") == .Some("Keep")
+}
+
+test "removing the selected environment keeps the closed local edit and its copy action" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("desktop-held-selected")?
+        defer home.close_quiet()
+        forget_held(.{ directory: home.path().clone() }, true, true)?
+    }
+}
+
+test "a closed edit cannot return to a held message after the remote environment is removed" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("desktop-held-closed")?
+        defer home.close_quiet()
+        forget_held(.{ directory: home.path().clone() }, false, true)?
+    }
+}
+
+test "a vanished run cannot restore a removed queue edit to the composer or disk" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("desktop-held-vanished")?
+        defer home.close_quiet()
+        forget_held(.{ directory: home.path().clone() }, false, false)?
+    }
+}
+
+priv fn update_held(mut scene: ui.Scene<Message>, mut app: Desktop) -> Job needs { raktar_ui_access.Crypto } {
+    let id = operation_areas(app).main.child(app.operations.main_key())
+    assert app.operations.main_action() == .Update && scene.control(id).is_some()
+    input(mut scene, mut app, .Activate { id })
+    assert app.outgoing.len() == 1
+    let job = app.outgoing[0].clone()
+    assert job.owner is .Operation { .. } && job.intent is .Dispatch(command) &&
+        command.body is .EditQueuedMessage { thread_id: "t", run_id: "later", .. }
+    app.outgoing = []
+    job
+}
+
+priv fn late_edit(store: raktar_device.DeviceStore, selected: bool)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend }
+    fails { raktar_device.DeviceError, std.json.Bad } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true,
+        secure: true, entries_loaded: true }
+    defer close_pool(move pool)
+    let app = fixture()
+    let remote = panel_machine(mut app)?
+    let local = app.page.catalogs[0].clone()
+    let _ = save_machine_data(mut pool, mut app)?
+    let scene = test_scene(1680.0, 960.0)
+    defer scene.close()
+    show_queue(mut app, remote)?
+    edit_held(mut scene, mut app, "AB")
+    let old = update_held(mut scene, mut app)
+    if !selected { show_queue(mut app, local)? }
+    forget_machine(mut scene, mut app, mut pool)
+    rejoin_machine(mut pool, mut app, remote)?
+    show_queue(mut app, remote)?
+    assert app.operations.edit.is_none()
+    edit_held(mut scene, mut app, "New")
+    let fresh = update_held(mut scene, mut app)
+    assert fresh.key != old.key
+    assert !complete(mut app, old.key, .Failed("Late reply"))
+    assert app.operations.edit is .Some(edit) && edit.sending && edit.text == "New"
+    assert complete(mut app, fresh.key, .Committed(11))
+    assert app.operations.edit.is_none() && app.editor.text().is_empty()
+    assert !app.settings.notices().any({ row => row.message.contains("Late reply") })
+}
+
+test "a late queue reply cannot change the new edit for the same environment and thread" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        for selected in [true, false] {
+            let home = std.test.TempDir.with_prefix("desktop-held-pending")?
+            defer home.close_quiet()
+            late_edit(.{ directory: home.path().clone() }, selected)?
+        }
+    }
+}
+
+test "removing a remote with an unresolved shutdown leaves the rejoined run available" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("desktop-retired-stop")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true,
+            secure: true, entries_loaded: true }
+        defer close_pool(move pool)
+        let app = fixture()
+        let remote = panel_machine(mut app)?
+        let local = app.page.catalogs[0].clone()
+        let entry = saved_machine("previous")
+        let _ = store.load_environments()?.put_entry(entry)?
+        assert add_remote(mut pool, entry) == .Some(true)
+        let scene = test_scene(1680.0, 960.0)
+        defer scene.close()
+        show_queue(mut app, remote)?
+        press_stop(mut scene, mut app)
+        let stop = app.outgoing[0].key
+        app.outgoing = []
+        assert complete(mut app, stop, .Committed(10))
+        press_emergency(mut scene, mut app)
+        let old = app.outgoing[0].key
+        app.outgoing = []
+        show_queue(mut app, local)?
+        forget_machine(mut scene, mut app, mut pool)
+        rejoin_machine(mut pool, mut app, remote)?
+        show_queue(mut app, remote)?
+        assert app.operations.can_stop() && app.operations.line.is_none()
+        assert !complete(mut app, old, .Failed("Late shutdown"))
+        assert app.operations.can_stop() && app.settings.notices().is_empty()
+    }
+}

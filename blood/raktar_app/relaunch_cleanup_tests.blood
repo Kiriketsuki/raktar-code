@@ -1,0 +1,78 @@
+namespace raktar_app
+
+priv fn remote_home(store: raktar_device.DeviceStore, copy: bool) -> TestDesk needs { FixtureHost }
+    fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    store.save_unsent(.{ environment_id: "west", thread_id: "t", message_id: .None, text: "Keep" })?
+    if copy {
+        store.save_unsent(.{ environment_id: "east", thread_id: "t", message_id: .Some("pending"), text: "AB" })?
+    }
+    store.save_unsent(.{ environment_id: "east", thread_id: "t", message_id: .None, text: "Later" })?
+    let desk = connected_remote_thread(store)?
+    let scene = test_scene(1420.0, 900.0)
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    assert desk.app.editor.text() == "Later" && desk.app.unsent.is_empty()
+    assert desk.app.settings.notices().any({ row => row.copy == .UnsentText("AB") }) == copy
+    dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    let now = desk_time(desk)
+    desk.peer.left_thread(now)?
+    settle_home(mut desk)?
+    assert store.load_drafts("east").unsent.len() == if copy { 2 } else { 1 }
+    desk.peer.pause_catalog(now)?
+    after_ms(mut desk.app, 1_000)
+    let later = desk_time(desk)
+    desk.peer.retry_catalog(later)?
+    desk
+}
+
+priv fn relaunch_on_removal(store: raktar_device.DeviceStore, copy: bool, marked: bool, retry: Option<bool>)
+    needs { FixtureHost, raktar_shell.ShellHost }
+    fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad, raktar_shell.ShellError } {
+    let desk = remote_home(store, copy)?
+    let now = desk_time(desk)
+    let removal = r#"{"cursor":4,"change":{"type":"thread-removed","location":"active","id":"t"}}"#
+    desk.peer.replay_catalog(removal, now)?
+    if marked { desk.peer.finish_replay(4, now)? }
+    if retry is .Some(socket_full) { desk.peer.pause_catalog(now, socket_full)? }
+    // The exposure change and the remote update share the final worker delivery.
+    traffic_turn(mut desk, .Some(.{ event: .Relaunch }))?
+    assert desk.app.closing && desk.app.restart && restart_arguments(desk.app.restart).is_some()
+    assert desk.app.settings.notices().any({ row => row.copy == .UnsentText("AB") }) == (copy && !marked)
+    let bridge = start_bridge(store)?
+    assert flush_device(move bridge, mut desk.app)
+    check_saved_restart(store, marked, copy)?
+}
+
+test "exposure relaunch clears both remote texts when the last batch confirms a deletion" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        let retries: Vec<Option<bool>> = [.None, .Some(true), .Some(false)]
+        for retry in retries {
+            let home = std.test.TempDir.with_prefix("desktop-relaunch-copy")?
+            defer home.close_quiet()
+            relaunch_on_removal(.{ directory: home.path().clone() }, true, true, retry)?
+        }
+    }
+}
+
+test "a remote deletion in the relaunch batch clears a plain edit before a capped restart" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        let retries: Vec<Option<bool>> = [.None, .Some(false), .Some(true)]
+        for retry in retries {
+            let home = std.test.TempDir.with_prefix("desktop-relaunch-edit")?
+            defer home.close_quiet()
+            relaunch_on_removal(.{ directory: home.path().clone() }, false, true, retry)?
+        }
+    }
+}
+
+test "exposure relaunch retains remote edits and pending copies when the marker never arrives" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        for copy in [true, false] {
+            let home = std.test.TempDir.with_prefix("desktop-relaunch-unmarked")?
+            defer home.close_quiet()
+            relaunch_on_removal(.{ directory: home.path().clone() }, copy, false, .Some(true))?
+        }
+    }
+}

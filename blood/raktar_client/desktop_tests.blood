@@ -754,3 +754,42 @@ pub fn DesktopFixture.left_thread(mut peer: DesktopFixture, now: Time)
     let frame = raktar_wire.decode_client_frame(text) ?? fail Failure.InvalidRequest
     assert frame.kind == .Unsubscribe && frame.name == "thread"
 }
+
+pub fn DesktopFixture.retry_catalog(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = next_subscription(mut peer, "catalog", now)?
+    let status = peer.client.streams.status(.Catalog)
+    assert status.id == .Some(id) && status.phase == .WaitingForMarker
+}
+
+pub fn DesktopFixture.read_only(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    request_own(mut peer.client, now)?
+    let job = http_job(mut peer.client, now)?
+    assert job.name == "own-session-read"
+    reply(mut peer.client, job, OWN.replace(r#","state-operate""#, ""), now)?
+    assert peer.client.session is .Some(session) && !raktar_wire.has_scope(session.scopes, .StateOperate)
+}
+
+pub fn DesktopFixture.operation(mut peer: DesktopFixture, name: str, now: Time, releasing: Option<bool> = .None)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    let cmd = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    assert job.name == name && frame.name == name && frame.id == .Some(cmd.command_id.clone())
+    if cmd.body is .RemoveQueuedMessage { .. } | .EditQueuedMessage { .. } {
+        let error = raktar_wire.ErrorPayload {
+            tag: .ScopeDenied, message: "Denied", details: .{ required_scope: .Some(.StateOperate) },
+        }
+        let data = response(name, error.encode(), job.command_id, true) ?? fail Failure.InvalidReply
+        respond(mut peer.client, job.id, 403, data, now)
+        return
+    }
+    if releasing is .Some(wait) {
+        assert cmd.body is .EmergencyStop { thread_id: "t", run_id: .Some("run") }
+        let result = std.json.encode(raktar_messages.CommandReply.EmergencyStop {
+            outcome: if wait { .Releasing } else { .Released }, shared_thread_ids: [],
+        })
+        reply(mut peer.client, job, "{\"cursor\":11,\"repeated\":false,\"result\":$result}", now)?
+    } else { reply(mut peer.client, job, r#"{"cursor":10}"#, now)? }
+}

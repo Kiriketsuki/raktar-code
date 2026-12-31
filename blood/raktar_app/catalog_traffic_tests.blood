@@ -11,25 +11,29 @@ priv linear struct TrafficTask {
     pulse: Pulse,
     now: raktar_client.Time,
     wall: i64,
+    server: Option<ServerFrame>,
     reply: raktar_shell.Delivery<Batch>,
 }
 
 priv fn deliver_traffic(move task: TrafficTask) -> TrafficState {
-    let TrafficTask { state, pulse, now, wall, reply } = move task
-    let batch = Batch { ready: true }
+    let TrafficTask { state, pulse, now, wall, server, reply } = move task
+    let batch = Batch { ready: true, server }
     step_link(mut state.link, mut state.client, pulse, mut batch, now, wall)
     assert reply.post(move batch)
     state
 }
 
-priv fn traffic_turn(mut desk: TestDesk) needs { std.sys.Threads } fails { raktar_shell.ShellError } {
+priv fn traffic_turn(mut desk: TestDesk, server: Option<ServerFrame> = .None)
+    needs { std.sys.Threads } fails { raktar_shell.ShellError } {
     let inbox = raktar_shell.new_inbox<Batch>(MAILBOX)?
     defer inbox.close()
     let key = raktar_shell.EventKey { environment: 0, generation: desk.app.connection, request: 1 }
     let pulse = work_pulse(mut desk.app)
     assert pulse.jobs.is_empty()
     let state = TrafficState { link: desk.link.clone(), client: desk.peer.client.clone() }
-    let task = TrafficTask { state, pulse, now: desk_time(desk), wall: desk.app.now, reply: inbox.reserve(key)? }
+    let task = TrafficTask {
+        state, pulse, now: desk_time(desk), wall: desk.app.now, server: server.clone(), reply: inbox.reserve(key)?,
+    }
     let result = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, deliver_traffic) {
         .Ok(worker) => worker.join(),
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {

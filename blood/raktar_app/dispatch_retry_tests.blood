@@ -1,11 +1,12 @@
 namespace raktar_app
 
-priv fn renewing_desk(store: raktar_device.DeviceStore) -> TestDesk needs { FixtureHost }
-    fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad, raktar_shell.ShellError } {
+priv fn connected_remote_thread(store: raktar_device.DeviceStore) -> TestDesk needs { FixtureHost }
+    fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
     let desk = TestDesk {
         app: fixture(), peer: raktar_client.renewal_fixture(store)?, store: store.clone(),
         link: Link { id: "east", local: false, watch_catalog: true },
     }
+    load_book(mut desk.app, store.load_drafts("east"))
     turn(mut desk)
     let rows = raktar_client.Catalog {
         cursor: .{ sequence: 3 }, projects: [std.json.decode(TEST_PROJECT)?],
@@ -19,6 +20,14 @@ priv fn renewing_desk(store: raktar_device.DeviceStore) -> TestDesk needs { Fixt
     turn(mut desk)
     desk.peer.thread(wire_page("")?, now)?
     turn(mut desk)
+    assert desk.app.thread is .Some(src) && !src.machine.local && src.available
+    desk
+}
+
+priv fn renewing_desk(store: raktar_device.DeviceStore) -> TestDesk needs { FixtureHost }
+    fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad, raktar_shell.ShellError } {
+    let desk = connected_remote_thread(store)?
+    let now = desk_time(desk)
     let scene = test_scene(1440.0, 950.0)
     defer scene.close()
     choose_ask(mut scene, mut desk)

@@ -1,5 +1,6 @@
 namespace raktar_app
 
+priv bundle ActionFixture = { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker }
 priv bundle ActionHost = { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend }
 
 @derive(Copy, Eq)
@@ -105,7 +106,8 @@ priv fn check_cycle(mut desk: LiveDesk, socket: u64, before: FeedMark, page: boo
         let after = if page { mark.page } else { mark.catalog }
         if replace && after.generation == before.generation { continue }
         assert after.cursor >= before.cursor
-        assert if replace { after.generation > before.generation } else { after.generation == before.generation }
+        if replace { assert after.generation > before.generation }
+        else { assert after.generation == before.generation }
         return
     }
     assert false
@@ -133,32 +135,30 @@ priv fn desktop_action(mut desk: LiveDesk, mode: ActionCase, root: str, peer: st
     }
 }
 
-priv fn run_action(mode: ActionCase)
+priv fn run_action(mode: ActionCase) needs { raktar_shell.ShellHost, ActionHost }
     fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
-    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
-        let home = std.test.TempDir.with_prefix("action-home")?
-        defer home.close_quiet()
-        let project = std.test.TempDir.with_prefix("action-project")?
-        defer project.close_quiet()
-        let guest = std.test.TempDir.with_prefix("action-guest")?
-        defer guest.close_quiet()
-        let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
-        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
-        defer finish_test_log(move log)
-        let command = raktar_shell.server_command(.Development { output: "" })?
-        let server = raktar_shell.local_server(.{ home: home.path().clone(), command })?
-        defer server.dispose()?
-        assert server.launch(mut log.writer)? is .Launched
-        let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
-        while server.state.phase != .Running && std.sys.Clock.now() < deadline {
-            let event = server.advance(mut log.writer)?
-            if event is .Ready { .. } { break }
-            assert !(event is .Ended { .. } | .Stopped | .Incompatible | .Owned)
-        }
-        let session = server.session()? ?? fail std.NotFound {}
-        let desk = connect_live(home.path(), session, "host")
-        defer release_live(move desk)
-        desktop_action(mut desk, mode, project.path(), peer, guest.path(), session.port)?
-        assert server.shutdown(mut log.writer)? is .Stopped
+    let home = std.test.TempDir.with_prefix("action-home")?
+    defer home.close_quiet()
+    let project = std.test.TempDir.with_prefix("action-project")?
+    defer project.close_quiet()
+    let guest = std.test.TempDir.with_prefix("action-guest")?
+    defer guest.close_quiet()
+    let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let command = raktar_shell.server_command(.Development { output: "" })?
+    let server = raktar_shell.local_server(.{ home: home.path().clone(), command })?
+    defer server.dispose()?
+    assert server.launch(mut log.writer)? is .Launched
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while server.state.phase != .Running && std.sys.Clock.now() < deadline {
+        let event = server.advance(mut log.writer)?
+        if event is .Ready { .. } { break }
+        assert !(event is .Ended { .. } | .Stopped | .Incompatible | .Owned)
     }
+    let session = server.session()? ?? fail std.NotFound {}
+    let desk = connect_live(home.path(), session, "host")
+    defer release_live(move desk)
+    desktop_action(mut desk, mode, project.path(), peer, guest.path(), session.port)?
+    assert server.shutdown(mut log.writer)? is .Stopped
 }

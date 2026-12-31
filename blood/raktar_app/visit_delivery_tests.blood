@@ -9,7 +9,8 @@ priv fn quick_return(mut desk: LiveDesk, mut scene: ui.Scene<Message>) needs { A
     choose_row(mut scene, mut desk.app, "later")
     choose_row(mut scene, mut desk.app, "early")
     assert desk.pool.peers[0].link.thread == "early"
-    live_step(mut desk)
+    let deadline = std.sys.Clock.now() + REFRESH_NS
+    while std.sys.Clock.now() < deadline && !thread_ready(desk.app, "early") { live_step(mut desk) }
     assert desk.pool.peers[0].link.previous == before
     assert action_socket(mut desk) == socket
     check_action_page(mut scene, mut desk.app, "early")
@@ -94,20 +95,20 @@ priv fn visit_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: Act
 
 @timeout(secs: 100)
 test "clicking an idle thread again before the worker sees the intervening click restores its full conversation" {
-    run_action(.QuickReturn)?
+    provide { ActionFixture } { run_action(.QuickReturn)? }
 }
 
 @timeout(secs: 100)
 test "a refused visit retries when the same thread cursor resumes on a new socket" {
-    run_action(.ResumeVisit)?
+    provide { ActionFixture } { run_action(.ResumeVisit)? }
 }
 
 @timeout(secs: 100)
 test "a fresh thread snapshot on the same socket keeps the refused visit paused" {
-    run_action(.ReplaceVisit)?
+    provide { ActionFixture } { run_action(.ReplaceVisit)? }
 }
 
 @timeout(secs: 100)
 test "a deliberate reopen can record a refused visit on the same socket" {
-    run_action(.ReopenVisit)?
+    provide { ActionFixture } { run_action(.ReopenVisit)? }
 }

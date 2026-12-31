@@ -110,30 +110,30 @@ priv fn delete_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: Ac
 
 @timeout(secs: 100)
 test "a confirmed sidebar delete opens the most recent conversation when both streams and the reply arrive together" {
-    run_action(.Together)?
+    provide { ActionFixture } { run_action(.Together)? }
 }
 
 @timeout(secs: 100)
 test "a confirmed sidebar delete still opens the most recent conversation after both streams arrive first" {
-    run_action(.StreamFirst)?
+    provide { ActionFixture } { run_action(.StreamFirst)? }
 }
 
 @timeout(secs: 100)
 test "a confirmed sidebar delete keeps the replacement conversation when the reply arrives first" {
-    run_action(.ReplyFirst)?
+    provide { ActionFixture } { run_action(.ReplyFirst)? }
 }
 
 @timeout(secs: 100)
 test "a later sidebar choice wins while the confirmed delete is in flight" {
-    run_action(.NavigateAway)?
+    provide { ActionFixture } { run_action(.NavigateAway)? }
 }
 
 @timeout(secs: 100)
 test "another desktop returns home when the first desktop deletes its open thread" {
-    run_action(.RemoteDelete)?
+    provide { ActionFixture } { run_action(.RemoteDelete)? }
 }
 
 @timeout(secs: 100)
 test "deleting the last conversation from its sidebar menu returns home" {
-    run_action(.LastDelete)?
+    provide { ActionFixture } { run_action(.LastDelete)? }
 }

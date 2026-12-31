@@ -1,0 +1,144 @@
+namespace raktar_app
+
+test "a loopback fallback shows the running mode and accepts Network again" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        let control = Control { network: true, serial: 1 }
+        let link = Link { id: "local", local: true }
+        let frame = server_frame(mut control, mut link, .{
+            event: .Ready { version: 1 }, progress: .{}, notice: .None,
+            binding: .{ saved: .Network, running: .Loopback, host: "127.0.0.1" },
+            port: 28173, session: .None, addresses: [],
+        })
+        let generation = app.connection
+        apply_batch(mut app, Batch { server: .Some(frame) }, generation)
+        assert control.ready && !control.discover
+        assert app.access_data.host && app.access_data.exposure.running == .Some(.Loopback)
+        request_network(mut scene, mut app)
+        receive_commands(mut control, make_pulse(app))
+        assert next_request(mut control, mut link) is .Select { mode: .Network, request: .LocalConfirmed }
+    }
+}
+
+test "Network mode shows checked origins and can return to loopback" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        let control = Control { network: true, ready: true, serial: 1, request: .Discover }
+        let link = Link { id: "local", local: true }
+        apply_server(mut app, ServerFrame { network: true, running: .Some(.Network) })
+        let frame = server_frame(mut control, mut link, .{
+            event: .None, progress: .{}, notice: .None, port: 28173, session: .None,
+            binding: .{ saved: .Network, running: .Network, host: "127.0.0.1" },
+            addresses: [
+                .{ address: "http://192.168.0.2:28173", class: .LocalNetwork },
+                .{ address: "http://name@192.168.0.2:28173", class: .LocalNetwork },
+            ],
+        })
+        apply_server(mut app, frame)
+        assert app.access_data.exposure.addresses.len() == 1
+        open_access_page(mut scene, mut app, .Access)
+        let toggle = app.access.id(access_root(), .Exposure)
+        input(mut scene, mut app, .Activate { id: toggle })
+        let submit = app.access.id(access_root(), .Submit)
+        input(mut scene, mut app, .Activate { id: submit })
+        receive_commands(mut control, make_pulse(app))
+        assert next_request(mut control, mut link) is .Select { mode: .Loopback, request: .LocalConfirmed }
+    }
+}
+
+priv fn test_policy(option: Option<str>) -> raktar_shell.ServerConfig {
+    let config = raktar_shell.ServerConfig { home: "/app", command: .{ program: "server", working_folder: "/app" } }
+    choose_policy(mut config, option)
+    config
+}
+
+priv fn request_network(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    open_access_page(mut scene, mut app, .Access)
+    let toggle = app.access.id(access_root(), .Exposure)
+    assert scene.control(toggle).is_some()
+    input(mut scene, mut app, .Activate { id: toggle })
+    assert app.access.modal() && app.exposure.is_none()
+    let confirm = app.access.id(access_root(), .Submit)
+    input(mut scene, mut app, .Activate { id: confirm })
+    assert app.exposure is .Some(change) && change.mode == .Network
+}
+
+test "the default slice stays on loopback and has no unusable Network switch" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene()
+        defer scene.close()
+        assert test_policy(.None).policy is .Slice1
+        assert test_policy(.Some("--other")).policy is .Slice1
+        apply_server(mut app, ServerFrame { running: .Some(.Loopback) })
+        open_access_page(mut scene, mut app, .Access)
+        assert !app.access_data.host && app.access_data.exposure.running == .Some(.Loopback)
+        assert scene.control(app.access.id(access_root(), .Exposure)).is_none()
+        assert restart_arguments(app.restart).is_none()
+    }
+}
+
+test "a confirmed mode change saves first and relaunches only after the server stops" {
+    provide { raktar_ui_access.Crypto, std.sys.MemFs } {
+        let config = test_policy(.Some("--slice-2"))
+        assert config.policy is .Slice2
+        let store = raktar_device.DeviceStore { directory: config.home.clone() }
+        let binding = raktar_shell.load_binding(store, [], false, config.policy)?
+        let app = fixture()
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        apply_server(mut app, ServerFrame { network: true, running: .Some(.Loopback) })
+        request_network(mut scene, mut app)
+        let control = Control { network: true, ready: true, serial: 1 }
+        let link = Link { id: "local", local: true }
+        let pulse = make_pulse(app)
+        app.exposure = .None
+        receive_commands(mut control, pulse)
+        let request = next_request(mut control, mut link)
+        let .Select { mode, request: consent } = request else {
+            assert false
+            return
+        }
+        assert mode is .Network && consent == .LocalConfirmed
+        assert raktar_shell.change_exposure(store, binding, mode, 28173,
+            [.{ name: "eth0", ipv4: [.{ address: "192.168.0.2" }] }], consent, config.policy)?
+        assert store.load_exposure()? is .Network
+        control.request = request
+        let frame = server_frame(mut control, mut link, .{
+            event: .SendStop, progress: .{}, notice: .None, binding, port: 28173, session: .None, addresses: [],
+        })
+        apply_server(mut app, frame)
+        paint(mut scene, mut app)
+        assert app.access.restarting() && !app.closing && !app.restart
+        assert next_request(mut control, mut link) is .Advance
+        apply_server(mut app, ServerFrame { event: .Relaunch })
+        assert app.closing && app.restart
+        assert restart_arguments(app.restart) is .Some(args) && args.len() == 1 && args[0] == "--slice-2"
+    }
+}
+
+test "a failed exposure request keeps the current mode and allows another attempt" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        apply_server(mut app, ServerFrame { network: true, running: .Some(.Loopback) })
+        request_network(mut scene, mut app)
+        let control = Control { network: true, ready: true, serial: 1 }
+        receive_commands(mut control, make_pulse(app))
+        let link = Link { id: "local", local: true }
+        let request = next_request(mut control, mut link)
+        control.request = request
+        app.exposure = .None
+        let frame = server_failure(control, .NoUsableAddress(28173))
+        apply_server(mut app, frame)
+        paint(mut scene, mut app)
+        assert !app.access.restarting() && !app.closing && !app.restart
+        assert app.access_data.exposure.running == .Some(.Loopback)
+        assert app.access.enabled_stops(access_root()).contains(app.access.id(access_root(), .Exposure))
+    }
+}

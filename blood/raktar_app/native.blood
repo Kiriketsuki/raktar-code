@@ -7,7 +7,7 @@ priv const CLICK_DISTANCE: f32 = 4.0
 priv const EVENTS: u64 = 64
 
 priv fn window_loop(mut window: raktar_shell.MainWindow, mut primary: raktar_shell.Primary,
-    mut worker: raktar_shell.ServerWorker, mut bridge: Bridge, mut app: Desktop, mut control: Control)
+    mut bridge: Bridge, mut app: Desktop)
     needs { raktar_shell.ShellHost } fails { raktar_shell.ShellError } {
     let initial = window.placement.normal
     let scene = ui.Scene.open<Message>(SCENE_NODES, initial.width.to_f32(), initial.height.to_f32())
@@ -16,7 +16,6 @@ priv fn window_loop(mut window: raktar_shell.MainWindow, mut primary: raktar_she
     let events = [empty; 64]
     while !app.closing && window.surface.is_open() {
         app.now = wall_ms()
-        poll_server(mut control, mut worker, mut app)?
         receive_work(mut bridge, mut app)
         if app.closing { break }
         if bridge.worker.is_finished() { fail .Transport }

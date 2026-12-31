@@ -21,7 +21,7 @@ test "the worker reports the local connection before the first successful card" 
         defer close_pool(move pool)
         let batch = Batch {}
         assert start_pool(mut pool, mut batch)
-        let pulse = Pulse { login: .None, thread: .None, access: "" }
+        let pulse = Pulse { thread: .None, access: "" }
         process_pulse(mut pool, pulse, mut batch)
         assert !batch.ready
         pool.entries_loaded = true

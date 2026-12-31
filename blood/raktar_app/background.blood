@@ -7,7 +7,8 @@ priv bundle WorkerHost = {
 
 priv fn run_bridge(move task: Background) -> bool needs { WorkerHost, raktar_device.WorkerStorage } {
     provide { raktar_device.SecureBackend.Worker } {
-        drive_clients(move task)
+        let ok = drive_clients(mut task)
+        release_background(move task) && ok
     }
 }
 
@@ -37,22 +38,24 @@ priv fn close_pool(move clients: Clients) {
     stopping.drain_with({ move worker => worker.join() })
 }
 
-priv fn drive_clients(move task: Background) -> bool
+priv fn drive_clients(mut task: Background) -> bool
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     let pool = Clients { store: task.store.clone(), peers: Vec.new(), remotes: task.remotes }
-    defer release_background(move task)
     defer close_pool(move pool)
     let ok = true
     loop {
         let .Ok(turn) = try task.input.recv() else { break }
         let Turn { pulse, reply } = move turn
         let batch = Batch {}
-        if pool.started && pool.remotes && !pool.entries_loaded { load_entries(mut pool, mut batch) }
+        if pool.started && pool.remotes && !pool.entries_loaded && pulse.launched && !pulse.draining {
+            load_entries(mut pool, mut batch)
+        }
         if !pool.started && !start_pool(mut pool, mut batch) {
             batch.errors.push("Could not start the environment client.")
             let _ = reply.post(move batch)
             return false
         }
+        serve(mut task, mut pool.peers[0].link, pulse, mut batch)
         if pulse.folder is .Some(query) { batch.folder = .Some(check_folder(query, task.home)) }
         process_pulse(mut pool, pulse, mut batch)
         if !batch.errors.is_empty() && task.input.is_closed() { ok = false }

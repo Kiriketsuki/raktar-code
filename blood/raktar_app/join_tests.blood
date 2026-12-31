@@ -31,7 +31,7 @@ priv fn stalled_enrollment(mut pool: Clients, card: bool)
     std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
     let events: Vec<std.sys.PollEvent> = []
     let work = enrollment_work(std.sys.Net.local_port(listener)?, card)
-    let pulse = Pulse { login: .None, thread: .None, access: "", jobs: [work] }
+    let pulse = Pulse { thread: .None, access: "", jobs: [work] }
     let batch = Batch {}
     process_pulse(mut pool, pulse, mut batch)
     assert batch.results.is_empty() && pool.joins.len() == 1

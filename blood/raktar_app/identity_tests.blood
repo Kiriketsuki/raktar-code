@@ -16,7 +16,7 @@ test "a new local identity renews the catalog once and retires the old requests"
     let client = raktar_client.Supervisor.local(.{ directory: "fixture" })
     let link = retired_link()
     let batch = Batch {}
-    let pulse = Pulse { login: .None, thread: .Some(thread_key("old")), access: "old" }
+    let pulse = Pulse { thread: .Some(thread_key("old")), access: "old" }
     adopt_identity(mut link, "new", mut batch)
     subscribe(mut link, mut client.streams, pulse, 10)?
     subscribe(mut link, mut client.streams, pulse, 11)?

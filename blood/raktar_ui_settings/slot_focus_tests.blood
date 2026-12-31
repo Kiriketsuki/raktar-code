@@ -2,8 +2,11 @@ namespace raktar_ui_settings
 
 priv fn draw_external(app: Fixture, mut v: ui.View<SettingsEvent>) {
     v.stack("app", ui.Box.fill()) { mut v =>
-        settings(mut v, "settings", app.screen, |move event| move event, |r| .Scroll(r))
-        v.button("external", "Environment actions", .Ignore)
+        settings_with_slot(mut v, "settings", app.screen, |move event| move event, |r| .Scroll(r), .Normal, |mut v| {
+            v.col("host", ui.Box.fill()) { mut v =>
+                v.button("external", "Environment actions", .Ignore)
+            }
+        })
     }
 }
 
@@ -11,11 +14,14 @@ test "the modal includes a rendered external page control only on the active slo
     let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
     defer scene.close()
     let app = fixture(true)
+    app.screen.open(opener(), composer())
     app.screen.modal.page = .Environments
     app.screen.observe([server()])
     let shell = ui.FakeShell {}
     let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_external)
-    let external = ui.key("app").child("external")
+    assert app.screen.slot() == .Some(.Environments)
+    let external = root().child("host").child("external")
+    assert scene.control(external).is_some()
     let absent = ui.key("absent")
     let extra: Vec<ui.Id> = [external, absent]
     let _ = app.screen.focus_input(scene, root(), extra)

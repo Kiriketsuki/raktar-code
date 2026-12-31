@@ -97,17 +97,18 @@ priv struct Desktop {
     last_visit: Option<i64> = .None,
     approval_send: Option<ApprovalSend> = .None,
     waiting_draft: Option<DraftTarget> = .None,
-    login: Option<Login> = .None,
+    launched: bool = false,
+    fatal: Option<raktar_shell.StartupReason> = .None,
     edits: Vec<Edit> = [],
     outgoing: Vec<Job> = [],
     host_jobs: Vec<Job> = [],
     pending: Vec<Job> = [],
     clipboard: Vec<Clipboard> = [],
-    exposure: Option<(u64, raktar_shell.ServerRequest)> = .None,
+    exposure: Option<Selection> = .None,
     saved: raktar_device.PlacementResult = .Missing,
     placement: Option<raktar_device.WindowPlacement> = .None,
     written: Option<raktar_device.WindowPlacement> = .None,
-    refresh_session: bool = false,
+    final_sent: bool = false,
     dirty: bool = true,
 }
 
@@ -135,6 +136,7 @@ priv fn fresh(mut app: Desktop) -> str {
 
 priv fn shell_event(mut app: Desktop, event: raktar_shell.ShellEvent) {
     app.boot.observe(event)
+    if event is .Launched { app.launched = true }
     if event is .Ready { .. } {
         app.started = true
         app.connection += 1
@@ -142,7 +144,6 @@ priv fn shell_event(mut app: Desktop, event: raktar_shell.ShellEvent) {
     }
     if event is .Ended { .. } {
         app.page.input.local_live = false
-        app.login = .Some(.Ended)
     }
     if event is .Stopped | .Relaunch | .Owned | .Incompatible {
         app.closing = true

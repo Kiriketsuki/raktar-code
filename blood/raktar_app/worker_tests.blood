@@ -29,14 +29,20 @@ test "one reconnect requests one new local session until the client connects" {
 test "a busy client keeps a local process exit and a resume until its next turn" {
     let local = Link { id: "local", local: true }
     let remote = Link { id: "remote", local: false }
-    let change = Pulse { login: .Some(.Ended), thread: .None, access: "", resume: true }
-    let idle = Pulse { login: .None, thread: .None, access: "" }
+    let change = Pulse { thread: .None, access: "", resume: true }
+    let idle = Pulse { thread: .None, access: "" }
+    let control = Control {}
+    let _ = server_frame(mut control, mut local, .{
+        event: .Ended { retry_ms: 500, notify: false }, progress: .{}, notice: .None,
+        binding: .{ saved: .Loopback, running: .Loopback, host: "127.0.0.1" }, port: 28173,
+        session: .None, addresses: [],
+    })
     remember_activity(mut local, change)
     remember_activity(mut remote, change)
     remember_activity(mut local, idle)
     remember_activity(mut remote, idle)
-    assert local.login is .Some(.Ended) && local.resume
-    assert remote.login.is_none() && remote.resume
+    assert local.ended && local.resume
+    assert !remote.ended && remote.login.is_none() && remote.resume
 }
 
 test "device preferences survive conversion in both directions" {
@@ -91,23 +97,29 @@ test "the shell and client reach the local catalog without a native window" {
         let log = raktar_shell.start_log(home.path(), APP_VERSION)?
         defer finish_test_log(move log)
         let command = raktar_shell.server_command(.Development { output: "" })?
-        let worker = raktar_shell.supervise(.{ home: home.path().clone(), command }, log.writer)?
-        defer worker.close()?
-        let bridge = start_bridge(store)?
-        defer { assert close_bridge(move bridge) }
+        let config = raktar_shell.ServerConfig { home: home.path().clone(), command }
+        let bridge = start_desktop(store, config, log.writer, false)?
         let app = new_desktop("loopback", wall_ms())
-        let control = Control {}
-        launch_server(mut control, mut worker)?
         let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
         while !app.closing && !app.page.input.local_live && std.sys.Clock.now() < deadline {
-            poll_startup(mut control, mut worker, mut bridge, mut app)?
+            if (try poll_startup(mut bridge, mut app)).is_err() { break }
         }
-        assert app.boot.ready && app.page.input.local_live
+        let ready = app.boot.ready && app.page.input.local_live
+        let last = raktar_device.WindowPlacement { x: 12, y: 19, width: 1100, height: 800, maximized: false }
+        app.placement = .Some(.{ width: 1000, ..last })
+        let submitted = submit_work(mut bridge, mut app)
+        let local = app.access_data.local.environment_id.clone()
+        for i in 0..(RESPONSE_LIMIT * 2) { edit_message(mut app, "Final $i", local) }
+        app.placement = .Some(last)
+        let saved = flush_device(move bridge, mut app)
+        assert submitted && saved && ready
+        assert store.load_placement() == .Saved(last)
+        assert store.load_drafts(local).composer_text("t") == .Some("Final 255")
+        assert !app.access_data.host && app.access_data.exposure.running == .Some(.Loopback)
         assert app.page.catalogs.len() == 1
         assert app.page.catalogs[0].environment.local && app.page.catalogs[0].live
         assert !app.page.catalogs[0].environment.environment_id.is_empty()
         assert app.page.catalogs[0].environment.can_operate()
-        quit_server(mut control, mut worker)?
     }
 }
 

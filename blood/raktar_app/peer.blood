@@ -26,7 +26,9 @@ priv struct Link {
     queued: Vec<Work> = [],
     waiting: Vec<CallTicket> = [],
     refreshing: bool = false,
-    login: Option<Login> = .None,
+    login: Option<raktar_shell.LocalSession> = .None,
+    ended: bool = false,
+    refresh: bool = false,
     resume: bool = false,
 }
 
@@ -56,7 +58,6 @@ priv fn process_peer(mut peer: Peer, store: raktar_device.DeviceStore, pulse: Pu
 
 // A busy keyring on one environment must not block other clients or lose a shell event.
 priv fn remember_activity(mut link: Link, pulse: Pulse) {
-    if link.local && pulse.login.is_some() { link.login = pulse.login.clone() }
     if pulse.resume { link.resume = true }
 }
 
@@ -66,19 +67,17 @@ priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
         client.network_changed()
         link.resume = false
     }
+    if link.ended {
+        client.process_ended()
+        link.ended = false
+    }
     let pending = std.mem.replace(mut link.login, .None)
-    if pending is .Some(login) {
-        match login {
-            .Ended => client.process_ended(),
-            .Ready(session) => {
-                if !session.handoff(|port, value| (try client.ready(port, value)).is_ok()) {
-                    batch.errors.push("The local server did not accept the session.")
-                }
-            },
-        }
+    if pending is .Some(session) && !session.handoff(|port, value| (try client.ready(port, value)).is_ok()) {
+        batch.errors.push("The local server did not accept the session.")
     }
     if client.environment_id() is .Some(id) { adopt_identity(mut link, id, mut batch) }
-    if request_session(mut link, client.state, pending.is_some()) { batch.refresh_session = true }
+    if client.state != .Reconnecting { link.refresh = false }
+    if request_session(mut link, client.state, pending.is_some()) { link.refresh = true }
     if (try subscribe(mut link, mut client.streams, pulse, now.ms)) is .Err(_) {
         batch.errors.push("Could not subscribe to this view.")
     }

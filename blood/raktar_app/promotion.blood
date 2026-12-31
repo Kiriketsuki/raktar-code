@@ -70,6 +70,9 @@ priv fn tick_editor(mut app: Desktop) {
 priv fn delivery_result(mut app: Desktop, job: Job, result: Answer) -> raktar_ui_composer.Reply {
     let send = job.intent is .Dispatch(command) && command.body is .SendMessage { .. }
     let create = job.intent is .Promote { .. }
+    if result is .PermissionChanged && job.owner is .Composer(ticket) {
+        return app.editor.permission_changed(ticket)
+    }
     // The client has already used its retry budget and its per-attempt deadlines.
     if (send || create) && result is .Lost | .TimedOut {
         return .Failed("The server did not confirm the message.")

@@ -17,7 +17,7 @@ pub enum Failure {
     Network, Timeout, Break, NoAnswer, Server, ConnectionLimit,
     NoCredential, Expired, Revoked, Rejected, ClockDifference, MissingScope, Mismatch, Version,
     InvalidRequest, InvalidReply, TooLarge, Storage, Cancelled, NotConnected, Duplicate, WindowFull,
-    InvalidAddress, InvalidCode, LocalEnvironment,
+    InvalidAddress, InvalidCode, LocalEnvironment, PermissionChanged,
 }
 
 pub fn Failure.temporary(reason: Failure) -> bool {

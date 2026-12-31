@@ -79,14 +79,17 @@ test "a conflicting row in the next client pump blocks a message before the work
 test "a conflict after the worker queues the message stops the first HTTP attempt" {
     provide { FixtureHost, std.sys.SystemEnv } {
         for match_last in [false, true] {
-            let home = std.test.TempDir.with_prefix("desktop-queued-before-http")?
-            defer home.close_quiet()
-            let desk = approved_desk(.{ directory: home.path().clone() })?
-            let updates = permission_updates(desk, match_last)?
-            before_http(mut desk, updates)?
-            no_request(mut desk)?
-            traffic_turn(mut desk)?
-            blocked_at_submission(mut desk)?
+            for collect_first in [false, true] {
+                let home = std.test.TempDir.with_prefix("desktop-queued-before-http")?
+                defer home.close_quiet()
+                let desk = approved_desk(.{ directory: home.path().clone() })?
+                let updates = permission_updates(desk, match_last)?
+                before_http(mut desk, updates)?
+                if collect_first { traffic_turn(mut desk)? }
+                no_request(mut desk)?
+                if !collect_first { traffic_turn(mut desk)? }
+                blocked_at_submission(mut desk)?
+            }
         }
     }
 }

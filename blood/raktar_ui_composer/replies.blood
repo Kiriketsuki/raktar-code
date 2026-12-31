@@ -109,6 +109,18 @@ priv fn successful(mut state: Composer, src: ComposerSource, move item: Delivery
     intent(item.pending.remove())
 }
 
+// A rejected send must confirm the original choice again unless the user has made a new choice.
+pub fn Composer.permission_changed(mut state: Composer, ticket: u64) -> Reply {
+    for item in state.deliveries {
+        if item.ticket != ticket || item.phase != .Sent || item.first.is_some() { continue }
+        let i = permission_index(mut state.permissions, item.pending.key, item.server_mode)
+        if state.permissions[i].choice.is_none() { state.permissions[i].choice = .Some(item.mode) }
+        state.permissions[i].evidence = .Uncertain
+        break
+    }
+    .Failed(CHANGED)
+}
+
 priv fn handles(phase: Phase, reply: Reply) -> bool {
     match reply {
         .Saved => phase == .Saving,

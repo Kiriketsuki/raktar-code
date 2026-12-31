@@ -211,6 +211,14 @@ priv fn register_saved(mut state: Composer, book: Book) {
 
 pub fn Composer.text(state: Composer) -> str { state.area.value() }
 
+// A later edit or route change can select another mode while the worker waits.
+pub fn Composer.send_mode(state: Composer, ticket: u64) -> Option<Mode> {
+    for item in state.deliveries {
+        if item.ticket == ticket && item.phase == .Sent && item.first.is_none() { return .Some(item.mode) }
+    }
+    .None
+}
+
 pub fn Composer.event(state: Composer, control: Control) -> ComposerEvent {
     .Activate { revision: state.revision, control: control.clone() }
 }

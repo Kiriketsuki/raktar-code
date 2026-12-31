@@ -7,6 +7,7 @@ priv struct Work {
     environment: str,
     command_id: str,
     intent: raktar_view.ViewIntent,
+    send_mode: Option<raktar_ui_composer.Mode> = .None,
 }
 
 priv struct Pulse {
@@ -110,7 +111,10 @@ priv fn work_pulse(mut app: Desktop) -> Pulse {
     let pulse = make_pulse(app)
     if !app.folder.ready { pulse.folder = app.folder.query.clone() }
     for job in app.outgoing {
-        pulse.jobs.push(Work { key: job.key, environment: job.environment.clone(),
+        let mode: Option<raktar_ui_composer.Mode> = if job.owner is .Composer(ticket) {
+            app.editor.send_mode(ticket)
+        } else { .None }
+        pulse.jobs.push(Work { key: job.key, environment: job.environment.clone(), send_mode: mode,
             command_id: job.command_id.clone(), intent: job.intent.clone() })
     }
     pulse

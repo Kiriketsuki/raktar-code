@@ -39,6 +39,7 @@ priv fn refusal(reason: raktar_client.Failure, access: bool) -> Answer {
     match reason {
         .Break | .Network | .NotConnected | .Cancelled => .Lost,
         .Timeout => .TimedOut,
+        .PermissionChanged => .PermissionChanged,
         .MissingScope => .Failed("This session does not have permission for the action."),
         .Storage => .Failed("Could not save the change on this device."),
         .WindowFull => .Failed("Too many requests. Try again."),
@@ -97,6 +98,18 @@ priv fn queue_call(mut link: Link, store: raktar_device.DeviceStore, work: Work,
     link.queued.push(work.clone())
 }
 
+priv fn submit_call(mut client: raktar_client.Supervisor, call: raktar_client.Call,
+    work: Work, now: raktar_client.Time) -> u64 fails { raktar_client.Failure } {
+    if call is .Command(command) && command.body is .SendMessage { .. } {
+        let .Some(mode) = work.send_mode else { fail .PermissionChanged }
+        return client.submit(call, now, .Some(match mode {
+            .AskFirst => .AskFirst, .AcceptEdits => .AcceptEdits,
+            .RoutineActions => .RoutineActions, .Unrestricted => .Unrestricted,
+        }))?
+    }
+    client.submit(call, now)?
+}
+
 priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut batch: Batch, now: raktar_client.Time) {
     let queued = std.mem.take(mut link.queued)
     for work in queued {
@@ -114,7 +127,7 @@ priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut 
             batch.results.push(.{ key: work.key, result: .Failed("This action is not available.") })
             continue
         }
-        match try client.submit(call, now) {
+        match try submit_call(mut client, call, work, now) {
             .Ok(ticket) => link.waiting.push(.{ ticket, ..request }),
             .Err(reason) => {
                 let result = failed_call(request, reason, .None, .None, link.local)

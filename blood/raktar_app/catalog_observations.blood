@@ -55,6 +55,8 @@ priv fn observe_composer(mut app: Desktop, data: Snapshot, index: u64) {
             let prior = observed_catalog(source, index, rows)
             let current = std.mem.replace(mut source.catalogs[index], move prior)
             observe_changes(mut app, mut source, index, batch.changes)
+            // This batch reached its live marker. A later retry must not defer cleanup until the next connection.
+            reconcile_pending_threads(mut app, source, source.catalogs[index])
             source.catalogs[index] = move current
         } else if data.live {
             observe_changes(mut app, mut source, index, batch.changes)

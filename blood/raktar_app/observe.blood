@@ -118,6 +118,8 @@ priv fn discard_session(mut app: Desktop, id: str) {
     }
     if app.waiting_draft is .Some(target) && target.project.environment_id == id { app.waiting_draft = .None }
     if app.approval_send is .Some(plan) && plan.thread.environment_id == id { app.approval_send = .None }
+    if app.recovery is .Some(read) && read.key.environment_id == id { app.recovery = .None }
+    app.files.remove_environment(id)
     let .Some(key) = selected_thread(app) else { return }
     if key.environment_id != id { return }
     app.awaiting_catalog = .None
@@ -130,7 +132,6 @@ priv fn discard_session(mut app: Desktop, id: str) {
     app.timeline = raktar_ui_timeline.Timeline.new()
     app.approvals = raktar_ui_requests.Requests.new()
     app.operations = raktar_ui_operations.Operations.new()
-    app.files = raktar_ui_files.WorkPanel.new()
     app.queue_area = raktar_ui_base.TextArea.new("")
     app.queue_id = 0
 }

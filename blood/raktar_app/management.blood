@@ -59,7 +59,7 @@ priv fn join_environment(mut pool: Clients, identity: str, origin: str, code: st
         operating_system: if std.os.target() is .Windows { "Windows" } else { "Linux" },
         add_to: if kind == .AddRoute { .Some(identity.clone()) } else { .None },
     }
-    match try raktar_client.join_environment(pool.store, request) {
+    match try raktar_client.join_environment(pool.store, request, .Some(identity.clone())) {
         .Err(error) => refusal(error.reason, true),
         .Ok(entry) => {
             if !add_remote(mut pool, entry) { return .AccessError(.Save) }

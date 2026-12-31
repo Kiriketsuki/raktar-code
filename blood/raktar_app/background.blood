@@ -114,17 +114,22 @@ priv fn process_pulse(mut pool: Clients, pulse: Pulse, mut batch: Batch)
             if local_job(mut pool, work, mut batch) is .Some(answer) { batch.results.push(.{ key: work.key, result: move answer }) }
         } else { queue_work(mut pool, work, mut batch) }
     }
-    for peer in mut pool.peers {
-        process_peer(mut peer, pool.store, pulse, mut batch)
-        let id = peer.link.id
-        if !id.is_empty() && !pool.loaded.contains(id) {
-            let _ = pool.loaded.insert(id.clone())
-            batch.books.push(pool.store.load_drafts(id))
-        }
-        if peer.link.local && !id.is_empty() { batch.ready = true }
-    }
+    for i in 0..pool.peers.len() { advance_peer(mut pool, i, pulse, mut batch) }
     for id in batch.removed { let _ = pool.loaded.remove(id) }
     if !batch.removed.is_empty() { retire_peers(mut pool, batch.removed) }
+}
+
+// A client is linear. Borrow the whole peer in its slot for this turn.
+priv fn advance_peer(mut pool: Clients, index: u64, pulse: Pulse, mut batch: Batch)
+    needs { WorkerHost, raktar_device.SecureBackend } {
+    process_peer(mut pool.peers[index], pool.store, pulse, mut batch)
+    let id = pool.peers[index].link.id
+    if id.is_empty() || batch.removed.contains(id) { return }
+    if !pool.loaded.contains(id) {
+        let _ = pool.loaded.insert(id.clone())
+        batch.books.push(pool.store.load_drafts(id))
+    }
+    if pool.peers[index].link.local { batch.ready = true }
 }
 
 priv fn retire_peers(mut pool: Clients, removed: Vec<str>) {

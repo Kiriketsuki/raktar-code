@@ -20,6 +20,8 @@ pub enum CopyTarget {
 pub enum DeviceChange {
     FinishWelcome,
     SaveDraft(Draft),
+    SaveFirstCopy { draft_id: str, pending: PendingText },
+    RemoveFirstCopy { key: ThreadKey, message_id: str },
     RemoveDraft(str),
     SaveThreadText(ThreadText),
     SavePendingText { message_id: str, composer: ThreadText },

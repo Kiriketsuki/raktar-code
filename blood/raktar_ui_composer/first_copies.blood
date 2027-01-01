@@ -1,0 +1,47 @@
+namespace raktar_ui_composer
+
+priv fn remove_first_copy(pending: raktar_view.PendingText) -> ComposerEffect {
+    .Intent(.Persist(.RemoveFirstCopy { key: pending.key.clone(), message_id: pending.message_id.clone() }))
+}
+
+// Saved failures belong to a draft whose target can be absent. A missing thread alone cannot remove them.
+pub fn Composer.restore_first_copy(mut state: Composer, pending: raktar_view.PendingText) {
+    let id = message_notice_id(pending.key, pending.message_id)
+    if state.copies.any({ copy => copy.id == id }) { return }
+    state.copies.push(CopyNotice { id, pending: pending.clone(), first: true, offered: false })
+}
+
+priv fn save_first_copy(mut state: Composer, draft_id: str, pending: raktar_view.PendingText,
+    mut effects: Vec<ComposerEffect>) {
+    let id = message_notice_id(pending.key, pending.message_id)
+    for copy in mut state.copies {
+        if copy.id == id {
+            copy.offered = true
+            return
+        }
+    }
+    state.copies.push(CopyNotice { id, pending: pending.clone(), first: true })
+    effects.push(.Intent(.Persist(.SaveFirstCopy { draft_id: draft_id.clone(), pending: pending.clone() })))
+}
+
+priv fn recover_first_copies(mut state: Composer, src: ComposerSource, reads: Vec<TargetRead>,
+    mut effects: Vec<ComposerEffect>) {
+    let keep: Vec<CopyNotice> = []
+    let copies = std.mem.take(mut state.copies)
+    for copy in move copies {
+        if copy.first {
+            let presence = target_presence(src, copy.pending.key, state.retired_lists, reads)
+            if presence is .Present | .Deleted {
+                effects.push(remove_first_copy(copy.pending))
+                continue
+            }
+            if presence == .Missing && !copy.offered {
+                let reason = "The draft was not sent. Copy the earlier text."
+                effects.push(reason_notice(copy.id, reason, .Some(copy.pending.text.clone())))
+                copy.offered = true
+            }
+        }
+        keep.push(move copy)
+    }
+    state.copies = move keep
+}

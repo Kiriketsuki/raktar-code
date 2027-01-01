@@ -18,6 +18,7 @@ pub struct StreamState {
     pub id: Option<str> = .None
     pub cursor: Option<raktar_wire.Cursor> = .None
     pub reason: Option<Failure> = .None
+    pub unknown_thread: bool = false
     pub generation: u64 = 0
 }
 

@@ -25,6 +25,7 @@ priv struct Link {
     access: bool = false,
     watch_catalog: bool = false,
     queued_threads: Vec<str> = [],
+    recovery_threads: Vec<str> = [],
     queued: Vec<Work> = [],
     waiting: Vec<CallTicket> = [],
     refreshing: bool = false,
@@ -161,6 +162,8 @@ priv fn subscribe(mut link: Link, mut streams: raktar_client.Streams, pulse: Pul
     }
     let target = if pulse.pending_counts.contains(link.id) { link.id.clone() } else { pulse.provider.clone() }
     sync_provider(mut link, mut streams, target, now)?
+    let reads = [key.thread_id.clone() for key in pulse.recovery_targets if key.environment_id == link.id]
+    sync_readers(mut link.recovery_threads, mut streams, reads, now)?
     let access = !pulse.access.is_empty() && pulse.access == link.id
     if access != link.access {
         if access { streams.watch(.Access, now)? } else { streams.release(.Access, now)? }

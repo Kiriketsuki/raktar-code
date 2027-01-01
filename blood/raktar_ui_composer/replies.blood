@@ -38,6 +38,13 @@ priv fn restore_first(mut state: Composer, draft: raktar_view.Draft, reason: str
     saved.phase = .Saved
     saved.text = failed.text.clone()
     let effects = [save_draft(mut state.book, saved)]
+    if failed.copy is .Some(original) {
+        let pending = raktar_view.PendingText { key: key.clone(), message_id: message_id.clone(), text: original.clone() }
+        save_first_copy(mut state, saved.draft_id, pending, mut effects)
+    } else {
+        let id = message_notice_id(key, message_id)
+        for effect in state.close_notice(id) { effects.push(effect.clone()) }
+    }
     if !current.is_empty() { effects.push(save_text(mut state.book, key, "")) }
     if state.route == .Draft(saved.draft_id.clone()) {
         if state.text() != saved.text { reset_area(mut state, saved.text) }
@@ -94,8 +101,9 @@ pub fn Composer.close_notice(mut state: Composer, id: str) -> Vec<ComposerEffect
     let keep: Vec<CopyNotice> = []
     let effects: Vec<ComposerEffect> = []
     for copy in state.copies {
-        if copy.id == id { effects.push(.Intent(copy.pending.remove())) }
-        else { keep.push(copy.clone()) }
+        if copy.id != id { keep.push(copy.clone()) }
+        else if copy.first { effects.push(remove_first_copy(copy.pending)) }
+        else { effects.push(.Intent(copy.pending.remove())) }
     }
     state.copies = move keep
     effects

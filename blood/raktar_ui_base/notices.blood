@@ -116,10 +116,11 @@ pub fn NoticeSelection.handle(mut selection: NoticeSelection, queue: raktar_view
 }
 
 // Only visible text goes to the window announcement channel. Copy payloads can contain private data.
-pub fn announcements(previous: raktar_view.NoticeQueue, current: raktar_view.NoticeQueue) -> Vec<str> {
-    let before = previous.visible()
+pub fn announcements(previous: raktar_view.NoticeQueue, current: raktar_view.NoticeQueue,
+    before_slots: u64 = raktar_view.MAX_VISIBLE_NOTICES, slots: u64 = raktar_view.MAX_VISIBLE_NOTICES) -> Vec<str> {
+    let before = previous.visible(before_slots)
     let messages: Vec<str> = []
-    for row in current.visible() {
+    for row in current.visible(slots) {
         let seen = for old in before {
             if row.id == old.id && row.message == old.message { break true }
         } else { false }
@@ -136,15 +137,16 @@ priv fn notice_has_focus(card: ui.Id, focus: ui.Id) -> bool {
 }
 
 pub fn notice_tick<Msg>(queue: raktar_view.NoticeQueue, scene: ui.Scene<Msg>, stack: ui.Id,
-    elapsed_ms: u64, active: bool, pointer: Option<(f32, f32)>) -> raktar_view.NoticeQueue {
+    elapsed_ms: u64, active: bool, pointer: Option<(f32, f32)>,
+    slots: u64 = raktar_view.MAX_VISIBLE_NOTICES) -> raktar_view.NoticeQueue {
     let hovered = ""
     let focused = ""
-    for notice in queue.visible() {
+    for notice in queue.visible(slots) {
         let card = stack.child(notice.id)
         if notice_has_focus(card, scene.focused()) { focused = notice.id.clone() }
         if pointer is .Some((x, y)) && scene.rect_of(card) is .Some(r) && r.contains(x, y) {
             hovered = notice.id.clone()
         }
     }
-    queue.advance(elapsed_ms, active, hovered, focused)
+    queue.advance(elapsed_ms, active, hovered, focused, slots)
 }

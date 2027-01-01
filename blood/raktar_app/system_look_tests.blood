@@ -107,12 +107,10 @@ test "System updates the palette and caption on a bounded interval without a foc
         for _ in 0..8 { project_turn(mut bridge, mut app) }
         assert app.settings.system_appearance == previous
         after_ms(mut app, LOOK_ADVANCE_MS)
-        let end = std.sys.Clock.now() + LOOK_WAIT_NS
-        while app.settings.system_appearance == previous && std.sys.Clock.now() < end {
-            project_turn(mut bridge, mut app)
-            std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
-        }
+        let refreshed = held_look(mut bridge, mut app)
+        deliver_look(mut app, refreshed)
         assert app.active && app.settings.preferences.appearance == .System
+        assert app.settings.system_appearance == refreshed.mode && refreshed.mode == result.mode
         verify_look(app, result.mode)
     }
 }

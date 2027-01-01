@@ -115,5 +115,15 @@ test "a stopped task cannot resume its clock through a stale live page with the 
         let selected = desk.app.page.catalogs[0]
         assert selected.threads[0].record.status == .Queued && selected.threads[0].work_started.is_none()
         assert other_reader(desk).threads[0].work_started.is_none() && !queue_clock(selected)
+        // An even earlier page presents the running task itself instead of the later queued message.
+        let mark = stamp(desk.link, desk.peer.client)
+        let data = snapshot(desk.link, desk.peer.client, mark, now.ms, desk.app.now)
+        let page = data.page.clone() ?? fail raktar_client.Failure.InvalidReply
+        page.cursor = 6
+        page.projection.thread.status = .Running
+        page.projection.runs.truncate(1)
+        data.page = .Some(move page)
+        let earlier = view_catalog(data)
+        assert earlier.threads[0].run_started.is_none() && !queue_clock(earlier)
     }
 }

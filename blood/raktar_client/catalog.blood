@@ -139,8 +139,9 @@ priv fn replacement_cursors(book: Streams, next: Catalog) -> Map<str, RowCursor>
     if sequence > next.cursor.sequence { return result }
     // A changed row needs an event after the prior catalog. The last event can belong to another thread.
     let minimum = if sequence < next.cursor.sequence { sequence + 1 } else { sequence }
-    // A full list can replace work without advancing the cursor. A page at that cursor can still be current.
-    let base = RowCursor { minimum, replaced_after: book.status(.Catalog).generation }
+    // At the same cursor, remember the last snapshot of any feed before the replacement.
+    let replaced_after = if sequence == next.cursor.sequence { book.generation } else { 0u64 }
+    let base = RowCursor { minimum, replaced_after }
     collect_row_cursors(mut result, book.row_cursors, previous.threads, next.threads, base, next.cursor.sequence)
     collect_row_cursors(mut result, book.row_cursors, previous.retired_threads, next.retired_threads,
         base, next.cursor.sequence)

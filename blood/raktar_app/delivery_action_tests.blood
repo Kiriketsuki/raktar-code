@@ -85,9 +85,10 @@ priv fn delivery_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: 
     type_message(mut scene, mut desk.app, "Keep this here")
     let env = desk.app.access_data.local.environment_id.clone()
     if !steer {
-        send_live(mut observer, .{ environment_id: env.clone(), body: .SendMessage {
+        let started = live_call(mut observer, .Command(.{ command_id: "start-overlap", body: .SendMessage {
             thread_id: "early", message_id: "overlap", text: "Start another turn", delivery: .Automatic,
-        } })
+        } }))?
+        assert started is .Command(_)
         assert wait_live(mut observer, |a| running_id(a).is_some())
     }
     let .Some(run) = running_id(observer.app) else { fail .InvalidReply }

@@ -38,3 +38,16 @@ test "a run that starts during a save cannot turn Send into Steer" {
 test "a run that starts during a permission update cannot turn Send into Steer" {
     check_pending_choice(true, false)?
 }
+
+test "returning before a fresh timeline arrives keeps the pending steer" {
+    let src = source()?
+    src.runs = [run()]
+    let state = started(src)
+    let save = released(mut state, src)
+    src.runs = []
+    let _ = state.open(src, thread("east").route())
+    let _ = state.open(src, thread().route())
+    let result = state.reply(src, save, .Saved)
+    assert result[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "local" &&
+        cmd.body is .SendMessage { thread_id: "t", message_id: "m", text: "hello", delivery: .Steer }
+}

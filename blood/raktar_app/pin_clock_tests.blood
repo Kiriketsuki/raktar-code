@@ -1,0 +1,108 @@
+namespace raktar_app
+
+// Keep the scripted feed between turns and run the same pin change as the worker.
+priv fn pin_refresh(mut desk: TestDesk, pinned: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError } {
+    let worker = raktar_client.Client.new(desk.peer.client.clone())?
+    let peer = Peer { client: move worker, link: desk.link.clone() }
+    let reply = pin_entry(mut peer, desk.store, pinned)
+    let Peer { client, link, .. } = move peer
+    client.close()
+    desk.link = move link
+    assert reply is .Done
+    assert desk.store.load_local_pin()?.pinned == pinned
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].environment.pinned == pinned
+}
+
+priv fn pin_closed_work(store: raktar_device.DeviceStore, pinned: bool, running: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    let desk = quiet_desk(store, running, false, running)?
+    if !pinned { pin_refresh(mut desk, true)? }
+    leave_work(mut desk, running)?
+    check_closed_clock(desk, running)
+    pin_refresh(mut desk, pinned)?
+    check_closed_clock(desk, running)
+    replace_other(mut desk, 12, false, running)?
+    check_closed_clock(desk, running)
+    stopped_between_turns(mut desk, running)?
+}
+
+test "pinning the environment after closing Settings keeps elapsed time without confirming the run count" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("pin-closed")?
+        defer home.close_quiet()
+        pin_closed_work(.{ directory: home.path().clone() }, true, false)?
+    }
+}
+
+test "unpinning the environment after leaving the running thread keeps elapsed time until a stop" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("unpin-closed")?
+        defer home.close_quiet()
+        pin_closed_work(.{ directory: home.path().clone() }, false, true)?
+    }
+}
+
+priv fn visit_work(mut desk: TestDesk, running: bool) needs { FixtureHost }
+    fails { raktar_client.Failure, std.json.Bad } {
+    let rows = quiet_rows(8, false, running)?
+    let row = rows.threads[0].clone()
+    assert row.thread.thread_id == "t" && row.thread.last_visit_at != .Some(60_000)
+    row.thread.last_visit_at = .Some(60_000)
+    let now = desk_time(desk)
+    desk.peer.catalog_frame(active_change(row, 9), now)?
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].threads.any({ item =>
+        item.record.thread_id == "t" && item.record.last_visit_at == .Some(60_000)
+    })
+}
+
+test "a visit after closing Settings keeps elapsed time and a new provider reader still needs its marker" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("visit-closed")?
+        defer home.close_quiet()
+        let desk = quiet_desk(.{ directory: home.path().clone() }, false, false)?
+        leave_work(mut desk, false)?
+        check_closed_clock(desk, false)
+        visit_work(mut desk, false)?
+        check_closed_clock(desk, false)
+        dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+        reconcile(mut desk.app)
+        turn(mut desk)
+        check_waiting_reader(mut desk)
+        check_closed_clock(desk, false)
+        let now = desk_time(desk)
+        desk.peer.resume_quiet_thread(now)?
+        turn(mut desk)
+        check_active_reader(desk)
+        warned_edit(mut desk)
+    }
+}
+
+test "a visit to a running thread keeps its elapsed time after navigation and a stop clears it" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("visit-running")?
+        defer home.close_quiet()
+        let desk = quiet_desk(.{ directory: home.path().clone() }, true, false, true)?
+        leave_work(mut desk, true)?
+        check_closed_clock(desk, true)
+        visit_work(mut desk, true)?
+        check_closed_clock(desk, true)
+        replace_other(mut desk, 12, false, true)?
+        check_closed_clock(desk, true)
+        stopped_between_turns(mut desk, true)?
+    }
+}
+
+test "a visit alone keeps the current provider warning on the live reader" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("visit-reader")?
+        defer home.close_quiet()
+        let desk = quiet_desk(.{ directory: home.path().clone() }, false, false)?
+        check_active_reader(desk)
+        visit_work(mut desk, false)?
+        check_active_reader(desk)
+        warned_edit(mut desk)
+    }
+}

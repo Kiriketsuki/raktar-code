@@ -1,0 +1,12 @@
+namespace raktar_client
+
+// A quiet thread can finish its replay without a snapshot or any updates.
+pub fn DesktopFixture.resume_quiet_thread(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = next_subscription(mut peer, "thread", now)?
+    let before = peer.client.streams.status(.Thread("t"))
+    assert before.id == .Some(id.clone()) && before.phase == .WaitingForMarker && before.cursor.is_some()
+    send_thread_frame(mut peer.client, id, .Marker, "{}", now.ms)?
+    let after = peer.client.streams.status(.Thread("t"))
+    assert after.phase == .Live && after.cursor == before.cursor && after.generation == before.generation
+}

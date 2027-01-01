@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($CI) {
     $Expected = @{
-        raktar_app = 239
+        raktar_app = 248
         raktar_ui_base = 114
         raktar_shell = if ($IsWindows) { 127 } else { 128 }
         raktar_ui_welcome = 70
@@ -18,7 +18,7 @@ if ($CI) {
         raktar_ui_timeline = 160
         raktar_ui_files = 85
         raktar_ui_access = 257
-        raktar_ui_composer = 355
+        raktar_ui_composer = 359
     }
     $declared = ($env:UI_PACKAGES -split '\s+' | Where-Object { $_ } | Sort-Object) -join ','
     $listed = ($Expected.Keys | Sort-Object) -join ','

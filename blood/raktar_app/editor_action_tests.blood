@@ -1,0 +1,56 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum EditorCase { Reuse, KeepText, SteerSave, SteerMode, AutoSave, AutoMode, Paste, OtherFocus }
+
+priv fn run_editor_action(mode: EditorCase) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
+    let home = std.test.TempDir.with_prefix("editor-home")?
+    defer home.close_quiet()
+    let project = std.test.TempDir.with_prefix("editor-project")?
+    defer project.close_quiet()
+    let guest = std.test.TempDir.with_prefix("editor-guest")?
+    defer guest.close_quiet()
+    let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let desk = connect_live(home.path(), session, "host")
+    defer release_live(move desk)
+    let scene = test_scene(1480.0, 960.0)
+    defer scene.close()
+    let delivery = mode is .SteerSave | .SteerMode | .AutoSave | .AutoMode
+    flow_project(mut desk, project.path(), peer, if delivery { "wait" } else { "basic" })
+    if delivery { create_idle(mut desk, "later") }
+    if mode is .SteerSave | .SteerMode { create_live(mut desk, "early") }
+    else { create_idle(mut desk, "early") }
+    open_action(mut scene, mut desk, "early")
+    match mode {
+        .Reuse | .KeepText => model_action(mut desk, mut scene, mode)?,
+        .SteerSave | .SteerMode | .AutoSave | .AutoMode =>
+            delivery_action(mut desk, mut scene, mode, guest.path(), session.port)?,
+        .Paste => timeline_paste(mut desk, mut scene),
+        .OtherFocus => other_paste(mut scene, mut desk.app),
+    }
+    assert server.shutdown(mut log.writer)? is .Stopped
+}
+
+priv fn desktop_panel() -> ui.Id { side_root().child("body").child("layout").child("panel") }
+
+priv fn editor_tools(app: Desktop) -> ui.Id { editor_root(app).child("body").child("form").child("tools") }
+
+priv fn pick_control(mut scene: ui.Scene<Message>, mut app: Desktop, control: raktar_ui_composer.Control)
+    needs { raktar_ui_access.Crypto } {
+    let list = editor_root(app).child("layer").child("popup").child("list").child("viewport").child("content")
+    let button = editor_tools(app).child("models")
+    click_action(mut scene, mut app, button)
+    if control is .Mode(_) {
+        let modes = permission_item(app, list, .Modes)
+        click_action(mut scene, mut app, modes)
+    }
+    let item = permission_item(app, list, control)
+    click_action(mut scene, mut app, item)
+    assert app.editor.menu.kind == .Closed
+}

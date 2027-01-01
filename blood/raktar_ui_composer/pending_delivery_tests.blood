@@ -1,0 +1,40 @@
+namespace raktar_ui_composer
+
+priv fn check_pending_choice(permission: bool, steering: bool) fails { std.json.Bad } {
+    let src = source()?
+    if steering { src.runs = [run()] }
+    let state = started(src)
+    if permission { ask_first(mut state, src) }
+    let save = released(mut state, src)
+    let ticket = if permission { dispatched(state.reply(src, save, .Saved)) } else { save }
+    if steering {
+        src.runs = []
+        let _ = state.open(src, thread("east").route())
+        let _ = state.replace_text(src, "Other thread")
+    } else {
+        src.runs = [run()]
+        state.refresh(src, .Thread(thread()))
+    }
+    let result = state.reply(src, ticket, if permission { .Accepted } else { .Saved })
+    assert result[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "local" &&
+        cmd.body is .SendMessage { thread_id: "t", message_id: "m", text: "hello", delivery } &&
+        ((steering && delivery is .Steer) || (!steering && delivery is .Automatic))
+    if steering { assert state.text() == "Other thread" && state.route == thread("east").route() }
+    else { assert state.text().is_empty() }
+}
+
+test "a different environment on screen cannot change a pending steer during a save" {
+    check_pending_choice(false, true)?
+}
+
+test "a different environment on screen cannot change a pending steer during a permission update" {
+    check_pending_choice(true, true)?
+}
+
+test "a run that starts during a save cannot turn Send into Steer" {
+    check_pending_choice(false, false)?
+}
+
+test "a run that starts during a permission update cannot turn Send into Steer" {
+    check_pending_choice(true, false)?
+}

@@ -82,6 +82,8 @@ priv fn row_button<Msg: std.Storable>(mut v: ui.View<Msg>, key: raktar_view.Comp
             v.on_key(.F { n: 10 }, ui.Mods { shift: true }, send(.Menu { key: thread.clone() }))
         }
         let drawer = side.frame.overlay_open
+        // A keyboard shortcut can move to another page between two presses on this row.
+        let follows = drawer || selected || side.focused == v.scope_id().child("open")
         let viewport = side.metrics.viewport
         v.on_input(|move ev| {
             match ev.kind {
@@ -89,7 +91,7 @@ priv fn row_button<Msg: std.Storable>(mut v: ui.View<Msg>, key: raktar_view.Comp
                     let point = (ev.rect.x + ev.x, ev.rect.y + ev.y)
                     .Send(send(.Menu { key: thread.clone(), point: .Some(point) }))
                 },
-                .Down { button: .Left, clicks } if clicks == DOUBLE_CLICK => .Send(send(.Rename(thread.clone()))),
+                .Down { button: .Left, clicks } if clicks == DOUBLE_CLICK && follows => .Send(send(.Rename(thread.clone()))),
                 .Down { button: .Left, .. } if drawer => .Take,
                 .Up { button: .Left } if drawer => {
                     let x = ev.rect.x + ev.x

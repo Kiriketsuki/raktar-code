@@ -1,0 +1,38 @@
+namespace raktar_client
+
+// Hold the HTTP job while the real supervisor processes subscriptions and Pause.
+pub fn DesktopFixture.hold_creation(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    assert job.request.timeout_ms == 0 && peer.saving.is_none()
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    let command = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    assert frame.id == job.command_id && command.command_id == "create-first"
+    let .CreateThread { thread_id, first_message, .. } = command.body else { fail .InvalidRequest }
+    assert thread_id == .Some("t") && first_message is .Some(first) &&
+        first.message_id == .Some("original") && first.text == "Earlier message"
+    peer.saving = .Some(move job)
+}
+
+pub fn DesktopFixture.creation_waits(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    heard(mut peer.client, peer.socket, now)
+    assert peer.idle(now)? && peer.client.results.is_empty()
+    assert peer.saving is .Some(job) && find_job(peer.client, job.id).is_some()
+}
+
+pub fn DesktopFixture.pause_creation(mut peer: DesktopFixture)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    assert find_job(peer.client, job.id).is_some()
+    peer.client.set_enabled(false)?
+    assert peer.client.state == .NotConnected && find_job(peer.client, job.id).is_none()
+    assert peer.client.results.any({ row => row.result is .Failed(error) && error.reason == .Cancelled })
+}
+
+pub fn DesktopFixture.answer_creation(mut peer: DesktopFixture, now: Time, success: bool)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    if success { reply(mut peer.client, job, r#"{"cursor":5}"#, now)? }
+    else { refuse(mut peer.client, job, .Conflict, "Creation refused", now)? }
+}

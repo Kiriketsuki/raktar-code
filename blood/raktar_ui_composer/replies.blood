@@ -67,13 +67,12 @@ priv fn recover_text(mut state: Composer, pending: raktar_view.PendingText, reas
     match result {
         .Restore(saved) => {
             effects.push(save_text(mut state.book, saved.key, saved.text))
-            effects.push(.Intent(pending.remove()))
+            if !confirmed { effects.push(.Intent(pending.remove())) }
             if state.route == saved.key.route() { reset_area(mut state, saved.text) }
             effects.push(reason_notice(id, reason, .None))
         },
         .OfferCopy(note) => {
-            if confirmed { return [.Intent(pending.remove()), reason_notice(id, reason, .None)] }
-            state.copies.push(CopyNotice { id: id.clone(), pending: pending.clone() })
+            state.copies.push(CopyNotice { id: id.clone(), pending: pending.clone(), confirmed })
             effects.push(.Intent(.Notify(raktar_view.Notice {
                 id: id.clone(), message: "$reason Copy the earlier text.", ..note.clone()
             })))
@@ -107,7 +106,7 @@ pub fn Composer.close_notice(mut state: Composer, id: str) -> Vec<ComposerEffect
         else if copy.first {
             // A first message has no pending send. Retire its saved copy with the draft cleanup.
             state.cleanup.push(.{ key: copy.pending.key.clone(), first_copies: [copy.pending.message_id.clone()] })
-        } else { effects.push(.Intent(copy.pending.remove())) }
+        } else if !copy.confirmed { effects.push(.Intent(copy.pending.remove())) }
     }
     state.copies = move keep
     effects
@@ -127,6 +126,7 @@ priv fn accept_first(mut state: Composer, src: ComposerSource, draft: raktar_vie
 priv fn successful(mut state: Composer, src: ComposerSource, move item: Delivery) -> Vec<ComposerEffect> {
     if item.phase == .Permission { return message_ready(mut state, src, move item) }
     if item.first is .Some(start) { return accept_first(mut state, src, start.draft) }
+    if item.confirmed { return [] }
     intent(item.pending.remove())
 }
 

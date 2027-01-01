@@ -1,0 +1,138 @@
+namespace raktar_app
+
+priv const READ_NAME: str = r#"{"name":"raktar-code.show_thread"}"#
+priv const READ_INPUT: str = r#"{"thread_id":"sample"}"#
+
+priv fn with_read(mut app: Desktop) fails { std.json.Bad } {
+    open_thread(mut app)?
+    let target = app.page.catalogs[0].threads[0].clone()
+    target.record.thread_id = "sample"
+    target.record.title = "Inspect harbor"
+    app.page.catalogs[0].threads.push(move target)
+    let .Some(src) = app.thread.clone() else {
+        assert false
+        return
+    }
+    src.timeline.runs = [std.json.decode(RUNNING)?]
+    src.timeline.items = [std.json.decode(HELD_ITEM)?, std.json.decode(HELD_ITEM)?]
+    src.timeline.items[1].ordinal = 2
+    src.timeline.items[1].item_id = "read"
+    src.timeline.items[1].item_type = .OtherToolCall
+    src.timeline.items[1].body = .{
+        label: "Read thread", detail: std.json.decode(READ_NAME)?, input: .Str(READ_INPUT),
+    }
+    app.thread = .Some(move src)
+    reconcile(mut app)
+}
+
+priv fn check_read(app: Desktop, title: str, state: str, linked: bool) {
+    for row in app.timeline.rows {
+        if row.record.item_id != "read" { continue }
+        assert row.label.contains(title) && row.label.contains(state)
+        if linked {
+            assert row.jump is .Some(.Navigate { route: .Thread { environment_id: "local", thread_id: "sample" }, change: .Push })
+        } else { assert row.jump.is_none() }
+        return
+    }
+    assert false
+}
+
+test "a thread read follows the local catalog title and loses its link when that title disappears" {
+    let app = fixture()
+    with_read(mut app)?
+    check_read(app, "Inspect harbor", "Completed", true)
+    let other = app.page.catalogs[0].clone()
+    other.environment.environment_id = "away"
+    other.threads[1].record.title = "Different harbor"
+    app.page.catalogs.push(move other)
+    app.page.catalogs[0].threads[1].record.title = "New harbor"
+    reconcile(mut app)
+    check_read(app, "New harbor", "Completed", true)
+    let first = app.page.catalogs[0].threads[0].clone()
+    app.page.catalogs[0].threads = [first]
+    reconcile(mut app)
+    check_read(app, "Read thread", "Completed", false)
+}
+
+test "a running thread read has a title without a link until the result arrives" {
+    let app = fixture()
+    with_read(mut app)?
+    let .Some(src) = app.thread.clone() else { fail std.NotFound {} }
+    src.timeline.items[1].status = .Running
+    src.timeline.items[1].body.input = std.json.decode(READ_INPUT)?
+    app.thread = .Some(src.clone())
+    reconcile(mut app)
+    check_read(app, "Inspect harbor", "Running", false)
+    src.timeline.items[1].status = .Completed
+    app.thread = .Some(move src)
+    reconcile(mut app)
+    check_read(app, "Inspect harbor", "Completed", true)
+}
+
+test "unrelated tools and incomplete thread read inputs cannot reuse the last target" {
+    let app = fixture()
+    with_read(mut app)?
+    let .Some(src) = app.thread.clone() else { fail std.NotFound {} }
+    src.timeline.items[1].body.detail = std.json.decode(r#"{"name":"other.show_thread"}"#)?
+    app.thread = .Some(src.clone())
+    reconcile(mut app)
+    check_read(app, "Read thread", "", false)
+    src.timeline.items[1].body.detail = std.json.decode(READ_NAME)?
+    for value in ["{", "{}", "null", r#"{"thread_id":12}"#, r#"{"thread_id":""}"#] {
+        src.timeline.items[1].body.input = .Str(value.clone())
+        app.thread = .Some(src.clone())
+        reconcile(mut app)
+        check_read(app, "Read thread", "", false)
+    }
+}
+
+priv fn follow_read(mut scene: ui.Scene<Message>, mut desk: LiveDesk) needs { ActionHost } {
+    assert wait_live(mut desk, |a| a.thread is .Some(src) &&
+        src.timeline.items.any({ item => item.item_type == .OtherToolCall && item.status == .Completed }) &&
+        src.timeline.runs.any({ run => run.status is .Completed | .Failed }))
+    paint(mut scene, mut desk.app)
+    let column = requests_root()
+    let fold = for row in desk.app.timeline.rows {
+        if row.record.kind is .RunFold(_) && !row.open { break column.child(row.id) }
+    } else { ui.Id.none() }
+    if !fold.is_none() { click_action(mut scene, mut desk.app, fold.child("control").child("toggle")) }
+    let link = for row in desk.app.timeline.rows {
+        if row.record.kind is .Tool(_) && row.label.contains("Harbor schedule") && row.label.contains("Completed") {
+            break column.child(row.id).child("jump")
+        }
+    } else { ui.Id.none() }
+    assert !link.is_none() && scene.a11y.speak(link).contains("Harbor schedule")
+    click_action(mut scene, mut desk.app, link)
+    assert wait_live(mut desk, |a| thread_ready(a, "sample"))
+    check_action_page(mut scene, mut desk.app, "sample")
+}
+
+@timeout(secs: 100)
+test "a completed server thread read opens the referenced conversation from its catalog title" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("read-home")?
+        defer home.close_quiet()
+        let project = std.test.TempDir.with_prefix("read-project")?
+        defer project.close_quiet()
+        let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let server = action_server(home.path())?
+        defer server.dispose()?
+        let session = launch_action(mut server, mut log.writer)?
+        let desk = connect_live(home.path(), session, "host")
+        defer release_live(move desk)
+        let scene = test_scene(1480.0, 960.0)
+        defer scene.close()
+        flow_project(mut desk, project.path(), peer, "mcp")
+        create_idle(mut desk, "sample")
+        let env = desk.app.access_data.local.environment_id.clone()
+        send_live(mut desk, .{ environment_id: env,
+            body: .RenameThread { thread_id: "sample", title: "Harbor schedule" } })
+        assert wait_live(mut desk, |a| a.page.catalogs[0].threads.any({ t => t.record.title == "Harbor schedule" }))
+        create_live(mut desk, "early")
+        open_action(mut scene, mut desk, "early")
+        follow_read(mut scene, mut desk)
+        assert server.shutdown(mut log.writer)? is .Stopped
+    }
+}

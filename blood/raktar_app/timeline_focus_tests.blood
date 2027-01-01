@@ -1,0 +1,89 @@
+namespace raktar_app
+
+priv fn paste_after_tab(mut scene: ui.Scene<Message>, mut app: Desktop, target: ui.Id) needs { InputFixture } {
+    type_message(mut scene, mut app, "Before")
+    for _ in 0..64 {
+        if scene.focused() == target { break }
+        desktop_key(mut scene, mut app, host_key(ui.engine.HOST_KEY_TAB))
+    }
+    assert scene.focused() == target
+    timeline_click(mut scene, mut app)
+    paint(mut scene, mut app)
+    assert scene.focused().is_none()
+    scene.clipboard = "stale"
+    desktop_key(mut scene, mut app, host_paste(), .Some(" and after"))
+    assert scene.focused() == editor_id(app) && app.editor.text() == "Before and after"
+}
+
+test "a free timeline press releases the focus of a visible sidebar row before paste" {
+    provide { InputFixture } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene(1600.0, 900.0)
+        defer scene.close()
+        let row = action_row(app, "t").child("open")
+        paste_after_tab(mut scene, mut app, row)
+        assert scene.control(row).is_some()
+    }
+}
+
+test "a free timeline press releases a docked tab before paste without closing either tab" {
+    provide { InputFixture } {
+        let app = fixture()
+        let scene = test_scene(1600.0, 900.0)
+        defer scene.close()
+        frame_files(mut scene, mut app, true)?
+        paste_after_tab(mut scene, mut app, panel_tab(1))
+        check_frame(scene, app, 256.0, 540.0, false)
+    }
+}
+
+priv fn check_menu(mut scene: ui.Scene<Message>, mut app: Desktop) needs { InputFixture } {
+    let actions = side_root().child("menu").child("actions")
+    assert app.side_popup && scene.control(actions.child("rename")).is_some()
+    assert scene.control(actions.child("delete")).is_some()
+    desktop_key(mut scene, mut app, host_key(ui.engine.HOST_KEY_ESCAPE))
+    assert !app.side_popup && scene.focused() == action_row(app, "t").child("open")
+}
+
+test "a host Shift plus F10 key opens the focused row menu and Escape returns to the row" {
+    provide { InputFixture } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        tab_to_row(mut scene, mut app, "t")
+        desktop_key(mut scene, mut app, host_key(ui.engine.HOST_KEY_F10))
+        assert !app.side_popup
+        desktop_key(mut scene, mut app, host_key(ui.engine.HOST_KEY_F10, .{ shift: true }))
+        check_menu(mut scene, mut app)
+    }
+}
+
+test "a simulated secondary button event reaches the thread menu at the pointer" {
+    provide { InputFixture } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let button = action_row(app, "t").child("open")
+        let rect = scene.rect_of(button) ?? ui.Rect.zero()
+        assert rect.w > 0.0 && rect.h > 0.0
+        let x = rect.x + 24.0
+        let y = rect.y + 12.0
+        let surface = ui.Window.headless(.Light)
+        for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+            let event = ui.engine.HostEvent {
+                kind, mods: 1u32 << ui.engine.BUTTON_SHIFT, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 1,
+            }
+            assert ui.engine.button_from_mods(event.mods) == .Right
+            let _ = surface.route_event_with(event, mut scene, mut app, draw, update)
+            paint(mut scene, mut app)
+        }
+        let actions = scene.rect_of(side_root().child("menu").child("actions")) ?? ui.Rect.zero()
+        assert actions.x == x && actions.y == y
+        check_menu(mut scene, mut app)
+    }
+}

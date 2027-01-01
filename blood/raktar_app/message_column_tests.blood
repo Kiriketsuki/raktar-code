@@ -1,0 +1,114 @@
+namespace raktar_app
+
+priv fn add_conversation(mut app: Desktop, at: i64 = 47_100_000) fails { std.json.Bad } {
+    let .Some(src) = app.thread.clone() else {
+        assert false
+        return
+    }
+    src.timeline.runs = [std.json.decode(RUNNING)?]
+    src.timeline.runs[0].requested_at = at
+    src.timeline.runs[0].status = .Completed
+    src.timeline.runs[0].completed_at = .Some(at + 60_000)
+    src.timeline.items = [std.json.decode(HELD_ITEM)?, std.json.decode(HELD_ITEM)?]
+    src.timeline.items[0].body.created_at = .Some(at)
+    src.timeline.items[0].updated_at = at
+    src.timeline.items[1].ordinal = 2
+    src.timeline.items[1].item_id = "answer"
+    src.timeline.items[1].body.role = .Some(.Assistant)
+    src.timeline.items[1].body.message_id = .Some("reply")
+    src.timeline.items[1].body.text = .Some("Reply")
+    src.timeline.items[1].body.created_at = .Some(at)
+    src.timeline.items[1].updated_at = at + 60_000
+    app.now = at + 90_000
+    app.thread = .Some(move src)
+    reconcile(mut app)
+}
+
+priv fn check_message_column(scene: ui.Scene<Message>, app: Desktop, expected: f32) {
+    let draft = current_screen(app) is .Draft
+    let history = if draft { draft_history(app) } else { timeline_root() }
+    let content = timeline_history(history).child("viewport").child("content")
+    let column = content.child("margin").child("column")
+    let rendered = scene.rect_of(column) ?? ui.Rect.zero()
+    let form = scene.rect_of(editor_root(app).child("body").child("form")) ?? ui.Rect.zero()
+    assert form.w == expected && rendered.w == form.w && rendered.x == form.x
+    let count = 0u64
+    for row in app.timeline.rows {
+        if !(row.record.kind is .Message(_)) { continue }
+        let rect = scene.rect_of(column.child(row.id)) ?? ui.Rect.zero()
+        assert rect.x == form.x && rect.w == expected && rect.h > 0.0
+        count += 1
+    }
+    assert count == (if draft { 1u64 } else { 2u64 })
+}
+
+test "the visible timeline and composer share one column at wide and narrow window widths" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        add_conversation(mut app)?
+        let scene = test_scene(1600.0, 900.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        check_message_column(scene, app, 736.0)
+        input(mut scene, mut app, .Resize { width: 639.0, height: 900.0 })
+        check_message_column(scene, app, 615.0)
+    }
+}
+
+test "the 360 pixel chat between the sidebar and dock keeps a 264 pixel message column" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene(1600.0, 900.0)
+        defer scene.close()
+        frame_files(mut scene, mut app, true)?
+        add_conversation(mut app)?
+        paint(mut scene, mut app)
+        input(mut scene, mut app, .Resize { width: 1000.0, height: 900.0 })
+        check_frame(scene, app, 256.0, 384.0, false)
+        check_message_column(scene, app, 264.0)
+    }
+}
+
+test "a pending first message shares the draft column without another offset" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        start_first(mut app)?
+        let scene = test_scene(1600.0, 900.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        assert current_screen(app) is .Draft && optimistic(app)
+        check_message_column(scene, app, 736.0)
+        input(mut scene, mut app, .Resize { width: 639.0, height: 900.0 })
+        check_message_column(scene, app, 615.0)
+    }
+}
+
+priv fn dismiss_from(mut scene: ui.Scene<Message>, mut app: Desktop, x: f32, y: f32)
+    needs { raktar_ui_access.Crypto } {
+    input(mut scene, mut app, .Down { x, y })
+    assert !app.panel_overlay && app.panel_width == 0
+    input(mut scene, mut app, .Up { x, y })
+    assert !app.settings.modal.open && selected_thread(app) == .Some(thread_key())
+    assert app.side.frame.inline_open
+    key(mut scene, mut app, "Primary+Alt+B")
+    check_frame(scene, app, 256.0, 399.0, true)
+}
+
+test "the work overlay consumes presses over sidebar controls and chat and keeps both tabs" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene(1600.0, 900.0)
+        defer scene.close()
+        frame_files(mut scene, mut app, true)?
+        input(mut scene, mut app, .Resize { width: 950.0, height: 900.0 })
+        check_frame(scene, app, 256.0, 399.0, true)
+        let panel = desktop_panel()
+        for id in [panel.child("footer").child("settings"), panel.child("header").child("new")] {
+            let bounds = scene.rect_of(id) ?? ui.Rect.zero()
+            assert bounds.w > 0.0 && bounds.h > 0.0
+            dismiss_from(mut scene, mut app, bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0)
+        }
+        dismiss_from(mut scene, mut app, 300.0, 350.0)
+    }
+}

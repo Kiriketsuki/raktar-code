@@ -2,6 +2,7 @@ namespace raktar_app
 
 priv const APPEARANCE_INTERVAL_NS: u64 = 2_000_000_000
 
+@derive(Copy)
 priv struct AppearanceWatch {
     next: u64 = 0,
     serial: u64 = 0,
@@ -9,6 +10,7 @@ priv struct AppearanceWatch {
     warned: bool = false,
 }
 
+@derive(Copy)
 priv struct AppearanceReply {
     ticket: u64,
     dark: Option<bool> = .None,

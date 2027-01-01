@@ -2,6 +2,7 @@ namespace raktar_app
 
 priv linear struct Hosted {
     worker: raktar_shell.ServerWorker,
+    log: raktar_shell.LogSink,
     control: Control,
 }
 
@@ -24,22 +25,25 @@ priv fn start_desktop(store: raktar_device.DeviceStore, config: raktar_shell.Ser
     needs { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.WorkerStorage }
     fails { raktar_shell.ShellError } {
     let worker = raktar_shell.supervise(config, log)?
-    let hosted = Hosted { worker: move worker, control: .{ network: config.policy is .Slice2 } }
+    let hosted = Hosted { worker: move worker, log: log.share(), control: .{ network: config.policy is .Slice2 } }
     start_bridge(store, config.policy is .Slice2, config.command.working_folder, .Some(move hosted))?
 }
 
 priv fn stop_service(move service: Option<Hosted>) -> bool {
     let .Some(hosted) = move service else { return true }
-    let Hosted { worker, control } = move hosted
+    let Hosted { worker, log, control } = move hosted
+    defer log.release()
     // The reserved final slot follows any placement write already in flight.
     (try worker.close(control.placement)).is_ok()
 }
 
 priv fn serve(mut task: Background, mut link: Link, pulse: Pulse, mut batch: Batch)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, raktar_shell.PreferenceHost } {
     let .Some(hosted) = std.mem.replace(mut task.service, .None) else { return }
     receive_commands(mut hosted.control, pulse)
     if !pulse.draining {
+        // The first frame needs both system defaults before the window opens.
+        if hosted.control.serial == 0 { batch.system = .Some(raktar_shell.read_preferences(mut hosted.log)) }
         let frame: Option<ServerFrame> = match try poll_server(mut hosted.control, mut hosted.worker, mut link) {
             .Ok(update) => update,
             .Err(error) => .Some(ServerFrame { error: .Some(error) }),

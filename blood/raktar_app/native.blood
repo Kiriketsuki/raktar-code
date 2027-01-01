@@ -52,7 +52,10 @@ priv fn activate(mut app: Desktop) {
 
 priv fn clock_tick(mut scene: ui.Scene<Message>, mut app: Desktop) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
-    if app.last_tick == 0 { app.last_tick = now }
+    if app.last_tick == 0 {
+        app.last_tick = now
+        app.appearance.next = now.saturating_add(APPEARANCE_INTERVAL_NS)
+    }
     let elapsed = now.saturating_sub(app.last_tick) / NS_PER_MS
     app.last_tick += elapsed * NS_PER_MS
     app.ticks = now
@@ -80,8 +83,10 @@ priv fn geometry(mut window: raktar_shell.MainWindow, mut app: Desktop, resize: 
         },
     }
     app.placement = window.placement.due(app.ticks)
-    if app.chrome != window.chrome {
-        app.chrome = window.chrome
+    let chrome = window.chrome
+    chrome.dark = app.chrome.dark
+    if app.chrome != chrome {
+        app.chrome = chrome
         app.dirty = true
     }
 }
@@ -92,7 +97,7 @@ priv fn present(mut scene: ui.Scene<Message>, mut window: raktar_shell.MainWindo
         scene.invalidate()
         app.dirty = false
     }
-    let dark = app.settings.palette().theme() is .Dark
+    let dark = app.chrome.dark
     if dark != window.chrome.dark && !window.set_dark(dark) { warn(mut app, "Could not change the window theme.") }
     let title = window_title(app)
     if title != app.title_text && window.surface.set_title(title) { app.title_text = title }
@@ -145,7 +150,7 @@ priv fn choose_folder() -> raktar_ui_welcome.FolderResult needs { ui.desktop.Hos
     }
 }
 
-priv fn window_activity(mut app: Desktop, event: ui.engine.HostEvent) needs { raktar_shell.ShellHost } {
+priv fn window_activity(mut app: Desktop, event: ui.engine.HostEvent) {
     if event.kind == ui.engine.EV_BLUR {
         app.active = false
         app.composing = false
@@ -153,7 +158,6 @@ priv fn window_activity(mut app: Desktop, event: ui.engine.HostEvent) needs { ra
         reconcile(mut app)
     }
     if event.kind == ui.engine.EV_FOCUS {
-        app.settings.system_appearance = if raktar_shell.system_dark() { .Dark } else { .Light }
         observe_servers(mut app)
         activate(mut app)
     }

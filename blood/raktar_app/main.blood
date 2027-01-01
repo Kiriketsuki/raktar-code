@@ -94,9 +94,8 @@ priv fn run_primary(config: raktar_shell.ServerConfig, move primary: raktar_shel
         if (try primary.close()).is_err() { return report_error("Could not release the desktop lock.") }
         return report_error("Could not start the desktop log.")
     }
-    let system = raktar_shell.read_preferences(mut log.writer)
     let code: u8 = 0
-    let plan = launch(config, mut primary, log.writer, system)
+    let plan = launch(config, mut primary, log.writer)
     if plan.failure is .Some(reason) {
         let _ = log.fatal("The desktop could not start.")
         code = startup_failure(reason, config.home)
@@ -107,15 +106,12 @@ priv fn run_primary(config: raktar_shell.ServerConfig, move primary: raktar_shel
 }
 
 priv fn launch(config: raktar_shell.ServerConfig, mut primary: raktar_shell.Primary,
-    log: raktar_shell.LogSink, system: raktar_shell.SystemPreferences)
-    -> ExitPlan
+    log: raktar_shell.LogSink) -> ExitPlan
     needs { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.WorkerStorage } {
     let .Ok(seed) = try std.sys.Random.bytes(SEED_BYTES) else {
         return ExitPlan { failure: .Some(raktar_shell.StartupReason.text("Could not create a desktop session.")) }
     }
     let app = new_desktop(std.text.to_hex(seed), wall_ms(), config.policy is .Slice2)
-    app.settings.system_appearance = if system.dark { .Dark } else { .Light }
-    app.settings.system_clock = if system.clock == .Hour24 { .TwentyFourHour } else { .TwelveHour }
     let store = raktar_device.DeviceStore { directory: config.home.clone() }
     let bridge = match try start_desktop(store, config, log) {
         .Ok(background) => move background,
@@ -136,8 +132,7 @@ priv fn show(mut primary: raktar_shell.Primary, mut bridge: Bridge, mut app: Des
         poll_startup(mut bridge, mut app)?
         if app.closing { return }
     }
-    let dark = app.settings.palette().theme() is .Dark
-    let .Ok(window) = try raktar_shell.open_main(app.boot, app.saved, dark, APP_NAME) else { fail .Display }
+    let .Ok(window) = try raktar_shell.open_main(app.boot, app.saved, app.chrome.dark, APP_NAME) else { fail .Display }
     app.chrome = window.chrome
     let result = try window_loop(mut window, mut primary, mut bridge, mut app)
     app.placement = window.close()

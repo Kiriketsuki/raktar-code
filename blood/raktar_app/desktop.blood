@@ -37,6 +37,7 @@ priv struct Desktop {
     boot: raktar_shell.WindowBoot = raktar_shell.WindowBoot.new(),
     progress: Option<raktar_ui_welcome.Migration> = .None,
     chrome: raktar_shell.Chrome = raktar_shell.Chrome { backend: .Windows },
+    appearance: AppearanceWatch = AppearanceWatch {},
     action: raktar_shell.WindowAction = .None,
     started: bool = false,
     closing: bool = false,
@@ -226,6 +227,7 @@ priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
 
 priv fn reconcile(mut app: Desktop) {
     if app.closing { return }
+    sync_appearance(mut app)
     app.page.input.now = app.now
     welcome_check(mut app)
     app.settings.now = app.now

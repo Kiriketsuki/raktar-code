@@ -17,9 +17,7 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
     let catalog = raktar_view.Catalog {
         environment: data.machine.clone(), first_catalog: data.catalog.is_some(), live: data.live,
     }
-    let cursor = 0u64
     if data.catalog is .Some(input) {
-        cursor = input.cursor.sequence
         catalog.projects = input.projects.clone()
         for item in input.threads { catalog.threads.push(sidebar_row(item)) }
         for item in input.retired_threads { catalog.threads.push(sidebar_row(item)) }
@@ -27,6 +25,9 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
     if data.page is .Some(page) {
         for row in mut catalog.threads {
             if row.record.thread_id != data.thread { continue }
+            // The previous page can still present the stopped task until it sees the queued message.
+            if raktar_view.at_work(row.record.status) && (data.phase != .Live || page.cursor < page.row_cursor ||
+                page.projection.thread.updated_at < row.record.updated_at) { continue }
             if raktar_view.presented_run(data.thread, page.projection.runs, []) is .Some(run) {
                 row.run_requested = .Some(run.requested_at)
                 let newer = page_is_newer(data, page)
@@ -35,10 +36,11 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
             }
         }
         if data.phase == .Live {
-            apply_provider_work(mut catalog, provider_work(data.machine, page.projection, page.cursor), cursor)
+            let work = provider_work(data.machine, page.projection, page.cursor, page.row_cursor)
+            apply_provider_work(mut catalog, work)
         }
     }
-    for work in data.queued_work { apply_provider_work(mut catalog, work, cursor) }
+    for work in data.queued_work { apply_provider_work(mut catalog, work) }
     catalog
 }
 

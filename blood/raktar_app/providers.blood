@@ -5,6 +5,7 @@ priv struct ProviderWork {
     provider: Option<str> = .None,
     started_at: Option<i64> = .None,
     cursor: u64 = 0,
+    row_cursor: u64 = 0,
     phase: raktar_client.StreamPhase = .Live,
     updated_at: i64 = 0,
 }
@@ -88,20 +89,21 @@ priv fn reader_marks(readers: Vec<str>, streams: raktar_client.Streams) -> Vec<P
     marks
 }
 
-priv fn provider_work(machine: raktar_view.Environment, data: raktar_client.Projection, cursor: u64 = 0) -> ProviderWork {
+priv fn provider_work(machine: raktar_view.Environment, data: raktar_client.Projection,
+    cursor: u64 = 0, row_cursor: u64 = 0) -> ProviderWork {
     let catalog = raktar_view.Catalog { environment: machine.clone(), threads: [.{ record: data.thread.clone() }] }
     let active = catalog.with_in_flight(data.runs)
     ProviderWork { thread: data.thread.thread_id.clone(), provider: active.threads[0].in_flight_provider.clone(),
-        started_at: active.threads[0].work_started, cursor, updated_at: data.thread.updated_at }
+        started_at: active.threads[0].work_started, cursor, row_cursor, updated_at: data.thread.updated_at }
 }
 
-priv fn apply_provider_work(mut catalog: raktar_view.Catalog, work: ProviderWork, catalog_cursor: u64) {
+priv fn apply_provider_work(mut catalog: raktar_view.Catalog, work: ProviderWork) {
     if work.phase != .Live { return }
     for row in mut catalog.threads {
         if row.record.thread_id == work.thread && row.record.status == .Queued && row.record.updated_at <= work.updated_at {
             row.in_flight_provider = work.provider.clone()
-            // A live page can supply a missing clock for an older server. A stale page cannot restart a stopped clock.
-            if work.cursor >= catalog_cursor { row.work_started = work.started_at }
+            // Older servers omit the start. Only this thread's catalog events can make its live page stale.
+            if work.cursor >= work.row_cursor { row.work_started = work.started_at }
             return
         }
     }
@@ -110,7 +112,7 @@ priv fn apply_provider_work(mut catalog: raktar_view.Catalog, work: ProviderWork
 priv fn queued_result(machine: raktar_view.Environment, streams: raktar_client.Streams, watch: ProviderMark) -> ProviderWork {
     if watch.feed.phase != .Live { return ProviderWork { thread: watch.thread.clone(), phase: watch.feed.phase } }
     if streams.thread(watch.thread) is .Some(page) && page.projection.thread.thread_id == watch.thread {
-        return provider_work(machine, page.projection, page.cursor.sequence)
+        return provider_work(machine, page.projection, page.cursor.sequence, streams.row_cursor(watch.thread))
     }
     ProviderWork { thread: watch.thread.clone(), phase: .Failed }
 }

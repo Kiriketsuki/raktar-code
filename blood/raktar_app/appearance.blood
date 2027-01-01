@@ -1,0 +1,80 @@
+namespace raktar_app
+
+priv const APPEARANCE_INTERVAL_NS: u64 = 2_000_000_000
+
+priv struct AppearanceWatch {
+    next: u64 = 0,
+    serial: u64 = 0,
+    waiting: Option<u64> = .None,
+    warned: bool = false,
+}
+
+priv struct AppearanceReply {
+    ticket: u64,
+    dark: Option<bool> = .None,
+}
+
+priv fn sync_appearance(mut app: Desktop) {
+    app.chrome.dark = app.settings.palette().theme() is .Dark
+    // Even a brief switch to an explicit choice retires the previous System request.
+    if app.settings.preferences.appearance != .System { app.appearance.waiting = .None }
+}
+
+priv fn appearance_request(mut app: Desktop) -> Option<u64> {
+    if !app.device_ready || !app.launched || app.closing || app.draining || app.ticks == 0 ||
+        app.settings.preferences.appearance != .System { return .None }
+    if app.appearance.waiting.is_none() && app.ticks >= app.appearance.next {
+        app.appearance.serial += 1
+        app.appearance.waiting = .Some(app.appearance.serial)
+        app.appearance.next = app.ticks.saturating_add(APPEARANCE_INTERVAL_NS)
+    }
+    app.appearance.waiting
+}
+
+priv fn accept_appearance(mut app: Desktop, reply: AppearanceReply) -> bool {
+    if app.closing || app.draining || app.settings.preferences.appearance != .System ||
+        app.appearance.waiting != .Some(reply.ticket) { return false }
+    app.appearance.waiting = .None
+    app.appearance.next = app.ticks.saturating_add(APPEARANCE_INTERVAL_NS)
+    let .Some(dark) = reply.dark else {
+        if app.appearance.warned { return false }
+        app.appearance.warned = true
+        warn(mut app, "Could not check the system appearance.")
+        return true
+    }
+    app.appearance.warned = false
+    let mode: raktar_view.Appearance = if dark { .Dark } else { .Light }
+    if app.settings.system_appearance == mode { return false }
+    app.settings.system_appearance = mode
+    true
+}
+
+priv fn read_appearance(move ticket: u64) -> AppearanceReply
+    needs { raktar_shell.PreferenceHost, std.sys.Env, std.sys.Process } {
+    AppearanceReply { ticket, dark: .Some(raktar_shell.system_dark()) }
+}
+
+// One lookup can span many pulses. Keep client traffic and device writes moving while it runs.
+priv fn poll_appearance(mut reads: Vec<std.sys.Thread<AppearanceReply>>, wanted: Option<u64>, mut batch: Batch)
+    needs { std.sys.Threads, raktar_shell.PreferenceHost, std.sys.Env, std.sys.Process } {
+    if !reads.is_empty() {
+        if !reads[0].is_finished() { return }
+        let .Ok(worker) = try reads.pop() else { return }
+        let reply = worker.join()
+        if wanted == .Some(reply.ticket) {
+            batch.appearance = .Some(reply)
+            return
+        }
+    }
+    let .Some(ticket) = wanted else { return }
+    match std.sys.Thread.spawn(ticket, std.sys.Thread.Options {}, read_appearance) {
+        .Ok(worker) => reads.push(move worker),
+        .Err(_) => batch.appearance = .Some(.{ ticket }),
+    }
+}
+
+priv fn finish_appearance(move reads: Vec<std.sys.Thread<AppearanceReply>>) {
+    reads.drain_with({ move worker =>
+        let _ = worker.join()
+    })
+}

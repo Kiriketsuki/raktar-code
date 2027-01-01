@@ -123,22 +123,33 @@ pub struct CatalogBatch {
     pub changes: Vec<CatalogObservation>
 }
 
-priv fn thread_observation(move change: RowChange) -> Option<CatalogObservation> {
-    match move change {
-        .ThreadChanged { record, location } if location != .Archived => .Some(.Thread(move record)),
-        .ThreadRemoved { id, location } if location != .Archived => .Some(.Removed(move id)),
-        _ => .None,
+priv fn record_row(mut book: Streams, i: u64, sequence: u64, move change: RowChange) {
+    let event: CatalogObservation = match move change {
+        .ThreadChanged { record, location } => {
+            if location == .Archived {
+                let _ = book.row_cursors.remove(record.thread.thread_id)
+                return
+            }
+            book.row_cursors.insert(record.thread.thread_id.clone(), sequence)
+            .Thread(move record)
+        },
+        .ThreadRemoved { id, location } if location != .Archived => {
+            let _ = book.row_cursors.remove(id)
+            .Removed(move id)
+        },
+        _ => return,
     }
+    if book.observe_catalog { record_catalog(mut book, i, move event) }
 }
 
-priv fn advance_catalog(mut state: Catalog, text: str) -> (bool, Option<CatalogObservation>) fails { Failure } {
+priv fn advance_catalog(mut state: Catalog, text: str) -> (bool, Option<RowChange>) fails { Failure } {
     let next = record<RawCatalogUpdate>(text)?
     if next.cursor.sequence <= state.cursor.sequence { return (false, .None) }
-    let event: Option<CatalogObservation> = .None
+    let event: Option<RowChange> = .None
     if !next.change.is_empty() && next.change != "null" {
         let change = record<RowChange>(next.change)?
         apply_row(mut state, change)?
-        event = thread_observation(move change)
+        event = .Some(move change)
     }
     state.cursor = next.cursor
     (true, move event)

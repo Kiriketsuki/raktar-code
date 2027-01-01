@@ -11,6 +11,7 @@ priv struct Work {
 }
 
 priv struct Pulse {
+    appearance: Option<u64> = .None,
     placement: Option<raktar_device.WindowPlacement> = .None,
     selection: Option<Selection> = .None,
     draining: bool = false,
@@ -29,6 +30,8 @@ priv struct Pulse {
 priv struct Completion { key: raktar_shell.EventKey, result: Answer }
 
 priv struct Batch {
+    system: Option<raktar_shell.SystemPreferences> = .None,
+    appearance: Option<AppearanceReply> = .None,
     device: Option<DeviceSnapshot> = .None,
     folder: Option<FolderAnswer> = .None,
     books: Vec<raktar_device.DraftBook> = [],
@@ -112,6 +115,7 @@ priv fn work_pulse(mut app: Desktop) -> Pulse {
     stage_edits(mut app)
     stage_recovery(mut app)
     let pulse = make_pulse(app)
+    pulse.appearance = appearance_request(mut app)
     if !app.folder.ready { pulse.folder = app.folder.query.clone() }
     for job in app.outgoing {
         let mode: Option<raktar_ui_composer.Mode> = if job.owner is .Composer(ticket) {
@@ -175,7 +179,12 @@ priv fn apply_batch(mut app: Desktop, move next: Batch, generation: u64) {
     // A terminal server event can share its batch with confirmed remote changes.
     let was_draining = app.draining
     if app.closing { app.draining = true }
+    if !app.device_ready && next.system is .Some(system) {
+        app.settings.system_appearance = if system.dark { .Dark } else { .Light }
+        app.settings.system_clock = if system.clock == .Hour24 { .TwentyFourHour } else { .TwelveHour }
+    }
     if next.device is .Some(saved) { restore(mut app, saved) }
+    if next.appearance is .Some(value) && accept_appearance(mut app, value) { changed = true }
     if next.folder is .Some(answer) { folder_result(mut app, answer) }
     for id in next.removed { remove_environment(mut app, id) }
     for records in next.books { load_book(mut app, records) }

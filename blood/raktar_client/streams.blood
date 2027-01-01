@@ -45,6 +45,8 @@ priv struct Feed {
 
 pub struct Streams {
     priv feeds: Vec<Feed> = []
+    priv catalog_base: u64 = 0
+    priv row_cursors: Map<str, u64> = Map.new<str, u64>()
     priv observe_catalog: bool = false
     priv observations: Vec<CatalogObservation> = []
     priv pending_catalog: Vec<CatalogObservation> = []
@@ -59,6 +61,11 @@ pub struct Streams {
     pub environment: Option<Environment> = .None
     pub catalog: Option<Catalog> = .None
     pub access: Option<Access> = .None
+}
+
+// A snapshot covers all rows. Subsequent cursor advances can belong to other threads.
+pub fn Streams.row_cursor(book: Streams, id: str) -> u64 {
+    book.row_cursors.lookup(id) ?? book.catalog_base
 }
 
 // Keep live changes with their own rows before the next subscription or snapshot can replace them.

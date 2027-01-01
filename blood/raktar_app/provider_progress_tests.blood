@@ -14,7 +14,9 @@ test "Provider settings share a check started in the composer until it fails" {
         let ticket = start_check(mut scene, mut app)?
         click_action(mut scene, mut app, editor_root(app).child("body").child("agent").child("settings"))
         let check = provider_row("check")
-        assert scene.control(check).is_some()
+        assert scene.rect_of(check) is .Some(bounds) && bounds.w > 0.0 && bounds.h > 0.0
+        assert scene.control(check).is_none()
+        assert scene.a11y.speak(check).contains("Checking") && scene.a11y.speak(check).contains("dimmed")
         input(mut scene, mut app, .Activate { id: check })
         assert checks_for(app, "local") == 1
         assert scene.a11y.speak(check).contains("Checking") && scene.a11y.speak(check).contains("dimmed")

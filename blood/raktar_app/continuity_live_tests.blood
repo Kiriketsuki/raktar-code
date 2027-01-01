@@ -81,6 +81,9 @@ priv fn offer_on_live_thread(mut host: LiveDesk, store: raktar_device.DeviceStor
     view_live(mut desk, "gone")
     assert wait_live(mut desk, |a| a.unsent.is_empty() && live_copy_offered(a) && a.editor.text() == "Edit")
     assert store.load_drafts(env).send_text("gone", "pending") == .Some("Send")
+    let notice_id = raktar_ui_composer.message_notice_id(observed_key(env, "gone"), "pending")
+    settings_event(mut desk.app, .Notice(.Copy(notice_id.clone())))
+    assert queued_copy(desk.app, notice_id, "Send")
     let socket = action_socket(mut desk)
     let sent = live_call(mut host, .Command(.{ command_id: "accept-later", body: .SendMessage {
         thread_id: "gone", message_id: "pending", text: "Send", delivery: .Queue,
@@ -90,13 +93,14 @@ priv fn offer_on_live_thread(mut host: LiveDesk, store: raktar_device.DeviceStor
     live_step(mut desk)
     let saved = store.load_drafts(env)
     assert saved.send_text("gone", "pending").is_none()
-    assert !live_copy_offered(desk.app) && desk.app.editor.text() == "Edit" && action_socket(mut desk) == socket
+    assert live_copy_offered(desk.app) && queued_copy(desk.app, notice_id, "Send")
+    assert desk.app.editor.text() == "Edit" && action_socket(mut desk) == socket
     assert saved.composer_text("gone") == .Some("Edit") && saved.composer_text("earlier") == .Some("Keep")
     assert desk.pool.peers[0].link.thread == "gone" && desk.pool.peers[0].link.recovery_threads.is_empty()
 }
 
 @timeout(secs: 160)
-test "a live loopback message on the selected thread retires its offered copy before restart" {
+test "a loopback message keeps Copy until restart and removes only its saved send" {
     provide { ActionFixture } {
         let home = std.test.TempDir.with_prefix("offer-live")?
         defer home.close_quiet()

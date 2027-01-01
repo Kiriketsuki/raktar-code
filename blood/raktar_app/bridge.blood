@@ -51,6 +51,7 @@ priv linear struct Turn {
 
 priv linear struct Background {
     store: raktar_device.DeviceStore,
+    preferences: raktar_shell.PreferenceSource,
     remotes: bool,
     home: str,
     service: Option<Hosted>,
@@ -80,7 +81,10 @@ priv fn start_bridge(store: raktar_device.DeviceStore, remotes: bool = false, ho
     let input = std.sync.Channel.new<Turn>(MAILBOX.to_u64())
     let requests = input.sink()
     errdefer requests.release()
-    let task = Background { store: store.clone(), remotes, home: home.clone(), service: move service, input: move input }
+    let task = Background {
+        store: store.clone(), preferences: raktar_shell.preference_source(), remotes, home: home.clone(),
+        service: move service, input: move input,
+    }
     match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_bridge) {
         .Ok(worker) => Bridge { requests: move requests, inbox: move inbox, worker: move worker },
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {

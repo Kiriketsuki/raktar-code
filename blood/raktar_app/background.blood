@@ -7,7 +7,7 @@ priv bundle WorkerHost = {
 
 priv fn run_bridge(move task: Background) -> bool
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_shell.PreferenceHost } {
-    provide { raktar_device.SecureBackend.Worker, std.sys.SystemEnv } {
+    provide { raktar_device.SecureBackend.Worker } {
         let ok = drive_clients(mut task)
         release_background(move task) && ok
     }
@@ -41,8 +41,7 @@ priv fn close_pool(move clients: Clients) {
 }
 
 priv fn drive_clients(mut task: Background) -> bool
-    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend,
-        raktar_shell.PreferenceHost, std.sys.Env } {
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend, raktar_shell.PreferenceHost } {
     let reads: Vec<std.sys.Thread<AppearanceReply>> = Vec.new()
     defer finish_appearance(move reads)
     let pool = Clients { store: task.store.clone(), peers: Vec.new(), remotes: task.remotes }
@@ -61,7 +60,7 @@ priv fn drive_clients(mut task: Background) -> bool
             return false
         }
         serve(mut task, mut pool.peers[0].link, pulse, mut batch)
-        poll_appearance(mut reads, pulse.appearance, mut batch)
+        poll_appearance(mut reads, task.preferences, pulse.appearance, mut batch)
         if pulse.folder is .Some(query) { batch.folder = .Some(check_folder(query, task.home)) }
         process_pulse(mut pool, pulse, mut batch)
         if !batch.errors.is_empty() && task.input.is_closed() { ok = false }

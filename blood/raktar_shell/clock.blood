@@ -118,10 +118,14 @@ priv fn locale_value(name: str) -> Locale needs { std.sys.Env } {
     }
 }
 
-priv fn linux_clock() -> ClockChoice needs { std.sys.Process, std.sys.Env } {
+priv fn clock_environment() -> LinuxClock needs { std.sys.Env } {
     let desktop = std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? ""
-    let gnome: Option<str> = if gnome_session(desktop) { gsettings("clock-format") } else { .None }
-    clock_choice(LinuxClock {
-        desktop, gnome, lc_all: locale_value("LC_ALL"), lc_time: locale_value("LC_TIME"), lang: locale_value("LANG"),
-    })
+    LinuxClock {
+        desktop, lc_all: locale_value("LC_ALL"), lc_time: locale_value("LC_TIME"), lang: locale_value("LANG"),
+    }
+}
+
+priv fn linux_clock(input: LinuxClock) -> ClockChoice needs { std.sys.Process } {
+    if !gnome_session(input.desktop) { return clock_choice(input) }
+    clock_choice(LinuxClock { gnome: gsettings("clock-format"), ..input.clone() })
 }

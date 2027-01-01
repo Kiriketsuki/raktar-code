@@ -83,19 +83,38 @@ priv fn windows_clock() -> raktar_device.ClockFormat needs { PreferenceHost } {
     if size == 2 && units[0] == '1' { .Hour24 } else { .Hour12 }
 }
 
-pub fn system_dark() -> bool needs { PreferenceHost, std.sys.Env, std.sys.Process } {
+// Capture process defaults before starting the workers. The environment service stays on its owning thread.
+pub struct PreferenceSource {
+    priv theme: Option<str> = .None,
+    priv clock: LinuxClock = LinuxClock {},
+}
+
+pub fn preference_source() -> PreferenceSource needs { std.sys.Env } {
+    if std.os.target() is .Windows { return PreferenceSource {} }
+    PreferenceSource { theme: std.sys.Env.var_non_empty("GTK_THEME"), clock: clock_environment() }
+}
+
+pub fn PreferenceSource.system_dark(source: PreferenceSource) -> bool needs { PreferenceHost, std.sys.Process } {
     if std.os.target() is .Windows { return windows_dark() }
     let scheme = gsettings("color-scheme")
-    let theme = std.sys.Env.var_non_empty("GTK_THEME")
-    linux_dark(scheme, theme, portal_scheme())
+    linux_dark(scheme, source.theme, portal_scheme())
+}
+
+pub fn system_dark() -> bool needs { PreferenceHost, std.sys.Env, std.sys.Process } {
+    preference_source().system_dark()
 }
 
 // Read at startup on the shell worker. Refresh only the appearance on later changes.
-pub fn read_preferences(mut log: LogSink) -> SystemPreferences
-    needs { PreferenceHost, std.sys.Env, std.sys.Process } {
-    let dark = system_dark()
+pub fn PreferenceSource.read_preferences(source: PreferenceSource, mut log: LogSink) -> SystemPreferences
+    needs { PreferenceHost, std.sys.Process } {
+    let dark = source.system_dark()
     if std.os.target() is .Windows { return SystemPreferences { dark, clock: windows_clock() } }
-    let choice = linux_clock()
+    let choice = linux_clock(source.clock)
     let _ = clock_warning(choice, mut log)
     SystemPreferences { dark, clock: choice.format }
+}
+
+pub fn read_preferences(mut log: LogSink) -> SystemPreferences
+    needs { PreferenceHost, std.sys.Env, std.sys.Process } {
+    preference_source().read_preferences(mut log)
 }

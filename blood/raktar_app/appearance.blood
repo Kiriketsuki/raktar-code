@@ -49,16 +49,16 @@ priv fn accept_appearance(mut app: Desktop, reply: AppearanceReply) -> bool {
     true
 }
 
-priv fn read_appearance(move ticket: u64) -> AppearanceReply
+priv struct AppearanceQuery { ticket: u64, source: raktar_shell.PreferenceSource }
+
+priv fn read_appearance(move query: AppearanceQuery) -> AppearanceReply
     needs { raktar_shell.PreferenceHost, std.sys.Process } {
-    // Each worker owns its environment service.
-    provide { std.sys.SystemEnv } {
-        AppearanceReply { ticket, dark: .Some(raktar_shell.system_dark()) }
-    }
+    AppearanceReply { ticket: query.ticket, dark: .Some(query.source.system_dark()) }
 }
 
 // One lookup can span many pulses. Keep client traffic and device writes moving while it runs.
-priv fn poll_appearance(mut reads: Vec<std.sys.Thread<AppearanceReply>>, wanted: Option<u64>, mut batch: Batch)
+priv fn poll_appearance(mut reads: Vec<std.sys.Thread<AppearanceReply>>, source: raktar_shell.PreferenceSource,
+    wanted: Option<u64>, mut batch: Batch)
     needs { std.sys.Threads, raktar_shell.PreferenceHost, std.sys.Process } {
     if !reads.is_empty() {
         if !reads[0].is_finished() { return }
@@ -70,7 +70,8 @@ priv fn poll_appearance(mut reads: Vec<std.sys.Thread<AppearanceReply>>, wanted:
         }
     }
     let .Some(ticket) = wanted else { return }
-    match std.sys.Thread.spawn(ticket, std.sys.Thread.Options {}, read_appearance) {
+    let query = AppearanceQuery { ticket, source: source.clone() }
+    match std.sys.Thread.spawn(move query, std.sys.Thread.Options {}, read_appearance) {
         .Ok(worker) => reads.push(move worker),
         .Err(_) => batch.appearance = .Some(.{ ticket }),
     }

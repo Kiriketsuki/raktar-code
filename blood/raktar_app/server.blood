@@ -38,12 +38,12 @@ priv fn stop_service(move service: Option<Hosted>) -> bool {
 }
 
 priv fn serve(mut task: Background, mut link: Link, pulse: Pulse, mut batch: Batch)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, raktar_shell.PreferenceHost } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, raktar_shell.PreferenceHost } {
     let .Some(hosted) = std.mem.replace(mut task.service, .None) else { return }
     receive_commands(mut hosted.control, pulse)
     if !pulse.draining {
         // The first frame needs both system defaults before the window opens.
-        if hosted.control.serial == 0 { batch.system = .Some(raktar_shell.read_preferences(mut hosted.log)) }
+        if hosted.control.serial == 0 { batch.system = .Some(task.preferences.read_preferences(mut hosted.log)) }
         let frame: Option<ServerFrame> = match try poll_server(mut hosted.control, mut hosted.worker, mut link) {
             .Ok(update) => update,
             .Err(error) => .Some(ServerFrame { error: .Some(error) }),

@@ -6,6 +6,7 @@ priv struct DeviceSnapshot {
     sidebar: raktar_device.SavedSidebarState,
     done: bool = false,
     welcome_failed: bool = false,
+    preferences_failed: bool = false,
     settings_failed: bool = false,
     preferred: Option<raktar_view.AddressKind> = .None,
     choice: Option<raktar_view.ModelChoice> = .None,
@@ -15,7 +16,7 @@ priv fn read_device(store: raktar_device.DeviceStore) -> DeviceSnapshot needs { 
     let saved = DeviceSnapshot { placement: store.load_placement(), sidebar: store.load_sidebar() }
     match try store.load_preferences() {
         .Ok(prefs) => saved.preferences = view_preferences(prefs),
-        .Err(_) => saved.settings_failed = true,
+        .Err(_) => saved.preferences_failed = true,
     }
     match try store.load_welcome() {
         .Ok(welcome) => saved.done = welcome.welcome_completed,
@@ -50,8 +51,10 @@ priv fn restore(mut app: Desktop, state: DeviceSnapshot) {
     }
     app.access_data.exposure.preferred = state.preferred
     app.editor.book.last_choice = state.choice.clone()
-    app.page.input.done = state.done
-    app.page.input.settings = if state.welcome_failed { .Failed } else { .Loaded(app.now) }
+    // A device reload must keep the start choice for this session.
+    if !app.device_ready || app.page.remember { app.page.input.done = app.page.remember && state.done }
+    let retry = state.preferences_failed || (app.page.remember && state.welcome_failed)
+    app.page.input.settings = if retry { .Failed } else { .Loaded(app.now) }
     if state.settings_failed { warn(mut app, "Could not read all device preferences.") }
     app.device_ready = true
 }
@@ -76,5 +79,12 @@ priv fn load_book(mut app: Desktop, records: raktar_device.DraftBook) {
         } else { book.texts.push(.{ key, text: item.text.clone() }) }
     }
     app.editor.restore_book(book, newer)
+    if records.first_copies is .Some(copies) {
+        for item in copies {
+            let .Some(id) = item.message_id else { continue }
+            let key = observed_key(item.environment_id, item.thread_id)
+            app.editor.restore_first_copy(.{ key, message_id: id.clone(), text: item.text.clone() })
+        }
+    } else { warn(mut app, "Could not read the saved first messages.") }
     app.page.drafts = app.editor.book.drafts.clone()
 }

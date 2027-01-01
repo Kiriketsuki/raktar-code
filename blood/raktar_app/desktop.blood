@@ -124,7 +124,7 @@ priv fn new_desktop(seed: str, now: i64, remotes: bool = false) -> Desktop {
     settings.modal = settings.modal.close()
     let local = raktar_view.Environment { environment_id: "", display_name: "Local", local: true }
     let page = raktar_ui_welcome.Landing.new(.{ now }, [], 0)
-    page.remember = true
+    page.remember = remotes
     let app = Desktop {
         multiple_projects: remotes,
         seed: seed.clone(), now, home_since: now, settings, page, editor: raktar_ui_composer.Composer.new(),

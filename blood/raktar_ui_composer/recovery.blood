@@ -84,7 +84,8 @@ pub fn Composer.observed(mut state: Composer, src: ComposerSource, key: raktar_v
     []
 }
 
-pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource) -> Vec<ComposerEffect> {
+pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource,
+    reads: Vec<TargetRead> = []) -> Vec<ComposerEffect> {
     state.refresh(src, .ChangedRecords)
     let effects = collect_cleanup(mut state)
     // New sends can precede their catalog entries.
@@ -95,8 +96,13 @@ pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource) -> Vec<
         if draft.phase != entry.phase || draft.project != entry.project { continue }
         let .Some(catalog) = catalog_for(src, entry.project.environment_id) else { continue }
         let .Some(key) = promoting_key(draft) else { continue }
-        if thread_presence(src, key, state.retired_lists) is .Waiting | .Omitted { continue }
-        let .Some(action) = draft.recover(catalog) else { continue }
+        let presence = target_presence(src, key, state.retired_lists, reads)
+        if presence is .Waiting | .Omitted { continue }
+        if presence == .Deleted {
+            remember_deletion(mut state, key, .Deleted)
+            continue
+        }
+        let .Some(action) = draft.recover(catalog, presence == .Present) else { continue }
         match action {
             .Persist(.RemoveDraft(_)) => {
                 for effect in acknowledge(mut state, src, draft) { effects.push(effect.clone()) }
@@ -108,6 +114,8 @@ pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource) -> Vec<
             _ => effects.push(.Intent(action.clone())),
         }
     }
+    recover_first_copies(mut state, src, reads, mut effects)
+    for effect in collect_cleanup(mut state) { effects.push(effect.clone()) }
     state.refresh(src, .ChangedRecords)
     effects
 }

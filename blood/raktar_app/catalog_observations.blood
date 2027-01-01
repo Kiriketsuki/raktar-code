@@ -65,6 +65,6 @@ priv fn observe_composer(mut app: Desktop, data: Snapshot, index: u64) {
     // A cursor, connection, provider or timeline update alone is not a new permission record.
     app.editor.refresh(source, .None)
     if data.live && data.catalog.is_some() { reconcile_pending_threads(mut app, source, source.catalogs[index]) }
-    let effects = if data.live { app.editor.recover_drafts(source) } else { app.editor.take_cleanup() }
+    let effects = if data.live { app.editor.recover_drafts(source, data.targets) } else { app.editor.take_cleanup() }
     compose(mut app, move effects)
 }

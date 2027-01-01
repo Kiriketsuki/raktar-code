@@ -70,13 +70,17 @@ priv fn display_profile(id: str, source: Option<raktar_client.Environment>) -> O
         let local = check.provider_id == view.agent.provider_id
         let record = if local { raktar_view.provider_option(view.agent.display_name, check) }
         else { raktar_view.provider_option(check.provider_id, check) }
-        view.choices.agents.push(.{ record: record.clone() })
+        // The first report carries the start time until the agent returns a result.
+        let initial = local && check.status == .Warning && !check.found && check.sign_in_status == .Unknown &&
+            check.version.is_none() && check.message == .Some("Checking the local agent.")
+        view.choices.agents.push(.{ record: record.clone(), checking: initial })
         if !local { continue }
         view.agent.record = .Some(record.clone())
         view.agent.version = check.version.clone() ?? ""
-        view.agent.checked_at = .Some(check.checked_at)
+        view.agent.checking = initial
+        if !initial { view.agent.checked_at = .Some(check.checked_at) }
         view.provider = .{ record: .Some(record), version: check.version.clone(),
-            checked_at: .Some(check.checked_at), found: check.found }
+            checked_at: view.agent.checked_at, checking: initial, found: check.found }
     }
     for rule in raktar_view.effective_bindings(profile.keyboard_bindings.rules) {
         view.bindings.push(raktar_view.ShortcutEdit.begin(rule))

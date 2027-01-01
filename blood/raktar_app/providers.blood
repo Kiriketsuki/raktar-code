@@ -10,8 +10,23 @@ priv struct ProviderWork {
 @derive(Eq)
 priv struct ProviderMark { thread: str, feed: FeedMark }
 
+// Settings tracks its own calls by profile revision. The desktop reports checks from other views.
+priv fn external_check(job: Job) -> bool {
+    !(job.owner is .Settings(_)) && job.intent is .Dispatch(cmd) && cmd.body is .RequestProviderCheck { .. }
+}
+
+priv fn refresh_checks(mut app: Desktop) {
+    let servers = app.servers.clone()
+    for server in mut servers {
+        if checking_provider(app, server.catalog.environment.environment_id, server.agent.provider_id, false) {
+            server.agent.checking = true
+        }
+    }
+    app.settings.observe(servers)
+}
+
 priv fn observe_servers(mut app: Desktop) {
-    app.settings.observe(app.servers)
+    refresh_checks(mut app)
     let requests = app.settings.resume_provider_saves()
     settings_requests(mut app, requests)
 }
@@ -44,22 +59,28 @@ priv fn collect_queued(mut ids: Vec<str>, rows: Vec<raktar_client.CatalogThread>
 priv fn sync_provider(mut link: Link, mut streams: raktar_client.Streams, target: str, now: u64)
     fails { raktar_client.Failure } {
     let requested = queued_rows(link, streams, target)
-    let current = link.queued_threads.clone()
+    sync_readers(mut link.queued_threads, mut streams, requested, now)?
+}
+
+// The selected conversation, provider counts and pending drafts share one feed per thread.
+priv fn sync_readers(mut readers: Vec<str>, mut streams: raktar_client.Streams, requested: Vec<str>, now: u64)
+    fails { raktar_client.Failure } {
+    let current = readers.clone()
     for id in current {
         if requested.contains(id) { continue }
         streams.release(.Thread(id.clone()), now)?
-        link.queued_threads = [item.clone() for item in link.queued_threads if item != id]
+        readers = [item.clone() for item in readers if item != id]
     }
     for id in requested {
-        if link.queued_threads.contains(id) { continue }
+        if readers.contains(id) { continue }
         streams.watch(.Thread(id.clone()), now)?
-        link.queued_threads.push(id.clone())
+        readers.push(id.clone())
     }
 }
 
-priv fn provider_marks(link: Link, streams: raktar_client.Streams) -> Vec<ProviderMark> {
+priv fn reader_marks(readers: Vec<str>, streams: raktar_client.Streams) -> Vec<ProviderMark> {
     let marks: Vec<ProviderMark> = []
-    for id in link.queued_threads {
+    for id in readers {
         marks.push(.{ thread: id.clone(), feed: feed(streams.status(.Thread(id.clone()))) })
     }
     marks

@@ -261,7 +261,8 @@ priv fn subscription_error(mut book: Streams, i: u64, text: str, now: u64) -> Si
                 book.granted = .Some([scope for scope in scopes if scope != .SessionsRead])
             }
         }
-    } else if detail == raktar_wire.UNKNOWN_THREAD && topic is .Thread(id) {
+    } else if error.tag == .NotFound && detail == raktar_wire.UNKNOWN_THREAD && topic is .Thread(id) {
+        book.feeds[i].state.unknown_thread = true
         if page_index(book, id) is .Some(p) { remove_at(mut book.pages, p) }
         book.feeds[i].state.phase = .Deleted
         return .Deleted(id.clone())

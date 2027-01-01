@@ -27,8 +27,9 @@ pub struct NoticeQueue {
     pub notices: Vec<Notice> = [],
 }
 
-pub fn NoticeQueue.visible(queue: NoticeQueue) -> Vec<Notice> {
-    queue.notices.slice(0, std.num.min(MAX_VISIBLE_NOTICES, queue.notices.len()))
+pub fn NoticeQueue.visible(queue: NoticeQueue, slots: u64 = MAX_VISIBLE_NOTICES) -> Vec<Notice> {
+    let count = std.num.min(slots, MAX_VISIBLE_NOTICES)
+    queue.notices.slice(0, std.num.min(count, queue.notices.len()))
 }
 
 pub fn NoticeQueue.post(queue: NoticeQueue, notice: Notice) -> NoticeQueue {
@@ -68,12 +69,12 @@ pub fn NoticeQueue.copied(queue: NoticeQueue, id: str) -> NoticeQueue {
 }
 
 pub fn NoticeQueue.advance(queue: NoticeQueue, elapsed_ms: u64, active: bool,
-    hovered: str, focused: str) -> NoticeQueue {
+    hovered: str, focused: str, slots: u64 = MAX_VISIBLE_NOTICES) -> NoticeQueue {
     let notices: Vec<Notice> = []
     for i in 0..queue.notices.len() {
         let row = queue.notices[i].clone()
         row.copied_ms = row.copied_ms.saturating_sub(elapsed_ms)
-        if i < MAX_VISIBLE_NOTICES && active && !row.persistent && row.id != hovered && row.id != focused {
+        if i < std.num.min(slots, MAX_VISIBLE_NOTICES) && active && !row.persistent && row.id != hovered && row.id != focused {
             row.remaining_ms = row.remaining_ms.saturating_sub(elapsed_ms)
             if row.remaining_ms == 0 { continue }
         }

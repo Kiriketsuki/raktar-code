@@ -68,6 +68,14 @@ pub fn Streams.row_cursor(book: Streams, id: str) -> u64 {
     book.row_cursors.lookup(id) ?? book.catalog_base
 }
 
+// Full catalogs have a shared cursor. Only a new page can confirm an earlier thread cursor.
+// An explicit change to this row still requires that event on the thread feed.
+pub fn Streams.page_after_catalog(book: Streams, id: str) -> bool {
+    if book.row_cursors.lookup(id).is_some() { return false }
+    let page = book.status(.Thread(id.clone()))
+    page.phase == .Live && page.generation > book.status(.Catalog).generation
+}
+
 // Keep live changes with their own rows before the next subscription or snapshot can replace them.
 priv fn finish_catalog_batch(mut book: Streams, keep_rows: bool) {
     if book.observations.is_empty() { return }

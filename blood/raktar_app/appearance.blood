@@ -3,10 +3,17 @@ namespace raktar_app
 priv const APPEARANCE_INTERVAL_NS: u64 = 2_000_000_000
 
 @derive(Copy)
+priv struct AppearanceRequest {
+    ticket: u64,
+    theme: bool,
+    clock: bool,
+}
+
+@derive(Copy)
 priv struct AppearanceWatch {
     next: u64 = 0,
     serial: u64 = 0,
-    waiting: Option<u64> = .None,
+    waiting: Option<AppearanceRequest> = .None,
     warned: bool = false,
 }
 
@@ -14,68 +21,93 @@ priv struct AppearanceWatch {
 priv struct AppearanceReply {
     ticket: u64,
     dark: Option<bool> = .None,
+    clock: Option<raktar_device.ClockFormat> = .None,
+}
+
+priv fn resolved_clock(value: raktar_device.ClockFormat) -> raktar_view.ClockFormat {
+    if value == .Hour24 { .TwentyFourHour } else { .TwelveHour }
 }
 
 priv fn sync_appearance(mut app: Desktop) {
     app.chrome.dark = app.settings.palette().theme() is .Dark
-    // Even a brief switch to an explicit choice retires the previous System request.
-    if app.settings.preferences.appearance != .System { app.appearance.waiting = .None }
+    // A brief switch to an explicit choice retires only that part of the pending read.
+    let .Some(request) = app.appearance.waiting else { return }
+    let theme = request.theme && app.settings.preferences.appearance == .System
+    let clock = request.clock && app.settings.preferences.clock == .System
+    if !theme && !clock { app.appearance.waiting = .None }
+    else { app.appearance.waiting = .Some(.{ ticket: request.ticket, theme, clock }) }
 }
 
-priv fn appearance_request(mut app: Desktop) -> Option<u64> {
-    if !app.device_ready || !app.launched || app.closing || app.draining || app.ticks == 0 ||
-        app.settings.preferences.appearance != .System { return .None }
-    if app.appearance.waiting.is_none() && app.ticks >= app.appearance.next {
+priv fn appearance_request(mut app: Desktop) -> Option<AppearanceRequest> {
+    if !app.device_ready || !app.launched || app.closing || app.draining || app.ticks == 0 { return .None }
+    let theme = app.settings.preferences.appearance == .System
+    let clock = app.settings.preferences.clock == .System
+    if !theme && !clock { return .None }
+    if app.appearance.waiting is .Some(request) && request.theme == theme && request.clock == clock {
+        return .Some(request)
+    }
+    if app.ticks >= app.appearance.next {
         app.appearance.serial += 1
-        app.appearance.waiting = .Some(app.appearance.serial)
+        app.appearance.waiting = .Some(.{ ticket: app.appearance.serial, theme, clock })
         app.appearance.next = app.ticks.saturating_add(APPEARANCE_INTERVAL_NS)
     }
     app.appearance.waiting
 }
 
 priv fn accept_appearance(mut app: Desktop, reply: AppearanceReply) -> bool {
-    if app.closing || app.draining || app.settings.preferences.appearance != .System ||
-        app.appearance.waiting != .Some(reply.ticket) { return false }
+    let .Some(request) = app.appearance.waiting else { return false }
+    if app.closing || app.draining || request.ticket != reply.ticket { return false }
     app.appearance.waiting = .None
     app.appearance.next = app.ticks.saturating_add(APPEARANCE_INTERVAL_NS)
-    let .Some(dark) = reply.dark else {
+    if reply.dark.is_none() && reply.clock.is_none() {
         if app.appearance.warned { return false }
         app.appearance.warned = true
-        warn(mut app, "Could not check the system appearance.")
+        warn(mut app, "Could not check the system preferences.")
         return true
     }
     app.appearance.warned = false
-    let mode: raktar_view.Appearance = if dark { .Dark } else { .Light }
-    if app.settings.system_appearance == mode { return false }
-    app.settings.system_appearance = mode
-    true
+    let changed = false
+    if request.theme && app.settings.preferences.appearance == .System && reply.dark is .Some(dark) {
+        let mode: raktar_view.Appearance = if dark { .Dark } else { .Light }
+        changed = app.settings.system_appearance != mode
+        app.settings.system_appearance = mode
+    }
+    if request.clock && app.settings.preferences.clock == .System && reply.clock is .Some(value) {
+        let format = resolved_clock(value)
+        changed = changed || app.settings.system_clock != format
+        app.settings.system_clock = format
+    }
+    changed
 }
 
-priv struct AppearanceQuery { ticket: u64, source: raktar_shell.PreferenceSource }
+priv struct AppearanceQuery { request: AppearanceRequest, source: raktar_shell.PreferenceSource }
 
 priv fn read_appearance(move query: AppearanceQuery) -> AppearanceReply
     needs { raktar_shell.PreferenceHost, std.sys.Process } {
-    AppearanceReply { ticket: query.ticket, dark: .Some(query.source.system_dark()) }
+    let reply = AppearanceReply { ticket: query.request.ticket }
+    if query.request.theme { reply.dark = .Some(query.source.system_dark()) }
+    if query.request.clock { reply.clock = .Some(query.source.system_clock()) }
+    reply
 }
 
 // One lookup can span many pulses. Keep client traffic and device writes moving while it runs.
 priv fn poll_appearance(mut reads: Vec<std.sys.Thread<AppearanceReply>>, source: raktar_shell.PreferenceSource,
-    wanted: Option<u64>, mut batch: Batch)
+    wanted: Option<AppearanceRequest>, mut batch: Batch)
     needs { std.sys.Threads, raktar_shell.PreferenceHost, std.sys.Process } {
     if !reads.is_empty() {
         if !reads[0].is_finished() { return }
         let .Ok(worker) = try reads.pop() else { return }
         let reply = worker.join()
-        if wanted == .Some(reply.ticket) {
+        if wanted is .Some(next) && next.ticket == reply.ticket {
             batch.appearance = .Some(reply)
             return
         }
     }
-    let .Some(ticket) = wanted else { return }
-    let query = AppearanceQuery { ticket, source: source.clone() }
+    let .Some(request) = wanted else { return }
+    let query = AppearanceQuery { request, source: source.clone() }
     match std.sys.Thread.spawn(move query, std.sys.Thread.Options {}, read_appearance) {
         .Ok(worker) => reads.push(move worker),
-        .Err(_) => batch.appearance = .Some(.{ ticket }),
+        .Err(_) => batch.appearance = .Some(.{ ticket: request.ticket }),
     }
 }
 

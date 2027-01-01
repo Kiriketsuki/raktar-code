@@ -104,12 +104,21 @@ pub fn system_dark() -> bool needs { PreferenceHost, std.sys.Env, std.sys.Proces
     preference_source().system_dark()
 }
 
-// Read at startup on the shell worker. Refresh only the appearance on later changes.
+priv fn clock_reading(source: PreferenceSource) -> ClockChoice needs { PreferenceHost, std.sys.Process } {
+    if std.os.target() is .Windows { return ClockChoice { format: windows_clock() } }
+    linux_clock(source.clock)
+}
+
+pub fn PreferenceSource.system_clock(source: PreferenceSource) -> raktar_device.ClockFormat
+    needs { PreferenceHost, std.sys.Process } {
+    clock_reading(source).format
+}
+
+// Report a locale fallback once at startup, outside the periodic preference reads.
 pub fn PreferenceSource.read_preferences(source: PreferenceSource, mut log: LogSink) -> SystemPreferences
     needs { PreferenceHost, std.sys.Process } {
     let dark = source.system_dark()
-    if std.os.target() is .Windows { return SystemPreferences { dark, clock: windows_clock() } }
-    let choice = linux_clock(source.clock)
+    let choice = clock_reading(source)
     let _ = clock_warning(choice, mut log)
     SystemPreferences { dark, clock: choice.format }
 }

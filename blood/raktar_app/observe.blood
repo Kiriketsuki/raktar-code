@@ -23,11 +23,11 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
         for item in input.retired_threads { catalog.threads.push(sidebar_row(item)) }
     }
     if data.page is .Some(page) {
+        let work = page_work(data.machine, page)
         for row in mut catalog.threads {
             if row.record.thread_id != data.thread { continue }
             // The previous page can still present the stopped task until it sees the queued message.
-            if raktar_view.at_work(row.record.status) && (data.phase != .Live || page.cursor < page.row_cursor ||
-                page.projection.thread.updated_at < row.record.updated_at) { continue }
+            if raktar_view.at_work(row.record.status) && (data.phase != .Live || !current_work(row, work)) { continue }
             if raktar_view.presented_run(data.thread, page.projection.runs, []) is .Some(run) {
                 row.run_requested = .Some(run.requested_at)
                 let newer = page_is_newer(data, page)
@@ -35,10 +35,7 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
                 if newer || row.run_finished.is_none() { row.run_finished = run.completed_at }
             }
         }
-        if data.phase == .Live {
-            let work = provider_work(data.machine, page.projection, page.cursor, page.row_cursor)
-            apply_provider_work(mut catalog, work)
-        }
+        if data.phase == .Live { apply_provider_work(mut catalog, work) }
     }
     for work in data.queued_work { apply_provider_work(mut catalog, work) }
     catalog

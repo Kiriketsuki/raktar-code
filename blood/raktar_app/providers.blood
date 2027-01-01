@@ -6,6 +6,7 @@ priv struct ProviderWork {
     started_at: Option<i64> = .None,
     cursor: u64 = 0,
     row_cursor: u64 = 0,
+    confirmed_queue: bool = false,
     phase: raktar_client.StreamPhase = .Live,
     updated_at: i64 = 0,
 }
@@ -90,29 +91,41 @@ priv fn reader_marks(readers: Vec<str>, streams: raktar_client.Streams) -> Vec<P
 }
 
 priv fn provider_work(machine: raktar_view.Environment, data: raktar_client.Projection,
-    cursor: u64 = 0, row_cursor: u64 = 0) -> ProviderWork {
+    cursor: u64 = 0, row_cursor: u64 = 0, after_catalog: bool = false) -> ProviderWork {
     let catalog = raktar_view.Catalog { environment: machine.clone(), threads: [.{ record: data.thread.clone() }] }
     let active = catalog.with_in_flight(data.runs)
     ProviderWork { thread: data.thread.thread_id.clone(), provider: active.threads[0].in_flight_provider.clone(),
-        started_at: active.threads[0].work_started, cursor, row_cursor, updated_at: data.thread.updated_at }
+        started_at: active.threads[0].work_started, cursor, row_cursor, updated_at: data.thread.updated_at,
+        confirmed_queue: after_catalog && data.thread.status == .Queued }
+}
+
+priv fn page_work(machine: raktar_view.Environment, page: PageView) -> ProviderWork {
+    provider_work(machine, page.projection, page.cursor, page.row_cursor, page.after_catalog)
+}
+
+priv fn current_work(row: raktar_view.CatalogThread, work: ProviderWork) -> bool {
+    if work.phase != .Live || work.updated_at < row.record.updated_at { return false }
+    if work.cursor >= work.row_cursor { return true }
+    // An earlier thread cursor is sufficient only when the new page agrees with the full row.
+    if !work.confirmed_queue || row.record.status != .Queued { return false }
+    row.work_started.is_none() || row.work_started == work.started_at
 }
 
 priv fn apply_provider_work(mut catalog: raktar_view.Catalog, work: ProviderWork) {
-    if work.phase != .Live { return }
     for row in mut catalog.threads {
-        if row.record.thread_id == work.thread && row.record.status == .Queued && row.record.updated_at <= work.updated_at {
-            row.in_flight_provider = work.provider.clone()
-            // Older servers omit the start. Only this thread's catalog events can make its live page stale.
-            if work.cursor >= work.row_cursor { row.work_started = work.started_at }
-            return
-        }
+        if row.record.thread_id != work.thread || row.record.status != .Queued { continue }
+        if !current_work(row, work) { return }
+        row.in_flight_provider = work.provider.clone()
+        row.work_started = work.started_at
+        return
     }
 }
 
 priv fn queued_result(machine: raktar_view.Environment, streams: raktar_client.Streams, watch: ProviderMark) -> ProviderWork {
     if watch.feed.phase != .Live { return ProviderWork { thread: watch.thread.clone(), phase: watch.feed.phase } }
     if streams.thread(watch.thread) is .Some(page) && page.projection.thread.thread_id == watch.thread {
-        return provider_work(machine, page.projection, page.cursor.sequence, streams.row_cursor(watch.thread))
+        return provider_work(machine, page.projection, page.cursor.sequence, streams.row_cursor(watch.thread),
+            streams.page_after_catalog(watch.thread))
     }
     ProviderWork { thread: watch.thread.clone(), phase: .Failed }
 }
@@ -123,12 +136,12 @@ priv fn queued_phase(data: Snapshot, row: raktar_view.CatalogThread) -> raktar_c
         if data.phase != .Live { return data.phase }
         let .Some(page) = data.page else { return .Failed }
         if page.projection.thread.thread_id != id { return .Failed }
-        if page.projection.thread.updated_at < row.record.updated_at { return .WaitingForSnapshot }
+        if !current_work(row, page_work(data.machine, page)) { return .WaitingForSnapshot }
         return .Live
     }
     for work in data.queued_work {
         if work.thread != id { continue }
-        if work.phase == .Live && work.updated_at < row.record.updated_at { return .WaitingForSnapshot }
+        if work.phase == .Live && !current_work(row, work) { return .WaitingForSnapshot }
         return work.phase
     }
     .WaitingForSnapshot

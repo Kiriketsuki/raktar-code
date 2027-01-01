@@ -11,7 +11,7 @@ priv struct Work {
 }
 
 priv struct Pulse {
-    appearance: Option<u64> = .None,
+    appearance: Option<AppearanceRequest> = .None,
     placement: Option<raktar_device.WindowPlacement> = .None,
     selection: Option<Selection> = .None,
     draining: bool = false,
@@ -185,7 +185,7 @@ priv fn apply_batch(mut app: Desktop, move next: Batch, generation: u64) {
     if app.closing { app.draining = true }
     if !app.device_ready && next.system is .Some(system) {
         app.settings.system_appearance = if system.dark { .Dark } else { .Light }
-        app.settings.system_clock = if system.clock == .Hour24 { .TwentyFourHour } else { .TwelveHour }
+        app.settings.system_clock = resolved_clock(system.clock)
     }
     if next.device is .Some(saved) { restore(mut app, saved) }
     if next.appearance is .Some(value) && accept_appearance(mut app, value) { changed = true }

@@ -18,7 +18,17 @@ priv fn collect_receipts(mut batch: Batch, link: Link, mut streams: raktar_clien
     batch.receipts.push(.{ environment: link.id.clone(), local: link.local, reads })
 }
 
+priv fn confirm_promotion(mut app: Desktop, read: raktar_ui_composer.TargetRead) {
+    let .Some(first) = promotion(app, read.key) else { return }
+    if !read.confirms(first) { return }
+    // The client includes the user message ID of each run. A different run cannot confirm this draft.
+    let src = composer_source(app)
+    let effects = app.editor.observed(src, read.key, .Some(first.message_id.clone()), false)
+    compose(mut app, move effects)
+}
+
 priv fn confirm_receipts(mut app: Desktop, reads: Vec<raktar_ui_composer.TargetRead>) {
+    for read in reads { confirm_promotion(mut app, read) }
     let effects = app.editor.confirm_messages(reads)
     compose(mut app, move effects)
     // Startup copies have no delivery or notice until the person opens the conversation.

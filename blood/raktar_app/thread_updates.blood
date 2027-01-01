@@ -117,22 +117,20 @@ priv fn recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, older: bo
     if !check && app.unsent.is_empty() && app.echo.is_none() && promotion(app, key).is_none() { return }
     let .Some(thread) = app.thread else { return }
     if thread.timeline.key != key { return }
-    let accepted = raktar_client.accepted_messages(thread.timeline.items, thread.timeline.runs)
-    let has_run = !thread.timeline.runs.is_empty()
-    let src = composer_source(app)
-    if app.echo is .Some(row) && row.key == key && accepted.contains(row.message_id) { app.echo = .None }
-    if promotion(app, key) is .Some(first) {
-        let message: Option<str> = if accepted.contains(first.message_id) { .Some(first.message_id.clone()) } else { .None }
-        let effects = app.editor.observed(src, key, message, has_run)
-        compose(mut app, move effects)
+    let read = raktar_ui_composer.TargetRead {
+        key: key.clone(), state: .Present,
+        accepted: raktar_client.accepted_messages(thread.timeline.items, thread.timeline.runs),
     }
+    if app.echo is .Some(row) && read.confirms(row) { app.echo = .None }
+    confirm_promotion(mut app, read)
+    let src = composer_source(app)
     let pending = std.mem.take(mut app.unsent)
     for item in move pending {
         if item.key != key {
             app.unsent.push(move item)
             continue
         }
-        let evidence: raktar_view.MessageEvidence = if accepted.contains(item.message_id) { .Accepted }
+        let evidence: raktar_view.MessageEvidence = if read.confirms(item) { .Accepted }
         else if older { .Waiting } else { .Missing }
         if evidence == .Waiting {
             app.unsent.push(move item)
@@ -147,7 +145,7 @@ priv fn recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, older: bo
         else { compose(mut app, move effects) }
     }
     if check {
-        let effects = app.editor.confirm_messages([.{ key: key.clone(), state: .Present, accepted: move accepted }])
+        let effects = app.editor.confirm_messages([move read])
         compose(mut app, move effects)
     }
 }

@@ -108,8 +108,8 @@ priv fn current_work(row: raktar_view.CatalogThread, work: ProviderWork) -> bool
 priv fn matches_work_position(row: raktar_view.CatalogThread, work: ProviderWork) -> bool {
     if work.phase != .Live || work.cursor < work.position.minimum { return false }
     if work.position.cleared_start.is_some() && work.position.cleared_start == work.started_at { return false }
-    if work.cursor >= work.position.snapshot { return true }
-    // An earlier page must agree with the row even when several events have the same timestamp.
+    if work.position.snapshot == 0 || work.cursor > work.position.snapshot { return true }
+    // An equal cursor does not prove that the page saw the replacement start.
     if work.position.status != row.record.status { return false }
     let start = if row.record.status == .Queued { row.work_started } else { row.run_started }
     start.is_none() || start == work.started_at

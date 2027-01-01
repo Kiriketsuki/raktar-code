@@ -117,7 +117,7 @@ priv fn update_remote(mut peer: Peer, entry: raktar_device.EnvironmentEntry) -> 
     if updated.is_err() { return .Some(false) }
     peer.link.pinned = entry.pinned
     peer.link.name = entry.display_name.clone()
-    peer.link.previous = .None
+    peer.link.force_snapshot = true
     .Some(true)
 }
 

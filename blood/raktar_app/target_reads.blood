@@ -1,5 +1,12 @@
 namespace raktar_app
 
+// Return a cached terminal reply to the composer without opening a reader or extending the cache lifetime.
+priv fn sync_recovery(mut link: Link, mut streams: raktar_client.Streams, reads: Vec<str>, now: u64)
+    fails { raktar_client.Failure } {
+    let active = [id.clone() for id in reads if !streams.cached_terminal(id, now)]
+    sync_readers(mut link.recovery_threads, mut streams, active, now)?
+}
+
 // Only a live page or a terminal reply can resolve a draft omitted from a capped catalog.
 priv fn target_reads(environment: str, reads: Vec<ProviderMark>, streams: raktar_client.Streams)
     -> Vec<raktar_ui_composer.TargetRead> {

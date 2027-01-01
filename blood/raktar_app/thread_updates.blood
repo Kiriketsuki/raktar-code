@@ -113,7 +113,8 @@ priv fn subscription_note(data: Snapshot) -> raktar_ui_timeline.SubscriptionNote
 }
 
 priv fn recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, older: bool) {
-    if app.unsent.is_empty() && app.echo.is_none() && promotion(app, key).is_none() { return }
+    let check = app.editor.awaits_message(key)
+    if !check && app.unsent.is_empty() && app.echo.is_none() && promotion(app, key).is_none() { return }
     let .Some(thread) = app.thread else { return }
     if thread.timeline.key != key { return }
     let accepted = raktar_client.accepted_messages(thread.timeline.items, thread.timeline.runs)
@@ -144,6 +145,10 @@ priv fn recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, older: bo
         let effects = app.editor.recover_message(src, item, key, evidence)
         if effects.is_empty() { app.unsent.push(move item) }
         else { compose(mut app, move effects) }
+    }
+    if check {
+        let effects = app.editor.confirm_messages([.{ key: key.clone(), state: .Present, accepted: move accepted }])
+        compose(mut app, move effects)
     }
 }
 

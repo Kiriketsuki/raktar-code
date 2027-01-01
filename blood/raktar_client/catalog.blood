@@ -90,6 +90,7 @@ priv fn same_work(before: CatalogThread, after: CatalogThread) -> bool {
 @derive(Copy)
 priv struct RowCursor {
     minimum: u64 = 0
+    replaced_after: u64 = 0
     cleared_start: Option<i64> = .None
     cleared_at: u64 = 0
 }
@@ -99,7 +100,7 @@ priv fn reported_start(row: CatalogThread) -> Option<i64> {
 }
 
 // A full list can confirm an earlier page by adding a start. An explicit repeat can mean new work.
-priv fn work_change(before: CatalogThread, after: CatalogThread, minimum: u64, sequence: u64,
+priv fn work_change(before: CatalogThread, after: CatalogThread, base: RowCursor, sequence: u64,
     full: bool) -> Option<RowCursor> {
     let run = before.presented_run_started_at
     let work = before.work_started_at
@@ -108,7 +109,7 @@ priv fn work_change(before: CatalogThread, after: CatalogThread, minimum: u64, s
         (work == after.work_started_at || (full && work.is_none())) {
         return .None
     }
-    let bound = RowCursor { minimum }
+    let bound = base
     if reported_start(after).is_none() {
         bound.cleared_start = reported_start(before)
         bound.cleared_at = sequence
@@ -118,16 +119,16 @@ priv fn work_change(before: CatalogThread, after: CatalogThread, minimum: u64, s
 
 // The replacement may reorder every row. Keep only the bounds for threads still in the catalog.
 priv fn collect_row_cursors(mut result: Map<str, RowCursor>, prior: Map<str, RowCursor>, before: [CatalogThread],
-    after: [CatalogThread], minimum: u64, sequence: u64) {
+    after: [CatalogThread], base: RowCursor, sequence: u64) {
     let positions = Map.new<str, u64>()
     for i in 0..before.len() { positions.insert(before[i].thread.thread_id.clone(), i) }
     for row in after {
         let id = row.thread.thread_id
         if positions.lookup(id) is .Some(i) {
-            let change = work_change(before[i], row, minimum, sequence, true)
+            let change = work_change(before[i], row, base, sequence, true)
             if change is .Some(bound) { result.insert(id.clone(), bound) }
             else if prior.lookup(id) is .Some(cursor) { result.insert(id.clone(), cursor) }
-        } else { result.insert(id.clone(), RowCursor { minimum }) }
+        } else { result.insert(id.clone(), base) }
     }
 }
 
@@ -138,9 +139,11 @@ priv fn replacement_cursors(book: Streams, next: Catalog) -> Map<str, RowCursor>
     if sequence > next.cursor.sequence { return result }
     // A changed row needs an event after the prior catalog. The last event can belong to another thread.
     let minimum = if sequence < next.cursor.sequence { sequence + 1 } else { sequence }
-    collect_row_cursors(mut result, book.row_cursors, previous.threads, next.threads, minimum, next.cursor.sequence)
+    // A full list can replace work without advancing the cursor. A page at that cursor can still be current.
+    let base = RowCursor { minimum, replaced_after: book.status(.Catalog).generation }
+    collect_row_cursors(mut result, book.row_cursors, previous.threads, next.threads, base, next.cursor.sequence)
     collect_row_cursors(mut result, book.row_cursors, previous.retired_threads, next.retired_threads,
-        minimum, next.cursor.sequence)
+        base, next.cursor.sequence)
     result
 }
 
@@ -211,7 +214,7 @@ priv struct AppliedRow {
 priv fn row_bound(rows: [CatalogThread], next: CatalogThread, sequence: u64) -> Option<RowCursor> {
     for row in rows {
         if row.thread.thread_id == next.thread.thread_id {
-            return work_change(row, next, sequence, sequence, false)
+            return work_change(row, next, RowCursor { minimum: sequence }, sequence, false)
         }
     }
     .Some(RowCursor { minimum: sequence })

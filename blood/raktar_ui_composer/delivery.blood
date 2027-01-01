@@ -24,6 +24,7 @@ priv struct Delivery {
     priv permission_id: str = "",
     priv command: Option<raktar_view.ServerCommand> = .None,
     priv phase: Phase,
+    priv confirmed: bool = false,
     priv invalid: Option<str> = .None,
     priv attempts: u64 = 0,
     priv since: i64 = 0,

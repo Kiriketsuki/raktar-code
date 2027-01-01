@@ -13,6 +13,7 @@ priv struct Link {
     name: str = "Local",
     routes: Vec<raktar_device.StoredRoute> = [],
     previous: Option<Stamp> = .None,
+    force_snapshot: bool = false,
     visit: u64 = 0,
     principal: str = "",
     epoch: u64 = 0,
@@ -87,15 +88,20 @@ priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
     if request_session(mut link, client.state, pending.is_some()) { link.refresh = true }
     // A new visit needs a delivery even when every subscription stayed the same.
     let previous_visit = link.visit
-    if (try subscribe(mut link, mut client.streams, pulse, now.ms)) is .Err(_) {
+    let view = try subscribe(mut link, mut client.streams, pulse, now.ms)
+    let reads = [key.thread_id.clone() for key in pulse.recovery_targets if key.environment_id == link.id]
+    let recovery = try sync_recovery(mut link, mut client.streams, reads, now.ms)
+    if view.is_err() || recovery.is_err() {
         batch.errors.push("Could not subscribe to this view.")
     }
-    let mark = stamp(link, client)
+    let mark = stamp(link, client, reads)
     sync_handles(mut link, mark.session, mark.sessions.phase, client.streams.access)
     if link.repaired && !same_rejection(link.profile, client.streams.environment) { link.repaired = false }
     collect_calls(mut link, mut client, mut batch, now)
     let observations = client.streams.take_catalog_observations()
-    if previous_visit == link.visit && observations.is_empty() && link.previous == .Some(mark.clone()) &&
+    // Even a refused route change needs a reply with the current view. Keep the prior stamp for work timing.
+    let forced = std.mem.replace(mut link.force_snapshot, false)
+    if !forced && previous_visit == link.visit && observations.is_empty() && link.previous == .Some(mark.clone()) &&
         same_profile(link.profile, client.streams.environment) { return }
     if !link.local { link.routes = client.current_routes() }
     link.profile = client.streams.environment.clone()
@@ -160,8 +166,6 @@ priv fn subscribe(mut link: Link, mut streams: raktar_client.Streams, pulse: Pul
     }
     let target = if pulse.pending_counts.contains(link.id) { link.id.clone() } else { pulse.provider.clone() }
     sync_provider(mut link, mut streams, target, now)?
-    let reads = [key.thread_id.clone() for key in pulse.recovery_targets if key.environment_id == link.id]
-    sync_readers(mut link.recovery_threads, mut streams, reads, now)?
     let access = !pulse.access.is_empty() && pulse.access == link.id
     if access != link.access {
         if access { streams.watch(.Access, now)? } else { streams.release(.Access, now)? }

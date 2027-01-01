@@ -81,7 +81,7 @@ priv fn collect_change(mut peer: Peer, store: raktar_device.DeviceStore, mut bat
     needs { WorkerHost, raktar_device.SecureBackend } {
     let .Some(result) = peer.client.take_change() else { return }
     let .Some(work) = std.mem.replace(mut peer.change, .None) else { return }
-    peer.link.previous = .None
+    peer.link.force_snapshot = true
     let answer: Answer = if result is .Err(reason) { refusal(reason, true) }
     else if peer.link.local { .Done }
     else { reload(mut peer.link, store, mut batch) }

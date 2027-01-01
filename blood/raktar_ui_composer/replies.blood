@@ -57,7 +57,8 @@ priv fn restore_first(mut state: Composer, draft: raktar_view.Draft, reason: str
     effects
 }
 
-priv fn recover_text(mut state: Composer, pending: raktar_view.PendingText, reason: str) -> Vec<ComposerEffect> {
+priv fn recover_text(mut state: Composer, pending: raktar_view.PendingText, reason: str,
+    confirmed: bool = false) -> Vec<ComposerEffect> {
     let id = message_notice_id(pending.key, pending.message_id)
     if state.copies.any({ copy => copy.id == id }) { return [] }
     let current = saved_text(state.book, pending.key)
@@ -71,6 +72,7 @@ priv fn recover_text(mut state: Composer, pending: raktar_view.PendingText, reas
             effects.push(reason_notice(id, reason, .None))
         },
         .OfferCopy(note) => {
+            if confirmed { return [.Intent(pending.remove()), reason_notice(id, reason, .None)] }
             state.copies.push(CopyNotice { id: id.clone(), pending: pending.clone() })
             effects.push(.Intent(.Notify(raktar_view.Notice {
                 id: id.clone(), message: "$reason Copy the earlier text.", ..note.clone()
@@ -83,7 +85,7 @@ priv fn recover_text(mut state: Composer, pending: raktar_view.PendingText, reas
 
 priv fn abort_send(mut state: Composer, item: Delivery, reason: str) -> Vec<ComposerEffect> {
     if item.first is .Some(start) { return restore_first(mut state, start.draft, reason) }
-    if item.phase is .Sent | .Reconnect { return recover_text(mut state, item.pending, reason) }
+    if item.phase is .Sent | .Reconnect { return recover_text(mut state, item.pending, reason, item.confirmed) }
     let effects: Vec<ComposerEffect> = []
     if item.phase != .Approvals {
         // The pending write retired the previous composer. Keep any edit made while the send was waiting.

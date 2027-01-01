@@ -1,11 +1,11 @@
 namespace raktar_app
 
 priv fn collect_quiet_work(mut ids: Set<str>, streams: raktar_client.Streams,
-    rows: [raktar_client.CatalogThread], since: u64) {
+    rows: [raktar_client.CatalogThread], previous: FeedMark) {
     for row in rows {
         if row.thread.deleted_at.is_some() || !raktar_view.at_work(row.thread.status) { continue }
         let id = row.thread.thread_id
-        if streams.work_unchanged(id, since) { let _ = ids.insert(id.clone()) }
+        if streams.work_unchanged(id, previous.cursor, previous.generation) { let _ = ids.insert(id.clone()) }
     }
 }
 
@@ -16,8 +16,8 @@ priv fn quiet_work(link: Link, streams: raktar_client.Streams, mark: Stamp) -> S
     let .Some(rows) = streams.catalog else { return ids }
     // Session grants can disappear during renewal. Only the catalog describes a change in work.
     if previous.catalog.cursor > mark.catalog.cursor { return ids }
-    collect_quiet_work(mut ids, streams, rows.threads, previous.catalog.cursor)
-    collect_quiet_work(mut ids, streams, rows.retired_threads, previous.catalog.cursor)
+    collect_quiet_work(mut ids, streams, rows.threads, previous.catalog)
+    collect_quiet_work(mut ids, streams, rows.retired_threads, previous.catalog)
     ids
 }
 

@@ -81,8 +81,10 @@ pub fn Streams.work_position(book: Streams, page: ThreadPage) -> WorkPosition {
     }
 }
 
-pub fn Streams.work_unchanged(book: Streams, id: str, since: u64) -> bool {
-    if book.row_cursors.lookup(id) is .Some(bound) { return bound.minimum <= since }
+pub fn Streams.work_unchanged(book: Streams, id: str, since: u64, generation: u64) -> bool {
+    if book.row_cursors.lookup(id) is .Some(bound) {
+        return bound.minimum <= since && bound.replaced_after < generation
+    }
     true
 }
 
@@ -260,13 +262,34 @@ priv fn take_frames(mut book: Streams) -> Vec<str> {
     frames
 }
 
+pub fn Streams.cached_terminal(book: Streams, id: str, now: u64) -> bool {
+    let .Some(i) = feed_index(book, .Thread(id.clone())) else { return false }
+    let feed = book.feeds[i]
+    if feed.idle_until is .Some(until) && now >= until { return false }
+    feed.state.phase == .Deleted
+}
+
+// An unknown thread can become visible when its creation reaches the live catalog.
+priv fn creation_arrived(book: Streams, topic: Topic) -> bool {
+    let .Thread(id) = topic else { return false }
+    if book.status(.Catalog).phase != .Live { return false }
+    let .Some(rows) = book.catalog else { return false }
+    rows.threads.any({ row => row.thread.thread_id == id && row.thread.deleted_at.is_none() }) ||
+        rows.retired_threads.any({ row => row.thread.thread_id == id && row.thread.deleted_at.is_none() })
+}
+
 pub fn Streams.watch(mut book: Streams, topic: Topic, now: u64) fails { Failure } {
     if topic is .Environment { fail .InvalidRequest }
     if topic is .Thread(id) && require_id(id)? != id { fail .InvalidRequest }
     stream_tick(mut book, now)?
     let i = ensure_feed(mut book, topic)
-    if book.feeds[i].state.phase == .Deleted { fail .InvalidRequest }
-    if book.feeds[i].readers == 0 { subscribe(mut book, i, now)? }
+    let terminal = book.feeds[i].state.phase == .Deleted
+    if terminal {
+        if !book.feeds[i].state.unknown_thread || !creation_arrived(book, topic) { fail .InvalidRequest }
+        book.feeds[i].state = StreamState {}
+        book.feeds[i].history_checks.clear()
+    }
+    if terminal || book.feeds[i].readers == 0 { subscribe(mut book, i, now)? }
     book.feeds[i].readers += 1
     book.feeds[i].idle_until = .None
 }

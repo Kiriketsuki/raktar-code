@@ -36,15 +36,41 @@ priv fn clear_duplicate(mut book: Book, key: raktar_view.ThreadKey, mut effects:
     }
 }
 
-priv fn recover_copies(mut state: Composer, src: ComposerSource, reads: Vec<TargetRead>,
-    mut effects: Vec<ComposerEffect>) {
-    let keep: Vec<CopyNotice> = []
+priv fn awaiting_receipt(item: Delivery) -> bool {
+    item.first.is_none() && !item.confirmed && (item.phase is .Sent | .Reconnect)
+}
+
+pub fn Composer.awaits_message(state: Composer, key: raktar_view.ThreadKey) -> bool {
+    state.copies.any({ copy => !copy.first && copy.pending.key == key }) ||
+        state.deliveries.any({ item => awaiting_receipt(item) && item.pending.key == key })
+}
+
+// The live page, older history and a background read can all confirm the same send.
+pub fn Composer.confirm_messages(mut state: Composer, reads: Vec<TargetRead>) -> Vec<ComposerEffect> {
+    let effects: Vec<ComposerEffect> = []
+    if reads.is_empty() { return effects }
+    for item in mut state.deliveries {
+        if awaiting_receipt(item) && reads.any({ read => read.confirms(item.pending) }) {
+            // Keep the send until its reply so a timeout still restores an empty editor.
+            item.confirmed = true
+        }
+    }
     let copies = std.mem.take(mut state.copies)
     for copy in move copies {
         if !copy.first && reads.any({ read => read.confirms(copy.pending) }) {
             effects.push(.Intent(copy.pending.remove()))
-            continue
-        }
+        } else { state.copies.push(move copy) }
+    }
+    effects
+}
+
+priv fn recover_copies(mut state: Composer, src: ComposerSource, reads: Vec<TargetRead>,
+    mut effects: Vec<ComposerEffect>) {
+    let confirmed = state.confirm_messages(reads)
+    for effect in move confirmed { effects.push(move effect) }
+    let keep: Vec<CopyNotice> = []
+    let copies = std.mem.take(mut state.copies)
+    for copy in move copies {
         if copy.first {
             let presence = target_presence(src, copy.pending.key, state.retired_lists, reads)
             if presence is .Present | .Deleted {

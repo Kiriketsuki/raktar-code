@@ -13,6 +13,8 @@ pub fn Composer.restore_first_copy(mut state: Composer, pending: raktar_view.Pen
 
 priv fn save_first_copy(mut state: Composer, draft_id: str, pending: raktar_view.PendingText,
     mut effects: Vec<ComposerEffect>) {
+    // A restart can find the copy before the replacement. The same write verifies it on retry.
+    effects.push(.Intent(.Persist(.SaveFirstCopy { draft_id: draft_id.clone(), pending: pending.clone() })))
     let id = message_notice_id(pending.key, pending.message_id)
     for copy in mut state.copies {
         if copy.id == id {
@@ -21,7 +23,16 @@ priv fn save_first_copy(mut state: Composer, draft_id: str, pending: raktar_view
         }
     }
     state.copies.push(CopyNotice { id, pending: pending.clone(), first: true })
-    effects.push(.Intent(.Persist(.SaveFirstCopy { draft_id: draft_id.clone(), pending: pending.clone() })))
+}
+
+// An older save could leave the later edit in both the saved draft and its temporary editor.
+priv fn clear_duplicate(mut book: Book, key: raktar_view.ThreadKey, mut effects: Vec<ComposerEffect>) {
+    let text = saved_text(book, key)
+    if text.is_empty() { return }
+    if book.drafts.any({ draft => draft.phase is .Saved && draft.project.environment_id == key.environment_id &&
+        draft.text == text }) {
+        effects.push(save_text(mut book, key, ""))
+    }
 }
 
 priv fn recover_first_copies(mut state: Composer, src: ComposerSource, reads: Vec<TargetRead>,
@@ -36,6 +47,7 @@ priv fn recover_first_copies(mut state: Composer, src: ComposerSource, reads: Ve
                 continue
             }
             if presence == .Missing && !copy.offered {
+                clear_duplicate(mut state.book, copy.pending.key, mut effects)
                 let reason = "The draft was not sent. Copy the earlier text."
                 effects.push(reason_notice(copy.id, reason, .Some(copy.pending.text.clone())))
                 copy.offered = true

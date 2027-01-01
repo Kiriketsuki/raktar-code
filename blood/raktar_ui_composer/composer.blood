@@ -204,6 +204,7 @@ priv fn register_saved(mut state: Composer, book: Book) {
     }
     for saved in book.texts {
         if state.known.contains(saved.key) { continue }
+        if state.copies.any({ copy => copy.first && copy.pending.key == saved.key }) { continue }
         if !state.book.drafts.any({ item => promoting_key(item) == .Some(saved.key.clone()) }) {
             state.known.push(saved.key.clone())
         }

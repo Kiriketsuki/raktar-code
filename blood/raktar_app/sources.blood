@@ -32,7 +32,7 @@ priv fn can_add_project(app: Desktop) -> bool {
     true
 }
 
-// Read the pending commands on both surfaces. Profile updates cannot complete a request.
+// Welcome, Settings and the composer share pending commands. A profile update cannot complete a request.
 priv fn checking_provider(app: Desktop, environment: str, provider: str, include_settings: bool = true) -> bool {
     for job in app.pending {
         if job.environment != environment || (!include_settings && job.owner is .Settings(_)) { continue }
@@ -41,6 +41,17 @@ priv fn checking_provider(app: Desktop, environment: str, provider: str, include
         if provider_id.is_none() || provider_id == .Some(provider.clone()) { return true }
     }
     false
+}
+
+priv fn welcome_check(mut app: Desktop) {
+    let .Some(agent) = app.page.provider.record else { return }
+    let environment = app.access_data.local.environment_id
+    // The first server check has no desktop ticket. Keep it separate from a requested refresh.
+    let initial = app.profiles.any({ profile => profile.environment_id == environment &&
+        profile.agents.any({ entry => entry.record.provider_id == agent.provider_id && entry.checking }) })
+    let pending = checking_provider(app, environment, agent.provider_id)
+    app.page.provider.checking = initial || pending
+    app.page.provider.refreshing = pending && !initial
 }
 
 priv fn pending_checks(app: Desktop, mut src: raktar_ui_composer.ComposerSource) {

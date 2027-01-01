@@ -6,6 +6,7 @@ priv fn sidebar_row(item: raktar_client.CatalogThread) -> raktar_view.CatalogThr
         latest_person_message: item.latest_person_message_at, revived_at: item.revived_at,
         run_started: item.presented_run_started_at, run_finished: item.presented_run_finished_at,
     }
+    if item.thread.status == .Queued { row.work_started = item.work_started_at }
     if raktar_view.at_work(item.thread.status) && item.thread.status != .Queued {
         row.in_flight_provider = .Some(item.thread.provider_id.clone())
     }
@@ -16,7 +17,9 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
     let catalog = raktar_view.Catalog {
         environment: data.machine.clone(), first_catalog: data.catalog.is_some(), live: data.live,
     }
+    let cursor = 0u64
     if data.catalog is .Some(input) {
+        cursor = input.cursor.sequence
         catalog.projects = input.projects.clone()
         for item in input.threads { catalog.threads.push(sidebar_row(item)) }
         for item in input.retired_threads { catalog.threads.push(sidebar_row(item)) }
@@ -31,9 +34,11 @@ priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
                 if newer || row.run_finished.is_none() { row.run_finished = run.completed_at }
             }
         }
-        if data.phase == .Live { apply_provider_work(mut catalog, provider_work(data.machine, page.projection)) }
+        if data.phase == .Live {
+            apply_provider_work(mut catalog, provider_work(data.machine, page.projection, page.cursor), cursor)
+        }
     }
-    for work in data.queued_work { apply_provider_work(mut catalog, work) }
+    for work in data.queued_work { apply_provider_work(mut catalog, work, cursor) }
     catalog
 }
 

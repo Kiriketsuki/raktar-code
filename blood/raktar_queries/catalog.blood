@@ -13,6 +13,8 @@ pub struct CatalogThread {
     @std.Json(omit_empty)
     pub presented_run_started_at: Option<i64> = .None,
     @std.Json(omit_empty)
+    pub work_started_at: Option<i64> = .None,
+    @std.Json(omit_empty)
     pub revived_at: Option<i64> = .None,
 }
 
@@ -26,6 +28,7 @@ pub struct CatalogSnapshot {
 priv struct ActivityTimes {
     latest: Option<i64> = .None,
     person: Option<i64> = .None,
+    work_started: Option<i64> = .None,
     order: Vec<u64> = [],
 }
 
@@ -44,6 +47,9 @@ priv fn activity_times(view: Projections) -> Vec<ActivityTimes> {
         let run = view.runs[i]
         let .Some(slot) = slots.lookup(run.thread_id) else { continue }
         times[slot].order.push(i)
+        if run.status is .Preparing | .Starting | .Running && run.completed_at.is_none() {
+            times[slot].work_started = run.started_at
+        }
         let last = std.num.max(run.requested_at, run.started_at ?? run.requested_at)
         times[slot].latest = later(times[slot].latest, std.num.max(last, run.completed_at ?? last))
         if run.status == .Queued && run.queued_message is .Some(message) && message.maker == .User {
@@ -103,6 +109,8 @@ pub fn read_catalog(view: Projections) -> CatalogSnapshot {
             latest_activity_at: times[i].latest ?? thread.updated_at,
             latest_person_message_at: times[i].person,
         }
+        // A queued run can lead the thread while an earlier run still owns the work clock.
+        if thread.status == .Queued { row.work_started_at = times[i].work_started }
         if presented_index(view.runs, mut times[i].order) is .Some(index) {
             row.presented_run_started_at = view.runs[index].started_at
             row.presented_run_finished_at = view.runs[index].completed_at

@@ -227,6 +227,7 @@ priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
 priv fn reconcile(mut app: Desktop) {
     if app.closing { return }
     app.page.input.now = app.now
+    welcome_check(mut app)
     app.settings.now = app.now
     if selected_thread(app) is .Some(key) {
         let view = raktar_view.thread_view(key, app.page.catalogs, app.entries_ready)

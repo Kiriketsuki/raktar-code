@@ -35,10 +35,11 @@ priv fn supersede(mut next: Job, mut old: Job) {
     }
 }
 
-// The pending record already replaced the composer. Do not schedule a second clear over a later edit.
-priv fn sent_clear(app: Desktop, change: raktar_view.ViewIntent) -> bool {
+// The pending send or replacement draft clears the editor in its own write. A separate clear could run on failure.
+priv fn combined_clear(app: Desktop, change: raktar_view.ViewIntent) -> bool {
     let .Persist(.SaveThreadText(row)) = change else { return false }
     if !row.text.is_empty() { return false }
+    if saving_first_copy(app, .Text(row.key.clone())) { return true }
     app.outgoing.any({ job => job.owner is .Composer(_) && job.environment == row.key.environment_id &&
         job.intent is .Dispatch(cmd) && cmd.body is .SendMessage { thread_id, .. } && thread_id == row.key.thread_id })
 }
@@ -74,7 +75,7 @@ priv fn queue_edit(mut app: Desktop, mut job: Job) -> bool {
         supersede(mut job, mut old.job)
         break
     }
-    if delayed && job.removals.is_empty() && sent_clear(app, job.intent) { return true }
+    if delayed && job.removals.is_empty() && combined_clear(app, job.intent) { return true }
     if !delayed && !saving_first_copy(app, target) &&
         ((backoff <= app.ticks && app.pending.len() < RESPONSE_LIMIT) || app.draining) { return false }
     let delay = if !delayed { 0u64 } else if target is .Sidebar { SIDEBAR_DELAY_NS } else { EDIT_DELAY_NS }

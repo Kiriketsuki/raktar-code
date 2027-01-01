@@ -78,7 +78,7 @@ priv fn load_book(mut app: Desktop, records: raktar_device.DraftBook) {
             app.unsent.push(.{ key, message_id: id.clone(), text: item.text.clone() })
         } else { book.texts.push(.{ key, text: item.text.clone() }) }
     }
-    app.editor.restore_book(book, newer)
+    // A saved first message can explain leftover text for a thread that never existed.
     if records.first_copies is .Some(copies) {
         for item in copies {
             let .Some(id) = item.message_id else { continue }
@@ -86,5 +86,6 @@ priv fn load_book(mut app: Desktop, records: raktar_device.DraftBook) {
             app.editor.restore_first_copy(.{ key, message_id: id.clone(), text: item.text.clone() })
         }
     } else { warn(mut app, "Could not read the saved first messages.") }
+    app.editor.restore_book(book, newer)
     app.page.drafts = app.editor.book.drafts.clone()
 }

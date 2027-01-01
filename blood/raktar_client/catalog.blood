@@ -11,6 +11,8 @@ pub struct CatalogThread {
     @std.Json(omit_empty)
     pub presented_run_started_at: Option<i64> = .None
     @std.Json(omit_empty)
+    pub work_started_at: Option<i64> = .None
+    @std.Json(omit_empty)
     pub revived_at: Option<i64> = .None
 }
 

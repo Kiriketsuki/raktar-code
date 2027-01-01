@@ -1,0 +1,98 @@
+namespace raktar_app
+
+priv fn work_page_at(sequence: u64) -> raktar_client.ThreadPage fails { std.json.Bad } {
+    let page = wire_page("")?
+    page.cursor.sequence = sequence
+    page.projection.thread.status = .Queued
+    page.projection.runs = [std.json.decode(RUNNING)?, std.json.decode(QUEUED)?]
+    page.projection.runs[0].started_at = .Some(1_000)
+    page.projection.runs[1].requested_at = 42_000
+    page
+}
+
+priv fn later_catalog(sequence: u64) -> raktar_client.Catalog fails { std.json.Bad } {
+    let other = older_queue_row()?
+    other.thread.thread_id = "other"
+    other.thread.title = "Next conversation"
+    other.thread.status = .Idle
+    other.latest_activity_at = 60_000
+    raktar_client.Catalog {
+        cursor: .{ sequence }, projects: [std.json.decode(TEST_PROJECT)?],
+        threads: [older_queue_row()?, other], retired_threads: [],
+    }
+}
+
+priv fn check_confirmed_clock(desk: TestDesk) {
+    check_positions(desk, 8)
+    assert desk.app.page.catalogs[0].threads.any({ row => row.record.thread_id == "other" })
+    assert desk.app.operations.header.presented is .Some(run) && run.run_id == "later"
+    let secondary = other_reader(desk)
+    assert queue_clock(desk.app.page.catalogs[0]) && queue_clock(secondary)
+    assert raktar_view.provider_controls(secondary, "local", false).affected_runs == 1
+    assert desk.app.servers[0].run_count == .Ready
+}
+
+test "the first full catalog keeps elapsed work when a fresh page has an earlier thread cursor" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-clock-first")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let desk = TestDesk {
+            app: fixture(), peer: raktar_client.desktop_fixture(store)?, store: store.clone(),
+            link: Link { id: "", local: true, watch_catalog: true },
+        }
+        turn(mut desk)
+        let now = desk_time(desk)
+        desk.peer.catalog(later_catalog(8)?, now)?
+        turn(mut desk)
+        dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push })
+        desk.app.now = 62_000
+        reconcile(mut desk.app)
+        turn(mut desk)
+        desk.peer.thread(work_page_at(7)?, now)?
+        turn(mut desk)
+        check_confirmed_clock(desk)
+    }
+}
+
+test "a new page at the same thread cursor confirms elapsed work after a full catalog replacement" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-clock-replace")?
+        defer home.close_quiet()
+        let desk = older_queue(.{ directory: home.path().clone() })?
+        let now = desk_time(desk)
+        desk.peer.catalog_frame(std.json.encode(later_catalog(8)?), now, true)?
+        turn(mut desk)
+        check_positions(desk, 8)
+        desk.peer.replace_page(work_page_at(7)?, now)?
+        turn(mut desk)
+        check_confirmed_clock(desk)
+    }
+}
+
+test "a cached page cannot start the clock again after full snapshots stop work and show a new queue" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-clock-stop")?
+        defer home.close_quiet()
+        let desk = older_queue(.{ directory: home.path().clone() })?
+        let now = desk_time(desk)
+        let stopped = later_catalog(8)?
+        stopped.threads[0].thread.status = .Interrupted
+        stopped.threads[0].presented_run_finished_at = .Some(61_000)
+        desk.peer.catalog_frame(std.json.encode(stopped), now, true)?
+        turn(mut desk)
+        assert !queue_clock(desk.app.page.catalogs[0])
+        desk.peer.catalog_frame(std.json.encode(later_catalog(9)?), now, true)?
+        turn(mut desk)
+        check_positions(desk, 9)
+        assert !queue_clock(desk.app.page.catalogs[0]) && !queue_clock(other_reader(desk))
+        assert desk.app.servers[0].run_count == .Checking
+        // A later change to this row gives an exact lower bound even for a delayed snapshot.
+        desk.peer.catalog_frame(active_change(older_queue_row()?, 10), now)?
+        desk.peer.replace_page(work_page_at(7)?, now)?
+        turn(mut desk)
+        check_positions(desk, 10)
+        assert !queue_clock(desk.app.page.catalogs[0]) && !queue_clock(other_reader(desk))
+        assert desk.app.servers[0].run_count == .Checking
+    }
+}

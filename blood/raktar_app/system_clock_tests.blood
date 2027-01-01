@@ -1,0 +1,149 @@
+namespace raktar_app
+
+priv struct HeldClock { mode: raktar_view.ClockFormat, reply: Batch }
+
+priv fn opposite_clock(mode: raktar_view.ClockFormat) -> raktar_view.ClockFormat {
+    if mode == .TwelveHour { .TwentyFourHour } else { .TwelveHour }
+}
+
+priv fn reported_clock(app: Desktop, reply: Batch, prior: raktar_view.ClockFormat) -> raktar_view.ClockFormat {
+    let probe = app.clone()
+    probe.settings.system_clock = prior
+    apply_batch(mut probe, reply.clone(), app.connection)
+    probe.settings.system_clock
+}
+
+// The same observation must resolve both cached formats without changing the host clock.
+priv fn held_clock(mut bridge: Bridge, mut app: Desktop) -> HeldClock needs { std.sys.Clock } {
+    assert work_pulse(mut app).appearance.is_some()
+    let end = std.sys.Clock.now() + LOOK_WAIT_NS
+    while std.sys.Clock.now() < end {
+        let reply = theme_turn(mut bridge, mut app)
+        if reply.appearance.is_some() {
+            let short = reported_clock(app, reply, .TwelveHour)
+            let full = reported_clock(app, reply, .TwentyFourHour)
+            assert short == full && short != .System
+            return HeldClock { mode: short, reply: move reply }
+        }
+        let generation = app.connection
+        apply_batch(mut app, move reply, generation)
+        std.sys.Clock.sleep(std.time.Duration { ns: LOOK_POLL_NS })
+    }
+    assert false
+    HeldClock { mode: .System, reply: Batch {} }
+}
+
+priv fn deliver_clock(mut app: Desktop, held: HeldClock) {
+    let generation = app.connection
+    apply_batch(mut app, held.reply.clone(), generation)
+}
+
+priv fn system_label(scene: ui.Scene<Message>, mode: raktar_view.ClockFormat) -> bool {
+    let text = if mode == .TwentyFourHour { "System default (24 hour)" } else { "System default (12 hour)" }
+    scene.a11y.speak(provider_row("clock-system")).contains(text)
+}
+
+priv fn clock_messages(scene: ui.Scene<Message>, app: Desktop, mode: raktar_view.ClockFormat) {
+    if mode == .TwentyFourHour { check_clock(scene, app, "13:05 UTC", "13:06 UTC") }
+    else { check_clock(scene, app, "1:05 PM UTC", "1:06 PM UTC") }
+}
+
+priv fn refresh_open_clock(mut bridge: Bridge, look: raktar_view.Appearance)
+    needs { std.sys.Clock, raktar_ui_access.Crypto } fails { std.json.Bad } {
+    let app = look_fixture(mut bridge)
+    app.settings.preferences.appearance = look
+    reconcile(mut app)
+    let held = held_clock(mut bridge, mut app)
+    let previous = opposite_clock(held.mode)
+    app.settings.system_clock = previous
+    open_thread(mut app)?
+    add_conversation(mut app)?
+    let scene = test_scene(1440.0, 960.0)
+    defer scene.close()
+    paint(mut scene, mut app)
+    clock_messages(scene, app, previous)
+    dispatch(mut app, .OpenSettings { page: .Basic })
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    assert system_label(scene, previous)
+    app.dirty = false
+    deliver_clock(mut app, held)
+    assert app.active && app.dirty && app.settings.preferences.clock == .System
+    assert app.settings.system_clock == held.mode && app.settings.preferences.appearance == look
+    if look != .System { verify_look(app, look) }
+    paint(mut scene, mut app)
+    assert system_label(scene, held.mode)
+    input(mut scene, mut app, .Key { key: .Escape })
+    clock_messages(scene, app, held.mode)
+    after_ms(mut app, 100)
+    assert work_pulse(mut app).appearance.is_none()
+}
+
+test "the background clock refreshes open Settings and message times with System appearance" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-time-system")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        store.save_welcome(.{ welcome_completed: true })?
+        let bridge = start_bridge(store)?
+        defer close_look(move bridge)
+        refresh_open_clock(mut bridge, .System)?
+    }
+}
+
+test "the background clock refreshes open Settings and message times with Light or Dark appearance" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-time-look")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        store.save_welcome(.{ welcome_completed: true })?
+        for look in [raktar_view.Appearance.Light, .Dark] {
+            let bridge = start_bridge(store)?
+            defer close_look(move bridge)
+            refresh_open_clock(mut bridge, look)?
+        }
+    }
+}
+
+test "explicit clock choices survive late replies and the next System reading supersedes the first" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-time-order")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        store.save_welcome(.{ welcome_completed: true })?
+        let bridge = start_bridge(store)?
+        defer close_look(move bridge)
+        let app = look_fixture(mut bridge)
+        let first = held_clock(mut bridge, mut app)
+        let prior = opposite_clock(first.mode)
+        app.settings.system_clock = prior
+        open_thread(mut app)?
+        add_conversation(mut app)?
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        for mode in [raktar_view.ClockFormat.TwelveHour, .TwentyFourHour] {
+            let name = if mode == .TwelveHour { "time-12" } else { "time-24" }
+            choose_clock(mut scene, mut app, name, mode)
+            deliver_clock(mut app, first)
+            after_ms(mut app, LOOK_ADVANCE_MS)
+            let result = held_look(mut bridge, mut app)
+            deliver_look(mut app, result)
+            assert app.settings.preferences.clock == mode && app.settings.system_clock == prior
+            assert read_device(store).preferences.clock == mode
+            verify_look(app, result.mode)
+            paint(mut scene, mut app)
+            clock_messages(scene, app, mode)
+        }
+        choose_clock(mut scene, mut app, "clock-system", .System)
+        after_ms(mut app, LOOK_ADVANCE_MS)
+        let next = held_clock(mut bridge, mut app)
+        deliver_clock(mut app, first)
+        assert app.settings.system_clock == prior
+        deliver_clock(mut app, next)
+        assert app.settings.system_clock == next.mode && read_device(store).preferences.clock == .System
+        app.settings.system_clock = prior
+        deliver_clock(mut app, first)
+        assert app.settings.system_clock == prior
+    }
+}

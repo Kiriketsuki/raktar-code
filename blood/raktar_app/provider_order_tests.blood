@@ -1,0 +1,87 @@
+namespace raktar_app
+
+priv fn count_reader(store: raktar_device.DeviceStore, selected: bool) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = if selected { wire_thread(store, "")? } else { wire_catalog(store)? }
+    dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+    reconcile(mut desk.app)
+    let now = desk_time(desk)
+    if !selected { desk.peer.queue_thread(now)? }
+    turn(mut desk)
+    turn(mut desk)
+    if selected {
+        assert desk.link.thread == "t" && desk.link.queued_threads.is_empty()
+    } else {
+        assert desk.link.thread.is_empty() && desk.link.queued_threads == ["t"]
+        desk.peer.thread(wire_page("")?, now)?
+        turn(mut desk)
+    }
+    assert desk.peer.client.streams.status(.Thread("t")).phase == .Live
+    desk
+}
+
+priv fn wait_for_active_page(mut desk: TestDesk, replacement: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let now = desk_time(desk)
+    let row = older_queue_row()?
+    row.work_started_at = .Some(1_000)
+    if replacement {
+        let catalog = later_catalog(10)?
+        catalog.threads[0] = row.clone()
+        desk.peer.catalog_frame(std.json.encode(catalog), now, true)?
+        desk.peer.replace_page(wire_page("")?, now)?
+    } else {
+        desk.peer.catalog_frame(active_change(row, 10), now)?
+    }
+    turn(mut desk)
+    let streams = desk.peer.client.streams
+    assert streams.thread("t") is .Some(old) && old.cursor.sequence == 9 &&
+        old.projection.thread.status == .Idle && old.projection.thread.updated_at == row.thread.updated_at
+    assert streams.catalog is .Some(rows) && rows.cursor.sequence == 10
+    let scene = test_scene(1460.0, 1000.0)
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    let switch = provider_row("enabled").child("action")
+    assert desk.app.servers[0].run_count == .Checking
+    assert desk.app.page.catalogs[0].threads[0].work_started == .Some(1_000)
+    assert scene.a11y.speak(run_note()).contains("Checking active runs")
+    assert scene.a11y.speak(switch).contains("dimmed")
+    input(mut scene, mut desk.app, .Activate { id: switch })
+    assert !saves_agent(desk.app)
+    desk.peer.replace_page(work_page_at(10)?, now)?
+    turn(mut desk)
+    paint(mut scene, mut desk.app)
+    assert desk.app.servers[0].run_count == .Ready
+    assert scene.a11y.speak(run_note()).contains("Changes here end 1 run.")
+    input(mut scene, mut desk.app, .Activate { id: switch })
+    assert saves_agent(desk.app)
+}
+
+test "an equal timestamp cannot clear the provider warning while the selected thread update is late" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-count-selected")?
+        defer home.close_quiet()
+        let desk = count_reader(.{ directory: home.path().clone() }, true)?
+        wait_for_active_page(mut desk, false)?
+    }
+}
+
+test "an equal timestamp cannot clear the provider warning while the auxiliary thread update is late" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-count-secondary")?
+        defer home.close_quiet()
+        let desk = count_reader(.{ directory: home.path().clone() }, false)?
+        wait_for_active_page(mut desk, false)?
+    }
+}
+
+test "an idle page delivered after a replacement cannot contradict a reported active start" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-count-replace")?
+        defer home.close_quiet()
+        for selected in [true, false] {
+            let desk = count_reader(.{ directory: home.path().clone() }, selected)?
+            wait_for_active_page(mut desk, true)?
+        }
+    }
+}

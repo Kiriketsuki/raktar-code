@@ -1,0 +1,234 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum StoredKind { Edit, Pending, Both, CopyOnly, CopyAndEdit, First }
+
+@derive(Copy, Eq)
+priv enum ReadResult { Missing, Deleted, Present }
+
+priv fn has_copy(app: Desktop) -> bool {
+    app.settings.notices().any({ note => note.persistent && note.copy == .UnsentText("AB") })
+}
+
+priv fn check_record_files(store: raktar_device.DeviceStore, kind: StoredKind) needs { FixtureHost } {
+    if kind == .First {
+        let book = store.load_drafts("east")
+        assert book.first_copies is .Some(copies) && copies.len() == 1 && copies[0].text == "AB"
+        assert book.unsent.is_empty() && store.load_drafts("west").composer_text("t") == .Some("Keep")
+    } else {
+        check_ordinary_disk(store, kind != .Edit, kind is .Edit | .Both | .CopyAndEdit)
+    }
+}
+
+priv fn after_last_edit(mut desk: TestDesk, clear: bool) needs { FixtureHost } fails { raktar_client.Failure } {
+    assert desk.app.editor.text() == "Later" && desk.app.unsent.is_empty() && has_copy(desk.app)
+    if clear {
+        let src = composer_source(desk.app)
+        let effects = desk.app.editor.replace_text(src, "")
+        compose(mut desk.app, move effects)
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        assert desk.app.editor.text().is_empty() && desk.app.editor.book.texts.is_empty()
+    }
+    dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    let now = desk_time(desk)
+    desk.peer.left_thread(now)?
+    assert has_copy(desk.app)
+}
+
+priv fn stored_desk(store: raktar_device.DeviceStore, kind: StoredKind) -> TestDesk
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
+    store.save_unsent(.{ environment_id: "west", thread_id: "t", message_id: .None, text: "Keep" })?
+    if kind == .First {
+        store.save_first_copy(.{ environment_id: "east", thread_id: "t", message_id: .Some("first"), text: "AB" })?
+        let desk = TestDesk {
+            app: fixture(), peer: raktar_client.desktop_fixture(store)?, store: store.clone(),
+            link: Link { id: "", local: true, watch_catalog: true },
+        }
+        turn(mut desk)
+        let rows = later_catalog(3)?
+        rows.threads.swap(0, 1)
+        rows.threads.truncate(1)
+        let now = desk_time(desk)
+        desk.peer.catalog(rows, now)?
+        turn(mut desk)
+        assert has_copy(desk.app)
+        return desk
+    }
+    if kind != .Edit {
+        store.save_unsent(.{ environment_id: "east", thread_id: "t", message_id: .Some("ordinary"), text: "AB" })?
+    }
+    if kind != .Pending {
+        store.save_unsent(.{ environment_id: "east", thread_id: "t", message_id: .None, text: "Later" })?
+    }
+    if kind is .CopyOnly | .CopyAndEdit {
+        let desk = wire_thread(store, "")?
+        after_last_edit(mut desk, kind == .CopyOnly)?
+        return desk
+    }
+    wire_catalog(store)?
+}
+
+priv fn replace_saved_rows(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+    for i in 0..25u64 {
+        let recent = rows.threads[0].clone()
+        recent.thread.thread_id = "recent-$i"
+        recent.thread.retired = true
+        rows.retired_threads.push(move recent)
+    }
+    rows.threads = []
+    rows.cursor.sequence = 55
+    let now = desk_time(desk)
+    desk.peer.finish_snapshot(rows, now)?
+}
+
+priv fn check_home_read(desk: TestDesk) {
+    assert desk.link.thread.is_empty() && selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+    assert desk.app.page.catalogs[0].live && desk.app.page.catalogs[0].threads.len() == 25
+    assert desk.link.recovery_threads == ["t"]
+    assert desk.peer.client.streams.status(.Thread("t")).phase is .WaitingForMarker | .WaitingForSnapshot
+}
+
+priv fn retry_home_read(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    let now = desk_time(desk)
+    desk.peer.window_full(now, true)?
+    turn(mut desk)
+    assert desk.link.recovery_threads == ["t"] && desk.peer.client.streams.status(.Thread("t")).phase == .Retrying
+    after_ms(mut desk.app, 250)
+}
+
+priv fn resolve_home_read(mut desk: TestDesk, result: ReadResult)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let now = desk_time(desk)
+    if result == .Missing { desk.peer.missing_target(now)? }
+    else {
+        let page = wire_page("")?
+        page.projection.thread.retired = true
+        if result == .Deleted { page.projection.thread.deleted_at = .Some(60_000) }
+        desk.peer.thread(page, now)?
+    }
+    turn(mut desk)
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    turn(mut desk)
+    if result != .Missing { desk.peer.left_thread(now)? }
+    assert desk.link.recovery_threads.is_empty() && selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+    no_request(mut desk)?
+}
+
+priv fn verify_record_restart(desk: TestDesk, kind: StoredKind, keep: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let offered = kind is .CopyOnly | .CopyAndEdit | .First
+    assert has_copy(desk.app) == (keep && offered)
+    let disk = raktar_device.DeviceStore { directory: desk.store.directory.clone() }
+    if keep { check_record_files(disk, kind) }
+    else {
+        check_ordinary_disk(disk, false, false)
+        assert disk.load_drafts("east").first_copies is .Some(rows) && rows.is_empty()
+    }
+    let next = restart_capped(disk)?
+    assert next.app.thread.is_none() && selected_thread(next.app).is_none()
+    if keep { check_record_files(next.store, kind) }
+    else {
+        assert next.app.unsent.is_empty() && next.app.editor.book.texts.is_empty()
+        after_ms(mut next.app, 2_000)
+        turn(mut next)
+        assert next.link.recovery_threads.is_empty() && next.app.settings.notices().is_empty()
+        no_request(mut next)?
+    }
+}
+
+priv fn record_case(store: raktar_device.DeviceStore, kind: StoredKind, gap: bool, result: ReadResult)
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, raktar_shell.ShellError, std.json.Bad } {
+    let desk = stored_desk(store, kind)?
+    settle_home(mut desk)?
+    check_record_files(store, kind)
+    drop_and_resume(mut desk, 3, gap)?
+    replace_saved_rows(mut desk)?
+    traffic_turn(mut desk)?
+    after_ms(mut desk.app, 2_000)
+    turn(mut desk)
+    check_home_read(desk)
+    retry_home_read(mut desk)?
+    check_record_files(store, kind)
+    assert has_copy(desk.app) == (kind is .CopyOnly | .CopyAndEdit | .First)
+    resolve_home_read(mut desk, result)?
+    let keep = if kind == .First { result == .Missing } else { result == .Present }
+    verify_record_restart(desk, kind, keep)?
+}
+
+test "an ordinary Copy notice alone still checks the omitted thread after the editor clears" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for gap in [true, false] {
+            for result in [ReadResult.Missing, ReadResult.Deleted, ReadResult.Present] {
+                let home = std.test.TempDir.with_prefix("copy-only")?
+                defer home.close_quiet()
+                record_case(.{ directory: home.path().clone() }, .CopyOnly, gap, result)?
+            }
+        }
+    }
+}
+
+test "a first Copy notice distinguishes an absent creation from a deleted or accepted thread after reconnect" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for gap in [false, true] {
+            for result in [ReadResult.Deleted, ReadResult.Present, ReadResult.Missing] {
+                let home = std.test.TempDir.with_prefix("first-copy-again")?
+                defer home.close_quiet()
+                record_case(.{ directory: home.path().clone() }, .First, gap, result)?
+            }
+        }
+    }
+}
+
+@timeout(secs: 90)
+test "edits and pending or offered messages share one check across reconnect orders and target replies" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for kind in [StoredKind.Edit, StoredKind.Pending, StoredKind.Both, StoredKind.CopyAndEdit] {
+            for gap in [true, false] {
+                for result in [ReadResult.Missing, ReadResult.Deleted, ReadResult.Present] {
+                    let home = std.test.TempDir.with_prefix("saved-combinations")?
+                    defer home.close_quiet()
+                    record_case(.{ directory: home.path().clone() }, kind, gap, result)?
+                }
+            }
+        }
+    }
+}
+
+test "a live lookup retires only the offered copy whose message the server confirms" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for kind in [StoredKind.CopyOnly, StoredKind.CopyAndEdit] {
+            for matching in [true, false] {
+                let home = std.test.TempDir.with_prefix("copy-match")?
+                defer home.close_quiet()
+                let store = raktar_device.DeviceStore { directory: home.path().clone() }
+                let desk = stored_desk(store, kind)?
+                settle_home(mut desk)?
+                omit_on_reconnect(mut desk, true)?
+                after_ms(mut desk.app, 2_000)
+                turn(mut desk)
+                check_home_read(desk)
+                let id = if matching { "ordinary" } else { "different" }
+                let page = wire_page(user_row(id, "AB", 1), .Some("older"))?
+                page.cursor.sequence = 56
+                page.projection.thread.retired = true
+                let now = desk_time(desk)
+                desk.peer.thread(page, now)?
+                turn(mut desk)
+                turn(mut desk)
+                desk.peer.left_thread(now)?
+                assert desk.link.recovery_threads.is_empty() && selected_thread(desk.app).is_none()
+                assert has_copy(desk.app) != matching
+                check_ordinary_disk(store, !matching, kind == .CopyAndEdit)
+                let next = restart_capped(store)?
+                assert next.app.unsent.is_empty() == matching
+                assert next.app.editor.book.texts.is_empty() == (kind == .CopyOnly)
+                no_request(mut desk)?
+            }
+        }
+    }
+}

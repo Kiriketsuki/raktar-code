@@ -13,7 +13,7 @@ test "Provider settings share a check started in the composer until it fails" {
         defer scene.close()
         let ticket = start_check(mut scene, mut app)?
         click_action(mut scene, mut app, editor_root(app).child("body").child("agent").child("settings"))
-        let check = provider_row("check").child("action")
+        let check = provider_row("check")
         assert scene.control(check).is_some()
         input(mut scene, mut app, .Activate { id: check })
         assert checks_for(app, "local") == 1

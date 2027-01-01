@@ -19,10 +19,15 @@ priv fn quit_before_create(store: raktar_device.DeviceStore)
     assert item.text == "Before creation" && item.state == .Promoting && item.first_message_id == .Some("user")
 }
 
+// Home can open a second, empty draft when every thread is retired.
+priv fn first_records(app: Desktop) -> Vec<raktar_view.Draft> {
+    [item.clone() for item in app.editor.book.drafts if item.draft_id == "first"]
+}
+
 priv fn check_capped_target(directory: str) -> TestDesk needs { FixtureHost }
     fails { std.json.Bad, raktar_client.Failure } {
     let desk = restart_capped(.{ directory: directory.clone() })?
-    let drafts = desk.app.editor.book.drafts
+    let drafts = first_records(desk.app)
     assert drafts.len() == 1 && drafts[0].phase is .Promoting { thread_id: "t", .. }
     assert selected_thread(desk.app).is_none()
     turn(mut desk)
@@ -40,14 +45,15 @@ test "an unknown target restores a first message after quitting with 25 retired 
         let now = desk_time(desk)
         desk.peer.missing_target(now)?
         turn(mut desk)
-        let drafts = desk.app.editor.book.drafts
+        let drafts = first_records(desk.app)
         assert drafts.len() == 1 && drafts[0].phase == .Saved && drafts[0].text == "Before creation"
         assert selected_thread(desk.app).is_none()
         after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
         turn(mut desk)
         no_request(mut desk)?
         let next = restart_capped(.{ directory: home.path().clone() })?
-        assert next.app.editor.book.drafts.len() == 1 && next.app.editor.book.drafts[0].phase == .Saved
+        let restored = first_records(next.app)
+        assert restored.len() == 1 && restored[0].phase == .Saved
         dispatch(mut next.app, .Navigate { route: .Draft("first"), change: .Push })
         reconcile(mut next.app)
         assert next.app.editor.text() == "Before creation" && next.app.editor.face.choice().is_some()
@@ -63,7 +69,7 @@ test "a full subscription window keeps the first send hidden until its retired t
         let now = desk_time(desk)
         desk.peer.window_full(now, true)?
         turn(mut desk)
-        assert desk.app.editor.book.drafts[0].phase is .Promoting { .. }
+        assert first_records(desk.app)[0].phase is .Promoting { .. }
         assert desk.store.load_drafts("east").find("first") is .Some(item) && item.state == .Promoting
         after_ms(mut desk.app, 250)
         now = desk_time(desk)
@@ -71,11 +77,11 @@ test "a full subscription window keeps the first send hidden until its retired t
         page.projection.thread.retired = true
         desk.peer.thread(page, now)?
         turn(mut desk)
-        assert desk.app.editor.book.drafts.is_empty() && selected_thread(desk.app).is_none()
+        assert first_records(desk.app).is_empty() && selected_thread(desk.app).is_none()
         turn(mut desk)
         desk.peer.left_thread(now)?
         no_request(mut desk)?
-        assert desk.store.load_drafts("east").drafts.is_empty() && desk.app.settings.notices().is_empty()
+        assert desk.store.load_drafts("east").find("first").is_none() && desk.app.settings.notices().is_empty()
     }
 }
 

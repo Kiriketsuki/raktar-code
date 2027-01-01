@@ -1,0 +1,176 @@
+namespace raktar_app
+
+priv const LOOK_WAIT_NS: u64 = 9_000_000_000
+priv const LOOK_ADVANCE_MS: u64 = 5_000
+priv const LOOK_POLL_NS: i64 = 16_000_000
+
+priv struct HeldLook { mode: raktar_view.Appearance, reply: Batch }
+
+priv fn other_look(mode: raktar_view.Appearance) -> raktar_view.Appearance {
+    if mode == .Dark { .Light } else { .Dark }
+}
+
+priv fn verify_look(app: Desktop, mode: raktar_view.Appearance) {
+    let dark = mode == .Dark
+    assert (app.settings.palette().theme() is .Dark) == dark
+    assert app.chrome.dark == dark && app.chrome.light_symbols() == dark
+}
+
+priv fn close_look(move bridge: Bridge) { assert close_bridge(move bridge) }
+
+priv fn look_fixture(mut bridge: Bridge) -> Desktop needs { std.sys.Clock } {
+    let app = fixture()
+    project_turn(mut bridge, mut app)
+    after_ms(mut app, LOOK_ADVANCE_MS)
+    assert app.active && app.device_ready && app.settings.preferences.appearance == .System
+    app
+}
+
+// Hold a real worker reply before applying it. The test never changes the system setting.
+priv fn theme_turn(mut bridge: Bridge, mut app: Desktop) -> Batch needs { std.sys.Clock } {
+    assert submit_work(mut bridge, mut app)
+    let wanted = bridge.waiting
+    let end = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < end {
+        let replies = bridge.inbox.drain(|key| wanted == .Some(key), MAILBOX)
+        for item in move replies {
+            bridge.waiting = .None
+            return move item.value
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    assert false
+    Batch {}
+}
+
+// A real observation resolves two different previous values to the same result on either host.
+priv fn reported_look(app: Desktop, reply: Batch, prior: raktar_view.Appearance) -> raktar_view.Appearance {
+    let probe = app.clone()
+    probe.settings.system_appearance = prior
+    apply_batch(mut probe, reply.clone(), app.connection)
+    probe.settings.system_appearance
+}
+
+priv fn held_look(mut bridge: Bridge, mut app: Desktop) -> HeldLook needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + LOOK_WAIT_NS
+    while std.sys.Clock.now() < end {
+        let reply = theme_turn(mut bridge, mut app)
+        let light = reported_look(app, reply, .Light)
+        let dark = reported_look(app, reply, .Dark)
+        if light == dark { return HeldLook { mode: light, reply: move reply } }
+        let generation = app.connection
+        apply_batch(mut app, move reply, generation)
+        std.sys.Clock.sleep(std.time.Duration { ns: LOOK_POLL_NS })
+    }
+    assert false
+    HeldLook { mode: .System, reply: Batch {} }
+}
+
+priv fn deliver_look(mut app: Desktop, held: HeldLook) {
+    let generation = app.connection
+    apply_batch(mut app, held.reply.clone(), generation)
+}
+
+test "focus returns without resolving the system appearance on the input thread" {
+    provide { raktar_shell.ShellHost } {
+        let focus = ui.engine.HostEvent { kind: ui.engine.EV_FOCUS, mods: 0, a: 0, b: 0, t_ns: 0 }
+        for prior in [raktar_view.Appearance.Light, .Dark] {
+            let app = fixture()
+            app.active = false
+            app.settings.system_appearance = prior
+            window_activity(mut app, focus)
+            assert app.active && app.resume
+            assert app.settings.system_appearance == prior
+        }
+    }
+}
+
+test "System updates the palette and caption on a bounded interval without a focus change" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-look-interval")?
+        defer home.close_quiet()
+        let bridge = start_bridge(.{ directory: home.path().clone() })?
+        defer close_look(move bridge)
+        let app = look_fixture(mut bridge)
+        let result = held_look(mut bridge, mut app)
+        let previous = other_look(result.mode)
+        app.settings.system_appearance = previous
+        reconcile(mut app)
+        verify_look(app, previous)
+        app.dirty = false
+        deliver_look(mut app, result)
+        assert app.active && app.dirty && app.settings.system_appearance == result.mode
+        verify_look(app, result.mode)
+        // Simulate a different cached reading. Another frame must not start another lookup.
+        app.settings.system_appearance = previous
+        after_ms(mut app, 100)
+        for _ in 0..8 { project_turn(mut bridge, mut app) }
+        assert app.settings.system_appearance == previous
+        after_ms(mut app, LOOK_ADVANCE_MS)
+        let end = std.sys.Clock.now() + LOOK_WAIT_NS
+        while app.settings.system_appearance == previous && std.sys.Clock.now() < end {
+            project_turn(mut bridge, mut app)
+            std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+        }
+        assert app.active && app.settings.preferences.appearance == .System
+        verify_look(app, result.mode)
+    }
+}
+
+test "a held System result cannot change an explicit choice made through Look settings" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-look-choice")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let bridge = start_bridge(store)?
+        defer close_look(move bridge)
+        let app = look_fixture(mut bridge)
+        let result = held_look(mut bridge, mut app)
+        let previous = other_look(result.mode)
+        app.settings.system_appearance = previous
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        dispatch(mut app, .OpenSettings { page: .Look })
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        for choice in [previous, result.mode] {
+            let id = if choice == .Light { "light" } else { "dark" }
+            click_action(mut scene, mut app, provider_row(id))
+            assert app.settings.preferences.appearance == choice
+            deliver_look(mut app, result)
+            assert app.settings.preferences.appearance == choice && app.settings.system_appearance == previous
+            verify_look(app, choice)
+            project_turn(mut bridge, mut app)
+            assert read_device(store).preferences.appearance == choice
+        }
+    }
+}
+
+test "returning to System rejects the earlier reading before and after the newer reply" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-look-order")?
+        defer home.close_quiet()
+        let bridge = start_bridge(.{ directory: home.path().clone() })?
+        defer close_look(move bridge)
+        let app = look_fixture(mut bridge)
+        let first = held_look(mut bridge, mut app)
+        let prior = other_look(first.mode)
+        app.settings.preferences.appearance = prior
+        reconcile(mut app)
+        app.settings.preferences.appearance = .System
+        app.settings.system_appearance = prior
+        after_ms(mut app, LOOK_ADVANCE_MS)
+        let next = held_look(mut bridge, mut app)
+        deliver_look(mut app, first)
+        assert app.settings.system_appearance == prior
+        deliver_look(mut app, next)
+        assert app.settings.system_appearance == next.mode
+        verify_look(app, next.mode)
+        // Give the later observation a distinct value even on a host with a fixed appearance.
+        app.settings.system_appearance = prior
+        reconcile(mut app)
+        deliver_look(mut app, first)
+        assert app.settings.system_appearance == prior
+        verify_look(app, prior)
+    }
+}

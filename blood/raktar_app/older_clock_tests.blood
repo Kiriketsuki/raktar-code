@@ -1,0 +1,119 @@
+namespace raktar_app
+
+priv fn older_queue_row() -> raktar_client.CatalogThread fails { std.json.Bad } {
+    let row = raktar_client.CatalogThread { thread: std.json.decode(TEST_THREAD)?, latest_activity_at: 42_000 }
+    row.thread.status = .Queued
+    assert !std.json.encode(row).contains("work_started_at")
+    row
+}
+
+priv fn older_queue(store: raktar_device.DeviceStore) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = wire_catalog(store)?
+    let now = desk_time(desk)
+    desk.peer.catalog_frame(active_change(older_queue_row()?, 7), now)?
+    dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push })
+    desk.app.now = 62_000
+    reconcile(mut desk.app)
+    turn(mut desk)
+    let page = wire_page("")?
+    page.cursor.sequence = 7
+    page.projection.thread.status = .Queued
+    page.projection.runs = [std.json.decode(RUNNING)?, std.json.decode(QUEUED)?]
+    page.projection.runs[0].started_at = .Some(1_000)
+    page.projection.runs[1].requested_at = 42_000
+    desk.peer.thread(page, now)?
+    turn(mut desk)
+    assert desk.app.operations.header.status == "queued"
+    assert desk.app.operations.header.presented is .Some(run) && run.run_id == "later"
+    assert queue_clock(desk.app.page.catalogs[0])
+    desk
+}
+
+priv fn queue_clock(catalog: raktar_view.Catalog) -> bool {
+    let key = thread_key("east")
+    let rows = raktar_view.thread_rows([catalog.clone()], .Some(key.clone()), [], 62_000)
+    rows.any({ row => row.key == key && row.label == "Working" && row.time == "1m" })
+}
+
+priv fn other_reader(desk: TestDesk) -> raktar_view.Catalog {
+    let streams = desk.peer.client.streams
+    let mark = ProviderMark { thread: "t", feed: feed(streams.status(.Thread("t"))) }
+    let machine = desk.app.page.catalogs[0].environment
+    let work = queued_result(machine, streams, mark)
+    assert work.phase == .Live && work.cursor == 7 && work.started_at == .Some(1_000)
+    view_catalog(.{ machine: machine.clone(), catalog: streams.catalog.clone(), live: true, queued_work: [work] })
+}
+
+priv fn check_positions(desk: TestDesk, sequence: u64) {
+    let streams = desk.peer.client.streams
+    assert streams.catalog is .Some(rows) && rows.cursor.sequence == sequence
+    assert streams.status(.Thread("t")).phase == .Live
+    assert streams.thread("t") is .Some(page) && page.cursor.sequence == 7 &&
+        page.projection.runs[0].status == .Running
+}
+
+test "an older catalog keeps the selected work clock when only the catalog cursor advances" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-clock-cursor")?
+        defer home.close_quiet()
+        let desk = older_queue(.{ directory: home.path().clone() })?
+        let now = desk_time(desk)
+        desk.peer.catalog_frame(r#"{"cursor":8}"#, now)?
+        turn(mut desk)
+        check_positions(desk, 8)
+        assert queue_clock(desk.app.page.catalogs[0])
+        assert desk.app.operations.header.status == "queued"
+        let scene = test_scene(1480.0, 960.0)
+        defer scene.close()
+        paint(mut scene, mut desk.app)
+        let badge = action_row(desk.app, "t").child("lines").child("top").child("status")
+        assert action_label(scene, badge, "Working 1m")
+    }
+}
+
+test "an unrelated catalog row keeps elapsed work on the selected and secondary readers" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-clock-other")?
+        defer home.close_quiet()
+        let desk = older_queue(.{ directory: home.path().clone() })?
+        let other = older_queue_row()?
+        other.thread.thread_id = "other"
+        other.thread.status = .Idle
+        other.thread.title = "Another conversation"
+        let now = desk_time(desk)
+        desk.peer.catalog_frame(active_change(other, 8), now)?
+        turn(mut desk)
+        check_positions(desk, 8)
+        assert desk.app.page.catalogs[0].threads.any({ row => row.record.thread_id == "other" })
+        let secondary = other_reader(desk)
+        assert queue_clock(secondary) && queue_clock(desk.app.page.catalogs[0])
+        assert desk.app.operations.header.presented is .Some(run) && run.run_id == "later"
+    }
+}
+
+test "a stopped task cannot resume its clock through a stale live page with the same update time" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-clock-stale")?
+        defer home.close_quiet()
+        let desk = older_queue(.{ directory: home.path().clone() })?
+        let now = desk_time(desk)
+        let stopped = older_queue_row()?
+        stopped.thread.status = .Interrupted
+        stopped.presented_run_finished_at = .Some(61_000)
+        desk.peer.catalog_frame(active_change(stopped, 8), now)?
+        turn(mut desk)
+        check_positions(desk, 8)
+        assert !queue_clock(desk.app.page.catalogs[0])
+        // A subsequent queued row can have the same millisecond timestamp as the cached page.
+        let next = older_queue_row()?
+        assert next.thread.updated_at == stopped.thread.updated_at
+        desk.peer.catalog_frame(active_change(next, 9), now)?
+        desk.peer.catalog_frame(r#"{"cursor":10}"#, now)?
+        turn(mut desk)
+        check_positions(desk, 10)
+        let selected = desk.app.page.catalogs[0]
+        assert selected.threads[0].record.status == .Queued && selected.threads[0].work_started.is_none()
+        assert other_reader(desk).threads[0].work_started.is_none() && !queue_clock(selected)
+    }
+}

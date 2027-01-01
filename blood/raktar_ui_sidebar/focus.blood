@@ -185,7 +185,7 @@ priv fn next_input<Msg>(mut side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) ->
     focus_if_live(scene, next)
 }
 
-// The pinned desktop key enum has no Menu key. The shell forwards that press to this entry point.
+// The pinned desktop hosts expose Shift plus F10. They have no separate Menu key event.
 pub fn Sidebar.menu_key<Msg>(side: Sidebar, scene: ui.Scene<Msg>, root: ui.Id) -> Option<SidebarEvent> {
     if side.shortcuts.platform is .Mac || side.deleting is .Some(_) || side.menu is .Some(_) { return .None }
     let window = visible_window(side.drafts.len(), side.threads.len(), side.metrics)

@@ -28,7 +28,9 @@ priv fn measure(scene: ui.Scene<Message>, mut app: Desktop) -> bool {
     let panel = scene.rect_of(panel_root().child("dock").child("panel")) ?? ui.Rect.zero()
     let overlay = scene.rect_of(panel_root().child("outside")).is_some()
     let focus = scene.focused()
-    let field = scene.field_route(focus).is_some()
+    let field: Option<ui.authority.FieldKind> = if scene.field_route(focus) is .Some(route) {
+        .Some(route.kind)
+    } else { .None }
     let control = scene.rect_of(focus) ?? ui.Rect.zero()
     let inside = panel.w > 0.0 && control.w > 0.0 && panel.contains(control.x, control.y)
     let popup = scene.rect_of(side_root().child("menu")).is_some() || scene.rect_of(side_root().child("confirm")).is_some()
@@ -37,12 +39,12 @@ priv fn measure(scene: ui.Scene<Message>, mut app: Desktop) -> bool {
     let tools = editor_root(app).child("body").child("form").child("tools")
     let action = scene.rect_of(tools.child("primary")) ?? ui.Rect.zero()
     let changed = app.width != size.w.to_u64() || app.height != size.h.to_u64() || app.focus != focus ||
-        app.editable != field || app.panel_focus != inside || app.side_popup != popup || app.panel_overlay != overlay ||
+        app.field != field || app.panel_focus != inside || app.side_popup != popup || app.panel_overlay != overlay ||
         app.panel_width != panel.w.to_u64() || app.page_rect != page || app.action_rect != action
     app.width = size.w.to_u64()
     app.height = size.h.to_u64()
     app.focus = focus
-    app.editable = field
+    app.field = field
     app.panel_focus = inside
     app.side_popup = popup
     app.panel_overlay = overlay

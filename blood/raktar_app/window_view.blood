@@ -37,10 +37,25 @@ priv fn draw(app: Desktop, mut v: ui.View<Message>) {
                     v.stack("view", ui.Box.fill()) { mut v => content(mut v, app, p) }
                 })
             })
+            shade_frame(mut v, app)
             operation_action(mut v, app, p)
         }
         preferences(mut v, app, p)
         captions(mut v, app.chrome, p)
+    }
+}
+
+priv fn shade_frame(mut v: ui.View<Message>, app: Desktop) {
+    if !app.panel_overlay || app.settings.blocks_background() || app.side.frame.overlay_open || app.side_popup { return }
+    let left = inline_width(app, v.width()).to_f32()
+    let style = v.style(ui.Style { overlay: true, blocks_input: false })
+    if left > 0.0 {
+        let side = ui.Box { w: .Fixed(left), h: .Fill, style }
+        raktar_ui_files.panel_shade(mut v, "side-shade", app.files, side, files_message)
+    }
+    if app.side.available {
+        let bar = ui.Box { pad: ui.Insets { left }, h: .Fixed(BAR_HEIGHT), style }
+        raktar_ui_files.panel_shade(mut v, "bar-shade", app.files, bar, files_message)
     }
 }
 
@@ -54,7 +69,9 @@ priv fn content(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette
                     let space = conversation_space(app, v.width(), v.height(), false)
                     raktar_ui_composer.composer(mut v, "composer", app.editor, space, p, editor_message, |mut v| {
                         if app.editor.early().is_some() {
-                            raktar_ui_timeline.timeline(mut v, "timeline", app.timeline, space.width.to_f32(), p, timeline_message)
+                            let column = raktar_view.timeline_layout(space.window_width, space.width)
+                            raktar_ui_timeline.timeline_column(mut v, "timeline", app.timeline, column, p, timeline_message,
+                                |mut _v, _id, _room| {}, |mut _v, _room| {})
                         }
                     })
                 })

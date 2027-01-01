@@ -180,6 +180,11 @@ priv fn handle_native(mut scene: ui.Scene<Message>, mut window: raktar_shell.Mai
         if native_pointer(scene, mut window, mut app, input, event.t_ns) { return }
     }
     let repeat = (event.mods & ui.engine.MOD_REPEAT) != 0
+    if !repeat && app.active && !app.composing && !app.settings.recording() && app.field is .Some(.SingleLine) &&
+        input is .Key { key, mods } && ui.edit_key(key, mods) is .Copy | .Cut {
+        let _ = window.surface.route_event_with(event, mut scene, mut app, draw, update)
+        return
+    }
     let paste: Option<str> = if paste_requested(app, input, repeat) {
         .Some(raktar_shell.paste_text(window.surface) ?? "")
     } else { .None }

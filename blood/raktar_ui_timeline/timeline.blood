@@ -19,6 +19,7 @@ pub struct TimelineSource {
     pub available: bool = true,
     pub composing: bool = false,
     pub reads: Vec<ThreadRead> = [],
+    pub clock: raktar_view.ClockFormat = .TwentyFourHour,
 }
 
 @derive(Eq)

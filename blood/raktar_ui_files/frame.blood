@@ -104,9 +104,11 @@ priv fn conversation<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, i
     }
 }
 
-priv fn outside<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, width: f32,
-    top: f32, send: fn(FileEvent) -> Msg) {
-    v.col("outside", ui.Box { pad: ui.Insets { right: width, top }, h: .Fill }) { mut v =>
+// The parent can cover the sidebar and title bar with the same dismissal event as the chat.
+pub fn panel_shade<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, files: WorkPanel, bounds: ui.Box,
+    send: fn(FileEvent) -> Msg) {
+    if !visible(files) { return }
+    v.col(key, bounds) { mut v =>
         let style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, SHADE)) })
         v.rect("shade", ui.Box { style, h: .Fill })
         v.on_click(send(make_event(files, .Dismiss)))
@@ -141,7 +143,10 @@ pub fn work_panel<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, files: WorkP
     v.stack(key, ui.Box.fill()) { mut v =>
         keys(mut v, files, overlay, send)
         conversation(mut v, files, inset, overlay, p, send, header, chat)
-        if overlay { outside(mut v, files, width, top, send) }
+        if overlay {
+            let bounds = ui.Box { pad: ui.Insets { right: width, top }, h: .Fill }
+            panel_shade(mut v, "outside", files, bounds, send)
+        }
         if width > 0.0 {
             let advance = v.measure_text("M", raktar_ui_base.font(.Code))
             v.spacer("advance", .Fixed(advance), .Fixed(1.0))

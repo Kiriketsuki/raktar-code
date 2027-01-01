@@ -18,26 +18,26 @@ priv fn conversation_space(app: Desktop, width: f32, height: f32, thread: bool) 
 
 priv fn conversation(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette) {
     let space = conversation_space(app, v.width(), v.height(), true)
-    let width = raktar_view.timeline_layout(space.window_width, space.width).width.to_f32()
+    let column = raktar_view.timeline_layout(space.window_width, space.width)
     let frame = raktar_ui_files.PanelFrame { top_bar: 0.0, parent_inset: inline_width(app, v.width()).to_f32() }
     raktar_ui_files.work_panel(mut v, "files", app.files, frame, p, files_message, |mut v| {
-        raktar_ui_operations.status_header(mut v, "status", app.operations, width, p)
+        raktar_ui_operations.status_header(mut v, "status", app.operations, column.width.to_f32(), p)
     }, |mut v| {
         if app.operations.edit.is_some() {
             let editing = app.editor.clone()
             editing.area = app.queue_area.clone()
             editing.face.action = .Disabled
-            thread_editor(mut v, app, editing, space, width, p)
-        } else { thread_editor(mut v, app, app.editor, space, width, p) }
+            thread_editor(mut v, app, editing, space, column, p)
+        } else { thread_editor(mut v, app, app.editor, space, column, p) }
     })
 }
 
 priv fn thread_editor(mut v: ui.View<Message>, app: Desktop, editor: raktar_ui_composer.Composer,
-    space: raktar_ui_composer.Space, width: f32, p: raktar_ui_base.Palette) {
+    space: raktar_ui_composer.Space, column: raktar_view.TimelineLayout, p: raktar_ui_base.Palette) {
     raktar_ui_composer.composer(mut v, "composer", editor, space, p, editor_message, |mut v| {
-        raktar_ui_operations.operation_banners(mut v, "banners", app.operations, width, space.height.to_f32(), p,
-            operation_message)
-        raktar_ui_timeline.timeline_with_tail(mut v, "timeline", app.timeline, width, p, timeline_message,
+        raktar_ui_operations.operation_banners(mut v, "banners", app.operations, column.width.to_f32(),
+            space.height.to_f32(), p, operation_message)
+        raktar_ui_timeline.timeline_column(mut v, "timeline", app.timeline, column, p, timeline_message,
             |mut v, id, room| {
                 for row in app.approvals.rows {
                     if row.id == id {

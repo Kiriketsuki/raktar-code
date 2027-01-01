@@ -7,7 +7,9 @@ priv fn can_append(app: Desktop) -> bool {
 }
 
 priv fn paste_requested(app: Desktop, input: ui.Input, repeat: bool) -> bool {
-    !repeat && input is .Key { key, mods } && ui.edit_key(key, mods) is .Paste && can_append(app)
+    if repeat || !app.active || app.composing || app.settings.recording() { return false }
+    input is .Key { key, mods } && ui.edit_key(key, mods) is .Paste &&
+        (app.field is .Some(.SingleLine) || can_append(app))
 }
 
 priv fn append_unfocused(mut scene: ui.Scene<Message>, mut app: Desktop, text: str, mods: ui.Mods,
@@ -19,6 +21,46 @@ priv fn append_unfocused(mut scene: ui.Scene<Message>, mut app: Desktop, text: s
     reconcile(mut app)
     scene.invalidate()
     true
+}
+
+// Window.event_input maps text to character keys. The multiline editor expects text events.
+priv fn type_character(mut scene: ui.Scene<Message>, mut app: Desktop, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if !app.active || app.composing || mods.cmd || mods.ctrl || mods.opt { return false }
+    let free = can_append(app)
+    if !free && focus_owner(app) != .Composer { return false }
+    let text = match key {
+        .Char { ch } => std.text.from_scalar(ch),
+        .Space if free => " ",
+        _ => return false,
+    }
+    if free { return append_unfocused(mut scene, mut app, text, mods, false) }
+    scene.input_with(mut app, .Commit { text }, draw, update)
+    true
+}
+
+priv fn paste_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.Input, mods: ui.Mods,
+    native_paste: Option<str>) {
+    if app.field is .Some(.SingleLine) {
+        // The field handles selection and undo. A failed host read supplies empty text.
+        if native_paste is .Some(text) {
+            let previous = std.mem.replace(mut scene.clipboard, text.clone())
+            scene.input_with(mut app, input, draw, update)
+            scene.clipboard = move previous
+        } else { scene.input_with(mut app, input, draw, update) }
+        return
+    }
+    let text = native_paste.clone() ?? scene.clipboard.clone()
+    let _ = append_unfocused(mut scene, mut app, text, mods, true)
+}
+
+priv fn timeline_press(mut scene: ui.Scene<Message>, mut app: Desktop) {
+    let timeline = if current_screen(app) is .Draft { draft_history(app) } else { timeline_root() }
+    if scene.focused() != timeline_history(timeline) { return }
+    // Record the focus transfer before clearing the wheel handler. Otherwise a lost control triggers recovery.
+    let side = app.side.sync_scroll(mut scene, side_root())
+    let panel = current_screen(app) is .Thread && app.files.sync_layout(mut scene, panel_root())
+    if side || panel { scene.invalidate() }
+    scene.input_with(mut app, .Focus { id: ui.Id.none() }, draw, update)
 }
 
 priv fn route_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.Input, repeat: bool,
@@ -43,23 +85,19 @@ priv fn route_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.In
         ui.dispatch_with(mut scene, mut app, .Settings(move event), draw, update)
         return
     }
-    if input is .Key { key, mods } && intercept_key(mut scene, mut app, key, mods, repeat) { return }
-    if input is .Key { mods, .. } && paste_requested(app, input, repeat) {
-        let text = native_paste ?? scene.clipboard.clone()
-        let _ = append_unfocused(mut scene, mut app, text, mods, true)
-        return
+    if input is .Key { key, mods } {
+        if intercept_key(mut scene, mut app, key, mods, repeat) { return }
+        if paste_requested(app, input, repeat) {
+            paste_input(mut scene, mut app, input, mods, native_paste)
+            return
+        }
+        if type_character(mut scene, mut app, key, mods) { return }
     }
     if input is .Commit { text, .. } {
         if can_append(app) && append_unfocused(mut scene, mut app, text, ui.Mods {}, false) { return }
     }
     scene.input_with(mut app, input, draw, update)
-    // A pointer press on the wheel handler is a background click. Tab can still focus the scroll area.
-    if input is .Down { .. } {
-        let timeline = if current_screen(app) is .Draft { draft_history(app) } else { timeline_root() }
-        if scene.focused() == timeline_history(timeline) {
-            scene.input_with(mut app, .Focus { id: ui.Id.none() }, draw, update)
-        }
-    }
+    if input is .Down { .. } { timeline_press(mut scene, mut app) }
     if input is .Preedit { .. } | .Commit { .. } {
         reconcile(mut app)
         scene.invalidate()
@@ -107,7 +145,7 @@ priv fn intercept_key(mut scene: ui.Scene<Message>, mut app: Desktop, key: ui.Ke
 priv fn escape(app: Desktop, repeat: bool) -> raktar_view.EscapeAction {
     let context = shortcuts(app)
     let focus: raktar_view.FocusTarget = if app.panel_focus { .WorkPanel }
-    else if app.focus == editor_id(app) { .Composer } else if app.editable { .Editable } else { .Other }
+    else if app.focus == editor_id(app) { .Composer } else if app.field.is_some() { .Editable } else { .Other }
     raktar_view.escape_action(.{
         composing: context.composing, repeat, popup: context.popup, settings: context.settings,
         sidebar_overlay: app.side.frame.overlay_open, work_overlay: app.panel_overlay, focus,

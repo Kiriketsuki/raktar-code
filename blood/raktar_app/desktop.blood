@@ -61,7 +61,7 @@ priv struct Desktop {
     page_rect: ui.Rect = ui.Rect.zero(),
     folder: FolderCheck = FolderCheck {},
     action_rect: ui.Rect = ui.Rect.zero(),
-    editable: bool = false,
+    field: Option<ui.authority.FieldKind> = .None,
     side_popup: bool = false,
     device_ready: bool = false,
     entries_ready: bool = false,

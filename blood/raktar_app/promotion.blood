@@ -47,7 +47,9 @@ priv fn draft_row(mut app: Desktop) {
     add_early(app, mut data)
     let machine = app.editor.face.machine.clone()
     machine.scopes = .Some([])
-    app.timeline.refresh(.{ timeline: data, machine, title: raktar_view.first_title(early.text) })
+    app.timeline.refresh(.{
+        timeline: data, machine, title: raktar_view.first_title(early.text), clock: timeline_clock(app),
+    })
 }
 
 priv fn add_early(app: Desktop, mut data: raktar_view.TimelineInput) {

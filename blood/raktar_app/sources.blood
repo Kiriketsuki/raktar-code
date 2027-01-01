@@ -9,7 +9,7 @@ priv fn shortcuts(app: Desktop) -> raktar_view.ShortcutContext {
         platform: app.settings.platform, settings: app.settings.blocks_background(),
         popup: app.side_popup || app.editor.menu.kind != .Closed || app.page.project_active(landing_root()),
         composing: app.composing || composing, work_panel: app.panel_focus,
-        editable: app.editable || composer, empty_composer: composer && empty,
+        editable: app.field.is_some() || composer, empty_composer: composer && empty,
     }
 }
 
@@ -20,7 +20,7 @@ priv fn focus_owner(app: Desktop) -> raktar_ui_composer.Owner {
     if app.side.frame.overlay_open { return .SidebarKey }
     if app.focus.is_none() { return .None }
     if app.focus == editor_id(app) { return .Composer }
-    if app.editable || app.panel_focus { return .OtherField }
+    if app.field.is_some() || app.panel_focus { return .OtherField }
     .Button
 }
 
@@ -78,11 +78,41 @@ priv fn thread_folder(app: Desktop, key: raktar_view.ThreadKey) -> Option<str> {
     .None
 }
 
+priv fn read_target(input: std.json.Value) -> Option<str> {
+    // The provider stores the tool input as display text. Accept the object form as well.
+    if input is .Str(text) {
+        let .Ok(value) = try std.json.decode<std.json.Value>(text) else { return .None }
+        return value.get_view("thread_id")?.as_str()
+    }
+    input.get_view("thread_id")?.as_str()
+}
+
+priv fn thread_reads(data: raktar_view.TimelineInput) -> Vec<raktar_ui_timeline.ThreadRead> {
+    let reads: Vec<raktar_ui_timeline.ThreadRead> = []
+    for item in data.items {
+        if item.thread_id != data.key.thread_id || item.item_type != .OtherToolCall { continue }
+        let .Some(name) = item.body.detail.get_view("name") else { continue }
+        if name.as_str() != .Some("raktar-code.show_thread") { continue }
+        let .Some(id) = read_target(item.body.input) else { continue }
+        if id.is_empty() { continue }
+        let key = raktar_view.ThreadKey { environment_id: data.key.environment_id.clone(), thread_id: id.clone() }
+        reads.push(.{ item_id: item.item_id.clone(), key })
+    }
+    reads
+}
+
+priv fn timeline_clock(app: Desktop) -> raktar_view.ClockFormat {
+    let clock = app.settings.preferences.clock
+    if clock == .System { app.settings.system_clock } else { clock }
+}
+
 priv fn refresh_thread(mut app: Desktop) {
     let .Some(src) = std.mem.replace(mut app.thread, .None) else { return }
     src.timeline.now = app.now
+    src.clock = timeline_clock(app)
     add_early(app, mut src.timeline)
     src.timeline.catalogs = app.page.catalogs.clone()
+    src.reads = thread_reads(src.timeline)
     src.composing = app.composing
     for item in app.page.catalogs {
         if item.environment.environment_id == src.timeline.key.environment_id {

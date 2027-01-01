@@ -12,11 +12,11 @@ priv fn copied_label(state: Timeline, target: raktar_view.CopyTarget, fallback: 
 
 priv fn actions_visible<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row) -> bool {
     let id = v.scope_id()
-    state.view.focus_row == row.id || v.hover_within(id)
+    state.view.focus_row == row.id || state.view.hover_message == id || v.hover_within(id)
 }
 
 priv fn message_actions<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, row: Row, paint: Paint,
-    user: bool, send: fn(TimelineEvent) -> Msg) {
+    user: bool, send: fn(TimelineEvent) -> Msg, mut hint: LinkHint) {
     let visible = actions_visible(mut v, state, row)
     if !row.mark.is_empty() { status_mark(mut v, row.mark, paint.p) }
     let .Some(key) = state.key else { return }
@@ -30,6 +30,7 @@ priv fn message_actions<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline,
         if !row.time.is_empty() && (!user || visible) {
             let style = ink(mut v, paint.p.muted, .Caption)
             v.text_box("time", row.time, .Hug, .Fixed(ACTION_HEIGHT), style)
+            if hint.target == v.scope_id().child("time") { hint.text = row.time.clone() }
         }
         if !tools { return }
         if row.copy.is_some() { action(mut v, "copy", copy, row, paint, .Copy, send, .Hug) }
@@ -110,5 +111,5 @@ priv fn message_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, ro
     else if state.selection is .Some(selection) && selection.revision == row.revision {
         selection_view(mut v, selection, paint, send)
     } else { message_body(mut v, state, row, user, paint, send, mut hint, mut stats) }
-    message_actions(mut v, state, row, paint, user, send)
+    message_actions(mut v, state, row, paint, user, send, mut hint)
 }

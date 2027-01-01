@@ -4,6 +4,7 @@ priv struct ProjectionGuard {
     timeline: raktar_view.TimelineInput,
     windows: bool = false,
     reads: Vec<ThreadRead> = [],
+    clock: raktar_view.ClockFormat,
     open_folds: Vec<raktar_view.FoldKey> = [],
     senders_rev: u64 = 0,
     catalog_titles: Option<Vec<CatalogTitle>> = .None,
@@ -42,7 +43,7 @@ priv fn guard_matches(state: Timeline, src: TimelineSource) -> bool {
         guard.windows != src.machine.windows || saved.turn_ended != live.turn_ended ||
         saved.agent_running != live.agent_running || saved.key != live.key ||
         guard.open_folds != state.memory.open_folds || saved.optimistic != live.optimistic ||
-        guard.reads != src.reads || saved.hidden_runs != live.hidden_runs ||
+        guard.clock != src.clock || guard.reads != src.reads || saved.hidden_runs != live.hidden_runs ||
         saved.declined != live.declined { return false }
     if saved.runs != live.runs || saved.attempts != live.attempts ||
         saved.requests != live.requests || saved.items != live.items { return false }
@@ -161,6 +162,7 @@ priv fn save_projection_guard(mut state: Timeline, src: TimelineSource,
         timeline: move saved,
         windows: src.machine.windows,
         reads: src.reads.clone(),
+        clock: src.clock,
         open_folds: state.memory.open_folds.clone(),
         senders_rev: state.senders_rev,
         catalog_titles: move titles,

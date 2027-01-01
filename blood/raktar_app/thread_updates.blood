@@ -112,20 +112,11 @@ priv fn subscription_note(data: Snapshot) -> raktar_ui_timeline.SubscriptionNote
     }
 }
 
-priv fn accepted_messages(page: raktar_view.TimelineInput) -> Set<str> {
-    let ids = Set.new<str>()
-    for run in page.runs { let _ = ids.insert(run.user_message_id.clone()) }
-    for item in page.items {
-        if item.body.message_id is .Some(id) && item.body.role == .Some(.User) { let _ = ids.insert(id.clone()) }
-    }
-    ids
-}
-
 priv fn recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, older: bool) {
     if app.unsent.is_empty() && app.echo.is_none() && promotion(app, key).is_none() { return }
     let .Some(thread) = app.thread else { return }
     if thread.timeline.key != key { return }
-    let accepted = accepted_messages(thread.timeline)
+    let accepted = raktar_client.accepted_messages(thread.timeline.items, thread.timeline.runs)
     let has_run = !thread.timeline.runs.is_empty()
     let src = composer_source(app)
     if app.echo is .Some(row) && row.key == key && accepted.contains(row.message_id) { app.echo = .None }

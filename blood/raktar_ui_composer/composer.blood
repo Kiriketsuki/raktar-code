@@ -150,7 +150,7 @@ pub struct Composer {
     priv next: u64 = 0,
     priv permissions: Vec<PermissionOrder> = [],
     priv startup: Vec<StartupPromotion> = [],
-    priv startup_threads: Vec<raktar_view.ThreadKey> = [],
+    priv saved_targets: Vec<SavedTarget> = [],
     priv removed_environments: Vec<str> = [],
     priv withdrawn: Vec<str> = [],
     priv known: Vec<raktar_view.ThreadKey> = [],
@@ -213,7 +213,7 @@ priv fn register_thread(mut state: Composer, key: raktar_view.ThreadKey) {
     if state.copies.any({ copy => copy.first && copy.pending.key == key }) { return }
     if state.book.drafts.any({ item => promoting_key(item) == .Some(key.clone()) }) { return }
     state.known.push(key.clone())
-    state.startup_threads.push(key.clone())
+    state.saved_targets.push(.{ key: key.clone() })
 }
 
 pub fn Composer.text(state: Composer) -> str { state.area.value() }

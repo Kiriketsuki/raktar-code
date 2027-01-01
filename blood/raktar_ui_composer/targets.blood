@@ -6,6 +6,7 @@ pub enum TargetState { Present, Missing, Deleted }
 pub struct TargetRead {
     pub key: raktar_view.ThreadKey,
     pub state: TargetState,
+    pub accepted: Set<str> = Set.new<str>(),
 }
 
 priv fn target_presence(src: ComposerSource, key: raktar_view.ThreadKey, lists: Vec<RetiredList>,
@@ -27,19 +28,42 @@ priv fn needs_lookup(state: Composer, key: raktar_view.ThreadKey) -> bool {
     })
 }
 
-// Finding a thread does not show whether the server accepted a particular message.
+priv struct SavedTarget {
+    priv key: raktar_view.ThreadKey,
+    priv ready_at: u64 = 0,
+}
+
+// A fresh snapshot can hide a thread that was present when the device first loaded the saved records.
+pub fn Composer.recheck_saved(mut state: Composer, src: ComposerSource, id: str,
+    pending: [raktar_view.PendingText], ready_at: u64) {
+    if state.withdrawn.contains(id) || !state.retired_lists.any({ list =>
+        list.environment_id == id && list.retired_truncated
+    }) { return }
+    let keys = [text.key.clone() for text in state.book.texts if text.key.environment_id == id]
+    for item in pending {
+        if item.key.environment_id == id { keys.push(item.key.clone()) }
+    }
+    for key in move keys {
+        if !state.known.contains(key) || is_deleted(state.deleted, key) { continue }
+        if state.saved_targets.any({ target => target.key == key }) { continue }
+        if state.deliveries.any({ send => send.pending.key == key }) { continue }
+        if thread_presence(src, key, state.retired_lists) != .Omitted { continue }
+        state.saved_targets.push(.{ key: move key, ready_at })
+    }
+}
+
 priv fn recover_existing(mut state: Composer, src: ComposerSource, reads: Vec<TargetRead>) {
-    let saved = std.mem.take(mut state.startup_threads)
-    for key in move saved {
+    let saved = std.mem.take(mut state.saved_targets)
+    for target in move saved {
+        let key = target.key
         if is_deleted(state.deleted, key) || state.withdrawn.contains(key.environment_id) { continue }
         let presence = target_presence(src, key, state.retired_lists, reads)
-        if presence is .Waiting | .Omitted { state.startup_threads.push(move key) }
+        if presence is .Waiting | .Omitted { state.saved_targets.push(move target) }
         else if presence is .Missing | .Deleted { remember_deletion(mut state, key, presence) }
     }
 }
 
-// Only startup records need a separate reader. A new send can still be waiting for its command.
-pub fn Composer.recovery_targets(state: Composer, include_existing: bool = true) -> Vec<raktar_view.ThreadKey> {
+pub fn Composer.recovery_targets(state: Composer, include_existing: bool = true, now: u64 = 0) -> Vec<raktar_view.ThreadKey> {
     let keys: Vec<raktar_view.ThreadKey> = []
     for entry in state.startup {
         let .Some(i) = draft_index(state.book, entry.id) else { continue }
@@ -54,7 +78,9 @@ pub fn Composer.recovery_targets(state: Composer, include_existing: bool = true)
         if needs_lookup(state, key) && !keys.contains(key) { keys.push(key.clone()) }
     }
     if include_existing {
-        for key in state.startup_threads {
+        for target in state.saved_targets {
+            if now < target.ready_at { continue }
+            let key = target.key
             if needs_lookup(state, key) && !keys.contains(key) { keys.push(key.clone()) }
         }
     }

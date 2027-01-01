@@ -27,17 +27,27 @@ priv fn confirmed_deletion(mut app: Desktop, key: raktar_view.ThreadKey) {
     }
 }
 
-priv fn reconcile_pending_threads(mut app: Desktop, src: raktar_ui_composer.ComposerSource, catalog: raktar_view.Catalog) {
+priv fn reconcile_pending_threads(mut app: Desktop, src: raktar_ui_composer.ComposerSource,
+    catalog: raktar_view.Catalog, reads: Vec<raktar_ui_composer.TargetRead> = []) {
     if app.unsent.is_empty() { return }
     let pending = std.mem.take(mut app.unsent)
     for item in move pending {
-        if item.key.environment_id != catalog.environment.environment_id ||
-            catalog.threads.any({ row => row.record.thread_id == item.key.thread_id && row.record.deleted_at.is_none() }) {
+        if item.key.environment_id != catalog.environment.environment_id {
+            app.unsent.push(move item)
+            continue
+        }
+        let accepted = reads.any({ read =>
+            read.key == item.key && read.state == .Present && read.accepted.contains(item.message_id)
+        })
+        if !accepted && catalog.threads.any({ row =>
+            row.record.thread_id == item.key.thread_id && row.record.deleted_at.is_none()
+        }) {
             app.unsent.push(move item)
             continue
         }
         // The composer distinguishes deletion from omission in a capped retired list.
-        let effects = app.editor.recover_message(src, item, item.key, .Missing)
+        let evidence: raktar_view.MessageEvidence = if accepted { .Accepted } else { .Missing }
+        let effects = app.editor.recover_message(src, item, item.key, evidence)
         if effects.is_empty() { app.unsent.push(move item) }
         else { compose(mut app, move effects) }
     }

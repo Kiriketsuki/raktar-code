@@ -35,7 +35,7 @@ priv fn forget_environment(mut state: Composer, id: str) {
         if key.environment_id != id { known.push(key.clone()) }
     }
     state.known = move known
-    state.startup_threads = [key.clone() for key in state.startup_threads if key.environment_id != id]
+    state.saved_targets = [item.clone() for item in state.saved_targets if item.key.environment_id != id]
     let lists: Vec<RetiredList> = []
     for item in state.retired_lists {
         if item.environment_id != id { lists.push(item.clone()) }

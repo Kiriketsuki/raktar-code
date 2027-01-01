@@ -1,5 +1,8 @@
 namespace raktar_app
 
+// Let the reconnect deliver recent revivals before requesting more pages. Startup reads remain immediate.
+priv const RECHECK_DELAY_NS: u64 = 1_000 * NS_PER_MS
+
 priv fn observed_key(id: str, thread: str) -> raktar_view.ThreadKey {
     raktar_view.ThreadKey { environment_id: id.clone(), thread_id: thread.clone() }
 }
@@ -17,7 +20,9 @@ priv fn observe_replacement(mut app: Desktop, mut source: raktar_ui_composer.Com
     index: u64, rows: raktar_client.Catalog) {
     let original = observed_catalog(source, index, rows)
     let current = std.mem.replace(mut source.catalogs[index], move original)
-    app.editor.refresh(source, .Environment(current.environment.environment_id.clone()))
+    let id = current.environment.environment_id
+    app.editor.refresh(source, .Environment(id.clone()))
+    app.editor.recheck_saved(source, id, app.unsent, app.ticks.saturating_add(RECHECK_DELAY_NS))
     source.catalogs[index] = move current
 }
 
@@ -66,6 +71,6 @@ priv fn observe_composer(mut app: Desktop, data: Snapshot, index: u64) {
     app.editor.refresh(source, .None)
     let effects = if data.live { app.editor.recover_drafts(source, data.targets) } else { app.editor.take_cleanup() }
     compose(mut app, move effects)
-    // A targeted reply can confirm deletion without changing the catalog.
-    if data.live && data.catalog.is_some() { reconcile_pending_threads(mut app, source, source.catalogs[index]) }
+    // A background reply can confirm a send or a deletion without changing the catalog.
+    if data.live && data.catalog.is_some() { reconcile_pending_threads(mut app, source, source.catalogs[index], data.targets) }
 }

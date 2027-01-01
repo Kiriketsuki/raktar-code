@@ -11,8 +11,12 @@ priv fn target_reads(environment: str, reads: Vec<ProviderMark>, streams: raktar
             results.push(.{ key, state })
         } else if read.feed.phase == .Live && streams.thread(read.thread) is .Some(page) {
             if page.projection.thread.thread_id != read.thread { continue }
-            let state: raktar_ui_composer.TargetState = if page.projection.thread.deleted_at.is_some() { .Deleted } else { .Present }
-            results.push(.{ key, state })
+            if page.projection.thread.deleted_at.is_some() {
+                results.push(.{ key, state: .Deleted })
+                continue
+            }
+            let accepted = raktar_client.accepted_messages(page.projection.items, page.projection.runs)
+            results.push(.{ key, state: .Present, accepted })
         }
     }
     results

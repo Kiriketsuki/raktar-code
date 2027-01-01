@@ -1,6 +1,6 @@
 namespace raktar_client
 
-@derive(std.Json)
+@derive(Eq, std.Json)
 pub struct CatalogThread {
     pub thread: raktar_messages.ThreadRecord
     pub latest_activity_at: i64
@@ -179,14 +179,40 @@ pub struct CatalogBatch {
     pub changes: Vec<CatalogObservation>
 }
 
-priv fn record_row(mut book: Streams, i: u64, sequence: u64, move change: RowChange) {
+priv struct AppliedRow {
+    change: RowChange
+    visit_only: bool
+}
+
+// A visit leaves the work bounds intact. A repeated row can still represent new work at the same time.
+priv fn changed_visit(rows: [CatalogThread], next: CatalogThread) -> bool {
+    for row in rows {
+        if row.thread.thread_id != next.thread.thread_id { continue }
+        if row.thread.last_visit_at == next.thread.last_visit_at { return false }
+        let expected = row.clone()
+        expected.thread.last_visit_at = next.thread.last_visit_at
+        return expected == next
+    }
+    false
+}
+
+priv fn visit_only(state: Catalog, change: RowChange) -> bool {
+    let .ThreadChanged { record, location } = change else { return false }
+    if location == .Active { return changed_visit(state.threads, record) }
+    location == .Retired && changed_visit(state.retired_threads, record)
+}
+
+priv fn record_row(mut book: Streams, i: u64, sequence: u64, move update: AppliedRow) {
+    let AppliedRow { change, visit_only } = move update
     let event: CatalogObservation = match move change {
         .ThreadChanged { record, location } => {
             if location == .Archived {
                 let _ = book.row_cursors.remove(record.thread.thread_id)
                 return
             }
-            book.row_cursors.insert(record.thread.thread_id.clone(), RowCursor { minimum: sequence })
+            if !visit_only {
+                book.row_cursors.insert(record.thread.thread_id.clone(), RowCursor { minimum: sequence })
+            }
             .Thread(move record)
         },
         .ThreadRemoved { id, location } if location != .Archived => {
@@ -198,14 +224,15 @@ priv fn record_row(mut book: Streams, i: u64, sequence: u64, move change: RowCha
     if book.observe_catalog { record_catalog(mut book, i, move event) }
 }
 
-priv fn advance_catalog(mut state: Catalog, text: str) -> (bool, Option<RowChange>) fails { Failure } {
+priv fn advance_catalog(mut state: Catalog, text: str) -> (bool, Option<AppliedRow>) fails { Failure } {
     let next = record<RawCatalogUpdate>(text)?
     if next.cursor.sequence <= state.cursor.sequence { return (false, .None) }
-    let event: Option<RowChange> = .None
+    let event: Option<AppliedRow> = .None
     if !next.change.is_empty() && next.change != "null" {
         let change = record<RowChange>(next.change)?
+        let visit = visit_only(state, change)
         apply_row(mut state, change)?
-        event = .Some(move change)
+        event = .Some(AppliedRow { change: move change, visit_only: visit })
     }
     state.cursor = next.cursor
     (true, move event)

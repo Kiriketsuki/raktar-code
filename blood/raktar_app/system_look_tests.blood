@@ -20,7 +20,17 @@ priv fn close_look(move bridge: Bridge) { assert close_bridge(move bridge) }
 
 priv fn look_fixture(mut bridge: Bridge) -> Desktop needs { std.sys.Clock } {
     let app = fixture()
+    let machine = app.page.catalogs[0].environment.clone()
     project_turn(mut bridge, mut app)
+    // The preference worker has no server. Wait for its empty identity before opening the test conversation.
+    let end = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while !app.page.catalogs[0].environment.environment_id.is_empty() && std.sys.Clock.now() < end {
+        project_turn(mut bridge, mut app)
+    }
+    assert app.page.catalogs[0].environment.environment_id.is_empty() && !app.page.input.local_live
+    observe(mut app, Snapshot { machine, live: true, catalog: .Some(.{
+        cursor: .{ sequence: 1 }, projects: [], threads: [], retired_threads: [],
+    }) })
     after_ms(mut app, LOOK_ADVANCE_MS)
     assert app.active && app.device_ready && app.settings.preferences.appearance == .System
     app

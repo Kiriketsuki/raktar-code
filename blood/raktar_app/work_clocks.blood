@@ -1,0 +1,43 @@
+namespace raktar_app
+
+priv fn collect_quiet_work(mut ids: Set<str>, streams: raktar_client.Streams,
+    rows: [raktar_client.CatalogThread], since: u64) {
+    for row in rows {
+        if row.thread.deleted_at.is_some() || !raktar_view.at_work(row.thread.status) { continue }
+        let id = row.thread.thread_id
+        if streams.work_unchanged(id, since) { let _ = ids.insert(id.clone()) }
+    }
+}
+
+// A stop and a new queue can arrive between frames and leave identical rows on the screen.
+priv fn quiet_work(link: Link, streams: raktar_client.Streams, mark: Stamp) -> Set<str> {
+    let ids = Set.new<str>()
+    let .Some(previous) = link.previous else { return ids }
+    let .Some(rows) = streams.catalog else { return ids }
+    if previous.session != mark.session || previous.catalog.cursor > mark.catalog.cursor { return ids }
+    collect_quiet_work(mut ids, streams, rows.threads, previous.catalog.cursor)
+    collect_quiet_work(mut ids, streams, rows.retired_threads, previous.catalog.cursor)
+    if mark.page.phase is .Live | .Deleted { let _ = ids.remove(mark.thread) }
+    for read in mark.provider {
+        if read.feed.phase is .Live | .Deleted { let _ = ids.remove(read.thread) }
+    }
+    ids
+}
+
+// Only the sidebar can reuse a start. Settings requires current evidence about the provider.
+priv fn retain_clocks(previous: raktar_view.Catalog, ids: Set<str>, mut catalog: raktar_view.Catalog) {
+    if ids.is_empty() || previous.environment.environment_id != catalog.environment.environment_id { return }
+    let starts = Map.new<str, i64>()
+    for row in previous.threads {
+        let id = row.record.thread_id
+        if !ids.contains(id) || !raktar_view.at_work(row.record.status) { continue }
+        let start = if row.record.status == .Queued { row.work_started } else { row.run_started }
+        if start is .Some(at) { starts.insert(id.clone(), at) }
+    }
+    for row in mut catalog.threads {
+        let .Some(at) = starts.lookup(row.record.thread_id) else { continue }
+        if row.record.status == .Queued {
+            if row.work_started.is_none() { row.work_started = .Some(at) }
+        } else if row.run_started.is_none() { row.run_started = .Some(at) }
+    }
+}

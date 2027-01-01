@@ -62,6 +62,7 @@ priv fn restore(mut app: Desktop, state: DeviceSnapshot) {
 priv fn load_book(mut app: Desktop, records: raktar_device.DraftBook) {
     let book = raktar_ui_composer.Book {}
     let newer: Vec<str> = []
+    let pending: Vec<raktar_view.ThreadKey> = []
     for item in records.drafts {
         let owner = draft_owner(item)
         if newest(app.loaded_drafts, item.draft_id) is .Some(old) {
@@ -75,6 +76,7 @@ priv fn load_book(mut app: Desktop, records: raktar_device.DraftBook) {
     for item in records.unsent {
         let key = raktar_view.ThreadKey { environment_id: item.environment_id.clone(), thread_id: item.thread_id.clone() }
         if item.message_id is .Some(id) {
+            pending.push(key.clone())
             app.unsent.push(.{ key, message_id: id.clone(), text: item.text.clone() })
         } else { book.texts.push(.{ key, text: item.text.clone() }) }
     }
@@ -86,6 +88,6 @@ priv fn load_book(mut app: Desktop, records: raktar_device.DraftBook) {
             app.editor.restore_first_copy(.{ key, message_id: id.clone(), text: item.text.clone() })
         }
     } else { warn(mut app, "Could not read the saved first messages.") }
-    app.editor.restore_book(book, newer)
+    app.editor.restore_book(book, newer, pending)
     app.page.drafts = app.editor.book.drafts.clone()
 }

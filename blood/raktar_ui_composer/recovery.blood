@@ -35,6 +35,7 @@ priv fn forget_environment(mut state: Composer, id: str) {
         if key.environment_id != id { known.push(key.clone()) }
     }
     state.known = move known
+    state.startup_threads = [key.clone() for key in state.startup_threads if key.environment_id != id]
     let lists: Vec<RetiredList> = []
     for item in state.retired_lists {
         if item.environment_id != id { lists.push(item.clone()) }
@@ -87,6 +88,7 @@ pub fn Composer.observed(mut state: Composer, src: ComposerSource, key: raktar_v
 pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource,
     reads: Vec<TargetRead> = []) -> Vec<ComposerEffect> {
     state.refresh(src, .ChangedRecords)
+    recover_existing(mut state, src, reads)
     let effects = collect_cleanup(mut state)
     // New sends can precede their catalog entries.
     let startup = state.startup.clone()

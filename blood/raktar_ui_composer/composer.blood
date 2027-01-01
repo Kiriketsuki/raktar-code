@@ -150,6 +150,7 @@ pub struct Composer {
     priv next: u64 = 0,
     priv permissions: Vec<PermissionOrder> = [],
     priv startup: Vec<StartupPromotion> = [],
+    priv startup_threads: Vec<raktar_view.ThreadKey> = [],
     priv removed_environments: Vec<str> = [],
     priv withdrawn: Vec<str> = [],
     priv known: Vec<raktar_view.ThreadKey> = [],
@@ -170,7 +171,8 @@ pub fn Composer.new(book: Book = Book {}) -> Composer {
 }
 
 // Loading a second environment must leave the open editor and active deliveries intact.
-pub fn Composer.restore_book(mut state: Composer, saved: Book, newer: Vec<str> = []) {
+pub fn Composer.restore_book(mut state: Composer, saved: Book, newer: Vec<str> = [],
+    pending: Vec<raktar_view.ThreadKey> = []) {
     let added = Book {}
     for item in saved.drafts {
         if draft_index(state.book, item.draft_id) is .Some(i) {
@@ -188,6 +190,7 @@ pub fn Composer.restore_book(mut state: Composer, saved: Book, newer: Vec<str> =
         added.texts.push(row.clone())
     }
     register_saved(mut state, added)
+    for key in pending { register_thread(mut state, key) }
     if state.route is .Draft(id) && newer.contains(id) && added.drafts.any({ item => item.draft_id == id }) {
         let text = route_text(state.book, state.route)
         reset_area(mut state, text)
@@ -202,13 +205,15 @@ priv fn register_saved(mut state: Composer, book: Book) {
             })
         }
     }
-    for saved in book.texts {
-        if state.known.contains(saved.key) { continue }
-        if state.copies.any({ copy => copy.first && copy.pending.key == saved.key }) { continue }
-        if !state.book.drafts.any({ item => promoting_key(item) == .Some(saved.key.clone()) }) {
-            state.known.push(saved.key.clone())
-        }
-    }
+    for saved in book.texts { register_thread(mut state, saved.key) }
+}
+
+priv fn register_thread(mut state: Composer, key: raktar_view.ThreadKey) {
+    if state.known.contains(key) { return }
+    if state.copies.any({ copy => copy.first && copy.pending.key == key }) { return }
+    if state.book.drafts.any({ item => promoting_key(item) == .Some(key.clone()) }) { return }
+    state.known.push(key.clone())
+    state.startup_threads.push(key.clone())
 }
 
 pub fn Composer.text(state: Composer) -> str { state.area.value() }

@@ -46,7 +46,7 @@ priv struct Feed {
 pub struct Streams {
     priv feeds: Vec<Feed> = []
     priv catalog_base: u64 = 0
-    priv row_cursors: Map<str, u64> = Map.new<str, u64>()
+    priv row_cursors: Map<str, RowCursor> = Map.new<str, RowCursor>()
     priv observe_catalog: bool = false
     priv observations: Vec<CatalogObservation> = []
     priv pending_catalog: Vec<CatalogObservation> = []
@@ -69,14 +69,21 @@ pub struct WorkPosition {
     pub minimum: u64 = 0
     pub snapshot: u64 = 0
     pub status: raktar_messages.ThreadStatus = .Idle
+    pub cleared_start: Option<i64> = .None
 }
 
 pub fn Streams.work_position(book: Streams, page: ThreadPage) -> WorkPosition {
     let thread = page.projection.thread
+    let bound = book.row_cursors.lookup(thread.thread_id) ?? RowCursor {}
     WorkPosition {
-        minimum: book.row_cursors.lookup(thread.thread_id) ?? 0,
-        snapshot: book.catalog_base, status: thread.status,
+        minimum: bound.minimum, snapshot: book.catalog_base, status: thread.status,
+        cleared_start: if page.cursor.sequence <= bound.cleared_at { bound.cleared_start } else { .None },
     }
+}
+
+pub fn Streams.work_unchanged(book: Streams, id: str, since: u64) -> bool {
+    if book.row_cursors.lookup(id) is .Some(bound) { return bound.minimum <= since }
+    true
 }
 
 // Keep live changes with their own rows before the next subscription or snapshot can replace them.

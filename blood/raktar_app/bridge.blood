@@ -110,7 +110,8 @@ priv fn make_pulse(app: Desktop) -> Pulse {
     Pulse {
         placement: app.placement, selection: app.exposure, resume: app.resume, thread: selected_thread(app),
         access: selected, provider: provider_target(app), pending_counts: app.settings.pending_counts(),
-        recovery_targets: app.editor.recovery_targets(),
+        // Promotions can decide the initial route. Check other saved text after the first frame.
+        recovery_targets: app.editor.recovery_targets(app.ticks > 0 && !app.closing && !app.draining),
         draining: app.draining, launched: app.launched, visit: app.page.history.visit(),
     }
 }

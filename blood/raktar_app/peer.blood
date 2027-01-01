@@ -146,10 +146,7 @@ priv fn subscribe(mut link: Link, mut streams: raktar_client.Streams, pulse: Pul
     }
     let desired = if pulse.thread is .Some(key) && key.environment_id == link.id { key.thread_id.clone() } else { "" }
     // The window can leave and return between pulses. Send the cached page for that new visit.
-    if !desired.is_empty() && pulse.visit != link.visit {
-        link.visit = pulse.visit
-        link.previous = .None
-    }
+    if !desired.is_empty() { link.visit = pulse.visit }
     if desired != link.thread {
         if !link.thread.is_empty() {
             streams.release(.Thread(link.thread.clone()), now)?

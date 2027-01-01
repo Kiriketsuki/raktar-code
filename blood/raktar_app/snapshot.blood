@@ -20,6 +20,7 @@ priv struct Stamp {
     environment: FeedMark,
     catalog: FeedMark,
     thread: str,
+    visit: u64,
     page: FeedMark,
     access: bool,
     sessions: FeedMark,
@@ -53,6 +54,7 @@ priv struct Snapshot {
     generation: u64 = 0,
     page: Option<PageView> = .None,
     queued_work: Vec<ProviderWork> = [],
+    quiet_work: Set<str> = Set.new<str>(),
     targets: Vec<raktar_ui_composer.TargetRead> = [],
     epoch: u64 = 0,
     access: Option<raktar_ui_access.AccessStream> = .None,
@@ -77,7 +79,8 @@ priv fn stamp(link: Link, client: raktar_client.Supervisor) -> Stamp {
         connection_id: client.connection_id(),
         state: client.state, failed_attempts: client.failed_attempts(), reason: client.reason, scopes, session,
         environment: feed(client.streams.status(.Environment)), catalog: feed(client.streams.status(.Catalog)),
-        thread: link.thread.clone(), page: feed(page), access: link.access, sessions: feed(client.streams.status(.Access)),
+        thread: link.thread.clone(), visit: link.visit, page: feed(page), access: link.access,
+        sessions: feed(client.streams.status(.Access)),
         provider: reader_marks(link.queued_threads, client.streams),
         recovery: reader_marks(link.recovery_threads, client.streams),
         revision: if client.streams.access is .Some(access) { access.revision } else { 0u64 },
@@ -120,6 +123,7 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp, ms: 
     if link.repaired && profile is .Some(row) { profile = .Some(.{ rejected: false, ..row.clone() }) }
     let result = Snapshot {
         machine, profile, catalog: client.streams.catalog.clone(),
+        quiet_work: quiet_work(link, client.streams, mark),
         live: mark.catalog.phase == .Live && mark.state == .Connected,
         catalog_failed: mark.catalog.phase is .Failed | .Deleted,
         thread: link.thread.clone(), phase: mark.page.phase, thread_reason: mark.page.reason,

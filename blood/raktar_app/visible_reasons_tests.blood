@@ -1,0 +1,98 @@
+namespace raktar_app
+
+priv fn project_failure(mut scene: ui.Scene<Message>, mut app: Desktop) -> ui.Id
+    needs { raktar_ui_access.Crypto } fails { raktar_client.Failure } {
+    paste_path(mut scene, mut app, "~/report.txt")
+    let query = folder_query(app) ?? fail raktar_client.Failure.InvalidRequest
+    folder_result(mut app, .{ query, missing: false })
+    press_enter(mut scene, mut app)
+    let ticket = for job in app.pending {
+        if job.owner is .Project(_) { break job.key }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    assert complete(mut app, ticket, .Failed("The path does not name a folder."))
+    paint(mut scene, mut app)
+    let card = landing_root().child("project").child("center").child("notices").child("refusal")
+    assert app.page.project.step.path == "~/report.txt"
+    assert scene.rect_of(card.child("message")) is .Some(rect) && rect.h > 0.0
+    card
+}
+
+test "a rejected settings file leaves the project refusal and its copy action visible" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        rejected_settings(mut app)
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        let card = project_failure(mut scene, mut app)?
+        let refusal = scene.rect_of(card) ?? ui.Rect.zero()
+        let warning = scene.rect_of(notices_root().child("rejection")) ?? ui.Rect.zero()
+        assert refusal.h > 0.0 && warning.h > 0.0
+        assert refusal.y + refusal.h <= warning.y
+        click_action(mut scene, mut app, card.child("actions").child("copy"))
+        assert app.clipboard.any({ item => item is .Write { text: "The path does not name a folder.", .. } })
+    }
+}
+
+test "a project refusal takes one of the three window slots and releases it on dismissal" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        rejected_settings(mut app)
+        post(mut app, "one")
+        post(mut app, "two")
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        let card = project_failure(mut scene, mut app)?
+        let stack = notices_root()
+        assert scene.rect_of(stack.child("rejection")).is_none()
+        assert scene.rect_of(stack.child("two")).is_some() && scene.rect_of(stack.child("one")).is_some()
+        click_action(mut scene, mut app, card.child("actions").child("dismiss"))
+        assert scene.rect_of(card).is_none() && scene.control(stack.child("rejection").child("reset")).is_some()
+    }
+}
+
+test "the header rename failure copies the reason without the notice heading" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let thread = app.thread.clone() ?? fail raktar_client.Failure.InvalidRequest
+        app.timeline.begin_rename(thread)
+        paint(mut scene, mut app)
+        assert scene.focused() == timeline_root().child("header").child("rename").child("field")
+        input(mut scene, mut app, .Commit { text: "New title" })
+        press_enter(mut scene, mut app)
+        let ticket = for job in app.pending {
+            if job.owner is .Rename(_) { break job.key }
+        } else { fail raktar_client.Failure.InvalidRequest }
+        assert complete(mut app, ticket, .Failed("The title changed."))
+        paint(mut scene, mut app)
+        let card = notices_root().child("timeline-title-error")
+        assert has_label(scene, card, "Copy details")
+        click_action(mut scene, mut app, card.child("actions").child("copy"))
+        assert app.clipboard.any({ item => item is .Write { text: "The title changed.", .. } })
+    }
+}
+
+test "a failed first subscription names the cause on the conversation screen" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        app.thread = .None
+        let scene = test_scene()
+        defer scene.close()
+        let before = app.pending.len()
+        let data = Snapshot { machine: app.page.catalogs[0].environment.clone(), thread: "t", phase: .Failed }
+        for cause in [raktar_client.Failure.MissingScope, .Server, .Timeout] {
+            data.thread_reason = .Some(cause)
+            observe_thread(mut app, data)
+            reconcile(mut app)
+            paint(mut scene, mut app)
+            let label = failure_reason(cause).label()
+            assert current_screen(app) is .Failed(reason) && reason.contains(label)
+            assert scene.a11y.speak(work_root().child("missing").child("message")).contains(label)
+            assert app.pending.len() == before
+        }
+    }
+}

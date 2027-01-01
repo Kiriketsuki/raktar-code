@@ -1,0 +1,101 @@
+namespace raktar_app
+
+priv fn quit_before_create(store: raktar_device.DeviceStore)
+    needs { FixtureHost, raktar_shell.ShellHost }
+    fails { std.json.Bad, raktar_client.Failure, raktar_shell.ShellError } {
+    let desk = restart_capped(store)?
+    first_draft(mut desk.app, "Before creation")?
+    let src = composer_source(desk.app)
+    let version = desk.app.editor.revision
+    let ids = raktar_view.PromotionIds { thread_id: "t", command_id: "create", message_id: "user" }
+    let effects = desk.app.editor.begin(src, version, ids, "permission")
+    compose(mut desk.app, move effects)
+    turn(mut desk)
+    assert desk.app.outgoing.len() == 1 && desk.app.outgoing[0].intent is .Promote { .. }
+    no_request(mut desk)?
+    let bridge = start_bridge(store)?
+    assert flush_device(move bridge, mut desk.app)
+    let item = store.load_drafts("east").find("first") ?? fail raktar_client.Failure.InvalidRequest
+    assert item.text == "Before creation" && item.state == .Promoting && item.first_message_id == .Some("user")
+}
+
+priv fn check_capped_target(directory: str) -> TestDesk needs { FixtureHost }
+    fails { std.json.Bad, raktar_client.Failure } {
+    let desk = restart_capped(.{ directory: directory.clone() })?
+    let drafts = desk.app.editor.book.drafts
+    assert drafts.len() == 1 && drafts[0].phase is .Promoting { thread_id: "t", .. }
+    assert selected_thread(desk.app).is_none()
+    turn(mut desk)
+    assert desk.peer.client.streams.status(.Thread("t")).phase == .WaitingForSnapshot
+    assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+    desk
+}
+
+test "an unknown target restores a first message after quitting with 25 retired threads" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        let home = std.test.TempDir.with_prefix("desktop-capped-missing")?
+        defer home.close_quiet()
+        quit_before_create(.{ directory: home.path().clone() })?
+        let desk = check_capped_target(home.path())?
+        let now = desk_time(desk)
+        desk.peer.missing_target(now)?
+        turn(mut desk)
+        let drafts = desk.app.editor.book.drafts
+        assert drafts.len() == 1 && drafts[0].phase == .Saved && drafts[0].text == "Before creation"
+        assert selected_thread(desk.app).is_none()
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        no_request(mut desk)?
+        let next = restart_capped(.{ directory: home.path().clone() })?
+        assert next.app.editor.book.drafts.len() == 1 && next.app.editor.book.drafts[0].phase == .Saved
+        dispatch(mut next.app, .Navigate { route: .Draft("first"), change: .Push })
+        reconcile(mut next.app)
+        assert next.app.editor.text() == "Before creation" && next.app.editor.face.choice().is_some()
+    }
+}
+
+test "a full subscription window keeps the first send hidden until its retired target is confirmed" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        let home = std.test.TempDir.with_prefix("desktop-capped-present")?
+        defer home.close_quiet()
+        quit_before_create(.{ directory: home.path().clone() })?
+        let desk = check_capped_target(home.path())?
+        let now = desk_time(desk)
+        desk.peer.window_full(now, true)?
+        turn(mut desk)
+        assert desk.app.editor.book.drafts[0].phase is .Promoting { .. }
+        assert desk.store.load_drafts("east").find("first") is .Some(item) && item.state == .Promoting
+        after_ms(mut desk.app, 250)
+        now = desk_time(desk)
+        let page = wire_page(user_row("user", "Before creation", 1))?
+        page.projection.thread.retired = true
+        desk.peer.thread(page, now)?
+        turn(mut desk)
+        assert desk.app.editor.book.drafts.is_empty() && selected_thread(desk.app).is_none()
+        turn(mut desk)
+        desk.peer.left_thread(now)?
+        no_request(mut desk)?
+        assert desk.store.load_drafts("east").drafts.is_empty() && desk.app.settings.notices().is_empty()
+    }
+}
+
+test "a full window on the first subscription shows the cause and leaves the route in place" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-first-full")?
+        defer home.close_quiet()
+        let desk = wire_catalog(.{ directory: home.path().clone() })?
+        dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push })
+        reconcile(mut desk.app)
+        turn(mut desk)
+        let now = desk_time(desk)
+        desk.peer.window_full(now, true)?
+        turn(mut desk)
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut desk.app)
+        assert selected_thread(desk.app) == .Some(thread_key("east"))
+        assert current_screen(desk.app) is .Failed(reason) && reason.contains("Too many requests")
+        assert scene.a11y.speak(work_root().child("missing").child("message")).contains("Too many requests")
+        no_request(mut desk)?
+    }
+}

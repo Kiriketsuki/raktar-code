@@ -57,7 +57,7 @@ priv fn open_book(mut pool: Clients, id: str) -> raktar_device.DraftBook
         }
         drafts.push(item.clone())
     }
-    raktar_device.DraftBook { drafts, unsent: move book.unsent, first_copies: move book.first_copies }
+    raktar_device.DraftBook { drafts, unsent: move book.unsent }
 }
 
 priv fn remove_copies(mut pool: Clients, id: str, keep: str)

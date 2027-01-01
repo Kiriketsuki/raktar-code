@@ -87,14 +87,6 @@ priv fn save_device(mut pool: Clients, environment: str, change: raktar_view.Dev
     match change {
         .FinishWelcome => store.save_welcome(.{ welcome_completed: true })?,
         .SaveDraft(draft) => save_draft(mut pool, draft)?,
-        .SaveFirstCopy { pending, .. } => store.save_first_copy(.{
-            environment_id: pending.key.environment_id.clone(), thread_id: pending.key.thread_id.clone(),
-            text: pending.text.clone(), message_id: .Some(pending.message_id.clone()),
-        })?,
-        .RemoveFirstCopy { key, message_id } => {
-            let target = raktar_device.ThreadKey { environment_id: key.environment_id.clone(), thread_id: key.thread_id.clone() }
-            store.dismiss_first_copy(target, message_id)?
-        },
         .RemoveDraft(id) => delete_draft(mut pool, id, environment)?,
         .SaveThreadText(item) => store.save_unsent(unsent(item, .None))?,
         .SavePendingText { message_id, composer } => {

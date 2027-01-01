@@ -1,9 +1,8 @@
 namespace raktar_view
 
-pub fn Draft.recover(draft: Draft, catalog: Catalog, target_confirmed: bool = false) -> Option<ViewIntent> {
+pub fn Draft.recover(draft: Draft, catalog: Catalog) -> Option<ViewIntent> {
     let .Promoting { thread_id, .. } = draft.phase else { return .None }
     if !catalog.live || catalog.environment.environment_id != draft.project.environment_id { return .None }
-    if target_confirmed { return .Some(.Persist(.RemoveDraft(draft.draft_id.clone()))) }
     for thread in catalog.threads {
         if thread.record.thread_id == thread_id { return .Some(.Persist(.RemoveDraft(draft.draft_id.clone()))) }
     }

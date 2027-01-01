@@ -48,8 +48,7 @@ pub fn Timeline.rename_reply(mut state: Timeline, ticket: u64, reason: Option<st
     if !state.pending_rename || ticket != state.rename_ticket { return .None }
     state.pending_rename = false
     let message = reason?
-    .Some(.Notify(.{ id: "timeline-title-error", message: "Could not rename the thread. $message",
-        copy: .Reason(message.clone()) }))
+    .Some(notice("timeline-title-error", "Could not rename the thread. $message"))
 }
 
 priv fn header<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, p: raktar_ui_base.Palette,

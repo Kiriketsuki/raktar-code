@@ -10,18 +10,8 @@ priv struct ProviderWork {
 @derive(Eq)
 priv struct ProviderMark { thread: str, feed: FeedMark }
 
-priv fn refresh_checks(mut app: Desktop) {
-    let servers = app.servers.clone()
-    for server in mut servers {
-        if checking_provider(app, server.catalog.environment.environment_id, server.agent.provider_id) {
-            server.agent.checking = true
-        }
-    }
-    app.settings.observe(servers)
-}
-
 priv fn observe_servers(mut app: Desktop) {
-    refresh_checks(mut app)
+    app.settings.observe(app.servers)
     let requests = app.settings.resume_provider_saves()
     settings_requests(mut app, requests)
 }
@@ -54,28 +44,22 @@ priv fn collect_queued(mut ids: Vec<str>, rows: Vec<raktar_client.CatalogThread>
 priv fn sync_provider(mut link: Link, mut streams: raktar_client.Streams, target: str, now: u64)
     fails { raktar_client.Failure } {
     let requested = queued_rows(link, streams, target)
-    sync_readers(mut link.queued_threads, mut streams, requested, now)?
-}
-
-// The selected conversation, provider counts and pending drafts share one feed per thread.
-priv fn sync_readers(mut readers: Vec<str>, mut streams: raktar_client.Streams, requested: Vec<str>, now: u64)
-    fails { raktar_client.Failure } {
-    let current = readers.clone()
+    let current = link.queued_threads.clone()
     for id in current {
         if requested.contains(id) { continue }
         streams.release(.Thread(id.clone()), now)?
-        readers = [item.clone() for item in readers if item != id]
+        link.queued_threads = [item.clone() for item in link.queued_threads if item != id]
     }
     for id in requested {
-        if readers.contains(id) { continue }
+        if link.queued_threads.contains(id) { continue }
         streams.watch(.Thread(id.clone()), now)?
-        readers.push(id.clone())
+        link.queued_threads.push(id.clone())
     }
 }
 
-priv fn reader_marks(readers: Vec<str>, streams: raktar_client.Streams) -> Vec<ProviderMark> {
+priv fn provider_marks(link: Link, streams: raktar_client.Streams) -> Vec<ProviderMark> {
     let marks: Vec<ProviderMark> = []
-    for id in readers {
+    for id in link.queued_threads {
         marks.push(.{ thread: id.clone(), feed: feed(streams.status(.Thread(id.clone()))) })
     }
     marks

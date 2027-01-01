@@ -79,13 +79,6 @@ priv fn choose_environment<Msg>(mut v: ui.View<Msg>, form: ProjectDialog, p: rak
 
 priv fn refusal_parent(dialog: ui.Id) -> ui.Id { dialog.child("center").child("notices") }
 
-pub fn Landing.refusal_bottom<Msg>(page: Landing, scene: ui.Scene<Msg>, root: ui.Id) -> f32 {
-    if !page.project_active(root) || page.project.banner.queue.notices.is_empty() { return 0.0 }
-    let card = refusal_parent(root.child("project")).child(page.project.banner.queue.notices[0].id)
-    if scene.rect_of(card) is .Some(rect) { return rect.y + rect.h }
-    0.0
-}
-
 priv fn project_notice<Msg>(mut v: ui.View<Msg>, page: Landing, p: raktar_ui_base.Palette,
     send: |move LandingEvent| -> Msg from {}) {
     let rows = if path_hint(page, project_field(page)).is_empty() { 3.0 } else { 4.0 }

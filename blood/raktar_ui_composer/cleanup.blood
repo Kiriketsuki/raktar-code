@@ -5,7 +5,6 @@ priv struct Cleanup {
     priv key: raktar_view.ThreadKey,
     priv drafts: Vec<str> = [],
     priv pending: Vec<str> = [],
-    priv first_copies: Vec<str> = [],
     priv clear_text: bool = false,
     priv waiting: Vec<u64> = [],
     priv cancelled: Vec<u64> = [],
@@ -41,9 +40,8 @@ priv fn detach_deliveries(mut state: Composer, mut entry: Cleanup) {
     state.deliveries = move keep
     let copies: Vec<CopyNotice> = []
     for copy in state.copies {
-        if copy.pending.key != entry.key { copies.push(copy.clone()) }
-        else if copy.first { entry.first_copies.push(copy.pending.message_id.clone()) }
-        else { entry.pending.push(copy.pending.message_id.clone()) }
+        if copy.pending.key == entry.key { entry.pending.push(copy.pending.message_id.clone()) }
+        else { copies.push(copy.clone()) }
     }
     state.copies = move copies
 }
@@ -53,16 +51,13 @@ priv fn queue_cleanup(mut state: Composer, key: raktar_view.ThreadKey) {
     detach_promotions(mut state, mut entry)
     detach_deliveries(mut state, mut entry)
     entry.clear_text = forget_text(mut state.book, key)
-    if entry.clear_text || !entry.drafts.is_empty() || !entry.pending.is_empty() || !entry.first_copies.is_empty() {
+    if entry.clear_text || !entry.drafts.is_empty() || !entry.pending.is_empty() {
         state.cleanup.push(move entry)
     }
 }
 
 priv fn cleanup_writes(entry: Cleanup, book: Book, mut effects: Vec<ComposerEffect>) {
     for id in entry.drafts { effects.push(.Intent(.Persist(.RemoveDraft(id.clone())))) }
-    for id in entry.first_copies {
-        effects.push(.Intent(.Persist(.RemoveFirstCopy { key: entry.key.clone(), message_id: id.clone() })))
-    }
     for id in entry.pending {
         effects.push(.Intent(.Persist(.RemovePendingText { key: entry.key.clone(), message_id: id.clone() })))
     }

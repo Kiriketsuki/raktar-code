@@ -6,7 +6,6 @@ priv struct FeedMark {
     cursor: u64,
     phase: raktar_client.StreamPhase,
     reason: Option<raktar_client.Failure>,
-    unknown_thread: bool = false,
 }
 
 @derive(Eq)
@@ -24,7 +23,6 @@ priv struct Stamp {
     access: bool,
     sessions: FeedMark,
     provider: Vec<ProviderMark>,
-    recovery: Vec<ProviderMark> = [],
     revision: u64,
 }
 
@@ -52,15 +50,13 @@ priv struct Snapshot {
     generation: u64 = 0,
     page: Option<PageView> = .None,
     queued_work: Vec<ProviderWork> = [],
-    targets: Vec<raktar_ui_composer.TargetRead> = [],
     epoch: u64 = 0,
     access: Option<raktar_ui_access.AccessStream> = .None,
 }
 
 priv fn feed(status: raktar_client.StreamState) -> FeedMark {
     let cursor = if status.cursor is .Some(mark) { mark.sequence } else { 0u64 }
-    FeedMark { cursor, generation: status.generation, phase: status.phase, reason: status.reason,
-        unknown_thread: status.unknown_thread }
+    FeedMark { cursor, generation: status.generation, phase: status.phase, reason: status.reason }
 }
 
 priv fn stamp(link: Link, client: raktar_client.Supervisor) -> Stamp {
@@ -77,8 +73,7 @@ priv fn stamp(link: Link, client: raktar_client.Supervisor) -> Stamp {
         state: client.state, failed_attempts: client.failed_attempts(), reason: client.reason, scopes, session,
         environment: feed(client.streams.status(.Environment)), catalog: feed(client.streams.status(.Catalog)),
         thread: link.thread.clone(), page: feed(page), access: link.access, sessions: feed(client.streams.status(.Access)),
-        provider: reader_marks(link.queued_threads, client.streams),
-        recovery: reader_marks(link.recovery_threads, client.streams),
+        provider: provider_marks(link, client.streams),
         revision: if client.streams.access is .Some(access) { access.revision } else { 0u64 },
     }
 }
@@ -133,7 +128,6 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp, ms: 
             older_page_token: page.older_page_token.clone(), has_older_items: page.has_older_items,
         })
     }
-    if result.live { result.targets = target_reads(link.id, mark.recovery, client.streams) }
     for watch in mark.provider {
         result.queued_work.push(queued_result(result.machine, client.streams, watch))
     }

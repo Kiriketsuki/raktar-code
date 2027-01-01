@@ -3,7 +3,7 @@ namespace raktar_device
 priv const PENDING_REMOVAL: str = "environments.bin.pending"
 
 priv struct LocalRecord { name: str, data: Option<std.bytes.Bytes> }
-priv struct RemovedRecords { cache: LocalRecord, drafts: LocalRecord, copies: LocalRecord }
+priv struct RemovedRecords { cache: LocalRecord, drafts: LocalRecord }
 
 priv fn snapshot_record(directory: str, kind: str, environment_id: str)
     -> LocalRecord needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
@@ -22,19 +22,12 @@ priv fn remove_local_records(directory: str, environment_id: str)
     -> RemovedRecords needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
     let cache = snapshot_record(directory, "cache", environment_id)?
     let drafts = snapshot_record(directory, "drafts", environment_id)?
-    let copies = snapshot_record(directory, FIRST_COPIES, environment_id)?
     remove_record(directory, cache.name)?
     if (try remove_record(directory, drafts.name)) is .Err(e) {
         restore_record(directory, cache)?
         fail e
     }
-    if (try remove_record(directory, copies.name)) is .Err(e) {
-        let cache_result = try restore_record(directory, cache)
-        let drafts_result = try restore_record(directory, drafts)
-        if cache_result.is_err() || drafts_result.is_err() { fail .RestoreFailed }
-        fail e
-    }
-    RemovedRecords { cache, drafts, copies }
+    RemovedRecords { cache, drafts }
 }
 
 priv fn publish_removal(directory: str, environment_id: str)
@@ -45,8 +38,7 @@ priv fn publish_removal(directory: str, environment_id: str)
     if (try std.sys.Fs.rename_os(from, to)) is .Err(_) {
         let cache = try restore_record(directory, removed.cache)
         let drafts = try restore_record(directory, removed.drafts)
-        let copies = try restore_record(directory, removed.copies)
-        if cache is .Err(_) || drafts is .Err(_) || copies is .Err(_) { fail .RestoreFailed }
+        if cache is .Err(_) || drafts is .Err(_) { fail .RestoreFailed }
         fail .WriteFailed
     }
 }

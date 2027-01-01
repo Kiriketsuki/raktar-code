@@ -32,8 +32,6 @@ priv struct Delivery {
 priv struct CopyNotice {
     priv id: str,
     priv pending: raktar_view.PendingText,
-    priv first: bool = false,
-    priv offered: bool = true,
 }
 
 priv fn valid_id(id: str) -> bool {

@@ -161,6 +161,7 @@ priv fn escape(app: Desktop, repeat: bool) -> raktar_view.EscapeAction {
 
 priv fn scroll_key(scene: ui.Scene<Message>, mut app: Desktop, key: ui.KeyIn, mods: ui.Mods) -> bool {
     if app.focus != editor_id(app) || app.operations.edit.is_some() { return false }
+    let .Some(thread) = app.thread else { return false }
     let step: raktar_view.ScrollKey = match key {
         .PageUp => .PageUp, .PageDown => .PageDown, .Home => .Home, .End => .End, _ => return false,
     }
@@ -172,17 +173,6 @@ priv fn scroll_key(scene: ui.Scene<Message>, mut app: Desktop, key: ui.KeyIn, mo
         held_ms: app.ticks.saturating_sub(app.held_since) / NS_PER_MS,
     }
     if raktar_view.timeline_scroll(step, keys, app.timeline.history) is .Ignore { return false }
-    let intent = match current_screen(app) {
-        .Thread => {
-            let .Some(thread) = app.thread else { return false }
-            app.timeline.composer_key(thread, step, keys)
-        },
-        .Draft => {
-            let .Some(draft) = draft_source(app) else { return false }
-            app.timeline.composer_key(draft, step, keys)
-        },
-        _ => return false,
-    }
-    if intent is .Some(action) { dispatch(mut app, action) }
+    if app.timeline.composer_key(thread, step, keys) is .Some(intent) { dispatch(mut app, intent) }
     true
 }

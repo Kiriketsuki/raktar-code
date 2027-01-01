@@ -10,30 +10,9 @@ priv struct Alerts {
     announcements: Vec<str> = [],
     quotes: Vec<QuotedReply> = [],
     sequence: u64 = 0,
-    reserved_bottom: f32 = 0.0,
 }
 
-// The project dialog owns its selectable refusal. Reserve one slot for its measured card.
-pub fn Settings.reserve_notice(mut s: Settings, bottom: f32) -> bool {
-    if s.alerts.reserved_bottom == bottom { return false }
-    let before = notice_slots(s.alerts)
-    s.alerts.reserved_bottom = bottom
-    let after = notice_slots(s.alerts)
-    if after > before {
-        let queue = s.alerts.queue
-        for line in raktar_ui_base.announcements(queue, queue, before, after) { s.alerts.announcements.push(line.clone()) }
-    }
-    true
-}
-
-priv fn notice_slots(alerts: Alerts) -> u64 {
-    if alerts.reserved_bottom > 0.0 { return raktar_view.MAX_VISIBLE_NOTICES - 1 }
-    raktar_view.MAX_VISIBLE_NOTICES
-}
-
-pub fn Settings.notices(s: Settings) -> Vec<raktar_view.Notice> {
-    s.alerts.queue.visible(notice_slots(s.alerts))
-}
+pub fn Settings.notices(s: Settings) -> Vec<raktar_view.Notice> { s.alerts.queue.visible() }
 
 // A persistent copy can wait below the three visible cards.
 pub fn Settings.unsent_notice_ids(s: Settings) -> Vec<str> {
@@ -52,8 +31,7 @@ pub fn Settings.dismiss_notice(mut s: Settings, id: str) {
 
 priv fn update_notices(mut alerts: Alerts, move next: raktar_view.NoticeQueue) {
     if next == alerts.queue { return }
-    let slots = notice_slots(alerts)
-    for line in raktar_ui_base.announcements(alerts.queue, next, slots, slots) { alerts.announcements.push(line.clone()) }
+    for line in raktar_ui_base.announcements(alerts.queue, next) { alerts.announcements.push(line.clone()) }
     alerts.queue = move next
     alerts.prune()
 }
@@ -75,7 +53,7 @@ pub fn Settings.tick_notices<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: u
     let area = notice_area(root)
     let queue = s.alerts.queue
     if queue.notices.is_empty() { return }
-    let next = raktar_ui_base.notice_tick(queue, scene, area, elapsed_ms, active, pointer, notice_slots(s.alerts))
+    let next = raktar_ui_base.notice_tick(queue, scene, area, elapsed_ms, active, pointer)
     update_notices(mut s.alerts, move next)
 }
 
@@ -153,9 +131,8 @@ priv fn notices_view<Msg>(mut v: ui.View<Msg>, s: Settings, p: raktar_ui_base.Pa
     send: |move SettingsEvent| -> Msg from {}) {
     if s.alerts.queue.notices.is_empty() { return }
     let width = std.f32.min(raktar_view.NOTICE_MAX_WIDTH.to_f32(), ui.nonneg_f32(v.width() - GAP * 2.0))
-    let top = std.f32.max(WINDOW_STRIP, s.alerts.reserved_bottom)
-    let side = ui.Insets { right: GAP, top: top + GAP }
-    let h = ui.nonneg_f32(v.height() - top - PAD)
+    let side = ui.Insets { right: GAP, top: WINDOW_STRIP + GAP }
+    let h = ui.nonneg_f32(v.height() - WINDOW_STRIP - PAD)
     v.col("messages", ui.Box { h: .Fill, align: .End, pad: side }) { mut v =>
         v.col("notices", ui.Box { w: .Fixed(width), gap: GAP }) { mut v =>
             for row in s.notices() {

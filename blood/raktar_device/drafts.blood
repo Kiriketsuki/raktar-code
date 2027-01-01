@@ -28,12 +28,11 @@ pub struct SavedDraft {
     pub revision: Option<u64> = .None,
 }
 
-@derive(Eq)
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
 pub struct DraftBook {
     pub drafts: Vec<SavedDraft>,
     pub unsent: Vec<UnsentThreadText>,
-    // This part travels to the desktop but has its own file. Older readers reject extra fields.
-    pub first_copies: Option<Vec<UnsentThreadText>> = .Some([]),
 }
 
 priv fn empty_book() -> DraftBook { DraftBook { drafts: [], unsent: [] } }
@@ -95,12 +94,7 @@ priv fn write_book(store: DeviceStore, environment_id: str, book: DraftBook)
 
 pub fn DeviceStore.load_drafts(store: DeviceStore, environment_id: str) -> DraftBook
     needs { raktar_crypto.Crypto, std.sys.Fs } {
-    let book = read_book(store, environment_id) ?? empty_book()
-    book.first_copies = match try read_first_copies(store, environment_id) {
-        .Ok(rows) => .Some(rows),
-        .Err(_) => .None,
-    }
-    book
+    read_book(store, environment_id) ?? empty_book()
 }
 
 pub fn DeviceStore.remove_environment_drafts(store: DeviceStore, environment_id: str)
@@ -108,7 +102,6 @@ pub fn DeviceStore.remove_environment_drafts(store: DeviceStore, environment_id:
     let lock = environment_lock(store.directory, environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
     remove_record(store.directory, environment_file("drafts", environment_id)?)?
-    remove_record(store.directory, environment_file(FIRST_COPIES, environment_id)?)?
 }
 
 pub fn DraftBook.find(book: DraftBook, draft_id: str) -> Option<SavedDraft> {

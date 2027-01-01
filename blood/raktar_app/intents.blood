@@ -122,7 +122,6 @@ priv fn dispatch(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner 
             } else { enqueue(mut app, intent, owner, command_id) }
         },
         .Persist(.FinishWelcome) => {
-            if !app.page.remember { return }
             if std.mem.replace(mut app.setup_notice, .None) is .Some(id) { app.settings.dismiss_notice(id) }
             enqueue(mut app, intent, .Welcome, command_id)
         },
@@ -158,7 +157,6 @@ priv fn enqueue(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner, 
         return
     }
     app.pending.push(job.clone())
-    if intent is .Dispatch(cmd) && cmd.body is .RequestProviderCheck { .. } { refresh_checks(mut app) }
     if intent is .OpenWeb(_) | .FolderDialog { .. } { app.host_jobs.push(move job) }
     else { app.outgoing.push(move job) }
 }
@@ -176,8 +174,7 @@ priv fn destination(app: Desktop, intent: raktar_view.ViewIntent) -> str {
         .ReadPanel(.Preview { key, .. }) | .ReadPanel(.Diff { key, .. }) => key.environment_id.clone(),
         .Persist(.SaveDraft(draft)) => draft.project.environment_id.clone(),
         .Persist(.SaveThreadText(item)) | .Persist(.SavePendingText { composer: item, .. }) => item.key.environment_id.clone(),
-        .Persist(.SaveFirstCopy { pending, .. }) => pending.key.environment_id.clone(),
-        .Persist(.RemoveFirstCopy { key, .. }) | .Persist(.RemovePendingText { key, .. }) => key.environment_id.clone(),
+        .Persist(.RemovePendingText { key, .. }) => key.environment_id.clone(),
         .Persist(.RemoveDraft(id)) => {
             for draft in app.page.drafts {
                 if draft.draft_id == id { return draft.project.environment_id.clone() }
@@ -193,7 +190,7 @@ priv fn compose(mut app: Desktop, move effects: Vec<raktar_ui_composer.ComposerE
     for effect in move effects {
         match move effect {
             .Intent(intent) => {
-                if intent is .Persist(.RemovePendingText { key, message_id } | .RemoveFirstCopy { key, message_id }) {
+                if intent is .Persist(.RemovePendingText { key, message_id }) {
                     let target = raktar_ui_composer.message_notice_id(key, message_id)
                     withdraw_copies(mut app, |id| id == target)
                 }

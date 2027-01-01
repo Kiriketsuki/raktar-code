@@ -1,26 +1,5 @@
 namespace raktar_app
 
-priv fn load_failure(reason: Option<raktar_client.Failure>) -> str {
-    let title = "Could not load the conversation."
-    let .Some(cause) = reason else { return title }
-    let detail = match cause {
-        .WindowFull => "Too many requests. Try again.",
-        .InvalidReply => "The server sent an invalid reply.",
-        .InvalidRequest => "The server rejected the request.",
-        .TooLarge => "The reply was too large.",
-        .Cancelled => "The request was cancelled.",
-        .NotConnected => "The connection is unavailable.",
-        .Storage => "Could not read the saved data.",
-        .Duplicate => "The request was a duplicate.",
-        .InvalidAddress => "The address is invalid.",
-        .InvalidCode => "The code is invalid.",
-        .LocalEnvironment => "The address belongs to this device.",
-        .PermissionChanged => "Permissions changed.",
-        _ => failure_reason(cause).label(),
-    }
-    "$title $detail"
-}
-
 priv fn observe_thread(mut app: Desktop, data: Snapshot) {
     let .Some(key) = selected_thread(app) else { return }
     if data.thread != key.thread_id || data.machine.environment_id != key.environment_id { return }
@@ -44,7 +23,7 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
         return
     }
     if subscription == .Failed && data.page.is_none() {
-        app.thread_failure = .Some(load_failure(data.thread_reason))
+        app.thread_failure = .Some("Could not load the conversation.")
         return
     }
     let .Some(page) = data.page else { return }

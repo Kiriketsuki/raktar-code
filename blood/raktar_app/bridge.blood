@@ -21,7 +21,6 @@ priv struct Pulse {
     access: str,
     provider: str = "",
     pending_counts: Vec<str> = [],
-    recovery_targets: Vec<raktar_view.ThreadKey> = [],
     jobs: Vec<Work> = [],
     folder: Option<FolderQuery> = .None,
 }
@@ -103,7 +102,6 @@ priv fn make_pulse(app: Desktop) -> Pulse {
     Pulse {
         placement: app.placement, selection: app.exposure, resume: app.resume, thread: selected_thread(app),
         access: selected, provider: provider_target(app), pending_counts: app.settings.pending_counts(),
-        recovery_targets: app.editor.recovery_targets(),
         draining: app.draining, launched: app.launched, visit: app.page.history.visit(),
     }
 }

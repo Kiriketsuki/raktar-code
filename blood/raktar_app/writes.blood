@@ -6,7 +6,6 @@ priv const SIDEBAR_DELAY_NS: u64 = raktar_device.SIDEBAR_SAVE_DELAY_MS * NS_PER_
 @derive(Eq)
 priv enum EditKey {
     Draft(str), Text(raktar_view.ThreadKey), Pending { key: raktar_view.ThreadKey, id: str }, Sidebar, Choice,
-    First { key: raktar_view.ThreadKey, id: str },
 }
 
 priv struct Edit { target: EditKey, job: Job, due: u64 }
@@ -14,8 +13,6 @@ priv struct Edit { target: EditKey, job: Job, due: u64 }
 priv fn edit_key(intent: raktar_view.ViewIntent) -> Option<EditKey> {
     match intent {
         .Persist(.SaveDraft(draft)) => .Some(.Draft(draft.draft_id.clone())),
-        .Persist(.SaveFirstCopy { pending, .. }) => .Some(.First { key: pending.key.clone(), id: pending.message_id.clone() }),
-        .Persist(.RemoveFirstCopy { key, message_id }) => .Some(.First { key: key.clone(), id: message_id.clone() }),
         .Persist(.RemoveDraft(id)) => .Some(.Draft(id.clone())),
         .Persist(.SaveThreadText(item)) => .Some(.Text(item.key.clone())),
         .Persist(.SavePendingText { composer, message_id }) => .Some(.Pending { key: composer.key.clone(), id: message_id.clone() }),
@@ -43,20 +40,6 @@ priv fn sent_clear(app: Desktop, change: raktar_view.ViewIntent) -> bool {
         job.intent is .Dispatch(cmd) && cmd.body is .SendMessage { thread_id, .. } && thread_id == row.key.thread_id })
 }
 
-// Keep the promotion and its later edit intact until the earlier text has its own durable record.
-priv fn copy_protects(job: Job, target: EditKey) -> bool {
-    if job.superseded { return false }
-    let .Persist(.SaveFirstCopy { draft_id, pending }) = job.intent else { return false }
-    if target is .Draft(id) { return id == draft_id }
-    target == .Text(pending.key.clone())
-}
-
-priv fn saving_first_copy(app: Desktop, target: EditKey) -> bool {
-    if !(target is .Draft(_) | .Text(_)) { return false }
-    app.pending.any({ job => copy_protects(job, target) }) ||
-        app.edits.any({ edit => copy_protects(edit.job, target) })
-}
-
 priv fn queue_edit(mut app: Desktop, mut job: Job) -> bool {
     let .Some(target) = edit_key(job.intent) else { return false }
     let delayed = job.owner is .Window && job.removals.is_empty() &&
@@ -74,8 +57,7 @@ priv fn queue_edit(mut app: Desktop, mut job: Job) -> bool {
         break
     }
     if delayed && job.removals.is_empty() && sent_clear(app, job.intent) { return true }
-    if !delayed && !saving_first_copy(app, target) &&
-        ((backoff <= app.ticks && app.pending.len() < RESPONSE_LIMIT) || app.draining) { return false }
+    if !delayed && ((backoff <= app.ticks && app.pending.len() < RESPONSE_LIMIT) || app.draining) { return false }
     let delay = if !delayed { 0u64 } else if target is .Sidebar { SIDEBAR_DELAY_NS } else { EDIT_DELAY_NS }
     let due = std.num.max(backoff, app.ticks.saturating_add(delay))
     app.edits.push(.{ target, due, job: job.clone() })
@@ -101,11 +83,10 @@ priv fn retire_saved_edit(mut app: Desktop, key: raktar_view.ThreadKey, send_ord
 
 // The bridge accepts one batch at a time. A later edit cannot race an in-flight write.
 priv fn stage_edits(mut app: Desktop) {
-    let held = [edit.target.clone() for edit in app.edits if saving_first_copy(app, edit.target)]
     let edits = std.mem.take(mut app.edits)
     let count = 0u64
     for item in move edits {
-        if count >= RESPONSE_LIMIT || held.contains(item.target) || preparing_send(app, item.target) ||
+        if count >= RESPONSE_LIMIT || preparing_send(app, item.target) ||
             (!app.draining && (item.due > app.ticks || app.pending.len() >= RESPONSE_LIMIT)) {
             app.edits.push(move item)
             continue
@@ -172,9 +153,6 @@ priv fn finish_edit(mut app: Desktop, job: Job, result: Answer) -> bool {
     if retry.notice { warn(mut app, reason) }
     // While closing, try the latest edit at once. A permanent error must not hold the process open.
     if app.draining && retry.tracker.consecutive_failures >= raktar_device.NOTICE_AFTER_FAILURES {
-        if job.intent is .Persist(.SaveFirstCopy { .. }) {
-            app.edits = [edit.clone() for edit in app.edits if !copy_protects(job, edit.target)]
-        }
         app.flushed = false
         return true
     }

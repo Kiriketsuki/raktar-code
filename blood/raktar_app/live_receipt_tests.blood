@@ -232,6 +232,9 @@ test "a visible reply removes one saved send and leaves both Copy notices and cl
         }
         store.save_unsent(.{ environment_id: "east", thread_id: "t", message_id: .None, text: "Later" })?
         let desk = wire_thread(store, "")?
+        // Let the Home draft reach disk before checking whether dismissal queues a write.
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
         let notices = desk.app.settings.unsent_notice_ids()
         assert notices.len() == 2
         let first = raktar_ui_composer.message_notice_id(thread_key("east"), "one")

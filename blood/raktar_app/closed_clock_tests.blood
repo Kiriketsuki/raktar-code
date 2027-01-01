@@ -1,0 +1,122 @@
+namespace raktar_app
+
+priv fn leave_work(mut desk: TestDesk, selected: bool) needs { FixtureHost } fails { raktar_client.Failure } {
+    check_active_reader(desk)
+    let scene = test_scene(1460.0, 1000.0)
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    input(mut scene, mut desk.app, .Key { key: .Escape })
+    if selected {
+        dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+        reconcile(mut desk.app)
+    }
+    turn(mut desk)
+    assert !desk.app.settings.modal.open && selected_thread(desk.app).is_none()
+    assert desk.link.thread.is_empty() && desk.link.queued_threads.is_empty()
+    let now = desk_time(desk)
+    desk.peer.left_thread(now)?
+    assert desk.peer.client.streams.status(.Thread("t")).phase == .Closed
+}
+
+// The timer belongs to the sidebar. A closed page cannot confirm a provider change.
+priv fn check_closed_clock(desk: TestDesk, running: bool) {
+    assert queue_clock(desk.app.page.catalogs[0])
+    if !running {
+        let server = desk.app.servers[0]
+        assert server.run_count == .Checking
+        assert raktar_view.provider_controls(server.catalog, "local", false).affected_runs == 0
+    }
+}
+
+priv fn stopped_between_turns(mut desk: TestDesk, running: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let stopped = later_catalog(14)?
+    stopped.threads[0].thread.status = .Interrupted
+    stopped.threads[0].presented_run_finished_at = .Some(61_000)
+    let now = desk_time(desk)
+    desk.peer.catalog_frame(std.json.encode(stopped), now, true)?
+    desk.peer.catalog_frame(std.json.encode(quiet_rows(16, false, running)?), now, true)?
+    turn(mut desk)
+    let row = desk.app.page.catalogs[0].threads[0]
+    assert row.record.thread_id == "t" && row.run_started.is_none() && row.work_started.is_none()
+    assert !queue_clock(desk.app.page.catalogs[0])
+    no_request(mut desk)?
+}
+
+priv fn leave_selected_work(store: raktar_device.DeviceStore, running: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = quiet_desk(store, true, false, running)?
+    leave_work(mut desk, true)?
+    check_closed_clock(desk, running)
+    replace_other(mut desk, 12, false, running)?
+    check_closed_clock(desk, running)
+    let scene = test_scene(1480.0, 960.0)
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    let badge = action_row(desk.app, "t").child("lines").child("top").child("status")
+    assert action_label(scene, badge, "Working 1m")
+    stopped_between_turns(mut desk, running)?
+}
+
+test "leaving a running thread keeps its elapsed time through a quiet replacement until a stop" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("closed-running")?
+        defer home.close_quiet()
+        leave_selected_work(.{ directory: home.path().clone() }, true)?
+    }
+}
+
+test "leaving a queued thread keeps its elapsed time without retaining edit authority" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("closed-queued")?
+        defer home.close_quiet()
+        leave_selected_work(.{ directory: home.path().clone() }, false)?
+    }
+}
+
+test "closing Settings keeps the clock and a new provider reader waits for its marker" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("closed-count")?
+        defer home.close_quiet()
+        let desk = quiet_desk(.{ directory: home.path().clone() }, false, false)?
+        leave_work(mut desk, false)?
+        check_closed_clock(desk, false)
+        replace_other(mut desk, 12, false)?
+        check_closed_clock(desk, false)
+        dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+        reconcile(mut desk.app)
+        turn(mut desk)
+        assert desk.peer.client.streams.status(.Thread("t")).phase == .WaitingForMarker
+        check_closed_clock(desk, false)
+        check_waiting_reader(mut desk)
+        let now = desk_time(desk)
+        desk.peer.resume_quiet_thread(now)?
+        turn(mut desk)
+        check_active_reader(desk)
+        warned_edit(mut desk)
+    }
+}
+
+test "the sidebar retains only the work time after the five minute page expires" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("closed-expired")?
+        defer home.close_quiet()
+        let desk = quiet_desk(.{ directory: home.path().clone() }, false, false)?
+        leave_work(mut desk, false)?
+        after_ms(mut desk.app, 300_001)
+        let now = desk_time(desk)
+        desk.peer.client.streams.watch(.Catalog, now.ms)?
+        desk.peer.client.streams.release(.Catalog, now.ms)?
+        assert desk.peer.client.streams.thread("t").is_none()
+        replace_other(mut desk, 12, false)?
+        check_closed_clock(desk, false)
+        let rows = raktar_view.thread_rows(desk.app.page.catalogs, .None, [], desk.app.now)
+        assert rows.any({ row => row.key == thread_key("east") && row.time == "6m" })
+        let stopped = later_catalog(13)?
+        stopped.threads[0].thread.status = .Interrupted
+        desk.peer.catalog_frame(std.json.encode(stopped), now, true)?
+        turn(mut desk)
+        let row = desk.app.page.catalogs[0].threads[0]
+        assert row.record.status == .Interrupted && row.work_started.is_none() && row.run_started.is_none()
+    }
+}

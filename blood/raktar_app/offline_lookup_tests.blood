@@ -1,0 +1,88 @@
+namespace raktar_app
+
+priv fn fill_retired(mut host: LiveDesk, env: str) needs { ActionHost } {
+    send_live(mut host, .{ environment_id: env.clone(), body: .DeleteThread("gone") })
+    send_live(mut host, .{ environment_id: env.clone(), body: .RetireThread("earlier") })
+    assert wait_live(mut host, |a| a.page.catalogs[0].threads.any({ row =>
+        row.record.thread_id == "earlier" && row.record.retired
+    }))
+    // Separate the oldest retirement from the cutoff even on a coarse clock.
+    let before = host.app.now
+    assert wait_live(mut host, |a| a.now > before)
+    for i in 0..25u64 {
+        let id = "recent-$i"
+        create_idle(mut host, id)
+        send_live(mut host, .{ environment_id: env.clone(), body: .RetireThread(id) })
+    }
+}
+
+priv fn reopen_lookup(store: raktar_device.DeviceStore, env: str, name: str) -> LiveDesk needs { ActionHost } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true }
+    let app = fixture()
+    app.seed = name.clone()
+    app.page.catalogs = []
+    let desk = LiveDesk { pool: move pool, app }
+    open_live_entry(mut desk, env)
+    let rows = desk.app.page.catalogs[0].threads
+    assert rows.len() == 25 && !rows.any({ row => !row.record.retired || !row.record.thread_id.starts_with("recent-") })
+    assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+    move desk
+}
+
+priv fn check_offline_lookup(store: raktar_device.DeviceStore, env: str) needs { ActionHost } {
+    let desk = reopen_lookup(store, env, "after-deletion")
+    defer release_live(move desk)
+    assert desk.app.unsent.len() == 1 && desk.app.editor.book.texts.len() == 2
+    assert wait_live(mut desk, |a| a.unsent.is_empty() && a.editor.book.texts.len() == 1 &&
+        a.pending.is_empty() && a.edits.is_empty())
+    assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+    assert desk.app.editor.book.texts[0].key.thread_id == "earlier"
+    let saved = store.load_drafts(env)
+    assert saved.unsent.len() == 1 && saved.composer_text("earlier") == .Some("Keep")
+    assert saved.send_text("gone", "pending").is_none() && saved.composer_text("gone").is_none()
+}
+
+priv fn save_offline_records(store: raktar_device.DeviceStore, env: str)
+    needs { ActionHost } fails { raktar_device.DeviceError } {
+    store.save_unsent(.{ environment_id: env.clone(), thread_id: "gone", message_id: .Some("pending"), text: "Send" })?
+    store.save_unsent(.{ environment_id: env.clone(), thread_id: "gone", message_id: .None, text: "Edit" })?
+    store.save_unsent(.{ environment_id: env.clone(), thread_id: "earlier", message_id: .None, text: "Keep" })?
+}
+
+@timeout(secs: 160)
+test "a loopback restart checks the deleted thread and keeps the older retired edit outside the newest 25" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("offline-host")?
+        defer home.close_quiet()
+        let project = std.test.TempDir.with_prefix("offline-project")?
+        defer project.close_quiet()
+        let guest = std.test.TempDir.with_prefix("offline-guest")?
+        defer guest.close_quiet()
+        let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let server = action_server(home.path())?
+        defer server.dispose()?
+        let session = launch_action(mut server, mut log.writer)?
+        let host = connect_live(home.path(), session, "offline-owner")
+        defer release_live(move host)
+        flow_project(mut host, project.path(), peer, "basic")
+        let env = host.app.access_data.local.environment_id.clone()
+        create_idle(mut host, "gone")
+        create_idle(mut host, "earlier")
+        let first = join_live(mut host, guest.path(), session.port, "offline-reader")?
+        assert first.app.page.catalogs[0].threads.len() == 2
+        release_live(move first)
+        let store = raktar_device.DeviceStore { directory: guest.path().clone() }
+        save_offline_records(store, env)?
+        fill_retired(mut host, env)
+        assert store.load_drafts(env).unsent.len() == 3
+        check_offline_lookup(store, env)
+        let next = reopen_lookup(store, env, "after-cleanup")
+        defer release_live(move next)
+        assert next.app.unsent.is_empty() && next.app.editor.book.texts.len() == 1
+        assert next.app.editor.book.texts[0].text == "Keep" && next.app.settings.notices().is_empty()
+        assert store.load_drafts(env).unsent.len() == 1
+        assert server.shutdown(mut log.writer)? is .Stopped
+    }
+}

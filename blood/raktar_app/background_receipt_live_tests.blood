@@ -1,0 +1,161 @@
+namespace raktar_app
+
+priv fn receipt_reader(store: raktar_device.DeviceStore, env: str, name: str) -> LiveDesk needs { ActionHost } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true }
+    let app = fixture()
+    app.seed = name.clone()
+    app.page.catalogs = []
+    let desk = LiveDesk { pool: move pool, app }
+    open_live_entry(mut desk, env)
+    assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+    assert desk.app.page.catalogs[0].threads.len() == 2 && desk.pool.peers[0].link.recovery_threads.is_empty()
+    move desk
+}
+
+priv fn offer_before_leaving(mut desk: LiveDesk, env: str) -> str needs { ActionHost } {
+    view_live(mut desk, "gone")
+    assert wait_live(mut desk, |a| live_copy_offered(a) && a.editor.text() == "Edit" &&
+        a.pending.is_empty() && a.edits.is_empty())
+    let id = raktar_ui_composer.message_notice_id(observed_key(env, "gone"), "pending")
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    assert scene.control(copy_control(id)).is_some()
+    input(mut scene, mut desk.app, .Activate { id: copy_control(id) })
+    assert queued_copy(desk.app, id, "Send")
+    assert desk.pool.store.load_drafts(env).send_text("gone", "pending") == .Some("Send")
+    id
+}
+
+priv fn live_acceptance(mut host: LiveDesk) needs { ActionHost } fails { raktar_client.Failure } {
+    let sent = live_call(mut host, .Command(.{ command_id: "accept-copy", body: .SendMessage {
+        thread_id: "gone", message_id: "pending", text: "Send", delivery: .Queue,
+    } }))?
+    assert sent is .Command(_)
+}
+
+priv fn provider_receipt(mut host: LiveDesk, mut desk: LiveDesk, env: str)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+    reconcile(mut desk.app)
+    assert wait_live(mut desk, |a| a.thread.is_none() && a.pending.is_empty() && a.edits.is_empty())
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while !desk.pool.peers[0].link.thread.is_empty() && std.sys.Clock.now() < deadline { live_step(mut desk) }
+    assert desk.pool.peers[0].link.thread.is_empty()
+    live_acceptance(mut host)?
+    assert wait_live(mut desk, |a| a.page.catalogs[0].threads.any({ row =>
+        row.record.thread_id == "gone" && row.record.status == .Queued
+    }))
+    assert desk.pool.peers[0].link.thread.is_empty() && desk.pool.peers[0].link.queued_threads.is_empty()
+    assert desk.pool.store.load_drafts(env).send_text("gone", "pending") == .Some("Send")
+    dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One(env.clone())) })
+    reconcile(mut desk.app)
+    assert wait_live(mut desk, |a| a.servers[0].run_count == .Ready)
+    assert desk.pool.peers[0].link.queued_threads == ["gone"]
+    let accepted = desk.pool.peers[0].client.access().with_mutex { mut driver =>
+        driver.supervisor.streams.status(.Thread("gone")).phase == .Live &&
+            driver.supervisor.streams.thread("gone") is .Some(page) &&
+            page.projection.runs.any({ run => run.status == .Queued && run.user_message_id == "pending" })
+    }
+    assert accepted
+}
+
+// Hold the worker batch only after the client has validated the page from the other desktop.
+priv fn delayed_receipt(mut host: LiveDesk, mut desk: LiveDesk) needs { ActionHost } fails { raktar_client.Failure } {
+    live_acceptance(mut host)?
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        let batch = action_pulse(mut desk)
+        if batch.catalog.any({ data => data.thread == "gone" && data.phase == .Live && data.page is .Some(page) &&
+            raktar_client.accepted_messages(page.projection.items, page.projection.runs).contains("pending")
+        }) {
+            assert thread_ready(desk.app, "gone")
+            dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+            reconcile(mut desk.app)
+            deliver_action(mut desk, move batch)
+            assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+            return
+        }
+        deliver_action(mut desk, move batch)
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    fail .Timeout
+}
+
+priv fn leave_with_copy(mut host: LiveDesk, store: raktar_device.DeviceStore, env: str, providers: bool)
+    -> bool needs { ActionHost } fails { raktar_client.Failure } {
+    let desk = receipt_reader(store, env, "receipt-reader")
+    defer release_live(move desk)
+    let id = offer_before_leaving(mut desk, env)
+    if providers { provider_receipt(mut host, mut desk, env)? }
+    else { delayed_receipt(mut host, mut desk)? }
+    assert wait_live(mut desk, |a| a.pending.is_empty() && a.edits.is_empty())
+    assert selected_thread(desk.app).is_none() && desk.app.thread.is_none() && desk.app.cursor == 0
+    assert desk.pool.peers[0].link.recovery_threads.is_empty() && desk.app.page.catalogs[0].threads.len() == 2
+    assert live_copy_offered(desk.app) && queued_copy(desk.app, id, "Send") && desk.app.editor.offers_copy(id)
+    let saved = store.load_drafts(env)
+    assert saved.composer_text("gone") == .Some("Edit") && saved.composer_text("earlier") == .Some("Keep")
+    assert saved.send_text("gone", "other") == .Some("Other")
+    assert saved.send_text("earlier", "pending") == .Some("Earlier")
+    assert store.load_drafts("west").send_text("gone", "pending") == .Some("West")
+    saved.send_text("gone", "pending").is_none()
+}
+
+priv fn background_restart(store: raktar_device.DeviceStore, env: str) -> bool needs { ActionHost } {
+    let next = receipt_reader(store, env, "receipt-restart")
+    defer release_live(move next)
+    assert !live_copy_offered(next.app) && next.pool.peers[0].link.thread.is_empty()
+    assert next.app.editor.book.texts.any({ row => row.key == observed_key(env, "gone") && row.text == "Edit" })
+    assert next.app.unsent.any({ item => item.key == observed_key(env, "earlier") && item.message_id == "pending" })
+    assert next.app.unsent.any({ item => item.key == observed_key(env, "gone") && item.message_id == "other" })
+    next.app.unsent.len() == 2 && store.load_drafts(env).send_text("gone", "pending").is_none()
+}
+
+priv fn background_loopback(providers: bool) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure, raktar_device.DeviceError } {
+    let home = std.test.TempDir.with_prefix("receipt-host")?
+    defer home.close_quiet()
+    let project = std.test.TempDir.with_prefix("receipt-project")?
+    defer project.close_quiet()
+    let guest = std.test.TempDir.with_prefix("receipt-guest")?
+    defer guest.close_quiet()
+    let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let host = connect_live(home.path(), session, "receipt-owner")
+    defer release_live(move host)
+    let env = host.app.access_data.local.environment_id.clone()
+    flow_project(mut host, project.path(), peer, if providers { "ignore-cancel" } else { "basic" })
+    create_idle(mut host, "earlier")
+    if providers {
+        create_live(mut host, "gone")
+        view_live(mut host, "gone")
+        assert wait_live(mut host, |a| running_id(a).is_some())
+    } else { create_idle(mut host, "gone") }
+    let store = raktar_device.DeviceStore { directory: guest.path().clone() }
+    enroll_live(mut host, store, session.port, "receipt-reader")?
+    save_offline_records(store, env)?
+    store.save_unsent(.{ environment_id: env.clone(), thread_id: "gone", message_id: .Some("other"), text: "Other" })?
+    store.save_unsent(.{ environment_id: env.clone(), thread_id: "earlier", message_id: .Some("pending"), text: "Earlier" })?
+    store.save_unsent(.{ environment_id: "west", thread_id: "gone", message_id: .Some("pending"), text: "West" })?
+    let retired = leave_with_copy(mut host, store, env, providers)?
+    let restarted = background_restart(store, env)
+    if providers {
+        send_live(mut host, .{ environment_id: env, body: .EmergencyStop { thread_id: "gone", run_id: .None } })
+    }
+    assert server.shutdown(mut log.writer)? is .Stopped
+    assert retired && restarted
+}
+
+@timeout(secs: 160)
+test "a loopback Providers run retires the saved send before restart on Home and keeps Copy" {
+    provide { ActionFixture } { background_loopback(true)? }
+}
+
+@timeout(secs: 160)
+test "a loopback page delivered after leaving retires the saved send before restart on Home and keeps Copy" {
+    provide { ActionFixture } { background_loopback(false)? }
+}

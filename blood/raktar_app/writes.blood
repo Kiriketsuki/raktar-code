@@ -163,6 +163,7 @@ priv fn finish_edit(mut app: Desktop, job: Job, result: Answer) -> bool {
         return false
     }
     let .Some(reason) = answer_error(result) else {
+        if result is .RestoredText { return true }
         if target is .Text(key) {
             for message in job.removals {
                 dispatch(mut app, .Persist(.RemovePendingText { key: key.clone(), message_id: message.clone() }))

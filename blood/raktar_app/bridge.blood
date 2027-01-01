@@ -8,6 +8,7 @@ priv struct Work {
     command_id: str,
     intent: raktar_view.ViewIntent,
     send_mode: Option<raktar_ui_composer.Mode> = .None,
+    restore_id: Option<str> = .None,
 }
 
 priv struct Pulse {
@@ -127,7 +128,8 @@ priv fn work_pulse(mut app: Desktop) -> Pulse {
         let mode: Option<raktar_ui_composer.Mode> = if job.owner is .Composer(ticket) {
             app.editor.send_mode(ticket)
         } else { .None }
-        pulse.jobs.push(Work { key: job.key, environment: job.environment.clone(), send_mode: mode,
+        let restore_id: Option<str> = if job.removals.len() == 1 { .Some(job.removals[0].clone()) } else { .None }
+        pulse.jobs.push(Work { key: job.key, environment: job.environment.clone(), send_mode: mode, restore_id,
             command_id: job.command_id.clone(), intent: job.intent.clone() })
     }
     pulse

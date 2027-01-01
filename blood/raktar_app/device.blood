@@ -81,6 +81,21 @@ priv fn unsent(item: raktar_view.ThreadText, id: Option<str>) -> raktar_device.U
     }
 }
 
+// Restore an unchanged pending message in one write. A newer edit must follow the normal save order.
+priv fn save_change(mut pool: Clients, work: Work, change: raktar_view.DeviceChange) -> Answer
+    needs { raktar_ui_access.Crypto, std.sys.Fs } fails { raktar_device.DeviceError } {
+    if work.restore_id is .Some(id) && change is .SaveThreadText(item) && !item.text.is_empty() {
+        let thread = item.key.thread_id
+        let saved = pool.store.load_drafts(item.key.environment_id)
+        if saved.composer_text(thread).is_none() && saved.send_text(thread, id) == .Some(item.text.clone()) {
+            let key = raktar_device.ThreadKey { environment_id: item.key.environment_id.clone(), thread_id: thread.clone() }
+            if pool.store.reconcile_send(key, id, false)? is .Restored { return .RestoredText }
+        }
+    }
+    save_device(mut pool, work.environment, change)?
+    .Done
+}
+
 priv fn save_device(mut pool: Clients, environment: str, change: raktar_view.DeviceChange)
     needs { raktar_ui_access.Crypto, std.sys.Fs } fails { raktar_device.DeviceError } {
     let store = pool.store.clone()

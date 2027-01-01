@@ -41,12 +41,8 @@ priv fn awaiting_receipt(item: Delivery) -> bool {
 }
 
 pub fn Composer.awaits_message(state: Composer, key: raktar_view.ThreadKey) -> bool {
-    state.copies.any({ copy => !copy.first && !copy.confirmed && copy.pending.key == key }) ||
+    state.copies.any({ copy => !copy.first && copy.pending.key == key }) ||
         state.deliveries.any({ item => awaiting_receipt(item) && item.pending.key == key })
-}
-
-pub fn Composer.offers_copy(state: Composer, id: str) -> bool {
-    state.copies.any({ copy => copy.offered && copy.id == id })
 }
 
 // The live page, older history and a background read can all confirm the same send.
@@ -55,16 +51,15 @@ pub fn Composer.confirm_messages(mut state: Composer, reads: Vec<TargetRead>) ->
     if reads.is_empty() { return effects }
     for item in mut state.deliveries {
         if awaiting_receipt(item) && reads.any({ read => read.confirms(item.pending) }) {
-            // The reply can still time out. Only the saved copy ends at acceptance.
+            // Keep the send until its reply so a timeout still restores an empty editor.
             item.confirmed = true
-            effects.push(.Intent(item.pending.remove()))
         }
     }
-    for copy in mut state.copies {
-        if !copy.first && !copy.confirmed && reads.any({ read => read.confirms(copy.pending) }) {
-            copy.confirmed = true
+    let copies = std.mem.take(mut state.copies)
+    for copy in move copies {
+        if !copy.first && reads.any({ read => read.confirms(copy.pending) }) {
             effects.push(.Intent(copy.pending.remove()))
-        }
+        } else { state.copies.push(move copy) }
     }
     effects
 }

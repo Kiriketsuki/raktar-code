@@ -117,52 +117,17 @@ priv fn work_change(before: CatalogThread, after: CatalogThread, base: RowCursor
     .Some(bound)
 }
 
-// An older server can report the active start only on the thread page.
-priv fn page_start(book: Streams, before: CatalogThread, sequence: u64) -> Option<i64> {
-    let id = before.thread.thread_id
-    let i = page_index(book, id)?
-    let page = book.pages[i]
-    if page.cursor.sequence != sequence || page.projection.thread.status != before.thread.status ||
-        book.work_position(page).superseded { return .None }
-    for run in page.projection.runs {
-        if run.thread_id == id && run.completed_at.is_none() && (run.status is .Preparing | .Starting | .Running) {
-            return run.started_at
-        }
-    }
-    .None
-}
-
-// A stop followed by a requeue can clear the same start twice before the desktop reads either list.
-priv fn replacement_bound(book: Streams, before: CatalogThread, after: CatalogThread, base: RowCursor,
-    sequence: u64) -> Option<RowCursor> {
-    let prior = book.row_cursors.lookup(after.thread.thread_id)
-    let .Some(change) = work_change(before, after, base, sequence, true) else {
-        // A full list can confirm a start again without changing the work.
-        if prior is .Some(old) && old.cleared_start.is_some() && reported_start(after) == old.cleared_start {
-            return .Some(RowCursor { minimum: old.minimum, replaced_after: old.replaced_after })
-        }
-        return prior
-    }
-    let bound = change
-    if base.replaced_after != 0 && reported_start(after).is_none() && bound.cleared_start.is_none() {
-        bound.cleared_start = page_start(book, before, sequence)
-        if bound.cleared_start.is_none() && prior is .Some(old) && old.cleared_at == sequence {
-            bound.cleared_start = old.cleared_start
-        }
-    }
-    .Some(bound)
-}
-
 // The replacement may reorder every row. Keep only the bounds for threads still in the catalog.
-priv fn collect_row_cursors(mut result: Map<str, RowCursor>, book: Streams, before: [CatalogThread],
+priv fn collect_row_cursors(mut result: Map<str, RowCursor>, prior: Map<str, RowCursor>, before: [CatalogThread],
     after: [CatalogThread], base: RowCursor, sequence: u64) {
     let positions = Map.new<str, u64>()
     for i in 0..before.len() { positions.insert(before[i].thread.thread_id.clone(), i) }
     for row in after {
         let id = row.thread.thread_id
         if positions.lookup(id) is .Some(i) {
-            let change = replacement_bound(book, before[i], row, base, sequence)
+            let change = work_change(before[i], row, base, sequence, true)
             if change is .Some(bound) { result.insert(id.clone(), bound) }
+            else if prior.lookup(id) is .Some(cursor) { result.insert(id.clone(), cursor) }
         } else { result.insert(id.clone(), base) }
     }
 }
@@ -177,8 +142,8 @@ priv fn replacement_cursors(book: Streams, next: Catalog) -> Map<str, RowCursor>
     // At the same cursor, remember the last snapshot of any feed before the replacement.
     let replaced_after = if sequence == next.cursor.sequence { book.generation } else { 0u64 }
     let base = RowCursor { minimum, replaced_after }
-    collect_row_cursors(mut result, book, previous.threads, next.threads, base, next.cursor.sequence)
-    collect_row_cursors(mut result, book, previous.retired_threads, next.retired_threads,
+    collect_row_cursors(mut result, book.row_cursors, previous.threads, next.threads, base, next.cursor.sequence)
+    collect_row_cursors(mut result, book.row_cursors, previous.retired_threads, next.retired_threads,
         base, next.cursor.sequence)
     result
 }

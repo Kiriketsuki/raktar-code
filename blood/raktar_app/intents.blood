@@ -198,8 +198,7 @@ priv fn compose(mut app: Desktop, move effects: Vec<raktar_ui_composer.ComposerE
             .Intent(intent) => {
                 if intent is .Persist(.RemovePendingText { key, message_id } | .RemoveFirstCopy { key, message_id }) {
                     let target = raktar_ui_composer.message_notice_id(key, message_id)
-                    // Acceptance removes the saved text while the notice can still own a queued Copy action.
-                    if !app.editor.offers_copy(target) { withdraw_copies(mut app, |id| id == target) }
+                    withdraw_copies(mut app, |id| id == target)
                 }
                 if !save_restored(mut app, intent, restores) { dispatch(mut app, intent) }
             },

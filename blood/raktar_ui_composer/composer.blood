@@ -199,7 +199,8 @@ pub fn Composer.restore_book(mut state: Composer, saved: Book, newer: Vec<str> =
 
 priv fn register_saved(mut state: Composer, book: Book) {
     for item in book.drafts {
-        if item.phase is .Promoting { .. } {
+        if promoting_key(item) is .Some(key) {
+            schedule_read(mut state, key, 0, true)
             state.startup.push(StartupPromotion {
                 id: item.draft_id.clone(), project: item.project.clone(), phase: item.phase.clone(),
             })
@@ -209,11 +210,10 @@ priv fn register_saved(mut state: Composer, book: Book) {
 }
 
 priv fn register_thread(mut state: Composer, key: raktar_view.ThreadKey) {
-    if state.known.contains(key) { return }
     if state.copies.any({ copy => copy.first && copy.pending.key == key }) { return }
     if state.book.drafts.any({ item => promoting_key(item) == .Some(key.clone()) }) { return }
-    state.known.push(key.clone())
-    state.saved_targets.push(.{ key: key.clone() })
+    if !state.known.contains(key) { state.known.push(key.clone()) }
+    schedule_read(mut state, key)
 }
 
 pub fn Composer.text(state: Composer) -> str { state.area.value() }

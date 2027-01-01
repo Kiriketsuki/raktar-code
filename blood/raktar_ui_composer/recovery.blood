@@ -116,7 +116,7 @@ pub fn Composer.recover_drafts(mut state: Composer, src: ComposerSource,
             _ => effects.push(.Intent(action.clone())),
         }
     }
-    recover_first_copies(mut state, src, reads, mut effects)
+    recover_copies(mut state, src, reads, mut effects)
     for effect in collect_cleanup(mut state) { effects.push(effect.clone()) }
     state.refresh(src, .ChangedRecords)
     effects

@@ -8,6 +8,7 @@ priv fn remove_first_copy(pending: raktar_view.PendingText) -> ComposerEffect {
 pub fn Composer.restore_first_copy(mut state: Composer, pending: raktar_view.PendingText) {
     let id = message_notice_id(pending.key, pending.message_id)
     if state.copies.any({ copy => copy.id == id }) { return }
+    schedule_read(mut state, pending.key, 0, true)
     state.copies.push(CopyNotice { id, pending: pending.clone(), first: true, offered: false })
 }
 
@@ -35,11 +36,15 @@ priv fn clear_duplicate(mut book: Book, key: raktar_view.ThreadKey, mut effects:
     }
 }
 
-priv fn recover_first_copies(mut state: Composer, src: ComposerSource, reads: Vec<TargetRead>,
+priv fn recover_copies(mut state: Composer, src: ComposerSource, reads: Vec<TargetRead>,
     mut effects: Vec<ComposerEffect>) {
     let keep: Vec<CopyNotice> = []
     let copies = std.mem.take(mut state.copies)
     for copy in move copies {
+        if !copy.first && reads.any({ read => read.confirms(copy.pending) }) {
+            effects.push(.Intent(copy.pending.remove()))
+            continue
+        }
         if copy.first {
             let presence = target_presence(src, copy.pending.key, state.retired_lists, reads)
             if presence is .Present | .Deleted {

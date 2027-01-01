@@ -141,14 +141,13 @@ priv fn update_catalog(mut book: Streams, i: u64, text: str) -> Applied fails { 
         fail .InvalidReply
     }
     let change = try advance_catalog(mut state, text)
-    let sequence = state.cursor.sequence
     book.feeds[i].state.cursor = .Some(state.cursor)
     book.catalog = .Some(state)
     let (applied, event) = match move change {
         .Ok(value) => value,
         .Err(error) => fail error,
     }
-    if move event is .Some(row) { record_row(mut book, i, sequence, move row) }
+    if move event is .Some(row) { record_row(mut book, i, move row) }
     if applied { .Applied } else { .Ignored }
 }
 

@@ -36,9 +36,7 @@ priv fn reconcile_pending_threads(mut app: Desktop, src: raktar_ui_composer.Comp
             app.unsent.push(move item)
             continue
         }
-        let accepted = reads.any({ read =>
-            read.key == item.key && read.state == .Present && read.accepted.contains(item.message_id)
-        })
+        let accepted = reads.any({ read => read.confirms(item) })
         if !accepted && catalog.threads.any({ row =>
             row.record.thread_id == item.key.thread_id && row.record.deleted_at.is_none()
         }) {

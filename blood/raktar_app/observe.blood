@@ -70,7 +70,7 @@ priv fn observe(mut app: Desktop, data: Snapshot) {
         if current.environment_id == id || (current.local && data.machine.local) { break i }
     } else { app.page.catalogs.len() }
     if index < app.page.catalogs.len() {
-        retain_clocks(app.page.catalogs[index], data.quiet_work, mut catalog)
+        retain_clocks(app.page.catalogs[index], data, mut catalog)
         app.page.catalogs[index] = catalog.clone()
     } else { app.page.catalogs.push(catalog.clone()) }
     if index < app.servers.len() {

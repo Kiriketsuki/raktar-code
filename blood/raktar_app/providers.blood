@@ -102,8 +102,11 @@ priv fn page_work(machine: raktar_view.Environment, page: PageView) -> ProviderW
 }
 
 priv fn current_work(row: raktar_view.CatalogThread, work: ProviderWork) -> bool {
-    if work.phase != .Live || work.updated_at < row.record.updated_at { return false }
-    if work.cursor < work.position.minimum { return false }
+    work.updated_at >= row.record.updated_at && matches_work_position(row, work)
+}
+
+priv fn matches_work_position(row: raktar_view.CatalogThread, work: ProviderWork) -> bool {
+    if work.phase != .Live || work.cursor < work.position.minimum { return false }
     if work.position.cleared_start.is_some() && work.position.cleared_start == work.started_at { return false }
     if work.cursor >= work.position.snapshot { return true }
     // An earlier page must agree with the row even when several events have the same timestamp.

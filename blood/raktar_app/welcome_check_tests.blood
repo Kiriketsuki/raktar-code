@@ -1,0 +1,140 @@
+namespace raktar_app
+
+priv fn welcome_provider_button(name: str) -> ui.Id {
+    let body = landing_root().child("main").child("welcome").child("body")
+    body.child("viewport").child("content").child("column").child("provider").child(name)
+}
+
+priv fn provider_gate(mut scene: ui.Scene<Message>) -> Desktop needs { raktar_ui_access.Crypto } {
+    let app = fixture(false)
+    app.now = INVITE_NOW
+    observe(mut app, agent_report("Choose an executable."))
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    assert app.page.gate() == .Welcome && !app.settings.modal.open
+    assert scene.control(welcome_provider_button("refresh")).is_some()
+    assert scene.control(welcome_provider_button("configure")).is_some()
+    app
+}
+
+priv fn take_check(mut app: Desktop) -> raktar_shell.EventKey fails { raktar_client.Failure } {
+    assert checks_for(app, "local") == 1
+    let sent = std.mem.take(mut app.outgoing)
+    assert sent.len() == 1
+    for job in sent {
+        if job.environment == "local" && job.intent is .Dispatch(command) &&
+            command.body is .RequestProviderCheck { provider_id: .Some("local") } { return job.key }
+    }
+    fail .InvalidRequest
+}
+
+priv fn refresh_blocked(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    let refresh = welcome_provider_button("refresh")
+    assert app.page.gate() == .Welcome && !app.settings.modal.open
+    input(mut scene, mut app, .Activate { id: refresh })
+    ui.dispatch_with(mut scene, mut app, .Landing(.Refresh), draw, update)
+    paint(mut scene, mut app)
+    assert checks_for(app, "local") == 1 && app.outgoing.is_empty()
+    assert has_label(scene, refresh, "Refreshing") && scene.control(refresh).is_none()
+    assert !has_label(scene, landing_root(), "Checking the local agent")
+}
+
+priv fn refresh_again(mut scene: ui.Scene<Message>, mut app: Desktop, previous: raktar_shell.EventKey)
+    needs { raktar_ui_access.Crypto } fails { raktar_client.Failure } {
+    paint(mut scene, mut app)
+    let refresh = welcome_provider_button("refresh")
+    assert checks_for(app, "local") == 0 && !app.page.provider.checking && !app.page.provider.refreshing
+    assert has_label(scene, refresh, "Refresh") && scene.control(refresh).is_some()
+    click_action(mut scene, mut app, refresh)
+    let next = take_check(mut app)?
+    assert next != previous
+}
+
+test "closing Settings during a check blocks a second named check from Welcome" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene(1460.0, 1000.0)
+        defer scene.close()
+        let app = provider_gate(mut scene)
+        click_action(mut scene, mut app, welcome_provider_button("configure"))
+        assert app.settings.modal.open && app.settings.modal.page == .Providers
+        click_action(mut scene, mut app, provider_row("check"))
+        let ticket = take_check(mut app)?
+        key(mut scene, mut app, "Escape")
+        refresh_blocked(mut scene, mut app)
+        assert complete(mut app, ticket, .Failed("The agent did not answer."))
+        refresh_again(mut scene, mut app, ticket)?
+    }
+}
+
+test "Welcome can retry a failed check without a new provider report" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene(1460.0, 1000.0)
+        defer scene.close()
+        let app = provider_gate(mut scene)
+        click_action(mut scene, mut app, welcome_provider_button("refresh"))
+        let ticket = take_check(mut app)?
+        refresh_blocked(mut scene, mut app)
+        assert complete(mut app, ticket, .TimedOut)
+        refresh_again(mut scene, mut app, ticket)?
+    }
+}
+
+test "an unrelated report cannot finish a check that began on Welcome" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene(1460.0, 1000.0)
+        defer scene.close()
+        let app = provider_gate(mut scene)
+        click_action(mut scene, mut app, welcome_provider_button("refresh"))
+        let ticket = take_check(mut app)?
+        let other = agent_report("Choose an executable.")
+        other.machine.display_name = "Office"
+        observe(mut app, other)
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        refresh_blocked(mut scene, mut app)
+        assert complete(mut app, ticket, .Committed(42))
+        refresh_again(mut scene, mut app, ticket)?
+    }
+}
+
+test "a Welcome check stays busy through Provider settings and the composer" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene(1460.0, 1000.0)
+        defer scene.close()
+        let app = provider_gate(mut scene)
+        click_action(mut scene, mut app, welcome_provider_button("refresh"))
+        let ticket = take_check(mut app)?
+        click_action(mut scene, mut app, welcome_provider_button("configure"))
+        let button = provider_row("check")
+        assert scene.control(button).is_none() && scene.a11y.speak(button).contains("Checking")
+        input(mut scene, mut app, .Activate { id: button })
+        assert checks_for(app, "local") == 1 && app.outgoing.is_empty()
+        key(mut scene, mut app, "Escape")
+        refresh_blocked(mut scene, mut app)
+        open_thread(mut app)?
+        paint(mut scene, mut app)
+        check_busy(mut scene, mut app)
+        assert !app.outgoing.any({ job => job.intent is .Dispatch(c) && c.body is .RequestProviderCheck { .. } })
+        assert complete(mut app, ticket, .Lost)
+        let next = start_check(mut scene, mut app)?
+        assert next != ticket
+    }
+}
+
+test "a full request queue releases the Welcome refresh without waiting for a reply" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene(1460.0, 1000.0)
+        defer scene.close()
+        let app = provider_gate(mut scene)
+        for _ in 0..RESPONSE_LIMIT { dispatch(mut app, .ReloadStartup) }
+        assert app.pending.len() == RESPONSE_LIMIT
+        let refresh = welcome_provider_button("refresh")
+        click_action(mut scene, mut app, refresh)
+        assert checks_for(app, "local") == 0 && app.pending.len() == RESPONSE_LIMIT
+        assert scene.control(refresh).is_some() && has_label(scene, refresh, "Refresh")
+        let held = app.pending[0].key
+        assert complete(mut app, held, .Done)
+        click_action(mut scene, mut app, refresh)
+        assert checks_for(app, "local") == 1
+    }
+}

@@ -1,0 +1,129 @@
+namespace raktar_app
+
+priv fn earlier_saved(book: raktar_device.DraftBook) -> bool {
+    let .Some(copies) = book.first_copies else { return false }
+    copies.len() == 1 && copies[0].environment_id == "east" && copies[0].thread_id == "target" &&
+        copies[0].message_id == .Some("original") && copies[0].text == "Earlier message"
+}
+
+priv fn earlier_offered(app: Desktop) -> bool {
+    let cards = app.settings.notices()
+    cards.len() == 1 && cards[0].persistent && cards[0].copy == .UnsentText("Earlier message")
+}
+
+test "reopening a saved draft with leftover temporary text keeps the earlier message until dismissal" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        let home = std.test.TempDir.with_prefix("desktop-leftover-edit")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        quit_at_refusal(store, true, true)?
+        // Recreate the disk state between the old draft replacement and the separate text removal.
+        store.save_unsent(.{ environment_id: "east", thread_id: "target", text: "Later edit", message_id: .None })?
+        store.save_unsent(.{ environment_id: "east", thread_id: "t", text: "Keep", message_id: .None })?
+        let before = store.load_drafts("east")
+        assert before.find("first") is .Some(d) && d.state == .Saved && d.text == "Later edit"
+        assert earlier_saved(before) && before.composer_text("target") == .Some("Later edit")
+        let desk = wire_catalog(.{ directory: home.path().clone() })?
+        let catalog = desk.app.page.catalogs[0]
+        assert catalog.live && catalog.threads.len() == 1 && catalog.threads[0].record.thread_id == "t"
+        dispatch(mut desk.app, .Navigate { route: .Draft("first"), change: .Push })
+        reconcile(mut desk.app)
+        assert desk.app.editor.text() == "Later edit" && earlier_offered(desk.app)
+        no_request(mut desk)?
+        let bridge = start_bridge(desk.store)?
+        assert flush_device(move bridge, mut desk.app)
+        let after = store.load_drafts("east")
+        assert earlier_saved(after) && after.composer_text("target").is_none()
+        assert after.composer_text("t") == .Some("Keep")
+        copy_after_restart(home.path(), false)?
+        copy_after_restart(home.path(), true)?
+        let again = reopened_first(home.path(), "Later edit")?
+        assert again.app.settings.notices().is_empty() && !earlier_saved(store.load_drafts("east"))
+    }
+}
+
+priv fn staged_refusal(store: raktar_device.DeviceStore) -> TestDesk
+    needs { FixtureHost } fails { std.json.Bad, raktar_client.Failure } {
+    let desk = wait_for_creation(store)?
+    let ticket = desk.app.outgoing[0].key
+    desk.app.outgoing = []
+    let scene = test_scene()
+    defer scene.close()
+    type_message(mut scene, mut desk.app, "Later edit")
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    let before = store.load_drafts("east")
+    assert before.find("first") is .Some(draft) && draft.state == .Promoting && draft.text == "Earlier message"
+    assert before.composer_text("target") == .Some("Later edit") && !earlier_saved(before)
+    let generation = desk.app.connection
+    desk.app.closing = true
+    let refused = Batch { results: [.{ key: ticket, result: .Failed("The project is unavailable.") }] }
+    apply_batch(mut desk.app, move refused, generation)
+    desk.app.draining = true
+    desk
+}
+
+// Read the real files after each worker write, before the desktop receives any replies.
+priv fn check_disk_step(directory: str) -> bool needs { FixtureHost } {
+    let disk = raktar_device.DeviceStore { directory: directory.clone() }
+    let book = disk.load_drafts("east")
+    let .Some(draft) = book.find("first") else {
+        assert false
+        return false
+    }
+    if draft.state == .Promoting {
+        assert draft.text == "Earlier message" && book.composer_text("target") == .Some("Later edit")
+        return false
+    }
+    assert draft.text == "Later edit" && draft.model == .Some("one") && earlier_saved(book)
+    assert book.composer_text("target").is_none()
+    true
+}
+
+priv fn replace_in_steps(directory: str, fail_once: bool)
+    needs { FixtureHost } fails { std.json.Bad, raktar_client.Failure } {
+    let desk = staged_refusal(.{ directory: directory.clone() })?
+    let pool = Clients { store: desk.store.clone(), peers: Vec.new(), remotes: false }
+    defer close_pool(move pool)
+    let failed = false
+    let replaced = false
+    for _ in 0..5 {
+        let pulse = work_pulse(mut desk.app)
+        desk.app.outgoing = []
+        if pulse.jobs.is_empty() { break }
+        let batch = Batch {}
+        for job in pulse.jobs {
+            assert job.intent is .Persist(_)
+            let before = desk.store.load_drafts("east")
+            if fail_once && !failed && !replaced && earlier_saved(before) {
+                failed = true
+                batch.results.push(.{ key: job.key, result: .Failed("Could not save the draft.") })
+            } else {
+                assert local_job(mut pool, job, mut batch) is .Some(.Done)
+                replaced = check_disk_step(directory)
+                batch.results.push(.{ key: job.key, result: .Done })
+            }
+        }
+        let generation = desk.app.connection
+        apply_batch(mut desk.app, move batch, generation)
+    }
+    assert failed == fail_once && replaced && desk.app.edits.is_empty() && desk.app.pending.is_empty()
+    let restored = reopened_first(directory, "Later edit")?
+    assert earlier_offered(restored.app)
+}
+
+test "one device write replaces the failed draft and removes its temporary text after the copy is safe" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-atomic-replacement")?
+        defer home.close_quiet()
+        replace_in_steps(home.path(), false)?
+    }
+}
+
+test "a failed replacement keeps both messages on disk until the worker retries" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-replacement-retry")?
+        defer home.close_quiet()
+        replace_in_steps(home.path(), true)?
+    }
+}

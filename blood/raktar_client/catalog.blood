@@ -64,6 +64,40 @@ priv fn read_catalog(text: str) -> Catalog fails { Failure } {
     state
 }
 
+// A full catalog can add a start that an older row omitted. The page must confirm that start.
+priv fn same_work(before: CatalogThread, after: CatalogThread) -> bool {
+    before.thread.status == after.thread.status && before.thread.updated_at == after.thread.updated_at &&
+        before.thread.provider_id == after.thread.provider_id && before.latest_activity_at == after.latest_activity_at &&
+        before.presented_run_finished_at == after.presented_run_finished_at &&
+        (before.presented_run_started_at.is_none() || before.presented_run_started_at == after.presented_run_started_at) &&
+        (before.work_started_at.is_none() || before.work_started_at == after.work_started_at)
+}
+
+// The replacement may reorder every row. Keep only the bounds for threads still in the catalog.
+priv fn collect_row_cursors(mut result: Map<str, u64>, prior: Map<str, u64>, before: [CatalogThread],
+    after: [CatalogThread], minimum: u64) {
+    let positions = Map.new<str, u64>()
+    for i in 0..before.len() { positions.insert(before[i].thread.thread_id.clone(), i) }
+    for row in after {
+        let id = row.thread.thread_id
+        if positions.lookup(id) is .Some(i) && same_work(before[i], row) {
+            if prior.lookup(id) is .Some(cursor) { result.insert(id.clone(), cursor) }
+        } else { result.insert(id.clone(), minimum) }
+    }
+}
+
+priv fn replacement_cursors(book: Streams, next: Catalog) -> Map<str, u64> {
+    let result = Map.new<str, u64>()
+    let .Some(previous) = book.catalog else { return result }
+    let sequence = previous.cursor.sequence
+    if sequence > next.cursor.sequence { return result }
+    // A changed row needs an event after the prior catalog. The last event can belong to another thread.
+    let minimum = if sequence < next.cursor.sequence { sequence + 1 } else { sequence }
+    collect_row_cursors(mut result, book.row_cursors, previous.threads, next.threads, minimum)
+    collect_row_cursors(mut result, book.row_cursors, previous.retired_threads, next.retired_threads, minimum)
+    result
+}
+
 priv fn remove_project(mut state: Catalog, id: str) {
     for i in 0..state.projects.len() {
         if state.projects[i].project_id == id {

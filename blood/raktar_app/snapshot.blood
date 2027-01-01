@@ -32,8 +32,7 @@ priv struct PageView {
     projection: raktar_client.Projection,
     stop_event: Option<raktar_client.StopEvent> = .None,
     cursor: u64,
-    row_cursor: u64 = 0,
-    after_catalog: bool = false,
+    position: raktar_client.WorkPosition = raktar_client.WorkPosition {},
     older_page_token: Option<str> = .None,
     has_older_items: bool = false,
 }
@@ -132,7 +131,7 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp, ms: 
     if !link.thread.is_empty() && client.streams.thread(link.thread) is .Some(page) {
         result.page = .Some(.{
             projection: page.projection.clone(), cursor: page.cursor.sequence, stop_event: page.stop_event.clone(),
-            row_cursor: client.streams.row_cursor(link.thread), after_catalog: client.streams.page_after_catalog(link.thread),
+            position: client.streams.work_position(page),
             older_page_token: page.older_page_token.clone(), has_older_items: page.has_older_items,
         })
     }

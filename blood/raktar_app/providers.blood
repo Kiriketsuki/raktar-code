@@ -5,8 +5,7 @@ priv struct ProviderWork {
     provider: Option<str> = .None,
     started_at: Option<i64> = .None,
     cursor: u64 = 0,
-    row_cursor: u64 = 0,
-    confirmed_queue: bool = false,
+    position: raktar_client.WorkPosition = raktar_client.WorkPosition {},
     phase: raktar_client.StreamPhase = .Live,
     updated_at: i64 = 0,
 }
@@ -91,24 +90,25 @@ priv fn reader_marks(readers: Vec<str>, streams: raktar_client.Streams) -> Vec<P
 }
 
 priv fn provider_work(machine: raktar_view.Environment, data: raktar_client.Projection,
-    cursor: u64 = 0, row_cursor: u64 = 0, after_catalog: bool = false) -> ProviderWork {
+    cursor: u64 = 0, position: raktar_client.WorkPosition = raktar_client.WorkPosition {}) -> ProviderWork {
     let catalog = raktar_view.Catalog { environment: machine.clone(), threads: [.{ record: data.thread.clone() }] }
     let active = catalog.with_in_flight(data.runs)
     ProviderWork { thread: data.thread.thread_id.clone(), provider: active.threads[0].in_flight_provider.clone(),
-        started_at: active.threads[0].work_started, cursor, row_cursor, updated_at: data.thread.updated_at,
-        confirmed_queue: after_catalog && data.thread.status == .Queued }
+        started_at: active.threads[0].work_started, cursor, position, updated_at: data.thread.updated_at }
 }
 
 priv fn page_work(machine: raktar_view.Environment, page: PageView) -> ProviderWork {
-    provider_work(machine, page.projection, page.cursor, page.row_cursor, page.after_catalog)
+    provider_work(machine, page.projection, page.cursor, page.position)
 }
 
 priv fn current_work(row: raktar_view.CatalogThread, work: ProviderWork) -> bool {
     if work.phase != .Live || work.updated_at < row.record.updated_at { return false }
-    if work.cursor >= work.row_cursor { return true }
-    // An earlier thread cursor is sufficient only when the new page agrees with the full row.
-    if !work.confirmed_queue || row.record.status != .Queued { return false }
-    row.work_started.is_none() || row.work_started == work.started_at
+    if work.cursor < work.position.minimum { return false }
+    if work.cursor >= work.position.snapshot { return true }
+    // An earlier page must agree with the row even when several events have the same timestamp.
+    if work.position.status != row.record.status { return false }
+    let start = if row.record.status == .Queued { row.work_started } else { row.run_started }
+    start.is_none() || start == work.started_at
 }
 
 priv fn apply_provider_work(mut catalog: raktar_view.Catalog, work: ProviderWork) {
@@ -124,8 +124,7 @@ priv fn apply_provider_work(mut catalog: raktar_view.Catalog, work: ProviderWork
 priv fn queued_result(machine: raktar_view.Environment, streams: raktar_client.Streams, watch: ProviderMark) -> ProviderWork {
     if watch.feed.phase != .Live { return ProviderWork { thread: watch.thread.clone(), phase: watch.feed.phase } }
     if streams.thread(watch.thread) is .Some(page) && page.projection.thread.thread_id == watch.thread {
-        return provider_work(machine, page.projection, page.cursor.sequence, streams.row_cursor(watch.thread),
-            streams.page_after_catalog(watch.thread))
+        return provider_work(machine, page.projection, page.cursor.sequence, streams.work_position(page))
     }
     ProviderWork { thread: watch.thread.clone(), phase: .Failed }
 }

@@ -63,17 +63,20 @@ pub struct Streams {
     pub access: Option<Access> = .None
 }
 
-// A snapshot covers all rows. Subsequent cursor advances can belong to other threads.
-pub fn Streams.row_cursor(book: Streams, id: str) -> u64 {
-    book.row_cursors.lookup(id) ?? book.catalog_base
+// A quiet page can precede the shared snapshot cursor but cannot precede a known change to its row.
+@derive(Copy)
+pub struct WorkPosition {
+    pub minimum: u64 = 0
+    pub snapshot: u64 = 0
+    pub status: raktar_messages.ThreadStatus = .Idle
 }
 
-// Full catalogs have a shared cursor. Only a new page can confirm an earlier thread cursor.
-// An explicit change to this row still requires that event on the thread feed.
-pub fn Streams.page_after_catalog(book: Streams, id: str) -> bool {
-    if book.row_cursors.lookup(id).is_some() { return false }
-    let page = book.status(.Thread(id.clone()))
-    page.phase == .Live && page.generation > book.status(.Catalog).generation
+pub fn Streams.work_position(book: Streams, page: ThreadPage) -> WorkPosition {
+    let thread = page.projection.thread
+    WorkPosition {
+        minimum: book.row_cursors.lookup(thread.thread_id) ?? 0,
+        snapshot: book.catalog_base, status: thread.status,
+    }
 }
 
 // Keep live changes with their own rows before the next subscription or snapshot can replace them.

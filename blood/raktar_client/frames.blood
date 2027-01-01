@@ -90,8 +90,8 @@ priv fn snapshot_catalog(mut book: Streams, i: u64, text: str, now: u64) fails {
     let .Some(env) = book.environment else { fail .InvalidReply }
     let card = env.environment_profile
     let state = read_catalog(text)?
+    book.row_cursors = replacement_cursors(book, state)
     book.catalog_base = state.cursor.sequence
-    book.row_cursors.clear()
     book.feeds[i].state.cursor = .Some(state.cursor)
     book.feeds[i].stamp = .Some(Stamp {
         at: now, server_version: card.server_version.clone(), migration_head: card.migration_head,

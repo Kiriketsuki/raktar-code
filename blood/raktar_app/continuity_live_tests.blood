@@ -1,0 +1,134 @@
+namespace raktar_app
+
+priv fn reload_live_list(mut desk: LiveDesk) needs { ActionHost } fails { raktar_client.Failure } {
+    let before = desk.pool.peers[0].link.previous.clone() ?? fail raktar_client.Failure.NotConnected
+    cycle_action(mut desk, .Some(.Catalog))?
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        live_step(mut desk)
+        if desk.pool.peers[0].link.previous is .Some(mark) && mark.catalog.phase == .Live &&
+            mark.catalog.generation > before.catalog.generation {
+            assert mark.connection_id == before.connection_id && desk.app.page.catalogs[0].threads.len() == 25
+            return
+        }
+    }
+    fail .Timeout
+}
+
+priv fn keep_missing_copy(mut desk: LiveDesk, env: str)
+    needs { ActionHost } fails { raktar_client.Failure, raktar_device.DeviceError } {
+    reload_live_list(mut desk)?
+    let store = desk.pool.store.clone()
+    store.save_first_copy(.{ environment_id: env.clone(), thread_id: "missing", message_id: .Some("first"), text: "AB" })?
+    load_book(mut desk.app, store.load_drafts(env))
+    assert wait_live(mut desk, |a| has_copy(a))
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while !desk.pool.peers[0].link.recovery_threads.is_empty() && std.sys.Clock.now() < deadline {
+        live_step(mut desk)
+    }
+    let missing = desk.pool.peers[0].client.access().with_mutex { mut driver =>
+        driver.supervisor.streams.status(.Thread("missing"))
+    }
+    assert missing.phase == .Deleted && missing.unknown_thread && desk.pool.peers[0].link.recovery_threads.is_empty()
+    reload_live_list(mut desk)?
+    let check = desk.app.ticks + RECHECK_DELAY_NS
+    assert wait_live(mut desk, |a| a.ticks >= check)
+    dispatch(mut desk.app, .OpenSettings { page: .Access })
+    reconcile(mut desk.app)
+    let _ = prepare_access(mut desk.app)
+    assert make_pulse(desk.app).access == env
+    assert wait_live(mut desk, |a| a.access_data.stream.loaded)
+    for _ in 0..4 { live_step(mut desk) }
+    assert desk.app.access_data.stream.environment_id == env && !desk.app.access_data.stream.sessions.is_empty()
+    assert has_copy(desk.app) && desk.pool.peers[0].link.recovery_threads.is_empty()
+    assert store.load_drafts(env).first_copies is .Some(saved) && saved.len() == 1 && saved[0].text == "AB"
+}
+
+@timeout(secs: 160)
+test "a second capped list on the same loopback socket keeps the absent first copy and lets Access load" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("first-live")?
+        defer home.close_quiet()
+        let project = std.test.TempDir.with_prefix("first-live-project")?
+        defer project.close_quiet()
+        let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let server = action_server(home.path())?
+        defer server.dispose()?
+        let session = launch_action(mut server, mut log.writer)?
+        let host = connect_live(home.path(), session, "missing-reader")
+        defer release_live(move host)
+        flow_project(mut host, project.path(), peer, "basic")
+        let env = host.app.access_data.local.environment_id.clone()
+        create_idle(mut host, "gone")
+        create_idle(mut host, "earlier")
+        fill_retired(mut host, env)
+        keep_missing_copy(mut host, env)?
+        assert server.shutdown(mut log.writer)? is .Stopped
+    }
+}
+
+priv fn offer_on_live_thread(mut host: LiveDesk, store: raktar_device.DeviceStore, env: str)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true }
+    let app = fixture()
+    app.seed = "selected-reader"
+    app.page.catalogs = []
+    let desk = LiveDesk { pool: move pool, app }
+    defer release_live(move desk)
+    open_live_entry(mut desk, env)
+    view_live(mut desk, "gone")
+    assert wait_live(mut desk, |a| a.unsent.is_empty() && live_copy_offered(a) && a.editor.text() == "Edit")
+    assert store.load_drafts(env).send_text("gone", "pending") == .Some("Send")
+    let socket = action_socket(mut desk)
+    let sent = live_call(mut host, .Command(.{ command_id: "accept-later", body: .SendMessage {
+        thread_id: "gone", message_id: "pending", text: "Send", delivery: .Queue,
+    } }))?
+    assert sent is .Command(_)
+    assert wait_live(mut desk, |a| received_text(a, "Send") && a.pending.is_empty() && a.edits.is_empty())
+    live_step(mut desk)
+    let saved = store.load_drafts(env)
+    assert saved.send_text("gone", "pending").is_none()
+    assert !live_copy_offered(desk.app) && desk.app.editor.text() == "Edit" && action_socket(mut desk) == socket
+    assert saved.composer_text("gone") == .Some("Edit") && saved.composer_text("earlier") == .Some("Keep")
+    assert desk.pool.peers[0].link.thread == "gone" && desk.pool.peers[0].link.recovery_threads.is_empty()
+}
+
+@timeout(secs: 160)
+test "a live loopback message on the selected thread retires its offered copy before restart" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("offer-live")?
+        defer home.close_quiet()
+        let project = std.test.TempDir.with_prefix("offer-project")?
+        defer project.close_quiet()
+        let guest = std.test.TempDir.with_prefix("offer-reader")?
+        defer guest.close_quiet()
+        let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let server = action_server(home.path())?
+        defer server.dispose()?
+        let session = launch_action(mut server, mut log.writer)?
+        let host = connect_live(home.path(), session, "offer-owner")
+        defer release_live(move host)
+        flow_project(mut host, project.path(), peer, "basic")
+        let env = host.app.access_data.local.environment_id.clone()
+        create_idle(mut host, "gone")
+        create_idle(mut host, "earlier")
+        let store = raktar_device.DeviceStore { directory: guest.path().clone() }
+        enroll_live(mut host, store, session.port, "offer-reader")?
+        save_offline_records(store, env)?
+        offer_on_live_thread(mut host, store, env)?
+        let pool = Clients { store, peers: Vec.new(), remotes: true, started: true }
+        let app = fixture()
+        app.page.catalogs = []
+        let next = LiveDesk { pool: move pool, app }
+        defer release_live(move next)
+        open_live_entry(mut next, env)
+        assert next.app.unsent.is_empty() && next.app.editor.book.texts.len() == 2
+        view_live(mut next, "gone")
+        assert received_text(next.app, "Send") && next.app.editor.text() == "Edit" && !live_copy_offered(next.app)
+        assert server.shutdown(mut log.writer)? is .Stopped
+    }
+}

@@ -1,0 +1,175 @@
+namespace raktar_app
+
+priv fn wait_for_offer(store: raktar_device.DeviceStore, edit: str) -> (TestDesk, str) needs { FixtureHost }
+    fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    store.save_unsent(.{ environment_id: "west", thread_id: "t", message_id: .None, text: "Keep" })?
+    let desk = wire_thread(store, "")?
+    let scene = test_scene()
+    defer scene.close()
+    send_before_delay(mut desk, mut scene)
+    turn(mut desk)
+    turn(mut desk)
+    let now = desk_time(desk)
+    let id = desk.peer.hold_message(now)?
+    if !edit.is_empty() { type_message(mut scene, mut desk.app, edit) }
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    assert desk.app.unsent.is_empty() && desk.link.waiting.len() == 1 && !has_copy(desk.app)
+    assert store.load_drafts("east").send_text("t", id) == .Some("AB")
+    (move desk, id)
+}
+
+priv fn fail_selected_send(mut desk: TestDesk, timeout: bool) needs { FixtureHost } fails { raktar_client.Failure } {
+    let now = desk_time(desk)
+    if timeout { desk.peer.send_timeout(now)? }
+    else { desk.peer.settle_message(now, false)? }
+    turn(mut desk)
+    assert desk.link.waiting.is_empty() && desk.app.editor.early().is_none()
+}
+
+priv fn selected_message(mut desk: TestDesk, id: str, run: bool, assistant: bool = false)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let row = if run { "" } else { user_row(id, "AB", 1) }
+    let page = wire_page(row, .Some("older"))?
+    page.cursor.sequence = 11
+    if run {
+        page.projection.runs = [std.json.decode(RUNNING)?]
+        page.projection.runs[0].user_message_id = id.clone()
+    }
+    if assistant { page.projection.items[0].body.role = .Some(.Assistant) }
+    let now = desk_time(desk)
+    desk.peer.replace_page(page, now)?
+}
+
+priv fn check_selected_delivery(mut desk: TestDesk, id: str, edit: str)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    turn(mut desk)
+    let disk = raktar_device.DeviceStore { directory: desk.store.directory.clone() }
+    let book = disk.load_drafts("east")
+    assert book.send_text("t", id).is_none()
+    assert book.composer_text("t") == .Some(edit.clone()) && book.unsent.len() == 1
+    assert disk.load_drafts("west").composer_text("t") == .Some("Keep")
+    assert desk.app.editor.text() == edit && !has_copy(desk.app) && desk.app.unsent.is_empty()
+    assert desk.link.recovery_threads.is_empty() && desk.link.thread == "t" && desk.app.pending.is_empty()
+    assert desk.app.page.catalogs[0].threads.any({ row => row.record.thread_id == "t" })
+    no_request(mut desk)?
+    let next = wire_thread(disk, "")?
+    assert next.app.unsent.is_empty() && !has_copy(next.app) && next.app.editor.text() == edit
+}
+
+priv fn selected_delivery(store: raktar_device.DeviceStore, order: ReceiptOrder, timeout: bool, run: bool, edit: str)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    let (desk, id) = wait_for_offer(store, edit)?
+    if order != .After { selected_message(mut desk, id, run)? }
+    if order == .Before { turn(mut desk) }
+    fail_selected_send(mut desk, timeout)?
+    if order == .After {
+        assert has_copy(desk.app) && desk.app.editor.text() == edit
+        if timeout { assert desk.app.settings.notices()[0].message.contains("did not confirm") }
+        selected_message(mut desk, "different", run)?
+        turn(mut desk)
+        selected_message(mut desk, id, false, true)?
+        turn(mut desk)
+        assert has_copy(desk.app) && store.load_drafts("east").send_text("t", id) == .Some("AB")
+        selected_message(mut desk, id, run)?
+        turn(mut desk)
+    }
+    check_selected_delivery(mut desk, id, edit)?
+}
+
+test "a late user message retires the offered send from the selected thread and keeps the new edit on disk" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for timeout in [false, true] {
+            let home = std.test.TempDir.with_prefix("late-item")?
+            defer home.close_quiet()
+            selected_delivery(.{ directory: home.path().clone() }, .After, timeout, false, "Later")?
+        }
+    }
+}
+
+test "a late run retires only its send when the selected thread shows an equal independent edit" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for timeout in [true, false] {
+            let home = std.test.TempDir.with_prefix("late-run")?
+            defer home.close_quiet()
+            selected_delivery(.{ directory: home.path().clone() }, .After, timeout, true, "AB")?
+        }
+    }
+}
+
+test "a user message or run already on the selected page confirms a send when its reply fails" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for order in [ReceiptOrder.Before, ReceiptOrder.Together] {
+            for timeout in [false, true] {
+                for run in [true, false] {
+                    let home = std.test.TempDir.with_prefix("early-receipt")?
+                    defer home.close_quiet()
+                    selected_delivery(.{ directory: home.path().clone() }, order, timeout, run, "Later")?
+                }
+            }
+        }
+    }
+}
+
+test "a late acceptance keeps text that a timeout already returned to the empty editor" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("already-restored")?
+        defer home.close_quiet()
+        let (desk, id) = wait_for_offer(.{ directory: home.path().clone() }, "")?
+        fail_selected_send(mut desk, true)?
+        assert desk.app.editor.text() == "AB" && !has_copy(desk.app)
+        selected_message(mut desk, id, false)?
+        turn(mut desk)
+        check_selected_delivery(mut desk, id, "AB")?
+    }
+}
+
+test "a matching history item retires the visible offer after an unrelated live page" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("offered-history")?
+        defer home.close_quiet()
+        let (desk, id) = wait_for_offer(.{ directory: home.path().clone() }, "Later")?
+        fail_selected_send(mut desk, true)?
+        let now = desk_time(desk)
+        desk.peer.replace_page(wire_page(user_row("later", "Other", 3), .Some("before"))?, now)?
+        turn(mut desk)
+        assert has_copy(desk.app) && desk.app.outgoing.is_empty()
+        let request = submit_history(mut desk.app)
+        let page: raktar_client.HistoryPage = std.json.decode(more_rows(id, "AB", 1, "older"))?
+        assert complete(mut desk.app, request, .History(page))
+        assert received_text(desk.app, "AB")
+        check_selected_delivery(mut desk, id, "Later")?
+    }
+}
+
+test "a visible reply removes one offered copy and leaves a second notice and its saved record intact" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("two-offers")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        for id in ["one", "two"] {
+            store.save_unsent(.{ environment_id: "east", thread_id: "t", message_id: .Some(id.clone()), text: id.clone() })?
+        }
+        store.save_unsent(.{ environment_id: "east", thread_id: "t", message_id: .None, text: "Later" })?
+        let desk = wire_thread(store, "")?
+        assert desk.app.settings.unsent_notice_ids().len() == 2
+        let first = raktar_ui_composer.message_notice_id(thread_key("east"), "one")
+        let second = raktar_ui_composer.message_notice_id(thread_key("east"), "two")
+        settings_event(mut desk.app, .Notice(.Copy(first.clone())))
+        settings_event(mut desk.app, .Notice(.Copy(second.clone())))
+        assert queued_copy(desk.app, first, "one") && queued_copy(desk.app, second, "two")
+        let now = desk_time(desk)
+        desk.peer.replace_page(wire_page(user_row("one", "one", 1))?, now)?
+        turn(mut desk)
+        turn(mut desk)
+        let book = store.load_drafts("east")
+        assert book.send_text("t", "one").is_none() && book.send_text("t", "two") == .Some("two")
+        assert book.composer_text("t") == .Some("Later") && desk.app.editor.text() == "Later"
+        assert !queued_copy(desk.app, first, "one") && queued_copy(desk.app, second, "two")
+        assert desk.app.settings.unsent_notice_ids() == [second.clone()]
+        let next = wire_thread(store, "")?
+        assert next.app.settings.unsent_notice_ids() == [second.clone()] && next.app.editor.text() == "Later"
+    }
+}

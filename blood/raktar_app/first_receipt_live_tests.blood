@@ -60,7 +60,7 @@ priv fn first_live_provider(mut host: LiveDesk, mut desk: LiveDesk, first: rakta
             driver.supervisor.streams.thread(id) is .Some(page) &&
             page.projection.runs.any({ run => run.user_message_id == first.message_id })
     }
-    assert matched && desk.app.settings.slot() == .Some(.Providers)
+    assert matched && provider_target(desk.app) == env
 }
 
 priv fn first_live_away(mut desk: LiveDesk, first: raktar_view.PendingText)
@@ -101,6 +101,14 @@ priv fn live_first_retired(mut desk: LiveDesk, held: HeldCreation, providers: bo
     assert desk.app.page.history.current() == route && desk.app.editor.text() == text
     assert desk.app.settings.modal.open == providers && desk.app.settings.notices().is_empty()
     assert desk.pool.peers[0].link.recovery_threads.is_empty()
+    if providers { dispatch(mut desk.app, .CloseSettings) }
+    let socket = action_socket(mut desk)
+    dispatch(mut desk.app, .Environment { environment_id: key.environment_id.clone(), action: .Switch(false) })
+    assert wait_live(mut desk, |a| a.pending.is_empty() && a.page.catalogs[0].environment.connection == .Off)
+    assert action_socket(mut desk) == 0
+    dispatch(mut desk.app, .Environment { environment_id: key.environment_id.clone(), action: .Switch(true) })
+    assert wait_live(mut desk, |a| a.pending.is_empty() && a.page.catalogs[0].live && a.edits.is_empty())
+    assert action_socket(mut desk) != socket && selected_thread(desk.app).is_none()
     let after = desk.pool.store.load_drafts(key.environment_id)
     retired && after.find(held.draft).is_none() && after.composer_text(key.thread_id) == .Some("Later edit")
 }

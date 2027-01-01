@@ -97,7 +97,7 @@ priv fn first_provider_page(mut desk: TestDesk)
     assert desk.store.load_drafts("east").find("first") is .Some(saved) && saved.state == .Promoting
     desk.peer.mark_thread_page(now)?
     turn(mut desk)
-    assert desk.app.servers[0].run_count == .Ready && desk.app.settings.slot() == .Some(.Providers)
+    assert desk.app.servers[0].run_count == .Ready && provider_target(desk.app) == "east"
 }
 
 priv fn first_after_navigation(mut desk: TestDesk)
@@ -155,8 +155,20 @@ priv fn finish_creation(mut desk: TestDesk, reply: CreationReply) needs { Fixtur
 
 priv fn check_first_receipt(store: raktar_device.DeviceStore, providers: bool, reply: CreationReply, edit: str)
     needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
-    let desk = held_first(store, edit)?
+    let type_in_thread = !providers && reply == .Pause
+    let desk = held_first(store, if type_in_thread { "" } else { edit.clone() })?
     publish_first(mut desk, providers)?
+    if type_in_thread {
+        let scene = test_scene()
+        defer scene.close()
+        type_message(mut scene, mut desk.app, edit)
+        assert store.load_drafts("east").composer_text("t").is_none()
+    }
+    let other = raktar_device.UnsentThreadText {
+        environment_id: "east", thread_id: "t", message_id: .Some("different"), text: "Another message",
+    }
+    store.save_unsent(other)?
+    load_book(mut desk.app, .{ drafts: [], unsent: [other] })
     let now = desk_time(desk)
     if reply == .EarlySuccess {
         desk.peer.answer_creation(now, true)?
@@ -174,10 +186,13 @@ priv fn check_first_receipt(store: raktar_device.DeviceStore, providers: bool, r
     let before = first_retired(desk.app, store, edit)
     finish_creation(mut desk, reply)?
     let after = first_retired(desk.app, store, edit)
+    let saved = store.load_drafts("east")
     let next = first_catalog_desk(.{ directory: store.directory.clone() }, true)?
+    assert saved.find("first").is_none()
     assert before && after
     assert first_records(next.app).is_empty() && next.app.settings.notices().is_empty()
-    assert next.app.unsent.len() == 1 && next.app.unsent[0].key == observed_key("east", "other")
+    assert next.app.unsent.len() == 2 && next.app.unsent.any({ item => item.key == observed_key("east", "other") })
+    assert next.store.load_drafts("east").send_text("t", "different") == .Some("Another message")
     assert next.app.editor.book.texts.any({ row => row.key == thread_key("east") && row.text == edit }) == !edit.is_empty()
     assert next.store.load_drafts("east").find("first").is_none() && selected_thread(next.app).is_none()
 }
@@ -243,7 +258,7 @@ test "a live Providers receipt still wins when Pause cancels Create in the same 
         after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
         turn(mut desk)
         turn(mut desk)
-        assert desk.app.settings.slot() == .Some(.Providers) && desk.link.waiting.is_empty()
+        assert provider_target(desk.app) == "east" && desk.link.waiting.is_empty()
         assert first_retired(desk.app, desk.store, "Later edit")
     }
 }

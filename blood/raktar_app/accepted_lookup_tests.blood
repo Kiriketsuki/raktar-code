@@ -70,7 +70,9 @@ test "Home keeps an equal later edit and a second send whose identifier appears 
         let desk = restart_capped(store)?
         assert desk.app.unsent.len() == 2
         await_saved_read(mut desk)
-        let page = wire_page(user_row(id, "AB", 1) + "," + user_row("other", "AB", 2))?
+        let first = user_row(id, "AB", 1)
+        let other = user_row("other", "AB", 2)
+        let page = wire_page("$first,$other")?
         page.projection.thread.retired = true
         page.projection.items[1].body.role = .Some(.Assistant)
         page.projection.runs = [std.json.decode(RUNNING)?]

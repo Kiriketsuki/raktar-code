@@ -1,0 +1,40 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum SceneCase { Home, Paste, Type, Close, RepeatClose, Toggle, RepeatToggle }
+
+priv fn scene_session(home: str, project: str, peer: str, session: raktar_shell.LocalSession, mode: SceneCase)
+    -> str needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, raktar_shell.ShellError, raktar_client.Failure } {
+    let desk = connect_live(home, session, "host")
+    defer release_live(move desk)
+    let scene = test_scene(1480.0, 960.0)
+    defer scene.close()
+    flow_project(mut desk, project, peer, "basic")
+    if mode is .Paste | .Type {
+        pending_input(mut desk, mut scene, mode)
+        return ""
+    }
+    create_idle(mut desk, "early")
+    open_action(mut scene, mut desk, "early")
+    if mode == .Home { return save_inherited_draft(mut desk, mut scene)? }
+    panel_shortcuts(mut desk, mut scene, project, mode)?
+    ""
+}
+
+priv fn run_scene_case(mode: SceneCase) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
+    let home = std.test.TempDir.with_prefix("scene-home")?
+    defer home.close_quiet()
+    let project = std.test.TempDir.with_prefix("scene-project")?
+    defer project.close_quiet()
+    let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let draft = scene_session(home.path(), project.path(), peer, session, mode)?
+    assert server.shutdown(mut log.writer)? is .Stopped
+    if mode == .Home { restart_from_home(home.path(), log.writer, draft)? }
+}

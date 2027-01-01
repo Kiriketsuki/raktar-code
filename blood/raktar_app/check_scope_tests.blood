@@ -1,0 +1,120 @@
+namespace raktar_app
+
+priv fn warning_profile(mut app: Desktop) fails { std.json.Bad } {
+    enable_sending(mut app)?
+    app.profiles[0].agents[0].record.status = .Warning
+    app.profiles[0].agents[0].record.message = "Check the agent path."
+}
+
+priv fn check_button(app: Desktop) -> ui.Id { editor_root(app).child("body").child("agent").child("check") }
+
+priv fn checks_for(app: Desktop, environment: str) -> u64 {
+    let count = 0u64
+    for job in app.pending {
+        if job.environment == environment && job.intent is .Dispatch(cmd) &&
+            cmd.body is .RequestProviderCheck { provider_id: .Some("local") } { count += 1 }
+    }
+    count
+}
+
+priv fn start_check(mut scene: ui.Scene<Message>, mut app: Desktop) -> raktar_shell.EventKey
+    needs { raktar_ui_access.Crypto } fails { raktar_client.Failure } {
+    paint(mut scene, mut app)
+    let button = check_button(app)
+    assert app.editor.face.check_enabled && has_label(scene, button, "Check")
+    click_action(mut scene, mut app, button)
+    assert checks_for(app, "local") == 1
+    for job in app.pending {
+        if job.intent is .Dispatch(cmd) && cmd.body is .RequestProviderCheck { .. } { return job.key }
+    }
+    fail .InvalidRequest
+}
+
+priv fn check_busy(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    let button = check_button(app)
+    input(mut scene, mut app, .Activate { id: button })
+    let event = app.editor.event(.Check)
+    ui.dispatch_with(mut scene, mut app, .Editor(event), draw, update)
+    paint(mut scene, mut app)
+    assert checks_for(app, "local") == 1
+    assert app.editor.face.checking && !app.editor.face.check_enabled && has_label(scene, button, "Checking")
+}
+
+test "a draft disables Check until the reply and permits another request after success" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        warning_profile(mut app)?
+        open_thread(mut app)?
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        let _ = new_from_header(mut scene, mut app)?
+        let ticket = start_check(mut scene, mut app)?
+        check_busy(mut scene, mut app)
+        assert complete(mut app, ticket, .Committed(32))
+        assert checks_for(app, "local") == 0
+        let again = start_check(mut scene, mut app)?
+        assert again != ticket
+    }
+}
+
+test "a thread keeps Check disabled across profile refresh and permits a retry after failure" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        warning_profile(mut app)?
+        open_thread(mut app)?
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        let ticket = start_check(mut scene, mut app)?
+        warning_profile(mut app)?
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        check_busy(mut scene, mut app)
+        assert complete(mut app, ticket, .Failed("The agent did not answer."))
+        assert checks_for(app, "local") == 0 && !app.editor.face.checking
+        let again = start_check(mut scene, mut app)?
+        assert again != ticket
+    }
+}
+
+test "a pending check follows its provider and environment across thread changes" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        warning_profile(mut app)?
+        let away = panel_machine(mut app)?
+        let local = app.page.catalogs[0].clone()
+        let other = app.profiles[0].clone()
+        other.environment_id = "away"
+        app.profiles.push(move other)
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        let ticket = start_check(mut scene, mut app)?
+        display_thread(mut app, away)
+        paint(mut scene, mut app)
+        assert app.editor.face.check_enabled && !app.editor.face.checking
+        let button = check_button(app)
+        click_action(mut scene, mut app, button)
+        assert checks_for(app, "away") == 1
+        display_thread(mut app, local)
+        paint(mut scene, mut app)
+        assert !app.editor.face.check_enabled && app.editor.face.checking
+        assert complete(mut app, ticket, .Lost)
+        assert app.editor.face.check_enabled && !app.editor.face.checking
+        display_thread(mut app, away)
+        assert !app.editor.face.check_enabled && checks_for(app, "away") == 1
+    }
+}
+
+test "a request for another provider leaves the agent notice available" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        warning_profile(mut app)?
+        open_thread(mut app)?
+        dispatch(mut app, .Dispatch(.{ environment_id: "local", body: .RequestProviderCheck { provider_id: .Some("other") } }))
+        reconcile(mut app)
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        let _ = start_check(mut scene, mut app)?
+        assert checks_for(app, "local") == 1
+    }
+}

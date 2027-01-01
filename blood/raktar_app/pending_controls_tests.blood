@@ -1,0 +1,109 @@
+namespace raktar_app
+
+priv fn pending_message(mut scene: ui.Scene<Message>, mut app: Desktop) -> ui.Id needs { raktar_ui_access.Crypto } {
+    paint(mut scene, mut app)
+    assert current_screen(app) is .Draft && app.thread.is_none()
+    assert app.pending.any({ item => item.intent is .Promote { .. } })
+    assert app.timeline.rows.len() == 1
+    let column = timeline_history(draft_history(app)).child("viewport").child("content").child("margin").child("column")
+    let row = column.child(app.timeline.rows[0].id)
+    let rect = scene.rect_of(row.child("body")) ?? ui.Rect.zero()
+    assert rect.w > 0.0 && rect.h > 0.0
+    input(mut scene, mut app, .Move { x: rect.x + 5.0, y: rect.y + 5.0 })
+    assert has_label(scene, row, "Copy") && has_label(scene, row, "Select text")
+    row
+}
+
+priv fn fold_pending(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    let row = pending_message(mut scene, mut app)
+    let more = row.child("more")
+    let before = scene.rect_of(row.child("body")) ?? ui.Rect.zero()
+    assert has_label(scene, row, "Show more")
+    click_action(mut scene, mut app, more)
+    let after = scene.rect_of(row.child("body")) ?? ui.Rect.zero()
+    assert has_label(scene, row, "Show less") && after.h > before.h
+    click_action(mut scene, mut app, more)
+    assert has_label(scene, row, "Show more")
+    assert scene.rect_of(row.child("body")) is .Some(rect) && rect.h == before.h
+}
+
+priv fn copy_pending(mut scene: ui.Scene<Message>, mut app: Desktop, text: str) needs { raktar_ui_access.Crypto } {
+    let row = pending_message(mut scene, mut app)
+    click_action(mut scene, mut app, row.child("actions").child("copy"))
+    assert app.clipboard.len() == 1
+    let .Write { target, text: value, .. } = app.clipboard[0].clone() else {
+        assert false
+        return
+    }
+    assert value == text && target is .Message { key, .. } && app.timeline.key == .Some(key.clone())
+    copied(mut app, target)
+    paint(mut scene, mut app)
+    assert has_label(scene, row, "Copied") && current_screen(app) is .Draft
+}
+
+priv fn pending_controls(mut desk: LiveDesk, mut scene: ui.Scene<Message>)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    assert wait_live(mut desk, |a| a.page.history.current() is .Draft(_) && a.editor.face.choice().is_some())
+    let lines = std.text.repeat("Read this line\n", 24)
+    let first = "$lines Last line"
+    type_message(mut scene, mut desk.app, first)
+    press_enter(mut scene, mut desk.app)
+    assert wait_live(mut desk, |a| a.outgoing.any({ job => job.intent is .Promote { .. } }))
+    let key = for job in desk.app.outgoing {
+        if job.intent is .Promote { .. } { break job.key }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    // Hold the receipt and the catalog changes until after the clicks.
+    let held: Vec<Batch> = []
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    let accepted = false
+    while std.sys.Clock.now() < deadline {
+        let batch = action_pulse(mut desk)
+        accepted = batch.results.any({ item => item.key == key && item.result is .Committed(_) })
+        held.push(move batch)
+        if accepted { break }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    assert accepted
+    fold_pending(mut scene, mut desk.app)
+    copy_pending(mut scene, mut desk.app, first)
+    for batch in move held { deliver_action(mut desk, move batch) }
+    assert wait_live(mut desk, |a| received_text(a, first))
+    assert received_count(desk.app, first) == 1 && current_screen(desk.app) is .Thread
+}
+
+@timeout(secs: 100)
+test "the first message expands and folds and copies while the server creation reply waits" {
+    provide { ActionFixture } { run_scope_case(.Pending)? }
+}
+
+test "a pending message copies its original text and shows confirmation on success" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        start_first(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        copy_pending(mut scene, mut app, "Begin")
+        assert optimistic(app) && app.editor.text().is_empty()
+    }
+}
+
+test "a pending message accepts selection and keyboard copy while the next edit stays intact" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        start_first(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        type_message(mut scene, mut app, "Next")
+        let row = pending_message(mut scene, mut app)
+        let select = row.child("actions").child("select")
+        click_action(mut scene, mut app, select)
+        assert scene.focused() == raktar_ui_base.area_field(row.child("selection"))
+        assert has_label(scene, row, "Done")
+        key(mut scene, mut app, "Primary+A")
+        key(mut scene, mut app, "Primary+C")
+        assert app.clipboard.any({ item => item is .Write { target: .Other("selection"), text: "Begin", .. } })
+        click_action(mut scene, mut app, select)
+        assert scene.rect_of(row.child("selection")).is_none()
+        assert app.editor.text() == "Next" && optimistic(app)
+    }
+}

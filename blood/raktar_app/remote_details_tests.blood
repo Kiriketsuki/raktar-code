@@ -1,0 +1,72 @@
+namespace raktar_app
+
+priv fn open_failure(mut scene: ui.Scene<Message>, mut app: Desktop) -> raktar_view.FailureDetails
+    needs { raktar_ui_access.Crypto } fails { raktar_client.Failure } {
+    let entry = app.access_data.entries[0].clone()
+    let failure = entry.failure ?? fail raktar_client.Failure.InvalidReply
+    let at = failure.retry_at ?? fail raktar_client.Failure.InvalidReply
+    let id = entry.machine.environment_id.clone()
+    let facts = raktar_view.failure_details(entry.machine, .{ app_version: .Some(APP_VERSION), ..failure.clone() }, app.now)
+    assert facts.text.contains(failure.reason.label()) && facts.text.contains("Next attempt $at")
+    assert facts.text.contains("App version $APP_VERSION")
+    dispatch(mut app, .OpenSettings { page: .Environments })
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    let details = app.access.id(access_root(), .Details(id.clone()))
+    click_action(mut scene, mut app, details)
+    assert has_label(scene, access_root(), facts.text)
+    let copy = app.access.id(access_root(), .CopyDetails(id.clone()))
+    click_action(mut scene, mut app, copy)
+    assert app.clipboard.any({ item => item is .Write { target: .ConnectionDetails(target), text, .. } &&
+        target == id && text == facts.copy })
+    facts
+}
+
+priv fn retry_details_ready(app: Desktop) -> bool {
+    app.access_data.entries.len() == 1 && app.access_data.entries[0].failure is .Some(failure) &&
+        failure.retry_at is .Some(at) && at > app.now
+}
+
+@timeout(secs: 100)
+test "a stopped saved server shows and copies the app version with the cause and next attempt" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("details-home")?
+        defer home.close_quiet()
+        let other = std.test.TempDir.with_prefix("details-remote")?
+        defer other.close_quiet()
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let server = action_server(home.path())?
+        defer server.dispose()?
+        let session = launch_action(mut server, mut log.writer)?
+        let host = connect_live(home.path(), session, "host")
+        defer release_live(move host)
+        let desk = join_live(mut host, other.path(), session.port, "reader")?
+        defer release_live(move desk)
+        assert server.shutdown(mut log.writer)? is .Stopped
+        assert wait_live(mut desk, |a| retry_details_ready(a))
+        let scene = test_scene(1520.0, 1080.0)
+        defer scene.close()
+        let facts = open_failure(mut scene, mut desk.app)?
+        assert facts.attempt > 0 && facts.retry_seconds.is_some()
+        assert !facts.copy.contains("session_token")
+    }
+}
+
+test "remote failure details omit unknown facts and include the name only in the copied value" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        app.access_data.secure_storage = true
+        let machine = raktar_view.Environment {
+            environment_id: "away", display_name: "Workshop", connection: .Reconnecting, failed_attempts: 2,
+        }
+        let failure = connection_failure(.NoAnswer, 4_000, app.now)
+        observe_entry(mut app, Snapshot { machine, failure: .Some(failure) })
+        let scene = test_scene(1480.0, 960.0)
+        defer scene.close()
+        let facts = open_failure(mut scene, mut app)?
+        assert facts.copy.starts_with("Workshop\n") && !facts.text.contains("Workshop")
+        assert facts.retry_seconds == .Some(4) && facts.attempt == 2
+        assert !facts.text.contains("HTTP") && !facts.text.contains("Server version")
+    }
+}

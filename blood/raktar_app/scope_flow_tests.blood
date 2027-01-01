@@ -1,0 +1,102 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum ScopeCase { Letter, Pending, Folder }
+
+priv fn run_scope_case(mode: ScopeCase) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
+    let home = std.test.TempDir.with_prefix("scope-home")?
+    defer home.close_quiet()
+    let project = std.test.TempDir.with_prefix("scope-project")?
+    defer project.close_quiet()
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let desk = connect_live(home.path(), session, "host")
+    defer release_live(move desk)
+    let scene = test_scene(1480.0, 1180.0)
+    defer scene.close()
+    if mode == .Folder {
+        let file = project.join("notes.txt")?
+        std.sys.write_text(file, "Notes")?
+        refused_folder(mut desk, mut scene, file, home.path())?
+    } else {
+        let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+        flow_project(mut desk, project.path(), peer, "basic")
+        if mode == .Letter { saved_letter(mut desk, mut scene) }
+        else { pending_controls(mut desk, mut scene)? }
+    }
+    assert server.shutdown(mut log.writer)? is .Stopped
+}
+
+priv fn saved_letter(mut desk: LiveDesk, mut scene: ui.Scene<Message>) needs { ActionHost, ui.WindowHost } {
+    create_idle(mut desk, "original")
+    open_action(mut scene, mut desk, "original")
+    let env = desk.app.access_data.local.environment_id.clone()
+    send_live(mut desk, .{ environment_id: env, body: .SaveKeyboardBinding {
+        rule: .{ action: "new_thread", chord: "x", condition: .Some("!terminal") },
+        replaces: .Some(.{ action: "new_thread", chord: "Primary+N", condition: .Some("!terminal") }),
+    } })
+    assert wait_live(mut desk, |a| local_binding(a, "new_thread", "x"))
+    paint(mut scene, mut desk.app)
+    let field = editor_id(desk.app)
+    input(mut scene, mut desk.app, .Focus { id: field })
+    assert scene.focused() == field && scene.control(desktop_panel().child("header").child("new")).is_some()
+    host_type(mut scene, mut desk.app, "y")
+    assert desk.app.editor.text() == "y" && scene.focused() == field
+    host_type(mut scene, mut desk.app, "x")
+    assert current_screen(desk.app) is .Draft && desk.app.editor.text().is_empty()
+    open_action(mut scene, mut desk, "original")
+    assert desk.app.editor.text() == "y"
+}
+
+@timeout(secs: 100)
+test "a saved plain letter opens a new draft from the focused editor and an unbound letter types once" {
+    provide { ActionFixture } { run_scope_case(.Letter)? }
+}
+
+priv fn letter_rules(mut app: Desktop, condition: str) {
+    let rule = raktar_view.ShortcutEdit.begin(.{ action: "new_thread", chord: "x", condition: .Some(condition.clone()) })
+    app.servers = [.{ catalog: app.page.catalogs[0].clone(), agent: .{ provider_id: "local" }, bindings: [rule] }]
+    reconcile(mut app)
+}
+
+test "a plain shortcut respects its editable condition and still works after a timeline press" {
+    provide { InputFixture } {
+        let app = fixture()
+        enable_sending(mut app)?
+        open_thread(mut app)?
+        letter_rules(mut app, "!editable")
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        host_type(mut scene, mut app, "x")
+        assert app.editor.text() == "x" && scene.focused() == editor_id(app)
+        timeline_click(mut scene, mut app)
+        assert scene.focused().is_none()
+        host_type(mut scene, mut app, "x")
+        assert current_screen(app) is .Draft && app.editor.text().is_empty()
+    }
+}
+
+test "a bound letter stays in Settings search and cannot start a draft during composition" {
+    provide { InputFixture } {
+        let app = fixture()
+        enable_sending(mut app)?
+        open_thread(mut app)?
+        letter_rules(mut app, "!terminal")
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        input(mut scene, mut app, .Preedit { text: "x" })
+        host_type(mut scene, mut app, "x")
+        assert current_screen(app) is .Thread
+        input(mut scene, mut app, .Commit { text: "木" })
+        let field = settings_search(mut scene, mut app)
+        host_type(mut scene, mut app, "x")
+        assert scene.focused() == field && app.settings.modal.query == "x"
+        assert current_screen(app) is .Thread && app.editor.text() == "木"
+    }
+}

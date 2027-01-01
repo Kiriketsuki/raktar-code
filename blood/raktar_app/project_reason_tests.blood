@@ -1,0 +1,51 @@
+namespace raktar_app
+
+priv fn folder_reply(mut desk: TestDesk, message: str, reason: str, conflict: bool = false, project: bool = true)
+    -> str needs { FixtureHost } fails { raktar_client.Failure } {
+    let cmd = raktar_view.ServerCommand { environment_id: "east",
+        body: .CreateProject { project_id: "second", title: "Next", workspace_root: "/next" } }
+    if !project { cmd.body = .RenameThread { thread_id: "t", title: "New name" } }
+    dispatch(mut desk.app, .Dispatch(cmd))
+    turn(mut desk)
+    let now = desk_time(desk)
+    let name = if project { "create-project" } else { "rename-thread" }
+    desk.peer.refuse_folder(name, message, reason, conflict, now)?
+    let batch = Batch {}
+    collect_calls(mut desk.link, mut desk.peer.client, mut batch, now)
+    assert batch.results.len() == 1
+    let .Failed(text) = batch.results[0].result else { fail raktar_client.Failure.InvalidReply }
+    text.clone()
+}
+
+test "project replies distinguish missing folders and unsupported paths with the same public reason code" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-project-reasons")?
+        defer home.close_quiet()
+        let desk = wire_catalog(.{ directory: home.path().clone() })?
+        for message in ["The project folder does not exist.", "The path does not name a folder.",
+            "Use a WSL environment to open this folder.", "Choose a worktree folder instead of its Git metadata folder."] {
+            assert folder_reply(mut desk, message, "invalid-request")? == message
+        }
+        let held = "An active project already uses this folder."
+        assert folder_reply(mut desk, held, "invalid-request", true)? == held
+        let missing = "The server could not create the project folder."
+        assert folder_reply(mut desk, missing, "file-access-failed")? == missing
+        let blocked = "The folder is outside the allowed workspace folders."
+        assert folder_reply(mut desk, blocked, "folder-not-allowed")? == blocked
+    }
+}
+
+test "a project error cannot expose private text or change a different command refusal" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-project-private")?
+        defer home.close_quiet()
+        let desk = wire_catalog(.{ directory: home.path().clone() })?
+        let fallback = "The server could not complete the action."
+        let public = "The path does not name a folder."
+        assert folder_reply(mut desk, "$public private/path", "invalid-request")? == fallback
+        assert folder_reply(mut desk, public, "private/path")? == fallback
+        assert folder_reply(mut desk, public, "file-access-failed")? == fallback
+        assert folder_reply(mut desk, public, "invalid-request", true)? == fallback
+        assert folder_reply(mut desk, public, "invalid-request", false, false)? == fallback
+    }
+}

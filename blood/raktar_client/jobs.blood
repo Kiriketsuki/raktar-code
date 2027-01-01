@@ -267,6 +267,9 @@ priv fn accept_history(mut book: Streams, request: PageRequest, page: HistoryPag
         let _ = reload(mut book, i, now, .Cancelled)?
         fail .Cancelled
     }
+    if book.observe_receipts && book.pages[p].projection.thread.deleted_at.is_none() {
+        record_receipts(mut book, request.thread, accepted_messages(page.items, []))
+    }
     if !page.has_older_items { book.feeds[i].history_checks.clear() }
 }
 

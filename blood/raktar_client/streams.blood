@@ -51,6 +51,8 @@ pub struct Streams {
     priv observations: Vec<CatalogObservation> = []
     priv pending_catalog: Vec<CatalogObservation> = []
     priv catalog_batches: Vec<CatalogBatch> = []
+    priv observe_receipts: bool = false
+    priv receipts: Vec<ThreadReceipts> = []
     priv pages: Vec<ThreadPage> = []
     priv outbox: Vec<str> = []
     priv serial: u64 = 0

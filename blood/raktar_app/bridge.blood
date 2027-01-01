@@ -38,6 +38,7 @@ priv struct Batch {
     books: Vec<raktar_device.DraftBook> = [],
     ready: bool = false,
     secure: bool = false,
+    receipts: Vec<ReceiptBatch> = [],
     catalog: Vec<Snapshot> = [],
     removed: Vec<str> = [],
     results: Vec<Completion> = [],
@@ -181,7 +182,7 @@ priv fn close_bridge(move bridge: Bridge) -> bool {
 
 priv fn apply_batch(mut app: Desktop, move next: Batch, generation: u64) {
     let changed = (next.ready && !app.entries_ready) || next.device.is_some() || !next.books.is_empty() || !next.catalog.is_empty() ||
-        !next.results.is_empty() || !next.removed.is_empty() || !next.errors.is_empty()
+        !next.receipts.is_empty() || !next.results.is_empty() || !next.removed.is_empty() || !next.errors.is_empty()
     let current = generation == app.connection
     if current && next.server is .Some(frame) { apply_server(mut app, frame) }
     // A terminal server event can share its batch with confirmed remote changes.
@@ -196,6 +197,10 @@ priv fn apply_batch(mut app: Desktop, move next: Batch, generation: u64) {
     if next.folder is .Some(answer) { folder_result(mut app, answer) }
     for id in next.removed { remove_environment(mut app, id) }
     for records in next.books { load_book(mut app, records) }
+    for group in next.receipts {
+        if (!current && group.local) || next.removed.contains(group.environment) { continue }
+        confirm_receipts(mut app, group.reads)
+    }
     app.access_data.secure_storage = next.secure
     for snapshot in next.catalog {
         if !current && snapshot.machine.local { continue }

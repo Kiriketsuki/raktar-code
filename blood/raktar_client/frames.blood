@@ -167,7 +167,13 @@ priv fn update_access(mut book: Streams, text: str) -> Applied fails { Failure }
 
 priv fn update_thread(mut book: Streams, i: u64, id: str, text: str) -> Applied fails { Failure } {
     let .Some(p) = page_index(book, id) else { fail .InvalidReply }
-    let change = thread_change(mut book.pages[p], text)?
+    let (change, receipt) = advance_thread(mut book.pages[p], text)?
+    if book.observe_receipts && book.feeds[i].state.phase == .Live &&
+        book.pages[p].projection.thread.deleted_at.is_none() && receipt is .Some(message) {
+        let accepted = Set.new<str>()
+        let _ = accepted.insert(message.clone())
+        record_receipts(mut book, id, move accepted)
+    }
     // Text can advance the cursor between two checks of the same history page.
     let same_order = change == .Applied && !book.pages[p].live_run_change
     thread_cursor(mut book.feeds[i], book.pages[p].cursor, same_order)
@@ -289,6 +295,9 @@ priv fn receive_item(mut book: Streams, i: u64, frame: raktar_wire.Envelope, now
     match result {
         .Ok(signal) => {
             book.feeds[i].delay = STREAM_DELAY_MS
+            if frame.kind != .Update && book.feeds[i].state.phase == .Live && signal is .Changed(.Thread(id)) {
+                record_live_page(mut book, id)
+            }
             signal
         },
         .Err(reason) => {

@@ -1,16 +1,5 @@
 namespace raktar_client
 
-// A page can contain the run even when the first message is on an earlier page.
-pub fn accepted_messages(items: [raktar_messages.ActivityItemRecord], runs: [raktar_messages.RunRecord]) -> Set<str> {
-    let ids = Set.new<str>()
-    for run in runs { let _ = ids.insert(run.user_message_id.clone()) }
-    for item in items {
-        if item.item_type != .Message || item.body.role != .Some(.User) { continue }
-        if item.body.message_id is .Some(id) { let _ = ids.insert(id.clone()) }
-    }
-    ids
-}
-
 priv struct RowKey {
     ordinal: u64
     id: str

@@ -98,6 +98,7 @@ priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: P
     sync_handles(mut link, mark.session, mark.sessions.phase, client.streams.access)
     if link.repaired && !same_rejection(link.profile, client.streams.environment) { link.repaired = false }
     collect_calls(mut link, mut client, mut batch, now)
+    collect_receipts(mut batch, link, mut client.streams)
     let observations = client.streams.take_catalog_observations()
     // Even a refused route change needs a reply with the current view. Keep the prior stamp for work timing.
     let forced = std.mem.replace(mut link.force_snapshot, false)

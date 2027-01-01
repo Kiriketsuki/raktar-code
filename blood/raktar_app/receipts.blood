@@ -1,0 +1,31 @@
+namespace raktar_app
+
+priv struct ReceiptBatch {
+    environment: str,
+    local: bool,
+    reads: Vec<raktar_ui_composer.TargetRead>,
+}
+
+// A change of route can release a reader or hide its page while the worker still has a receipt.
+priv fn collect_receipts(mut batch: Batch, link: Link, mut streams: raktar_client.Streams) {
+    let pages = streams.take_message_receipts()
+    if pages.is_empty() { return }
+    let reads: Vec<raktar_ui_composer.TargetRead> = []
+    for page in move pages {
+        let key = observed_key(link.id, page.thread_id)
+        reads.push(.{ key, state: .Present, accepted: move page.accepted })
+    }
+    batch.receipts.push(.{ environment: link.id.clone(), local: link.local, reads })
+}
+
+priv fn confirm_receipts(mut app: Desktop, reads: Vec<raktar_ui_composer.TargetRead>) {
+    let effects = app.editor.confirm_messages(reads)
+    compose(mut app, move effects)
+    // Startup copies have no delivery or notice until the person opens the conversation.
+    if app.unsent.is_empty() { return }
+    let pending = std.mem.take(mut app.unsent)
+    for item in move pending {
+        if reads.any({ read => read.confirms(item) }) { dispatch(mut app, item.remove()) }
+        else { app.unsent.push(move item) }
+    }
+}

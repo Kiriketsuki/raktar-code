@@ -618,16 +618,19 @@ priv fn decode_thread_update(text: str, last_sequence: u64) -> ParsedUpdate fail
     .Chunk { cursor: next_cursor, raw }
 }
 
-priv fn thread_change(mut page: ThreadPage, text: str) -> Applied fails { Failure } {
+priv fn advance_thread(mut page: ThreadPage, text: str) -> (Applied, Option<str>) fails { Failure } {
     let parsed = decode_thread_update(text, page.cursor.sequence)?
+    let receipt: Option<str> = .None
     let (next_cursor, changed) = match move parsed {
-        .Stale => return .Ignored,
+        .Stale => return (.Ignored, .None),
         .Event { cursor, raw } => {
             remember_boundary(mut page)?
             let result = match try raktar_messages.decode_event(raw) {
                 .Ok(event) => {
                     if event.event_sequence != cursor.sequence { fail .InvalidReply }
-                    apply_event(mut page, event)?
+                    let applied = apply_event(mut page, event)?
+                    if applied == .Applied { receipt = accepted_event(event.payload) }
+                    applied
                 },
                 .Err(.InvalidShape) => skip_activity(raw, cursor.sequence, page.projection.thread.thread_id)?,
                 .Err(_) => fail .InvalidReply,
@@ -641,5 +644,10 @@ priv fn thread_change(mut page: ThreadPage, text: str) -> Applied fails { Failur
         },
     }
     if !(changed is .Mismatch | .Refresh) { page.cursor = next_cursor }
+    (changed, move receipt)
+}
+
+priv fn thread_change(mut page: ThreadPage, text: str) -> Applied fails { Failure } {
+    let (changed, _) = advance_thread(mut page, text)?
     changed
 }

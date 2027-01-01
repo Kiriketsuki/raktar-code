@@ -24,12 +24,37 @@ priv fn focus_owner(app: Desktop) -> raktar_ui_composer.Owner {
     .Button
 }
 
+priv fn can_add_project(app: Desktop) -> bool {
+    if app.multiple_projects { return true }
+    for catalog in app.page.catalogs {
+        if catalog.projects.any({ project => project.deleted_at.is_none() }) { return false }
+    }
+    true
+}
+
+// Derive the busy state from outstanding calls so a profile refresh cannot clear it.
+priv fn pending_checks(app: Desktop, mut src: raktar_ui_composer.ComposerSource) {
+    for job in app.pending {
+        let .Dispatch(cmd) = job.intent else { continue }
+        let .RequestProviderCheck { provider_id } = cmd.body else { continue }
+        for profile in mut src.profiles {
+            if profile.environment_id != job.environment { continue }
+            for agent in mut profile.agents {
+                if provider_id is .Some(id) && id != agent.record.provider_id { continue }
+                agent.checking = true
+            }
+        }
+    }
+}
+
 priv fn composer_source(app: Desktop) -> raktar_ui_composer.ComposerSource {
     let src = raktar_ui_composer.ComposerSource {
+        can_add_project: can_add_project(app),
         catalogs: app.page.catalogs.clone(), profiles: app.profiles.clone(), now: app.now,
         shortcut: app.settings.preferences.shortcut, owner: focus_owner(app),
         selection: !app.editor.area.selected().is_empty(),
     }
+    pending_checks(app, mut src)
     banner_timing(app, mut src)
     let .Some(thread) = app.thread else { return src }
     let data = thread.timeline

@@ -24,10 +24,16 @@ priv fn append_unfocused(mut scene: ui.Scene<Message>, mut app: Desktop, text: s
 }
 
 // Window.event_input maps text to character keys. The multiline editor expects text events.
-priv fn type_character(mut scene: ui.Scene<Message>, mut app: Desktop, key: ui.KeyIn, mods: ui.Mods) -> bool {
-    if !app.active || app.composing || mods.cmd || mods.ctrl || mods.opt { return false }
+priv fn type_character(mut scene: ui.Scene<Message>, mut app: Desktop, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> bool {
+    if !app.active || app.composing || app.editor.area.composing() || mods.cmd || mods.ctrl || mods.opt { return false }
     let free = can_append(app)
     if !free && focus_owner(app) != .Composer { return false }
+    if !(key is .Char { .. } | .Space) { return false }
+    if app.side.shortcut(app.width, key, mods) is .Some(event) {
+        if !repeat { ui.dispatch_with(mut scene, mut app, .Sidebar(event.clone()), draw, update) }
+        return true
+    }
+    if current_screen(app) is .Thread && app.files.has_shortcut(key, mods) { return false }
     let text = match key {
         .Char { ch } => std.text.from_scalar(ch),
         .Space if free => " ",
@@ -91,7 +97,7 @@ priv fn route_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.In
             paste_input(mut scene, mut app, input, mods, native_paste)
             return
         }
-        if type_character(mut scene, mut app, key, mods) { return }
+        if type_character(mut scene, mut app, key, mods, repeat) { return }
     }
     if input is .Commit { text, .. } {
         if can_append(app) && append_unfocused(mut scene, mut app, text, ui.Mods {}, false) { return }

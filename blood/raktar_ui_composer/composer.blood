@@ -39,6 +39,7 @@ priv fn full_snapshot(observation: CatalogObservation, id: str) -> bool {
 }
 
 pub struct ComposerSource {
+    pub can_add_project: bool = true,
     pub catalogs: Vec<raktar_view.Catalog> = [],
     pub profiles: Vec<Profile> = [],
     pub runs: Vec<raktar_view.RunKey> = [],

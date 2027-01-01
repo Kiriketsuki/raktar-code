@@ -34,7 +34,9 @@ priv fn update(mut app: Desktop, move msg: Message, move cmds: ui.Cmds<Message>)
         },
         .Caption(action) => app.action = action,
         .Environments => open_settings(mut app, .Environments, .None),
-        .AddProject => app.page.open_project(mut cmds, landing_root(), app.focus),
+        .AddProject => {
+            if can_add_project(app) { app.page.open_project(mut cmds, landing_root(), app.focus) }
+        },
     }
     reconcile(mut app)
     move cmds
@@ -129,8 +131,14 @@ priv fn prepare_access(mut app: Desktop) -> bool needs { raktar_ui_access.Crypto
 }
 
 priv fn timeline_event(mut app: Desktop, move event: raktar_ui_timeline.TimelineEvent) {
-    let .Some(source) = app.thread else { return }
-    let .Some(intent) = app.timeline.handle(source, move event) else { return }
+    let action = if current_screen(app) is .Draft {
+        let .Some(source) = draft_source(app) else { return }
+        app.timeline.handle(source, move event)
+    } else {
+        let .Some(source) = app.thread else { return }
+        app.timeline.handle(source, move event)
+    }
+    let .Some(intent) = action else { return }
     if intent is .Dispatch(cmd) && cmd.body is .RenameThread { .. } {
         dispatch(mut app, intent, .Rename(app.timeline.rename_ticket))
     } else { dispatch(mut app, intent) }

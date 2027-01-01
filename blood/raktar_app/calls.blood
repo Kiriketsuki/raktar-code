@@ -146,7 +146,9 @@ priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut 
         let result: Answer = match move outcome {
             .Done(output) => visible_answer(move output, request.emergency),
             .Failed(error) => {
-                if request.reset && error.settings_repaired() {
+                if error.project_message is .Some(message) {
+                    .Failed(message.clone())
+                } else if request.reset && error.settings_repaired() {
                     link.repaired = true
                     .NoLongerRejected
                 } else if request.settings_save && error.settings_rejected() {

@@ -38,18 +38,20 @@ priv fn draft_history(app: Desktop) -> ui.Id {
     editor_root(app).child("body").child("history").child("timeline")
 }
 
-priv fn draft_row(mut app: Desktop) {
-    let .Some(early) = app.editor.early() else {
-        if app.timeline.key.is_some() { app.timeline.leave() }
-        return
-    }
+priv fn draft_source(app: Desktop) -> Option<raktar_ui_timeline.TimelineSource> {
+    let early = app.editor.early()?
     let data = raktar_view.TimelineInput { key: early.key.clone(), now: app.now }
     add_early(app, mut data)
     let machine = app.editor.face.machine.clone()
     machine.scopes = .Some([])
-    app.timeline.refresh(.{
+    .Some(.{
         timeline: data, machine, title: raktar_view.first_title(early.text), clock: timeline_clock(app),
     })
+}
+
+priv fn draft_row(mut app: Desktop) {
+    if draft_source(app) is .Some(source) { app.timeline.refresh(source) }
+    else if app.timeline.key.is_some() { app.timeline.leave() }
 }
 
 priv fn add_early(app: Desktop, mut data: raktar_view.TimelineInput) {

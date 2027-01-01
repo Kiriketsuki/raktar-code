@@ -5,6 +5,7 @@ priv const SEND_RETRIES: u64 = 2
 priv const UNTIL_DISCONNECT: u64 = 0
 priv const MAX_FILE_PATH: u64 = 4096
 priv const SEND_NAME: str = "send-message"
+priv const PROJECT_NAME: str = "create-project"
 priv const CREATE_NAME: str = "create-thread"
 priv const CHECK_NAME: str = "check-request"
 priv const REMOVE_QUEUED_NAME: str = "remove-queued-message"
@@ -30,7 +31,7 @@ priv fn repeat_send(request: Request, reason: Failure, retries: u64) -> bool {
 
 priv fn command_name(body: raktar_messages.CommandBody) -> str fails { Failure } {
     match body {
-        .CreateProject { .. } => "create-project",
+        .CreateProject { .. } => PROJECT_NAME,
         .CreateThread { .. } => CREATE_NAME,
         .SendMessage { .. } => SEND_NAME,
         .StopThread { .. } => "stop-thread",

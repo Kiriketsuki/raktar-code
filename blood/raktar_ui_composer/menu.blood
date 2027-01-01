@@ -41,7 +41,9 @@ priv fn project_rows(state: Composer, src: ComposerSource) -> Vec<Entry> {
             label: row.title.clone(), control: .Project(row.key.clone()), selected: row.key == current, mark,
         })
     }
-    if picker.show_add() { rows.push(Entry { label: "Add project", control: .AddProject }) }
+    if src.can_add_project && picker.show_add() {
+        rows.push(Entry { label: "Add project", control: .AddProject })
+    }
     rows
 }
 
@@ -188,6 +190,7 @@ priv fn set_mode(mut state: Composer, mode: Mode) -> Vec<ComposerEffect> {
 }
 
 priv fn add_step(state: Composer, src: ComposerSource) -> Vec<ComposerEffect> {
+    if !src.can_add_project { return [] }
     let machines: Vec<raktar_view.Environment> = []
     for item in src.catalogs {
         if !state.withdrawn.contains(item.environment.environment_id) { machines.push(item.environment.clone()) }

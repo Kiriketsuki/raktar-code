@@ -144,7 +144,7 @@ priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp, ms: 
 }
 
 priv fn connection_failure(reason: raktar_client.Failure, remaining: u64, wall: i64) -> raktar_view.ConnectionFailure {
-    let result = raktar_view.ConnectionFailure { reason: failure_reason(reason) }
+    let result = raktar_view.ConnectionFailure { reason: failure_reason(reason), app_version: .Some(APP_VERSION) }
     if remaining > 0 { result.retry_at = .Some(wall.saturating_add(remaining.to_i64())) }
     result
 }

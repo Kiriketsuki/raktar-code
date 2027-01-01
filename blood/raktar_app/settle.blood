@@ -103,6 +103,10 @@ priv fn next_input(scene: ui.Scene<Message>, mut app: Desktop) -> Option<ui.Inpu
     if current_screen(app) is .Thread {
         if thread_input(scene, mut app) is .Some(input) { return .Some(input) }
         if app.panel_overlay || !app.deferred.is_empty() { return .None }
+    } else if current_screen(app) is .Draft && app.editor.menu.kind == .Closed && app.editor.early().is_some() {
+        let root = draft_history(app)
+        if timeline_input(scene, mut app, root) is .Some(input) { return .Some(input) }
+        if !app.deferred.is_empty() { return .None }
     }
     if current_screen(app) is .Thread | .Draft {
         let editor = editor_root(app)
@@ -118,7 +122,12 @@ priv fn thread_input(scene: ui.Scene<Message>, mut app: Desktop) -> Option<ui.In
     let areas = operation_areas(app)
     if app.operations.next_input(scene, areas) is .Some(input) { return .Some(input) }
     if app.approvals.next_input(scene, requests_root(), composer) is .Some(input) { return .Some(input) }
-    if app.timeline.next_step(scene, timeline_root(), composer) is .Some(step) {
+    timeline_input(scene, mut app, timeline_root())
+}
+
+priv fn timeline_input(scene: ui.Scene<Message>, mut app: Desktop, root: ui.Id) -> Option<ui.Input> {
+    let composer = editor_id(app)
+    if app.timeline.next_step(scene, root, composer) is .Some(step) {
         match move step {
             .Input(input) => return .Some(move input),
             .Event(event) => app.deferred.push(.Timeline(move event)),

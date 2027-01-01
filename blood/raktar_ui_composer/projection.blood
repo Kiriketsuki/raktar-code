@@ -136,7 +136,7 @@ priv fn draft_face(state: Composer, src: ComposerSource, item: raktar_view.Draft
         title: DRAFT_TITLE, project: .Some(item.project.clone()), selected: draft_mode(item),
         position: if item.phase is .Saved { .Draft } else { .Promoting },
         machine: machine.clone(), chooser: draft_chooser(src, item),
-        heading: if available { "Choose project" } else { "Add project" },
+        heading: if available || !src.can_add_project { "Choose project" } else { "Add project" },
         has_projects: available, blocked: item.phase != .Saved,
     }
     for entry in entries {

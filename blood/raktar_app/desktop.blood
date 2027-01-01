@@ -65,6 +65,7 @@ priv struct Desktop {
     side_popup: bool = false,
     device_ready: bool = false,
     entries_ready: bool = false,
+    multiple_projects: bool = false,
     unsent: Vec<raktar_view.PendingText> = [],
     recovery: Option<RecoveryRead> = .None,
     loaded_drafts: Vec<DraftOwner> = [],
@@ -125,6 +126,7 @@ priv fn new_desktop(seed: str, now: i64, remotes: bool = false) -> Desktop {
     let page = raktar_ui_welcome.Landing.new(.{ now }, [], 0)
     page.remember = true
     let app = Desktop {
+        multiple_projects: remotes,
         seed: seed.clone(), now, home_since: now, settings, page, editor: raktar_ui_composer.Composer.new(),
         access_data: raktar_ui_access.AccessSource { page: .Basic, local, now },
     }

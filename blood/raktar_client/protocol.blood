@@ -70,6 +70,7 @@ pub struct Refusal {
     pub tag: Option<raktar_wire.ErrorTag> = .None
     pub details: raktar_wire.ErrorDetails = raktar_wire.ErrorDetails {}
     pub resolved_path: Option<str> = .None
+    pub project_message: Option<str> = .None
     priv renew: bool = false
 }
 
@@ -125,6 +126,38 @@ priv fn public_details(details: raktar_wire.ErrorDetails) -> raktar_wire.ErrorDe
     raktar_wire.ErrorDetails { reason: .None, ..details.clone() }
 }
 
+// Several folder errors share a reason code. Return only the matching public wording.
+priv fn project_message(error: raktar_wire.ErrorPayload) -> Option<str> {
+    let reason = error.details.reason ?? ""
+    if error.tag == .Conflict && reason == "invalid-request" {
+        let duplicate = "An active project already uses this folder."
+        return if error.message == duplicate { .Some(duplicate) } else { .None }
+    }
+    if error.tag != .InvalidRequest { return .None }
+    let messages: Vec<str> = match reason {
+        "folder-not-allowed" => ["The folder is outside the allowed workspace folders."],
+        "file-access-failed" => [
+            "The server could not create the project folder.",
+            "The server could not check the project folder.",
+        ],
+        "invalid-request" => [
+            "Check the project title and folder path.",
+            "This environment cannot use a Windows path.",
+            "The last folder name ends in white space.",
+            "Open a project before you use a relative path.",
+            "Use a WSL environment to open this folder.",
+            "The project folder does not exist.",
+            "The path does not name a folder.",
+            "Choose a worktree folder instead of its Git metadata folder.",
+        ],
+        _ => return .None,
+    }
+    for message in messages {
+        if error.message == message { return .Some(message.clone()) }
+    }
+    .None
+}
+
 priv fn refusal(error: raktar_wire.ErrorPayload, status: u16) -> Refusal {
     let reason = wire_reason(error)
     let renew = error.tag is .Unauthenticated && reason != .Revoked && !refuses_proof(error.details.reason ?? "")
@@ -156,6 +189,9 @@ priv fn read_reply(request: Request, status: u16, bytes: [u8], local: bool = fal
         let .Ok(error) = try raktar_wire.ErrorPayload.decode(frame.payload) else { fail malformed(status) }
         if error.tag.http_status() != status.to_u64() { fail malformed(status) }
         let result = refusal(error, status)
+        if request.route == .Commands && request.name == PROJECT_NAME {
+            result.project_message = project_message(error)
+        }
         if local && request.route == .FileContentRead &&
             result.details.reason == .Some("path-resolves-outside-folder") {
             let .Ok(detail) = try record<LocalDetails>(frame.payload) else { fail malformed(status) }

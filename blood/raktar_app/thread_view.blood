@@ -1,8 +1,12 @@
 namespace raktar_app
 
-priv fn conversation_space(app: Desktop, width: f32, height: f32, thread: bool) -> raktar_ui_composer.Space {
+priv fn inline_width(app: Desktop, width: f32) -> u64 {
     let sidebar = app.side.frame.layout(width.to_u64(), app.side.available)
-    let left = if sidebar is .Inline { open: true, width: w } { w } else { 0u64 }
+    if sidebar is .Inline { open: true, width: w } { w } else { 0u64 }
+}
+
+priv fn conversation_space(app: Desktop, width: f32, height: f32, thread: bool) -> raktar_ui_composer.Space {
+    let left = inline_width(app, width)
     let dock = if thread && !app.panel_overlay { app.panel_width } else { 0u64 }
     let top = if app.side.available { BAR_HEIGHT } else { 0.0 }
     let header = if thread { BAR_HEIGHT } else { 0.0 }
@@ -15,7 +19,8 @@ priv fn conversation_space(app: Desktop, width: f32, height: f32, thread: bool) 
 priv fn conversation(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette) {
     let space = conversation_space(app, v.width(), v.height(), true)
     let width = raktar_view.timeline_layout(space.window_width, space.width).width.to_f32()
-    raktar_ui_files.work_panel(mut v, "files", app.files, .{ top_bar: 0.0 }, p, files_message, |mut v| {
+    let frame = raktar_ui_files.PanelFrame { top_bar: 0.0, parent_inset: inline_width(app, v.width()).to_f32() }
+    raktar_ui_files.work_panel(mut v, "files", app.files, frame, p, files_message, |mut v| {
         raktar_ui_operations.status_header(mut v, "status", app.operations, width, p)
     }, |mut v| {
         if app.operations.edit.is_some() {

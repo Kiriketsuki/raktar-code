@@ -14,9 +14,9 @@ priv fn editor_root(app: Desktop) -> ui.Id {
 priv fn editor_id(app: Desktop) -> ui.Id { raktar_ui_composer.composer_field(editor_root(app)) }
 priv fn history_root() -> ui.Id { chat_root().child("composer").child("body").child("history") }
 priv fn timeline_root() -> ui.Id { history_root().child("timeline") }
-priv fn timeline_history() -> ui.Id { timeline_root().child("surface").child("history") }
+priv fn timeline_history(timeline: ui.Id) -> ui.Id { timeline.child("surface").child("history") }
 priv fn requests_root() -> ui.Id {
-    timeline_history().child("viewport").child("content").child("margin").child("column")
+    timeline_history(timeline_root()).child("viewport").child("content").child("margin").child("column")
 }
 priv fn operation_areas(app: Desktop) -> raktar_ui_operations.OperationAreas {
     raktar_ui_operations.OperationAreas {

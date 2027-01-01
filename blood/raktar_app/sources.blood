@@ -127,8 +127,8 @@ priv fn bindings(app: Desktop) -> Bindings {
         match action {
             "sidebar_show_hide" => bindings.side.toggle.push(rule.chord.clone()),
             "new_thread" => bindings.side.create.push(rule.chord.clone()),
-            "close_panel_tab" => bindings.files.close = rule.chord.clone(),
-            "work_panel_show_hide" => bindings.files.toggle = rule.chord.clone(),
+            "close_panel_tab" => bindings.files.add_close(rule.chord),
+            "work_panel_show_hide" => bindings.files.add_toggle(rule.chord),
             "stop_work" => bindings.stop.push(rule.chord.clone()),
             _ => (),
         }

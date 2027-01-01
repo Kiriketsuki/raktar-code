@@ -57,6 +57,16 @@ priv fn open_settings(mut app: Desktop, page: raktar_view.SettingsPage, target: 
     refresh_access(mut app)
 }
 
+// Home and New thread can point at a blank draft. Let the composer apply the current model in both cases.
+priv fn draft_action(drafts: Vec<raktar_view.Draft>, intent: raktar_view.ViewIntent) -> raktar_view.ViewIntent {
+    if intent is .Navigate { route: .Draft(id), change } {
+        for draft in drafts {
+            if draft.draft_id == id { return .NewDraft { project: draft.project.clone(), change } }
+        }
+    }
+    intent.clone()
+}
+
 priv fn try_draft(mut app: Desktop) {
     let .Some(want) = app.waiting_draft.clone() else { return }
     if app.page.history.visit() != want.visit {

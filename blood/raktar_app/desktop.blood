@@ -241,7 +241,8 @@ priv fn reconcile(mut app: Desktop) {
     app.page.refresh_home(app.now.saturating_sub(app.home_since))
     try_draft(mut app)
     if app.started && app.entries_ready && app.page.next_intent() is .Some(intent) {
-        dispatch(mut app, intent)
+        let action = draft_action(app.page.drafts, intent)
+        dispatch(mut app, action)
     }
     app.page.project.current = current_folder(app)
     refresh_folder(mut app)

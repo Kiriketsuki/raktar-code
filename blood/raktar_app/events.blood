@@ -42,13 +42,9 @@ priv fn update(mut app: Desktop, move msg: Message, move cmds: ui.Cmds<Message>)
 
 priv fn sidebar_intent(mut app: Desktop, source: raktar_ui_sidebar.SidebarSource,
     intent: raktar_view.ViewIntent, create: bool) {
-    // Only New thread asks the composer to inherit a model when the sidebar finds a blank draft.
-    if create && intent is .Navigate { route: .Draft(id), change } {
-        for draft in source.drafts {
-            if draft.draft_id != id { continue }
-            dispatch(mut app, .NewDraft { project: draft.project.clone(), change })
-            return
-        }
+    if create {
+        dispatch(mut app, draft_action(source.drafts, intent))
+        return
     }
     if intent is .Persist(change) { apply_book(mut app, change) }
     if intent is .Dispatch(cmd) {

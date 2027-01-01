@@ -19,8 +19,8 @@ priv fn model_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: Edi
     let draft = new_from_header(mut scene, mut desk.app)?
     assert shows_model(desk.app, "small")
     pick_control(mut scene, mut desk.app, .Model("large"))
-    pick_control(mut scene, mut desk.app, .Mode(.AskFirst))
-    assert shows_model(desk.app, "large") && desk.app.editor.face.mode == .AskFirst
+    pick_control(mut scene, mut desk.app, .Mode(.AcceptEdits))
+    assert shows_model(desk.app, "large") && desk.app.editor.face.mode == .AcceptEdits
     assert new_from_header(mut scene, mut desk.app)? == draft && shows_model(desk.app, "large")
     let text = "Check the first message"
     if mode == .KeepText { type_message(mut scene, mut desk.app, text) }
@@ -40,14 +40,14 @@ priv fn model_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: Edi
     }
     let model = if mode == .KeepText { "large" } else { "small" }
     let displayed = shows_model(desk.app, model)
-    assert desk.app.editor.face.mode == .AskFirst
+    assert desk.app.editor.face.mode == .AcceptEdits
     press_enter(mut scene, mut desk.app)
     assert wait_live(mut desk, |a| received_text(a, text))
     let .Some(created) = selected_thread(desk.app) else { fail .InvalidReply }
     let id = created.thread_id.clone()
     assert id != "early" && wait_live(mut desk, |a| a.page.catalogs[0].threads.any({ row => row.record.thread_id == id }))
     assert desk.app.page.catalogs[0].threads.any({ row =>
-        row.record.thread_id == id && row.record.model == model && row.record.permission_mode == .AskFirst
+        row.record.thread_id == id && row.record.model == model && row.record.permission_mode == .AcceptEdits
     })
     assert displayed && shows_model(desk.app, model) && received_count(desk.app, text) == 1
 }

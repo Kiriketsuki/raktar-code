@@ -113,6 +113,18 @@ priv fn delivery_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: 
     send_live(mut desk, .{ environment_id: env, body: .EmergencyStop { thread_id: "early", run_id: .None } })
     assert joined == steer && queued != steer
     assert chosen
+    send_after_switch(mut desk, mut scene)
+}
+
+priv fn send_after_switch(mut desk: LiveDesk, mut scene: ui.Scene<Message>) needs { ActionHost } {
+    paint(mut scene, mut desk.app)
+    assert scene.focused() == editor_id(desk.app)
+    press_enter(mut scene, mut desk.app)
+    assert wait_live(mut desk, |a| thread_ready(a, "later") && running_id(a).is_some() &&
+        received_text(a, "Keep this here"))
+    assert received_count(desk.app, "Keep this here") == 1 && !received_text(desk.app, "Guide the work")
+    let env = desk.app.access_data.local.environment_id.clone()
+    send_live(mut desk, .{ environment_id: env, body: .EmergencyStop { thread_id: "later", run_id: .None } })
 }
 
 @timeout(secs: 100)

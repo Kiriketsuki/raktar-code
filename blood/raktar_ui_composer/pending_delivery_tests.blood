@@ -13,7 +13,8 @@ priv fn check_pending_choice(permission: bool, steering: bool) fails { std.json.
         let _ = state.replace_text(src, "Other thread")
     } else {
         src.runs = [run()]
-        state.refresh(src, .Thread(thread()))
+        // The timeline changed. A new catalog row with the old mode would report a permission conflict.
+        state.refresh(src, .None)
     }
     let result = state.reply(src, ticket, if permission { .Accepted } else { .Saved })
     assert result[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "local" &&

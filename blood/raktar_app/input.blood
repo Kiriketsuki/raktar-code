@@ -49,8 +49,9 @@ priv fn route_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.In
         let _ = append_unfocused(mut scene, mut app, text, mods, true)
         return
     }
-    if input is .Commit { text, .. } && can_append(app) &&
-        append_unfocused(mut scene, mut app, text, ui.Mods {}, false) { return }
+    if input is .Commit { text, .. } {
+        if can_append(app) && append_unfocused(mut scene, mut app, text, ui.Mods {}, false) { return }
+    }
     scene.input_with(mut app, input, draw, update)
     // A pointer press on the wheel handler is a background click. Tab can still focus the scroll area.
     if input is .Down { .. } && scene.focused() == timeline_history() {

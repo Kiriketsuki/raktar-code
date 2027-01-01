@@ -20,6 +20,7 @@ priv struct Delivery {
     priv first: Option<raktar_view.Promotion> = .None,
     priv mode: Mode,
     priv server_mode: Option<Mode> = .None,
+    priv steer_visit: Option<u64> = .None,
     priv permission_id: str = "",
     priv command: Option<raktar_view.ServerCommand> = .None,
     priv phase: Phase,
@@ -115,6 +116,7 @@ priv fn start_message(mut state: Composer, key: raktar_view.ThreadKey, ids: rakt
     state.deliveries.push(Delivery {
         ticket, pending: move pending, command_id: ids.command_id.clone(), mode: state.face.selected,
         phase: .Approvals, permission_id: permission_id.clone(), server_mode: state.face.server_mode,
+        steer_visit: if state.face.action == .Steer { .Some(state.visit) } else { .None },
     })
     [.Approvals { ticket, thread: key.clone(), text }]
 }
@@ -191,8 +193,10 @@ priv fn pending_command(state: Composer, src: ComposerSource, item: Delivery,
     let pick = raktar_view.ModelChoice { provider_id: row.record.provider_id.clone(), model_id: row.record.model.clone() }
     let chooser = raktar_view.choose_model(providers_for(src, key.environment_id), .Some(pick), .Started)
     let .Active(model) = chooser else { return .None }
+    // Only the original visit can show that a run ended. A different timeline has no evidence about it.
+    let working = item.steer_visit is .Some(visit) && (visit != state.visit || run_for(src, key).is_some())
     let input = raktar_view.ComposerInput {
-        machine, working: run_for(src, key) is .Some(_), provider_available: model.provider.status != .Disabled,
+        machine, working, provider_available: model.provider.status != .Disabled,
     }
     let message = raktar_view.ThreadMessage {
         key: key.clone(), message_id: item.pending.message_id.clone(), text: item.pending.text.clone(),

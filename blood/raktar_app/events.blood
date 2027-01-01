@@ -19,8 +19,9 @@ priv fn update(mut app: Desktop, move msg: Message, move cmds: ui.Cmds<Message>)
         },
         .Sidebar(event) => {
             let source = sidebar_source(app)
+            let create = event is .NewThread
             let intents = app.side.handle(source, side_root(), mut cmds, move event, side_message)
-            for intent in intents { sidebar_intent(mut app, source, intent) }
+            for intent in intents { sidebar_intent(mut app, source, intent, create) }
         },
         .Settings(event) => settings_event(mut app, move event),
         .Access(event) => app.access_tasks.push(.Event(move event)),
@@ -39,7 +40,16 @@ priv fn update(mut app: Desktop, move msg: Message, move cmds: ui.Cmds<Message>)
     move cmds
 }
 
-priv fn sidebar_intent(mut app: Desktop, source: raktar_ui_sidebar.SidebarSource, intent: raktar_view.ViewIntent) {
+priv fn sidebar_intent(mut app: Desktop, source: raktar_ui_sidebar.SidebarSource,
+    intent: raktar_view.ViewIntent, create: bool) {
+    // Only New thread asks the composer to inherit a model when the sidebar finds a blank draft.
+    if create && intent is .Navigate { route: .Draft(id), change } {
+        for draft in source.drafts {
+            if draft.draft_id != id { continue }
+            dispatch(mut app, .NewDraft { project: draft.project.clone(), change })
+            return
+        }
+    }
     if intent is .Persist(change) { apply_book(mut app, change) }
     if intent is .Dispatch(cmd) {
         if cmd.body is .RenameThread { .. } {

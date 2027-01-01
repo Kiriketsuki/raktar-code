@@ -1,6 +1,28 @@
 namespace raktar_app
 
-priv fn route_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.Input, repeat: bool) {
+priv fn can_append(app: Desktop) -> bool {
+    app.active && !app.composing && !app.editor.area.composing() && !app.editor.area.read_only &&
+        !app.panel_overlay && app.operations.edit.is_none() && focus_owner(app) == .None &&
+        current_screen(app) is .Thread | .Draft && !app.editor.face.no_connection && !app.editor.face.deleted
+}
+
+priv fn paste_requested(app: Desktop, input: ui.Input, repeat: bool) -> bool {
+    !repeat && input is .Key { key, mods } && ui.edit_key(key, mods) is .Paste && can_append(app)
+}
+
+priv fn append_unfocused(mut scene: ui.Scene<Message>, mut app: Desktop, text: str, mods: ui.Mods,
+    paste: bool) -> bool {
+    let source = composer_source(app)
+    let effects = app.editor.unfocused(source, text, mods, paste)
+    if effects.is_empty() { return false }
+    compose(mut app, move effects)
+    reconcile(mut app)
+    scene.invalidate()
+    true
+}
+
+priv fn route_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.Input, repeat: bool,
+    native_paste: Option<str> = .None) {
     match input {
         .Move { x, y } | .Down { x, y } | .Up { x, y } => app.pointer = .Some((x, y)),
         .Cancel => app.pointer = .None,
@@ -22,17 +44,18 @@ priv fn route_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.In
         return
     }
     if input is .Key { key, mods } && intercept_key(mut scene, mut app, key, mods, repeat) { return }
-    if input is .Commit { text, .. } && focus_owner(app) == .None && app.operations.edit.is_none() {
-        let source = composer_source(app)
-        let effects = app.editor.unfocused(source, text, ui.Mods {}, false)
-        if !effects.is_empty() {
-            compose(mut app, move effects)
-            reconcile(mut app)
-            scene.invalidate()
-            return
-        }
+    if input is .Key { mods, .. } && paste_requested(app, input, repeat) {
+        let text = native_paste ?? scene.clipboard.clone()
+        let _ = append_unfocused(mut scene, mut app, text, mods, true)
+        return
     }
+    if input is .Commit { text, .. } && can_append(app) &&
+        append_unfocused(mut scene, mut app, text, ui.Mods {}, false) { return }
     scene.input_with(mut app, input, draw, update)
+    // A pointer press on the wheel handler is a background click. Tab can still focus the scroll area.
+    if input is .Down { .. } && scene.focused() == timeline_history() {
+        scene.input_with(mut app, .Focus { id: ui.Id.none() }, draw, update)
+    }
     if input is .Preedit { .. } | .Commit { .. } {
         reconcile(mut app)
         scene.invalidate()

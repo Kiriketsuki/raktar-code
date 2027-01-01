@@ -6,8 +6,8 @@ priv bundle WorkerHost = {
 }
 
 priv fn run_bridge(move task: Background) -> bool
-    needs { WorkerHost, raktar_device.WorkerStorage, raktar_shell.PreferenceHost, std.sys.Env } {
-    provide { raktar_device.SecureBackend.Worker } {
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_shell.PreferenceHost } {
+    provide { raktar_device.SecureBackend.Worker, std.sys.SystemEnv } {
         let ok = drive_clients(mut task)
         release_background(move task) && ok
     }

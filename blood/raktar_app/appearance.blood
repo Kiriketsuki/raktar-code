@@ -50,13 +50,16 @@ priv fn accept_appearance(mut app: Desktop, reply: AppearanceReply) -> bool {
 }
 
 priv fn read_appearance(move ticket: u64) -> AppearanceReply
-    needs { raktar_shell.PreferenceHost, std.sys.Env, std.sys.Process } {
-    AppearanceReply { ticket, dark: .Some(raktar_shell.system_dark()) }
+    needs { raktar_shell.PreferenceHost, std.sys.Process } {
+    // Each worker owns its environment service.
+    provide { std.sys.SystemEnv } {
+        AppearanceReply { ticket, dark: .Some(raktar_shell.system_dark()) }
+    }
 }
 
 // One lookup can span many pulses. Keep client traffic and device writes moving while it runs.
 priv fn poll_appearance(mut reads: Vec<std.sys.Thread<AppearanceReply>>, wanted: Option<u64>, mut batch: Batch)
-    needs { std.sys.Threads, raktar_shell.PreferenceHost, std.sys.Env, std.sys.Process } {
+    needs { std.sys.Threads, raktar_shell.PreferenceHost, std.sys.Process } {
     if !reads.is_empty() {
         if !reads[0].is_finished() { return }
         let .Ok(worker) = try reads.pop() else { return }

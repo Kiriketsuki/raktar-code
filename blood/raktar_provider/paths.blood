@@ -8,6 +8,7 @@ priv struct Paths {
     checked: Vec<str> = [],
     count: u64 = 0,
     unknown: bool = false,
+    approval_only: Vec<raktar_provider_acp.SkippedPath> = [],
 }
 
 priv fn paths_add(mut paths: Paths, name: str, changed: bool) {
@@ -42,13 +43,34 @@ priv fn Paths.inspect(mut paths: Paths, node: std.json.DocNode, top: bool) {
     }
 }
 
+// Earlier updates, duplicate paths and the file limit can change where a skipped name belongs.
+priv fn keep_skipped(mut paths: Paths, skipped: [raktar_provider_acp.SkippedPath], start: u64, mut next: u64) {
+    while next < skipped.len() && skipped[next].after == paths.count - start {
+        paths.approval_only.push(raktar_provider_acp.SkippedPath {
+            after: paths.changed.len(), name: skipped[next].name.clone(),
+        })
+        next += 1
+    }
+}
+
 priv fn paths_include(mut paths: Paths, call: raktar_provider_acp.ToolCall) {
     if call.paths_unknown { paths.unknown = true }
+    let start = paths.count
+    let next: u64 = 0
+    keep_skipped(mut paths, call.skipped_paths, start, mut next)
     if call.locations is .Some(locations) {
-        for location in locations { paths_add(mut paths, location.path, true) }
+        for location in locations {
+            paths_add(mut paths, location.path, true)
+            keep_skipped(mut paths, call.skipped_paths, start, mut next)
+        }
     }
     if call.content is .Some(entries) {
-        for entry in entries { if entry is .Diff { path, .. } { paths_add(mut paths, path, true) } }
+        for entry in entries {
+            if entry is .Diff { path, .. } {
+                paths_add(mut paths, path, true)
+                keep_skipped(mut paths, call.skipped_paths, start, mut next)
+            }
+        }
     }
     if call.raw_input is .Some(input) {
         let .Ok(doc) = try std.json.Doc.parse(input) else {

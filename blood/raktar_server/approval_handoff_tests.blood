@@ -5,6 +5,7 @@ priv struct Choice {
     request_id: str,
     before: ApprovalSnapshot,
     agent: u64 = 0,
+    returned_at: u64 = 0,
 }
 
 priv fn prepare_handoff(mut service: Service, c: ApprovalCase) -> str
@@ -86,7 +87,7 @@ priv fn submit_choice(move chooser: Chooser) -> Option<Choice>
         let check: Option<()> = try start_slow_check(input, token)
         if check.is_none() { return .None }
         if (try post(input.port, "/v1/commands", payload, token)) is .Ok(response) && response.status == 200 { return .None }
-        return .Some(Choice { token, request_id: "", before, agent })
+        return .Some(Choice { token, request_id: "", before, agent, returned_at: raktar_host.now_ns() })
     }
     let check: Option<()> = try start_slow_check(input, token)
     if check.is_none() { return .None }
@@ -233,7 +234,8 @@ priv fn check_choice(choice: Choice, after: ApprovalView, decision: raktar_messa
     assert answered == 1
 }
 
-priv fn record_stall(handoff: std.sync.Shared<std.sync.Mutex<Handoff>>, kind: LockedWrite, elapsed: u64, sample: u64)
+priv fn record_stall(handoff: std.sync.Shared<std.sync.Mutex<Handoff>>, kind: LockedWrite, elapsed: u64, sample: u64,
+    returned_at: u64)
     needs { std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, raktar_wire.ErrorPayload } {
     let state = handoff.with_mutex { value => value.clone() }
     assert state.blocked
@@ -243,8 +245,12 @@ priv fn record_stall(handoff: std.sync.Shared<std.sync.Mutex<Handoff>>, kind: Lo
     let before = state.drain_begin - state.started
     let workers = state.drain_end - state.drain_begin
     let tail = elapsed - (state.drain_end - state.started)
-    let times = "elapsed_ns=$elapsed wait_ns=$before workers_ns=$workers finish_ns=$tail"
+    assert returned_at >= state.started
+    let client = returned_at - state.started
+    let times = "elapsed_ns=$elapsed wait_ns=$before workers_ns=$workers finish_ns=$tail client_ns=$client"
     stop_report("$name-$sample", "$times result=failed agent=gone")?
+    // Starting a fresh HTTP write after the force deadline can use more than the remaining cleanup time.
+    assert returned_at < limits.force.end_ns
 }
 
 priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bool = false, sample: u64 = 0)
@@ -279,7 +285,7 @@ priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bo
         assert elapsed < STOP_LIMIT_NS
         if blocked is .Some(kind) {
             assert outcome is .Err(.Shutdown)
-            record_stall(handoff, kind, elapsed, sample)?
+            record_stall(handoff, kind, elapsed, sample, choice.returned_at)?
         } else {
             let report = outcome?
             assert report.cause == .StopRequest && !report.forced && !report.limits.end.is_expired()

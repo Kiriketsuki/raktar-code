@@ -54,29 +54,11 @@ priv fn Worker.card_item(mut worker: Worker, request: raktar_provider_acp.Permis
     })
 }
 
-// Add these names only after the decision. They cannot supply a file that the app can open.
-priv fn show_skipped_paths(worker: Worker, mut card: Card, skipped: [raktar_provider_acp.SkippedPath]) {
-    if card.kind != .FileChange || skipped.is_empty() { return }
-    let files = std.mem.take(mut card.files)
-    let seen: Set<str> = Set.new()
-    let next: u64 = 0
-    let slots = files.len() + 1
-    for i in 0..slots {
-        while next < skipped.len() && skipped[next].after == i {
-            let name = worker_visible(worker, skipped[next].name)
-            if seen.insert(name.clone()) { card.files.push(name.clone()) }
-            next += 1
-        }
-        if i < files.len() && seen.insert(files[i].clone()) { card.files.push(files[i].clone()) }
-    }
-}
-
 priv fn Worker.card_view(worker: Worker, move card: Card, mut paths: Paths) -> Card {
     card.command = worker_visible(worker, card.command)
     card.title = worker_visible(worker, card.title)
     if card.kind == .FileChange { approval_names(mut card, mut paths) }
     else { for path in mut card.files { path = worker_visible(worker, path) } }
-    show_skipped_paths(worker, mut card, paths.approval_only)
     for path in mut card.checked { path = worker_visible(worker, path) }
     card
 }

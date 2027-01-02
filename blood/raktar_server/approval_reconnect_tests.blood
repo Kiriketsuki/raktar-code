@@ -1,0 +1,183 @@
+namespace raktar_server
+
+priv struct WaitingApproval {
+    turn: raktar_messages.TurnState,
+    request: raktar_messages.RequestRecord,
+    item: raktar_messages.ActivityItemRecord,
+}
+
+priv fn disconnect_at_approval(port: u16, token: str) -> WaitingApproval
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    let _ = watch_approval(mut socket)?
+    prompt(port, token)?
+    let active: Option<raktar_messages.TurnState> = .None
+    let opened: Option<raktar_messages.RequestRecord> = .None
+    for _ in 0..APPROVAL_EVENTS {
+        let event = approval_event(mut socket)?
+        if event is .TurnChanged(turn) {
+            assert active.is_none() && turn.status == .Running && !turn.turn_id.is_empty()
+            active = .Some(turn.clone())
+        }
+        if event is .RequestOpened(request) {
+            assert opened.is_none() && request.thread_id == "thread" && request.kind == .Command
+            assert request.status == .Pending && request.answer_state == .Live
+            assert request.decision.is_none() && request.resolved_at.is_none()
+            opened = .Some(request.clone())
+        }
+        if event is .ActivityItemUpdated(item) && item.item_type == .Request {
+            let .Some(turn) = active else { fail invalid() }
+            let .Some(request) = opened else { fail invalid() }
+            assert request.provider_turn_id == .Some(turn.turn_id.clone())
+            assert item.status == .Waiting && item.body.text == .Some("test")
+            assert item.body.request_id == .Some(request.request_id.clone()) && item.thread_id == request.thread_id
+            assert item.run_id.is_some() && item.attempt_id == .Some(turn.attempt_id.clone())
+            return WaitingApproval { turn: turn.clone(), request: request.clone(), item: item.clone() }
+        }
+    }
+    fail invalid()
+}
+
+priv fn check_reconnect_peer(log: str, answered: bool) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    let trace = std.sys.Fs.read_text(log)?
+    defer std.text.zeroize(mut trace)
+    let prompted = false
+    let selected = false
+    for line in trace.lines() {
+        if line.is_empty() { continue }
+        let frame = std.json.Value.parse(line)?
+        if frame.get_view("method") is .Some(method) {
+            if method.as_str() == .Some("session/prompt") {
+                assert !prompted
+                prompted = true
+            }
+            continue
+        }
+        assert prompted && answered && !selected
+        assert frame.get("id")?.as_str() == .Some("permission-1") && frame.get_view("error").is_none()
+        let outcome = frame.get("result")?.get("outcome")?
+        assert outcome.get("outcome")?.as_str() == .Some("selected")
+        assert outcome.get("optionId")?.as_str() == .Some("allow")
+        selected = true
+    }
+    assert prompted && selected == answered
+}
+
+priv fn approval_snapshot(mut socket: raktar_transport.WebSocketClient, id: str) -> ApprovalProjection
+    needs { ClientHost } fails { http.WsConnError, raktar_wire.ErrorPayload, std.json.Bad } {
+    subscribe(mut socket, "thread", id, APPROVAL_SUB)?
+    let data = receive(mut socket, .Snapshot, "thread", id)?
+    let _ = receive(mut socket, .Marker, "thread", id)?
+    std.json.decode<LargeApprovalSnapshot>(data)?.projection
+}
+
+priv fn check_approval_identity(view_: ApprovalProjection, waiting: WaitingApproval) {
+    assert view_.thread.thread_id == waiting.request.thread_id
+    assert view_.runs.len() == 1 && view_.attempts.len() == 1
+    let run = view_.runs[0]
+    let attempt = view_.attempts[0]
+    assert run.user_message_id == "first" && attempt.run_id == run.run_id
+    assert waiting.item.run_id == .Some(run.run_id.clone()) && run.current_attempt == waiting.item.attempt_id
+    assert attempt.attempt_id == waiting.turn.attempt_id && attempt.provider_conversation_id == waiting.turn.conversation_id
+    assert view_.items.len() >= 2 && view_.items[0].body.message_id == .Some("first")
+    let row = view_.items[1]
+    assert row.item_id == waiting.item.item_id && row.ordinal == waiting.item.ordinal
+    assert row.run_id == waiting.item.run_id && row.attempt_id == waiting.item.attempt_id
+    assert row.item_type == .Request && row.body == waiting.item.body
+}
+
+priv fn check_reconnected(view_: ApprovalProjection, waiting: WaitingApproval) fails { raktar_wire.ErrorPayload } {
+    check_approval_identity(view_, waiting)
+    assert view_.thread.status == .Running
+    let .Some(mark) = view_.thread.pending_request else { fail invalid() }
+    assert mark.request_id == waiting.request.request_id && mark.kind == waiting.request.kind
+    assert mark.created_at == waiting.request.created_at && view_.requests == [waiting.request.clone()]
+    assert view_.runs[0].status == .Running && view_.runs[0].completed_at.is_none()
+    assert view_.attempts[0].status == .Running && view_.attempts[0].completed_at.is_none()
+    assert view_.items.len() == 2 && view_.items[1] == waiting.item
+}
+
+priv fn continued_turn(mut socket: raktar_transport.WebSocketClient, waiting: WaitingApproval)
+    needs { ClientHost } fails { http.WsConnError, raktar_wire.ErrorPayload, std.json.Bad, raktar_messages.CodecError } {
+    let resolved = false
+    let output = false
+    let finished = false
+    for _ in 0..APPROVAL_EVENTS {
+        let raw = receive(mut socket, .Update, "thread", "again")?
+        let event = raktar_messages.decode_event(std.json.decode<TurnUpdate>(raw)?.event)?
+        assert event.stream == waiting.request.thread_id
+        if event.payload is .RequestResolved(request) {
+            assert !resolved && event.command_id == .Some("answer")
+            assert request.request_id == waiting.request.request_id && request.turn_step_id == waiting.request.turn_step_id
+            assert request.status == .Resolved && request.decision == .Some(.Approve) && request.resolved_at.is_some()
+            resolved = true
+        }
+        if event.payload is .ActivityItemUpdated(item) && item.body.role == .Some(.Assistant) {
+            assert resolved && !finished && item.item_type == .Message
+            assert item.run_id == waiting.item.run_id && item.attempt_id == waiting.item.attempt_id
+            assert item.ordinal > waiting.item.ordinal && item.body.text == .Some("allowed")
+            output = true
+        }
+        if event.payload is .TurnChanged(turn) {
+            let expected = waiting.turn.clone()
+            expected.status = .Completed
+            assert output && !finished && turn == expected
+            finished = true
+        }
+        if event.payload is .ThreadStatusChanged(thread) {
+            assert finished && thread.status == .Completed
+            return
+        }
+    }
+    fail invalid()
+}
+
+priv fn check_continued(view_: ApprovalProjection, waiting: WaitingApproval) {
+    check_approval_identity(view_, waiting)
+    assert view_.thread.status == .Completed && view_.thread.pending_request.is_none()
+    assert view_.requests.len() == 1
+    let request = view_.requests[0]
+    assert request.request_id == waiting.request.request_id && request.provider_turn_id == waiting.request.provider_turn_id
+    assert request.status == .Resolved && request.decision == .Some(.Approve) && request.resolved_at.is_some()
+    assert view_.runs[0].status == .Completed && view_.attempts[0].status == .Completed
+    assert view_.items.len() == 3 && view_.items[1].status == .Completed
+    let message = view_.items[2]
+    assert message.item_type == .Message && message.status == .Completed && message.ordinal > waiting.item.ordinal
+    assert message.run_id == waiting.item.run_id && message.attempt_id == waiting.item.attempt_id
+    assert message.body.role == .Some(.Assistant) && message.body.text == .Some("allowed")
+}
+
+@timeout(secs: 120)
+test "server spec12_a19_b35_e10 the same agent continues its turn after the client reconnects and approves" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let log = dir.join("approval.jsonl")?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let token = desktop(port)?
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        register_project(port, token, dir.path())?
+        configure_peer(port, token, peer, ["--scenario", "approval", "--log", log.clone()])?
+        create_dialog(port, token)?
+        let waiting = disconnect_at_approval(port, token)?
+        let page = reply(get(port, "/v1/threads/thread/history", token)?)?
+        let history = std.json.decode<ThreadHistory>(page.payload)?
+        assert history.items.len() == 2 && history.items[1] == waiting.item
+        check_reconnect_peer(log, false)?
+        let socket = open_socket(port, pass_for(port, token)?)?
+        defer socket.abort()
+        check_reconnected(approval_snapshot(mut socket, "again")?, waiting)?
+        check_reconnect_peer(log, false)?
+        approve_on_client(port, token, waiting.request.request_id)?
+        continued_turn(mut socket, waiting)?
+        check_continued(approval_snapshot(mut socket, "done")?, waiting)
+        check_reconnect_peer(log, true)?
+        count_openings(log, 1, 0)?
+        stop_child(mut child, dir.path())?
+    }
+}

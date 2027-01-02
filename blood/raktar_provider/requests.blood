@@ -35,6 +35,7 @@ priv fn Worker.card_item(mut worker: Worker, request: raktar_provider_acp.Permis
     let body = raktar_messages.ActivityBody {
         label: "Approval", maker: .Agent, text: .Some(card.prompt()), request_id: .Some(id.clone()),
         request_kind: .Some(card.kind), changed_files: card.files.clone(), paths_unknown: card.unknown,
+        separate_command: if card.kind == .FileChange && !card.command.is_empty() { .Some(true) } else { .None },
     }
     if card.omitted_path_units > 0 {
         let input = std.json.object()
@@ -79,6 +80,11 @@ priv fn worker_permission<P: ?Discard + Ports>(mut worker: Worker, request: rakt
     let card = tool_facts_card(facts)
     let denied = ports.deny(worker_owner(worker), card)
     let decision = decide(facts, worker.record.folder, worker.permission, denied)
+    // The command describes the change to the person who approves it. Keep the policy input unchanged.
+    if decision == .Ask && card.kind == .FileChange {
+        card.command = command_text(facts.input, facts.kind, facts.title, false)
+        if !card.command.is_empty() { card.title = "" }
+    }
     if decision == .Ask {
         worker.card_item(request, worker.card_view(move card, mut facts.paths), now)
         return

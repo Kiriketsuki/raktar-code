@@ -34,7 +34,7 @@ pub fn read_worker() -> u8 needs { ServerHost } {
 
 priv fn worker_reply(move output: std.bytes.Bytes) -> Reply fails { std.sys.IoError } {
     let .Ok(text) = try output.into_str() else { fail std.sys.io(.Invalid, "read result encoding") }
-    let .Some(end) = text.find("\n") else { fail std.sys.io(.Invalid, "read result header") }
+    let .Ok(end) = try text.find("\n") else { fail std.sys.io(.Invalid, "read result header") }
     if end > READ_HEADER_LIMIT { fail std.sys.io(.Invalid, "read result header") }
     let header = text[..end].split(" ")
     if header.len() != 2 { fail std.sys.io(.Invalid, "read result fields") }

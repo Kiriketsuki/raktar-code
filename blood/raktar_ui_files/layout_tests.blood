@@ -32,6 +32,37 @@ test "a wide window shares space with the chat and a narrow window overlays it" 
     assert bounds(scene, panel()).w == 540.0 && shows(scene, tabs(), "one")
 }
 
+priv const PREVIEW_WINDOW_WIDTH: f32 = 950.0
+priv const PREVIEW_PANEL_WIDTH: f32 = 399.0
+
+test "a path reference at 950 pixels moves keyboard focus to the preview tab until Escape" {
+    let scene = ui.Scene.open<Message>(CAPACITY, PREVIEW_WINDOW_WIDTH, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    deliver(mut scene, mut app, .Focus { id: composer() })
+    assert scene.focused() == composer() && scene.rect_of(panel()) is .None
+
+    let .Some(target) = raktar_view.path_reference("src/note.txt#L2", .Markdown, false) else {
+        assert false
+        return
+    }
+    open_view(mut scene, mut app, .OpenPreview { key: app.src.key.clone(), target })
+    assert last_read(app) is .Preview { path: "src/note.txt", .. }
+    assert scene.focused() == tab(0)
+    let rect = bounds(scene, panel())
+    assert rect.w == PREVIEW_PANEL_WIDTH && rect.right() == PREVIEW_WINDOW_WIDTH
+    assert bounds(scene, thread()).right() == rect.right()
+    let shade = root().child("outside").child("shade")
+    assert bounds(scene, shade).right() == rect.x
+
+    loaded(mut scene, mut app, "first\nsecond")
+    assert shows(scene, body(), "second") && scene.focused() == tab(0)
+    press(mut scene, mut app, .Escape)
+    assert scene.rect_of(panel()) is .None && scene.rect_of(shade) is .None
+    assert scene.focused() == composer()
+}
+
 test "the narrow panel takes 88 percent of the window below the 384 pixel cap" {
     let scene = ui.Scene.open<Message>(CAPACITY, 500.0, 640.0)
     defer scene.close()

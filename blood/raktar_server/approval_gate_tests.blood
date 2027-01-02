@@ -54,7 +54,9 @@ priv fn run_gated_peer(home: str) needs { ServerHost }
     fails { std.sys.IoError, raktar_host.HostError, std.json.Bad, std.NotFound } {
     let mode = std.sys.Env.var(GATED_MODE) ?? ""
     let init = r#"{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{},"delete":{}}}}"#
-    let session = r#"{"sessionId":"s","models":{"currentModelId":"small","availableModels":[{"modelId":"small","name":"Small"}]}}"#
+    // Both the settings check and the explicit check wait for more choices when a peer lists just one model.
+    let models = r#"[{"modelId":"small","name":"Small"},{"modelId":"large","name":"Large"}]"#
+    let session = "{\"sessionId\":\"s\",\"models\":{\"currentModelId\":\"small\",\"availableModels\":$models}}"
     let input = raktar_host.ControlInput.new()
     loop {
         let frame = input.read_within(START_NS)?

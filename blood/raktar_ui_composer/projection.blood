@@ -10,9 +10,8 @@ priv fn catalog_for(src: ComposerSource, id: str) -> Option<raktar_view.Catalog>
 priv fn thread_for(src: ComposerSource, key: raktar_view.ThreadKey) -> Option<raktar_view.CatalogThread> {
     for item in src.catalogs {
         if item.environment.environment_id != key.environment_id { continue }
-        for row in item.threads {
-            if row.available() && row.record.thread_id == key.thread_id { return .Some(row.clone()) }
-        }
+        let row = item.readable(key.thread_id)?
+        return .Some(row.clone())
     }
     .None
 }

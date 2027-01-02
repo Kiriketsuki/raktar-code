@@ -63,7 +63,7 @@ For a cut, use an empty replacement.
   Reply with `Accepted` or `Failed` for a known outcome.
   Use `Lost` for a connection break when the composer manages retries.
   If the client manages retries, use `Failed` when it exhausts them.
-  Use `CreateInterrupted` when the client cancels a dispatched Create before it knows the outcome.
+  Use `CreateInterrupted` when cancellation or a blocked retry leaves a dispatched Create without a known outcome.
 - For `Stop`, dispatch the command and share the pending state with thread operations.
   For `Check`, request the agent check and publish its progress in the profile.
 - Route `Intent` through the window.
@@ -110,13 +110,16 @@ Removing or reactivating one of those threads does not fill the gap.
 The same rule applies when a held snapshot resumes with a row update.
 The composer keeps the omitted text and pending records until it receives evidence for that thread or a complete snapshot.
 Only a new live snapshot with fewer than 25 retired rows confirms a complete list for that environment.
+Use `omitted` to check whether the catalog can omit the selected thread.
+Supply `TargetRead.row` from a live page so the app can open the thread after recovery.
 
 A thread message has 60 seconds per try. A first send has no reply deadline.
 A connection break permits two more tries with the same command.
 Use `early` for the timeline preview and `observed` for evidence of the first message or a run.
 After the person closes a copy notice, call `close_notice`.
 
-After a restart or an interrupted Create, call `recover_drafts` with live catalogs.
+The composer checks the current live catalog when it receives `CreateInterrupted`.
+After a restart or an interrupted Create, call `recover_drafts` as live catalogs and thread reads arrive.
 The draft keeps its original message and identifiers until the app can check the target thread.
 The target editor keeps any later text, even if it matches the original message.
 While Create still waits for a reply, use `observed` for evidence from the thread.

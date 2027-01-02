@@ -69,6 +69,7 @@ priv fn observe(mut app: Desktop, data: Snapshot) {
         let current = app.page.catalogs[i].environment
         if current.environment_id == id || (current.local && data.machine.local) { break i }
     } else { app.page.catalogs.len() }
+    let held = held_selection(app, index)
     if index < app.page.catalogs.len() {
         retain_clocks(app.page.catalogs[index], data, mut catalog)
         app.page.catalogs[index] = catalog.clone()
@@ -95,6 +96,8 @@ priv fn observe(mut app: Desktop, data: Snapshot) {
         app.access_data.stream = stream.clone()
     }
     observe_composer(mut app, data, index)
+    let opened = selected_page(app, data, index, held)
+    app.page.catalogs[index].opened = move opened
     observe_thread(mut app, data)
 }
 

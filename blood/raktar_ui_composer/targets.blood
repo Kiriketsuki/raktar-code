@@ -7,6 +7,7 @@ pub struct TargetRead {
     pub key: raktar_view.ThreadKey,
     pub state: TargetState,
     pub accepted: Set<str> = Set.new<str>(),
+    pub row: Option<raktar_view.CatalogThread> = .None,
 }
 
 pub fn TargetRead.confirms(read: TargetRead, pending: raktar_view.PendingText) -> bool {
@@ -30,6 +31,12 @@ priv fn needs_lookup(state: Composer, key: raktar_view.ThreadKey) -> bool {
     !is_deleted(state.deleted, key) && state.retired_lists.any({ item =>
         item.environment_id == key.environment_id && item.retired_truncated
     })
+}
+
+// A revival can shorten the list without backfilling the missing retirements.
+pub fn Composer.omitted(state: Composer, key: raktar_view.ThreadKey, catalog: raktar_view.Catalog) -> bool {
+    catalog.environment.environment_id == key.environment_id && needs_lookup(state, key) &&
+        !catalog.threads.any({ row => row.record.thread_id == key.thread_id })
 }
 
 priv struct SavedTarget {

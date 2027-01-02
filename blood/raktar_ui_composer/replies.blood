@@ -163,7 +163,8 @@ priv fn advance(mut state: Composer, src: ComposerSource, move item: Delivery, r
         .Accepted => successful(mut state, src, move item),
         .CreateInterrupted => {
             if item.first is .Some(start) { register_promotion(mut state, start.draft) }
-            []
+            // The new session can deliver its live catalog before the blocked repeat.
+            state.recover_drafts(src)
         },
         .Lost => {
             if item.phase == .Permission {

@@ -1,0 +1,134 @@
+namespace raktar_client
+
+priv const FIRST_THREAD_WAIT_MS: u64 = 250
+priv const LONGEST_THREAD_WAIT_MS: u64 = 30_000
+priv const THREAD_FAILURE_MS: u64 = 10
+// Bound the search if retries stall. E9 leaves the rate of increase open.
+priv const THREAD_RETRY_SEARCH_LIMIT: u64 = 256
+
+priv fn retry_page() -> ThreadPage {
+    let page = plain_run()
+    page.projection.items.push(answered(1, "run-1"))
+    page
+}
+
+priv fn check_retained_thread(client: Supervisor, socket: u64, page: ThreadPage) fails { Failure } {
+    assert client.state == .Connected && client.socket == .Some(socket)
+    let kept = client.streams.thread("t") ?? fail Failure.InvalidReply
+    assert kept.cursor == page.cursor && kept.projection.items == page.projection.items
+}
+
+priv fn thread_action(mut client: Supervisor, socket: u64, now: Time) -> Option<Action>
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let action = next_action(mut client, now)?
+    // A ping can share the retry deadline with a subscription.
+    if action is .Some(.Ping) {
+        heard(mut client, socket, now)
+        return next_action(mut client, now)?
+    }
+    action
+}
+
+priv fn check_thread_request(client: Supervisor, text: str, previous: str, cursor: raktar_wire.Cursor)
+    fails { Failure } {
+    let frame = raktar_wire.decode_client_frame(text) ?? fail Failure.InvalidReply
+    assert frame.kind == .Subscribe && frame.name == "thread"
+    let current = thread_stream(client)?
+    assert current != previous && frame.id == .Some(current)
+    let request = raktar_wire.SubscribePayload.decode(.Thread, frame.payload) ?? fail Failure.InvalidReply
+    assert request.thread_id == .Some("t") && request.cursor == .Some(cursor)
+}
+
+priv fn thread_retry_wait(mut client: Supervisor, socket: u64, page: ThreadPage, reason: str, failed_at: u64)
+    -> u64
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let previous = thread_stream(client)?
+    send_thread_frame(mut client, previous, .Error, stream_error(reason), failed_at)?
+    let state = client.streams.status(.Thread("t"))
+    assert state.phase == .Retrying && state.id.is_none() && state.reason == .Some(.WindowFull)
+    check_retained_thread(client, socket, page)?
+    for elapsed in 0..=LONGEST_THREAD_WAIT_MS {
+        let now = at(failed_at + elapsed)
+        let action = thread_action(mut client, socket, now)?
+        assert client.state == .Connected && client.socket == .Some(socket)
+        if action.is_none() {
+            if elapsed == FIRST_THREAD_WAIT_MS - 1 || elapsed == LONGEST_THREAD_WAIT_MS - 1 {
+                assert client.streams.status(.Thread("t")).id.is_none()
+                check_retained_thread(client, socket, page)?
+            }
+            continue
+        }
+        let .Some(.Send(text)) = action else { fail Failure.InvalidReply }
+        assert elapsed >= FIRST_THREAD_WAIT_MS
+        check_thread_request(client, text, previous, page.cursor)?
+        assert next_action(mut client, now)?.is_none()
+        assert thread_action(mut client, socket, at(now.ms + 1))?.is_none()
+        check_retained_thread(client, socket, page)?
+        return elapsed
+    }
+    fail Failure.Timeout
+}
+
+test "each full window error retries the thread after 250 milliseconds and twice at the 30 second limit" {
+    provide { TestDevice } {
+        for reason in ["window-full", "socket-window-full"] {
+            let client = live_local()?
+            let socket = client.socket ?? fail Failure.NotConnected
+            let page = retry_page()
+            watch_page(mut client, page)?
+            let now = THREAD_FAILURE_MS
+            let wait = thread_retry_wait(mut client, socket, page, reason, now)?
+            assert wait == FIRST_THREAD_WAIT_MS
+            for _ in 0..THREAD_RETRY_SEARCH_LIMIT {
+                now += wait + 1
+                wait = thread_retry_wait(mut client, socket, page, reason, now)?
+                if wait == LONGEST_THREAD_WAIT_MS { break }
+            }
+            assert wait == LONGEST_THREAD_WAIT_MS
+            now += wait + 1
+            assert thread_retry_wait(mut client, socket, page, reason, now)? == LONGEST_THREAD_WAIT_MS
+        }
+    }
+}
+
+test "a revoked thread subscription stops retrying while the socket stays live" {
+    provide { TestDevice } {
+        let client = live_local()?
+        let socket = client.socket ?? fail Failure.NotConnected
+        let page = retry_page()
+        watch_page(mut client, page)?
+        let wait = thread_retry_wait(mut client, socket, page, "window-full", THREAD_FAILURE_MS)?
+        let failed_at = THREAD_FAILURE_MS + wait + 1
+        let stream = thread_stream(client)?
+        let denied = raktar_wire.ErrorPayload {
+            tag: .Unauthenticated, message: "Denied",
+            details: raktar_wire.ErrorDetails { reason: .Some("revoked-access") },
+        }
+        send_thread_frame(mut client, stream, .Error, denied.encode(), failed_at)?
+        for elapsed in [0u64, FIRST_THREAD_WAIT_MS, LONGEST_THREAD_WAIT_MS, LONGEST_THREAD_WAIT_MS * 2] {
+            assert thread_action(mut client, socket, at(failed_at + elapsed))?.is_none()
+            let state = client.streams.status(.Thread("t"))
+            assert state.phase == .Failed && state.reason == .Some(.Revoked) && state.id.is_none()
+            check_retained_thread(client, socket, page)?
+        }
+    }
+}
+
+test "a thread denial for state read stops the connection without a retry" {
+    provide { TestDevice } {
+        let client = live_local()?
+        let socket = client.socket ?? fail Failure.NotConnected
+        watch_page(mut client, retry_page())?
+        let denied = raktar_wire.ErrorPayload {
+            tag: .ScopeDenied, message: "Denied",
+            details: raktar_wire.ErrorDetails { required_scope: .Some(.StateRead) },
+        }
+        let frame = wire_frame(thread_stream(client)?, "thread", .Error, denied.encode())?
+        received(mut client, socket, frame, at(THREAD_FAILURE_MS))
+        assert client.state == .Failed && client.reason == .Some(.MissingScope)
+        assert next_action(mut client, at(THREAD_FAILURE_MS))? is .Some(.Close(id)) && id == socket
+        assert next_action(mut client, at(THREAD_FAILURE_MS + FIRST_THREAD_WAIT_MS))?.is_none()
+        assert next_action(mut client, at(THREAD_FAILURE_MS + LONGEST_THREAD_WAIT_MS * 2))?.is_none()
+        assert client.streams.status(.Thread("t")).id.is_none() && client.state == .Failed
+    }
+}

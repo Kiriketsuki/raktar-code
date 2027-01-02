@@ -1,0 +1,93 @@
+namespace raktar_server
+
+priv fn thread_snapshots(mut socket: raktar_transport.WebSocketClient, phase: str) -> (str, str)
+    needs { ClientHost } fails { http.WsConnError, raktar_wire.ErrorPayload } {
+    subscribe(mut socket, "catalog", "catalog-$phase")?
+    let catalog = receive(mut socket, .Snapshot, "catalog", "catalog-$phase")?
+    subscribe(mut socket, "thread", "thread-$phase", r#"{"thread_id":"thread"}"#)?
+    let thread = receive(mut socket, .Snapshot, "thread", "thread-$phase")?
+    (catalog, thread)
+}
+
+@timeout(secs: 90)
+test "04 A34 B122 Emergency stop rejects an unknown thread without changing the catalog or another thread" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let token = desktop(port)?
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        register_project(port, token, dir.path())?
+        configure_peer(port, token, peer, ["--scenario", "basic"])?
+        create_dialog(port, token)?
+        let socket = open_socket(port, pass_for(port, token)?)?
+        defer socket.abort()
+        let path = "/v1/threads/never-created/history"
+        let absent = reply(get(port, path, token)?, 404)?
+        assert raktar_wire.ErrorPayload.decode(absent.payload)?.details.reason == .Some("unknown-thread")
+        let (catalog, thread) = thread_snapshots(mut socket, "before")?
+        assert std.json.decode<ClientCommit>(catalog)?.cursor.sequence > 0
+        assert catalog.contains(r#""thread_id":"thread""#) && !catalog.contains("never-created")
+        let input = client_command("stop-unknown", .EmergencyStop { thread_id: "never-created", run_id: .None })?
+        let refused = command(port, token, "emergency-stop", input, "stop-unknown", 404)?
+        let error = raktar_wire.ErrorPayload.decode(refused)?
+        assert error.tag == .NotFound && error.details.reason == .Some("unknown-thread")
+        let (next_catalog, next_thread) = thread_snapshots(mut socket, "after")?
+        assert next_catalog == catalog && next_thread == thread
+        assert reply(get(port, path, token)?, 404)?.payload == absent.payload
+        stop_child(mut child, dir.path())?
+    }
+}
+
+@derive(std.Json)
+priv struct SavedProject { project: raktar_messages.ProjectRecord }
+
+@derive(std.Json)
+priv struct ThreadHistory { items: Vec<raktar_messages.ActivityItemRecord> }
+
+@timeout(secs: 90)
+test "07 A7 B13 E11 a file at the saved project path fails the turn without starting the agent elsewhere" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let folder = dir.join("saved-workspace")?
+        std.sys.Fs.create_dir(folder)?
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let token = desktop(port)?
+        let input = client_command("project", .CreateProject {
+            project_id: "p", title: "Work", workspace_root: folder.clone(),
+        })?
+        let created = command(port, token, "create-project", input, "project")?
+        let saved = std.json.decode<SavedProject>(created)?.project.workspace_root
+        assert std.sys.Fs.stat(saved)?.kind is .Dir
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        let script = dir.join("peer.json")?
+        let log = dir.join("requests")?
+        std.sys.write_text(script, r#"{"logStartup":true}"#)?
+        configure_peer(port, token, peer, ["--script", script, "--log", log.clone()])?
+        create_dialog(port, token)?
+        // The readiness check starts the agent. Any later start or request adds a log entry.
+        let ready = std.sys.Fs.read_text(log)?
+        defer std.text.zeroize(mut ready)
+        assert ready.starts_with(r#"{"cwd":"#) && ready.contains("session/new")
+        std.sys.Fs.rename(folder, dir.join("moved-workspace")?)?
+        std.sys.write_text(folder, "replacement")?
+        assert std.sys.Fs.stat(saved)?.kind is .File
+        let message = failed_start(port, token)?
+        assert message == "The project folder '$saved' is missing or unavailable."
+        let history = reply(get(port, "/v1/threads/thread/history", token)?)?
+        let items = std.json.decode<ThreadHistory>(history.payload)?.items
+        assert items.any({ item =>
+            item.item_type == .Error && item.status == .Failed && item.body.text == .Some(message.clone())
+        })
+        stop_child(mut child, dir.path())?
+        let after = std.sys.Fs.read_text(log)?
+        defer std.text.zeroize(mut after)
+        assert after == ready
+        assert std.sys.Fs.read_text(saved)? == "replacement"
+    }
+}

@@ -318,8 +318,9 @@ priv fn refused_first(store: raktar_device.DeviceStore, later: bool, failure: Fi
             desk.peer.pause_creation()?
             flush_paused_first(mut desk)?
             assert unresolved_first(desk, edit)
+            assert desk.app.editor.early() is .Some(row) && row.message_id == "original" && desk.app.editor.text() == edit
             desk.peer.client.set_enabled(true)?
-            // Only the live marker makes the complete list without this thread proof of absence.
+            // A held list without the thread cannot prove absence before the live marker.
             desk.peer.rejoin_routes(now, false)?
         },
     }

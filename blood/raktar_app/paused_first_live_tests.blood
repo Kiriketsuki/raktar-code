@@ -58,9 +58,13 @@ priv fn verify_remote_commit(mut host: LiveDesk, mut desk: LiveDesk, first: rakt
 
 priv fn pause_live_creation(mut desk: LiveDesk, env: str, key: raktar_shell.EventKey)
     needs { ActionHost } fails { raktar_client.Failure } {
-    dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+    dispatch(mut desk.app, .NewDraft { project: .{ environment_id: env.clone(), project_id: "project" }, change: .Push })
     reconcile(mut desk.app)
     let route = desk.app.page.history.current()
+    assert route is .Draft(_) && desk.app.editor.text().is_empty()
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    type_message(mut scene, mut desk.app, "Continue here")
     dispatch(mut desk.app, .Environment { environment_id: env.clone(), action: .Switch(false) })
     let cancelled = false
     let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
@@ -102,6 +106,7 @@ priv fn resume_live_creation(mut desk: LiveDesk, id: str, first: raktar_view.Pen
     assert wait_live(mut desk, |a| a.page.catalogs[0].live && a.page.catalogs[0].threads.len() == 2 &&
         a.pending.is_empty() && a.edits.is_empty())
     assert desk.app.page.history.current() == route && selected_thread(desk.app).is_none()
+    assert desk.app.editor.text() == "Continue here"
     view_live(mut desk, first.key.thread_id)
     assert wait_live(mut desk, |a| received_count(a, "First message") == 1 && a.pending.is_empty() && a.edits.is_empty())
     let saved = desk.pool.store.load_drafts(env)
@@ -126,7 +131,7 @@ priv fn send_and_pause(mut host: LiveDesk, path: str, port: u16, edit: str, rest
 }
 
 priv fn restart_while_paused(store: raktar_device.DeviceStore, id: str, first: raktar_view.PendingText, edit: str)
-    needs { ActionHost } {
+    needs { ActionHost } fails { raktar_client.Failure } {
     let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true }
     let app = fixture()
     app.seed = "paused-restart"
@@ -139,6 +144,12 @@ priv fn restart_while_paused(store: raktar_device.DeviceStore, id: str, first: r
     assert wait_live(mut desk, |a| a.page.catalogs.len() == 1 && a.page.catalogs[0].environment.connection == .Off)
     assert action_socket(mut desk) == 0 && !desk.app.page.catalogs[0].live
     let held = paused_record(store, id, first, edit) && promotion(desk.app, first.key) == .Some(first.clone())
+    let other = for row in desk.app.editor.book.drafts {
+        if row.draft_id != id && row.text == "Continue here" { break row.draft_id.clone() }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    dispatch(mut desk.app, .Navigate { route: .Draft(other), change: .Push })
+    reconcile(mut desk.app)
+    assert desk.app.editor.text() == "Continue here"
     resume_live_creation(mut desk, id, first, edit)
     assert held
 }
@@ -163,7 +174,7 @@ priv fn paused_loopback(edit: str, restart: bool) needs { raktar_shell.ShellHost
     create_idle(mut host, "earlier")
     let (id, first, held) = send_and_pause(mut host, guest.path(), session.port, edit, restart)?
     let store = raktar_device.DeviceStore { directory: guest.path().clone() }
-    if restart { restart_while_paused(store, id, first, edit) }
+    if restart { restart_while_paused(store, id, first, edit)? }
     let next = receipt_reader(store, first.key.environment_id, "pause-check")
     defer release_live(move next)
     assert !next.app.editor.book.drafts.any({ row => row.draft_id == id })

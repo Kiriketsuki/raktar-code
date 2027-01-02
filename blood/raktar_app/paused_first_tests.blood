@@ -122,6 +122,37 @@ test "Pause before the next HTTP dispatch remembers an earlier Create on the old
     }
 }
 
+test "two ordinary reconnects repeat Create without a deadline and the third break restores the draft once" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("first-normal-retries")?
+        defer home.close_quiet()
+        let desk = held_first(.{ directory: home.path().clone() }, "Later edit")?
+        for _ in 0..2 {
+            let now = desk_time(desk)
+            desk.peer.queue_creation_retry(now, true)?
+            desk.peer.hold_creation(now)?
+            after_ms(mut desk.app, 70_000)
+            let later = desk_time(desk)
+            desk.peer.creation_waits(later)?
+            turn(mut desk)
+            first_waiting(desk)
+            assert unresolved_first(desk, "Later edit")
+        }
+        let now = desk_time(desk)
+        desk.peer.drop_catalog_connection(now)?
+        turn(mut desk)
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        turn(mut desk)
+        tick_editor(mut desk.app)
+        assert desk.link.waiting.is_empty() && desk.app.pending.is_empty() && desk.app.outgoing.is_empty()
+        assert earlier_offered(desk.app) && desk.app.editor.text() == "Later edit"
+        let saved = desk.store.load_drafts("east")
+        assert saved.find("first") is .Some(row) && row.state == .Saved && row.text == "Later edit"
+        assert saved.composer_text("t").is_none() && saved.first_copies is .Some(copies) && copies.len() == 1
+    }
+}
+
 test "a capped catalog after Pause needs the background thread page before it can resolve Create" {
     provide { FixtureHost, std.sys.SystemEnv } {
         let home = std.test.TempDir.with_prefix("pause-retired-target")?

@@ -161,7 +161,7 @@ priv fn request_after_checked(path: str, command: str) -> Worker needs { Provide
     assert worker.items[0].body.changed_files.is_empty() && !worker.items[0].body.paths_unknown
     let request = permission("""
         {"toolCallId":"f","locations":[{"path":${std.json.encode(path)},"line":"1"},{"path":"open"}],
-         "content":[{"type":"diff","path":"last"},{"type":"diff","path":"open","newText":"x"}],
+         "content":[{"type":"diff","path":"last"}],
          "rawInput":{"command":${std.json.encode(command)}}}
         """)?
     worker_permission(mut worker, request, at(1), TestPorts {})?

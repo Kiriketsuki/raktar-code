@@ -229,7 +229,7 @@ pub fn Agent.poll<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports
 {
     if agent.worker.phase == .Launch { agent.launch(mut ports)? }
     let ns = std.num.min(wait_ns, IO_QUANTUM_NS)
-    if agent.worker.retry_pending {
+    if agent.worker.restart_pending {
         let _ = agent_close_step(mut agent, ns, mut ports)?
     } else {
         if agent.worker.connected { agent_exchange(mut agent, ns, mut ports)? }

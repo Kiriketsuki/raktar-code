@@ -32,17 +32,19 @@ priv fn worker_model_failure(mut worker: Worker, now: Time) fails { ProviderErro
     worker_fail_turn(mut worker, text, .Some("model-unavailable"), now)?
 }
 
+// Only the original process can receive its answers. Keep it until the pipes drain or the deadline expires.
+priv fn worker_prepare_restart(mut worker: Worker, now: Time) {
+    if !worker.connected { return worker_restart(mut worker) }
+    worker.restart_pending = true
+    worker.opened = false
+    worker.waiting = .None
+    worker.close_idle_until = now.ms.saturating_add(CLOSE_IDLE_MS)
+    worker.deadline = .Some(now.ms.saturating_add(CLOSE_MS))
+}
+
 priv fn worker_retry_setup(mut worker: Worker, now: Time) -> bool {
     if !worker.retryable || worker.starts >= MAX_STARTS { return false }
-    if worker.connected {
-        // The original process owns all replies, including requests next to the setup error.
-        worker.retry_pending = true
-        worker.waiting = .None
-        worker.close_idle_until = now.ms.saturating_add(CLOSE_IDLE_MS)
-        worker.deadline = .Some(now.ms.saturating_add(CLOSE_MS))
-    } else {
-        worker_restart(mut worker)
-    }
+    worker_prepare_restart(mut worker, now)
     true
 }
 
@@ -81,7 +83,7 @@ priv fn worker_connection_error(mut worker: Worker, detail: str, now: Time) fail
 }
 
 priv fn worker_lost<P: ?Discard + Ports>(mut worker: Worker, cause: Loss, now: Time, mut ports: P) fails { ProviderError } {
-    if worker.retry_pending { return worker_restart(mut worker) }
+    if worker.restart_pending { return worker_restart(mut worker) }
     let closing = worker.phase == .Closing
     let preparing = worker.phase is .Initialize | .Launch | .Authenticate | .New | .Load | .Resume
     let exit: Option<raktar_host.ExitStatus> = if cause is .Exit(status) { .Some(status) } else { .None }

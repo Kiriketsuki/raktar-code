@@ -25,9 +25,8 @@ priv fn worker_finish(mut worker: Worker, status: raktar_messages.TurnStatus, no
     worker_close_tools(mut worker, result, now)
     worker_set_turn(mut worker, status, now)
     worker.input = .None
-    worker.retry_pending = false
     worker.stop_at = .None
-    worker.deadline = .None
+    if !worker.restart_pending { worker.deadline = .None }
     worker.waiting = .None
     worker.phase = if worker.connected { .Idle } else { .Dormant }
     if worker.conversation.status == .Active { worker.conversation.status = .Idle }
@@ -97,7 +96,7 @@ pub fn Worker.stop(mut worker: Worker, now: Time) fails { ProviderError } {
     worker_cancel_requests(mut worker, .Stopped, true, now)?
     if worker.phase != .Prompt {
         worker_stop_setup(mut worker)
-        if !worker.opened {
+        if !worker.opened && !worker.restart_pending {
             worker.connected = false
             worker_clear_outbound(mut worker)
         }

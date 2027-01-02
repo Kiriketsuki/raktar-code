@@ -22,7 +22,7 @@ priv fn Agent.shutdown_step<P: ?Discard + Ports>(mut agent: Agent, mut ports: P,
 {
     if agent.worker.phase == .Closed { return .Stopped }
     if agent.worker.connected && !close_until.is_expired() {
-        let step = agent_close_step(mut agent, 0, mut ports)?
+        let step = agent_close_step(mut agent, 0, mut ports, .Some(close_until))?
         if step != .Stopped { return step }
     }
     worker_closed(mut agent.worker, Time.now(), mut ports)

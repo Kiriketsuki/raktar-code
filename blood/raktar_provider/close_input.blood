@@ -24,11 +24,11 @@ priv fn end_read_window(mut input: CloseInput) {
     input.captured = false
 }
 
-// A chunk can contain only the host cache. Sample the pipe as well before the last batch.
+// A chunk can contain only the host cache. Sample the pipe as well.
 // Bound the sample so a continuing stream of notices cannot keep extending the batch.
 priv fn capture_ready(mut agent: Agent) needs { ProviderHost } fails { std.sys.IoError } {
     let .Some(until) = agent.closing.drain_until else { return }
-    if agent.closing.captured || !until.is_expired() { return }
+    if !until.is_expired() { return }
     if agent.closing.first == agent.closing.bytes.len() {
         agent.closing.first = 0
         agent.closing.bytes.clear()
@@ -65,14 +65,19 @@ priv fn close_read(mut agent: Agent, ns: u64) -> Option<u64> needs { ProviderHos
     agent.children[0].read_chunk_within(.Stdout, mut agent.closing.bytes, ns)?
 }
 
-priv fn agent_drain_input<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P) -> CloseStep
+priv fn consume_fragment<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
+    needs { ProviderHost } fails { ProviderError }
+{
+    if close_fragment(mut agent.closing, mut agent.worker, mut ports)? {
+        agent.received += 1
+        agent.worker.before_call = false
+    }
+}
+
+priv fn read_input_batch<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P) -> CloseStep
     needs { ProviderHost } fails { ProviderError }
 {
     let limit = raktar_host.Deadline.after(CLOSE_POLL_NS)
-    if (try capture_ready(mut agent)).is_err() {
-        worker_lost(mut agent.worker, .Disconnect, Time.now(), mut ports)?
-        return .Stopped
-    }
     for i in 0..READ_BATCH_LIMIT {
         if agent.closing.first == agent.closing.bytes.len() {
             if agent.closing.captured {
@@ -96,11 +101,7 @@ priv fn agent_drain_input<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, m
                 return .Idle
             }
         }
-        let complete = close_fragment(mut agent.closing, mut agent.worker, mut ports)?
-        if complete {
-            agent.received += 1
-            agent.worker.before_call = false
-        }
+        consume_fragment(mut agent, mut ports)?
         if !agent.worker.connected { return .Stopped }
         if agent.closing.captured && agent.closing.first == agent.closing.bytes.len() {
             agent.closing.captured = false
@@ -110,4 +111,31 @@ priv fn agent_drain_input<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, m
     }
     // A scheduling limit says nothing about whether the peer has finished writing.
     .Progress
+}
+
+priv fn agent_drain_input<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P,
+    close_until: Option<raktar_host.Deadline> = .None) -> CloseStep
+    needs { ProviderHost } fails { ProviderError }
+{
+    // An earlier poll can only bound its own batch. Check the pipe again in the poll that writes.
+    let carried = agent.closing.captured
+    if carried {
+        let step = read_input_batch(mut agent, wait_ns, mut ports)?
+        if !(step is .Idle | .Ready) { return step }
+    }
+    if (try capture_ready(mut agent)).is_err() {
+        worker_lost(mut agent.worker, .Disconnect, Time.now(), mut ports)?
+        return .Stopped
+    }
+    if !carried { return read_input_batch(mut agent, wait_ns, mut ports)? }
+
+    // Finish this finite sample without chasing notices that arrive while we process it.
+    if !agent.closing.captured { return .Progress }
+    while agent.closing.first < agent.closing.bytes.len() {
+        if close_until is .Some(end) && end.is_expired() { return .Progress }
+        consume_fragment(mut agent, mut ports)?
+        if !agent.worker.connected { return .Stopped }
+    }
+    agent.closing.captured = false
+    .Ready
 }

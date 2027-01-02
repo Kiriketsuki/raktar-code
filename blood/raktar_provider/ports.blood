@@ -66,7 +66,7 @@ priv fn worker_ensure_lease<P: ?Discard + Ports>(mut worker: Worker, now: Time, 
         worker.refresh_at = .None
         if worker.connected && worker.caps.reactivation() == .New && worker.opened { return }
         worker_release(mut worker, .Expired, mut ports)
-        if worker.connected { worker_restart(mut worker) }
+        if worker.connected { worker_prepare_restart(mut worker, now) }
     }
     let .Some(lease) = ports.acquire(owner, now) else { fail ProviderError.Unavailable }
     if lease.id.is_empty() || lease.secret.is_empty() {

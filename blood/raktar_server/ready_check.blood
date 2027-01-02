@@ -1,0 +1,83 @@
+namespace raktar_server
+
+priv bundle StopIO = { raktar_host.ProcessHost, std.sys.Clock.Live, std.sys.SystemStdio }
+
+// The controller must be able to reap the check while the backend waits for a store reply.
+priv linear struct ReadyCheck {
+    active: std.sync.Shared<std.sync.Mutex<Vec<raktar_onboarding.Onboarding>>>,
+}
+
+priv fn new_check() -> ReadyCheck {
+    ReadyCheck { active: std.sync.Shared.new_mutex(Vec.new_linear<raktar_onboarding.Onboarding>()) }
+}
+
+priv fn ReadyCheck.share(check: ReadyCheck) -> ReadyCheck { ReadyCheck { active: check.active.share() } }
+
+priv fn ReadyCheck.start(check: ReadyCheck, folder: str, home: str, saved: Option<str>)
+    needs { std.sys.Clock, std.sys.Env } fails { raktar_engine.EngineError } {
+    check.active.with_mutex { slot =>
+        if !slot.is_empty() { fail raktar_engine.EngineError.InvalidRecord }
+        let base = raktar_onboarding.load_settings(.{ provider_id: LOCAL })
+        let monitor = try { raktar_onboarding.Onboarding.start(folder, home, base.settings, saved)? }
+            catch { _ => fail raktar_engine.EngineError.WorkerUnavailable }
+        slot.push_linear(move monitor)
+    }
+}
+
+priv fn ReadyCheck.request(check: ReadyCheck, scopes: [str], target: Option<str>)
+    -> u64 fails { raktar_onboarding.RequestError } {
+    check.active.with_mutex { slot =>
+        if slot.is_empty() { fail raktar_onboarding.RequestError.InvalidRequest }
+        slot[0].request(scopes, target)?
+    }
+}
+
+priv fn ReadyCheck.snapshot(check: ReadyCheck, scopes: [str])
+    -> raktar_messages.ProviderCheckResult fails { raktar_onboarding.RequestError } {
+    check.active.with_mutex { slot =>
+        if slot.is_empty() { fail raktar_onboarding.RequestError.InvalidRequest }
+        slot[0].snapshot(scopes)?
+    }
+}
+
+priv fn ReadyCheck.configure(check: ReadyCheck, input: raktar_messages.ProviderConfigInput)
+    -> raktar_onboarding.Publication needs { raktar_host.ProcessHost, std.sys.Clock }
+    fails { raktar_onboarding.RequestError, std.sys.IoError } {
+    check.active.with_mutex { slot =>
+        if slot.is_empty() { fail raktar_onboarding.RequestError.InvalidRequest }
+        slot[0].configure(input)?
+    }
+}
+
+priv fn ReadyCheck.poll(check: ReadyCheck) -> Option<raktar_onboarding.Publication>
+    needs { raktar_onboarding.Native } fails { std.sys.IoError } {
+    check.active.with_mutex { slot =>
+        if slot.is_empty() { return .None }
+        slot[0].poll()?
+    }
+}
+
+priv fn stop_check(move active: Vec<raktar_onboarding.Onboarding>) -> bool needs { StopIO } {
+    let ok = true
+    for monitor in move active {
+        if (try monitor.stop()).is_err() {
+            std.sys.Stdio.eprintln("The server could not stop the ready check.")
+            ok = false
+        }
+    }
+    ok
+}
+
+priv fn ReadyCheck.stop(check: ReadyCheck) -> bool needs { StopIO } {
+    let active = check.active.with_mutex { slot => std.mem.take(mut slot) }
+    stop_check(move active)
+}
+
+priv fn release_check(move remaining: Vec<raktar_onboarding.Onboarding>) needs { StopIO } {
+    let _ = stop_check(move remaining)
+}
+
+priv fn ReadyCheck.release(move check: ReadyCheck) needs { StopIO } {
+    let ReadyCheck { active } = move check
+    active.release_mutex_with(release_check)
+}

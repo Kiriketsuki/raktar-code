@@ -38,6 +38,8 @@ priv fn serve<V: ActionCheck + std.Portable + std.Clone>(
         stop.failed = true
         std.sys.Stdio.eprintln("The server could not finish its last store request.")
     }
+    // A timed out commit can outlast the stop. Wake the attachment and reap the workers before joining the writer.
+    drain(mut stop)
     let closed = try close_writer(move writer)
     if result is .Err(error) {
         if closed.is_err() { secondary(.Store) }

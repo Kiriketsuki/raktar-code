@@ -39,7 +39,7 @@ priv fn starter(move host: HostFacts) -> std.sync.Mutex<Option<Starter>>
     }
 }
 
-priv fn cancel_starter(move stage: std.sync.Mutex<Option<Starter>>) needs { std.sys.Clock, std.sys.Stdio } {
+priv fn cancel_starter(move stage: std.sync.Mutex<Option<Starter>>) needs { StopIO } {
     let .Some(start) = move stage.into_inner() else { return }
     let Starter { input, thread } = move start
     input.close()

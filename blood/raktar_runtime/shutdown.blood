@@ -24,6 +24,7 @@ priv linear struct Alarm {
 priv struct Stop {
     report: Option<ShutdownReport> = .None,
     failed: bool = false,
+    drained: bool = false,
 }
 
 // A blocked store close or worker hook cannot poll its own deadline.
@@ -86,7 +87,9 @@ priv fn stop_requested(mut stop: Stop) -> bool
 }
 
 priv fn drain(mut stop: Stop) needs { Server, std.sys.Clock, std.sys.Stdio } {
+    if stop.drained { return }
     if stop.report is .Some(report) && !report.limits.end.is_expired() {
+        stop.drained = true
         if (try Server.drain(report.limits)).is_err() {
             stop.failed = true
             secondary(.Drain)

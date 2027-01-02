@@ -18,7 +18,7 @@ test "an idle stop needs no random cancellation ID" {
         defer dir.close()?
         let service = test_service(dir.path())?
         defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
-        provide { NoShutdownId } { assert save_cancellations(mut service) }
+        provide { NoShutdownId } { assert save_cancellations(mut service.engine, mut service.log) }
     }
 }
 

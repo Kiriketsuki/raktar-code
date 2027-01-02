@@ -34,6 +34,7 @@ priv struct ProjectionCache {
 priv linear struct Backend {
     port: raktar_engine.Attachment,
     host: HostFacts,
+    monitor: ReadyCheck,
     requests: std.sync.Channel<Call>,
     flag: Switch,
     launch: raktar_runtime.Launch,
@@ -115,7 +116,7 @@ priv linear struct Service {
     version: str,
     home: str,
     records: Vec<raktar_messages.ProviderCheckResult> = [],
-    monitor: raktar_onboarding.Onboarding,
+    monitor: ReadyCheck,
     agents: Vec<raktar_provider.Agent>,
     keys: Keys,
     gateway: Gateway,
@@ -268,14 +269,14 @@ priv fn serve_requests(mut service: Service, requests: std.sync.Channel<Call>, f
 }
 
 priv fn start_engine(move port: raktar_engine.Attachment, launch: raktar_runtime.Launch, id: str,
-    host: HostFacts) -> Service needs { Workers, std.sys.Env } fails { raktar_engine.EngineError } {
+    host: HostFacts, monitor: ReadyCheck) -> Service needs { Workers, std.sys.Env } fails { raktar_engine.EngineError } {
     let log = Journal {}
     let engine = raktar_engine.attach(move port, mut log)?
-    open_service(move engine, move log, launch, id, host)?
+    open_service(move engine, move log, launch, id, host, monitor)?
 }
 
 priv fn open_service(move engine: raktar_engine.Engine, move log: Journal, launch: raktar_runtime.Launch, id: str,
-    host: HostFacts) -> Service needs { Workers, std.sys.Env } fails { raktar_engine.EngineError } {
+    host: HostFacts, monitor: ReadyCheck) -> Service needs { Workers, std.sys.Env } fails { raktar_engine.EngineError } {
     errdefer {
         if (try engine.close(mut log)).is_err() { std.sys.Stdio.eprintln("The writer could not close after startup failed.") }
     }
@@ -289,13 +290,11 @@ priv fn open_service(move engine: raktar_engine.Engine, move log: Journal, launc
     errdefer sender.release()
     let saved = engine.saved_provider_check(LOCAL)?
     let gateway = new_gateway()?
-    let base = raktar_onboarding.load_settings(.{ provider_id: LOCAL })
     let home = user_home()
-    let monitor = try { raktar_onboarding.Onboarding.start(folder, home, base.settings, saved)? }
-        catch { _ => fail raktar_engine.EngineError.WorkerUnavailable }
+    monitor.start(folder, home, saved)?
     Service {
         engine, inbox, sender, log, launch: launch.clone(), id: id.clone(), home, folder, machine, version: host.version.clone(),
-        monitor, checks: Vec.new_linear<PendingCheck>(), agents: Vec.new_linear<raktar_provider.Agent>(),
+        monitor: monitor.share(), checks: Vec.new_linear<PendingCheck>(), agents: Vec.new_linear<raktar_provider.Agent>(),
         clients: Vec.new_linear<Client>(), keys: new_keys(id), gateway, endpoint: tool_endpoint(launch),
     }
 }
@@ -305,52 +304,48 @@ priv fn serve_backend(move backend: Backend) -> bool needs { Workers, AddressLoo
 }
 
 priv fn serve_configured(move backend: Backend) -> bool needs { Workers, std.sys.Env, AddressLookup } {
-    let Backend { port, requests, flag, launch, id, host } = move backend
+    let Backend { port, requests, flag, launch, id, host, monitor } = move backend
+    defer monitor.release()
     provide { raktar_onboarding.WorkerChecks } {
-        operate(move port, move requests, move flag, launch, id, host)
+        operate(move port, move requests, move flag, launch, id, host, monitor)
     }
 }
 
 priv fn operate(move port: raktar_engine.Attachment, move requests: std.sync.Channel<Call>, move flag: Switch,
-    launch: raktar_runtime.Launch, id: str, host: HostFacts) -> bool needs { Workers, raktar_onboarding.Native, AddressLookup } {
+    launch: raktar_runtime.Launch, id: str, host: HostFacts, monitor: ReadyCheck)
+    -> bool needs { Workers, raktar_onboarding.Native, AddressLookup } {
     defer release_switch(move flag)
     defer requests.close_drain(abandon)
-    let .Ok(service) = try start_engine(move port, launch, id, host) else {
+    let .Ok(service) = try start_engine(move port, launch, id, host, monitor) else {
         if closed_switch(flag) { return true }
         fail_server_switch(flag)
         return false
     }
-    let result = serve_requests(mut service, requests, flag)
+    let result = closed_switch(flag) || serve_requests(mut service, requests, flag)
     if !result { fail_server_switch(flag) }
     let state = get_switch(flag)
     let limits = state.stop ?? raktar_host.Shutdown.start()
-    if state.finishing_writes {
-        if !state.failed && !save_cancellations(mut service) {
-            std.sys.Stdio.eprintln("The server could not save approval cancellations.")
-            fail_server_switch(flag)
-        }
-        flag.value.with_mutex { status => status.finishing_writes = false }
-    }
-    let stopped = stop_service(move service, limits)
+    let final_write: Option<Switch> = if state.finishing_writes && !state.failed { .Some(share_switch(flag)) } else { .None }
+    let stopped = stop_service(move service, limits, move final_write)
     result && stopped
 }
 
-priv fn save_cancellations(mut service: Service) -> bool needs { std.sys.Random, std.sys.Clock } {
-    let .Ok(id) = try fresh_id() else { return false }
-    (try service.engine.cancel_pending_approvals(id, raktar_host.unix_millis(), mut service.log)).is_ok()
-}
-
-priv fn stop_service(move service: Service, limits: raktar_host.Shutdown) -> bool needs { Workers, std.sys.Env } {
+priv fn stop_service(move service: Service, limits: raktar_host.Shutdown, move final_write: Option<Switch> = .None)
+    -> bool needs { Workers, std.sys.Env } {
     close_gateway(mut service)
     let Service { engine, inbox, sender, log, monitor, checks, agents, clients, keys, .. } = move service
+    let stopped = monitor.stop()
+    monitor.release()
     close_clients(move clients)
     close_checks(move checks)
-    let stopped = try monitor.stop()
-    let joined = close_workers(move agents, move keys, limits)
+    let joined = match move final_write {
+        .Some(flag) => finish_approvals(mut engine, mut log, move agents, move keys, limits, move flag),
+        .None => close_workers(move agents, move keys, limits),
+    }
     sender.release()
     inbox.release()
     let closed = try engine.close(mut log)
     report_warnings(mut log)
     if closed.is_err() { std.sys.Stdio.eprintln("The server could not close the writer.") }
-    !log.fatal && closed.is_ok() && stopped.is_ok() && joined
+    !log.fatal && closed.is_ok() && stopped && joined
 }

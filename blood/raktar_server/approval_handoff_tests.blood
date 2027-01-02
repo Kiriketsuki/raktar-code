@@ -29,21 +29,10 @@ priv fn submit_choice(move chooser: Chooser) -> Option<Choice> needs { ClientHos
     .Some(Choice { token, request_id: id, before })
 }
 
-priv shareable service AtRelease {
-    fn results() -> Option<PeerResults>;
-}
-
-// Hold the durable reply until admission closes. This removes any scheduling race with the next action claim.
-priv layer HeldChoice(move launch: str, move path: str, move ready: std.sync.Sink<()>):
-    raktar_runtime.Server, raktar_runtime.Control, AtRelease
-    needs { raktar_runtime.Server, raktar_runtime.Control, std.sys.Clock, std.sys.Fs } {
-    defer ready.release()
+priv layer StopAfterChoice(move launch: str, held: view std.sync.Mutex<Option<raktar_runtime.StoreReply>>):
+    raktar_runtime.Control needs { raktar_runtime.Control, std.sys.Clock } {
     let started: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let limit: raktar_host.Deadline = raktar_host.Deadline.after(START_NS)
-    let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
-    let observed: std.sync.Mutex<Option<PeerResults>> = std.sync.Mutex.new(Option.None)
-
-    fn results() -> Option<PeerResults> { observed.with { value => value.clone() } }
 
     fn read(_wait_ns: u64) -> raktar_host.Frame {
         if !started.load(.Acquire) {
@@ -55,6 +44,13 @@ priv layer HeldChoice(move launch: str, move path: str, move ready: std.sync.Sin
         }
         .Timeout
     }
+    ..
+}
+
+// Hold the durable reply until admission closes. This removes any scheduling race with the next action claim.
+priv layer HeldChoice(move path: str, ready: view std.sync.Sink<()>,
+    held: view std.sync.Mutex<Option<raktar_runtime.StoreReply>>, observed: view std.sync.Mutex<Option<PeerResults>>):
+    raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Clock, std.sys.Fs } {
 
     fn phase(value: raktar_runtime.Phase) {
         raktar_runtime.Server.phase(value)
@@ -124,13 +120,14 @@ test "05 B38 B41 and B103 a delayed stop preserves the saved choice and sends bo
                     fail invalid()
                 },
             }
-            let observed: Option<PeerResults> = .None
-            let outcome = provide { HeldChoice(launch.clone(), c.log.clone(), signal.share()) } {
-                let result = try raktar_runtime.run(options(c.home), ActionCheck {})
-                observed = AtRelease.results()
-                result
+            let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
+            let observed: std.sync.Mutex<Option<PeerResults>> = std.sync.Mutex.new(Option.None)
+            let outcome = provide { StopAfterChoice(launch.clone(), held), HeldChoice(c.log.clone(), signal, held, observed) } {
+                try raktar_runtime.run(options(c.home), ActionCheck {})
             }
             let chosen = thread.join()
+            let evidence = observed.into_inner()
+            assert held.into_inner().is_none()
             let report = outcome?
             assert report.cause == .StopRequest && !report.forced && !report.limits.end.is_expired()
             let .Some(choice) = chosen else { fail invalid() }
@@ -139,7 +136,7 @@ test "05 B38 B41 and B103 a delayed stop preserves the saved choice and sends bo
             defer child.dispose()?
             check_choice(choice, approval_snapshot(next, choice.token)?.projection)
             stop_child(mut child, c.home)?
-            let .Some(early) = observed else { fail invalid() }
+            let .Some(early) = evidence else { fail invalid() }
             std.sys.Stdio.eprintln("Before store release the peer saw ${early.selected} selected and ${early.cancelled} cancelled.")
             assert early.selected == 1 && early.cancelled == 1 && early.replies == APPROVAL_COUNT
             assert peer_results(c.log)?.replies == APPROVAL_COUNT

@@ -36,7 +36,7 @@ priv fn worker_reply(move output: std.bytes.Bytes) -> Reply fails { std.sys.IoEr
     let .Ok(text) = try output.into_str() else { fail std.sys.io(.Invalid, "read result encoding") }
     let .Ok(end) = try text.find("\n") else { fail std.sys.io(.Invalid, "read result header") }
     if end > READ_HEADER_LIMIT { fail std.sys.io(.Invalid, "read result header") }
-    let header = text[..end].split(" ")
+    let header = text[..end].clone().split(" ")
     if header.len() != 2 { fail std.sys.io(.Invalid, "read result fields") }
     let status: Option<u16> = try std.num.parse_u16(header[0])
     let size: Option<u64> = try std.num.parse_u64(header[1])

@@ -72,15 +72,15 @@ priv fn serve_choices(home: str, mode: ChoiceStage) needs { ServerHost, AddressL
     std.sys.Process.exit(problem.exit_code())
 }
 
-priv fn start_choices(c: ApprovalCase, mode: ChoiceStage) -> (str, ApprovalSnapshot)
+priv fn start_choices(c: ApprovalCase, mode: ChoiceStage, kind: str = "live", queue_next: bool = false) -> (str, ApprovalSnapshot)
     needs { Integration } fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_crypto.StartupError,
         raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     if mode != .Completed { return open_pair(c)? }
     let token = desktop(c.port)?
     register_project(c.port, token, c.home)?
-    configure_gate(c, token, "live")?
+    configure_gate(c, token, kind)?
     create_dialog(c.port, token)?
-    wait_for_approvals(c.port, token, false)?
+    wait_for_approvals(c.port, token, queue_next)?
     let before = approval_snapshot(c.port, token)?
     assert before.projection.runs[0].status == .Running && before.projection.requests.len() == APPROVAL_COUNT
     (token, before)

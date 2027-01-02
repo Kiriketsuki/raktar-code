@@ -1,0 +1,107 @@
+namespace raktar_provider
+
+priv const READER_PAUSE_NS: u64 = 200_000_000
+
+// Suspend the reader after its first time sample. No clock changes in the peer.
+priv layer PausedReader: std.sys.Clock needs { std.sys.Clock } {
+    let first: std.sync.Atomic<bool> = std.sync.Atomic.new(true)
+    fn now() -> u64 {
+        let current = std.sys.Clock.now()
+        if first.load(.Acquire) {
+            first.store(false, .Release)
+            return current
+        }
+        current.saturating_add(READER_PAUSE_NS)
+    }
+    ..
+}
+
+priv fn exit_after_permission(folder: str, trace: str, survivor: bool) -> Provider
+    needs { ProviderHost } fails { std.sys.IoError, NotFound } {
+    let end = if survivor { r#"{"exit":7}"# } else { r#"{"text":"The leader answered."}"# }
+    let script = """
+        {"turns":[{"messages":[
+          {"id":"gate","method":"session/request_permission","params":{
+            "sessionId":"s","toolCall":{"toolCallId":"gate","kind":"execute","title":"Wait"},
+            "options":[{"optionId":"yes","kind":"allow_once","name":"Allow once"}]
+          },"on":{"option:yes":[$end]}}
+        ],"after":[{"exit":7}]}]}
+        """
+    let provider = scripted_peer(script, folder, trace)?
+    if survivor {
+        let wrapper = r#"trap '' TERM; (while [ ! -f release ]; do sleep 0.01; done; cat reply && touch written) & exec "$@""#
+        let args = std.mem.take(mut provider.config.arguments)
+        provider.config.arguments = ["-c", wrapper, "peer", provider.config.executable.clone()]
+        for arg in move args { provider.config.arguments.push(move arg) }
+        provider.config.executable = "/bin/sh"
+    }
+    provider
+}
+
+// Use the real prompt ID. The number of setup calls can vary between sessions.
+priv fn send_survivor_reply(folder: str, trace: str) needs { ProviderHost }
+    fails { std.sys.IoError, std.json.Bad, NotFound, Malformed, ProviderError } {
+    for line in std.sys.Fs.read_text(trace)?.lines() {
+        if !line.contains("session/prompt") { continue }
+        let id = std.json.Value.parse(line)?.get("id")?.encode()
+        let result = r#"{"stopReason":"end_turn"}"#
+        let reply = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}\n"
+        std.sys.write_text(std.path.join(folder, "reply"), reply)?
+        std.sys.write_text(std.path.join(folder, "release"), "now")?
+        let until = raktar_host.Deadline.after(EXCHANGE_NS)
+        while !std.sys.Fs.exists(std.path.join(folder, "written"))? {
+            if until.is_expired() { fail ProviderError.Timeout }
+            raktar_host.sleep_ns(READ_NS)
+        }
+        return
+    }
+    fail NotFound {}
+}
+
+priv fn read_after_exit(survivor: bool) needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, NotFound, Malformed, ProviderError } {
+    let dir = peer_dir()?
+    defer dir.close()?
+    let trace = dir.join("trace")?
+    let provider = exit_after_permission(dir.path(), trace, survivor)?
+    let ports = TestPorts {}
+    let agent = Agent.new("worker", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+    drive(mut agent, mut ports, { worker => !worker.pending.is_empty() || !worker.busy() })?
+    assert agent.worker.pending.len() == 1 && agent.worker.waiting.is_some()
+    let id = agent.worker.pending[0].record.request_id.clone()
+    agent.worker.answer(.{ request_id: id, decision: .Approve }, Time.now())?
+    agent_flush(mut agent)
+    let until = raktar_host.Deadline.after(EXCHANGE_NS)
+    while agent.children[0].try_wait()?.is_none() {
+        if until.is_expired() { fail ProviderError.Timeout }
+        raktar_host.sleep_ns(READ_NS)
+    }
+    assert agent.children[0].try_wait()? == .Some(.Code(7))
+    if survivor { send_survivor_reply(dir.path(), trace)? }
+    let limit = raktar_host.Shutdown.start()
+    let read = if survivor { agent.read_exited_prompt(mut ports, limit.force)? }
+        else { provide { PausedReader } { agent.read_exited_prompt(mut ports, limit.force)? } }
+    assert read && !limit.force.is_expired()
+    if survivor {
+        assert agent.worker.outcome() == .Some(.Failed)
+        assert agent.worker.items.any({ item =>
+            item.body.error_code == .Some("transport") && item.body.text is .Some(text) && text.contains("Exit code 7.")
+        })
+    } else {
+        assert agent.worker.outcome() == .Some(.Completed)
+        assert agent.worker.items.any({ item => item.body.text == .Some("The leader answered.") })
+    }
+}
+
+@target(os: "linux")
+@timeout(secs: 90)
+test "provider spec05_b146 an inherited writer cannot complete the prompt after observed exit 7" {
+    provide { ProviderHost } { read_after_exit(true)? }
+}
+
+@timeout(secs: 90)
+test "provider spec05_b146 a paused reader keeps the complete reply written before exit 7" {
+    provide { ProviderHost } { read_after_exit(false)? }
+}

@@ -35,12 +35,13 @@ priv layer CrossedWrites(move home: str, mode: BusyWrite): raktar_runtime.Server
     fn reply(move response: raktar_runtime.StoreReply) {
         if response.result is .Ok(.Outcome(saved)) {
             let id = saved.record.command_id
+            if id == "grace-check" { armed.store(true, .Release) }
             if id == "send-side" && mode != .Conversation { wait_for_parent(home, "side", SIDE_COMMITTED) }
             if id == "locked" {
                 wait_for_parent(home, "choice", CHOICE_COMMITTED)
                 armed.store(true, .Release)
             }
-            // Stop after the ordinary settings close but before the backend submits the turn end.
+            // The final activity precedes the turn end for both a settings close and a tool in the grace period.
             if settings_stop(mode) && armed.load(.Acquire) && saved.record.command_name == "record_activity" &&
                 saved.record.target == "thread" {
                 if turn_lookup(mode) { error_saved.store(true, .Release) }

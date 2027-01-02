@@ -27,20 +27,43 @@ priv fn gate_permission(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError,
     raktar_host.write_control("{\"jsonrpc\":\"2.0\",\"id\":\"permission-$n\",\"method\":\"$name\",\"params\":$params}")?
 }
 
+priv fn gate_tool() needs { std.sys.Stdio } fails { std.sys.IoError, raktar_host.HostError } {
+    let call = r#"{"sessionUpdate":"tool_call","toolCallId":"work","kind":"execute","status":"in_progress","title":"List"}"#
+    let params = "{\"sessionId\":\"s\",\"update\":$call}"
+    raktar_host.write_control("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":$params}")?
+}
+
+priv fn gated_end(home: str, mode: str, id: str)
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, raktar_host.HostError } {
+    if mode == "grace" {
+        gate_reply(id, r#"{"stopReason":"cancelled"}"#)?
+        return
+    }
+    if mode == "write" { std.sys.Fs.close(std.os.from_raw(PEER_STDIN))? }
+    if mode != "old-exit" { gate_permission(PEER_REQUESTS)? }
+    std.sys.write_text(std.path.join(home, GATED_WRITTEN), "written")?
+    if mode == "write" { return raktar_host.sleep_ns(START_NS) }
+    std.sys.Process.exit(7)
+}
+
 priv fn gate_prompt(home: str, mode: str, id: str)
     needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, raktar_host.HostError } {
-    if mode is "live" | "disconnect" {
+    if mode is "grace" | "interrupt" { gate_tool()? }
+    if mode is "live" | "disconnect" | "stop-exit" | "old-exit" | "grace" | "interrupt" | "write" {
         for i in 1..(APPROVAL_COUNT + 1) { gate_permission(i)? }
     }
+    if mode == "interrupt" { return }
+    if mode == "late-line" { gate_permission(1)? }
     std.sys.write_text(std.path.join(home, GATED_READY), "ready")?
     wait_gate(home, GATED_RELEASE)?
+    if mode is "stop-exit" | "old-exit" | "grace" | "write" { return gated_end(home, mode, id)? }
     if mode == "disconnect" {
         std.sys.write_text(std.path.join(home, GATED_WRITTEN), "disconnect")?
         std.sys.Fs.close(std.os.from_raw(PEER_STDOUT))?
         raktar_host.sleep_ns(START_NS)
         return
     }
-    if mode != "live" {
+    if !(mode is "live" | "late-line") {
         gate_permission(1)?
         if mode == "pair" { gate_permission(APPROVAL_COUNT)? }
         for _ in 0..TAIL_NOTICES { raktar_host.write_control(r#"{"jsonrpc":"2.0","method":"n","params":{}}"#)? }
@@ -53,7 +76,7 @@ priv fn gate_prompt(home: str, mode: str, id: str)
     raktar_host.write_control("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":$params}")?
     gate_reply(id, r#"{"stopReason":"end_turn"}"#)?
     std.sys.write_text(std.path.join(home, GATED_WRITTEN), "written")?
-    if mode != "live" { std.sys.Process.exit(7) }
+    if !(mode is "live" | "live-line" | "late-line") { std.sys.Process.exit(7) }
 }
 
 // Run as a real ACP process. Only the test controller can release the final prompt bytes.
@@ -64,7 +87,11 @@ priv fn run_gated_peer(home: str) needs { ServerHost }
     // Both the settings check and the explicit check wait for more choices when a peer lists just one model.
     let models = r#"[{"modelId":"small","name":"Small"},{"modelId":"large","name":"Large"}]"#
     let session = "{\"sessionId\":\"s\",\"models\":{\"currentModelId\":\"small\",\"availableModels\":$models}}"
+    if mode == "grace" && std.sys.Fs.exists(std.path.join(home, "unavailable"))? {
+        session = session.replace("small", "new").replace("Small", "New")
+    }
     let input = raktar_host.ControlInput.new()
+    let running: Option<str> = .None
     loop {
         let frame = input.read_within(START_NS)?
         if frame is .Closed { break }
@@ -76,12 +103,18 @@ priv fn run_gated_peer(home: str) needs { ServerHost }
             defer std.sys.Fs.close(move file)?
             std.sys.Fs.write_all(file, "$line\n")?
         }
+        if method == "session/cancel" && running.take() is .Some(prompt_id) {
+            gate_reply(prompt_id, r#"{"stopReason":"cancelled"}"#)?
+        }
         if method.is_empty() || request.get_view("id").is_none() { continue }
         let id = request.get("id")?.encode()
         match method {
             "initialize" => gate_reply(id, init)?,
             "session/new" => gate_reply(id, session)?,
-            "session/prompt" => gate_prompt(home, mode, id)?,
+            "session/prompt" => {
+                if mode == "interrupt" { running = .Some(id.clone()) }
+                gate_prompt(home, mode, id)?
+            },
             _ => gate_reply(id, "{}")?,
         }
     }
@@ -99,7 +132,7 @@ priv fn configure_gate(c: ApprovalCase, token: str, mode: str) needs { Integrati
             .{ name: GATED_MODE, sensitive: false, value: .Some(mode.clone()) },
         ],
     }
-    if !(mode is "live" | "disconnect") {
+    if mode is "complete" | "pair" | "writer" | "exit" {
         let marker = std.path.join(c.home, "active")
         let wrap = if mode == "writer" {
             // Let the leader finish first. The survivor then writes valid notices until the group ends.

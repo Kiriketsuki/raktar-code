@@ -1,12 +1,34 @@
 namespace raktar_server
 
+@derive(Copy, Eq)
+priv enum LateCommand { Delete, Emergency, SteerDelete, SteerEmergency, Stop }
+
+priv fn after_steer(mode: LateCommand) -> bool { mode is .SteerDelete | .SteerEmergency }
+
+// The backend still owns the peer. On Linux an exited peer waits for that backend to reap it.
+priv fn wait_late_exit(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let path = std.path.join(home, "exit-peer")
+    if !std.sys.Fs.exists(path)? { return }
+    let pid = std.num.parse_u64(std.sys.Fs.read_text(path)?)?
+    let until = raktar_host.Deadline.after(START_NS)
+    while !until.is_expired() {
+        if std.os.target() is .Windows {
+            if !raktar_host.owner_alive(pid)? { return }
+        } else if std.sys.Fs.read_text("/proc/$pid/stat")?.contains(") Z ") { return }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    fail std.sys.io(.TimedOut, "late exit")
+}
+
 // Both messages exist before the next poll. The durable user command precedes the last prompt bytes.
 priv layer FinishAfterCommand(move home: str): raktar_runtime.Server
-    needs { raktar_runtime.Server, std.sys.Fs, std.sys.Clock } {
+    needs { raktar_runtime.Server, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     fn reply(move response: raktar_runtime.StoreReply) {
         if response.result is .Ok(.Outcome(saved)) && saved.record.command_id == "end-active" {
             assert (try std.sys.write_text(std.path.join(home, GATED_RELEASE), "finish")).is_ok()
             assert (try wait_gate(home, GATED_WRITTEN)).is_ok()
+            assert (try wait_late_exit(home)).is_ok()
         }
         raktar_runtime.Server.reply(move response)
     }
@@ -24,23 +46,53 @@ priv fn serve_late_result(home: str) needs { ServerHost, AddressLookup, raktar_r
     assert report.cause == .StopRequest && !report.forced
 }
 
-priv fn end_before_reply(c: ApprovalCase, token: str, deleted: bool) needs { Integration }
+priv fn end_before_reply(c: ApprovalCase, token: str, mode: LateCommand) needs { Integration }
     fails { std.sys.IoError, std.Malformed, raktar_messages.CodecError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let create = client_command("other", .CreateThread {
         thread_id: .Some("other"), title: "Unrelated", project_id: "p", provider_id: LOCAL,
         model: "small", permission_mode: .AskFirst, work_style: .NormalWork, first_message: .None,
     })?
     let _ = command(c.port, token, "create-thread", create, "other")?
-    let name = if deleted { "delete-thread" } else { "emergency-stop" }
-    let action: raktar_messages.CommandBody = if deleted { .DeleteThread { thread_id: "thread" } } else {
-        .EmergencyStop { thread_id: "thread", run_id: .None }
+    if after_steer(mode) {
+        let steer = r#"{"thread_id":"thread","message_id":"steer","text":"Change","delivery":"steer"}"#
+        let _ = command(c.port, token, "send-message", steer, "steer")?
+    }
+    let deleted = mode is .Delete | .SteerDelete
+    let name = if deleted { "delete-thread" } else if mode == .Stop { "stop-thread" } else { "emergency-stop" }
+    let action: raktar_messages.CommandBody = match mode {
+        .Stop => .StopThread("thread"),
+        .Delete | .SteerDelete => .DeleteThread { thread_id: "thread" },
+        _ => .EmergencyStop { thread_id: "thread", run_id: .None },
     }
     let end = client_command("end-active", action)?
     let _ = command(c.port, token, name, end, "end-active")?
     wait_gate(c.home, GATED_WRITTEN)?
 }
 
-priv fn late_result(deleted: bool) needs { Integration }
+priv fn verify_late_thread(mode: LateCommand, next: u16, token: str, before: ApprovalView) needs { Integration }
+    fails { std.Malformed, std.json.Bad, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let side = approval_snapshot(next, token, "other")?
+    assert side.projection.thread.title == "Still live" && side.projection.runs.is_empty()
+    if mode is .Delete | .SteerDelete {
+        let _ = reply(get(next, "/v1/threads/thread/history", token)?, 404)?
+        return
+    }
+    let after = approval_snapshot(next, token)?.projection
+    assert after.runs.len() == 1 && after.runs[0].status == .Interrupted
+    assert !after.items.any({ row => row.body.role == .Some(.Assistant) || row.item_type == .Notice })
+    assert before.requests.len() == APPROVAL_COUNT && after.requests.len() == APPROVAL_COUNT
+    assert !after.requests.any({ r => r.status != .Cancelled }) && after.thread.pending_request.is_none()
+    if mode == .Stop {
+        assert after.runs[0].stopped_by == .Some(.Person)
+        for row in after.requests { check_approval_item(before, after, row.request_id, .Interrupted) }
+    } else { assert !after.items.any({ row => row.item_type == .Error }) }
+    if after_steer(mode) {
+        assert after.attempts.len() == 2 && after.attempts.any({ a => a.status == .Superseded })
+        assert after.attempts.any({ a => a.status == .Interrupted && after.runs[0].current_attempt == .Some(a.attempt_id.clone()) })
+    }
+}
+
+priv fn late_result(mode: LateCommand) needs { Integration }
     fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
         raktar_crypto.StartupError, raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError,
         raktar_wire.ErrorPayload, raktar_transport.ClientError } {
@@ -51,41 +103,35 @@ priv fn late_result(deleted: bool) needs { Integration }
     isolate_peer(mut c)?
     let server = launch_delayed(c)?
     defer server.dispose()?
-    let (token, before) = start_choices(c, .Completed)?
+    let kind = if after_steer(mode) { "old-exit" } else if mode == .Stop { "stop-exit" } else { "live" }
+    let (token, before) = start_choices(c, .Completed, kind)?
     let agent = active_peer(c, .Some(server.pid()))?
-    end_before_reply(c, token, deleted)?
+    if kind != "live" { std.sys.write_text(std.path.join(c.home, "exit-peer"), "$agent")? }
+    end_before_reply(c, token, mode)?
     let gone = wait_for_exit(agent, raktar_host.Deadline.after(START_NS))?
     let rename = client_command("renamed", .RenameThread { thread_id: "other", title: "Still live" })?
-    let name = if deleted { "late-delete" } else { "late-emergency" }
+    let name = match mode {
+        .Delete => "late-delete", .Emergency => "late-emergency", .SteerDelete => "steer-delete",
+        .SteerEmergency => "steer-emergency", .Stop => "stop-exit",
+    }
     let sent = raktar_host.now_ns()
     let renamed: Option<str> = try command(c.port, token, "rename-thread", rename, "renamed")
     if renamed.is_none() {
         let status = server.wait_until(raktar_host.Deadline.after(START_NS))?
         let .Code(code) = status else { fail invalid() }
         let failed = raktar_host.now_ns() - sent
-        stop_report(name, "elapsed_ns=$failed exit=$code peer_gone=$gone service_live=false final_written=true")?
+        stop_report(name, "elapsed_ns=$failed exit=$code peer_gone=$gone service_live=false peer=$kind")?
         fail invalid()
     }
     let start = raktar_host.now_ns()
     stop_child(mut server, c.home)?
     let elapsed = raktar_host.now_ns() - start
-    stop_report(name, "elapsed_ns=$elapsed exit=0 peer_gone=$gone service_live=true final_written=true")?
+    stop_report(name, "elapsed_ns=$elapsed exit=0 peer_gone=$gone service_live=true peer=$kind")?
     assert gone && elapsed < STOP_LIMIT_NS
     let next = test_port()?
     let restarted = launch_server(c.home, next, false)?
     defer restarted.dispose()?
-    let side = approval_snapshot(next, token, "other")?
-    assert side.projection.thread.title == "Still live" && side.projection.runs.is_empty()
-    if deleted {
-        let path = "/v1/threads/thread/history"
-        let _ = reply(get(next, path, token)?, 404)?
-    } else {
-        let after = approval_snapshot(next, token)?
-        assert after.projection.runs.len() == 1 && after.projection.runs[0].status == .Interrupted
-        assert !after.projection.items.any({ row => row.body.role == .Some(.Assistant) || row.item_type == .Error })
-        assert before.projection.requests.len() == APPROVAL_COUNT
-        assert after.projection.requests.len() == APPROVAL_COUNT && !after.projection.requests.any({ r => r.status != .Cancelled })
-    }
+    verify_late_thread(mode, next, token, before.projection)?
     stop_child(mut restarted, c.home)?
 }
 
@@ -94,7 +140,7 @@ test "09 B26 a prompt reply after Delete leaves the service available to another
     provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
         if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
         else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_late_result(home)? }
-        else { late_result(true)? }
+        else { late_result(.Delete)? }
     }
 }
 
@@ -103,6 +149,33 @@ test "13 B24 a prompt reply after Emergency stop leaves the service available to
     provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
         if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
         else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_late_result(home)? }
-        else { late_result(false)? }
+        else { late_result(.Emergency)? }
+    }
+}
+
+@timeout(secs: 120)
+test "04 B23 Stop before the next permission and exit leaves another thread available" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_late_result(home)? }
+        else { late_result(.Stop)? }
+    }
+}
+
+@timeout(secs: 120)
+test "04 B20 a failed old peer after Steer and Delete leaves another thread available" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_late_result(home)? }
+        else { late_result(.SteerDelete)? }
+    }
+}
+
+@timeout(secs: 120)
+test "04 B20 a failed old peer after Steer and Emergency stop leaves another thread available" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_late_result(home)? }
+        else { late_result(.SteerEmergency)? }
     }
 }

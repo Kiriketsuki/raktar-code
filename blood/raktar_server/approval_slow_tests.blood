@@ -1,0 +1,88 @@
+namespace raktar_server
+
+priv const SLOW_HOME: str = "RAKTAR_APPROVAL_TEST_HOME"
+
+// Use the normal inherited control stream in another process. Only the test writer bridge adds a delay.
+priv fn launch_delayed(c: ApprovalCase) -> raktar_host.Child needs { Integration }
+    fails { std.sys.IoError, raktar_host.HostError, raktar_crypto.StartupError } {
+    let .Some(selector) = std.sys.Env.arg(0) else { fail std.sys.io(.Invalid, "native test selector") }
+    let child = raktar_host.spawn(raktar_host.SpawnSpec {
+        program: std.sys.Process.self_path()?, arguments: [selector], working_folder: c.home.clone(),
+        environment: [raktar_host.Variable { name: SLOW_HOME, value: c.home.clone() }],
+    })?
+    errdefer { try { child.dispose()? } catch { _ => assert false } }
+    child.capture_stderr()
+    send_line(mut child, launch_line(c.home, c.port)?)?
+    await_ready(mut child, true)?
+    move child
+}
+
+priv fn serve_delayed(home: str) needs { ServerHost, AddressLookup, raktar_runtime.Control }
+    fails { raktar_runtime.Failure } {
+    let stage = starter(host_facts(VERSION))?
+    provide { Environment(move stage) } {
+        let ready = std.sync.Channel.new<()>(1)
+        defer ready.release()
+        let handoff = std.sync.Shared.new_mutex(Handoff {})
+        defer handoff.release_mutex()
+        let path = std.path.join(home, "peer.jsonl")
+        let report = provide { HeldChoice(move path, ready.sink(), handoff.share()) } {
+            raktar_runtime.run(options(home), ActionCheck {})?
+        }
+        assert report.cause == .StopRequest && !report.forced && !report.limits.end.is_expired()
+        assert handoff.with_mutex({ state => state.held_ns }) >= STORE_DELAY_NS
+        let .Some(peer) = handoff.with_mutex({ state => state.observed }) else { fail raktar_runtime.Failure.Shutdown }
+        assert peer.replies == APPROVAL_COUNT && peer.declined == 1 && peer.cancelled == 1
+    }
+}
+
+@timeout(secs: 120)
+test "05 B103 B214 a stop overlaps a silent thread close and a delayed final commit in a separate process" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_delayed(home)? }
+        else { overlap_close(.SlowRetire)? }
+    }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "03 E6 and 05 B38 the live agent receives both replies after a delayed answer commit on the WAL" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let c = approval_case(dir.path())?
+        let child = launch_server(c.home, c.port)?
+        defer child.dispose()?
+        let (token, before) = open_pair(c)?
+        let .Some(i) = before.projection.requests.find_index({ row => row.request_id.ends_with(":request:1") })
+            else { fail invalid() }
+        let request_id = before.projection.requests[i].request_id.clone()
+        let active = server_children(child.pid())?
+        assert active.len() == 1
+        start_slow_check(c, token)?
+        let files = raktar_runtime.state_home(c.home)?
+        let fd = std.sys.Fs.open(files.shm, .ReadWriteNoFollow)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.lock(fd, .RangeExclusive { start: WAL_WRITE_SLOT, len: 1 })?
+        block_write(c, token, .Answer, before.projection)?
+        let start = raktar_host.now_ns()
+        send_line(mut child, r#"{"kind":"stop_request"}"#)?
+        raktar_host.sleep_ns(STORE_DELAY_NS)
+        assert child.try_wait()?.is_none() && raktar_host.owner_alive(active[0])?
+        assert peer_results(c.log)?.replies == 0 && server_children(child.pid())?.len() == 1
+        std.sys.Fs.lock(fd, .RangeUnlock { start: WAL_WRITE_SLOT, len: 1 })?
+        wait_stopped(mut child, c.home, raktar_host.Shutdown.at(start))?
+        let elapsed = raktar_host.now_ns() - start
+        assert elapsed < STOP_LIMIT_NS && !raktar_host.owner_alive(active[0])?
+        let peer = peer_results(c.log)?
+        assert peer.selected == 1 && peer.cancelled == 1 && peer.replies == APPROVAL_COUNT && !peer.late_check
+        let next = test_port()?
+        let restarted = launch_server(c.home, next, false)?
+        defer restarted.dispose()?
+        let after = approval_snapshot(next, token)?
+        check_approval_replay(next, token, before.cursor, after.projection)?
+        check_choice(Choice { token, before, request_id }, after.projection)
+        stop_child(mut restarted, c.home)?
+        stop_report("wal-answer", "elapsed_ns=$elapsed exit=0 selected=1 cancelled=1 agent=gone")?
+    }
+}

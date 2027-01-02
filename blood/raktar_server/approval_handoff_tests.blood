@@ -209,7 +209,7 @@ priv fn check_choice(choice: Choice, after: ApprovalView, decision: raktar_messa
 
 priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bool = false) -> (Choice, Option<PeerResults>)
     needs { ServerHost, AddressLookup, ClientHost, raktar_runtime.Control }
-    fails { raktar_crypto.StartupError, raktar_runtime.Failure, raktar_wire.ErrorPayload, std.sys.IoError } {
+    fails { raktar_crypto.StartupError, raktar_runtime.Failure, raktar_wire.ErrorPayload, std.sys.IoError, std.Malformed } {
     let launch = launch_line(c.home, c.port)?
     let stage = starter(host_facts(VERSION))?
     provide { Environment(move stage) } {
@@ -249,8 +249,7 @@ priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bo
             let held = handoff.with_mutex({ state => state.held_ns })
             assert held >= STORE_DELAY_NS
             let name = if delay_answer { "late-answer" } else { "delayed" }
-            let result: Option<PeerResults> = try peer_results(c.log)
-            let .Some(peer) = result else { fail invalid() }
+            let peer = peer_results(c.log)?
             let counts = "selected=${peer.selected} cancelled=${peer.cancelled}"
             stop_report(name, "elapsed_ns=$elapsed held_ns=$held $counts agent=gone")?
         }
@@ -260,8 +259,8 @@ priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bo
 
 priv fn delayed_choice(delay_answer: bool) needs { ServerHost, AddressLookup, ClientHost, raktar_runtime.Control }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError,
-    raktar_crypto.StartupError, raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError,
-    http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+        raktar_crypto.StartupError, raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let dir = std.test.TempDir.new()?
     defer dir.close()?
     let c = approval_case(dir.path())?

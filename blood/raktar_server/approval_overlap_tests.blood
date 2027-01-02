@@ -119,7 +119,10 @@ priv fn check_restart(c: ApprovalCase, choice: Choice, retire: bool)
     stop_child(mut restarted, c.home)?
 }
 
-priv fn overlap_close(retire: bool, signal: bool = false) needs { Integration }
+@derive(Copy, Eq)
+priv enum Overlap { Settings, Retire, Signal, SlowRetire }
+
+priv fn overlap_close(mode: Overlap) needs { Integration }
     fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.os.Errno, std.json.Bad,
         raktar_host.HostError, raktar_crypto.StartupError, raktar_runtime.Failure, raktar_transport.ListenError,
         raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
@@ -127,8 +130,9 @@ priv fn overlap_close(retire: bool, signal: bool = false) needs { Integration }
     defer dir.close()?
     let c = approval_case(dir.path())?
     isolate_peer(mut c)?
-    let child = launch_server(c.home, c.port)?
+    let child = if mode == .SlowRetire { launch_delayed(c)? } else { launch_server(c.home, c.port)? }
     defer child.dispose()?
+    let retire = mode is .Retire | .SlowRetire
     let (token, before) = open_pair(c, false, true)?
     let request_id = if retire { decline_first(c, token, before.projection)? } else { "" }
     let pids = if std.os.target() is .Windows { windows_peers(c)? } else { server_children(child.pid())? }
@@ -136,7 +140,7 @@ priv fn overlap_close(retire: bool, signal: bool = false) needs { Integration }
     let seen = begin_ordinary_close(c, token, retire)?
     for pid in pids { assert raktar_host.owner_alive(pid)? }
     std.sys.Stdio.eprintln("The peer received one close call. Both agents are still alive.")
-    let start = if signal {
+    let start = if mode == .Signal {
         signal_with_lock(mut child, c, pids)?
     } else {
         let sent = raktar_host.now_ns()
@@ -159,22 +163,23 @@ priv fn overlap_close(retire: bool, signal: bool = false) needs { Integration }
     if retire { assert peer.declined == 1 } else { assert peer.first_cancelled == 1 }
     assert peer.closes == OVERLAP_AGENTS
     check_restart(c, Choice { token, before, request_id }, retire)?
-    let name = if signal { "signal-wal" } else if retire { "retire" } else { "settings" }
+    if mode == .SlowRetire { assert elapsed >= STORE_DELAY_NS }
+    let name = match mode { .Signal => "signal-wal", .Retire => "retire", .SlowRetire => "slow-retire", .Settings => "settings" }
     stop_report(name, "overlap_ns=$overlap elapsed_ns=$elapsed exit=0 agents_gone=${pids.len()} replies=${peer.replies}")?
 }
 
 @timeout(secs: 120)
 test "05 B103 B214 a stop during a silent settings close cancels approvals on another agent" {
-    provide { Integration } { overlap_close(false)? }
+    provide { Integration } { overlap_close(.Settings)? }
 }
 
 @timeout(secs: 120)
 test "05 B103 B214 a stop during a silent thread close keeps the decline and cancels the other request" {
-    provide { Integration } { overlap_close(true)? }
+    provide { Integration } { overlap_close(.Retire)? }
 }
 
 @target(os: "linux")
 @timeout(secs: 120)
 test "05 B214 a signal during a settings close stops both agents while the final write waits" {
-    provide { Integration } { overlap_close(false, true)? }
+    provide { Integration } { overlap_close(.Signal)? }
 }

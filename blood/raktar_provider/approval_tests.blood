@@ -178,7 +178,47 @@ test "a checked field can block an edit but cannot supply the only changed path"
         let worker = approval_worker(.AcceptEdits)
         worker_permission(mut worker, only, at(0), TestPorts {})?
         check_approval_paths(worker, ["only"], false)
+        // The view needs the original text to count hidden units and show the end.
+        let text = std.text.repeat("𐐀", 50_000)
+        let name = " $text/end"
+        let long = permission("{\"toolCallId\":\"l\",\"kind\":\"edit\",\"rawInput\":{\"newPath\":\"$name\"}}")?
+        let wide = approval_worker(.AcceptEdits)
+        worker_permission(mut wide, long, at(0), TestPorts {})?
+        check_approval_paths(wide, [name], false)
+        let first = r#"{"sessionUpdate":"tool_call","toolCallId":"e","kind":"edit","rawInput":{"relativePath":"first"}}"#
+        check_full_file_list(first, ["first"])?
     }
+}
+
+priv fn check_full_file_list(first: str, move expected: Vec<str>) needs { ProviderHost, std.r#test.Asserts }
+    fails { raktar_provider_acp.ProtocolError, ProviderError, raktar_messages.CodecError }
+{
+    let worker = approval_worker(.AcceptEdits)
+    session_update(mut worker, first, 0)?
+    assert worker.items[0].body.changed_files.is_empty()
+    assert worker.items[0].body.paths_unknown == expected.is_empty()
+    let locations: Vec<str> = []
+    let files: Vec<str> = []
+    for i in 0..256 {
+        let name = "file-$i"
+        locations.push("{\"path\":\"$name\"}")
+        files.push(name.clone())
+        expected.push(move name)
+    }
+    let list = std.text.join(locations, ",")
+    let request = permission("{\"toolCallId\":\"e\",\"locations\":[$list]}")?
+    worker_permission(mut worker, request, at(1), TestPorts {})?
+    verify_records(worker.observations)?
+    assert worker.items[0].item_type == .FileChange && worker.items[0].body.changed_files == files
+    assert worker.pending.len() == 1
+    let pending = worker.pending[0]
+    let card = pending.card.files
+    let waiting = worker.items[pending.item].body.changed_files
+    let on_card = card.contains("file-255")
+    let in_request = waiting.contains("file-255")
+    std.r#test.assert_msg(on_card && in_request,
+        "Expected ${expected.len()} names. Found file-255 on card $on_card and in waiting request $in_request.")
+    check_approval_paths(worker, expected, true)
 }
 
 test "file lists keep changed paths in first seen order and stop at 256" {
@@ -194,22 +234,8 @@ test "file lists keep changed paths in first seen order and stop at 256" {
     paths_add(mut bounded, "overflow", true)
     assert bounded.unknown && bounded.changed.len() == 256 && bounded.changed[255] == "file-255"
     provide { ProviderHost } {
-        let worker = approval_worker(.AcceptEdits)
-        let first = permission(r#"{"toolCallId":"e","kind":"edit","rawInput":{"relativePath":"first"}}"#)?
-        worker_tool(mut worker, first.tool_call, at(0))
-        let locations: Vec<str> = []
-        let expected: Vec<str> = ["first"]
-        for name in bounded.changed {
-            locations.push("{\"path\":\"$name\"}")
-            if expected.len() < PATH_LIMIT { expected.push(name.clone()) }
-        }
-        let list = std.text.join(locations, ",")
-        let request = permission("{\"toolCallId\":\"e\",\"locations\":[$list]}")?
-        worker_permission(mut worker, request, at(1), TestPorts {})?
-        assert worker.items[0].body.changed_files == bounded.changed
-        assert worker.pending.len() == 1 && worker.pending[0].card.files.len() == PATH_LIMIT
-        assert worker.pending[0].card.files[0] == "first"
-        check_approval_paths(worker, expected, true)
+        let blank = r#"{"sessionUpdate":"tool_call","toolCallId":"e","kind":"edit","locations":[{"path":""}]}"#
+        check_full_file_list(blank, [])?
     }
 }
 

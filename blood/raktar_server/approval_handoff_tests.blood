@@ -158,9 +158,11 @@ priv fn check_choice(choice: Choice, after: ApprovalView) {
         assert item.resolved_at.is_some()
         if item.request_id == choice.request_id {
             assert item.status == .Resolved && item.decision == .Some(.Approve)
+            check_approval_item(choice.before.projection, after, item.request_id, .Completed)
             approved += 1
         } else {
             assert item.status == .Cancelled && item.decision.is_none()
+            check_approval_item(choice.before.projection, after, item.request_id, .Cancelled)
         }
     }
     assert approved == 1

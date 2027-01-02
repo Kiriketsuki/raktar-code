@@ -61,6 +61,16 @@ priv fn wait_for_approvals(port: u16, token: str) needs { ClientHost }
     let _ = command(port, token, "send-message", queue, "queue")?
 }
 
+priv fn check_approval_item(before: ApprovalView, after: ApprovalView, id: str, status: raktar_messages.ActivityItemStatus) {
+    let prior = [row.clone() for row in before.items if row.body.request_id == .Some(id.clone())]
+    let saved = [row.clone() for row in after.items if row.body.request_id == .Some(id.clone())]
+    assert prior.len() == 1 && saved.len() == 1
+    assert prior[0].status == .Waiting && prior[0].body.text.is_some()
+    assert saved[0].item_type == .Request && saved[0].status == status
+    assert saved[0].item_id == prior[0].item_id && saved[0].ordinal == prior[0].ordinal
+    assert saved[0].body == prior[0].body
+}
+
 priv fn check_approval_rows(before: ApprovalView, after: ApprovalView, expected: raktar_messages.RequestStatus)
     needs { std.sys.Stdio } {
     assert after.requests.len() == APPROVAL_COUNT && after.thread.pending_request.is_none()
@@ -72,13 +82,7 @@ priv fn check_approval_rows(before: ApprovalView, after: ApprovalView, expected:
             std.sys.Stdio.eprintln("Restart found ${std.Name.name(request.status)}. Expected ${std.Name.name(expected)}.")
         }
         assert request.status == expected
-        let prior = [row.clone() for row in before.items if row.body.request_id == .Some(id.clone())]
-        let saved = [row.clone() for row in after.items if row.body.request_id == .Some(id.clone())]
-        assert prior.len() == 1 && saved.len() == 1
-        assert prior[0].status == .Waiting && prior[0].body.text.is_some()
-        assert saved[0].item_type == .Request && saved[0].status == .Cancelled
-        assert saved[0].item_id == prior[0].item_id && saved[0].ordinal == prior[0].ordinal
-        assert saved[0].body == prior[0].body
+        check_approval_item(before, after, id, .Cancelled)
     }
 }
 

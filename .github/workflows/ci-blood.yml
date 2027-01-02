@@ -321,8 +321,8 @@ jobs:
           trap 'cat "$RUNNER_TEMP"/stop-*.txt' EXIT
           blood test raktar_server 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ -z "$executed" ] || [ "$executed" -lt 111 ]; then
-            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 111." >&2
+          if [ -z "$executed" ] || [ "$executed" -lt 112 ]; then
+            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 112." >&2
             exit 1
           fi
       - name: Prepare the Linux native UI toolchain

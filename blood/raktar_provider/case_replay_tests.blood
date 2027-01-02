@@ -28,15 +28,23 @@ priv fn case_mode(name: str) -> raktar_messages.PermissionMode fails { NotFound 
     }
 }
 
-priv fn approve_card(mut worker: Worker, name: str, checks: [Expected], mut cards: Set<str>)
+priv struct CaseRun {
+    name: str,
+    detail: Option<Card>,
+    checks: Vec<Expected> = [],
+    cards: Set<str> = Set.new<str>(),
+}
+
+priv fn approve_card(mut worker: Worker, mut run: CaseRun, mut report: DetailReport)
     needs { std.r#test.Asserts, std.sys.Clock } fails { ProviderError, NotFound }
 {
     let pending = worker.pending[0]
-    for i in 0..checks.len() {
+    for i in 0..run.checks.len() {
         let id = "permission-${i + 1}"
         if pending.peer_id != jsonrpc.Id.str(id.clone()) { continue }
-        std.r#test.assert_msg(cards.insert(id), "Duplicate card in $name.")
-        check_card(name, checks[i], pending.card)
+        std.r#test.assert_msg(run.cards.insert(id), "Duplicate card in ${run.name}.")
+        check_card(run.name, run.checks[i], pending.card)
+        if run.detail is .Some(expected) { check_detail(worker, run.name, expected, mut report) }
         let request = raktar_messages.AnswerRequest { request_id: pending.record.request_id.clone(), decision: .Approve }
         worker.answer(request, Time.now())?
         return
@@ -44,25 +52,25 @@ priv fn approve_card(mut worker: Worker, name: str, checks: [Expected], mut card
     fail NotFound {}
 }
 
-priv fn run_case_turn(mut agent: Agent, mut ports: TestPorts, name: str, checks: [Expected], mut cards: Set<str>, after: u64)
+priv fn run_case_turn(mut agent: Agent, mut ports: TestPorts, mut run: CaseRun, mut report: DetailReport, after: u64)
     needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, ProviderError, NotFound }
 {
     let limit = raktar_host.Deadline.after(EXCHANGE_NS)
     while agent.worker.busy() {
         if limit.is_expired() { fail ProviderError.Timeout }
         agent.poll(READ_NS, mut ports)?
-        if !agent.worker.pending.is_empty() { approve_card(mut agent.worker, name, checks, mut cards)? }
+        if !agent.worker.pending.is_empty() { approve_card(mut agent.worker, mut run, mut report)? }
     }
-    std.r#test.assert_msg(agent.worker.outcome() == .Some(.Completed), "The peer did not finish $name.")
+    std.r#test.assert_msg(agent.worker.outcome() == .Some(.Completed), "The peer did not finish ${run.name}.")
     let target = agent.received + after
     while agent.received < target || !agent.worker.outbound.is_empty() {
         if limit.is_expired() { fail ProviderError.Timeout }
         agent.poll(READ_NS, mut ports)?
-        std.r#test.assert_msg(agent.worker.pending.is_empty(), "Late card in $name.")
+        std.r#test.assert_msg(agent.worker.pending.is_empty(), "Late card in ${run.name}.")
     }
 }
 
-priv fn run_case(item: std.json.DocNode, folder: CaseFolder, name: str) -> u64
+priv fn run_case(item: std.json.DocNode, folder: CaseFolder, name: str, mut report: DetailReport) -> u64
     needs { ProviderHost, std.r#test.Asserts }
     fails { NotFound, std.sys.IoError, std.json.Bad, Malformed, ProviderError }
 {
@@ -77,25 +85,24 @@ priv fn run_case(item: std.json.DocNode, folder: CaseFolder, name: str) -> u64
     defer agent.dispose(mut ports)?
     let turns = case_field(item, "turns")?
     let it = turns.elems()
-    let checks: Vec<Expected> = []
-    let cards: Set<str> = Set.new()
+    let run = CaseRun { name: name.clone(), detail: expected_detail(name, item, folder)? }
     let index: u64 = 0
     while it.next(turns) is .Some(turn) {
         index += 1
         let input = turn_input(folder.project, index)
         input.permission_mode = mode
-        let _ = expected_messages(turn, "messages", mut checks)?
-        let after = expected_messages(turn, "after", mut checks)?
+        let _ = expected_messages(turn, "messages", mut run.checks)?
+        let after = expected_messages(turn, "after", mut run.checks)?
         agent.start(provider, "thread", input, mut ports)?
-        run_case_turn(mut agent, mut ports, name, checks, mut cards, after)?
+        run_case_turn(mut agent, mut ports, mut run, mut report, after)?
     }
     agent.close(mut ports)?
     verify_records(agent.worker.observations) catch { _ => fail ProviderError.Encoding }
-    check_wire(name, folder.log, checks, cards)?
-    checks.len()
+    check_wire(name, folder.log, run.checks, run.cards)?
+    run.checks.len()
 }
 
-priv fn replay_case(item: std.json.DocNode, name: str) -> Option<u64>
+priv fn replay_case(item: std.json.DocNode, name: str, mut report: DetailReport) -> Option<u64>
     needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, NotFound }
 {
     let dir = peer_dir()?
@@ -108,7 +115,7 @@ priv fn replay_case(item: std.json.DocNode, name: str) -> Option<u64>
         },
     }
     if !staged { return .None }
-    let count = run_case(item, folder, name) catch {
+    let count = run_case(item, folder, name, mut report) catch {
         _ => {
             std.r#test.fail_msg("Approval case failed in $name.")
             fail NotFound {}
@@ -135,10 +142,11 @@ test "the compiled peer and provider run every applicable approval case over sta
         let ran: u64 = 0
         let requests: u64 = 0
         let skipped: Vec<str> = []
+        let report = DetailReport {}
         while it.next(cases) is .Some(item) {
             if item.get("system") is .Some(system) && system.as_str() != .Some(host.clone()) { continue }
             let name = case_text(item, "name")?
-            let .Some(count) = replay_case(item, name)? else {
+            let .Some(count) = replay_case(item, name, mut report)? else {
                 skipped.push("Link permission denied for $name.")
                 continue
             }
@@ -146,13 +154,16 @@ test "the compiled peer and provider run every applicable approval case over sta
             ran += 1
         }
         assert ran + skipped.len() == expected && skipped.len() <= 11
+        if skipped.is_empty() {
+            assert ran == expected
+            assert requests == (if std.os.target() is .Windows { WINDOWS_REQUESTS } else { UNIX_REQUESTS })
+        }
+        check_detail_report(report, ran, requests)
         if std.sys.Env.var("RAKTAR_PROVIDER_REPORT") is .Some(path) {
             let summary = "Passed $ran of $expected approval cases.\n"
             summary.push(std.text.join(skipped, "\n"))
             std.sys.write_text(path, summary)?
         }
         if !skipped.is_empty() { std.r#test.skip(std.text.join(skipped, "\n")) }
-        assert ran == expected
-        assert requests == (if std.os.target() is .Windows { WINDOWS_REQUESTS } else { UNIX_REQUESTS })
     }
 }

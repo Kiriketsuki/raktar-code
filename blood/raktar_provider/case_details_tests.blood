@@ -1,0 +1,107 @@
+namespace raktar_provider
+
+priv const WINDOWS_DETAILS: u64 = 6
+priv const UNIX_DETAILS: u64 = 5
+
+priv struct DetailReport {
+    seen: Set<str> = Set.new<str>(),
+    failures: Vec<str> = [],
+}
+
+priv fn single_location(call: std.json.DocNode) -> str needs { std.r#test.Asserts } fails { NotFound } {
+    let locations = case_field(call, "locations")?
+    assert locations.len() == 1
+    let it = locations.elems()
+    let .Some(location) = it.next(locations) else { fail NotFound {} }
+    case_text(location, "path")?
+}
+
+// A later request that repeats the title or the outside path would hide a lost update.
+priv fn check_update_pair(item: std.json.DocNode, kind: raktar_messages.RequestKind)
+    needs { std.r#test.Asserts } fails { NotFound }
+{
+    let turns = case_field(item, "turns")?
+    let it = turns.elems()
+    let .Some(turn) = it.next(turns) else { fail NotFound {} }
+    let messages = case_field(turn, "messages")?
+    let steps = messages.elems()
+    let .Some(first) = steps.next(messages) else { fail NotFound {} }
+    let .Some(ask) = steps.next(messages) else { fail NotFound {} }
+    assert turns.len() == 1 && messages.len() == 2
+    assert case_text(first, "method")? == "session/update"
+    assert case_text(ask, "method")? == "session/request_permission"
+    let update = case_field(case_field(first, "params")?, "update")?
+    let call = case_field(case_field(ask, "params")?, "toolCall")?
+    assert case_text(update, "sessionUpdate")? == "tool_call"
+    assert case_text(call, "toolCallId")? == case_text(update, "toolCallId")?
+    if kind == .Command {
+        assert update.get("kind").is_none() && update.get("rawInput").is_none()
+        assert case_text(update, "title")? == "Tool call" && call.len() == 1
+    } else {
+        assert single_location(update)? == "{outside}/a.txt" && single_location(call)? == "a.txt"
+    }
+}
+
+priv fn expected_detail(name: str, item: std.json.DocNode, folder: CaseFolder) -> Option<Card>
+    needs { std.r#test.Asserts } fails { NotFound }
+{
+    match name {
+        "no kind in first message under ask-first" | "no kind in first message under accept-edits" => {
+            check_update_pair(item, .Command)?
+            .Some(Card { kind: .Command, title: "Tool call" })
+        },
+        "earlier update path outside and request path inside" => {
+            check_update_pair(item, .FileChange)?
+            .Some(Card { kind: .FileChange, files: ["${folder.outside}/a.txt", "a.txt"] })
+        },
+        "diff with no path beside good diff" =>
+            .Some(Card { kind: .FileChange, files: ["a.txt"], unknown: true }),
+        "unknown path with leading tilde beside good path" =>
+            .Some(Card { kind: .FileChange, files: ["a.txt", "~/a.txt"], unknown: true }),
+        "unknown path absolute colon on windows beside good path" =>
+            .Some(Card { kind: .FileChange, files: ["a.txt", "${folder.project}/a.txt:hidden"], unknown: true }),
+        _ => .None,
+    }
+}
+
+priv fn check_detail(worker: Worker, name: str, expected: Card, mut report: DetailReport)
+    needs { std.r#test.Asserts }
+{
+    std.r#test.assert_msg(report.seen.insert(name.clone()), "Duplicate request for $name.")
+    let pending = worker.pending[0]
+    let record = pending.record
+    let card = pending.card
+    let item = worker.items[pending.item]
+    assert record.status == .Pending && record.answer_state == .Live
+    assert item.item_type == .Request && item.status == .Waiting
+    assert item.item_id == record.turn_step_id && item.thread_id == record.thread_id
+    assert item.body.request_id == .Some(record.request_id.clone())
+    assert worker.observations.any({ event => event is .Request(r) && r == record })
+    assert worker.observations.any({ event => event is .Activity(row) && row == item })
+    assert card.kind == expected.kind && record.kind == expected.kind && item.body.request_kind == .Some(expected.kind)
+    if expected.kind == .Command {
+        if card.title != expected.title || !card.command.is_empty() || item.body.text != .Some(expected.title.clone()) {
+            let text = std.json.encode(item.body.text)
+            report.failures.push("$name. Expected '${expected.title}'. Card '${card.title}', command '${card.command}', request $text.")
+        }
+        return
+    }
+    if card.files != expected.files || item.body.changed_files != expected.files ||
+        card.unknown != expected.unknown || item.body.paths_unknown != expected.unknown {
+        let want = "Expected ${std.json.encode(expected.files)} with warning ${expected.unknown}."
+        let actual = "Card ${std.json.encode(card.files)} with warning ${card.unknown}."
+        let body = "Request ${std.json.encode(item.body.changed_files)} with warning ${item.body.paths_unknown}."
+        report.failures.push("$name. $want $actual $body")
+    }
+}
+
+// Wait for the full replay so a missing path cannot hide a later case on the same host.
+priv fn check_detail_report(report: DetailReport, ran: u64, requests: u64) needs { std.r#test.Asserts } {
+    let expected = if std.os.target() is .Windows { WINDOWS_DETAILS } else { UNIX_DETAILS }
+    assert report.seen.len() == expected
+    if !report.failures.is_empty() {
+        let summary = "Ran $ran approval cases and $requests requests. Checked $expected request details."
+        let failures = std.text.join(report.failures, "\n")
+        std.r#test.fail_msg("$summary\n$failures")
+    }
+}

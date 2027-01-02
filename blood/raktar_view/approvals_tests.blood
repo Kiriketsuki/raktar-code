@@ -39,6 +39,21 @@ test "cards_prefer_command_text_sanitize_reasons_and_keep_all_file_paths" {
     input.body.paths_unknown = true
     let change = approval_card(input, test_environment("local"))
     assert change.detail.plain() == "a\nb\nedit" && change.paths_unknown
+
+    let head = std.text.repeat("𐐀", 50_001)
+    let middle = std.text.repeat("x", 75_000)
+    let tail = std.text.repeat("x\r", 4_000)
+    input.body.request_kind = .Some(.FileChange)
+    input.body.changed_files = ["first", "$head$tail"]
+    input.body.text = .Some("run 𐐀\nend")
+    let saved = approval_card(input, test_environment("local"))
+    assert saved.detail == safe_text("first\n$head$tail\nrun 𐐀\nend")
+    input.body.input = std.json.decode<std.json.Value>(r#"{"omitted_path_units":75000}"#)?
+    let bounded = approval_card(input, test_environment("local"))
+    let full = safe_text("first\n$head$middle$tail\nrun 𐐀\nend")
+    assert bounded.paths_unknown && bounded.actions == .Enabled
+    std.r#test.assert_msg(bounded.detail == full,
+        "Expected ${full.hidden_units} hidden units on the card. Found ${bounded.detail.hidden_units}.")
 }
 
 test "stale_cards_hide_actions_and_lost_connections_keep_scoped_actions" {

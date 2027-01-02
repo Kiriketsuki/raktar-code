@@ -202,15 +202,20 @@ priv fn agent_read_batch<P: ?Discard + Ports>(mut agent: Agent, first_ns: u64, m
 priv fn agent_exchange<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P)
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
-    let queued = worker_session_call_queued(agent.worker)
+    let queued = agent.worker.phase == .CheckModel || worker_session_call_queued(agent.worker)
     if queued || buffered_input(agent.closing) {
         if queued && agent.closing.drain_until.is_none() {
             agent.closing.drain_until = .Some(raktar_host.Deadline.after(IO_QUANTUM_NS))
         }
         // Consume the previous turn's tail before a new prompt can own its requests.
         let input = agent_drain_input(mut agent, 0, mut ports)?
+        let ready = input is .Idle | .Ready
+        if ready && agent.worker.connected {
+            worker_check_choice(mut agent.worker, Time.now())?
+            if !agent.worker.busy() { end_read_window(mut agent.closing) }
+        }
         if agent.worker.connected {
-            agent_flush(mut agent, input is .Idle | .Ready)
+            agent_flush(mut agent, ready)
             if agent.write_failed { agent_end_of_pipe(mut agent, mut ports)? }
         }
     } else {

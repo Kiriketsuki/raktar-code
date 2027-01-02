@@ -50,22 +50,32 @@ priv fn read_all(mut child: std.sys.IoChild, stderr: bool) -> std.bytes.Bytes fa
     buf
 }
 
-priv fn read_line(mut child: std.sys.IoChild) -> str {
+priv enum PidReport { Pid(i32), TimedOut, Closed, Malformed, ReadError(std.sys.IoError) }
+
+priv fn read_pid(mut child: std.sys.IoChild, read_ns: u64) -> PidReport {
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
-    loop (turn: u64 = 0) {
-        let n: u64 = try {
-            std.sys.IoChild.read_stdout_within(mut child, mut buf, READ_NS)?
-        } catch {
-            std.sys.IoError { .. } => 0u64,
-        };
+    loop {
+        match try std.sys.IoChild.read_stdout_within(mut child, mut buf, read_ns) {
+            .Err(error) => {
+                if error.kind is .TimedOut { return .TimedOut }
+                return .ReadError(error.clone())
+            },
+            .Ok(0) => return .Closed,
+            .Ok(_) => (),
+        }
         let text: str = std.text.from_utf8_lossy(buf.view_of())
-        if n == 0u64 || text.contains("\n") { break text }
-        continue(turn + 1)
+        if text.contains("\n") {
+            let pid = std.num.parse_i32(text.trim()) ?? { return .Malformed }
+            break .Pid(pid)
+        }
     }
 }
 
-priv fn pid_from(text: str) -> i32 {
-    (std.num.parse_u64(text.trim()) ?? 0u64).to_i32()
+priv fn check_report(report: PidReport) fails { std.sys.IoError } {
+    assert !(report is .TimedOut)
+    assert !(report is .Closed)
+    assert !(report is .Malformed)
+    if report is .ReadError(error) { fail error.clone() }
 }
 
 priv fn powershell_command(script: str) -> std.sys.Command {
@@ -143,19 +153,45 @@ test "time_limit_ends_ping" {
     }
 }
 
+priv fn check_abort(script: str, read_ns: u64)
+    needs { std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let child = std.sys.spawn_io(powershell_command(script), std.sys.SpawnOptions.piped())?
+    let leader = std.sys.IoChild.pid(child).to_i32()
+    std.sys.IoChild.close_stdin(mut child)
+    let report = read_pid(mut child, read_ns)
+    let grandchild = if report is .Pid(pid) { pid } else { 0i32 }
+    let leader_before = probe(leader)
+    let grandchild_before = probe(grandchild)
+    std.sys.IoChild.abort(move child)
+    let leader_gone = wait_gone(leader)
+    let grandchild_gone = wait_gone(grandchild)
+
+    assert leader > 0
+    check_report(report)?
+    assert grandchild > 0
+    assert grandchild != leader
+    assert leader_before is .Alive
+    assert grandchild_before is .Alive
+    assert leader_gone
+    assert grandchild_gone
+}
+
 @target(os: "windows")
 @timeout(secs: 60)
 test "abort_ends_child_process_by_pid" {
     provide { std.sys.SystemProcess, std.sys.Clock.Live } {
-        let child: std.sys.IoChild = std.sys.spawn_io(powershell_command(SPAWN_CHILD), std.sys.SpawnOptions.piped())?
-        let leader: i32 = std.sys.IoChild.pid(child).to_i32()
-        std.sys.IoChild.close_stdin(mut child)
-        let grandchild: i32 = pid_from(read_line(mut child))
-        let before: bool = leader > 0 && grandchild > 0 && grandchild != leader && (probe(leader) is Probe.Alive) && (probe(grandchild) is Probe.Alive)
-        std.sys.IoChild.abort(move child)
-        assert before
-        assert wait_gone(leader)
-        assert wait_gone(grandchild)
+        check_abort(SPAWN_CHILD, READ_NS)?
+    }
+}
+
+@target(os: "windows")
+@timeout(secs: 60)
+test "abort_ends_child_process_after_a_quiet_first_read" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let short_read_ns = 50_000_000u64
+        check_abort("[Threading.Thread]::Sleep(200); $SPAWN_CHILD", short_read_ns)?
     }
 }
 
@@ -166,13 +202,21 @@ test "leader_exit_ends_child_when_handle_closes" {
         let child: std.sys.IoChild = std.sys.spawn_io(powershell_command(SPAWN_AND_EXIT), std.sys.SpawnOptions.piped())?
         let leader: i32 = std.sys.IoChild.pid(child).to_i32()
         std.sys.IoChild.close_stdin(mut child)
-        let grandchild: i32 = pid_from(read_line(mut child))
-        let leader_gone: bool = grandchild > 0 && grandchild != leader && wait_gone(leader)
-        let child_alive: bool = leader_gone && (probe(grandchild) is Probe.Alive)
-        let status: std.sys.Exit = std.sys.IoChild.wait(move child)?
-        assert leader_gone && child_alive
-        assert status is std.sys.Exit.Code { code: 7u8 }
-        assert wait_gone(grandchild)
+        let report = read_pid(mut child, READ_NS)
+        let grandchild = if report is .Pid(pid) { pid } else { 0i32 }
+        let leader_gone = wait_gone(leader)
+        let child_before_close = probe(grandchild)
+        let status = try std.sys.IoChild.wait(move child)
+        let grandchild_gone = wait_gone(grandchild)
+        assert leader > 0
+        check_report(report)?
+        assert grandchild > 0
+        assert grandchild != leader
+        assert leader_gone
+        assert child_before_close is .Alive
+        if status is .Err(error) { fail error }
+        assert status is .Ok(.Code { code: 7u8 })
+        assert grandchild_gone
     }
 }
 

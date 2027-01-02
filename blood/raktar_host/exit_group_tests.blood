@@ -1,0 +1,120 @@
+namespace raktar_host
+
+priv const GROUP_GRACE_NS: u64 = 5_000_000_000
+priv const LINUX_SIGUSR1: i32 = 10
+
+// Freeze the host deadline during each poll. Linux still needs real time to deliver signals.
+priv fn poll_exit_at(mut child: Child, tick: u64) -> Option<ExitStatus>
+    needs { ProcessHost }
+    fails { std.sys.IoError }
+{
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.Duration { ns: tick.to_i64() })
+        child.try_wait()?
+    }
+}
+
+priv fn await_marker(path: str)
+    needs { std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let limit = Deadline.after(TEST_WAIT_NS)
+    while !std.sys.Fs.exists(path)? {
+        if limit.is_expired() { fail std.sys.io(.TimedOut, path) }
+        sleep_ns(MILLISECOND_NS)
+    }
+}
+
+priv fn await_group_term(mut child: Child, marker: str) -> u64
+    needs { ProcessHost, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    assert child.try_wait()?.is_none() && !std.sys.Fs.exists(marker)?
+    assert child.write(LEAVE)? == LEAVE.len()
+    // Separate the exit from the launch and hold the clock until TERM arrives.
+    let tick = now_ns() + SECOND_NS
+    let limit = Deadline.after(TEST_WAIT_NS)
+    loop {
+        if poll_exit_at(mut child, tick)? is .Some(status) {
+            assert status is .Code(7)
+            break
+        }
+        if limit.is_expired() { fail std.sys.io(.TimedOut, "leader exit") }
+        sleep_ns(MILLISECOND_NS)
+    }
+    await_marker(marker)?
+    tick
+}
+
+@target(os: "linux")
+@timeout(secs: 60)
+test "host spec05_a46_b143 spec05_a46_b144 a live member gets five seconds from TERM after leader exit" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let home = std.test.TempDir.with_prefix("group-force")?
+        defer home.close()?
+        let spec = script_spec(r#"
+            sh -c '
+                trap ": > term" TERM
+                trap ": > alive" USR1
+                echo $$
+                while :; do :; done
+            ' &
+            read -r gate
+            exit 7
+        "#, "")
+        spec.working_folder = home.path()
+        let child = spawn(spec)?
+        defer child.dispose()?
+        let member = descendant_pid(mut child)?
+        defer clean_writer(member)?
+        let term = await_group_term(mut child, home.join("term")?)?
+        let force = term + GROUP_GRACE_NS
+        assert poll_exit_at(mut child, force - 1)? is .Some(.Code(7))
+        assert signal_group(child.pid().to_i32(), 0)?
+        // A zombie can pass a signal zero check. Require a new reply from this PID.
+        let alive = home.join("alive")?
+        assert !std.sys.Fs.exists(alive)?
+        std.sys.Process.kill(member, LINUX_SIGUSR1)?
+        await_marker(alive)?
+        assert poll_exit_at(mut child, force)? is .Some(.Code(7))
+        assert wait_gone(member)?
+        assert !signal_group(child.pid().to_i32(), 0)?
+    }
+}
+
+@target(os: "linux")
+@timeout(secs: 60)
+test "host spec05_a46_b144 an empty group ends the wait while another writer holds stdout" {
+    provide { ProcessHost, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let home = std.test.TempDir.with_prefix("group-empty")?
+        defer home.close()?
+        let spec = script_spec(r#"
+            setsid sh -c 'echo $$; exec sleep 60' &
+            read -r start
+            sh -c 'trap ": > term; exit 0" TERM; echo $$; while :; do :; done' &
+            read -r gate
+            exit 7
+        "#, "")
+        spec.working_folder = home.path()
+        let child = spawn(spec)?
+        defer child.dispose()?
+        let writer = descendant_pid(mut child)?
+        defer clean_writer(writer)?
+        assert child.write(LEAVE)? == LEAVE.len()
+        let member = descendant_pid(mut child)?
+        defer clean_writer(member)?
+        let term = await_group_term(mut child, home.join("term")?)?
+        assert wait_gone(member)?
+        assert !signal_group(child.pid().to_i32(), 0)?
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.reset()
+            std.sys.Clock.Test.advance(std.time.Duration { ns: term.to_i64() })
+            child.stop_until(Deadline.after(TEST_WAIT_NS))?
+            assert now_ns() == term
+            assert child.try_wait()? is .Some(.Code(7))
+            assert child.read_stdout_within(0)? is .Timeout
+        }
+        assert owner_alive(writer)?
+    }
+}

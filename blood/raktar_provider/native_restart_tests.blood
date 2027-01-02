@@ -1,0 +1,110 @@
+namespace raktar_provider
+
+@derive(Copy, Eq)
+priv enum RestartPath { First, Load, Replace }
+
+priv fn restart_peer(folder: str, new_id: str, path: RestartPath) -> Provider
+    needs { ProviderHost } fails { std.sys.IoError, NotFound }
+{
+    let load = if path == .Replace {
+        r#"{"error":{"code":-32000,"message":"Session not found"}}"#
+    } else { r#"{"result":{}}"# }
+    let after = if path == .First { r#"[{"exit":0}]"# } else { "[]" }
+    let script = """
+        {"logStartup":true,
+         "calls":{"session/new":{"result":{"sessionId":"$new_id"}},"session/load":$load},
+         "turns":[{"messages":[{"method":"test/hold","id":"hold","params":{}},{"text":"Reply {session}"}],
+                   "after":$after}]}
+        """
+    scripted_peer(script, folder, std.path.join(folder, "trace"))?
+}
+
+priv fn hold_thread_prompt(mut agent: Agent, provider: Provider, thread: str, folder: str, index: u64, mut ports: TestPorts)
+    -> raktar_messages.StartTurn needs { ProviderHost, std.r#test.Asserts } fails { ProviderError, std.sys.IoError }
+{
+    let input = turn_input(folder, index)
+    input.conversation_id = if index == 3 { agent.worker.conversation.id.clone() } else { "conversation-$thread" }
+    input.run_id = "run-$thread-$index"
+    input.attempt_id = "attempt-$thread-$index"
+    input.message.message_id = "message-$thread-$index"
+    input.message.text = "$thread-$index"
+    agent.start(provider, thread, input, mut ports)?
+    drive(mut agent, mut ports, { worker => worker.phase == .Prompt || !worker.busy() })?
+    assert agent.worker.phase == .Prompt && agent.pid().is_some()
+    // Each peer waits for this answer. Keep both prompts open until both peers have read them.
+    send_setup(mut agent)?
+    assert agent_read(mut agent, EXCHANGE_NS, mut ports)?
+    assert worker_prompt_running(agent.worker) && agent.worker.outcome() == .Some(.Running)
+    assert worker_has_outbound(agent.worker) && agent.worker.outbound[agent.worker.outbound_head].answer
+    input
+}
+
+priv fn finish_thread_prompt(mut agent: Agent, input: raktar_messages.StartTurn, thread: str, session_id: str,
+    replaced: bool, mut ports: TestPorts) needs { ProviderHost, std.r#test.Asserts } fails { ProviderError, std.sys.IoError }
+{
+    finish_turn(mut agent, mut ports)?
+    let events = agent.worker.take_observations()
+    let worker = agent.worker
+    let conversation = worker.conversation
+    assert worker.outcome() == .Some(.Completed) && worker.record.status == .Ready
+    assert conversation.thread_id == thread && conversation.worker_id == .Some("worker-$thread")
+    assert conversation.native_id == .Some(session_id.clone()) && worker.session.id == session_id
+    assert worker.turn is .Some(turn) && turn.conversation_id == conversation.id
+    assert worker.items.len() == 1 && worker.items[0].thread_id == thread
+    let item = worker.items[0]
+    assert item.run_id == .Some(input.run_id.clone()) && item.attempt_id == .Some(input.attempt_id.clone())
+    assert item.item_type == .Message && item.status == .Completed && item.body.text == .Some("Reply $session_id")
+    if replaced {
+        assert conversation.id != input.conversation_id && replacement_count(events) == 1
+        assert replacement_before_turn(events, input, conversation.id)
+    } else {
+        assert conversation.id == input.conversation_id && replacement_count(events) == 0
+    }
+}
+
+@timeout(secs: 90)
+test "provider spec05_a63_b184 two threads restart and only the failed load opens a new session" {
+    provide { ProviderHost } {
+        let red = peer_dir()?
+        defer red.close()?
+        let blue = peer_dir()?
+        defer blue.close()?
+        let ports = TestPorts {}
+        let agents: Vec<Agent> = Vec.new()
+        defer dispose_group(move agents, mut ports)?
+        agents.push(Agent.new("worker-red", "red", .None))
+        agents.push(Agent.new("worker-blue", "blue", .None))
+        let red_peer = restart_peer(red.path(), "red-old", .First)?
+        let blue_peer = restart_peer(blue.path(), "blue-old", .First)?
+        for index in 1..4 {
+            if index == 2 {
+                red_peer = restart_peer(red.path(), "red-new", .Replace)?
+                blue_peer = restart_peer(blue.path(), "blue-new", .Load)?
+            }
+            let red_turn = hold_thread_prompt(mut agents[0], red_peer, "red", red.path(), index, mut ports)?
+            let blue_turn = hold_thread_prompt(mut agents[1], blue_peer, "blue", blue.path(), index, mut ports)?
+            assert agents[0].pid() != agents[1].pid()
+            let red_id = if index == 1 { "red-old" } else { "red-new" }
+            finish_thread_prompt(mut agents[0], red_turn, "red", red_id, index == 2, mut ports)?
+            finish_thread_prompt(mut agents[1], blue_turn, "blue", "blue-old", false, mut ports)?
+            assert agents[0].worker.conversation.id != agents[1].worker.conversation.id
+            if index == 1 {
+                for i in 0..2 {
+                    drive(mut agents[i], mut ports, { worker => !worker.connected })?
+                    assert agents[i].pid().is_none() && agents[i].worker.record.status == .Ready
+                }
+            }
+        }
+        for i in 0..2 { agents[i].close(mut ports)? }
+        assert session_trace(red.join("trace")?)? == [
+            "launch", "initialize", "session/new", "prompt red-old red-1", "reply hold",
+            "launch", "initialize", "load red-old", "session/new", "prompt red-new red-2", "reply hold",
+            "prompt red-new red-3", "reply hold", "close red-new",
+        ]
+        assert session_trace(blue.join("trace")?)? == [
+            "launch", "initialize", "session/new", "prompt blue-old blue-1", "reply hold",
+            "launch", "initialize", "load blue-old", "prompt blue-old blue-2", "reply hold",
+            "prompt blue-old blue-3", "reply hold", "close blue-old",
+        ]
+    }
+}

@@ -1,0 +1,167 @@
+namespace raktar_app
+
+// The empty draft keeps its mode but inherits the open thread's model. The device still prefers large.
+priv fn different_last_choice(mut desk: LiveDesk, mut scene: ui.Scene<Message>) -> str
+    needs { ActionHost } fails { raktar_client.Failure } {
+    open_action(mut scene, mut desk, "early")
+    assert wait_live(mut desk, |a| shows_model(a, "small"))
+    paint(mut scene, mut desk.app)
+    let draft = new_from_header(mut scene, mut desk.app)?
+    pick_control(mut scene, mut desk.app, .Model("large"))
+    pick_control(mut scene, mut desk.app, .Mode(.AcceptEdits))
+    assert wait_live(mut desk, |a| shows_model(a, "large") && a.pending.is_empty() && a.edits.is_empty())
+    assert read_device(desk.pool.store).choice is .Some(last) && last.model_id == "large"
+    open_action(mut scene, mut desk, "early")
+    assert new_from_header(mut scene, mut desk.app)? == draft
+    assert shows_model(desk.app, "small") && desk.app.editor.face.mode == .AcceptEdits
+    assert desk.app.editor.book.last_choice is .Some(last) && last.model_id == "large"
+    draft
+}
+
+priv fn issue_opening_send(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mut reader: LiveDesk)
+    -> (raktar_view.PendingText, Vec<Batch>) needs { ActionHost } fails { raktar_client.Failure } {
+    type_message(mut scene, mut desk.app, "First message")
+    press_enter(mut scene, mut desk.app)
+    assert wait_live(mut desk, |a| a.outgoing.any({ job => job.intent is .Promote { .. } }))
+    let key = for job in desk.app.outgoing {
+        if job.intent is .Promote { .. } { break job.key }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    let first = desk.app.editor.early() ?? fail raktar_client.Failure.InvalidRequest
+    drain_before_creation(mut desk.pool.peers[0].client, true)?
+    live_step(mut desk)
+    verify_remote_commit(mut reader, mut desk, first, key)?
+    let held = create_before_streams(mut desk, key)?
+    assert desk.app.awaiting_catalog == .Some(first.key.clone())
+    (first, held)
+}
+
+// Deliver the real completed page alone. The sender keeps the catalog and other replies queued.
+priv fn page_before_model_row(mut desk: LiveDesk, first: raktar_view.PendingText, mut held: Vec<Batch>)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        let batch = action_pulse(mut desk)
+        for data in batch.catalog {
+            if data.thread != first.key.thread_id || data.machine.environment_id != first.key.environment_id ||
+                data.phase != .Live { continue }
+            let .Some(page) = data.page else { continue }
+            if !page.projection.runs.any({ row => row.status == .Completed }) { continue }
+            assert page.projection.thread.model == "small" && page.projection.thread.permission_mode == .AcceptEdits
+            observe_thread(mut desk.app, data)
+            reconcile(mut desk.app)
+        }
+        held.push(move batch)
+        if received_count(desk.app, first.text) == 1 { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    fail .Timeout
+}
+
+priv fn started_chooser(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    assert shows_model(app, "small") && app.editor.face.mode == .AcceptEdits
+    let button = editor_tools(app).child("models")
+    assert scene.a11y.speak(button).contains(app.editor.face.label)
+    click_action(mut scene, mut app, button)
+    assert app.editor.menu.rows.any({ row => row.control == .Model("small") && row.selected })
+    assert app.editor.menu.rows.any({ row => row.control == .Model("large") && row.disabled &&
+        row.reason == "A started thread keeps its model." })
+    let list = editor_root(app).child("layer").child("popup").child("list").child("viewport").child("content")
+    let modes = permission_item(app, list, .Modes)
+    click_action(mut scene, mut app, modes)
+    assert app.editor.menu.rows.any({ row => row.control == .Mode(.AcceptEdits) && row.selected })
+    let selected = permission_item(app, list, .Mode(.AcceptEdits))
+    click_action(mut scene, mut app, selected)
+    assert app.editor.menu.kind == .Closed
+}
+
+priv fn follow_before_catalog(mut desk: LiveDesk, mut scene: ui.Scene<Message>, first: raktar_view.PendingText,
+    mut reader: LiveDesk, mut held: Vec<Batch>) needs { ActionHost } fails { raktar_client.Failure } {
+    started_chooser(mut scene, mut desk.app)
+    type_message(mut scene, mut desk.app, "Next message")
+    assert desk.app.editor.face.action == .Send
+    let button = editor_tools(desk.app).child("primary")
+    click_action(mut scene, mut desk.app, button)
+    let key = for job in desk.app.outgoing {
+        if job.intent is .Persist(.SavePendingText { composer, .. }) && composer.key == first.key { break job.key }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    let batch = action_pulse(mut desk)
+    let index = for i in 0..batch.results.len() {
+        if batch.results[i].key == key { break i }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    let .Ok(reply) = try batch.results.swap_remove(index) else { fail .InvalidReply }
+    assert reply.result is .Done
+    held.push(move batch)
+    deliver_action(mut desk, Batch { ready: true, secure: true, results: [move reply] })
+    let send = for job in desk.app.outgoing {
+        if job.intent is .Dispatch(cmd) && cmd.body is .SendMessage { thread_id, .. } &&
+            thread_id == first.key.thread_id { break job.key }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    let updates = create_before_streams(mut desk, send)?
+    for item in move updates { held.push(move item) }
+    assert wait_live(mut reader, |a| received_count(a, "Next message") == 1)
+    assert received_count(reader.app, first.text) == 1 && desk.app.awaiting_catalog == .Some(first.key.clone())
+}
+
+priv fn use_opening_model(mut desk: LiveDesk, mut reader: LiveDesk, new_draft: bool)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let scene = test_scene(1480.0, 960.0)
+    defer scene.close()
+    let draft = different_last_choice(mut desk, mut scene)?
+    let (first, held) = issue_opening_send(mut desk, mut scene, mut reader)?
+    page_before_model_row(mut desk, first, mut held)?
+    paint(mut scene, mut desk.app)
+    assert !desk.app.editor.book.drafts.any({ row => row.draft_id == draft })
+    assert desk.app.page.catalogs[0].readable(first.key.thread_id).is_none()
+    assert read_device(desk.pool.store).choice is .Some(last) && last.model_id == "large"
+    if new_draft {
+        let id = new_from_header(mut scene, mut desk.app)?
+        assert id != draft && shows_model(desk.app, "small")
+        assert desk.app.editor.book.drafts.any({ row => row.draft_id == id && row.project.project_id == "project" &&
+            row.project.environment_id == first.key.environment_id })
+        type_message(mut scene, mut desk.app, "Later draft")
+    } else { follow_before_catalog(mut desk, mut scene, first, mut reader, mut held)? }
+    let visit = desk.app.page.history.visit()
+    for batch in move held { deliver_action(mut desk, move batch) }
+    assert wait_live(mut desk, |a| a.pending.is_empty() && a.edits.is_empty() && a.awaiting_catalog.is_none())
+    assert desk.app.page.history.visit() == visit && shows_model(desk.app, "small")
+    assert desk.app.settings.notices().is_empty()
+    if new_draft { assert desk.app.editor.text() == "Later draft" && selected_thread(desk.app).is_none() }
+    else {
+        assert selected_thread(desk.app) == .Some(first.key.clone()) && desk.app.editor.text().is_empty()
+        assert received_count(desk.app, "Next message") == 1 && desk.app.editor.face.mode == .AcceptEdits
+    }
+}
+
+priv fn opening_model_flow(new_draft: bool) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
+    let home = std.test.TempDir.with_prefix("model-first")?
+    defer home.close_quiet()
+    let project = std.test.TempDir.with_prefix("model-project")?
+    defer project.close_quiet()
+    let guest = std.test.TempDir.with_prefix("model-guest")?
+    defer guest.close_quiet()
+    let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let desk = connect_live(home.path(), session, "model-sender")
+    defer release_live(move desk)
+    flow_project(mut desk, project.path(), peer, "basic")
+    create_idle(mut desk, "early")
+    let reader = join_live(mut desk, guest.path(), session.port, "model-reader")?
+    defer release_live(move reader)
+    use_opening_model(mut desk, mut reader, new_draft)?
+    assert server.shutdown(mut log.writer)? is .Stopped
+}
+
+@timeout(secs: 160)
+test "a live first page keeps the started model and mode and sends before the catalog arrives" {
+    provide { ActionFixture } { opening_model_flow(false)? }
+}
+
+@timeout(secs: 160)
+test "New thread inherits the model of the first page over a different saved choice before catalog delivery" {
+    provide { ActionFixture } { opening_model_flow(true)? }
+}

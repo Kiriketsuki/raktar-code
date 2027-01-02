@@ -1,0 +1,142 @@
+namespace raktar_app
+
+priv fn leave_loaded_page(mut desk: TestDesk, mut scene: ui.Scene<Message>, unsubscribe: bool)
+    needs { FixtureHost } fails { raktar_client.Failure } {
+    paint(mut scene, mut desk.app)
+    let _ = new_from_header(mut scene, mut desk.app)?
+    turn(mut desk)
+    let now = desk_time(desk)
+    if unsubscribe { desk.peer.left_thread(now)? }
+    assert desk.link.thread.is_empty() && desk.app.thread.is_none()
+    assert desk.peer.client.streams.thread("t").is_some()
+}
+
+// Leave the retained page waiting for its resume marker. No failure has occurred.
+priv fn syncing_page(mut desk: TestDesk, mut scene: ui.Scene<Message>)
+    needs { FixtureHost } fails { raktar_client.Failure } {
+    leave_loaded_page(mut desk, mut scene, true)?
+    choose_row(mut scene, mut desk.app, "t")
+    turn(mut desk)
+    let now = desk_time(desk)
+    assert desk.peer.client.streams.status(.Thread("t")).phase == .WaitingForMarker
+    assert desk.app.thread is .Some(src) && src.subscription == .Syncing
+    assert received_count(desk.app, "Old page") == 1
+    desk.peer.start_count(now)?
+    after_ms(mut desk.app, 100)
+    paint(mut scene, mut desk.app)
+    assert scene.rect_of(sync_label()).is_none()
+}
+
+priv fn advance_closed_page(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    after_ms(mut desk.app, CLOSED_HISTORY_MS)
+    let now = desk_time(desk)
+    desk.peer.client.streams.watch(.Catalog, now.ms)?
+    desk.peer.client.streams.release(.Catalog, now.ms)?
+    desk.peer.catalog_frame(r#"{"cursor":4}"#, now)?
+    turn(mut desk)
+}
+
+priv fn after_page_eviction(store: raktar_device.DeviceStore, mut scene: ui.Scene<Message>, failed: bool)
+    -> TestDesk needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = wire_thread(store, user_row("earlier", "Old page", 1))?
+    let previous = desk.peer.client.streams.status(.Thread("t"))
+    assert previous.phase == .Live && previous.generation > 0 && previous.cursor.is_some()
+    if failed {
+        let now = desk_time(desk)
+        desk.peer.window_full(now, false)?
+        turn(mut desk)
+        after_ms(mut desk.app, 400)
+        paint(mut scene, mut desk.app)
+        assert scene.a11y.speak(sync_label()).contains("Could not sync")
+        assert received_count(desk.app, "Old page") == 1
+    } else { syncing_page(mut desk, mut scene)? }
+    leave_loaded_page(mut desk, mut scene, !failed)?
+    assert desk.peer.client.streams.status(.Thread("t")).phase == .Closed
+    advance_closed_page(mut desk)?
+    assert desk.peer.client.streams.thread("t").is_none()
+    assert desk.peer.client.streams.status(.Thread("t")).cursor.is_none()
+    choose_row(mut scene, mut desk.app, "t")
+    let flashed = scene.rect_of(first_history_note()).is_some()
+    turn(mut desk)
+    let fresh = desk.peer.client.streams.status(.Thread("t"))
+    assert fresh.phase == .WaitingForSnapshot && fresh.id.is_some() && fresh.cursor.is_none()
+    assert current_screen(desk.app) is .Waiting && desk.app.thread_failure.is_none()
+    paint(mut scene, mut desk.app)
+    assert !flashed && scene.rect_of(first_history_note()).is_none()
+    assert !has_label(scene, work_root(), "Loading conversation") && !has_label(scene, work_root(), "Old page")
+    desk
+}
+
+test "evicting a loaded page during marker sync gives a fast new visit no loading flash" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("evict-sync")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = after_page_eviction(.{ directory: home.path().clone() }, mut scene, false)?
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(first_history_note()).is_none()
+        show_reopened_page(mut desk, mut scene)?
+        assert scene.rect_of(sync_label()).is_none()
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none() && !has_label(scene, work_root(), "Loading conversation")
+    }
+}
+
+test "evicting a loaded page with a visible failure starts a new delay and a new minimum" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("evict-failure")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = after_page_eviction(.{ directory: home.path().clone() }, mut scene, true)?
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(first_history_note()).is_none()
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        expect_end_note(scene, "Loading conversation")
+        show_reopened_page(mut desk, mut scene)?
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.a11y.speak(sync_label()).contains("Loading conversation")
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none() && received_count(desk.app, "Old page") == 0
+    }
+}
+
+test "an open reader keeps its page and sync clock across five minutes away" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("retain-sync")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = wire_thread(.{ directory: home.path().clone() }, user_row("earlier", "Old page", 1))?
+        let now = desk_time(desk)
+        desk.peer.client.streams.watch(.Thread("t"), now.ms)?
+        desk.peer.window_full(now, false)?
+        turn(mut desk)
+        after_ms(mut desk.app, 100)
+        leave_loaded_page(mut desk, mut scene, false)?
+        advance_closed_page(mut desk)?
+        assert desk.peer.client.streams.thread("t").is_some()
+        choose_row(mut scene, mut desk.app, "t")
+        turn(mut desk)
+        paint(mut scene, mut desk.app)
+        assert received_count(desk.app, "Old page") == 1
+        assert scene.a11y.speak(sync_label()).contains("Syncing this thread")
+        let resumed = desk_time(desk)
+        desk.peer.client.streams.release(.Thread("t"), resumed.ms)?
+        desk.peer.resume_quiet_thread(resumed)?
+        turn(mut desk)
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.a11y.speak(sync_label()).contains("Syncing this thread")
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none() && thread_ready(desk.app, "t")
+    }
+}

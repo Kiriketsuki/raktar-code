@@ -1,0 +1,94 @@
+namespace raktar_app
+
+priv fn other_saved_entry() -> raktar_device.EnvironmentEntry {
+    let entry = saved_machine("spare")
+    entry.environment_id = "other"
+    entry.display_name = "Other"
+    entry.order = 1
+    entry.routes[0].address = "http://127.0.0.1:2"
+    entry
+}
+
+priv fn seed_exit_removal(store: raktar_device.DeviceStore) -> str
+    needs { ActionHost } fails { raktar_device.DeviceError } {
+    store.save_welcome(.{ welcome_completed: true })?
+    store.save_exposure(.Loopback)?
+    let saved = store.load_environments()?.put_entry(saved_machine("previous"))?
+    let _ = saved.put_entry(other_saved_entry())?
+    store.cache().save("away", "Remove")?
+    store.cache().save("other", "Retain")?
+    let sidebar = raktar_device.SavedSidebarState.defaults()
+    store.save_sidebar(sidebar.with_visit(.{ environment_id: "away", thread_id: "t" }, 42))?
+    let draft = move_fixture()
+    draft.project.environment_id = "away"
+    store.save_draft(device_draft(draft))?
+    store.save_unsent(.{ environment_id: "away", thread_id: "t", message_id: .None, text: "First" })?
+    store.save_unsent(.{ environment_id: "other", thread_id: "t", message_id: .None, text: "Earlier" })?
+    store.jwk_thumbprint()?
+}
+
+// The window cannot submit the confirmation until it receives the earlier bridge reply.
+priv fn remove_then_quit(store: raktar_device.DeviceStore, log: raktar_shell.LogSink) -> bool
+    needs { raktar_shell.ShellHost, ActionHost } fails { raktar_shell.ShellError } {
+    let command = raktar_shell.server_command(.Development { output: "" })?
+    let config = raktar_shell.ServerConfig { home: store.directory.clone(), command, policy: .Slice2 }
+    let bridge = start_desktop(store, config, log)?
+    let app = new_desktop("exit-remove", wall_ms(), true)
+    let scene = test_scene(1680.0, 960.0)
+    defer scene.close()
+    let ready = await_home(mut bridge, mut app, |a| a.page.input.local_live && a.entries_ready &&
+        a.access_data.entries.len() == 2 && a.page.gate() == .App)
+    assert ready && app.access_data.exposure.running == .Some(.Loopback)
+    assert bridge.waiting.is_some()
+    paint(mut scene, mut app)
+    remove_from_settings(mut scene, mut app, "away")
+    edit_message(mut app, "Remove on exit", "away")
+    edit_message(mut app, "Keep on exit", "other")
+    assert submit_work(mut bridge, mut app)
+    assert bridge.waiting.is_some() && app.outgoing.any({ job => job.intent is .Environment {
+        environment_id: "away", action: .Remove } })
+    let saved = flush_device(move bridge, mut app)
+    assert app.outgoing.is_empty() && app.edits.is_empty()
+    saved
+}
+
+priv fn check_unrelated_exit_data(store: raktar_device.DeviceStore, owner: str)
+    needs { ActionHost } fails { raktar_device.DeviceError } {
+    assert store.load_environments()?.entries.any({ row => row == other_saved_entry() })
+    assert store.cache().load("other")? == .Some("Retain")
+    assert store.load_drafts("other").composer_text("t") == .Some("Keep on exit")
+    assert store.load_sidebar().last_visit(.{ environment_id: "away", thread_id: "t" }) == .Some(42)
+    assert store.jwk_thumbprint()? == owner
+}
+
+@timeout(secs: 120)
+test "quit behind a busy bridge commits the confirmed removal and preserves another environment on restart" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("exit-forget")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let owner = seed_exit_removal(store)?
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        assert remove_then_quit(store, log.writer)?
+        reload_removed(store, true)?
+        check_unrelated_exit_data(store, owner)?
+    }
+}
+
+@timeout(secs: 120)
+test "quit reports a refused removal but finishes pending device edits and preserves both entries" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("exit-refused")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let owner = seed_exit_removal(store)?
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        provide { RefuseEntryWrites } { assert !remove_then_quit(store, log.writer)? }
+        assert store.load_environments()?.entries.any({ row => row == saved_machine("previous") })
+        assert store.cache().load("away")? == .Some("Remove")
+        assert store.load_drafts("away").composer_text("t") == .Some("Remove on exit")
+        check_unrelated_exit_data(store, owner)?
+    }
+}

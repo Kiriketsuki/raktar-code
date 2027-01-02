@@ -1,0 +1,159 @@
+namespace raktar_app
+
+priv fn removal_work(mut scene: ui.Scene<Message>, mut app: Desktop) -> Work
+    needs { raktar_ui_access.Crypto } {
+    paint(mut scene, mut app)
+    remove_from_settings(mut scene, mut app, "away")
+    let pulse = work_pulse(mut app)
+    assert pulse.jobs.len() == 1
+    let work = pulse.jobs[0].clone()
+    assert work.intent is .Environment { environment_id: "away", action: .Remove }
+    assert app.pending.any({ job => job.key == work.key && job.owner is .Access(_) })
+    app.outgoing = []
+    work
+}
+
+priv fn leave_removal_settings(mut scene: ui.Scene<Message>, mut app: Desktop)
+    needs { raktar_ui_access.Crypto } {
+    input(mut scene, mut app, .Key { key: .Escape })
+    assert !app.settings.modal.open && app.access_data.page == .Basic
+}
+
+priv fn await_removal(mut pool: Clients, work: Work) -> Batch
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        let batch = Batch {}
+        process_pulse(mut pool, Pulse { thread: .None, access: "" }, mut batch)
+        assert batch.errors.is_empty()
+        if batch.results.any({ row => row.key == work.key }) { return move batch }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    fail .Timeout
+}
+
+// One tick can already be in progress. The next tick still has to be waiting behind it.
+priv fn confirm_behind_tick(mut pool: Clients, work: Work) needs { ActionHost } {
+    let guard = pool.peers[0].client.access().share()
+    defer raktar_client.desktop_release_tick_lock(move guard)
+    let batch = Batch {}
+    let result = guard.with_mutex { mut driver =>
+        assert driver.supervisor.state != .Connected
+        assert (try pool.peers[0].client.pump()).is_ok()
+        assert (try pool.peers[0].client.pump()).is_ok()
+        local_job(mut pool, work, mut batch)
+    }
+    assert result.is_none() && batch.errors.is_empty()
+}
+
+priv fn reload_removed(store: raktar_device.DeviceStore, retained: bool)
+    needs { raktar_shell.ShellHost, ActionHost } fails { raktar_shell.ShellError, raktar_device.DeviceError } {
+    let restarted = fixture()
+    restarted.entries_ready = false
+    let bridge = start_bridge(store, true)?
+    let loaded = await_home(mut bridge, mut restarted, |a| a.entries_ready && a.access_data.secure_storage)
+    let saved = flush_device(move bridge, mut restarted)
+    assert loaded && saved
+    assert !restarted.access_data.entries.any({ row => row.machine.environment_id == "away" })
+    assert !restarted.page.catalogs.any({ row => row.environment.environment_id == "away" })
+    let entries = store.load_environments()?
+    if retained {
+        assert entries.entries.len() == 1 && entries.entries[0].environment_id == "other"
+        assert restarted.access_data.entries.any({ row => row.machine.environment_id == "other" })
+    } else { assert entries.entries.is_empty() && restarted.access_data.entries.is_empty() }
+    let book = store.load_drafts("away")
+    assert book.drafts.is_empty() && book.unsent.is_empty() && store.cache().load("away")?.is_none()
+}
+
+test "a confirmed removal waits behind a queued tick and stays removed after a fresh client load" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("remove-tick")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
+            started: true, entries_loaded: true }
+        defer close_pool(move pool)
+        let app = fixture()
+        let _ = panel_machine(mut app)?
+        let original = save_machine_data(mut pool, mut app)?
+        let scene = test_scene(1680.0, 960.0)
+        defer scene.close()
+        let work = removal_work(mut scene, mut app)
+        confirm_behind_tick(mut pool, work)
+        leave_removal_settings(mut scene, mut app)
+        let batch = await_removal(mut pool, work)?
+        assert batch.removed == ["away"] && batch.results.len() == 1 && batch.results[0].result is .Done
+        let generation = app.connection
+        apply_batch(mut app, move batch, generation)
+        paint(mut scene, mut app)
+        assert pool.peers.is_empty() && app.settings.notices().is_empty()
+        check_machine_data(store, app, original)?
+        reload_removed(store, false)?
+    }
+}
+
+// Keep readable saved data and fail only the worker's attempt to replace it.
+priv layer RefuseEntryWrites: raktar_device.WorkerStorage needs { raktar_ui_access.Crypto } {
+    fn probe(directory: str) fails { raktar_device.DeviceError } {
+        provide { raktar_device.SecureBackend.Memory } { raktar_device.SecureBackend.probe(directory)? }
+    }
+
+    fn protect(directory: str, purpose: raktar_device.ProtectedRecord, plain: [u8])
+        -> std.bytes.Bytes fails { raktar_device.DeviceError } {
+        if purpose is .Environments { fail .ProtectionFailed }
+        provide { raktar_device.SecureBackend.Memory } { raktar_device.SecureBackend.protect(directory, purpose, plain)? }
+    }
+
+    fn unprotect(directory: str, purpose: raktar_device.ProtectedRecord, sealed: [u8])
+        -> std.bytes.Bytes fails { raktar_device.DeviceError } {
+        provide { raktar_device.SecureBackend.Memory } { raktar_device.SecureBackend.unprotect(directory, purpose, sealed)? }
+    }
+}
+
+priv fn refused_removal(store: raktar_device.DeviceStore, mut app: Desktop, entry: raktar_device.EnvironmentEntry,
+    mut scene: ui.Scene<Message>) needs { ActionHost } fails { raktar_client.Failure } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
+        started: true, entries_loaded: true }
+    defer close_pool(move pool)
+    assert add_remote(mut pool, entry) == .Some(true)
+    let work = removal_work(mut scene, mut app)
+    let queued = Batch {}
+    assert local_job(mut pool, work, mut queued).is_none()
+    leave_removal_settings(mut scene, mut app)
+    let batch = await_removal(mut pool, work)?
+    assert batch.removed.is_empty() && batch.results.len() == 1 && batch.results[0].result is .AccessError(.Save)
+    let generation = app.connection
+    apply_batch(mut app, move batch, generation)
+    paint(mut scene, mut app)
+    let message = "This device could not save the change."
+    assert !app.settings.modal.open && app.settings.notices().any({ row => row.message == message })
+    assert has_label(scene, notices_root(), message)
+    assert app.access_data.entries.any({ row => row.machine.environment_id == "away" })
+    dispatch(mut app, .OpenSettings { page: .Environments })
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    let menu = app.access.id(access_root(), .Menu("away"))
+    click_action(mut scene, mut app, menu)
+    assert scene.control(app.access.id(access_root(), .Remove("away"))).is_some()
+    assert app.settings.notices().len() == 1
+}
+
+test "a refused removal after closing Settings shows a window notice and leaves the saved entry usable" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("remove-refused")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let entry = saved_machine("previous")
+        let _ = store.load_environments()?.put_entry(entry)?
+        store.cache().save("away", "Previous")?
+        store.save_unsent(.{ environment_id: "away", thread_id: "t", message_id: .None, text: "Keep" })?
+        let app = fixture()
+        let _ = panel_machine(mut app)?
+        let scene = test_scene(1680.0, 960.0)
+        defer scene.close()
+        provide { RefuseEntryWrites } { refused_removal(store, mut app, entry, mut scene)? }
+        assert store.load_environments()?.entries == [entry.clone()]
+        assert store.cache().load("away")? == .Some("Previous")
+        assert store.load_drafts("away").composer_text("t") == .Some("Keep")
+    }
+}

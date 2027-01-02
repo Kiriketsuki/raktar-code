@@ -37,28 +37,47 @@ pub fn Agent.start_from<P: ?Discard + Ports>(mut agent: Agent, providers: [Provi
 pub fn Agent.start<P: ?Discard + Ports>(mut agent: Agent, provider: Provider, thread: str, input: raktar_messages.StartTurn,
     mut ports: P) needs { ProviderHost } fails { ProviderError }
 {
+    agent.start_interruptible(provider, thread, input, mut ports, { => false })?
+}
+
+pub fn Agent.start_interruptible<P: ?Discard + Ports>(mut agent: Agent, provider: Provider, thread: str,
+    input: raktar_messages.StartTurn, mut ports: P, stopping: () -> bool) needs { ProviderHost } fails { ProviderError }
+{
     if !agent.worker.busy() {
         worker_verify_start(agent.worker, thread, input)?
-        agent.drain_exit(mut ports)?
+        agent.drain_exit(mut ports, stopping)?
         end_read_window(mut agent.closing)
     }
+    if stopping() { fail .Closed }
     if agent.worker.connected && !agent.worker.busy() && agent.worker.provider.changed(provider) {
-        agent.settings(provider, mut ports)?
+        agent.settings_interruptible(provider, mut ports, stopping)?
         fail .Closed
     }
     worker_start(mut agent.worker, provider, thread, input, Time.now(), mut ports)?
 }
 
 // The prompt reply and the exit can arrive on the same host read.
-priv fn Agent.drain_exit<P: ?Discard + Ports>(mut agent: Agent, mut ports: P) needs { ProviderHost } fails { ProviderError } {
+priv fn Agent.drain_exit<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, stopping: () -> bool)
+    needs { ProviderHost } fails { ProviderError } {
     if !agent.worker.connected || agent.children.is_empty() { return }
     let exited = try agent.children[0].try_wait()
     if exited is .Ok(.None) { return }
     if exited is .Err(_) { worker_lost(mut agent.worker, .Disconnect, Time.now(), mut ports)? }
     while agent.worker.connected {
+        if stopping() { fail .Closed }
         let _ = agent_read(mut agent, IO_QUANTUM_NS, mut ports) catch { _ => fail ProviderError.Cleanup }
     }
-    agent_reap(mut agent) catch { _ => fail ProviderError.Cleanup }
+    let reaped = agent.reap_interruptible(stopping) catch { _ => fail ProviderError.Cleanup }
+    if !reaped { fail .Closed }
+}
+
+// An exit can start the ordinary group wait in poll or before a restart. Keep ownership until shutdown takes over.
+priv fn Agent.reap_interruptible(mut agent: Agent, stopping: () -> bool) -> bool
+    needs { ProviderHost } fails { std.sys.IoError } {
+    if stopping() { return false }
+    if !agent.children.is_empty() && !finish_group(mut agent.children[0], stopping)? { return false }
+    agent_reap(mut agent)?
+    !stopping()
 }
 
 priv fn agent_reap(mut agent: Agent) needs { ProviderHost } fails { std.sys.IoError } {
@@ -72,10 +91,10 @@ priv fn agent_reap(mut agent: Agent) needs { ProviderHost } fails { std.sys.IoEr
     if failure is .Some(error) { fail error }
 }
 
-priv fn Agent.launch<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
+priv fn Agent.launch<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, stopping: () -> bool)
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
-    agent_reap(mut agent)?
+    if !agent.reap_interruptible(stopping)? { return }
     agent.worker.starts += 1
     let .Ok(command) = try provider_command(agent.worker.provider, agent.worker.record.folder) else {
         return worker_lost(mut agent.worker, .Launch, Time.now(), mut ports)?
@@ -232,7 +251,14 @@ priv fn agent_exchange<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut 
 pub fn Agent.poll<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P)
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
-    if agent.worker.phase == .Launch { agent.launch(mut ports)? }
+    agent.poll_interruptible(wait_ns, mut ports, { => false })?
+}
+
+pub fn Agent.poll_interruptible<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P,
+    stopping: () -> bool) needs { ProviderHost } fails { ProviderError, std.sys.IoError }
+{
+    if agent.worker.phase == .Launch { agent.launch(mut ports, stopping)? }
+    if stopping() { return }
     let ns = std.num.min(wait_ns, IO_QUANTUM_NS)
     if agent.worker.restart_pending {
         let _ = agent_close_step(mut agent, ns, mut ports)?
@@ -243,5 +269,5 @@ pub fn Agent.poll<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports
     if !agent.worker.busy() && !agent.worker.attached && agent.worker.lease.is_some() {
         worker_release(mut agent.worker, .Abandoned, mut ports)
     }
-    if !agent.worker.connected && !agent.children.is_empty() { agent_reap(mut agent)? }
+    if !agent.worker.connected && !agent.children.is_empty() { let _ = agent.reap_interruptible(stopping)? }
 }

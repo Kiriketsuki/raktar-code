@@ -29,6 +29,7 @@ priv fn dispatch(mut service: Service, client: u64, request: Request, route: rak
     if route.route == .EnvironmentCard { return success(input.name, input.id, environment_card(mut service)?) }
     let operation = access_request(service.launch, request, route, input.payload)?
     let auth = access(mut service, move operation)?
+    if closed_switch(service.wait.flag) { fail engine_error(.WorkerUnavailable) }
     if auth is .Socket(grant) {
         service.clients.push_linear(Client { id: client, grant: grant.clone(), signal: pending.take() })
         return Reply { upgrade: true }

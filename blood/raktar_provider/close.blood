@@ -139,9 +139,7 @@ priv fn Agent.finish_close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, 
     }
     if stopping() { return false }
     worker_closed(mut agent.worker, Time.now(), mut ports, reason)
-    if !agent.children.is_empty() && !finish_group(mut agent.children[0], stopping)? { return false }
-    agent_reap(mut agent)?
-    true
+    agent.reap_interruptible(stopping)?
 }
 
 pub fn Agent.dispose<P: ?Discard + Ports>(move agent: Agent, mut ports: P)
@@ -177,11 +175,15 @@ pub fn Agent.settings<P: ?Discard + Ports>(mut agent: Agent, next: Provider, mut
     agent.settings_interruptible(next, mut ports, { => false })?
 }
 
+pub fn Agent.settings_changed(agent: Agent, next: Provider) -> bool {
+    agent.worker.phase != .Closed && agent.worker.provider.changed(next)
+}
+
 pub fn Agent.settings_interruptible<P: ?Discard + Ports>(mut agent: Agent, next: Provider, mut ports: P, stopping: () -> bool)
     needs { ProviderHost } fails { ProviderError }
 {
     if stopping() { return }
-    if agent.worker.phase == .Closed || !agent.worker.provider.changed(next) { return }
+    if !agent.settings_changed(next) { return }
     let starting = agent.worker.busy() && agent.worker.turn.is_none() && agent.worker.starts < MAX_STARTS
     // An ordinary close can finish a partial line. Only the replacement may send this turn.
     let _ = worker_discard_choice(mut agent.worker)

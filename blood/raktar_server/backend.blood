@@ -137,10 +137,17 @@ priv linear struct Service {
 }
 
 priv fn submit_service(mut service: Service, move request: raktar_engine.Work) -> u64 fails { raktar_engine.EngineError } {
-    service.serial += 1
-    let item = raktar_engine.Submission { ticket: service.serial, request }
-    if service.sender.try_send(move item).is_err() { fail .WorkerUnavailable }
-    service.serial
+    let ticket = service.serial + 1
+    let pending: Option<raktar_engine.Submission> = .Some(raktar_engine.Submission { ticket, request })
+    // Admission and stop share one lock. An access reply grants no right to submit after stop.
+    let sent = service.wait.flag.value.with_mutex { state =>
+        if state.stop.is_some() || state.failed { return false }
+        let .Some(item) = pending.take() else { return false }
+        service.sender.try_send(move item).is_ok()
+    }
+    if !sent { fail .WorkerUnavailable }
+    service.serial = ticket
+    ticket
 }
 
 priv fn result_service(mut service: Service, ticket: u64, answering: bool = false) -> raktar_engine.Response
@@ -151,7 +158,7 @@ priv fn result_service(mut service: Service, ticket: u64, answering: bool = fals
         let stepped = service.engine.step(mut service.inbox, mut service.log)
         if paused { resume_workers(mut service) }
         if !stepped { fail .WorkerUnavailable }
-        flush(mut service)
+        if !closed_switch(service.wait.flag) { flush(mut service) }
     }
 }
 
@@ -213,7 +220,9 @@ priv fn close_socket(mut service: Service, client: u64) -> Reply needs { Workers
         let owner = entry.grant.access_session_id.clone()
         release_client(move entry)
         if (try access(mut service, .Close(owner))) is .Err(error) {
-            if !service.log.writer_closed || error.tag != .Unavailable { service.log.fatal = true }
+            if error.tag != .Unavailable || (!service.log.writer_closed && !closed_switch(service.wait.flag)) {
+                service.log.fatal = true
+            }
         }
         break
     }
@@ -221,6 +230,7 @@ priv fn close_socket(mut service: Service, client: u64) -> Reply needs { Workers
 }
 
 priv fn deliver(mut service: Service, move call: Call) needs { Workers, AddressLookup } {
+    if closed_switch(service.wait.flag) { return abandon(move call) }
     let reply = match call.operation {
         .Http(request) => handle_http(mut service, call.id, request, call.signal.take()),
         .Tools(request) => open_tool(mut service, call.id, request),

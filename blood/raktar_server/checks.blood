@@ -46,13 +46,15 @@ priv fn save_check(mut service: Service, record: raktar_messages.ProviderCheckRe
     needs { Workers } fails { raktar_wire.ErrorPayload } {
     let id = fresh_id()?
     let now = raktar_host.unix_millis()
+    let paused = pause_workers(mut service)
+    defer { if paused { resume_workers(mut service) } }
     try {
         service.engine.save_provider_check(id, now, record, mut service.log)?
     } catch { error => {
         if error is .WorkerUnavailable { service.log.writer_closed = true }
         fail engine_error(error)
     } }
-    flush(mut service)
+    if !closed_switch(service.wait.flag) { flush(mut service) }
 }
 
 priv fn check_result(mut service: Service, publication: raktar_onboarding.Publication, finished: bool)
@@ -93,6 +95,8 @@ priv fn launch_values(mut service: Service, config: raktar_messages.ProviderConf
     -> Vec<raktar_provider.SensitiveValue> needs { raktar_engine.Storage } fails { raktar_wire.ErrorPayload } {
     let result: Vec<raktar_provider.SensitiveValue> = []
     if !config.variables.any({ entry => entry is .Sensitive { .. } }) { return result }
+    let paused = pause_workers(mut service)
+    defer { if paused { resume_workers(mut service) } }
     let values = try { service.engine.read_provider(config.provider_id)? } catch { error => fail engine_error(error) }
     for value in values { result.push(.{ name: value.name.clone(), value: value.value.clone() }) }
     result

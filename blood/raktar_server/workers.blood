@@ -28,14 +28,12 @@ priv fn worker_event(mut service: Service, thread: str, mut current: Attempt, tu
 }
 
 priv fn pending_request(mut service: Service, run: str, request: raktar_messages.RequestRecord,
-    items: [raktar_messages.ActivityItemRecord]) needs { Workers } fails { raktar_wire.ErrorPayload } {
+    index: u64) needs { Workers } fails { raktar_wire.ErrorPayload } {
     if request.status != .Pending { return }
-    for item in items {
-        if item.item_id == request.turn_step_id {
-            return observe(mut service, .RequestRaised(run.clone(), request.clone(), item.body.clone()))?
-        }
-    }
-    fail internal()
+    let position = service.agents[index].worker.items.find_index({ row => row.item_id == request.turn_step_id })
+    let .Some(i) = position else { fail internal() }
+    let body = service.agents[index].worker.items[i].body.clone()
+    observe(mut service, .RequestRaised(run.clone(), request.clone(), move body))?
 }
 
 priv fn save_conversation(mut service: Service, current: Attempt, row: raktar_provider.Conversation)
@@ -48,17 +46,19 @@ priv fn save_conversation(mut service: Service, current: Attempt, row: raktar_pr
     }
     let id = fresh_id()?
     let now = raktar_host.unix_millis()
+    let paused = pause_workers(mut service)
+    defer { if paused { resume_workers(mut service) } }
     try {
         service.engine.save_conversation(id, now, current.id, binding, mut service.log)?
     } catch { error => fail engine_error(error) }
-    flush(mut service)
+    if !closed_switch(service.wait.flag) { flush(mut service) }
 }
 
 priv fn apply_observations(mut service: Service, mut current: Attempt, thread: str,
-    messages: [raktar_provider.Observation], items: [raktar_messages.ActivityItemRecord])
+    messages: [raktar_provider.Observation], index: u64)
     needs { Workers } fails { raktar_wire.ErrorPayload } {
     for message in messages {
-        if service.replacements.lookup_str(thread).is_some() { return }
+        if closed_switch(service.wait.flag) || service.replacements.lookup_str(thread).is_some() { return }
         match message {
             .Worker(_) => (),
             .Conversation(row) => save_conversation(mut service, current, row)?,
@@ -76,7 +76,7 @@ priv fn apply_observations(mut service: Service, mut current: Attempt, thread: s
                     observe(mut service, .Activity(item.clone()))?
                 }
             },
-            .Request(request) => pending_request(mut service, current.run, request, items)?,
+            .Request(request) => pending_request(mut service, current.run, request, index)?,
             .StopTimeout => observe(mut service, .StopUnanswered(current.run.clone()))?,
         }
     }
@@ -92,21 +92,27 @@ priv fn note_loss(mut service: Service, current: Attempt) needs { Workers } fail
     }
 }
 
-priv fn poll_agent(mut service: Service, mut agent: raktar_provider.Agent) -> bool
+priv fn poll_agent(mut service: Service, index: u64) -> bool
     needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload } {
-    let thread = agent.worker.conversation.thread_id.clone()
+    let thread = service.agents[index].worker.conversation.thread_id.clone()
     let .Some(current) = service.attempts.lookup_str(thread) else { return false }
-    let poll: Option<()> = try agent.poll(0, mut service.keys)
-    let logs = std.mem.take(mut agent.worker.logs)
+    let flag = share_switch(service.wait.flag)
+    defer release_switch(move flag)
+    let poll: Option<()> = try service.agents[index].poll_interruptible(0, mut service.keys, { => closed_switch(flag) })
+    let logs = std.mem.take(mut service.agents[index].worker.logs)
     for line in logs { std.sys.Stdio.eprintln(line) }
-    let messages = agent.worker.take_observations()
-    apply_observations(mut service, mut current, thread, messages, agent.worker.items)?
-    let lost = poll.is_none() || agent.worker.phase == .Closed || agent.worker.record.status == .Error
+    let messages = service.agents[index].worker.take_observations()
+    apply_observations(mut service, mut current, thread, messages, index)?
+    // The listener can already own this worker after any storage operation.
+    if closed_switch(flag) { return true }
+    let lost = poll.is_none() || service.agents[index].worker.phase == .Closed ||
+        service.agents[index].worker.record.status == .Error
     if service.replacements.lookup_str(thread).is_some() {
-        if !lost && agent.worker.busy() && !agent.worker.stop_timeout { return true }
+        let timed_out = service.agents[index].worker.stop_timeout
+        if !lost && service.agents[index].worker.busy() && !timed_out { return true }
         let _ = service.replacements.remove(thread)
         schedule(mut service, thread)
-        if lost || agent.worker.stop_timeout { return false }
+        if lost || timed_out { return false }
         current.ended = true
     } else if lost {
         note_loss(mut service, current)?
@@ -120,6 +126,9 @@ priv fn poll_agent(mut service: Service, mut agent: raktar_provider.Agent) -> bo
 priv fn retire_agent(mut service: Service, move agent: raktar_provider.Agent) -> bool needs { Workers, std.sys.Env } {
     let flag = share_switch(service.wait.flag)
     defer release_switch(move flag)
+    let records = service.engine.approval_records()
+    defer records.release()
+    if !handoff_choices(records, mut agent.worker) { service.log.fatal = true }
     let result = try agent.close_interruptible(mut service.keys, { => closed_switch(flag) })
     if result is .Ok(true) { return (try agent.dispose(mut service.keys)).is_ok() }
     service.agents.push_linear(move agent)
@@ -128,25 +137,30 @@ priv fn retire_agent(mut service: Service, move agent: raktar_provider.Agent) ->
 }
 
 priv fn poll_workers(mut service: Service) needs { Workers, std.sys.Env } {
-    let agents = std.mem.take(mut service.agents)
-    for agent in move agents {
-        if closed_switch(service.wait.flag) {
-            service.agents.push_linear(move agent)
-            continue
-        }
-        let thread = agent.worker.conversation.thread_id.clone()
-        let keep = try { poll_agent(mut service, mut agent)? } catch {
+    // Keep the entire group available while saving an observation, including the agent being polled.
+    let index = 0u64
+    while index < service.agents.len() && !closed_switch(service.wait.flag) {
+        let keep = try { poll_agent(mut service, index)? } catch {
             _ => {
                 std.sys.Stdio.eprintln("The server could not apply an agent observation.")
                 false
             },
         }
+        if closed_switch(service.wait.flag) { return }
         if keep {
-            service.agents.push_linear(move agent)
-        } else {
-            let _ = service.attempts.remove(thread)
-            if service.replacements.remove(thread).is_some() { schedule(mut service, thread) }
-            if !retire_agent(mut service, move agent) { service.log.fatal = true }
+            index += 1
+            continue
+        }
+        let .Ok(agent) = try service.agents.swap_remove(index) else {
+            service.log.fatal = true
+            return
+        }
+        let thread = agent.worker.conversation.thread_id.clone()
+        let _ = service.attempts.remove(thread)
+        if service.replacements.remove(thread).is_some() { schedule(mut service, thread) }
+        if !retire_agent(mut service, move agent) {
+            service.log.fatal = true
+            return
         }
     }
 }
@@ -158,8 +172,11 @@ priv fn update_workers(mut service: Service) needs { Workers, std.sys.Env } fail
     defer release_switch(move flag)
     let agents = std.mem.take(mut service.agents)
     let failed = false
+    let records = service.engine.approval_records()
+    defer records.release()
     for agent in move agents {
-        if agent.worker.record.provider_id == LOCAL && !closed_switch(flag) {
+        if agent.worker.record.provider_id == LOCAL && !closed_switch(flag) && agent.settings_changed(provider) {
+            if !handoff_choices(records, mut agent.worker) { failed = true }
             let result = try agent.settings_interruptible(provider, mut service.keys, { => closed_switch(flag) })
             if result.is_err() { failed = true }
         }

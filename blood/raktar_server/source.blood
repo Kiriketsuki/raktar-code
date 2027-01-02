@@ -67,6 +67,8 @@ impl raktar_streams.StateSource for Service {
     }
 
     fn latest(mut source: Self, thread: str) -> i64 fails { raktar_queries.QueryError } {
+        let paused = pause_workers(mut source)
+        defer { if paused { resume_workers(mut source) } }
         try { source.engine.latest_thread_sequence(thread)? } catch { _ => fail raktar_queries.QueryError.InvalidRecord }
     }
 
@@ -79,6 +81,8 @@ impl raktar_streams.StateSource for Service {
             range.stream = .Some(id.clone())
             range.limit = .Some(THREAD_SCAN)
         }
+        let paused = pause_workers(mut source)
+        defer { if paused { resume_workers(mut source) } }
         let page = try { source.engine.events(move range)? } catch { _ => fail raktar_queries.QueryError.InvalidRecord }
         raktar_queries.replay_page(page, target, after)?
     }
@@ -100,6 +104,8 @@ impl raktar_streams.StateSource for Service {
         range.stream = if filter.thread_id.is_some() { filter.thread_id.clone() } else { filter.stream.clone() }
         range.event_type = filter.event_type.clone()
         range.command_id = filter.command_id.clone()
+        let paused = pause_workers(mut source)
+        defer { if paused { resume_workers(mut source) } }
         let page = try { source.engine.events(move range)? } catch { _ => fail raktar_queries.QueryError.InvalidRecord }
         raktar_queries.decode_events(page, .Client)?
     }

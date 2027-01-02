@@ -95,7 +95,9 @@ priv fn start_turn(mut service: Service, thread: str, turn: raktar_messages.Star
         worker_id: agent.worker.record.id.clone(), thread_id: thread.clone(), provider_id: turn.provider_id.clone(),
     }
     reserve(mut service.keys, owner, turn.attempt_id, raktar_provider.Time.now())?
-    let result = try agent.start(provider, thread, input, mut service.keys)
+    let flag = share_switch(service.wait.flag)
+    defer release_switch(move flag)
+    let result = try agent.start_interruptible(provider, thread, input, mut service.keys, { => closed_switch(flag) })
     release_unclaimed(mut service.keys, turn.attempt_id)
     if result.is_err() { fail problem(.Unavailable, "provider-not-usable") }
     service.attempts.insert(thread.clone(), Attempt {
@@ -157,6 +159,7 @@ priv fn dispatch_action(mut service: Service, thread: str)
         .Ok(value) => value,
         .Err(error) => raktar_engine.Resolution.Fail(error.message.clone()),
     }
+    if closed_switch(service.wait.flag) { return }
     let failed = status is .Fail(_)
     let resolution = raktar_engine.Work.Resolve(job.action_id.clone(), owner, move status, raktar_host.unix_millis())
     let response = try { work_service(mut service, move resolution)? } catch { error => fail engine_error(error) }

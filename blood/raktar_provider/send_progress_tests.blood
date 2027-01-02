@@ -26,13 +26,13 @@ priv fn steady_script(path: str) -> str {
 }
 
 // Capture the real burst first so the peer can confirm a call while notices remain ready.
-priv fn receive_notices(mut agent: Agent, mut bytes: std.bytes.Bytes) -> Vec<u64>
+priv fn receive_burst(mut agent: Agent, mut bytes: std.bytes.Bytes, count: u64) -> Vec<u64>
     needs { ProviderHost } fails { std.sys.IoError, ProviderError }
 {
     let limit = raktar_host.Deadline.after(EXCHANGE_NS)
     let ends: Vec<u64> = [0u64]
     let first: u64 = 0
-    while ends.len() <= READY_NOTICES {
+    while ends.len() <= count {
         let end = std.bytes.find_byte(bytes.view_of(), first, bytes.len(), '\n')
         if end == bytes.len() {
             let n = agent.children[0].read_chunk_within(.Stdout, mut bytes, limit.remaining_ns())?
@@ -49,7 +49,7 @@ priv fn poll_with_notices(mut agent: Agent, mut ports: TestPorts)
     needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, Malformed, ProviderError }
 {
     let bytes = std.bytes.Bytes.new()
-    let ends = receive_notices(mut agent, mut bytes)?
+    let ends = receive_burst(mut agent, mut bytes, READY_NOTICES)?
     let start = agent.received
     let first: u64 = 0
     // Control the schedule so every normal poll starts with a full batch of complete frames.
@@ -63,6 +63,39 @@ priv fn poll_with_notices(mut agent: Agent, mut ports: TestPorts)
     }
     if !worker_has_outbound(agent.worker) { expect_peer_marker(mut agent, CALL_MARK)? }
     agent.closing.bytes.push_bytes(bytes.view_range(first, bytes.len()))
+}
+
+priv fn start_prompt_line(mut agent: Agent) needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError } {
+    let head = agent.worker.outbound_head
+    let prefix = agent.worker.outbound[head].line[0..PREFIX_BYTES]
+    let sent = agent.children[0].write(prefix)?
+    assert sent == PREFIX_BYTES
+    agent.worker.outbound[head].sent = sent
+}
+
+priv fn check_started_handoff() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("started")?
+    let provider = handoff_peer(dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("started", "thread", .None)
+    defer agent.dispose(mut ports)?
+    queue_next_turn(mut agent, provider, dir.path(), .Prompt, mut ports)?
+    // Keep the late permission in the same buffer, one notice past the first poll.
+    let bytes = std.bytes.Bytes.new()
+    let _ = receive_burst(mut agent, mut bytes, READ_BATCH_LIMIT + 2)?
+    agent.closing.bytes = move bytes
+    agent.closing.first = 0
+    start_prompt_line(mut agent)?
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.outcome() == .Some(.Completed) && agent.worker.request_count == 1
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    assert agent.pid().is_none() && count_lines(wire, "session/prompt") == 2
+    check_close_log(wire, 2, true)?
 }
 
 priv fn steady_send(path: str) -> u64 needs { ProviderHost, std.r#test.Asserts }
@@ -86,13 +119,7 @@ priv fn steady_send(path: str) -> u64 needs { ProviderHost, std.r#test.Asserts }
         agent.start(provider, "thread", next, mut ports)?
     }
     assert worker_session_call_queued(agent.worker)
-    if path == "partial" {
-        let head = agent.worker.outbound_head
-        let prefix = agent.worker.outbound[head].line[0..PREFIX_BYTES]
-        let sent = agent.children[0].write(prefix)?
-        assert sent == PREFIX_BYTES
-        agent.worker.outbound[head].sent = sent
-    }
+    if path == "partial" { start_prompt_line(mut agent)? }
     let setup = path == "model" || path == "mode"
     let method = if setup { "session/set_config_option" } else { "session/prompt" }
     let prior = count_lines(std.sys.Fs.read_text(log)?, method)
@@ -106,8 +133,9 @@ priv fn steady_send(path: str) -> u64 needs { ProviderHost, std.r#test.Asserts }
 }
 
 priv fn check_steady_sends() needs { ProviderHost, std.r#test.Asserts }
-    fails { std.sys.IoError, Malformed, NotFound, ProviderError }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
 {
+    check_started_handoff()?
     let first = steady_send("first")?
     let next = steady_send("next")?
     let setup = steady_send("model")? + steady_send("mode")?

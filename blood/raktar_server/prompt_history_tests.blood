@@ -91,8 +91,11 @@ priv fn thread_and_history(port: u16, token: str, id: str, sample: str) -> Vec<r
     items
 }
 
-priv fn check_error_log(mut child: raktar_host.Child)
-    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+priv fn stop_and_check_error_log(mut child: raktar_host.Child, home: str, port: u16)
+    needs { Integration } fails { std.sys.IoError, std.Malformed, raktar_host.HostError, raktar_transport.ClientError } {
+    // A separate request produces a known diagnostic even when the prompt failure logs nothing.
+    assert post(port, "/mcp", MCP_INIT)?.status == 401
+    stop_child(mut child, home)?
     let captured = false
     loop {
         let more = child.drain_stderr()?
@@ -108,14 +111,28 @@ priv fn check_error_log(mut child: raktar_host.Child)
     assert captured
 }
 
-// Read every stream and every stored row. A thread replay can omit unrelated or superseded entries.
+// A history page can omit rows. Read all thread records in the committed generation.
+priv fn check_turn_rows(view_: raktar_queries.Projections, expected: raktar_messages.ActivityItemRecord, sample: str) {
+    assert view_.threads.len() == 1 && view_.threads[0].thread_id == expected.thread_id
+    let saved = [item.clone() for item in view_.items if item.item_id == expected.item_id]
+    assert saved == [expected.clone()]
+    check_excluded(std.json.encode(view_.threads), sample)
+    check_excluded(std.json.encode(view_.runs), sample)
+    check_excluded(std.json.encode(view_.attempts), sample)
+    check_excluded(std.json.encode(view_.items), sample)
+    check_excluded(std.json.encode(view_.requests), sample)
+}
+
+// Read the raw event payloads before any client filtering or replay limits.
 priv fn check_turn_store(mut engine: raktar_engine.Engine, versions: Vec<raktar_messages.ActivityItemRecord>, sample: str)
-    fails { raktar_engine.EngineError, raktar_messages.CodecError, std.json.Bad, raktar_wire.ErrorPayload } {
+    fails { raktar_engine.EngineError, raktar_queries.QueryError, std.json.Bad } {
     let last = versions[versions.len() - 1]
-    let snapshot = engine.snapshot()
-    defer snapshot.release()
+    let generation = engine.generation()
+    defer generation.release()
+    let view_ = raktar_queries.read_snapshot(generation.snapshot)?
+    check_turn_rows(view_, last, sample)
     let page = engine.events(raktar_engine.event_range())?
-    assert page.latest_sequence == snapshot.cursor.latest_sequence && page.latest_sequence > 0
+    assert page.latest_sequence == view_.cursor.latest_sequence && page.latest_sequence > 0
     assert page.events.len().to_i64() == page.latest_sequence
     let updates: Vec<raktar_messages.ActivityItemRecord> = []
     for row in page.events {
@@ -128,23 +145,27 @@ priv fn check_turn_store(mut engine: raktar_engine.Engine, versions: Vec<raktar_
         }
     }
     assert updates == versions
-    let thread = false
-    let saved = false
-    for row in snapshot.all_records() {
-        check_excluded(row.record_text, sample)
-        if row.kind == "thread" && row.key == last.thread_id { thread = true }
-        if row.kind == "activity_item" && row.key == last.item_id {
-            let .ActivityItem(item) = raktar_messages.decode_record(row.record_text)? else { fail invalid() }
-            assert row.thread_id == .Some(last.thread_id.clone()) && item == last
-            saved = true
-        }
+}
+
+// Check the closed files before recovery can change a row. The script lives outside this home.
+priv fn check_closed_files(home: str, item: raktar_messages.ActivityItemRecord, sample: str)
+    needs { std.sys.Fs } fails { raktar_runtime.Failure, std.sys.IoError, raktar_messages.CodecError } {
+    let files = raktar_runtime.state_home(home)?
+    let expected = raktar_messages.encode_record(.ActivityItem(item.clone()))?
+    let database = std.sys.Fs.read(files.database)?
+    assert std.bytes.rfind(database.view_of(), expected).is_some()
+    assert std.bytes.rfind(database.view_of(), sample).is_none()
+    for path in [files.wal, files.journal] {
+        if !std.sys.Fs.exists(path)? { continue }
+        let data = std.sys.Fs.read(path)?
+        assert std.bytes.rfind(data.view_of(), sample).is_none()
     }
-    assert thread && saved
 }
 
 priv fn check_reopened_store(home: str, versions: Vec<raktar_messages.ActivityItemRecord>, sample: str)
     needs { ServerHost } fails { raktar_runtime.Failure, raktar_engine.EngineError, raktar_messages.CodecError,
-        std.json.Bad, raktar_wire.ErrorPayload } {
+        raktar_queries.QueryError, std.json.Bad, std.sys.IoError } {
+    check_closed_files(home, versions[versions.len() - 1], sample)?
     let files = raktar_runtime.state_home(home)?
     let config = raktar_engine.Startup {
         root: home.clone(), path: files.database.clone(), environment_id: raktar_runtime.environment_id(files)?,
@@ -177,15 +198,13 @@ test "server spec05_a39_b129 spec05_a40_b130_b131 only the cleaned prompt error 
         let items = thread_and_history(port, token, "thread", ERROR_SAMPLE)?
         let errors = [item.clone() for item in items if item.item_type == .Error]
         assert errors == [error.clone()]
-        // A separate request produces a known diagnostic even when the prompt failure logs nothing.
-        assert post(port, "/mcp", MCP_INIT)?.status == 401
-        stop_child(mut child, dir.path())?
-        check_error_log(mut child)?
+        stop_and_check_error_log(mut child, dir.path(), port)?
+        check_closed_files(dir.path(), error, ERROR_SAMPLE)?
         let next = test_port()?
         let restarted = launch_server(dir.path(), next, false)?
         defer restarted.dispose()?
         assert thread_and_history(next, token, "thread", ERROR_SAMPLE)? == items
-        stop_child(mut restarted, dir.path())?
+        stop_and_check_error_log(mut restarted, dir.path(), next)?
         check_reopened_store(dir.path(), [error], ERROR_SAMPLE)?
     }
 }

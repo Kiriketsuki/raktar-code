@@ -43,7 +43,7 @@ priv fn assistant_step(items: Vec<raktar_messages.ActivityItemRecord>) -> raktar
 priv fn stop_during_block(home: str, config: raktar_messages.ProviderConfigInput, release: bool)
     -> raktar_messages.ActivityItemRecord needs { ServerHost, std.r#test.Asserts }
     fails { raktar_runtime.Failure, raktar_engine.EngineError, raktar_queries.QueryError,
-        raktar_messages.CodecError, raktar_wire.ErrorPayload, std.json.Bad } {
+        raktar_wire.ErrorPayload, std.json.Bad } {
     let service = test_service(home)?
     defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
     queue_start(mut service, home, config)?
@@ -84,6 +84,7 @@ test "server spec05_a44_b140 a restart keeps only the last published block in th
         let dir = std.test.TempDir.new()?
         defer dir.close()?
         let published = stop_during_block(dir.path(), config, false)?
+        check_closed_files(dir.path(), published, HELD_SUFFIX)?
         let port = test_port()?
         let restarted = launch_server(dir.path(), port, false)?
         defer restarted.dispose()?

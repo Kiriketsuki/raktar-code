@@ -194,7 +194,7 @@ priv fn stop_choices(mode: ChoiceStage) needs { Integration }
     stop_report("choice-$name", "elapsed_ns=$elapsed exit=$code $actions $first $other")?
     assert seen.first_replies == 1 && seen.selected == 1 && seen.first_cancelled == 0
     if mode == .Completed { assert seen.replies == APPROVAL_COUNT && seen.cancelled == 1 }
-    else if mode == .Delayed { assert seen.replies == APPROVAL_COUNT && seen.second_declined == 1 }
+    else if mode == .Delayed { assert seen.replies == APPROVAL_COUNT && seen.second_declined }
     else { assert seen.replies == 1 }
 }
 

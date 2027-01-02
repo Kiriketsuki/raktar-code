@@ -72,13 +72,13 @@ priv struct PeerResults {
     declined: u64 = 0,
     first_replies: u64 = 0,
     first_cancelled: u64 = 0,
-    second_declined: u64 = 0,
     cancelled: u64 = 0,
     replies: u64 = 0,
     closed: bool = false,
     closes: u64 = 0,
     checking: bool = false,
     late_check: bool = false,
+    second_declined: bool = false,
 }
 
 priv fn peer_results(path: str) -> PeerResults needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -103,7 +103,7 @@ priv fn peer_results(path: str) -> PeerResults needs { std.sys.Fs } fails { std.
         }
         if line.contains(r#""id":"permission-2""#) && line.contains(r#""outcome":"cancelled""#) { result.cancelled += 1 }
         if line.contains(r#""id":"permission-2""#) && line.contains(r#""outcome":"selected""#) &&
-            line.contains(r#""optionId":"deny""#) { result.second_declined += 1 }
+            line.contains(r#""optionId":"deny""#) { result.second_declined = true }
     }
     result
 }

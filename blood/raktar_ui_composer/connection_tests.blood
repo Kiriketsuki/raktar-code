@@ -1,0 +1,149 @@
+namespace raktar_ui_composer
+
+priv const UNSENT_MESSAGE: str = "Keep this\nfor later"
+priv const BANNER_WAIT_MS: i64 = 2_000
+
+priv fn lose_local_connection(mut scene: ui.Scene<ComposerEvent>, mut app: Example,
+    connection: raktar_view.Connection) -> ui.Rect {
+    app.src.now = TEN_SECONDS_MS
+    paint(mut scene, mut app)
+    assert app.state.face.machine.local && scene.focused() == field()
+    deliver(mut scene, mut app, .Commit { text: UNSENT_MESSAGE })
+    assert app.effects.len() == 1 && app.effects[0] is .Intent(.Persist(_))
+    app.effects.clear()
+    assert scene.control(button("primary")) is .Some(_) && scene.rect_of(body().child("connection")) is .None
+    let before = bounds(scene, form())
+    app.src.disconnected_at = app.src.now
+    app.src.catalogs[0].live = false
+    app.src.catalogs[0].environment.connection = connection
+    before
+}
+
+priv fn check_retained(scene: ui.Scene<ComposerEvent>, app: Example, before: ui.Rect) {
+    assert bounds(scene, form()) == before && app.state.text() == UNSENT_MESSAGE
+    assert route_text(app.state.book, app.state.route) == UNSENT_MESSAGE && app.state.early() is .None
+    let viewport = message_viewport()
+    let first = painted(scene, app, viewport, "Keep this", app.palette.text)
+    let last = painted(scene, app, viewport, "for later", app.palette.text)
+    assert first.bottom() <= last.y
+}
+
+priv fn check_local_banner(scene: ui.Scene<ComposerEvent>, app: Example, live: bool, expected: str) {
+    let id = body().child("connection")
+    let row = bounds(scene, id)
+    let reason = painted(scene, app, id.child("reason"), expected, app.palette.warning)
+    let retry = painted(scene, app, id.child("retry"), "Retry", app.palette.text)
+    assert fits(bounds(scene, root()), row) && reason.right() <= retry.x
+    assert scene.control(id.child("retry")) is .Some(_) && scene.rect_of(id.child("off")) is .None
+    let box = bounds(scene, form())
+    if live {
+        assert bounds(scene, body().child("history")).bottom() == row.y && row.bottom() == box.y
+    } else {
+        let strip = bounds(scene, body().child("strip"))
+        assert strip.y == box.bottom() && row.y == strip.bottom()
+    }
+}
+
+priv fn check_offline(mut scene: ui.Scene<ComposerEvent>, mut app: Example, before: ui.Rect) {
+    let send = button("primary")
+    let _ = painted(scene, app, send, "Send", app.palette.text)
+    assert scene.control(send) is .None && scene.a11y.node(send) is .Some(node) && (node.flags & ui.DISABLED) != 0
+    check_retained(scene, app, before)
+    deliver(mut scene, mut app, .Focus { id: field() })
+    press(mut scene, mut app, .Enter)
+    assert app.effects.len() == 1 && app.effects[0] is .Intent(.Notify(note)) &&
+        note.id == "offline" && note.message.contains("not sent")
+    app.effects.clear()
+    click(mut scene, mut app, send)
+    assert app.effects.is_empty()
+    check_retained(scene, app, before)
+}
+
+priv fn recover_local(mut scene: ui.Scene<ComposerEvent>, mut app: Example, before: ui.Rect, live: bool) {
+    app.src.catalogs[0].environment.connection = .Connected
+    app.src.catalogs[0].live = true
+    app.src.reason = .None
+    app.src.now += 1
+    paint(mut scene, mut app)
+    assert scene.rect_of(body().child("connection")) is .None && app.state.tick(app.src).is_empty()
+    check_retained(scene, app, before)
+    let send = button("primary")
+    let _ = painted(scene, app, send, "Send", app.palette.text)
+    assert scene.control(send) is .Some(_) && app.effects.is_empty()
+    click(mut scene, mut app, send)
+    assert app.effects.len() == 1 && app.effects[0] is .Send(_)
+    if live {
+        let sent = after_send_event(mut app)
+        assert sent[0] is .Command { intent: .Dispatch(cmd), .. } && cmd.environment_id == "local" &&
+            cmd.body is .SendMessage { thread_id: "t", text, .. } && text == UNSENT_MESSAGE
+    } else {
+        let .Send(revision) = app.effects[0] else {
+            assert false
+            return
+        }
+        let writes = app.state.begin(app.src, revision, ids(), "permission")
+        let sent = app.state.reply(app.src, stored(writes), .Saved)
+        assert sent[0] is .Command { intent: .Promote { environment_id: "local", command }, .. } &&
+            command.body is .CreateThread { project_id: "p", first_message: .Some(msg), .. } &&
+            msg.text == UNSENT_MESSAGE
+    }
+    assert app.state.text().is_empty()
+}
+
+test "10 A6 B77 E9 a local failure shows at once and keeps the message until Send after recovery" {
+    for live in [false, true] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, VIEW_WIDTH, VIEW_HEIGHT)
+        defer scene.close()
+        let app = example("", live)?
+        let before = lose_local_connection(mut scene, mut app, .Failed)
+        app.src.reason = .Some(.Revoked)
+        paint(mut scene, mut app)
+        check_local_banner(scene, app, live, "Machine local · Offline · Revoked session")
+        check_offline(mut scene, mut app, before)
+        click(mut scene, mut app, body().child("connection").child("retry"))
+        assert app.effects.len() == 1 &&
+            has_intent(app.effects, .Environment { environment_id: "local", action: .Retry })
+        app.effects.clear()
+        recover_local(mut scene, mut app, before, live)
+    }
+}
+
+test "14 A4 B9 a local connection without a failure blocks Send before the banner appears at two seconds" {
+    for connection in [raktar_view.Connection.Connecting, .Reconnecting] {
+        for live in [false, true] {
+            let scene = ui.Scene.open<ComposerEvent>(CAPACITY, VIEW_WIDTH, VIEW_HEIGHT)
+            defer scene.close()
+            let app = example("", live)?
+            let before = lose_local_connection(mut scene, mut app, connection)
+            paint(mut scene, mut app)
+            assert scene.rect_of(body().child("connection")) is .None
+            check_offline(mut scene, mut app, before)
+            app.src.now = app.src.disconnected_at + BANNER_WAIT_MS - 1
+            paint(mut scene, mut app)
+            assert scene.rect_of(body().child("connection")) is .None
+            check_offline(mut scene, mut app, before)
+            app.src.now += 1
+            paint(mut scene, mut app)
+            check_local_banner(scene, app, live, "Machine local · Reconnecting")
+            check_offline(mut scene, mut app, before)
+            recover_local(mut scene, mut app, before, live)
+        }
+    }
+}
+
+test "14 B9 a local failure without a reason interrupts the wait for a reconnect banner" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, VIEW_WIDTH, VIEW_HEIGHT)
+    defer scene.close()
+    let app = example("", true)?
+    let before = lose_local_connection(mut scene, mut app, .Reconnecting)
+    app.src.reason = .Some(.ConnectionBreak)
+    app.src.now += BANNER_WAIT_MS - 1
+    paint(mut scene, mut app)
+    assert scene.rect_of(body().child("connection")) is .None
+    app.src.reason = .None
+    app.src.catalogs[0].environment.connection = .Failed
+    paint(mut scene, mut app)
+    check_local_banner(scene, app, true, "Machine local · Offline")
+    check_offline(mut scene, mut app, before)
+    recover_local(mut scene, mut app, before, true)
+}

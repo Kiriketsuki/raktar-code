@@ -1,0 +1,258 @@
+namespace raktar_ui_composer
+
+priv const VIEW_WIDTH: f32 = 800.0
+priv const VIEW_HEIGHT: f32 = 600.0
+priv const LOW_WINDOW: u64 = 544
+priv const FIELD_LIMIT: f32 = 208.0
+priv const MESSAGE_LIMIT: u64 = 120_000
+priv const TEN_SECONDS_MS: i64 = 10_000
+priv const PAINT_EPSILON: f32 = 0.01
+priv const POINT_UNITS: f32 = 16.0
+priv const FIRST_LINES: str = "first\nsecond\nthird\nfourth"
+priv const NEXT_LINES: str = "\n5\n6\n7\n8\n9\nten"
+
+priv fn message_viewport() -> ui.Id {
+    form().child("text").child("scroll").child("viewport")
+}
+
+priv fn fits(outer: ui.Rect, inner: ui.Rect) -> bool {
+    inner.w > 0.0 && inner.h > 0.0 && inner.x + PAINT_EPSILON >= outer.x &&
+        inner.y + PAINT_EPSILON >= outer.y && inner.right() <= outer.right() + PAINT_EPSILON &&
+        inner.bottom() <= outer.bottom() + PAINT_EPSILON
+}
+
+priv fn frame_rect(data: simd<f32, 4>) -> ui.Rect {
+    let v = std.simd.f32x4.to_array(data)
+    ui.Rect.new(v[0], v[1], v[2], v[3])
+}
+
+priv fn run_clip(frame: ui.engine.FrameBuffers, run: ui.engine.TextRun) -> ui.Rect {
+    if (run.align & ui.engine.RUN_CLIP_INDEX) == 0 { return frame_rect(run.clip) }
+    let slot = std.simd.f32x4.to_array(run.clip)[0].to_bits()
+    if slot == ui.engine.NO_CLIP { return ui.Rect.zero() }
+    assert slot.to_u64() < frame.clips.len()
+    frame_rect(frame.clips[slot.to_u64()].rect)
+}
+
+priv fn text_node(scene: ui.Scene<ComposerEvent>, parent: ui.Id, text: str) -> Option<u64> {
+    let decl = scene.slab.v.decl
+    let first = decl.find(parent)?
+    for i in first.to_u64()..decl.end[first.to_u64()].to_u64() {
+        if decl.text_len[i].to_u64() != text.len() { continue }
+        let start = decl.text_at[i].to_u64()
+        let end = start + text.len()
+        if std.text.from_utf8_lossy(decl.bytes.view_of()[start..end]) == text { return .Some(i) }
+    }
+    .None
+}
+
+// The field also declares transparent text. Only an unclipped run with visible ink proves the words appear.
+priv fn painted(scene: ui.Scene<ComposerEvent>, app: Example, parent: ui.Id, text: str, ink: u32) -> ui.Rect {
+    let decl = scene.slab.v.decl
+    let i = text_node(scene, parent, text) ?? std.u64.MAX
+    assert i < decl.len()
+    let frame = ui.engine.FrameBuffers.empty()
+    frame.ensure_for(decl, scene.slab.shown)
+    ui.engine.encode_gpu(decl, scene.slab.shown, app.palette.theme(), mut frame)
+    for run in frame.runs {
+        if run.byte_off != decl.text_at[i] || run.byte_len != decl.text_len[i] { continue }
+        let shift = std.simd.f32x2.to_array(run.shift)
+        let at = frame_rect(run.rect).offset(shift[0], shift[1])
+        let clip = run_clip(frame, run)
+        assert fits(bounds(scene, parent), at) && fits(bounds(scene, decl.id[i]), at)
+        assert fits(bounds(scene, root()), at) && (ui.engine.is_no_clip(clip) || fits(clip, at))
+        let width = scene.slab.v.measure_text(text, decl.font[i])
+        assert width > 0.0 && width <= at.w + PAINT_EPSILON
+        assert run.size_milli.to_f32() / POINT_UNITS >= raktar_ui_base.font(.Caption).effective_pt()
+        assert at.h + PAINT_EPSILON >= ui.OutlineText {}.line * decl.font[i].effective_scale()
+        let rgb = (run.rgba[0].to_u32() << 16) | (run.rgba[1].to_u32() << 8) | run.rgba[2].to_u32()
+        assert run.rgba[3] > 0 && rgb == ink
+        return at
+    }
+    assert false
+    ui.Rect.zero()
+}
+
+priv fn thread_field(scene: ui.Scene<ComposerEvent>, app: Example) -> ui.Rect {
+    let history = body().child("history")
+    let area = bounds(scene, history)
+    let box = bounds(scene, form())
+    let view = bounds(scene, message_viewport())
+    let document = bounds(scene, field())
+    assert area.y == BAR.to_f32() && area.bottom() == box.y && box.bottom() == VIEW_HEIGHT
+    assert view.y == box.y && view.bottom() == bounds(scene, form().child("tools")).y
+    assert fits(box, view) && scene.focused() == field()
+    assert document.x >= view.x && document.right() <= view.right()
+    assert document.y <= view.y && document.bottom() >= view.bottom()
+    if app.messages.is_empty() {
+        assert scene.rect_of(history.child("row-0")) is .None
+    } else {
+        let first = painted(scene, app, history.child("row-0"), "Question", app.palette.text)
+        let last = painted(scene, app, history.child("row-1"), "Answer", app.palette.text)
+        assert fits(area, first) && fits(area, last) && first.bottom() <= last.y
+    }
+    view
+}
+
+priv fn check_scroll(mut scene: ui.Scene<ComposerEvent>, mut app: Example, full: ui.Rect) {
+    let viewport = message_viewport()
+    let more = std.text.repeat("\nmore", 19)
+    deliver(mut scene, mut app, .Commit { text: "$more\nlast" })
+    let offset = scene.scroll_of(viewport)
+    assert offset > 0.0 && thread_field(scene, app) == full
+    let tail = painted(scene, app, viewport, "last", app.palette.text)
+    let x = full.x + full.w * 0.5
+    let y = full.y + full.h * 0.5
+    deliver(mut scene, mut app, .Wheel { x, y, dy: -offset })
+    assert scene.scroll_of(viewport) == 0.0 && thread_field(scene, app) == full
+    let head = painted(scene, app, viewport, "first", app.palette.text)
+    assert head.bottom() < tail.y
+    deliver(mut scene, mut app, .Wheel { x, y, dy: offset })
+    assert scene.scroll_of(viewport) == offset && thread_field(scene, app) == full
+    assert painted(scene, app, viewport, "last", app.palette.text) == tail
+}
+
+test "10 A17 B72 B75 the thread field grows up and scrolls at 208 pixels with or without rows" {
+    for rows in [false, true] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, VIEW_WIDTH, VIEW_HEIGHT)
+        defer scene.close()
+        let app = example("", true)?
+        if rows { app.messages = ["Question", "Answer"] }
+        paint(mut scene, mut app)
+        let empty = thread_field(scene, app)
+        let viewport = message_viewport()
+        deliver(mut scene, mut app, .Commit { text: "first\nsecond" })
+        let first = painted(scene, app, viewport, "first", app.palette.text)
+        let second = painted(scene, app, viewport, "second", app.palette.text)
+        assert first.bottom() <= second.y && thread_field(scene, app) == empty
+        deliver(mut scene, mut app, .Commit { text: "\nthird\nfourth" })
+        let grown = thread_field(scene, app)
+        assert grown.y < empty.y && grown.h > empty.h && grown.bottom() == empty.bottom()
+        assert grown.h < FIELD_LIMIT && scene.scroll_of(viewport) == 0.0
+        deliver(mut scene, mut app, .Commit { text: NEXT_LINES })
+        let full = thread_field(scene, app)
+        assert full.y < grown.y && full.h == FIELD_LIMIT && full.bottom() == empty.bottom()
+        assert scene.scroll_of(viewport) == 0.0
+        check_scroll(mut scene, mut app, full)
+    }
+}
+
+test "10 A17 B71 B72 a draft grows down until the controls reach the lower edge" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, VIEW_WIDTH, LOW_WINDOW.to_f32())
+    defer scene.close()
+    let app = example()?
+    app.height = LOW_WINDOW
+    paint(mut scene, mut app)
+    let viewport = message_viewport()
+    let strip = body().child("strip").child("mode")
+    let empty = bounds(scene, viewport)
+    let before = bounds(scene, strip)
+    deliver(mut scene, mut app, .Commit { text: FIRST_LINES })
+    let grown = bounds(scene, viewport)
+    assert grown.y == empty.y && grown.bottom() > empty.bottom()
+    assert bounds(scene, strip).y > before.y && bounds(scene, strip).bottom() < LOW_WINDOW.to_f32()
+    deliver(mut scene, mut app, .Commit { text: NEXT_LINES })
+    let full = bounds(scene, viewport)
+    assert full.y < grown.y && full.h == FIELD_LIMIT && scene.scroll_of(viewport) == 0.0
+    assert bounds(scene, strip).bottom() == LOW_WINDOW.to_f32()
+    deliver(mut scene, mut app, .Commit { text: std.text.repeat("\nmore", 20) })
+    assert bounds(scene, viewport) == full && scene.scroll_of(viewport) > 0.0
+    assert bounds(scene, strip).bottom() == LOW_WINDOW.to_f32()
+}
+
+priv fn check_tools(scene: ui.Scene<ComposerEvent>, app: Example, model: str, action: str) {
+    let box = bounds(scene, form())
+    let view = bounds(scene, message_viewport())
+    let chooser = bounds(scene, button("models"))
+    let primary = bounds(scene, button("primary"))
+    assert fits(bounds(scene, root()), box) && fits(box, view) && fits(view, bounds(scene, field()))
+    assert view.y == box.y && view.bottom() <= chooser.y && fits(box, chooser) && fits(box, primary)
+    assert chooser.y == primary.y && chooser.bottom() == primary.bottom()
+    assert chooser.x + chooser.w * 0.5 > box.x + box.w * 0.5
+    assert chooser.right() <= primary.x && primary.x - chooser.right() <= raktar_ui_base.SPACE_LARGE
+    assert primary.right() == box.right() && primary.bottom() == box.bottom()
+    assert scene.control(button("models")) is .Some(_) && scene.control(button("primary")) is .Some(_)
+    let name = painted(scene, app, button("models"), "Local agent · $model", app.palette.text)
+    let verb = painted(scene, app, button("primary"), action, app.palette.text)
+    assert name.right() <= verb.x
+}
+
+test "10 A20 B78 and A7 B26 a draft and a thread show the chooser then Send or Stop below the field" {
+    for live in [false, true] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, VIEW_WIDTH, VIEW_HEIGHT)
+        defer scene.close()
+        let app = example(FIRST_LINES, live)?
+        paint(mut scene, mut app)
+        let model = if live { "First" } else { "Second" }
+        check_tools(scene, app, model, "Send")
+        click(mut scene, mut app, button("primary"))
+        assert app.effects.len() == 1 && app.effects[0] is .Send(_)
+    }
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, VIEW_WIDTH, VIEW_HEIGHT)
+    defer scene.close()
+    let app = example("", true)?
+    app.src.runs = [run()]
+    paint(mut scene, mut app)
+    check_tools(scene, app, "First", "Stop")
+    click(mut scene, mut app, button("primary"))
+    assert app.effects.len() == 1 && app.effects[0] is .Stop { command, .. } && command.body is .StopThread("t")
+}
+
+priv fn check_excess(scene: ui.Scene<ComposerEvent>, app: Example, text: str, excess: u64) {
+    let notice = form().child("limit").child("notice")
+    let label = "Remove $excess UTF-16 code units to send."
+    let warning = painted(scene, app, notice, label, app.palette.danger)
+    let view = bounds(scene, message_viewport())
+    assert fits(bounds(scene, form()), warning) && view.bottom() <= warning.y
+    assert warning.bottom() <= bounds(scene, form().child("tools")).y
+    assert scene.control(button("primary")) is .None && app.state.text() == text
+    assert app.state.book.texts.len() == 1 && app.state.book.texts[0].text == text
+    assert app.state.early() is .None
+    assert scene.slab.v.fields.any({ f => f.id == field() && f.value_len.to_u64() == text.len() })
+}
+
+priv fn check_saved_edit(mut app: Example, text: str) {
+    assert app.effects.len() == 1 && app.effects[0] is .Intent(.Persist(.SaveThreadText(saved))) &&
+        saved.key == thread() && saved.text == text
+    app.effects.clear()
+}
+
+test "08 A26 B54 and 10 A6 B24 E3 the excess stays at the field until the trimmed text fits" {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, VIEW_WIDTH, VIEW_HEIGHT)
+    defer scene.close()
+    let app = example("", true)?
+    paint(mut scene, mut app)
+    let pair = std.text.from_scalar(0x1f343)
+    let prefix = std.text.repeat("a", MESSAGE_LIMIT - 2)
+    let exact = "  $prefix$pair"
+    let text = "$exact$pair! "
+    deliver(mut scene, mut app, .Commit { text: text.clone() })
+    check_excess(scene, app, text, 3)
+    check_saved_edit(mut app, text)
+    assert scene.focused() == field()
+    press(mut scene, mut app, .Enter)
+    click(mut scene, mut app, button("primary"))
+    assert app.effects.is_empty() && send_now(mut app.state, app.src).is_empty()
+    check_excess(scene, app, text, 3)
+    app.src.now += TEN_SECONDS_MS
+    assert app.state.tick(app.src).is_empty()
+    paint(mut scene, mut app)
+    check_excess(scene, app, text, 3)
+    deliver(mut scene, mut app, .Focus { id: field() })
+    press(mut scene, mut app, .Enter)
+    assert app.effects.is_empty()
+    press(mut scene, mut app, .Left)
+    press(mut scene, mut app, .Backspace)
+    check_excess(scene, app, "$exact$pair ", 2)
+    check_saved_edit(mut app, "$exact$pair ")
+    press(mut scene, mut app, .Enter)
+    assert app.effects.is_empty()
+    press(mut scene, mut app, .Backspace)
+    check_saved_edit(mut app, "$exact ")
+    assert app.state.text() == "$exact " && scene.rect_of(form().child("limit")) is .None
+    assert text_node(scene, root(), "Remove 3 UTF-16 code units to send.") is .None
+    assert text_node(scene, root(), "Remove 2 UTF-16 code units to send.") is .None
+    assert scene.control(button("primary")) is .Some(_)
+    press(mut scene, mut app, .Enter)
+    assert app.effects.len() == 1 && app.effects[0] is .Send(_)
+}

@@ -8,6 +8,7 @@ priv struct Example {
     pub state: Composer,
     pub src: ComposerSource,
     pub effects: Vec<ComposerEffect> = [],
+    pub messages: Vec<str> = [],
     pub palette: raktar_ui_base.Palette = raktar_ui_base.light(),
     pub width: u64 = 800,
     pub height: u64 = 600,
@@ -34,6 +35,9 @@ priv fn draw(app: Example, mut v: ui.View<ComposerEvent>) {
     v.col("window", ui.Box.fill()) { mut v =>
         v.spacer("bar", .Fill, .Fixed(BAR.to_f32()))
         composer(mut v, "main", app.state, size, app.palette, wrap, |mut v| {
+            for i in 0..app.messages.len() {
+                label(mut v, "row-$i", app.messages[i], app.palette.text)
+            }
             v.spacer("timeline", .Fill, .Fill)
             queue_slot(mut v, "queue", app.state.face, app.palette, |mut v, item| {
                 label(mut v, item.message_id, item.text, app.palette.text)

@@ -100,6 +100,7 @@ test "an orderly close waits ten seconds only on an eligible live connection" {
         check_pending_close(true, true)?
         check_close_order()?
         check_close_progress()?
+        check_split_close()?
     }
 }
 
@@ -156,5 +157,6 @@ test "server shutdown cancels pending and late approvals within the shared budge
         check_shutdown_backlog()?
         check_active_input()?
         check_large_selection()?
+        check_paused_input()?
     }
 }

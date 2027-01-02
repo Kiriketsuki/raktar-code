@@ -71,6 +71,7 @@ test "a permission request during close gets a cancellation and no card" {
         check_permission_during_close()?
         check_turn_handoff()?
         check_steady_sends()?
+        check_cached_permissions()?
     }
 }
 

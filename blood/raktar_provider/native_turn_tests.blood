@@ -40,6 +40,7 @@ test "one worker reuses its conversation and applies changed setup before the pr
         assert wire.contains(r#""clientCapabilities":{}"#)
         assert wire.contains(r#""value":"large""#) && wire.contains(r#""value":"plan""#)
         assert wire.contains(r#""value":"ask""#)
+        check_option_order()?
     }
 }
 
@@ -119,6 +120,7 @@ test "unlisted and refused models fail without a prompt and only opening setup r
             assert !wire.contains("session/prompt")
             assert count_lines(wire, "initialize") == (if scenario == "basic" { 1 } else { 5 })
         }
+        check_retry_reply()?
     }
 }
 

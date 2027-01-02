@@ -18,6 +18,7 @@ priv struct Delivery {
     priv pending: raktar_view.PendingText,
     priv command_id: str,
     priv first: Option<raktar_view.Promotion> = .None,
+    priv opened: Option<raktar_view.CatalogThread> = .None,
     priv mode: Mode,
     priv server_mode: Option<Mode> = .None,
     priv steer_visit: Option<u64> = .None,
@@ -57,6 +58,27 @@ priv fn interrupt_send(mut state: Composer, key: raktar_view.ThreadKey) {
     }
 }
 
+// The page can confirm a new thread before the catalog lists it. A visit ends independently of its send.
+priv fn remember_page(mut item: Delivery, src: ComposerSource) {
+    if item.first.is_some() { return }
+    let key = item.pending.key
+    for catalog in src.catalogs {
+        if catalog.environment.environment_id != key.environment_id { continue }
+        if catalog.opened is .Some(row) && row.record.thread_id == key.thread_id {
+            item.opened = if row.available() { .Some(row.clone()) } else { .None }
+        }
+        if item.opened.is_some() && catalog.threads.any({ row => row.record.thread_id == key.thread_id }) {
+            item.opened = .None
+        }
+        return
+    }
+}
+
+priv fn delivery_row(item: Delivery, src: ComposerSource) -> Option<raktar_view.CatalogThread> {
+    if item.opened.is_some() { return item.opened.clone() }
+    thread_for(src, item.pending.key)
+}
+
 priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
     let pending: Vec<raktar_view.StopState> = []
     for stop in state.stopping {
@@ -69,6 +91,7 @@ priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
     for item in mut state.deliveries {
         if item.phase is .Sent | .Reconnect { continue }
         if item.invalid is .Some(_) { continue }
+        remember_page(mut item, src)
         let machine = machine_for(src, item.pending.key.environment_id)
         if machine.connection != .Connected { item.invalid = .Some("The environment is offline. The message was not sent.") }
         else if !machine.can_operate() { item.invalid = .Some(NO_ACCESS) }
@@ -182,6 +205,7 @@ priv fn transmit(mut state: Composer, src: ComposerSource, move item: Delivery,
     item.since = src.now
     item.attempts += 1
     item.phase = .Sent
+    item.opened = .None
     let call = ComposerEffect.Command { ticket, command_id: item.command_id.clone(), intent: move request }
     let effects: Vec<ComposerEffect> = [move call]
     if item.first is .None && item.attempts == 1 {
@@ -233,7 +257,7 @@ priv fn message_ready(mut state: Composer, src: ComposerSource, move item: Deliv
     if saved_text(state.book, item.pending.key) != item.pending.text {
         return abort_send(mut state, item, CHANGED)
     }
-    let .Some(row) = thread_for(src, item.pending.key) else {
+    let .Some(row) = delivery_row(item, src) else {
         return abort_send(mut state, item, "The thread is unavailable. The message was not sent.")
     }
     let .Some(command) = pending_command(state, src, item, row) else {

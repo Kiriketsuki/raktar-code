@@ -40,20 +40,30 @@ priv fn manage(mut pool: Clients, work: Work, action: raktar_view.EnvironmentInt
 
 priv fn manage_peer(mut peer: Peer, store: raktar_device.DeviceStore, work: Work,
     action: raktar_view.EnvironmentIntent) -> Option<Answer> needs { WorkerHost, raktar_device.SecureBackend } {
-    if peer.removal.is_some() { return .Some(.AccessError(.Rejected)) }
+    let removal = confirmed_removal(work.intent)
+    if !removal && !peer.removals.is_empty() { return .Some(.AccessError(.Rejected)) }
     if action is .Pin(pinned) { return .Some(pin_entry(mut peer, store, pinned)) }
     let .Some(change) = management(peer.link, action) else { return .Some(.AccessError(.Rejected)) }
-    start_change(mut peer, work, change)
-}
-
-priv fn start_change(mut peer: Peer, work: Work, change: raktar_client.Management) -> Option<Answer> {
+    if removal {
+        // Resolve the route now. An earlier change can reorder the list before its reply arrives.
+        peer.removals.push(.{ work: work.clone(), change: change.clone() })
+        if peer.change.is_some() || peer.removals.len() > 1 { return .None }
+        return start_removal(mut peer)
+    }
     match try peer.client.manage(change.clone()) {
         .Ok(()) => peer.change = .Some(work.clone()),
-        // A full queue rejected the request. Keep its ticket and route until the worker has room.
-        .Err(.WindowFull) if confirmed_removal(work.intent) =>
-            peer.removal = .Some(.{ work: work.clone(), change: change.clone() }),
         .Err(reason) => return .Some(refusal(reason, true)),
     }
+    .None
+}
+
+priv fn start_removal(mut peer: Peer) -> Option<Answer> {
+    let next = peer.removals[0].clone()
+    let result = try peer.client.manage(next.change.clone())
+    if result is .Err(.WindowFull) { return .None }
+    peer.removals = peer.removals.slice(1, peer.removals.len())
+    if result is .Err(reason) { return .Some(refusal(reason, true)) }
+    peer.change = .Some(next.work.clone())
     .None
 }
 
@@ -97,19 +107,35 @@ priv fn management(link: Link, action: raktar_view.EnvironmentIntent) -> Option<
 
 priv fn collect_change(mut peer: Peer, store: raktar_device.DeviceStore, mut batch: Batch)
     needs { WorkerHost, raktar_device.SecureBackend } {
-    if std.mem.replace(mut peer.removal, .None) is .Some(queued) {
-        if start_change(mut peer, queued.work, queued.change) is .Some(answer) {
-            batch.results.push(.{ key: queued.work.key, result: answer.clone() })
+    if peer.change is .Some(work) {
+        let key = work.key
+        let .Some(result) = peer.client.take_management() else { return }
+        peer.change = .None
+        peer.link.force_snapshot = true
+        let answer: Answer = match result {
+            .Err(reason) => refusal(reason, true),
+            .Ok(.Forgotten) => {
+                retire_calls(peer.link, mut batch)
+                .Done
+            },
+            .Ok(.RouteRemoved { name, pinned }) => {
+                peer.link.name = name.clone()
+                peer.link.pinned = pinned
+                .Done
+            },
+            .Ok(.Applied) => if peer.link.local { .Done } else { reload(mut peer.link, store, mut batch) },
         }
+        batch.results.push(.{ key, result: move answer })
+    }
+    if peer.removals.is_empty() { return }
+    // Removing the last route can also settle a later confirmation for the same entry.
+    if batch.removed.contains(peer.link.id) {
+        for queued in peer.removals { batch.results.push(.{ key: queued.work.key, result: .Done }) }
+        peer.removals = []
         return
     }
-    let .Some(result) = peer.client.take_change() else { return }
-    let .Some(work) = std.mem.replace(mut peer.change, .None) else { return }
-    peer.link.force_snapshot = true
-    let answer: Answer = if result is .Err(reason) { refusal(reason, true) }
-    else if peer.link.local { .Done }
-    else { reload(mut peer.link, store, mut batch) }
-    batch.results.push(.{ key: work.key, result: move answer })
+    let key = peer.removals[0].work.key
+    if start_removal(mut peer) is .Some(answer) { batch.results.push(.{ key, result: answer.clone() }) }
 }
 
 priv fn reload(mut link: Link, store: raktar_device.DeviceStore, mut batch: Batch) -> Answer

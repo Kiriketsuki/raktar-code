@@ -80,7 +80,7 @@ priv fn needs_confirmation(orders: Vec<PermissionOrder>, key: raktar_view.Thread
 priv fn mode_changed(item: Delivery, src: ComposerSource, orders: Vec<PermissionOrder>) -> bool {
     let .Some(original) = item.server_mode else { return false }
     let key = item.pending.key
-    let .Some(row) = thread_for(src, key) else { return false }
+    let .Some(row) = delivery_row(item, src) else { return false }
     let current = server_mode(orders, key, thread_mode(row))
     if item.phase == .Permission {
         return !orders.any({ order =>

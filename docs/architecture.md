@@ -570,7 +570,7 @@ Verify the official archive before extraction. Keep the matching standard librar
 ### Native results on each host
 
 The proof commits establish package capabilities. Each product integration still needs its own acceptance tests.
-The toolchain jobs require at least 24 Linux tests, eight Windows host tests and three Windows capture tests.
+The toolchain jobs require at least 24 Linux tests, nine Windows host tests and three Windows capture tests.
 Increase the expected counts with the test suite. Verify the observed native results for each proof separately.
 
 | Proof commit | Tests | Evidence |

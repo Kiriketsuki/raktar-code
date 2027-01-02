@@ -1,7 +1,6 @@
 namespace raktar_checks
 
-// Each fixture starts the compiler with an empty store. A busy host can take over 15 seconds.
-const CHECK_LIMIT_NS: u64 = 45_000_000_000
+const FIXTURE_LIMIT_NS: u64 = 45_000_000_000
 const STORE_PREFIX: str = "workspace-guard"
 const CASE_DIR_NAME: str = "workspace"
 
@@ -74,14 +73,14 @@ priv fn compiler_settings(base: str) -> Vec<str> needs { std.sys.Env } {
     settings
 }
 
-priv fn run_compiler(base: str, root: str, args: Vec<str>) -> std.sys.Output
+priv fn run_compiler(base: str, root: str, args: Vec<str>, limit_ns: u64) -> std.sys.Output
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$base/db")?
     std.sys.Fs.make_dir_all("$base/cache")?
     let cmd = std.sys.command(compiler_path()?)
     for arg in args { std.sys.arg(mut cmd, arg) }
     std.sys.in_dir(mut cmd, root)
-    std.sys.timeout(mut cmd, CHECK_LIMIT_NS)
+    std.sys.timeout(mut cmd, limit_ns)
     cmd.env = .Some(compiler_settings(base))
     std.sys.Process.run_status(cmd)?
 }
@@ -89,7 +88,7 @@ priv fn run_compiler(base: str, root: str, args: Vec<str>) -> std.sys.Output
 priv fn collect_evidence(base: str, root: str, samples: Vec<Sample>) -> Evidence
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     stage(root, samples)?
-    let output = run_compiler(base, root, ["check"])?
+    let output = run_compiler(base, root, ["check"], FIXTURE_LIMIT_NS)?
     let resolved: Option<std.Result<(), Violation>> = if output.status is .Code { code: 0 } {
         .Some(try inspect_resolved(base, root))
     } else { .None }

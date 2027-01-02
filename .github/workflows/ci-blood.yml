@@ -258,7 +258,7 @@ jobs:
           run_exact 16 raktar_interfaces
           run_exact 129 raktar_onboarding
           export RAKTAR_PROVIDER_REPORT="$RUNNER_TEMP/provider-cases.txt"
-          run_exact 120 raktar_provider
+          run_exact 123 raktar_provider
           cat "$RAKTAR_PROVIDER_REPORT"
           grep -Fx "Passed 480 of 480 approval cases." "$RAKTAR_PROVIDER_REPORT"
       - name: Check the tool helper over pipes and loopback HTTP on Linux
@@ -319,8 +319,8 @@ jobs:
           log="$RUNNER_TEMP/blood-raktar_server.log"
           blood test raktar_server 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ -z "$executed" ] || [ "$executed" -lt 51 ]; then
-            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 51." >&2
+          if [ -z "$executed" ] || [ "$executed" -lt 53 ]; then
+            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 53." >&2
             exit 1
           fi
       - name: Prepare the Linux native UI toolchain
@@ -668,11 +668,11 @@ jobs:
               throw "Blood ran $executed $Package tests. Expected $ExpectedTests."
             }
           }
-          Test-BloodPackage windows_host 8 $false
+          Test-BloodPackage windows_host 9 $false
           Test-BloodPackage raktar_interfaces 16 $true
           Test-BloodPackage raktar_onboarding 129 $true
           $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'
-          Test-BloodPackage raktar_provider 119 $true
+          Test-BloodPackage raktar_provider 122 $true
           $report = Get-Content -LiteralPath $env:RAKTAR_PROVIDER_REPORT
           $report
           if ($report -cne 'Passed 496 of 496 approval cases.') { throw 'Incomplete approval suite' }
@@ -736,8 +736,8 @@ jobs:
           blood test raktar_server 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_server' }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 51) {
-            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 51."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 53) {
+            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 53."
           }
       - name: Build and check the desktop and run native UI tests on Windows
         if: matrix.shard == 'ui'

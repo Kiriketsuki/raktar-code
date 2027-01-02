@@ -1,0 +1,164 @@
+namespace raktar_engine
+
+// Cross two full snapshot pages before checking every entry.
+priv const BULK_COUNT: u64 = 129
+
+priv fn stored_row(view_: raktar_store.Snapshot, kind: str, key: str)
+    -> raktar_messages.ReadModelRecord fails { EngineError } {
+    let .Some(row) = view_.lookup(kind, key) else { fail EngineError.InvalidRecord }
+    try { raktar_messages.decode_record(row.record_text)? } catch { e => fail EngineError.Codec(e) }
+}
+
+test "engine admission spec13_a9_e15 spec03_b17 replays the original visit after restart" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let visit = command("visit", .RecordThreadVisit { thread_id: "t", visited_at: 4 })
+        let (first, saved, history) = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let _ = writer.command(project(), facts(2), mut log)?
+            let _ = writer.command(thread(), facts(3), mut log)?
+            let first = writer.command(visit, facts(4), mut log)?
+            assert !first.repeated && first.events.len() == 1
+            let event = first.events[0]
+            assert event.command_id == .Some("visit") && event.event_sequence == first.outcome_sequence
+            assert event.payload is .ThreadVisitRecorded(v) && v.thread_id == "t" && v.visited_at == 4
+            let .Some(saved) = writer.record("visit")? else { fail EngineError.InvalidRecord }
+            assert saved.status == "accepted" && saved.outcome_sequence.to_u64() == first.outcome_sequence
+            // A reply built from the current thread cursor would now differ from the first one.
+            let rename = command("rename", .RenameThread { thread_id: "t", title: "Later" })
+            let renamed = writer.command(rename, facts(5), mut log)?
+            assert renamed.outcome_sequence > first.outcome_sequence
+            (first, saved, writer.events(raktar_store.EventRange {})?.events)
+        }
+        let after = Trace {}
+        let next = open(boot(dir.path(), 6), mut after)?
+        defer next.close(mut after)?
+        // A later visit time would advance the thread if the engine applied the command again.
+        let later = command("visit", .RecordThreadVisit { thread_id: "t", visited_at: 7 })
+        for retry in [visit, later] {
+            let again = next.command(retry, facts(8), mut after)?
+            assert again.repeated && again.outcome_sequence == first.outcome_sequence
+            assert again.events == first.events && again.reply == first.reply
+        }
+        assert next.record("visit")? == .Some(saved)
+        assert next.events(raktar_store.EventRange {})?.events == history
+        let visits = next.events(raktar_store.EventRange { command_id: .Some("visit") })?
+        assert decode_events(visits.events)? == first.events
+        assert after.events.is_empty() && after.generations.len() == 1
+        assert next.state.threads[0].last_visit_at == .Some(4)
+        let row = stored_row(next.current, "thread", "t")?
+        assert row is .Thread(t) && t.last_visit_at == .Some(4) && t.title == "Later"
+    }
+}
+
+priv fn admission_session(mut writer: Engine, mut log: Trace)
+    -> str needs { raktar_sessions.Crypto } fails { EngineError } {
+    let _ = local(mut writer, mut log)?
+    writer.access.sessions[0].access_session_id.clone()
+}
+
+priv fn bulk_time(index: u64) -> i64 { NOW_MS + index.to_i64() + 1 }
+
+priv fn admit_fresh(mut writer: Engine, session: str, cmd: raktar_messages.Command, now: i64, mut log: Trace)
+    -> Outcome needs { raktar_values.Storage } fails { EngineError } {
+    let answer = writer.session_command(session, cmd, facts(now), mut log)?
+    assert !answer.repeated && answer.outcome_sequence > 0
+    let .Some(saved) = writer.record(cmd.command_id)? else { fail EngineError.InvalidRecord }
+    assert saved.status == "accepted" && saved.command_id == cmd.command_id
+    assert saved.accepted_at == now && saved.outcome_sequence.to_u64() == answer.outcome_sequence
+    answer
+}
+
+priv fn check_queued_rows(view_: raktar_store.Snapshot, held: bool) fails { EngineError } {
+    assert view_.records("run").len() == BULK_COUNT + 1
+    assert stored_row(view_, "run", "run-3")? is .Run(first) && first.status != .Queued
+    for i in 0..BULK_COUNT {
+        let now = bulk_time(i)
+        let row = stored_row(view_, "run", "run-$now")?
+        let .Run(run) = row else { fail EngineError.InvalidRecord }
+        assert run.run_id == "run-$now" && run.thread_id == "t" && run.ordinal == i + 2
+        assert run.status == .Queued && run.delivery == .Queue && run.on_hold == held
+        assert run.user_message_id == "m$i" && run.started_at.is_none()
+        let .Some(message) = run.queued_message else { fail EngineError.InvalidRecord }
+        assert message.message_id == "m$i" && message.text == "Text m$i" && message.created_at == now
+    }
+}
+
+test "engine admission spec04_a28_b114 queues many messages on one running thread" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let _ = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            running(mut writer, mut log)?
+            let session = admission_session(mut writer, mut log)?
+            for i in 0..BULK_COUNT {
+                let cmd = send("m$i", .Queue)
+                let answer = admit_fresh(mut writer, session, cmd, bulk_time(i), mut log)?
+                assert !answer.events.is_empty() && answer.events[0].command_id == .Some(cmd.command_id.clone())
+                assert answer.events[0].payload is .MessageQueued(run) && run.user_message_id == "m$i"
+            }
+            check_queued_rows(writer.current, false)?
+        }
+        let after = Trace {}
+        let next = open(boot(dir.path(), bulk_time(BULK_COUNT)), mut after)?
+        defer next.close(mut after)?
+        check_queued_rows(next.current, true)?
+    }
+}
+
+test "engine admission spec04_a28_b114 creates many threads in one project" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let _ = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let _ = writer.command(project(), facts(2), mut log)?
+            let session = admission_session(mut writer, mut log)?
+            for i in 0..BULK_COUNT {
+                let answer = admit_fresh(mut writer, session, thread("t$i"), bulk_time(i), mut log)?
+                assert answer.reply is .Some(.Thread(t)) && t.thread_id == "t$i" && t.project_id == "p"
+            }
+        }
+        let after = Trace {}
+        let next = open(boot(dir.path(), bulk_time(BULK_COUNT)), mut after)?
+        defer next.close(mut after)?
+        assert next.current.records("thread").len() == BULK_COUNT
+        for i in 0..BULK_COUNT {
+            let row = stored_row(next.current, "thread", "t$i")?
+            assert row is .Thread(t) && t.thread_id == "t$i" && t.project_id == "p"
+        }
+    }
+}
+
+test "engine admission spec07_a14_b32 creates many projects in one environment" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let _ = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let session = admission_session(mut writer, mut log)?
+            for i in 0..BULK_COUNT {
+                let answer = admit_fresh(mut writer, session, project("p$i"), bulk_time(i), mut log)?
+                assert answer.reply is .Some(.Project(p)) && p.project_id == "p$i" && p.workspace_root == "/p$i"
+            }
+        }
+        let after = Trace {}
+        let next = open(boot(dir.path(), bulk_time(BULK_COUNT)), mut after)?
+        defer next.close(mut after)?
+        assert next.current.records("project").len() == BULK_COUNT
+        for i in 0..BULK_COUNT {
+            let row = stored_row(next.current, "project", "p$i")?
+            assert row is .Project(p) && p.project_id == "p$i" && p.workspace_root == "/p$i"
+        }
+    }
+}

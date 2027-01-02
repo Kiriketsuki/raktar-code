@@ -691,12 +691,12 @@ For exact counts, the shard also rejects extra tests.
 | `workspace` | At least 2550 tests across at least 29 Linux packages |
 | `workspace-heavy` | At least 378 tests across the five packages in `WINDOWS_HEAVY_PACKAGES` |
 | `workspace-rest` | At least 2160 tests across at least 23 other Windows packages |
-| `provider` | Exact counts for crypto, transport, interfaces, onboarding and provider tests. Windows also requires at least eight `windows_host` tests. |
-| `server` | At least 51 tests for `raktar_server` after the server dependency check |
+| `provider` | Exact counts for crypto, transport, interfaces, onboarding and provider tests. Windows also requires at least nine `windows_host` tests. |
+| `server` | At least 53 tests for `raktar_server` after the server dependency check |
 | `ui` | At least the platform minimum for each package in `UI_PACKAGES` |
 
 The `provider` shard requires 67 crypto, 66 transport, 16 interface and 129 onboarding tests on each platform.
-Linux requires 120 provider tests and 480 approval cases. Windows requires 119 provider tests and 496 approval cases.
+Linux requires 123 provider tests and 480 approval cases. Windows requires 122 provider tests and 496 approval cases.
 The `server` shard runs `bootstrap.py --check-binary` on the server to reject shared crypto libraries.
 The Linux check also enforces the GLIBC 2.35 limit.
 

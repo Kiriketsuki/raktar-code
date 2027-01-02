@@ -1,0 +1,99 @@
+namespace raktar_ui_timeline
+
+priv fn action_source(label: str) -> TimelineSource fails { std.json.Bad } {
+    let src = running()?
+    src.timeline.items.push(std.json.decode(ITEM)?)
+    src.timeline.items[1].ordinal = 2
+    src.timeline.items[1].updated_at = 2_000
+    src.timeline.items[1].body.maker = .Agent
+    src.timeline.items[1].body.label = label.clone()
+    src
+}
+
+priv fn covers(outer: ui.Rect, inner: ui.Rect) -> bool {
+    outer.x <= inner.x && outer.y <= inner.y &&
+        outer.right() >= inner.right() && outer.bottom() >= inner.bottom()
+}
+
+priv fn visible_summary(mut scene: ui.Scene<Message>, id: ui.Id, viewport: ui.Rect) -> str {
+    let box = bounds(scene, id)
+    assert covers(viewport, box)
+    let .Some(node) = scene.slab.shown.find(id) else {
+        assert false
+        return ""
+    }
+    let style = scene.slab.shown.style[node]
+    assert style.color is .Some(ink) && ink.a > 0.0
+    let .Some(index) = scene.slab.v.decl.find(id) else {
+        assert false
+        return ""
+    }
+    let at = scene.slab.v.decl.text_at[index.to_u64()]
+    let len = scene.slab.v.decl.text_len[index.to_u64()]
+    // The toggle also carries text, but only the label paints the summary.
+    assert scene.slab.out.runs.any({ run => run.text_at == at && run.text_len == len &&
+        run.alpha > 0.0 && covers(run.clip, box) })
+    let end = at.to_u64() + len.to_u64()
+    let text = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()[at.to_u64()..end])
+    let width = scene.slab.v.measure_text(text, style.font)
+    assert width > 0.0 && width <= box.w
+    text
+}
+
+priv fn check_action(move src: TimelineSource, label: str) {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 400.0)
+    defer scene.close()
+    let app = Window { src: move src }
+    refresh(mut scene, mut app)
+    let item = app.src.timeline.items[1]
+    let control = column().child("item-${item.item_id}").child("control")
+    let line = control.child("label").child("line-0")
+    let text = visible_summary(mut scene, line, app.state.metrics.viewport)
+    // B15 leaves the symbol to the app. The disclosure alone cannot count as the icon.
+    let icon = tool_icon(raktar_view.ToolRow { kind: item.item_type, state: .Completed, label: item.body.label.clone() })
+    assert !icon.trim().is_empty()
+    let suffix = " $icon $label"
+    assert text.ends_with(suffix)
+    let disclosure = text[..text.len() - suffix.len()].trim()
+    assert !disclosure.is_empty() && disclosure != icon
+}
+
+test "11 B15 A6 the command row shows its icon and command text" {
+    let src = action_source("Run command")?
+    src.timeline.items[1].item_type = .Command
+    src.timeline.items[1].body.text = .Some("git status")
+    check_action(move src, "git status")
+}
+
+test "11 B15 A6 the file change row shows its icon and changed path" {
+    let src = action_source("Edit src/main.blood")?
+    src.timeline.items[1].item_type = .FileChange
+    src.timeline.items[1].body.changed_files = ["src/main.blood"]
+    check_action(move src, "Edit src/main.blood")
+}
+
+test "11 B15 A6 the file read row shows its icon and read path" {
+    let src = action_source("Read docs/guide.md")?
+    // The provider sends a file read as a tool call with the path in its input.
+    src.timeline.items[1].item_type = .OtherToolCall
+    src.timeline.items[1].body.input = .Str(r#"{"path":"docs/guide.md"}"#)
+    check_action(move src, "Read docs/guide.md")
+}
+
+test "11 B15 A6 the search row shows its icon and search text" {
+    let src = action_source("Search for parse_config")?
+    src.timeline.items[1].item_type = .Search
+    check_action(move src, "Search for parse_config")
+}
+
+test "11 B15 A6 the web query row shows its icon and query" {
+    let src = action_source("Web search for Blood releases")?
+    src.timeline.items[1].item_type = .WebSearch
+    check_action(move src, "Web search for Blood releases")
+}
+
+test "11 B15 A6 another tool row shows its icon and tool name" {
+    let src = action_source("List branches")?
+    src.timeline.items[1].item_type = .OtherToolCall
+    check_action(move src, "List branches")
+}

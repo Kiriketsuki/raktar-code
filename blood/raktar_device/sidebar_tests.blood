@@ -56,6 +56,11 @@ test "duplicate project keys cannot replace a valid sidebar" {
 @derive(Copy, Eq)
 priv enum SidebarFault { PartialWrite, Replace }
 
+priv fn check_sidebar_bytes(path: str, expected: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let actual = std.sys.Fs.read(path)?
+    assert actual.view_of() == expected
+}
+
 // Several earlier file operations also return WriteFailed. Record where the save stopped.
 priv layer FailSidebarSave(
     fault: SidebarFault, path: str, pending: str,
@@ -75,7 +80,7 @@ priv layer FailSidebarSave(
     fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
         assert fault is .Replace && to.eq_bytes(path)
         let .Ok(staged) = try from.to_str() else { fail std.sys.io(.Denied, "staged path") }
-        assert std.sys.Fs.read_text(staged)? == pending
+        check_sidebar_bytes(staged, pending)?
         reached.with({ flag => flag.store(true, .SeqCst) })
         fail std.sys.io(.Denied, "rename")
     }
@@ -106,14 +111,13 @@ priv fn check_sidebar_recovery(fault: SidebarFault)
     }
     assert reached.with({ flag => flag.load(.SeqCst) })
 
-    let after = std.sys.Fs.read(path)?
-    assert after.view_of() == before.view_of()
+    check_sidebar_bytes(path, before.view_of())?
     assert std.sys.Fs.list(dir.path())?.len() == 1
     let reopened = DeviceStore { directory: dir.path() }
     assert reopened.load_sidebar() == saved
 
     store.save_sidebar(changed)?
-    assert std.sys.Fs.read_text(path)? == pending
+    check_sidebar_bytes(path, pending)?
     let recovered = DeviceStore { directory: dir.path() }
     assert recovered.load_sidebar() == changed
 }

@@ -33,7 +33,7 @@ priv fn change_without_list(reorder: bool)
     let home = std.test.TempDir.with_prefix("setting-read")?
     defer home.close_quiet()
     let store = raktar_device.DeviceStore { directory: home.path().clone() }
-    let entry = raktar_client.second_loopback(saved_machine("previous"))?
+    let entry = ordered_loopbacks(saved_machine("previous"))?
     let _ = store.load_environments()?.put_entry(entry)?
     let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
         started: true, entries_loaded: true }
@@ -123,7 +123,7 @@ test "a delayed route removal cannot undo a newer Pin in the window" {
         let home = std.test.TempDir.with_prefix("pin-after-route")?
         defer home.close_quiet()
         let store = raktar_device.DeviceStore { directory: home.path().clone() }
-        let entry = raktar_client.second_loopback(saved_machine("previous"))?
+        let entry = ordered_loopbacks(saved_machine("previous"))?
         let _ = store.load_environments()?.put_entry(entry)?
         let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
             started: true, entries_loaded: true }

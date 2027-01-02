@@ -1,5 +1,10 @@
 namespace raktar_app
 
+priv fn ordered_loopbacks(entry: raktar_device.EnvironmentEntry) -> raktar_device.EnvironmentEntry
+    fails { raktar_device.DeviceError } {
+    raktar_client.second_loopback(entry)?.reorder_routes(["previous", "next"])?
+}
+
 priv fn setting_actions(mut scene: ui.Scene<Message>, mut app: Desktop, actions: Vec<raktar_ui_access.Action>)
     needs { raktar_ui_access.Crypto } {
     dispatch(mut app, .OpenSettings { page: .Environments })
@@ -36,7 +41,7 @@ priv fn quit_with_settings(pin: bool, reorder: bool)
     let store = raktar_device.DeviceStore { directory: home.path().clone() }
     let owner = seed_exit_removal(store)?
     let current = store.load_environments()?
-    let _ = current.put_entry(raktar_client.second_loopback(current.entries[0])?)?
+    let _ = current.put_entry(ordered_loopbacks(current.entries[0])?)?
     let bridge = start_bridge(store, true)?
     let app = fixture()
     app.entries_ready = false

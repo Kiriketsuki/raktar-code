@@ -69,7 +69,8 @@ pub fn DesktopFixture.block_creation_locally(mut peer: DesktopFixture, now: Time
     // The device changed after Own session and before the final check for a request.
     let store = peer.client.store.load_environments()?
     let off = store.set_enabled("east", false)?
-    assert peer.idle(now)?
+    heard(mut peer.client, peer.socket, now)
+    assert ready_job(mut peer.client, now).is_none()
     let _ = off.set_enabled("east", true)?
     assert peer.client.results.any({ row => row.result is .Failed(error) && error.reason == .NoCredential })
 }
@@ -86,4 +87,21 @@ pub fn DesktopFixture.fail_creation_renewal(mut peer: DesktopFixture, now: Time)
     assert peer.client.waiting.is_empty() && peer.client.results.any({ row =>
         row.result is .Failed(error) && error.reason == .Network
     })
+}
+
+pub fn DesktopFixture.block_creation_request(mut peer: DesktopFixture, now: Time, denied: bool)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    if denied {
+        let error = raktar_wire.ErrorPayload {
+            tag: .ScopeDenied, message: "Read only", details: .{ required_scope: .Some(.StateOperate) },
+        }
+        let frame = response(job.name, error.encode(), job.command_id, true) ?? fail Failure.InvalidReply
+        respond(mut peer.client, job.id, 403, frame, now)
+    } else {
+        // The driver reports Network when the HTTP worker cannot start.
+        failed_job(mut peer.client, job.id, .Network, now)
+    }
+    let expected: Failure = if denied { .MissingScope } else { .Network }
+    assert peer.client.results.any({ row => row.result is .Failed(error) && error.reason == expected })
 }

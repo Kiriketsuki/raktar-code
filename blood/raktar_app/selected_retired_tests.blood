@@ -32,9 +32,10 @@ priv fn check_retired_selection(mut desk: TestDesk, mut scene: ui.Scene<Message>
     assert desk.app.editor.route == key.route() && desk.app.editor.face.available && desk.app.editor.text() == text
     paint(mut scene, mut desk.app)
     assert scene.focused() == editor_id(desk.app) && scene.rect_of(timeline_root()).is_some()
-    assert desk.app.page.catalogs[0].threads.len() == 25 && !desk.app.page.catalogs[0].threads.any({ row =>
-        row.record.thread_id == "t"
-    })
+    let rows = desk.app.page.catalogs[0].threads
+    assert !rows.any({ row => row.record.thread_id == "t" })
+    let newer = [row.record.thread_id.clone() for row in rows if row.record.thread_id.starts_with("recent-")]
+    assert newer.len() == 25
     assert desk.link.thread == "t" && desk.link.recovery_threads.is_empty()
 }
 
@@ -42,7 +43,11 @@ priv fn paused_selection(store: raktar_device.DeviceStore) -> TestDesk
     needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
     let desk = held_first(store, "Earlier message")?
     let now = desk_time(desk)
-    desk.peer.catalog_frame(std.json.encode(newer_retirements()?), now, true)?
+    let rows = newer_retirements()?
+    // Keep the unrelated pending message in the catalog so only the first send needs a lookup.
+    let prior = later_catalog(3)?
+    rows.threads.push(prior.threads[1].clone())
+    desk.peer.catalog_frame(std.json.encode(rows), now, true)?
     turn(mut desk)
     first_waiting(desk)
     desk.peer.pause_creation()?
@@ -51,7 +56,8 @@ priv fn paused_selection(store: raktar_device.DeviceStore) -> TestDesk
     desk.peer.rejoin_routes(now, true)?
     turn(mut desk)
     turn(mut desk)
-    assert desk.link.thread.is_empty() && desk.link.recovery_threads == ["t"]
+    assert desk.app.page.history.current() == .Draft("first") && desk.link.thread.is_empty()
+    assert desk.link.recovery_threads == ["t"]
     desk.peer.hold_thread_page(old_retired_page()?, now)?
     turn(mut desk)
     assert desk.app.page.history.current() == .Draft("first") && unresolved_first(desk, "Earlier message")

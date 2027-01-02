@@ -1,7 +1,7 @@
 namespace raktar_app
 
 @derive(Copy, Eq)
-priv enum ReplayBlock { Scope, Preparation, Renewal }
+priv enum ReplayBlock { Scope, Preparation, Renewal, Worker, Denied }
 
 priv fn rejoin_for_creation(mut desk: TestDesk, block: ReplayBlock)
     needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError } {
@@ -19,6 +19,10 @@ priv fn rejoin_for_creation(mut desk: TestDesk, block: ReplayBlock)
     if block == .Renewal {
         desk.peer.hold_creation(now)?
         desk.peer.fail_creation_renewal(now)?
+    }
+    if block is .Worker | .Denied {
+        desk.peer.hold_creation(now)?
+        desk.peer.block_creation_request(now, block == .Denied)?
     }
     no_request(mut desk)?
 }
@@ -105,6 +109,22 @@ test "failed session renewal during a repeat cannot undo the first dispatch" {
         let home = std.test.TempDir.with_prefix("renew-replay")?
         defer home.close_quiet()
         blocked_first(.{ directory: home.path().clone() }, "Later edit", .Renewal, false)?
+    }
+}
+
+test "failure to start the HTTP worker for a repeat leaves the first dispatch unresolved" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("worker-replay")?
+        defer home.close_quiet()
+        blocked_first(.{ directory: home.path().clone() }, "Later edit", .Worker, false)?
+    }
+}
+
+test "a scope denial for a repeat says nothing about the first dispatch on another route" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("denied-replay")?
+        defer home.close_quiet()
+        blocked_first(.{ directory: home.path().clone() }, "Earlier message", .Denied, false)?
     }
 }
 

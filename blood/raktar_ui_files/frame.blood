@@ -69,7 +69,7 @@ priv fn conversation<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, i
                 v.col("heading", ui.Box { style: v.style(ui.Style { clip_children: true }) }, header)
                 let availability: raktar_ui_base.Availability = if ready(files) { .Enabled } else { .Disabled }
                 raktar_ui_base.chip(mut v, "toggle", "Work panel", visible(files), p,
-                    send(make_event(files, .Toggle)), availability)
+                    send(make_event(files, .Toggle)), availability, .Switch)
             }
             chat(mut v)
         }

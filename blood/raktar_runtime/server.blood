@@ -39,6 +39,8 @@ pub shareable service Server {
     fn reply(move response: StoreReply);
     fn warning(event: LockWarning);
     fn stop(cause: StopCause, limits: raktar_host.Shutdown) fails { Failure };
+    // Keep forwarding store requests after stop until the backend has its last reply.
+    fn finishing_writes() -> bool { false }
     fn drain(limits: raktar_host.Shutdown) fails { Failure };
 }
 

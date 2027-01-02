@@ -1,0 +1,348 @@
+namespace raktar_server
+
+priv struct Choice {
+    token: str,
+    request_id: str,
+    before: ApprovalSnapshot,
+    agent: u64 = 0,
+    returned_at: u64 = 0,
+}
+
+priv fn prepare_handoff(mut service: Service, c: ApprovalCase) -> str
+    needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload, std.sys.IoError } {
+    let (owner, _) = seed_bench_store(mut service, c.home, 1, 0)?
+    let script = std.path.join(c.home, "pair.json")
+    std.sys.write_text(script, approval_script())?
+    let config = raktar_messages.ProviderConfigInput {
+        provider_id: LOCAL, executable: c.peer.clone(), arguments: ["--script", script, "--log", c.log.clone()],
+    }
+    let save = raktar_messages.Command { command_id: "save", body: .SaveProviderConfig { config } }
+    let _ = decide(mut service, .User(owner.clone(), move save, .None))?
+    let prompt = raktar_messages.Command {
+        command_id: "send", body: .SendMessage { thread_id: "t0", message_id: "first", text: "Run", delivery: .Automatic },
+    }
+    let _ = decide(mut service, .User(owner.clone(), move prompt, .None))?
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !limit.is_expired() {
+        work_tick(mut service)
+        if service.log.fatal { fail internal() }
+        if service.agents.len() == 1 && service.agents[0].worker.pending.len() == APPROVAL_COUNT { return owner }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    fail invalid()
+}
+
+// Poll the live worker without claiming the action or entering provider shutdown.
+@timeout(secs: 120)
+test "05 B38 the server hands each saved choice to the worker once and leaves its other request pending" {
+    provide { ServerHost } {
+        for decision in [raktar_messages.ApprovalDecision.Approve, .Decline] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let c = approval_case(dir.path())?
+            let service = test_service(c.home)?
+            defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+            let owner = prepare_handoff(mut service, c)?
+            let id = service.agents[0].worker.pending[0].record.request_id.clone()
+            let other = service.agents[0].worker.pending[1].record.request_id.clone()
+            let command = raktar_messages.Command {
+                command_id: "choice", body: .AnswerRequest { thread_id: "t0", request_id: id, decision },
+            }
+            let _ = decide(mut service, .User(owner, move command, .None))?
+            assert service.agents[0].worker.pending.len() == APPROVAL_COUNT
+            assert handoff_group(service.engine.approval_records(), mut service.agents)
+            assert handoff_group(service.engine.approval_records(), mut service.agents)
+            assert service.agents[0].worker.pending.len() == 1
+            assert service.agents[0].worker.pending[0].record.request_id == other
+            let limit = raktar_host.Deadline.after(START_NS)
+            while !limit.is_expired() && peer_results(c.log)?.replies == 0 {
+                service.agents[0].poll(POLL_NS, mut service.keys)?
+            }
+            let observed = peer_results(c.log)?
+            assert observed.replies == 1 && !observed.closed && observed.cancelled == 0
+            if decision == .Approve { assert observed.selected == 1 } else { assert observed.declined == 1 }
+        }
+    }
+}
+
+priv linear struct Chooser {
+    ready: std.sync.Channel<()>,
+    input: ApprovalCase,
+    blocked: Option<LockedWrite>,
+}
+
+priv fn submit_choice(move chooser: Chooser) -> Option<Choice>
+    needs { ClientHost, raktar_crypto.Crypto, std.sys.Fs, std.sys.Process } {
+    let Chooser { ready, input, blocked } = move chooser
+    defer ready.release()
+    if ready.recv_timeout(START_NS).is_err() { return .None }
+    let opened: Option<(str, ApprovalSnapshot)> = try open_pair(input, blocked == .Some(.Rename))
+    let .Some(pair) = opened else { return .None }
+    let (token, before) = pair
+    let pid: Option<u64> = try active_peer(input)
+    let .Some(agent) = pid else { return .None }
+    if blocked is .Some(kind) {
+        let data: Option<str> = try locked_command(kind, before.projection)
+        let .Some(payload) = data else { return .None }
+        let check: Option<()> = try start_slow_check(input, token)
+        if check.is_none() { return .None }
+        if (try post(input.port, "/v1/commands", payload, token)) is .Ok(response) && response.status == 200 { return .None }
+        return .Some(Choice { token, request_id: "", before, agent, returned_at: raktar_host.now_ns() })
+    }
+    let check: Option<()> = try start_slow_check(input, token)
+    if check.is_none() { return .None }
+    let first = before.projection.requests.find_index({ r => r.request_id.ends_with(":request:1") })
+    let .Some(index) = first else { return .None }
+    let id = before.projection.requests[index].request_id.clone()
+    let .Ok(payload) = try client_command(CHOICE_ID, .AnswerRequest {
+        thread_id: "thread", request_id: id.clone(), decision: .Approve,
+    }) else { return .None }
+    let .Ok(data) = try body("answer-approval-request", payload, CHOICE_ID) else { return .None }
+    // The stop can close the HTTP connection after the commit and before the response arrives.
+    if (try post(input.port, "/v1/commands", data, token)) is .Ok(reply) && reply.status != 200 { return .None }
+    .Some(Choice { token, request_id: id, before, agent })
+}
+
+priv struct Handoff {
+    reply: Option<raktar_runtime.StoreReply> = .None,
+    observed: Option<PeerResults> = .None,
+    blocked: bool = false,
+    limits: Option<raktar_host.Shutdown> = .None,
+    started: u64 = 0,
+    held_ns: u64 = 0,
+    drain_begin: u64 = 0,
+    drain_end: u64 = 0,
+    delay_answer: bool = false,
+}
+
+// The real expiry layer exits the test process before a final assertion can report the timeout.
+priv layer ReportExpiry: raktar_runtime.Expiry needs { raktar_runtime.Expiry, std.sys.Stdio } {
+    fn force() {
+        std.sys.Stdio.eprintln("The shutdown timer forced process exit.")
+        raktar_runtime.Expiry.force()
+    }
+}
+
+priv layer StopAfterChoice(move launch: str, move handoff: std.sync.Shared<std.sync.Mutex<Handoff>>):
+    raktar_runtime.Control needs { raktar_runtime.Control, std.sys.Clock } {
+    let started: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let limit: raktar_host.Deadline = raktar_host.Deadline.after(START_NS)
+
+    fn read(_wait_ns: u64) -> raktar_host.Frame {
+        if !started.load(.Acquire) {
+            started.store(true, .Release)
+            return .Message(launch.clone())
+        }
+        if handoff.with_mutex({ state => state.reply.is_some() || state.blocked }) || limit.is_expired() {
+            handoff.with_mutex { state => state.started = raktar_host.now_ns() }
+            return .Message(r#"{"kind":"stop_request"}"#)
+        }
+        .Timeout
+    }
+    ..
+}
+
+priv fn release_chooser(move ready: std.sync.Sink<()>) { ready.release() }
+
+priv fn delay_store(path: str, handoff: std.sync.Shared<std.sync.Mutex<Handoff>>) needs { std.sys.Clock, std.sys.Fs } {
+    let start = raktar_host.now_ns()
+    raktar_host.sleep_ns(STORE_DELAY_NS)
+    let held = raktar_host.now_ns() - start
+    let result: Option<PeerResults> = try peer_results(path)
+    handoff.with_mutex { state =>
+        state.observed = result
+        state.held_ns = held
+    }
+}
+
+// Hold the durable reply until admission closes. This removes any scheduling race with the next action claim.
+priv layer HeldChoice(move path: str, move ready: std.sync.Sink<()>, move handoff: std.sync.Shared<std.sync.Mutex<Handoff>>):
+    raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    defer release_chooser(move ready)
+
+    fn phase(value: raktar_runtime.Phase) {
+        raktar_runtime.Server.phase(value)
+        if value == .Ready { assert ready.try_send(()).is_ok() }
+    }
+
+    fn reply(move response: raktar_runtime.StoreReply) {
+        if response.result is .Ok(.Outcome(saved)) && saved.record.command_id == CHOICE_ID {
+            handoff.with_mutex { state => state.reply = .Some(response.clone()) }
+            return
+        }
+        raktar_runtime.Server.reply(move response)
+    }
+
+    fn stop(cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        handoff.with_mutex { state => state.limits = .Some(limits) }
+        raktar_runtime.Server.stop(cause, limits)?
+        if handoff.with_mutex({ state => state.reply.take() }) is .Some(reply) {
+            if handoff.with_mutex({ state => state.delay_answer }) { delay_store(path, handoff) }
+            raktar_runtime.Server.reply(move reply)
+        }
+    }
+
+    fn request() -> Option<raktar_runtime.StoreRequest> {
+        let next = raktar_runtime.Server.request()
+        // Stop only once the named command has reached the writer bridge. Never submit that commit.
+        if next is .Some(request) && request.value is .Commit(batch) && batch.command.command_id == "locked" {
+            handoff.with_mutex { state => state.blocked = true }
+            return .None
+        }
+        if next is .Some(request) && request.value is .Commit(batch) &&
+            batch.command.command_name == "cancel_pending_approvals" && !handoff.with_mutex({ state => state.delay_answer }) {
+            delay_store(path, handoff)
+        }
+        next
+    }
+
+    fn drain(limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        let start = raktar_host.now_ns()
+        let result = try raktar_runtime.Server.drain(limits)
+        let end = raktar_host.now_ns()
+        handoff.with_mutex { state =>
+            state.drain_begin = start
+            state.drain_end = end
+            if state.blocked {
+                let duration = end - start
+                let left = limits.end.remaining_at(end)
+                std.sys.Stdio.eprintln("Worker cleanup took $duration ns and left $left ns to exit.")
+            }
+        }
+        result?
+    }
+    ..
+}
+
+priv fn check_choice(choice: Choice, after: ApprovalView, decision: raktar_messages.ApprovalDecision = .Approve,
+    remaining: raktar_messages.RequestStatus = .Cancelled) {
+    check_recovered_work(choice.before.projection, after)
+    check_choice_rows(choice, after, decision, remaining)
+}
+
+priv fn check_choice_rows(choice: Choice, after: ApprovalView, decision: raktar_messages.ApprovalDecision,
+    remaining: raktar_messages.RequestStatus) {
+    assert after.thread.pending_request.is_none() && after.requests.len() == APPROVAL_COUNT
+    let answered = 0u64
+    for item in after.requests {
+        assert item.resolved_at.is_some()
+        if item.request_id == choice.request_id {
+            assert item.status == .Resolved && item.decision == .Some(decision)
+            let status: raktar_messages.ActivityItemStatus = if decision == .Approve { .Completed } else { .Cancelled }
+            check_approval_item(choice.before.projection, after, item.request_id, status)
+            answered += 1
+        } else {
+            assert item.status == remaining && item.decision.is_none()
+            check_approval_item(choice.before.projection, after, item.request_id, .Cancelled)
+        }
+    }
+    assert answered == 1
+}
+
+priv fn record_stall(handoff: std.sync.Shared<std.sync.Mutex<Handoff>>, kind: LockedWrite, elapsed: u64, sample: u64,
+    returned_at: u64)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, raktar_wire.ErrorPayload } {
+    let state = handoff.with_mutex { value => value.clone() }
+    assert state.blocked
+    let .Some(limits) = state.limits else { fail invalid() }
+    assert limits.force.is_expired() && !limits.end.is_expired()
+    let name = if kind == .Rename { "blocked-rename" } else { "blocked-answer" }
+    let before = state.drain_begin - state.started
+    let workers = state.drain_end - state.drain_begin
+    let tail = elapsed - (state.drain_end - state.started)
+    assert returned_at >= state.started
+    let client = returned_at - state.started
+    let times = "elapsed_ns=$elapsed wait_ns=$before workers_ns=$workers finish_ns=$tail client_ns=$client"
+    stop_report("$name-$sample", "$times result=failed agent=gone")?
+    // Starting a fresh HTTP write after the force deadline can use more than the remaining cleanup time.
+    assert returned_at < limits.force.end_ns
+}
+
+priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bool = false, sample: u64 = 0)
+    -> (Choice, Option<PeerResults>)
+    needs { ServerHost, AddressLookup, ClientHost, raktar_runtime.Control }
+    fails { raktar_crypto.StartupError, raktar_runtime.Failure, raktar_wire.ErrorPayload, std.sys.IoError, std.Malformed } {
+    let launch = launch_line(c.home, c.port)?
+    let stage = starter(host_facts(VERSION))?
+    provide { Environment(move stage) } {
+        let ready = std.sync.Channel.new<()>(1)
+        let signal = ready.sink()
+        defer signal.release()
+        let chooser = Chooser { ready, input: c.clone(), blocked }
+        let thread = match std.sys.Thread.spawn(move chooser, std.sys.Thread.Options {}, submit_choice) {
+            .Ok(started) => move started,
+            .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+                let Chooser { ready: unused, .. } = move arg
+                unused.release()
+                fail invalid()
+            },
+        }
+        let handoff = std.sync.Shared.new_mutex(Handoff { delay_answer })
+        defer handoff.release_mutex()
+        let outcome = provide {
+            ReportExpiry, StopAfterChoice(launch.clone(), handoff.share()), HeldChoice(c.log.clone(), signal.share(), handoff.share()),
+        } {
+            try raktar_runtime.run(options(c.home), ActionCheck {})
+        }
+        let elapsed = raktar_host.now_ns() - handoff.with_mutex({ state => state.started })
+        let .Some(choice) = thread.join() else { fail invalid() }
+        assert !raktar_host.owner_alive(choice.agent)?
+        assert elapsed < STOP_LIMIT_NS
+        if blocked is .Some(kind) {
+            assert outcome is .Err(.Shutdown)
+            record_stall(handoff, kind, elapsed, sample, choice.returned_at)?
+        } else {
+            let report = outcome?
+            assert report.cause == .StopRequest && !report.forced && !report.limits.end.is_expired()
+            let held = handoff.with_mutex({ state => state.held_ns })
+            assert held >= STORE_DELAY_NS
+            let name = if delay_answer { "late-answer" } else { "delayed" }
+            let peer = peer_results(c.log)?
+            let counts = "selected=${peer.selected} cancelled=${peer.cancelled}"
+            stop_report(name, "elapsed_ns=$elapsed held_ns=$held $counts agent=gone")?
+        }
+        (choice, handoff.with_mutex({ state => state.observed }))
+    }
+}
+
+priv fn delayed_choice(delay_answer: bool) needs { ServerHost, AddressLookup, ClientHost, raktar_runtime.Control }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError,
+        raktar_crypto.StartupError, raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    isolate_peer(mut c)?
+    let (choice, evidence) = run_held(c, .None, delay_answer)?
+    let next = test_port()?
+    let child = launch_server(c.home, next, false)?
+    defer child.dispose()?
+    let after = approval_snapshot(next, choice.token)?
+    check_choice(choice, after.projection)
+    check_approval_replay(next, choice.token, choice.before.cursor, after.projection, .Some(CHOICE_ID))?
+    stop_child(mut child, c.home)?
+    let .Some(early) = evidence else { fail invalid() }
+    std.sys.Stdio.eprintln("Before store release the peer saw ${early.selected} selected and ${early.cancelled} cancelled.")
+    assert early.checking && !early.late_check
+    if delay_answer {
+        assert !early.closed && early.replies == 0
+    } else {
+        assert early.selected == 1 && early.cancelled == 1 && early.replies == APPROVAL_COUNT
+    }
+    let peer = peer_results(c.log)?
+    assert peer.selected == 1 && peer.cancelled == 1 && peer.replies == APPROVAL_COUNT
+}
+
+@timeout(secs: 120)
+test "05 B38 B41 and B103 a delayed stop preserves the saved choice and sends both distinct replies" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        delayed_choice(false)?
+    }
+}
+
+@timeout(secs: 120)
+test "05 B38 B103 a late answer confirmation leaves time for both replies on the live pipe" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        delayed_choice(true)?
+    }
+}

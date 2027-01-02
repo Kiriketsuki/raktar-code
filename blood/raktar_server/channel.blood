@@ -100,14 +100,21 @@ priv fn ask_link_signal(link: Link, move operation: Operation, move signal: Opti
     let result = std.sync.Channel.new<Reply>(1)
     defer result.release()
     let call = Call { id: link.id, operation, signal, result: result.sink() }
-    match link.requests.send(move call) {
+    match link.requests.try_send(move call) {
         .Ok(_) => (),
         .Err(.Closed { item }) | .Err(.Full { item }) => {
             abandon(move item)
             return Reply { close: true }
         },
     }
-    result.recv() ?? Reply { close: true }
+    // The backend still owns the call. Do not start a socket write after it uses the stop budget.
+    while !closed_switch(link.flag) {
+        let response = result.recv_timeout(POLL_NS)
+        if response is .Err(.Timeout) { continue }
+        return response.ok() ?? Reply { close: true }
+    }
+    result.close()
+    Reply { close: true }
 }
 
 priv fn ask_link(link: Link, move operation: Operation) -> Reply {

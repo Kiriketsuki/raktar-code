@@ -11,12 +11,13 @@ test "02 B211 authenticated reads protect the database and the secrets directory
         defer child.dispose()?
         let token = desktop(port)?
         register_project(port, token, home)?
-        std.sys.write_text(dir.join("readme.txt")?, "permitted")?
+        let contents = "permitted\n".repeat(32_768)
+        std.sys.write_text(dir.join("readme.txt")?, contents)?
         let folder = std.json.encode(home)
         let path = "/v1/files/content"
         let text = "{\"folder\":$folder,\"file_path\":\"readme.txt\"}"
         let file = post(port, path, body("file-content-read", text)?, token)?
-        assert reply(file)?.payload.contains("permitted")
+        assert reply(file)?.payload.contains(std.json.encode(contents))
         let secrets = dir.join("secrets")?
         if !std.sys.Fs.exists(secrets)? { std.sys.Fs.create_dir(secrets)? }
         std.sys.write_text(dir.join("secrets/private.txt")?, "forbidden")?

@@ -69,8 +69,11 @@ Keep credentials and the state home out of the public profile.
 
 Close admission and signal all workers in `Server.stop`.
 Use the supplied `limits.force` for every child.
-The runtime closes the store and calls `Server.drain` with the same limits.
-Use only the remaining time. The final 250 milliseconds allow for cleanup.
+While `Server.finishing_writes` returns true, the runtime forwards store requests and replies until the force deadline.
+It calls `Server.drain` with the same limits before it closes the store.
+The host reserves at least 250 milliseconds for cleanup.
+`Options.cleanup_reserve_ns` can bring the force deadline forward within the same five seconds.
+The full server reserves 750 milliseconds to reap the workers, close storage and remove the owner record.
 The runtime removes its own record and releases the lock before it reports the final phase.
 If the lock changed, the runtime checks the new lock and keeps any successor record.
 The first stop starts one deadline, even during a file operation or a report write.

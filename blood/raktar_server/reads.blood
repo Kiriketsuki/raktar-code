@@ -8,16 +8,20 @@ priv struct FileInput {
     ignore_white_space: bool = false,
 }
 
+@derive(Copy, Eq, std.Json)
+priv enum ReadRoute { RepositoryStateRead, FileContentRead, FileDiffRead }
+
+@derive(std.Json)
 priv struct ReadPlan {
     name: str,
     id: Option<str>,
-    route: raktar_wire.Route,
+    route: ReadRoute,
     input: FileInput,
     local: bool,
     projects: Vec<str>,
     working: str,
     home: str,
-    files: raktar_runtime.StateHome,
+    state_home: str,
 }
 
 priv fn local_session(mut service: Service, caller: raktar_sessions.Principal)
@@ -38,11 +42,17 @@ priv fn plan_read(mut service: Service, caller: raktar_sessions.Principal, route
     frame: raktar_wire.Envelope) -> Reply needs { std.sys.Clock } fails { raktar_wire.ErrorPayload } {
     let input = decode<FileInput>(frame.payload)?
     if route != .RepositoryStateRead && input.file_path.is_none() { fail invalid() }
+    let kind: ReadRoute = match route {
+        .RepositoryStateRead => .RepositoryStateRead,
+        .FileContentRead => .FileContentRead,
+        .FileDiffRead => .FileDiffRead,
+        _ => fail invalid(),
+    }
     let local = local_session(mut service, caller)?
     let plan = ReadPlan {
-        name: frame.name.clone(), id: frame.id.clone(), route, input, local,
+        name: frame.name.clone(), id: frame.id.clone(), route: kind, input, local,
         projects: roots(projections(mut service)?), working: service.folder.clone(), home: service.home.clone(),
-        files: service.launch.files.clone(),
+        state_home: service.launch.files.home.clone(),
     }
     Reply { read: .Some(move plan) }
 }
@@ -51,9 +61,12 @@ priv fn content(plan: ReadPlan) -> str needs { Workers, raktar_files.PreviewSupe
     fails { raktar_files.PreviewError } {
     let session: raktar_files.SessionKind = if plan.local { .LocalDesktop } else { .Remote }
     let allowed = raktar_files.allowed_roots_in(std.os.target(), session, plan.projects, .Some(plan.working.clone()))
+    let .Ok(files) = try raktar_runtime.state_home(plan.state_home) else {
+        fail raktar_files.PreviewError { reason: .FileAccessFailed }
+    }
     let request = raktar_files.PreviewRequest {
         folder: plan.input.folder.clone(), file_path: plan.input.file_path.clone() ?? "", session_kind: session,
-        allowed_roots: allowed, server_files: plan.files.server_files(), home_dir: plan.home.clone(),
+        allowed_roots: allowed, server_files: files.server_files(), home_dir: plan.home.clone(),
         working_dir: plan.working.clone(),
     }
     let reader = raktar_files.PreviewReader.new()
@@ -144,6 +157,24 @@ priv fn patch_payload(diff: raktar_git.FileDiff) -> str {
     data.finish()
 }
 
+pub shareable service ReadCommand {
+    fn prepare(mut spec: raktar_host.SpawnSpec) fails { std.sys.IoError };
+}
+
+pub layer ReadCommand.Live: ReadCommand {
+    fn prepare(mut _spec: raktar_host.SpawnSpec) {}
+}
+
+priv layer ReadQuery: raktar_git.GitProcess needs { ReadCommand, raktar_host.ProcessHost, std.sys.Env, std.sys.Clock } {
+    fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child
+        fails { raktar_host.HostError, std.sys.IoError } {
+        // Keep Git and its children in the read worker's group or Windows job.
+        spec.own_group = false
+        ReadCommand.prepare(mut spec)?
+        raktar_host.spawn(spec)?
+    }
+}
+
 priv fn execute_read(plan: ReadPlan) -> str needs { Workers, raktar_git.GitHost }
     fails { raktar_wire.ErrorPayload } {
     let workspace = raktar_git.Workspace {
@@ -161,10 +192,6 @@ priv fn execute_read(plan: ReadPlan) -> str needs { Workers, raktar_git.GitHost 
     } catch { error => fail problem(.InvalidRequest, error.reason()) }
 }
 
-priv fn host_read(plan: ReadPlan, variables: std.sys.EnvMap) -> Reply needs { Workers, raktar_files.PreviewSupervisor } {
-    provide { std.sys.Env.Fixed(variables.clone()) } { configured_read(plan) }
-}
-
 priv fn configured_read(plan: ReadPlan) -> Reply needs { Workers, std.sys.Env, raktar_files.PreviewSupervisor } {
     if plan.route == .FileContentRead {
         return match try content(plan) {
@@ -172,7 +199,7 @@ priv fn configured_read(plan: ReadPlan) -> Reply needs { Workers, std.sys.Env, r
             .Err(error) => preview_failure(plan, error),
         }
     }
-    provide { raktar_git.WorkerQueries } {
+    provide { ReadQuery } {
         match try execute_read(plan) {
             .Ok(data) => success(plan.name, plan.id, move data),
             .Err(error) => failure(plan.name, plan.id, error),

@@ -43,3 +43,150 @@ test "the recovery reader can use the single writer before the readiness report"
         check_released(files)?
     }
 }
+
+priv layer FinalWrite: Server needs { Server } {
+    let step: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+
+    fn stop(cause: StopCause, limits: raktar_host.Shutdown) fails { Failure } {
+        Server.stop(cause, limits)?
+        step.store(1, .Release)
+    }
+
+    fn finishing_writes() -> bool { step.load(.Acquire) < 4 }
+
+    fn request() -> Option<StoreRequest> {
+        if step.load(.Acquire) == 0 { return Server.request() }
+        assert step.load(.Acquire) == 1
+        step.store(2, .Release)
+        let command = raktar_store.Command {
+            command_id: "last", command_name: "stop", target_kind: "thread", target: "thread", accepted_at: 1,
+        }
+        .Some(StoreRequest { value: .Commit(raktar_store.Commit { command }) })
+    }
+
+    fn publish(value: Publication) {
+        if step.load(.Acquire) == 2 { step.store(3, .Release) }
+        Server.publish(value)
+    }
+
+    fn reply(move response: StoreReply) {
+        if step.load(.Acquire) == 0 { return Server.reply(move response) }
+        assert step.load(.Acquire) == 3
+        assert response.result is .Ok(.Outcome(saved)) && saved.record.command_id == "last"
+        step.store(4, .Release)
+    }
+
+    fn drain(limits: raktar_host.Shutdown) fails { Failure } {
+        assert step.load(.Acquire) == 4
+        Server.drain(limits)?
+    }
+    ..
+}
+
+test "an orderly stop forwards the final snapshot and reply before the writer closes" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let frame = local_frame(files.home, "127.0.0.1", 30001)?
+        provide { Scripted(frame, .Stop, files.clone()), FinalWrite } {
+            let report = run(options_for(files.home), KnownActions {})?
+            assert report.cause == .StopRequest && !report.forced
+        }
+        check_released(files)?
+    }
+}
+
+@derive(Copy)
+priv struct StallTimes {
+    drain: u64 = 0,
+    finish: u64 = 0,
+    phase: u64 = 0,
+}
+
+priv service StallEvidence {
+    fn times() -> StallTimes;
+}
+
+priv layer StalledWrite(caller: u64): Server, std.sys.Clock, StallEvidence needs { Server, std.sys.Clock, std.sys.Stdio } {
+    let stopping: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let last: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let samples: std.sync.Mutex<StallTimes> = std.sync.Mutex.new(StallTimes {})
+
+    fn times() -> StallTimes { samples.with { value => value } }
+
+    // Finish checks the absolute deadline on the caller immediately before announcing the terminal phase.
+    // The watchdog samples the clock independently on another thread.
+    fn now() -> u64 {
+        let value = std.sys.Clock.now()
+        if std.perf.thread_id() == caller { last.store(value, .Release) }
+        value
+    }
+
+    fn phase(value: Phase) {
+        if value is .Stopped | .Failed(_) {
+            let checked = last.load(.Acquire)
+            let at = std.sys.Clock.now()
+            samples.with { sample =>
+                sample.finish = checked
+                sample.phase = at
+            }
+        }
+        Server.phase(value)
+    }
+
+    fn stop(cause: StopCause, limits: raktar_host.Shutdown) fails { Failure } {
+        Server.stop(cause, limits)?
+        stopping.store(true, .Release)
+    }
+
+    fn request() -> Option<StoreRequest> {
+        if stopping.load(.Acquire) { return .None }
+        Server.request()
+    }
+
+    fn finishing_writes() -> bool { stopping.load(.Acquire) }
+
+    fn drain(limits: raktar_host.Shutdown) fails { Failure } {
+        let at = std.sys.Clock.now()
+        samples.with { sample => sample.drain = at }
+        if limits.force.remaining_at(at) > 0 || limits.end.remaining_at(at) == 0 {
+            std.sys.Stdio.eprintln("drain_ns=$at force_ns=${limits.force.end_ns} end_ns=${limits.end.end_ns}")
+        }
+        assert limits.force.is_expired() && !limits.end.is_expired()
+        Server.drain(limits)?
+    }
+    ..
+}
+
+priv fn report_stall(result: Result<ShutdownReport, Failure>, trace: Trace, times: StallTimes)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let outcome = match result {
+        .Ok(report) => "ok forced=${report.forced}",
+        .Err(.Shutdown) => "shutdown",
+        .Err(other) => "error ${other.message()}",
+    }
+    let limits = trace.deadline ?? raktar_host.Shutdown.at(0)
+    let bounds = "force_ns=${limits.force.end_ns} end_ns=${limits.end.end_ns}"
+    let samples = "drain_ns=${times.drain} last_caller_ns=${times.finish} terminal_phase_ns=${times.phase}"
+    let report = "stalled-write result=$outcome $bounds $samples"
+    std.sys.Stdio.eprintln(report)
+    if std.sys.Env.var_non_empty("RAKTAR_STALL_REPORT") is .Some(path) { std.sys.write_text(path, "$report\n")? }
+}
+
+@timeout(secs: 30)
+test "the force deadline stops waiting for the last reply and reports the failed stop" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let frame = local_frame(files.home, "127.0.0.1", 30001)?
+        provide { Scripted(frame, .Stop, files.clone()), StalledWrite(std.perf.thread_id()) } {
+            let result = try run(options_for(files.home), KnownActions {})
+            report_stall(result, Evidence.trace(), StallEvidence.times())?
+            assert result is .Err(.Shutdown)
+            assert Evidence.trace().events.contains("drain")
+        }
+        check_released(files)?
+    }
+}

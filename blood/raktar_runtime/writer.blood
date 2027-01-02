@@ -3,6 +3,7 @@ namespace raktar_runtime
 priv const EVENT_CAPACITY: u64 = 4
 priv const REQUEST_CAPACITY: u64 = 1
 priv const PENDING_ONLY: bool = true
+priv const EXIT_RESERVE_NS: u64 = 100_000_000
 
 priv enum Notice {
     Start(std.sync.Sink<()>),
@@ -134,11 +135,22 @@ priv fn start_writer<V: ActionCheck + std.Portable + std.Clone>(path: str, check
     }
 }
 
-priv fn close_writer(move writer: Writer) fails { Failure } {
+priv fn close_writer(move writer: Writer, stalled: Option<ShutdownReport>) needs { std.sys.Clock, Expiry } fails { Failure } {
     let Writer { events, requests, thread } = move writer
     requests.close()
     requests.release()
     events.close_drain(release_notice)
+    // A database lock can outlast the stop. Allow a normal close until the process needs its exit margin.
+    if stalled is .Some(report) {
+        let limit = raktar_host.Deadline { end_ns: report.limits.end.end_ns.saturating_sub(EXIT_RESERVE_NS) }
+        while !thread.is_finished() {
+            if limit.is_expired() {
+                Expiry.force()
+                break
+            }
+            raktar_host.sleep_ns(std.num.min(POLL_NS, limit.remaining_ns()))
+        }
+    }
     let result = thread.join()
     result?
 }

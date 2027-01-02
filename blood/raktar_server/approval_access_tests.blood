@@ -1,0 +1,143 @@
+namespace raktar_server
+
+priv const ACCESS_HELD: str = r#"{"stage":"access_held"}"#
+
+priv fn signal_stage(message: str) needs { std.sys.Stdio } {
+    let sent: Option<()> = try raktar_host.write_control(message)
+    assert sent.is_some()
+}
+
+// Hold only the proof write of the signed command. The backend has not submitted the answer yet.
+priv layer HoldAccess(move home: str): raktar_runtime.Server
+    needs { raktar_runtime.Server, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
+
+    fn reply(move response: raktar_runtime.StoreReply) {
+        if response.result is .Ok(.Outcome(saved)) && saved.record.command_name == "access" &&
+            (std.sys.Fs.exists(std.path.join(home, "signed")) ?? false) {
+            held.with { slot => slot = .Some(response.clone()) }
+            signal_stage(ACCESS_HELD)
+            return
+        }
+        raktar_runtime.Server.reply(move response)
+    }
+
+    fn stop(cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        raktar_runtime.Server.stop(cause, limits)?
+        let .Some(reply) = held.with({ slot => slot.take() }) else { fail raktar_runtime.Failure.Shutdown }
+        let limit = raktar_host.Deadline.after(CHECK_EXIT_NS)
+        let path = std.path.join(home, "peer.jsonl")
+        while !limit.is_expired() {
+            let peer: Option<PeerResults> = try peer_results(path)
+            if peer is .Some(observed) && observed.replies == APPROVAL_COUNT { break }
+            raktar_host.sleep_ns(POLL_NS)
+        }
+        let seen = try { peer_results(path)? } catch { _ => fail raktar_runtime.Failure.Shutdown }
+        assert seen.first_cancelled == 1 && seen.cancelled == 1 && seen.replies == APPROVAL_COUNT
+        raktar_runtime.Server.reply(move reply)
+    }
+    ..
+}
+
+priv fn signed_answer(c: ApprovalCase, local: str, before: ApprovalView) -> str needs { Integration }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, raktar_crypto.ProofError, http.BadReply,
+        http.BodyTooLarge, raktar_wire.ErrorPayload, raktar_transport.ClientError, raktar_messages.CodecError } {
+    let issue = body("access-invitation-create", r#"{"scopes":["state-operate"]}"#)?
+    let offered = reply(post(c.port, "/v1/access/invitations", issue, local)?)?
+    let code = std.json.decode<raktar_sessions.InvitationReply>(offered.payload)?.invitation_code
+    let start = "/v1/session/remote-start"
+    let join = body("remote-session-start", "{\"invitation_code\":\"$code\"}")?
+    let grant = reply(signed_call(c.port, start, join, "", sign("POST", start)?)?)?
+    let token = std.json.decode<raktar_sessions.RemoteReply>(grant.payload)?.session_token
+    let path = "/v1/commands"
+    let proof = sign("POST", path, .Some(token.clone()))?
+    signed_input(path, locked_command(.Answer, before)?, token, proof)
+}
+
+priv fn check_access_stop(c: ApprovalCase, token: str, before: ApprovalSnapshot)
+    needs { Integration } fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
+        raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload,
+        raktar_transport.ClientError } {
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, token)?
+    check_approval_rows(before.projection, after.projection, .Cancelled)
+    check_recovered_work(before.projection, after.projection)
+    check_approval_replay(next, token, before.cursor, after.projection)?
+    stop_child(mut restarted, c.home)?
+}
+
+@timeout(secs: 120)
+test "02 B63 and 05 B41 stopping during the access write refuses the later answer" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) {
+            let stage = starter(host_facts(VERSION))?
+            let report = provide { Environment(move stage) } {
+                provide { HoldAccess(home.clone()) } { raktar_runtime.run(options(home), ActionCheck {})? }
+            }
+            assert report.cause == .StopRequest && !report.forced
+            return
+        }
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let c = approval_case(dir.path())?
+        isolate_peer(mut c)?
+        let child = launch_delayed(c)?
+        defer child.dispose()?
+        let (token, before) = open_pair(c)?
+        let pid = active_peer(c, .Some(child.pid()))?
+        let head = signed_answer(c, token, before.projection)?
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(c.port), .None)?
+        let peer = http.Socket.from_fd(move fd)?
+        defer peer.close()
+        std.sys.write_text(std.path.join(c.home, "signed"), "ready")?
+        peer.write_all(head, until())?
+        assert child.read_control_within(START_NS)? is .Message(line) && line == ACCESS_HELD
+        assert peer_results(c.log)?.replies == 0 && raktar_host.owner_alive(pid)?
+        let start = raktar_host.now_ns()
+        send_line(mut child, r#"{"kind":"stop_request"}"#)?
+        wait_stopped(mut child, c.home, raktar_host.Shutdown.at(start))?
+        let elapsed = raktar_host.now_ns() - start
+        assert elapsed < STOP_LIMIT_NS && !raktar_host.owner_alive(pid)?
+        let seen = peer_results(c.log)?
+        assert seen.first_cancelled == 1 && seen.cancelled == 1 && seen.replies == APPROVAL_COUNT
+        check_access_stop(c, token, before)?
+        stop_report("access-stop", "elapsed_ns=$elapsed exit=0 cancelled=2 selected=0 agent=gone")?
+    }
+}
+
+@timeout(secs: 120)
+test "02 E26 and 05 B41 a deferred command cannot enter the engine after a stop" {
+    provide { ServerHost, AddressLookup.Empty } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let c = approval_case(dir.path())?
+        let service = test_service(c.home)?
+        let limits = raktar_host.Shutdown.start()
+        defer { assert stop_service(move service, limits) }
+        let _ = prepare_handoff(mut service, c)?
+        let .Local(owner) = access(mut service, .VerifiedLocal(fresh_session()?))? else { fail invalid() }
+        let token = owner.session_token
+        let queue = std.sync.Channel.new<Call>(2)
+        defer queue.close_drain(abandon)
+        let revoke = request_for("/v1/access/sessions/revoke-others", body("other-access-sessions-revoke", "{}")?, token)
+        let first = place(queue, 1, move revoke)
+        defer first.release()
+        let command = client_command("deferred", .AnswerRequest {
+            thread_id: "t0", request_id: service.agents[0].worker.pending[0].record.request_id.clone(), decision: .Decline,
+        })?
+        let data = body("answer-approval-request", command, "deferred")?
+        let second = place(queue, 2, request_for("/v1/commands", data, token))
+        defer second.release()
+        let .Ok(call) = queue.try_recv() else { fail invalid() }
+        let submitted = service.serial
+        limits = raktar_host.Shutdown.start()
+        stop_switch(service.wait.flag, limits, true)
+        deliver_batch(mut service, queue, move call)
+        assert service.serial == submitted && service.engine.record("deferred")?.is_none()
+        let flag = share_switch(service.wait.flag)
+        defer release_switch(move flag)
+        assert finish_approvals(mut service, flag)
+    }
+}

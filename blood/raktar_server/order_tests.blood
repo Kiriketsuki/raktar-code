@@ -9,7 +9,11 @@ priv fn test_service(home: str) -> Service needs { ServerHost }
     }
     let log = Journal {}
     let engine = raktar_engine.open(config, mut log)?
-    open_service(move engine, move log, launch, "local", host_facts(VERSION))?
+    let monitor = new_check()
+    defer release_ready_check(move monitor)
+    let wait = worker_wait()
+    defer release_wait(move wait, std.sys.Env.snapshot())
+    open_service(move engine, move log, launch, "local", host_facts(VERSION), monitor, wait)?
 }
 
 priv fn request_for(path: str, data: str, token: str = "", proof: Option<str> = .None) -> Request {

@@ -7,6 +7,7 @@ priv const CAPACITY: u64 = 256
 priv struct Signal {
     recovered: bool = false,
     accepting: bool = false,
+    finishing_writes: bool = false,
     failed: bool = false,
     stop: Option<raktar_host.Shutdown> = .None,
 }
@@ -28,10 +29,12 @@ priv fn get_switch(flag: Switch) -> Signal { flag.value.with_mutex { state => st
 
 priv fn fail_server_switch(flag: Switch) { flag.value.with_mutex { state => state.failed = true } }
 
-priv fn stop_switch(flag: Switch, limits: raktar_host.Shutdown) {
+priv fn stop_switch(flag: Switch, limits: raktar_host.Shutdown, orderly: bool = false) {
     flag.value.with_mutex { state =>
+        if state.stop.is_some() { return }
+        state.finishing_writes = orderly && state.accepting && !state.failed
         state.accepting = false
-        if state.stop.is_none() { state.stop = .Some(limits) }
+        state.stop = .Some(limits)
     }
 }
 
@@ -42,29 +45,35 @@ priv fn closed_switch(flag: Switch) -> bool {
 
 priv linear struct Running {
     flag: Switch,
+    monitor: ReadyCheck,
+    check_failed: bool = false,
     bridge: Option<raktar_engine.StoreBridge>,
     listener: std.sys.Thread<bool>,
     driver: std.sys.Thread<bool>,
     generation: i64 = -1,
 }
 
-priv fn Running.stop(mut server: Running, limits: raktar_host.Shutdown) {
-    stop_switch(server.flag, limits)
+priv fn Running.stop(mut server: Running, limits: raktar_host.Shutdown, orderly: bool = false) needs { StopIO } {
+    stop_switch(server.flag, limits, orderly)
+    if !stop_ready_check(server.monitor) { server.check_failed = true }
+    if orderly && get_switch(server.flag).finishing_writes { return }
     // Closing the bridge wakes an attachment that is still waiting for the first snapshot.
     if move server.bridge.take() is .Some(connection) { connection.release() }
 }
 
-priv fn finish_server(move server: Running) -> bool needs { std.sys.Clock } {
-    server.stop(raktar_host.Shutdown.start())
-    let Running { flag, bridge, listener, driver, .. } = move server
+priv fn finish_server(move server: Running) -> bool needs { StopIO } {
+    let limits = get_switch(server.flag).stop ?? raktar_host.Shutdown.start()
+    server.stop(limits)
+    let Running { flag, bridge, listener, driver, monitor, check_failed, .. } = move server
     defer release_switch(move flag)
+    defer release_ready_check(move monitor)
     if move bridge is .Some(connection) { connection.release() }
     let network = listener.join()
     let writer = driver.join()
-    network && writer && !get_switch(flag).failed
+    network && writer && !check_failed && !get_switch(flag).failed
 }
 
-priv fn release_server(move slot: std.sync.Mutex<Option<Running>>) needs { std.sys.Clock, std.sys.Stdio } {
+priv fn release_server(move slot: std.sync.Mutex<Option<Running>>) needs { StopIO } {
     if move slot.into_inner() is .Some(server) && !finish_server(move server) {
         std.sys.Stdio.eprintln("The server could not finish cleanup.")
     }
@@ -86,21 +95,22 @@ priv fn poll_store(server: Running) -> Option<raktar_runtime.StoreRequest> {
         .Ok(.Some(value)) => .Some(raktar_runtime.StoreRequest { value }),
         .Ok(.None) => .None,
         .Err(_) => {
-            fail_server_switch(server.flag)
+            // The backend can release its attachment between the last status check and this poll.
+            let state = get_switch(server.flag)
+            if state.stop.is_none() || state.finishing_writes { fail_server_switch(server.flag) }
             .None
         },
     }
 }
 
-priv fn put_server(mut live: Option<Running>, move next: Running) needs { std.sys.Clock, std.sys.Stdio } {
+priv fn put_server(mut live: Option<Running>, move next: Running) needs { StopIO } {
     let previous = std.mem.replace(mut live, .Some(move next))
     if move previous is .Some(old) && !finish_server(move old) {
         std.sys.Stdio.eprintln("The previous listener could not stop.")
     }
 }
 
-priv layer Environment(move stage: std.sync.Mutex<Option<Starter>>): raktar_runtime.Server
-    needs { std.sys.Clock, std.sys.Stdio } {
+priv layer Environment(move stage: std.sync.Mutex<Option<Starter>>): raktar_runtime.Server needs { StopIO } {
     defer cancel_starter(move stage)
     let slot: std.sync.Mutex<Option<Running>> = std.sync.Mutex.new(Option.None)
     defer release_server(move slot)
@@ -170,12 +180,20 @@ priv layer Environment(move stage: std.sync.Mutex<Option<Starter>>): raktar_runt
 
     fn warning(event: raktar_runtime.LockWarning) { std.sys.Stdio.eprintln(event.message) }
 
-    fn stop(_cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) {
+    fn stop(cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) {
         slot.with { live =>
             if move live.take() is .Some(server) {
-                server.stop(limits)
+                server.stop(limits, cause != .Failure)
                 put_server(mut live, move server)
             }
+        }
+    }
+
+    fn finishing_writes() -> bool {
+        slot.with { live =>
+            let .Some(server) = live else { return false }
+            let state = get_switch(server.flag)
+            state.finishing_writes && !state.failed && !server.driver.is_finished()
         }
     }
 

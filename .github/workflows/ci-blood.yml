@@ -207,7 +207,7 @@ jobs:
         run: |
           set -euo pipefail
           # Expected minimum sum across the 29 non-gated, non-runtime, non-UI packages on Linux.
-          expected_tests=2550
+          expected_tests=2665
           excluded=" $UI_PACKAGES raktar_checks raktar_interfaces raktar_onboarding raktar_provider raktar_server "
           targets=()
           for manifest in */package.blood; do
@@ -222,6 +222,8 @@ jobs:
           fi
           echo "Testing ${#targets[@]} packages: ${targets[*]}"
           log="$RUNNER_TEMP/blood-workspace.log"
+          export RAKTAR_STALL_REPORT="$RUNNER_TEMP/stalled-write.txt"
+          trap 'if [ -f "$RAKTAR_STALL_REPORT" ]; then cat "$RAKTAR_STALL_REPORT"; fi' EXIT
           blood test "${targets[@]}" 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
           if [ -z "$executed" ] || [ "$executed" -lt "$expected_tests" ]; then
@@ -258,7 +260,9 @@ jobs:
           run_exact 16 raktar_interfaces
           run_exact 129 raktar_onboarding
           export RAKTAR_PROVIDER_REPORT="$RUNNER_TEMP/provider-cases.txt"
-          run_exact 151 raktar_provider
+          export RAKTAR_PIPE_REPORT="$RUNNER_TEMP/shared-pipe.txt"
+          run_exact 154 raktar_provider
+          cat "$RAKTAR_PIPE_REPORT"
           cat "$RAKTAR_PROVIDER_REPORT"
           grep -Fx "Passed 480 of 480 approval cases." "$RAKTAR_PROVIDER_REPORT"
       - name: Check the tool helper over pipes and loopback HTTP on Linux
@@ -316,11 +320,13 @@ jobs:
           blood build raktar_server.main -o "$server"
           python3 raktar_crypto/bootstrap.py --check-binary "$server" | tee "$RUNNER_TEMP/server-links.log"
           export RAKTAR_SERVER_BIN="$server"
+          export RAKTAR_SERVER_REPORT="$RUNNER_TEMP/stop"
           log="$RUNNER_TEMP/blood-raktar_server.log"
+          trap 'cat "$RUNNER_TEMP"/stop-*.txt' EXIT
           blood test raktar_server 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ -z "$executed" ] || [ "$executed" -lt 53 ]; then
-            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 53." >&2
+          if [ -z "$executed" ] || [ "$executed" -lt 150 ]; then
+            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 150." >&2
             exit 1
           fi
       - name: Prepare the Linux native UI toolchain
@@ -627,7 +633,9 @@ jobs:
           $expectedTests = 378
           $targets = @($env:WINDOWS_HEAVY_PACKAGES -split '\s+' | Where-Object { $_ } | Sort-Object)
           Write-Host "Testing $($targets.Count) packages: $($targets -join ' ')"
+          $env:RAKTAR_STALL_REPORT = Join-Path $env:RUNNER_TEMP 'stalled-write.txt'
           blood test @targets 2>&1 | Tee-Object -Variable lines
+          if (Test-Path -LiteralPath $env:RAKTAR_STALL_REPORT) { Get-Content -LiteralPath $env:RAKTAR_STALL_REPORT }
           if ($LASTEXITCODE -ne 0) { throw 'Windows heavy workspace tests failed' }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
           if ($summary -notmatch '\bexecuted=(\d+)\b') { throw 'No executed count for Windows heavy workspace tests' }
@@ -639,7 +647,7 @@ jobs:
         working-directory: blood
         run: |
           # Expected minimum sum across the 23 remaining non-gated, non-runtime, non-UI packages on Windows.
-          $expectedTests = 2160
+          $expectedTests = 2229
           $excluded = @($env:UI_PACKAGES -split '\s+' | Where-Object { $_ }) +
             @($env:WINDOWS_HEAVY_PACKAGES -split '\s+' | Where-Object { $_ }) + @(
               'raktar_checks', 'raktar_interfaces', 'windows_host', 'raktar_onboarding', 'raktar_provider', 'raktar_server'
@@ -691,7 +699,7 @@ jobs:
           Test-BloodPackage raktar_interfaces 16 $true
           Test-BloodPackage raktar_onboarding 129 $true
           $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'
-          Test-BloodPackage raktar_provider 150 $true
+          Test-BloodPackage raktar_provider 151 $true
           $report = Get-Content -LiteralPath $env:RAKTAR_PROVIDER_REPORT
           $report
           if ($report -cne 'Passed 496 of 496 approval cases.') { throw 'Incomplete approval suite' }
@@ -752,11 +760,16 @@ jobs:
           dumpbin /dependents $server
           if ($LASTEXITCODE -ne 0) { throw 'Server dependency report failed' }
           $env:RAKTAR_SERVER_BIN = $server
-          blood test raktar_server 2>&1 | Tee-Object -Variable lines
-          if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_server' }
+          $env:RAKTAR_SERVER_REPORT = Join-Path $env:RUNNER_TEMP 'stop'
+          try {
+            blood test raktar_server 2>&1 | Tee-Object -Variable lines
+            if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_server' }
+          } finally {
+            Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Filter 'stop-*.txt' | Get-Content
+          }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 53) {
-            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 53."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 125) {
+            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 125."
           }
       - name: Run native UI tests on Windows
         if: matrix.shard == 'ui'

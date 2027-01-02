@@ -1,0 +1,150 @@
+namespace raktar_server
+
+priv const GATED_PEER: str = "RAKTAR_APPROVAL_PEER_HOME"
+priv const GATED_MODE: str = "RAKTAR_APPROVAL_PEER_MODE"
+priv const GATED_READY: str = "prompt-ready"
+priv const GATED_RELEASE: str = "finish-prompt"
+priv const GATED_WRITTEN: str = "prompt-written"
+priv const GATED_OPTIONS: str = r#"[{"optionId":"allow","kind":"allow_once","name":"Allow once"},{"optionId":"deny","kind":"reject_once","name":"Decline"}]"#
+
+priv fn wait_gate(home: str, file: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let path = std.path.join(home, file)
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !std.sys.Fs.exists(path)? {
+        if limit.is_expired() { fail std.sys.io(.TimedOut, file) }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+}
+
+priv fn gate_reply(id: str, result: str) needs { std.sys.Stdio } fails { std.sys.IoError, raktar_host.HostError } {
+    raktar_host.write_control("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")?
+}
+
+priv fn gate_permission(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError, raktar_host.HostError } {
+    let call = "{\"toolCallId\":\"id-$n\",\"kind\":\"execute\",\"title\":\"Run $n\"}"
+    let params = "{\"sessionId\":\"s\",\"options\":$GATED_OPTIONS,\"toolCall\":$call}"
+    let name = "session/request_permission"
+    raktar_host.write_control("{\"jsonrpc\":\"2.0\",\"id\":\"permission-$n\",\"method\":\"$name\",\"params\":$params}")?
+}
+
+priv fn gate_tool() needs { std.sys.Stdio } fails { std.sys.IoError, raktar_host.HostError } {
+    let call = r#"{"sessionUpdate":"tool_call","toolCallId":"work","kind":"execute","status":"in_progress","title":"List"}"#
+    let params = "{\"sessionId\":\"s\",\"update\":$call}"
+    raktar_host.write_control("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":$params}")?
+}
+
+priv fn gated_end(home: str, mode: str, id: str)
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, raktar_host.HostError } {
+    if mode == "grace" {
+        gate_reply(id, r#"{"stopReason":"cancelled"}"#)?
+        return
+    }
+    if mode == "write" { std.sys.Fs.close(std.os.from_raw(PEER_STDIN))? }
+    if mode != "old-exit" { gate_permission(PEER_REQUESTS)? }
+    std.sys.write_text(std.path.join(home, GATED_WRITTEN), "written")?
+    if mode == "write" { return raktar_host.sleep_ns(START_NS) }
+    std.sys.Process.exit(7)
+}
+
+priv fn gate_prompt(home: str, mode: str, id: str)
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, raktar_host.HostError } {
+    if mode is "accepted" | "closing" | "wait-result" | "wait-exit" { return boundary_prompt(home, mode, id)? }
+    if mode is "grace" | "interrupt" { gate_tool()? }
+    if mode is "live" | "disconnect" | "stop-exit" | "old-exit" | "grace" | "interrupt" | "write" {
+        for i in 1..(APPROVAL_COUNT + 1) { gate_permission(i)? }
+    }
+    if mode == "interrupt" { return }
+    if mode == "late-line" { gate_permission(1)? }
+    std.sys.write_text(std.path.join(home, GATED_READY), "ready")?
+    wait_gate(home, GATED_RELEASE)?
+    if mode is "stop-exit" | "old-exit" | "grace" | "write" { return gated_end(home, mode, id)? }
+    if mode == "disconnect" {
+        std.sys.write_text(std.path.join(home, GATED_WRITTEN), "disconnect")?
+        std.sys.Fs.close(std.os.from_raw(PEER_STDOUT))?
+        raktar_host.sleep_ns(START_NS)
+        return
+    }
+    if !(mode is "live" | "late-line") {
+        gate_permission(1)?
+        if mode == "pair" { gate_permission(APPROVAL_COUNT)? }
+        for _ in 0..TAIL_NOTICES { raktar_host.write_control(r#"{"jsonrpc":"2.0","method":"n","params":{}}"#)? }
+        if mode is "exit" | "pair" | "writer" { std.sys.Process.exit(7) }
+    }
+    let text = if mode == "live" { "Already complete" } else { "A complete last line" }
+    let content = "{\"type\":\"text\",\"text\":\"$text\"}"
+    let update = "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":$content}"
+    let params = "{\"sessionId\":\"s\",\"update\":$update}"
+    raktar_host.write_control("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":$params}")?
+    gate_reply(id, r#"{"stopReason":"end_turn"}"#)?
+    std.sys.write_text(std.path.join(home, GATED_WRITTEN), "written")?
+    if !(mode is "live" | "live-line" | "late-line") { std.sys.Process.exit(7) }
+}
+
+// Run as a real ACP process. Only the test controller can release the final prompt bytes.
+priv fn run_gated_peer(home: str) needs { ServerHost }
+    fails { std.sys.IoError, raktar_host.HostError, std.json.Bad, std.NotFound } {
+    let mode = std.sys.Env.var(GATED_MODE) ?? ""
+    let init = r#"{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true},"sessionCapabilities":{"close":{},"delete":{}}}}"#
+    // Both the settings check and the explicit check wait for more choices when a peer lists just one model.
+    let models = r#"[{"modelId":"small","name":"Small"},{"modelId":"large","name":"Large"}]"#
+    let session = "{\"sessionId\":\"s\",\"models\":{\"currentModelId\":\"small\",\"availableModels\":$models}}"
+    if mode == "grace" && std.sys.Fs.exists(std.path.join(home, "unavailable"))? {
+        session = session.replace("small", "new").replace("Small", "New")
+    }
+    let input = raktar_host.ControlInput.new()
+    let running: Option<str> = .None
+    loop {
+        let frame = input.read_within(START_NS)?
+        if frame is .Closed { break }
+        let .Message(line) = frame else { fail std.sys.io(.TimedOut, "gated peer") }
+        let request = std.json.Value.parse(line)?
+        let method = if request.get_view("method") is .Some(name) { (name.as_str() ?? "").clone() } else { "" }
+        if method == "session/prompt" || method.is_empty() {
+            let file = std.sys.Fs.open(std.path.join(home, "peer.jsonl"), .Append)?
+            defer std.sys.Fs.close(move file)?
+            std.sys.Fs.write_all(file, "$line\n")?
+        }
+        if method == "session/cancel" && running.take() is .Some(prompt_id) {
+            gate_reply(prompt_id, r#"{"stopReason":"cancelled"}"#)?
+        }
+        // In this order the second permission cannot reach the worker until close has begun.
+        if mode == "closing" && method.is_empty() && line.contains(r#""id":"permission-1""#) { gate_permission(2)? }
+        if method.is_empty() || request.get_view("id").is_none() { continue }
+        let id = request.get("id")?.encode()
+        match method {
+            "initialize" => gate_reply(id, init)?,
+            "session/new" => gate_reply(id, session)?,
+            "session/prompt" => {
+                if mode == "interrupt" { running = .Some(id.clone()) }
+                gate_prompt(home, mode, id)?
+            },
+            _ => gate_reply(id, "{}")?,
+        }
+    }
+    std.sys.Process.exit(0)
+}
+
+priv fn configure_gate(c: ApprovalCase, token: str, mode: str) needs { Integration }
+    fails { std.sys.IoError, std.Malformed, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let .Some(selector) = std.sys.Env.arg(0) else { fail invalid() }
+    std.sys.write_text(c.log, "")?
+    let config = raktar_messages.ProviderConfigInput {
+        provider_id: LOCAL, executable: c.peer.clone(), arguments: [selector.clone()],
+        variables: [
+            .{ name: GATED_PEER, sensitive: false, value: .Some(c.home.clone()) },
+            .{ name: GATED_MODE, sensitive: false, value: .Some(mode.clone()) },
+        ],
+    }
+    if mode is "complete" | "pair" | "writer" | "exit" {
+        let marker = std.path.join(c.home, "active")
+        let wrap = if mode == "writer" {
+            // Let the leader finish first. The survivor then writes valid notices until the group ends.
+            r#"if [ -f "$1" ]; then trap '' TERM; (while [ ! -f "$1-write" ]; do sleep 0.01; done; echo '{"jsonrpc":"2.0","method":"n","params":{}}'; touch "$1-busy"; exec yes '{"jsonrpc":"2.0","method":"n","params":{}}') & fi; shift; exec "$@""#
+        } else { r#"if [ -f "$1" ]; then trap '' TERM; sleep 20 & fi; shift; exec "$@""# }
+        config.executable = "/bin/sh"
+        config.arguments = ["-c", wrap, "peer", marker, std.sys.Process.self_path()?, selector.clone()]
+    }
+    let _ = command(c.port, token, "local-agent-settings-update", std.json.encode(config), "save")?
+    let checked = command(c.port, token, "check-request", r#"{"provider_id":"local"}"#, "check")?
+    assert checked.contains("small") && checked.contains("ready")
+}

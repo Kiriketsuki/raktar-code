@@ -1,0 +1,323 @@
+namespace raktar_server
+
+@derive(Copy, Eq)
+priv enum BusyWrite { Settings, Check, Conversation, WalCheck, TurnRead, TurnActions }
+
+priv fn turn_lookup(mode: BusyWrite) -> bool { mode is .TurnRead | .TurnActions }
+
+priv fn settings_stop(mode: BusyWrite) -> bool { mode == .Settings || turn_lookup(mode) }
+
+priv const SIDE_COMMITTED: str = r#"{"stage":"side_committed"}"#
+priv const CHOICE_COMMITTED: str = r#"{"stage":"choice_committed"}"#
+priv const DIRECT_WRITE: str = r#"{"stage":"direct_write"}"#
+priv const SIDE_START_MS: u64 = 1200
+priv const SIDE_REPLY_NS: u64 = 1_500_000_000
+
+priv fn wait_for_parent(home: str, name: str, stage: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    signal_stage(stage)
+    let path = std.path.join(home, name)
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !limit.is_expired() {
+        if std.sys.Fs.exists(path) ?? false { return }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    assert false
+}
+
+// The parent queues the next HTTP call before each reply. Another thread owns the next action slot.
+priv layer CrossedWrites(move home: str, mode: BusyWrite): raktar_runtime.Server
+    needs { raktar_runtime.Server, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let armed: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let error_saved: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let read_id: std.sync.Mutex<Option<str>> = std.sync.Mutex.new(Option.None)
+    let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
+
+    fn reply(move response: raktar_runtime.StoreReply) {
+        if response.result is .Ok(.Outcome(saved)) {
+            let id = saved.record.command_id
+            if id == "grace-check" { armed.store(true, .Release) }
+            if id == "send-side" && mode != .Conversation { wait_for_parent(home, "side", SIDE_COMMITTED) }
+            if id == "locked" {
+                wait_for_parent(home, "choice", CHOICE_COMMITTED)
+                armed.store(true, .Release)
+            }
+            // The final activity precedes the turn end for both a settings close and a tool in the grace period.
+            if settings_stop(mode) && armed.load(.Acquire) && saved.record.command_name == "record_activity" &&
+                saved.record.target == "thread" {
+                if turn_lookup(mode) { error_saved.store(true, .Release) }
+                else {
+                    held.with { slot => slot = .Some(response.clone()) }
+                    signal_stage(DIRECT_WRITE)
+                    return
+                }
+            }
+        }
+        let command = mode == .TurnRead && response.result is .Ok(.Command(.None))
+        let actions = mode == .TurnActions && response.result is .Ok(.Actions(_))
+        if (command || actions) && read_id.with({ id => id.is_some() }) {
+            held.with { slot => slot = .Some(response.clone()) }
+            signal_stage(DIRECT_WRITE)
+            return
+        }
+        raktar_runtime.Server.reply(move response)
+    }
+
+    fn request() -> Option<raktar_runtime.StoreRequest> {
+        let next = raktar_runtime.Server.request()
+        if turn_lookup(mode) && error_saved.load(.Acquire) && next is .Some(req) {
+            if req.value is .ReadCommand(id) { read_id.with { slot => slot = .Some(id.clone()) } }
+            if req.value is .Commit(batch) && read_id.with({ id => id.is_some() }) {
+                assert batch.command.command_name == "turn_ended"
+                assert read_id.with({ id => id.take() }) == .Some(batch.command.command_id.clone())
+                error_saved.store(false, .Release)
+            }
+        }
+        if !armed.load(.Acquire) || settings_stop(mode) { return next }
+        let .Some(request) = next else { return .None }
+        let .Commit(batch) = request.value else { return next }
+        if mode == .Conversation {
+            if batch.command.command_name != "provider_conversation" || batch.command.target != "side" { return next }
+        } else if batch.command.command_name != "provider_check_result" { return next }
+        if mode == .WalCheck {
+            wait_for_parent(home, "wal", DIRECT_WRITE)
+            return next
+        }
+        // Keep this attachment waiting for a reply through the force deadline.
+        signal_stage(DIRECT_WRITE)
+        .None
+    }
+
+    fn stop(cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        raktar_runtime.Server.stop(cause, limits)?
+        if held.with({ slot => slot.take() }) is .Some(reply) { raktar_runtime.Server.reply(move reply) }
+    }
+    ..
+}
+
+priv fn serve_crossing(home: str, mode: BusyWrite) needs { ServerHost, AddressLookup, raktar_runtime.Control }
+    fails { raktar_runtime.Failure } {
+    let stage = starter(host_facts(VERSION))?
+    let result = provide { Environment(move stage) } {
+        provide { CrossedWrites(home.clone(), mode), ReportExpiry } { try raktar_runtime.run(options(home), ActionCheck {}) }
+    }
+    if settings_stop(mode) {
+        let report = result?
+        assert report.cause == .StopRequest && !report.forced
+        return
+    }
+    let .Err(problem) = result else { fail raktar_runtime.Failure.Shutdown }
+    assert problem is .Shutdown
+    std.sys.Process.exit(problem.exit_code())
+}
+
+priv fn queued_post(c: ApprovalCase, token: str, name: str, data: str, id: str)
+    needs { ClientHost } fails { raktar_wire.ErrorPayload } {
+    let call = raktar_transport.ClientRequest {
+        url: "http://127.0.0.1:${c.port}/v1/commands", method: .Post, body: body(name, data, id)?,
+        timeout_ms: LOCKED_CALL_MS, headers: [("Authorization", "Bearer $token")],
+    }
+    assert (try raktar_transport.request(call)) is .Err(.Timeout)
+}
+
+priv fn opened_sessions(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let lines = std.sys.Fs.read_text(path)?
+    defer std.text.zeroize(mut lines)
+    let count = 0u64
+    for line in lines.lines() { if line.contains("session/new") { count += 1 } }
+    count
+}
+
+priv fn queue_crossing(c: ApprovalCase, mut child: raktar_host.Child, token: str, before: ApprovalView, mode: BusyWrite)
+    needs { Integration } fails { std.sys.IoError, std.Malformed, raktar_host.HostError, raktar_messages.CodecError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let input = """
+        {"thread_id":"side","project_id":"p","title":"Side","provider_id":"local",
+         "model":"small","permission_mode":"ask_first","work_style":"normal_work"}
+        """
+    let _ = command(c.port, token, "create-thread", input, "create-side")?
+    let script = std.path.join(c.home, "pair.json")
+    let send = r#"{"thread_id":"side","message_id":"side-message","text":"Hello","delivery":"automatic"}"#
+    if mode == .Conversation {
+        let opened = opened_sessions(c.log)?
+        std.sys.write_text(script, """
+            {"calls":{"session/new":{"messages":[{"delayMs":$SIDE_START_MS}]}}}
+            """)?
+        let _ = command(c.port, token, "send-message", send, "send-side")?
+        let limit = raktar_host.Deadline.after(START_NS)
+        while !limit.is_expired() && opened_sessions(c.log)? == opened { raktar_host.sleep_ns(POLL_NS) }
+        assert opened_sessions(c.log)? == opened + 1
+    } else {
+        std.sys.write_text(script, r#"{"calls":{"initialize":{"silent":true}}}"#)?
+        queued_post(c, token, "send-message", send, "send-side")?
+        assert child.read_control_within(START_NS)? is .Message(side) && side == SIDE_COMMITTED
+    }
+    block_write(c, token, .Answer, before)?
+    std.sys.write_text(std.path.join(c.home, "side"), "release")?
+    assert child.read_control_within(START_NS)? is .Message(choice) && choice == CHOICE_COMMITTED
+    if mode == .Conversation {
+        // The new session reply must be readable at the first worker poll after confirmation.
+        raktar_host.sleep_ns(SIDE_REPLY_NS)
+    } else {
+        let config = raktar_messages.ProviderConfigInput { provider_id: LOCAL, enabled: false, executable: c.peer.clone() }
+        queued_post(c, token, "local-agent-settings-update", std.json.encode(config), "disable")?
+    }
+    std.sys.write_text(std.path.join(c.home, "choice"), "release")?
+    assert child.read_control_within(START_NS)? is .Message(write) && write == DIRECT_WRITE
+}
+
+priv fn crossing_exit(c: ApprovalCase, mut child: raktar_host.Child, mode: BusyWrite) -> u64
+    needs { Integration } fails { std.sys.IoError, std.Malformed, raktar_host.HostError } {
+    let start = raktar_host.now_ns()
+    send_line(mut child, r#"{"kind":"stop_request"}"#)?
+    let early = raktar_host.Deadline.from_start(start, CHECK_EXIT_NS)
+    while !early.is_expired() && peer_results(c.log)?.replies < APPROVAL_COUNT { raktar_host.sleep_ns(POLL_NS) }
+    let seen = peer_results(c.log)?
+    let replies = raktar_host.now_ns() - start
+    if settings_stop(mode) {
+        wait_stopped(mut child, c.home, raktar_host.Shutdown.at(start))?
+    } else {
+        let status = child.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
+        assert status is .Code(1) && saw_store_failure(mut child)?
+    }
+    let elapsed = raktar_host.now_ns() - start
+    let detail = "The peer saw ${seen.selected} selections and ${seen.cancelled} cancellations in $replies ns."
+    std.sys.Stdio.eprintln("$detail Stop took $elapsed ns.")
+    assert seen.selected == 1 && seen.cancelled == 1 && seen.replies == APPROVAL_COUNT
+    assert elapsed < STOP_LIMIT_NS && peer_results(c.log)?.replies == APPROVAL_COUNT
+    elapsed
+}
+
+priv fn stop_crossing(c: ApprovalCase, mut child: raktar_host.Child, mode: BusyWrite) -> u64
+    needs { Integration } fails { std.sys.IoError, std.Malformed, raktar_runtime.Failure, raktar_host.HostError } {
+    if mode != .WalCheck { return crossing_exit(c, mut child, mode)? }
+    let files = raktar_runtime.state_home(c.home)?
+    let fd = std.sys.Fs.open(files.shm, .ReadWriteNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.lock(fd, .RangeExclusive { start: WAL_WRITE_SLOT, len: 1 })?
+    std.sys.write_text(std.path.join(c.home, "wal"), "locked")?
+    raktar_host.sleep_ns(HOLD_CLOSE_NS)
+    assert child.try_wait()?.is_none() && peer_results(c.log)?.replies == 0
+    crossing_exit(c, mut child, mode)?
+}
+
+priv fn check_settings_failure(before: ApprovalView, after: ApprovalView) {
+    assert after.runs.len() == 2 && after.thread.status == .Failed && after.thread.pending_request.is_none()
+    let run = after.runs[0]
+    assert run.run_id == before.runs[0].run_id && run.status == .Failed && run.completed_at.is_some()
+    assert after.attempts.any({ row =>
+        run.current_attempt == .Some(row.attempt_id.clone()) && row.status == .Failed && row.completed_at.is_some()
+    })
+    assert after.runs[1].status == .Queued && after.runs[1].on_hold
+    assert after.runs[1].queued_message == before.runs[1].queued_message
+    assert !after.items.any({ row => row.item_type == .Notice })
+    let errors = [row.clone() for row in after.items if row.item_type == .Error]
+    assert errors.len() == 1 && errors[0].status == .Failed && errors[0].run_id == .Some(run.run_id.clone())
+    assert errors[0].attempt_id == run.current_attempt && errors[0].body.text is .Some(text) && text.contains("settings changed")
+}
+
+priv fn report_settings(view_: ApprovalView, mode: BusyWrite, elapsed: u64)
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let status = std.Name.name(view_.runs[0].status)
+    let notices = [row.clone() for row in view_.items if row.item_type == .Notice]
+    let errors = [row.clone() for row in view_.items if row.item_type == .Error]
+    let report = match mode { .TurnRead => "turn-read", .TurnActions => "turn-actions", _ => "settings-result" }
+    let queued = std.Name.name(view_.runs[1].status)
+    let hold = view_.runs[1].on_hold
+    let detail = "errors=${errors.len()} notices=${notices.len()} next=$queued hold=$hold"
+    stop_report(report, "elapsed_ns=$elapsed run=$status $detail")?
+}
+
+priv fn check_crossing(mode: BusyWrite) needs { Integration }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
+        raktar_crypto.StartupError, raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    isolate_peer(mut c)?
+    let child = launch_delayed(c)?
+    defer child.dispose()?
+    let (token, before) = open_pair(c)?
+    let agent = active_peer(c, .Some(child.pid()))?
+    let .Some(i) = before.projection.requests.find_index({ row => row.request_id.ends_with(":request:1") }) else { fail invalid() }
+    let request_id = before.projection.requests[i].request_id.clone()
+    queue_crossing(c, mut child, token, before.projection, mode)?
+    let active = if std.os.target() is .Windows { windows_peers(c)? } else { server_children(child.pid())? }
+    let prior = peer_results(c.log)?
+    if settings_stop(mode) { assert prior.replies == APPROVAL_COUNT }
+    else { assert prior.replies == 0 && active.contains(agent) && active.len() == OVERLAP_AGENTS }
+    let elapsed = stop_crossing(c, mut child, mode)?
+    assert !raktar_host.owner_alive(agent)?
+    for pid in active { assert !raktar_host.owner_alive(pid)? }
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, token)?
+    let remaining: raktar_messages.RequestStatus = if settings_stop(mode) { .Cancelled } else { .Expired }
+    let choice = Choice { token, before, request_id }
+    if settings_stop(mode) {
+        report_settings(after.projection, mode, elapsed)?
+        check_settings_failure(choice.before.projection, after.projection)
+        check_approval_replay(next, choice.token, choice.before.cursor, after.projection, .Some("locked"), .Failed)?
+    } else {
+        check_recovered_work(choice.before.projection, after.projection)
+        check_approval_replay(next, choice.token, choice.before.cursor, after.projection, .Some("locked"))?
+    }
+    check_choice_rows(choice, after.projection, .Approve, remaining)
+    stop_child(mut restarted, c.home)?
+    let name = match mode {
+        .Settings => "settings-choice", .TurnRead => "turn-read-choice", .TurnActions => "turn-actions-choice",
+        .Check => "check-write", .Conversation => "conversation-write", .WalCheck => "wal-check-write",
+    }
+    let exit = if settings_stop(mode) { 0u64 } else { 1u64 }
+    stop_report(name, "elapsed_ns=$elapsed exit=$exit selected=1 cancelled=1 agents=gone remaining=${std.Name.name(remaining)}")?
+}
+
+@timeout(secs: 120)
+test "05 B207 Stop during the pending action read for a failed turn holds the next message" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_crossing(home, .TurnActions)? }
+        else { check_crossing(.TurnActions)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 B207 Stop during the turn end read keeps the next message on hold" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_crossing(home, .TurnRead)? }
+        else { check_crossing(.TurnRead)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 B38 B207 a settings close hands off a committed answer behind another thread" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_crossing(home, .Settings)? }
+        else { check_crossing(.Settings)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 B38 B214 a blocked provider check save delivers the committed choice before failed exit" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_crossing(home, .Check)? }
+        else { check_crossing(.Check)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 B38 B214 a blocked conversation save leaves both agents available to stop" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_crossing(home, .Conversation)? }
+        else { check_crossing(.Conversation)? }
+    }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "03 E6 and 05 B214 a real WAL lock stalls a provider check save after approval" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_crossing(home, .WalCheck)? }
+        else { check_crossing(.WalCheck)? }
+    }
+}

@@ -35,6 +35,7 @@ pub struct DecisionFacts {
     pub retire_blocked: bool = false,
     pub pending_question: bool = false,
     pub worker_releasing: bool = false,
+    pub server_stopping: bool = false,
     pub messages: Vec<raktar_messages.QueuedMessage> = [],
     pub items: Vec<raktar_messages.ActivityItemRecord> = [],
     pub checks: Vec<raktar_messages.ProviderCheckResult> = [],

@@ -77,8 +77,11 @@ pub fn turn_ended(
     let out = observing(state, input)?
     let status: raktar_messages.TurnStatus = if slot.stop is .Some(_) { .Interrupted } else { turn.status }
     let request_end: RequestEnd = if status == .Failed && cause == .ConnectionFailed { .ConnectionFailed } else { .Closed }
-    finish(mut out, slot, status, slot.stop, input, request_end)?
     let id = slot.record.thread_id
+    // A final observation can still arrive after admission closes. Leave the next message for recovery.
+    if input.server_stopping { holds(mut out, id, .Hold, input)? }
+    finish(mut out, slot, status, slot.stop, input, request_end)?
+    if input.server_stopping { return out }
     if status == .Completed && latest_work(state, slot.record) { holds(mut out, id, .ReleaseCallers, input)? }
     promote(mut out, id, input)?
     out

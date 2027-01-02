@@ -1,0 +1,259 @@
+namespace raktar_server
+
+@derive(Copy, Eq)
+priv enum ChoiceStage { Unclaimed, Queued, Delayed, Completed, Fatal }
+
+priv const SECOND_ID: str = "answer-second"
+
+priv fn choice_stage(stage: str, claimed: bool, queued: bool) needs { std.sys.Stdio } {
+    signal_stage("{\"stage\":\"$stage\",\"claimed\":$claimed,\"queued\":$queued}")
+}
+
+// Track the real claim and resolution. The observer never changes the action queue.
+priv layer TwoChoices(move home: str, mode: ChoiceStage): raktar_runtime.Server
+    needs { raktar_runtime.Server, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let claimed: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let queued: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
+
+    fn request() -> Option<raktar_runtime.StoreRequest> {
+        let next = raktar_runtime.Server.request()
+        if next is .Some(r) && r.value is .Complete { .. } && claimed.load(.Acquire) { queued.store(true, .Release) }
+        if mode is .Unclaimed | .Fatal && next is .Some(r) && r.value is .Commit(batch) && batch.command.command_id == SECOND_ID {
+            if mode == .Fatal { block_listener() }
+            choice_stage("before_save", claimed.load(.Acquire), queued.load(.Acquire))
+            return .None
+        }
+        next
+    }
+
+    fn reply(move response: raktar_runtime.StoreReply) {
+        if response.result is .Ok(.Action(.Some(row))) && row.command_id == "locked" { claimed.store(true, .Release) }
+        if response.result is .Ok(.Outcome(saved)) {
+            let id = saved.record.command_id
+            if id == "send-side" { wait_for_parent(home, "side", SIDE_COMMITTED) }
+            if id == "locked" { wait_for_parent(home, "choice", CHOICE_COMMITTED) }
+            if id == SECOND_ID {
+                if mode == .Delayed { held.with { slot => slot = .Some(response.clone()) } }
+                choice_stage("after_save", claimed.load(.Acquire), queued.load(.Acquire))
+                return
+            }
+            if mode == .Completed && saved.record.command_name == "turn_ended" {
+                held.with { slot => slot = .Some(response.clone()) }
+                choice_stage("turn_ended", claimed.load(.Acquire), queued.load(.Acquire))
+                return
+            }
+        }
+        raktar_runtime.Server.reply(move response)
+    }
+
+    fn stop(cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        if mode == .Fatal { assert cause == .Failure }
+        raktar_runtime.Server.stop(cause, limits)?
+        if held.with({ slot => slot.take() }) is .Some(reply) { raktar_runtime.Server.reply(move reply) }
+    }
+    ..
+}
+
+priv fn serve_choices(home: str, mode: ChoiceStage) needs { ServerHost, AddressLookup, raktar_runtime.Control }
+    fails { raktar_runtime.Failure } {
+    let stage = provide { HoldListener } { starter(host_facts(VERSION))? }
+    let result = provide { Environment(move stage) } {
+        provide { TwoChoices(home.clone(), mode), ReportExpiry } { try raktar_runtime.run(options(home), ActionCheck {}) }
+    }
+    if mode is .Delayed | .Completed {
+        let report = result?
+        assert report.cause == .StopRequest && !report.forced
+        return
+    }
+    let .Err(problem) = result else { fail raktar_runtime.Failure.Shutdown }
+    if mode == .Fatal { assert problem is .Control }
+    else { assert problem is .Shutdown }
+    std.sys.Process.exit(problem.exit_code())
+}
+
+priv fn start_choices(c: ApprovalCase, mode: ChoiceStage, kind: str = "live", queue_next: bool = false) -> (str, ApprovalSnapshot)
+    needs { Integration } fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_crypto.StartupError,
+        raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    if mode != .Completed { return open_pair(c)? }
+    let token = desktop(c.port)?
+    register_project(c.port, token, c.home)?
+    configure_gate(c, token, kind)?
+    create_dialog(c.port, token)?
+    wait_for_approvals(c.port, token, queue_next)?
+    let before = approval_snapshot(c.port, token)?
+    assert before.projection.runs[0].status == .Running && before.projection.requests.len() == APPROVAL_COUNT
+    (token, before)
+}
+
+// Put another thread ahead of the answer in the ordinary action queue.
+priv fn queue_side(c: ApprovalCase, mut server: raktar_host.Child, token: str)
+    needs { Integration } fails { std.sys.IoError, std.Malformed, raktar_host.HostError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let input = """
+        {"thread_id":"side","project_id":"p","title":"Side","provider_id":"local",
+         "model":"small","permission_mode":"ask_first","work_style":"normal_work"}
+        """
+    let _ = command(c.port, token, "create-thread", input, "create-side")?
+    std.sys.write_text(std.path.join(c.home, "pair.json"), r#"{"calls":{"initialize":{"silent":true}}}"#)?
+    let send = r#"{"thread_id":"side","message_id":"side-message","text":"Hello","delivery":"automatic"}"#
+    queued_post(c, token, "send-message", send, "send-side")?
+    assert server.read_control_within(START_NS)? is .Message(side) && side == SIDE_COMMITTED
+}
+
+priv fn stage_choices(c: ApprovalCase, mut server: raktar_host.Child, token: str, before: ApprovalView, mode: ChoiceStage)
+    -> str needs { Integration } fails { std.sys.IoError, std.Malformed, raktar_host.HostError,
+        raktar_messages.CodecError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    if mode is .Unclaimed | .Fatal { queue_side(c, mut server, token)? }
+    block_write(c, token, .Answer, before)?
+    if mode is .Unclaimed | .Fatal { std.sys.write_text(std.path.join(c.home, "side"), "release")? }
+    assert server.read_control_within(START_NS)? is .Message(choice) && choice == CHOICE_COMMITTED
+    assert peer_results(c.log)?.replies == 0
+    if mode == .Completed {
+        wait_gate(c.home, GATED_READY)?
+        std.sys.write_text(std.path.join(c.home, GATED_RELEASE), "committed")?
+        wait_gate(c.home, GATED_WRITTEN)?
+        assert peer_results(c.log)?.replies == 0
+    } else {
+        let .Some(row) = before.requests.find({ r => r.request_id.ends_with(":request:2") }) else { fail invalid() }
+        let input = client_command(SECOND_ID, .AnswerRequest {
+            thread_id: "thread", request_id: row.request_id.clone(), decision: .Decline,
+        })?
+        queued_post(c, token, "answer-approval-request", input, SECOND_ID)?
+    }
+    std.sys.write_text(std.path.join(c.home, "choice"), "release")?
+    let expected = match mode { .Unclaimed | .Fatal => "before_save", .Completed => "turn_ended", _ => "after_save" }
+    let .Message(write) = server.read_control_within(START_NS)? else { fail invalid() }
+    assert write.contains("\"stage\":\"$expected\"")
+    let claimed = write.contains("\"claimed\":true")
+    let queued = write.contains("\"queued\":true")
+    "claimed=$claimed queued=$queued"
+}
+
+priv fn verify_choices(port: u16, token: str, before: ApprovalSnapshot, after: ApprovalView, mode: ChoiceStage)
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let both = mode is .Queued | .Delayed
+    let terminal: raktar_messages.TurnStatus = if mode == .Completed { .Completed } else { .Cancelled }
+    let next: Option<str> = if both { .Some(SECOND_ID) } else { .None }
+    check_approval_replay(port, token, before.cursor, after, .Some("locked"), terminal, next)?
+    if mode == .Completed {
+        assert after.runs.len() == 1 && after.runs[0].status == .Completed && after.thread.status == .Completed
+        assert after.attempts.len() == 1 && after.attempts[0].status == .Completed
+        assert !after.items.any({ row => row.item_type is .Error | .Notice })
+        assert after.items.any({ row => row.body.role == .Some(.Assistant) && row.body.text == .Some("Already complete") })
+    } else { check_recovered_work(before.projection, after) }
+    assert after.requests.len() == APPROVAL_COUNT && after.thread.pending_request.is_none()
+    for row in after.requests {
+        if row.request_id.ends_with(":request:1") {
+            assert row.status == .Resolved && row.decision == .Some(.Approve)
+            check_approval_item(before.projection, after, row.request_id, .Completed)
+        } else {
+            assert row.request_id.ends_with(":request:2")
+            if both { assert row.status == .Resolved && row.decision == .Some(.Decline) }
+            else if mode == .Completed { assert row.status == .Cancelled && row.decision.is_none() }
+            else { assert row.status == .Expired && row.decision.is_none() }
+            check_approval_item(before.projection, after, row.request_id, .Cancelled)
+        }
+    }
+}
+
+// Invalid control input closes the bridge immediately. Keep the listener out until the backend reaps the peer.
+priv fn end_choices(c: ApprovalCase, mut server: raktar_host.Child, agent: u64, mode: ChoiceStage)
+    needs { Integration } fails { std.sys.IoError, raktar_host.HostError } {
+    if mode != .Fatal { return send_line(mut server, r#"{"kind":"stop_request"}"#)? }
+    send_line(mut server, r#"{"kind":"invalid_control"}"#)?
+    let gone = wait_for_exit(agent, raktar_host.Deadline.after(CHECK_EXIT_NS))?
+    std.sys.write_text(std.path.join(c.home, "poll-release"), "release")?
+    assert gone
+}
+
+priv fn stop_choices(mode: ChoiceStage) needs { Integration }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.json.Bad,
+        raktar_crypto.StartupError, raktar_host.HostError, raktar_transport.ListenError,
+        raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    if mode == .Completed { c.peer = std.sys.Process.self_path()? }
+    isolate_peer(mut c)?
+    let server = launch_delayed(c)?
+    defer server.dispose()?
+    let (token, before) = start_choices(c, mode)?
+    let agent = active_peer(c, .Some(server.pid()))?
+    let actions = stage_choices(c, mut server, token, before.projection, mode)?
+    assert raktar_host.owner_alive(agent)?
+    let pids = if std.os.target() is .Windows { windows_peers(c)? } else { server_children(server.pid())? }
+    let start = raktar_host.now_ns()
+    end_choices(c, mut server, agent, mode)?
+    let status = server.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
+    let elapsed = raktar_host.now_ns() - start
+    let .Code(code) = status else { fail invalid() }
+    let owner = std.sys.Fs.exists(std.path.join(c.home, "owner.json"))?
+    let seen = peer_results(c.log)?
+    std.sys.Stdio.eprintln("Stop took $elapsed ns. Exit $code. Owner present=$owner. Replies=${seen.replies}. $actions")
+    if mode is .Queued | .Unclaimed { assert code == 1 && saw_store_failure(mut server)? }
+    else if mode == .Fatal { assert code == 1 }
+    else { assert code == 0 }
+    assert !owner
+    for pid in pids { assert !raktar_host.owner_alive(pid)? }
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, token)?
+    verify_choices(next, token, before, after.projection, mode)?
+    stop_child(mut restarted, c.home)?
+    let name = match mode {
+        .Unclaimed => "unclaimed", .Queued => "queued", .Delayed => "delayed", .Completed => "completed", .Fatal => "fatal",
+    }
+    let second = match mode { .Unclaimed | .Fatal => "expired", .Completed => "cancelled", _ => "declined" }
+    let first = "selected=${seen.selected} first_cancelled=${seen.first_cancelled} second_declined=${seen.second_declined}"
+    let other = "cancelled=${seen.cancelled} replies=${seen.replies} saved=approve second=$second agent=gone"
+    stop_report("choice-$name", "elapsed_ns=$elapsed exit=$code $actions $first $other")?
+    assert elapsed < STOP_LIMIT_NS
+    assert seen.first_replies == 1 && seen.selected == 1 && seen.first_cancelled == 0
+    if mode == .Completed { assert seen.replies == APPROVAL_COUNT && seen.cancelled == 1 }
+    else if mode == .Delayed { assert seen.replies == APPROVAL_COUNT && seen.second_declined }
+    else { assert seen.replies == 1 }
+}
+
+@timeout(secs: 120)
+test "05 B38 a fatal stop during the second save returns the first decision before the listener resumes" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_choices(home, .Fatal)? }
+        else { stop_choices(.Fatal)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 B38 a missing second save cannot hide a confirmed choice before its claim" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_choices(home, .Unclaimed)? }
+        else { stop_choices(.Unclaimed)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 B38 a missing second confirmation cannot hide a queued reply" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_choices(home, .Queued)? }
+        else { stop_choices(.Queued)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 B38 a late second confirmation delivers both decisions once" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_choices(home, .Delayed)? }
+        else { stop_choices(.Delayed)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 B38 an early prompt result cannot cancel a confirmed choice before its claim" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_choices(home, .Completed)? }
+        else { stop_choices(.Completed)? }
+    }
+}

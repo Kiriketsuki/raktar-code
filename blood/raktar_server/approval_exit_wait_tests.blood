@@ -1,0 +1,118 @@
+namespace raktar_server
+
+priv struct WaitGate {
+    checks: u64 = 0,
+    clock_reads: u64 = 0,
+    released: bool = false,
+}
+
+// The first check admits the poll. The second follows the empty read after the new permission.
+priv fn check_wait_gate(gate: std.sync.Shared<std.sync.Mutex<WaitGate>>) -> bool {
+    gate.with_mutex { state => state.checks += 1 }
+    false
+}
+
+// The first clock read starts the exit wait. The next tests its deadline after polling the still live leader.
+// Pause that read until the peer has written and exited. Return the sampled time without shifting the clock.
+priv layer ReplyInWait(move home: str, move gate: std.sync.Shared<std.sync.Mutex<WaitGate>>):
+    std.sys.Clock needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    fn now() -> u64 {
+        let sampled = std.sys.Clock.now()
+        let release = gate.with_mutex { state =>
+            if state.checks < 2 || state.released { return false }
+            state.clock_reads += 1
+            if state.clock_reads < 2 { return false }
+            state.released = true
+            true
+        }
+        if release {
+            assert (try std.sys.write_text(std.path.join(home, WAIT_RELEASE), "end")).is_ok()
+            let exited: Option<()> = try wait_late_exit(home)
+            assert exited.is_some()
+        }
+        sampled
+    }
+    ..
+}
+
+priv fn poll_in_wait(mut service: Service, c: ApprovalCase, pid: u64)
+    needs { ServerHost, std.r#test.Asserts }
+    fails { std.sys.IoError, raktar_provider.ProviderError, raktar_wire.ErrorPayload } {
+    end_wait(mut service, .Answer)?
+    assert service.agents[0].worker.pending.is_empty()
+    std.sys.write_text(std.path.join(c.home, "exit-peer"), "$pid")?
+    release_second(c.home)?
+    let gate = std.sync.Shared.new_mutex(WaitGate {})
+    defer gate.release_mutex()
+    provide { ReplyInWait(c.home.clone(), gate.share()) } {
+        service.agents[0].poll_interruptible(0, mut service.keys, { => check_wait_gate(gate) }, true)?
+    }
+    assert gate.with_mutex({ state => state.released })
+}
+
+priv fn verify_wait_result(mut service: Service, view_: raktar_queries.ThreadSnapshot, complete: bool)
+    fails { raktar_engine.EngineError, std.json.Bad } {
+    assert view_.runs.len() == 1 && view_.attempts.len() == 1 && view_.thread.pending_request.is_none()
+    assert view_.requests.len() == APPROVAL_COUNT
+    for row in view_.requests {
+        let items = [i.clone() for i in view_.items if i.body.request_id == .Some(row.request_id.clone())]
+        assert items.len() == 1 && row.resolved_at.is_some()
+        if row.request_id.ends_with(":request:1") {
+            assert row.status == .Resolved && row.decision == .Some(.Approve) && items[0].status == .Completed
+        } else { assert row.status == .Cancelled && row.decision.is_none() && items[0].status == .Cancelled }
+    }
+    let errors = [i.clone() for i in view_.items if i.item_type == .Error]
+    assert !view_.items.any({ i => i.item_type == .Notice })
+    if complete {
+        assert view_.runs[0].status == .Completed && view_.attempts[0].status == .Completed && errors.is_empty()
+    } else {
+        assert view_.runs[0].status == .Failed && view_.attempts[0].status == .Failed && errors.len() == 1
+        assert errors[0].body.error_code == .Some("transport")
+        assert errors[0].body.text is .Some(text) && text.contains("Exit code 7.")
+    }
+    check_peer_events(mut service, view_, APPROVAL_COUNT)?
+}
+
+priv fn exercise_exit_wait(complete: bool) needs { ServerHost, std.r#test.Asserts }
+    fails { std.sys.IoError, raktar_host.HostError, std.json.Bad, std.NotFound, std.Malformed, raktar_transport.ListenError,
+        raktar_runtime.Failure, raktar_engine.EngineError, raktar_provider.ProviderError, raktar_queries.QueryError,
+        raktar_wire.ErrorPayload } {
+    if std.sys.Env.var(GATED_PEER) is .Some(home) { return run_gated_peer(home)? }
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    let mode = if complete { "wait-result" } else { "wait-exit" }
+    let limits = raktar_host.Shutdown.start()
+    let (saved, agent, start) = {
+        let service = test_service(c.home)?
+        defer { assert stop_service(move service, limits) }
+        let pid = boundary_agent(mut service, c, mode)?
+        poll_in_wait(mut service, c, pid)?
+        let began = raktar_host.now_ns()
+        limits = raktar_host.Shutdown.at(began)
+        close_at_cut(mut service, .DuringPublish, limits)?
+        (wait_snapshot(mut service)?, pid, began)
+    }
+    let elapsed = raktar_host.now_ns() - start
+    assert elapsed < STOP_LIMIT_NS && !raktar_host.owner_alive(agent)?
+    let peer = peer_results(c.log)?
+    let reopened = test_service(c.home)?
+    defer { assert stop_service(move reopened, raktar_host.Shutdown.start()) }
+    let after = wait_snapshot(mut reopened)?
+    let run = std.Name.name(after.runs[0].status)
+    let errors = [row.clone() for row in after.items if row.item_type == .Error]
+    let outcome = "run=$run errors=${errors.len()} replies=${peer.replies} requests=${after.requests.len()}"
+    stop_report(mode, "elapsed_ns=$elapsed wait_released=true agent=gone $outcome")?
+    assert peer.replies == 0 && saved.items == after.items && saved.runs == after.runs && saved.attempts == after.attempts
+    verify_wait_result(mut reopened, after, complete)?
+}
+
+@timeout(secs: 90)
+test "05 B146 a matching reply during the failed write exit wait wins over exit 7" {
+    provide { ServerHost } { exercise_exit_wait(true)? }
+}
+
+@timeout(secs: 90)
+test "05 B12 exit 7 during the failed write wait still fails a prompt without a reply" {
+    provide { ServerHost } { exercise_exit_wait(false)? }
+}

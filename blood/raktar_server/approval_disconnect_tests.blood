@@ -63,7 +63,7 @@ priv fn approval_peer(end: PeerEnd) needs { ServerHost }
     raktar_host.sleep_ns(START_NS)
 }
 
-priv fn check_peer_events(mut service: Service, view_: raktar_queries.ThreadSnapshot)
+priv fn check_peer_events(mut service: Service, view_: raktar_queries.ThreadSnapshot, expected: u64 = PEER_REQUESTS)
     fails { raktar_engine.EngineError, std.json.Bad }
 {
     let page = service.engine.events(raktar_engine.event_range())?
@@ -83,7 +83,7 @@ priv fn check_peer_events(mut service: Service, view_: raktar_queries.ThreadSnap
         assert turns.len() == 1
         ended.push(request.request_id.clone())
     }
-    assert ended.len() == PEER_REQUESTS
+    assert ended.len() == expected
     let final_status: raktar_messages.TurnStatus = if view_.runs[0].status == .Completed { .Completed } else { .Failed }
     assert turns == [raktar_messages.TurnStatus.Running, final_status]
 }

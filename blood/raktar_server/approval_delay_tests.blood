@@ -1,0 +1,189 @@
+namespace raktar_server
+
+// This delay outlasts the normal shutdown window for a close reply.
+priv const STORE_DELAY_NS: u64 = 3_600_000_000
+priv const CHECK_CLIENT_MS: u64 = 250
+priv const WAL_WRITE_SLOT: u64 = 120
+priv const CHOICE_ID: str = "approved"
+
+priv layer NoShutdownId: std.sys.Random {
+    fn bytes(_count: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.EIO }
+    }
+}
+
+test "an idle stop needs no random cancellation ID" {
+    provide { ServerHost, AddressLookup.Empty } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let service = test_service(dir.path())?
+        defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+        provide { NoShutdownId } { assert save_cancellations(mut service.engine, mut service.log) }
+    }
+}
+
+priv struct ApprovalCase {
+    home: str,
+    port: u16,
+    peer: str,
+    log: str,
+}
+
+priv fn approval_case(home: str) -> ApprovalCase needs { std.sys.Net, std.sys.Env }
+    fails { raktar_transport.ListenError, raktar_wire.ErrorPayload } {
+    let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+    ApprovalCase { home: home.clone(), port: test_port()?, peer, log: std.path.join(home, "peer.jsonl") }
+}
+
+priv fn open_pair(c: ApprovalCase, busy: bool = false, quiet: bool = false) -> (str, ApprovalSnapshot)
+    needs { ClientHost, raktar_crypto.Crypto, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_crypto.StartupError, raktar_messages.CodecError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let token = desktop(c.port)?
+    let script = std.path.join(c.home, "pair.json")
+    let waiting = r#"{"turns":[{"messages":[{"waitForCancel":true}]}]}"#
+    std.sys.write_text(script, if busy { waiting } else { approval_script() })?
+    register_project(c.port, token, c.home)?
+    configure_peer(c.port, token, c.peer, ["--script", script.clone(), "--log", c.log.clone()])?
+    if quiet { start_quiet(c, token, script)? }
+    create_dialog(c.port, token)?
+    if busy {
+        prompt(c.port, token)?
+        let limit = raktar_host.Deadline.after(START_NS)
+        while !limit.is_expired() && !peer_results(c.log)?.prompted { raktar_host.sleep_ns(POLL_NS) }
+        assert peer_results(c.log)?.prompted
+        let queue = r#"{"thread_id":"thread","message_id":"next","text":"Later","delivery":"queue"}"#
+        let _ = command(c.port, token, "send-message", queue, "queue")?
+        let before = approval_snapshot(c.port, token)?
+        assert before.projection.requests.is_empty() && before.projection.runs[0].status == .Running
+        return (token, before)
+    }
+    wait_for_approvals(c.port, token)?
+    let before = approval_snapshot(c.port, token)?
+    assert before.projection.requests.len() == APPROVAL_COUNT
+    for item in before.projection.requests { assert item.status == .Pending }
+    (token, before)
+}
+
+@derive(Copy)
+priv struct PeerResults {
+    prompted: bool = false,
+    selected: u64 = 0,
+    declined: u64 = 0,
+    first_replies: u64 = 0,
+    first_cancelled: u64 = 0,
+    cancelled: u64 = 0,
+    replies: u64 = 0,
+    closed: bool = false,
+    closes: u64 = 0,
+    checking: bool = false,
+    late_check: bool = false,
+    second_declined: bool = false,
+}
+
+priv fn peer_results(path: str) -> PeerResults needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let raw = std.sys.Fs.read_text(path)?
+    defer std.text.zeroize(mut raw)
+    let result = PeerResults {}
+    for line in raw.lines() {
+        if line.contains("session/prompt") { result.prompted = true }
+        if !result.prompted { continue }
+        if line.starts_with(r#"{"cwd":"#) { result.checking = true }
+        if result.checking && line.contains(r#""method":"initialize""#) { result.late_check = true }
+        if line.contains("session/close") {
+            result.closed = true
+            result.closes += 1
+        }
+        if line.contains(r#""id":"permission-"#) { result.replies += 1 }
+        if line.contains(r#""id":"permission-1""#) { result.first_replies += 1 }
+        if line.contains(r#""id":"permission-1""#) && line.contains(r#""outcome":"cancelled""#) { result.first_cancelled += 1 }
+        if line.contains(r#""id":"permission-1""#) && line.contains(r#""outcome":"selected""#) {
+            if line.contains(r#""optionId":"allow""#) { result.selected += 1 }
+            if line.contains(r#""optionId":"deny""#) { result.declined += 1 }
+        }
+        if line.contains(r#""id":"permission-2""#) && line.contains(r#""outcome":"cancelled""#) { result.cancelled += 1 }
+        if line.contains(r#""id":"permission-2""#) && line.contains(r#""outcome":"selected""#) &&
+            line.contains(r#""optionId":"deny""#) { result.second_declined = true }
+    }
+    result
+}
+
+// The running agent already has its script. Only the new check loads the delayed startup.
+priv fn start_slow_check(c: ApprovalCase, token: str) needs { ClientHost, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, raktar_wire.ErrorPayload } {
+    let script = r#"{"logStartup":true,"startup":[{"delayMs":2000}],"calls":{"initialize":{"silent":true}}}"#
+    std.sys.write_text(std.path.join(c.home, "pair.json"), script)?
+    let data = body("check-request", r#"{"provider_id":"local"}"#, "slow-check")?
+    let call = raktar_transport.ClientRequest {
+        url: "http://127.0.0.1:${c.port}/v1/commands", method: .Post, body: data, timeout_ms: CHECK_CLIENT_MS,
+        headers: [("Authorization", "Bearer $token")],
+    }
+    assert (try raktar_transport.request(call)) is .Err(.Timeout)
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !limit.is_expired() {
+        let peer = peer_results(c.log)?
+        if peer.checking {
+            assert !peer.late_check
+            return
+        }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    fail invalid()
+}
+
+// Only Linux uses a shared WAL index. Hold its actual writer byte in a separate process from the server.
+priv fn delayed_lock(checking: bool) needs { Integration }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
+        raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    let child = launch_server(c.home, c.port)?
+    defer child.dispose()?
+    let (token, before) = open_pair(c)?
+    if checking { start_slow_check(c, token)? }
+    assert !peer_results(c.log)?.closed
+    let files = raktar_runtime.state_home(c.home)?
+    let fd = std.sys.Fs.open(files.shm, .ReadWriteNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.lock(fd, .RangeExclusive { start: WAL_WRITE_SLOT, len: 1 })?
+    let start = raktar_host.now_ns()
+    let limit = raktar_host.Shutdown.at(start)
+    send_line(mut child, r#"{"kind":"stop_request"}"#)?
+    raktar_host.sleep_ns(STORE_DELAY_NS)
+    let waiting = child.try_wait()?.is_none()
+    let peer = peer_results(c.log)?
+    let live = server_children(child.pid())?.len()
+    std.sys.Fs.lock(fd, .RangeUnlock { start: WAL_WRITE_SLOT, len: 1 })?
+    wait_stopped(mut child, c.home, limit)?
+    let elapsed = raktar_host.now_ns() - start
+    assert !limit.end.is_expired()
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, token)?
+    check_approval_rows(before.projection, after.projection, .Cancelled)
+    check_recovered_work(before.projection, after.projection)
+    check_approval_replay(next, token, before.cursor, after.projection)?
+    stop_child(mut restarted, c.home)?
+    std.sys.Stdio.eprintln("Before the lock cleared the server had $live live children and the peer saw ${peer.replies} replies.")
+    assert waiting
+    assert peer.closed
+    assert peer.first_cancelled == 1 && peer.cancelled == 1 && peer.replies == APPROVAL_COUNT
+    assert live == 0 && !peer.late_check
+    let name = if checking { "wal-check" } else { "wal" }
+    stop_report(name, "elapsed_ns=$elapsed exit=0 replies=${peer.replies} children=$live")?
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "03 E6 and 05 B214 a live agent closes during contention on the WAL writer slot" {
+    provide { Integration } { delayed_lock(false)? }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "03 E6 and 05 B215 the check and agent close during a delay in the final WAL write" {
+    provide { Integration } { delayed_lock(true)? }
+}

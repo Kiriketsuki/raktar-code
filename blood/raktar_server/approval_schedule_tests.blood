@@ -1,0 +1,321 @@
+namespace raktar_server
+
+@derive(Copy, Eq)
+priv enum SavePoint { Tool, Command, Actions, Answer, BeforePermission, DuringPermission }
+
+// Hold the action completion until the peer closes stdin and writes another request.
+// The next poll must attempt the answer before it reads that request.
+priv layer AfterWrite(move home: str): raktar_runtime.Server
+    needs { raktar_runtime.Server, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let claimed: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let written: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
+
+    fn request() -> Option<raktar_runtime.StoreRequest> {
+        let next = raktar_runtime.Server.request()
+        if claimed.load(.Acquire) && next is .Some(r) && r.value is .Complete { .. } {
+            claimed.store(false, .Release)
+            assert (try std.sys.write_text(std.path.join(home, GATED_RELEASE), "close")).is_ok()
+            assert (try wait_gate(home, GATED_WRITTEN)).is_ok()
+            written.store(true, .Release)
+        }
+        next
+    }
+
+    fn reply(move response: raktar_runtime.StoreReply) {
+        if response.result is .Ok(.Action(.Some(row))) && row.command_id == "locked" { claimed.store(true, .Release) }
+        if written.load(.Acquire) && response.result is .Ok(.Outcome(saved)) && saved.record.command_name == "request_raised" {
+            held.with { slot => slot = .Some(response.clone()) }
+            signal_stage(PERMISSION_HELD)
+            return
+        }
+        raktar_runtime.Server.reply(move response)
+    }
+
+    fn stop(cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        raktar_runtime.Server.stop(cause, limits)?
+        let .Some(reply) = held.with({ slot => slot.take() }) else { fail raktar_runtime.Failure.Shutdown }
+        raktar_runtime.Server.reply(move reply)
+    }
+    ..
+}
+
+priv fn serve_schedule(home: str, point: SavePoint) needs { ServerHost, AddressLookup, raktar_runtime.Control }
+    fails { raktar_runtime.Failure } {
+    if point == .Command { return serve_crossing(home, .TurnRead)? }
+    if point == .Actions { return serve_crossing(home, .TurnActions)? }
+    if point is .BeforePermission | .DuringPermission { return serve_last_permission(home)? }
+    let stage = starter(host_facts(VERSION))?
+    let report = provide { Environment(move stage), ReportExpiry } {
+        if point == .Tool {
+            provide { HoldExitActivity("stop-active") } { raktar_runtime.run(options(home), ActionCheck {})? }
+        } else {
+            provide { AfterWrite(home.clone()) } { raktar_runtime.run(options(home), ActionCheck {})? }
+        }
+    }
+    assert report.cause == .StopRequest && !report.forced
+}
+
+priv fn schedule_stop(c: ApprovalCase, mut server: raktar_host.Child, agent: u64, stage: str) -> u64
+    needs { Integration } fails { std.sys.IoError, raktar_host.HostError } {
+    assert server.read_control_within(START_NS)? is .Message(saved) && saved == stage
+    assert raktar_host.owner_alive(agent)?
+    let start = raktar_host.now_ns()
+    send_line(mut server, r#"{"kind":"stop_request"}"#)?
+    wait_stopped(mut server, c.home, raktar_host.Shutdown.at(start))?
+    let elapsed = raktar_host.now_ns() - start
+    assert elapsed < STOP_LIMIT_NS && !raktar_host.owner_alive(agent)?
+    elapsed
+}
+
+priv fn arm_schedule(c: ApprovalCase, token: str, before: ApprovalView, point: SavePoint) -> str
+    needs { Integration } fails { std.sys.IoError, std.Malformed, raktar_messages.CodecError, raktar_wire.ErrorPayload,
+        raktar_transport.ClientError } {
+    if point == .Answer {
+        let .Some(row) = before.requests.find({ r => r.request_id.ends_with(":request:1") }) else { fail invalid() }
+        let input = client_command("locked", .AnswerRequest {
+            thread_id: "thread", request_id: row.request_id.clone(), decision: .Approve,
+        })?
+        let _ = command(c.port, token, "answer-approval-request", input, "locked")?
+        return PERMISSION_HELD
+    }
+    assert before.items.any({ item => item.item_type == .Command && item.status == .Running })
+    if point == .Tool {
+        let _ = command(c.port, token, "stop-thread", r#"{"thread_id":"thread"}"#, "stop-active")?
+        return EXIT_ACTIVITY
+    }
+    // A new check removes the queued model without closing the live worker.
+    std.sys.write_text(std.path.join(c.home, "unavailable"), "check")?
+    let checked = command(c.port, token, "check-request", r#"{"provider_id":"local"}"#, "grace-check")?
+    assert checked.contains("large") && !checked.contains("small")
+    std.sys.write_text(std.path.join(c.home, GATED_RELEASE), "cancel")?
+    DIRECT_WRITE
+}
+
+priv fn check_schedule_replay(port: u16, token: str, cursor: u64, after: ApprovalView, point: SavePoint)
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    subscribe(mut socket, "thread", "end", "{\"thread_id\":\"thread\",\"cursor\":$cursor,\"wait_for_marker\":true}")?
+    let ended: Option<str> = .None
+    let rows = Map.new<str, str>()
+    let items = Set.new<str>()
+    let later: Option<str> = .None
+    loop {
+        let frame = next_frame(mut socket)?
+        assert frame.name == "thread" && frame.id == .Some("end")
+        if frame.kind == .Marker { break }
+        let update = std.json.decode<TurnUpdate>(frame.payload)?
+        let event = raktar_messages.decode_event(update.event)?
+        match event.payload {
+            .RequestOpened(row) => {
+                assert point == .Answer && later.is_none() && row.status == .Pending
+                later = .Some(row.request_id.clone())
+            },
+            .RequestResolved(row) | .RequestExpired(row) | .RequestCancelled(row) => {
+                assert ended.is_none() && after.requests.contains(row) && rows.lookup_str(row.request_id).is_none()
+                let .Some(id) = event.command_id else { fail invalid() }
+                rows.insert(row.request_id.clone(), id.clone())
+            },
+            .ActivityItemUpdated(row) => {
+                if row.item_type != .Request || row.status == .Waiting { continue }
+                let .Some(id) = row.body.request_id else { fail invalid() }
+                assert items.insert(id.clone()) && after.items.contains(row) && event.command_id == rows.lookup_str(id)
+            },
+            .TurnChanged(turn) => {
+                assert ended.is_none() && event.command_id.is_some()
+                assert after.runs[0].current_attempt == .Some(turn.attempt_id.clone())
+                assert std.Name.name(turn.status) == std.Name.name(after.runs[0].status)
+                ended = event.command_id.clone()
+            },
+            _ => (),
+        }
+    }
+    check_schedule_commands(after, point, rows, later, ended, items.len())
+}
+
+// Move the complete answer across the request commit. In both orders it precedes the server stop.
+priv fn live_line(point: SavePoint) needs { Integration }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
+        raktar_crypto.StartupError, raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    c.peer = std.sys.Process.self_path()?
+    isolate_peer(mut c)?
+    let server = launch_delayed(c)?
+    defer server.dispose()?
+    let token = desktop(c.port)?
+    let mode = if point == .BeforePermission { "live-line" } else { "late-line" }
+    register_project(c.port, token, c.home)?
+    configure_gate(c, token, mode)?
+    create_dialog(c.port, token)?
+    let before = approval_snapshot(c.port, token)?
+    prompt(c.port, token)?
+    assert server.read_control_within(START_NS)? is .Message(opened) && opened == PROMPT_HELD
+    wait_gate(c.home, GATED_READY)?
+    let agent = active_peer(c, .Some(server.pid()))?
+    if point == .BeforePermission { release_line(c)? }
+    std.sys.write_text(std.path.join(c.home, "read"), "now")?
+    assert server.read_control_within(START_NS)? is .Message(saved) && saved == PERMISSION_HELD
+    if point == .DuringPermission { release_line(c)? }
+    assert raktar_host.owner_alive(agent)?
+    let start = raktar_host.now_ns()
+    stop_child(mut server, c.home)?
+    let elapsed = raktar_host.now_ns() - start
+    assert elapsed < STOP_LIMIT_NS && !raktar_host.owner_alive(agent)?
+    let peer = peer_results(c.log)?
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, token)?.projection
+    let run = std.Name.name(after.runs[0].status)
+    stop_report(mode, "elapsed_ns=$elapsed exit=0 agent=gone run=$run cancelled=${peer.first_cancelled}")?
+    assert peer.replies == 1 && peer.first_cancelled == 1
+    check_tail_result(after, true, 1)
+    check_tail_replay(next, token, before.cursor, after, true)?
+    stop_child(mut restarted, c.home)?
+}
+
+priv fn release_line(c: ApprovalCase) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.write_text(std.path.join(c.home, GATED_RELEASE), "reply")?
+    wait_gate(c.home, GATED_WRITTEN)?
+}
+
+priv fn check_schedule_commands(after: ApprovalView, point: SavePoint, rows: Map<str, str>, later: Option<str>,
+    ended: Option<str>, count: u64) {
+    assert ended.is_some() && rows.len() == after.requests.len() && count == after.requests.len()
+    if point == .Answer { assert later.is_some() && after.requests.any({ r => later == .Some(r.request_id.clone()) && r.status == .Expired }) }
+    for row in after.requests {
+        let id = rows.lookup_str(row.request_id)
+        if point == .Tool { assert id == .Some("stop-active") && id != ended }
+        else if row.status == .Resolved { assert id == .Some("locked") && id != ended }
+        else { assert id == ended }
+    }
+}
+
+priv fn check_schedule_result(before: ApprovalView, after: ApprovalView, point: SavePoint) {
+    let first = after.runs[0]
+    assert first.run_id == before.runs[0].run_id && first.completed_at.is_some() && after.thread.pending_request.is_none()
+    assert after.runs.len() == 2 && after.runs[1].status == .Queued && after.runs[1].on_hold
+    assert after.runs[1].queued_message == before.runs[1].queued_message && after.runs[1].run_id == before.runs[1].run_id
+    assert !after.items.any({ row => row.item_type == .Notice })
+    let errors = [row.clone() for row in after.items if row.item_type == .Error]
+    if point == .Answer {
+        assert first.status == .Failed && errors.len() == 1 && errors[0].body.error_code == .Some("transport")
+        assert errors[0].body.text is .Some(detail) && detail.contains("The agent connection failed.")
+        assert after.requests.len() == PEER_REQUESTS
+        for row in after.requests {
+            if row.request_id.ends_with(":request:1") {
+                assert row.status == .Resolved && row.decision == .Some(.Approve)
+                check_approval_item(before, after, row.request_id, .Completed)
+            } else {
+                assert row.status == .Expired && row.decision.is_none()
+                assert after.items.any({ r => r.body.request_id == .Some(row.request_id.clone()) && r.status == .Failed })
+            }
+        }
+    } else {
+        assert errors.is_empty() && after.requests.len() == APPROVAL_COUNT
+        if point == .Tool { assert first.status == .Interrupted && first.stopped_by == .Some(.Person) }
+        else { assert first.status == .Cancelled }
+        assert after.items.any({ item => item.item_type == .Command && item.status == .Interrupted })
+        for row in after.requests {
+            assert row.status == .Cancelled && row.decision.is_none()
+            check_approval_item(before, after, row.request_id, if point == .Tool { .Interrupted } else { .Cancelled })
+        }
+    }
+    assert after.attempts.any({ a =>
+        first.current_attempt == .Some(a.attempt_id.clone()) && std.Name.name(a.status) == std.Name.name(first.status)
+    })
+}
+
+priv fn stop_schedule(point: SavePoint) needs { Integration }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
+        raktar_crypto.StartupError, raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    c.peer = std.sys.Process.self_path()?
+    isolate_peer(mut c)?
+    let server = launch_delayed(c)?
+    defer server.dispose()?
+    let mode = match point { .Tool => "interrupt", .Answer => "write", _ => "grace" }
+    let (token, before) = start_choices(c, .Completed, mode, true)?
+    let agent = active_peer(c, .Some(server.pid()))?
+    let stage = arm_schedule(c, token, before.projection, point)?
+    let elapsed = schedule_stop(c, mut server, agent, stage)?
+    let peer = peer_results(c.log)?
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, token)?.projection
+    let run = std.Name.name(after.runs[0].status)
+    let queued = std.Name.name(after.runs[1].status)
+    let expired = [row.clone() for row in after.requests if row.status == .Expired]
+    let notices = [row.clone() for row in after.items if row.item_type == .Notice]
+    let result = "run=$run next=$queued hold=${after.runs[1].on_hold} expired=${expired.len()} notices=${notices.len()}"
+    let name = match point { .Command => "grace-command", .Actions => "grace-actions", _ => mode }
+    stop_report(name, "elapsed_ns=$elapsed exit=0 agent=gone replies=${peer.replies} $result")?
+    if point == .Answer { assert peer.replies == 0 }
+    else { assert peer.replies == APPROVAL_COUNT && peer.first_cancelled == 1 && peer.cancelled == 1 }
+    check_schedule_result(before.projection, after, point)
+    check_schedule_replay(next, token, before.cursor, after, point)?
+    stop_child(mut restarted, c.home)?
+}
+
+@timeout(secs: 120)
+test "05 B28 Stop during the final tool save preserves an observed interruption" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_schedule(home, .Tool)? }
+        else { stop_schedule(.Tool)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 E8 Stop during the command lookup after grace keeps the next message on hold" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_schedule(home, .Command)? }
+        else { stop_schedule(.Command)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 E8 Stop during the action lookup after grace keeps the next message on hold" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_schedule(home, .Actions)? }
+        else { stop_schedule(.Actions)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 B41 Stop during a later permission save after a failed write expires both pending approvals" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_schedule(home, .Answer)? }
+        else { stop_schedule(.Answer)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 B40 Stop retains a live reply behind a permission and a full batch of notices" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_schedule(home, .BeforePermission)? }
+        else { live_line(.BeforePermission)? }
+    }
+}
+
+@timeout(secs: 120)
+test "05 B40 Stop retains a live reply that arrived during the permission save" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_schedule(home, .DuringPermission)? }
+        else { live_line(.DuringPermission)? }
+    }
+}

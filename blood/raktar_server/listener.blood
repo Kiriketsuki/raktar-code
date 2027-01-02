@@ -3,17 +3,18 @@ namespace raktar_server
 priv linear struct Network {
     listener: raktar_transport.Listener,
     link: Link,
+    wait: Option<WorkerWait> = .None,
 }
 
 priv linear struct Peer {
     connection: raktar_transport.Accepted,
     link: Link,
-    previews: std.sync.Sink<std.sys.Thread<()>>,
 }
 
-priv fn close_network(move network: Network) needs { std.sys.Net } {
-    let Network { listener, link } = move network
+priv fn close_network(move network: Network) needs { Workers } {
+    let Network { listener, link, wait } = move network
     listener.close()
+    if move wait is .Some(slot) { release_wait(move slot, link.variables) }
     release_link(move link)
 }
 
@@ -21,8 +22,7 @@ priv fn accept_peer(mut jobs: Vec<std.sys.Thread<()>>, move peer: Peer) needs { 
     match std.sys.Thread.spawn(move peer, std.sys.Thread.Options {}, serve_peer) {
         .Ok(job) => jobs.push_linear(move job),
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {
-            let Peer { connection, link, previews } = move arg
-            previews.release()
+            let Peer { connection, link } = move arg
             connection.close()
             release_link(move link)
             std.sys.Stdio.eprintln("The server could not start a connection.")
@@ -42,41 +42,13 @@ priv fn join_connections(move jobs: Vec<std.sys.Thread<()>>) {
     for job in move jobs { job.join() }
 }
 
-priv fn release_previews(move sink: std.sync.Sink<std.sys.Thread<()>>) { sink.release() }
-
-// Timed out reads count against the connection limit until the host call returns.
-priv layer LatePreviews(move sink: std.sync.Sink<std.sys.Thread<()>>): raktar_files.PreviewSupervisor {
-    defer release_previews(move sink)
-
-    // The listener keeps this unbounded channel open until every peer exits.
-    fn retain(move worker: std.sys.Thread<()>) {
-        match sink.send(move worker) {
-            .Ok(_) => {},
-            .Err(.Closed { item }) | .Err(.Full { item }) => {
-                item.join()
-                assert false
-            },
-        }
-    }
-}
-
-priv fn collect_previews(previews: std.sync.Channel<std.sys.Thread<()>>, mut jobs: Vec<std.sys.Thread<()>>) {
-    loop {
-        let .Ok(worker) = previews.try_recv() else { break }
-        jobs.push_linear(move worker)
-    }
-}
-
 priv fn listen_loop(move network: Network) -> bool needs { Workers } {
     defer close_network(move network)
     let warnings = raktar_transport.initial_warnings()
-    let previews: std.sync.Channel<std.sys.Thread<()>> = std.sync.Channel.unbounded()
-    defer previews.close_drain({ move worker => worker.join() })
     let jobs = Vec.new_linear<std.sys.Thread<()>>()
     defer join_connections(move jobs)
     let id = 0u64
     while !closed_switch(network.link.flag) {
-        collect_previews(previews, mut jobs)
         jobs = collect(move jobs)
         let .Ok(pending) = try network.listener.pending(POLL_NS) else {
             fail_server_switch(network.link.flag)
@@ -97,9 +69,9 @@ priv fn listen_loop(move network: Network) -> bool needs { Workers } {
             continue
         }
         id += 1
-        accept_peer(mut jobs, Peer { connection, link: client_link(network.link, id), previews: previews.sink() })
+        accept_peer(mut jobs, Peer { connection, link: client_link(network.link, id) })
     }
-    true
+    stop_waiting(network)
 }
 
 priv fn start_network(move network: Network) -> std.sys.Thread<bool> needs { Workers } fails { raktar_runtime.Failure } {
@@ -119,11 +91,13 @@ priv fn start_server(launch: raktar_runtime.Launch, id: str, early: raktar_runti
     let .Ok(listener) = try raktar_transport.listen(.Two, launch.bind_host, launch.port.to_u16()) else {
         fail raktar_runtime.Failure.Listener
     }
-    let flag = new_switch()
+    let wait = worker_wait()
+    defer release_wait(move wait, host.variables)
+    let flag = share_switch(wait.flag)
     errdefer release_switch(move flag)
     let requests = std.sync.Channel.new<Call>(CAPACITY)
     let link = Link { flag: share_switch(flag), requests: requests.sink(), early: early.clone(), variables: host.variables.clone() }
-    let thread = try { start_network(Network { listener, link })? } catch {
+    let thread = try { start_network(Network { listener, link, wait: .Some(share_wait(wait)) })? } catch {
         e => {
             requests.close_drain(abandon)
             fail e
@@ -134,12 +108,19 @@ priv fn start_server(launch: raktar_runtime.Launch, id: str, early: raktar_runti
         source_id: uid.text(), now_ms: raktar_host.unix_millis(), pending_only: true,
     }
     let (port, bridge) = raktar_engine.store_channel(startup)
-    let backend = Backend { port, flag: share_switch(flag), requests, launch: launch.clone(), id: id.clone(), host: host.clone() }
+    let monitor = new_check()
+    let backend = Backend {
+        port, flag: share_switch(flag), requests, launch: launch.clone(), id: id.clone(),
+        host: host.clone(), monitor: share_ready_check(monitor), wait: share_wait(wait),
+    }
     match std.sys.Thread.spawn(move backend, std.sys.Thread.Options {}, serve_backend) {
-        .Ok(driver) => Running { flag, bridge: .Some(move bridge), listener: move thread, driver },
+        .Ok(driver) => Running { flag, monitor, bridge: .Some(move bridge), listener: move thread, driver },
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {
             fail_server_switch(flag)
-            let Backend { port, requests, flag: copy, .. } = move arg
+            let Backend { port, requests, flag: copy, monitor: other, wait: paused, .. } = move arg
+            release_wait(move paused, host.variables)
+            release_ready_check(move other)
+            release_ready_check(move monitor)
             port.release()
             requests.close_drain(abandon)
             release_switch(move copy)

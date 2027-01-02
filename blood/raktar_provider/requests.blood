@@ -6,6 +6,7 @@ pub struct Pending {
     priv item: u64,
     priv peer_id: jsonrpc.Id,
     priv options: Vec<raktar_provider_acp.PermissionOption>,
+    priv confirmed: Option<raktar_messages.ApprovalDecision> = .None,
 }
 
 priv fn worker_queue_answer(mut worker: Worker, move line: str) {
@@ -66,7 +67,8 @@ priv fn Worker.card_view(worker: Worker, move card: Card, mut paths: Paths) -> C
 priv fn worker_permission<P: ?Discard + Ports>(mut worker: Worker, request: raktar_provider_acp.PermissionRequest, now: Time, ports: P)
     needs { std.sys.Fs, raktar_paths.NativePaths } fails { ProviderError }
 {
-    if !worker_prompt_running(worker) || worker.stop_at.is_some() || request.session_id != worker.session.id {
+    if !worker_prompt_running(worker) || worker.stop_at.is_some() || worker.permissions_stopped ||
+        request.session_id != worker.session.id {
         return worker.reply(request.id, .Cancelled)?
     }
     let call = request.tool_call
@@ -134,21 +136,49 @@ priv fn Worker.resolve(mut worker: Worker, move pending: Pending, cause: Request
     worker_publish_item(mut worker, pending.item, now)
 }
 
+// The next poll can precede the stop action. Keep the order of that action and earlier answers.
+pub fn Worker.stop_permissions(mut worker: Worker, attempt: str) {
+    if worker.input is .Some(input) && input.attempt_id == attempt { worker.permissions_stopped = true }
+}
+
+// A live prompt can end after the store confirms the decision and before the server claims its action.
+pub fn Worker.confirm_answer(mut worker: Worker, saved: raktar_messages.RequestRecord) {
+    if saved.status != .Resolved || saved.decision.is_none() { return }
+    let index = worker.pending.find_index({ pending =>
+        let row = pending.record
+        row.request_id == saved.request_id && row.thread_id == saved.thread_id &&
+            row.turn_step_id == saved.turn_step_id && row.provider_turn_id == saved.provider_turn_id
+    })
+    if index is .Some(i) { worker.pending[i].confirmed = saved.decision }
+}
+
+priv fn Worker.choose(mut worker: Worker, i: u64, decision: raktar_messages.ApprovalDecision, now: Time)
+    fails { ProviderError } {
+    let pending = worker.pending[i]
+    if pending.confirmed is .Some(saved) && saved != decision { fail .StaleAnswer }
+    let answer: raktar_provider_acp.Answer = if decision == .Approve { .Approve } else { .Decline }
+    let selection = raktar_provider_acp.select_option(pending.options, answer)
+    worker.reply(pending.peer_id, selection)?
+    let done = worker.pending.remove(i) catch { _ => fail ProviderError.StaleAnswer }
+    worker.resolve(move done, .Answered(decision), now)
+}
+
 pub fn Worker.answer(mut worker: Worker, input: raktar_messages.AnswerRequest, now: Time) fails { ProviderError } {
-    for i in 0..worker.pending.len() {
-        let pending = worker.pending[i]
-        if pending.record.request_id != input.request_id { continue }
-        let answer: raktar_provider_acp.Answer = if input.decision == .Approve { .Approve } else { .Decline }
-        let selection = raktar_provider_acp.select_option(pending.options, answer)
-        worker.reply(pending.peer_id, selection)?
-        let done = worker.pending.remove(i) catch { _ => fail ProviderError.StaleAnswer }
-        worker.resolve(move done, .Answered(input.decision), now)
-        return
+    let index = worker.pending.find_index({ row => row.record.request_id == input.request_id })
+    let .Some(i) = index else { fail .StaleAnswer }
+    worker.choose(i, input.decision, now)?
+}
+
+priv fn queue_confirmed_answers(mut worker: Worker, now: Time) fails { ProviderError } {
+    let i = 0u64
+    while i < worker.pending.len() {
+        if worker.pending[i].confirmed is .Some(decision) { worker.choose(i, decision, now)? }
+        else { i += 1 }
     }
-    fail .StaleAnswer
 }
 
 priv fn worker_cancel_requests(mut worker: Worker, cause: RequestEnd, send: bool, now: Time) fails { ProviderError } {
+    if send { queue_confirmed_answers(mut worker, now)? }
     let requests = std.mem.take(mut worker.pending)
     for pending in move requests {
         if send { worker.reply(pending.peer_id, .Cancelled)? }

@@ -20,6 +20,7 @@ pub linear struct Child {
     priv group_done: bool = false,
     priv input_closed: bool = false,
     priv stdout_closed: bool = false,
+    priv leader_only: bool = false,
     priv stderr_closed: bool = false,
     priv lines: Lines,
     priv discard: std.bytes.Bytes,
@@ -82,6 +83,12 @@ pub fn Child.pid(child: Child) -> u64 { child.id }
 
 pub fn Child.stdin_closed(child: Child) -> bool { child.input_closed }
 
+/// End the prompt stream at the first observed exit, even when a descendant keeps the pipe.
+pub fn Child.limit_output_to_leader(mut child: Child) { child.leader_only = true }
+
+/// Poll try_wait first. The leader can exit before the last member of its group.
+pub fn Child.stop_complete(child: Child) -> bool { child.exit.is_some() && child.group_done }
+
 pub fn Child.close_stdin(mut child: Child) needs { ProcessHost } fails { std.sys.IoError } {
     if child.input_closed { return }
     if std.os.target() is .Windows {
@@ -113,6 +120,8 @@ priv fn observe_exit(mut child: Child) needs { ProcessHost, std.sys.Clock } fail
     child.exit = .Some(status)
     bound_drain(mut child, Deadline.after(DRAIN_NS))
     child.run = .None
+    // Take the last bytes before closing stdin or signalling the group can make a survivor write.
+    let captured = try capture_leader_output(mut child)
     child.close_stdin()?
     if std.os.target() is .Windows {
         finish_watch(child.watch.take())?
@@ -123,6 +132,7 @@ priv fn observe_exit(mut child: Child) needs { ProcessHost, std.sys.Clock } fail
     } else {
         child.group_done = true
     }
+    captured?
 }
 
 pub fn Child.try_wait(mut child: Child) -> Option<ExitStatus>

@@ -2,11 +2,11 @@ namespace raktar_runtime
 
 priv bundle BootIO = {
     std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Clock.Live,
-    std.sys.Threads.Live, std.sys.SystemStdio, raktar_paths.NativePaths,
+    std.sys.Threads.Live, std.sys.SystemStdio, raktar_paths.NativePaths, Expiry.Exit,
 }
 
 pub bundle RuntimeHost = {
-    BootIO, std.sys.Signals.Live, Expiry.Exit, std.tasks.PoolTasks,
+    BootIO, std.sys.Signals.Live, std.tasks.PoolTasks,
 }
 
 priv fn launch_input(options: Options) -> Launch needs { Control } fails { Failure } {
@@ -34,7 +34,14 @@ priv fn serve<V: ActionCheck + std.Portable + std.Clone>(
     let result = try drive(mut driver, writer, lock)
     let cause = if result is .Ok(trigger) { trigger } else { StopCause.Failure }
     begin_stop(cause, mut stop)
-    let closed = try close_writer(move writer)
+    let stalled = (try finish_writes(mut driver, writer, stop)).is_err()
+    if stalled {
+        stop.failed = true
+        std.sys.Stdio.eprintln("The server could not finish its last store request.")
+    }
+    // A timed out commit can outlast the stop. Wake the attachment and reap the workers before joining the writer.
+    drain(mut stop)
+    let closed = try close_writer(move writer, if stalled && driver.pending { stop.report } else { .None })
     if result is .Err(error) {
         if closed.is_err() { secondary(.Store) }
         fail error
@@ -164,7 +171,7 @@ pub fn run<V: ActionCheck + std.Portable + std.Clone + std.Shareable>(options: O
     let .Ok(signals) = try std.sys.Signals.open([.Int, .Term]) else {
         fail reject(.Launch)
     }
-    let .Ok(guard) = try alarm() else {
+    let .Ok(guard) = try alarm(options.cleanup_reserve_ns) else {
         if (try close_signals(move signals)).is_err() { secondary(.Signals) }
         fail announce(.Shutdown)
     }

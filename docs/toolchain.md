@@ -688,17 +688,18 @@ For exact counts, the shard also rejects extra tests.
 | Shard | Required executions |
 | --- | --- |
 | `checks` | Exactly 192 for `raktar_checks` on each platform |
-| `workspace` | At least 2550 tests across at least 29 Linux packages |
+| `workspace` | At least 2665 tests across at least 29 Linux packages |
 | `workspace-heavy` | At least 378 tests across the five packages in `WINDOWS_HEAVY_PACKAGES` |
-| `workspace-rest` | At least 2160 tests across at least 23 other Windows packages |
+| `workspace-rest` | At least 2229 tests across at least 23 other Windows packages |
 | `provider` | Exact counts for crypto, transport, interfaces, onboarding and provider tests. Windows also requires at least nine `windows_host` tests. |
-| `server` | At least 53 tests for `raktar_server` after the server dependency check |
+| `server` | At least 150 tests for `raktar_server` on Linux and 125 on Windows after the server dependency check |
 | `ui` | At least the platform minimum for each package in `UI_PACKAGES` |
 
 The `provider` shard requires 67 crypto, 66 transport, 16 interface and 129 onboarding tests on each platform.
-Linux requires 151 provider tests and 480 approval cases. Windows requires 150 provider tests and 496 approval cases.
+Linux requires 154 provider tests and 480 approval cases. Windows requires 151 provider tests and 496 approval cases.
 The `server` shard runs `bootstrap.py --check-binary` on the server to reject shared crypto libraries.
 The Linux check also enforces the GLIBC 2.35 limit.
+The server tests use `RAKTAR_SERVER_REPORT` as a file prefix for stop times in nanoseconds.
 
 The `ui` shard runs [test-ui.ps1](../blood/test-ui.ps1) with the platform counts from the workflow.
 The script gives the staged workspace separate `BLOOD_DB`, `BLOOD_CACHE_DIR` and `BLOOD_OBJ_CACHE` folders.

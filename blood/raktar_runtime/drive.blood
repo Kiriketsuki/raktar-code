@@ -41,11 +41,11 @@ priv fn accept(mut driver: Driver, store: StoreReady)
     let current = !driver.progress.started && !driver.progress.fresh
     if (!current && !driver.progress.finished) || driver.accepting { fail .Database }
     Server.accept(store)?
+    driver.accepting = true
     let ready = raktar_launch.ControlReport.ReadinessReport {
         protocol_version: driver.protocol_version, state: READY_STATE,
     }
     if report_to_shell(driver.shell, ready)? is .Some(cause) { return .Some(cause) }
-    driver.accepting = true
     Server.phase(.Ready)
     .None
 }
@@ -97,6 +97,27 @@ priv fn dispatch(mut driver: Driver, writer: Writer) needs { Server } fails { Fa
     driver.pending = true
 }
 
+priv fn service_store(mut driver: Driver, writer: Writer, wait_ns: u64)
+    -> Option<StopCause> needs { Server, Supervisor, Control } fails { Failure } {
+    dispatch(mut driver, writer)?
+    match writer.events.recv_timeout(wait_ns) {
+        .Err(.Timeout) => .None,
+        .Err(.Closed) => .Some(.Failure),
+        .Ok(event) => handle_notice(mut driver, move event)?,
+    }
+}
+
+// A request can already be in flight when admission closes. Keep its snapshot and reply in order.
+priv fn finish_writes(mut driver: Driver, writer: Writer, stop: Stop)
+    needs { Server, Supervisor, Control, std.sys.Clock } fails { Failure } {
+    let .Some(report) = stop.report else { return }
+    if !driver.accepting || stop.failed || report.cause == .Failure { return }
+    while Server.finishing_writes() {
+        let wait_ns = std.num.min(POLL_NS, report.limits.force.remaining_ns())
+        if wait_ns == 0 || service_store(mut driver, writer, wait_ns)?.is_some() { fail .Shutdown }
+    }
+}
+
 priv fn inspect_lock(lock: raktar_host.HomeLock, mut last: Option<raktar_host.LockStatus>)
     needs { std.sys.Fs, Server } fails { Failure } {
     let .Some(event) = monitor(lock)? else {
@@ -118,13 +139,6 @@ priv fn drive(mut driver: Driver, writer: Writer, lock: raktar_host.HomeLock)
             let .Some(store) = driver.opening.take() else { fail Failure.Database }
             if accept(mut driver, store)? is .Some(cause) { return cause }
         }
-        dispatch(mut driver, writer)?
-        match writer.events.recv_timeout(POLL_NS) {
-            .Err(.Timeout) => continue,
-            .Err(.Closed) => return .Failure,
-            .Ok(event) => {
-                if handle_notice(mut driver, move event)? is .Some(cause) { return cause }
-            },
-        }
+        if service_store(mut driver, writer, POLL_NS)? is .Some(cause) { return cause }
     }
 }

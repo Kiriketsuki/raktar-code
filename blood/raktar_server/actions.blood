@@ -5,6 +5,7 @@ priv struct Attempt {
     id: str,
     folder: str,
     started: bool = false,
+    stopping: bool = false,
     ended: bool = false,
     start_error: Option<str> = .None,
 }
@@ -12,26 +13,40 @@ priv struct Attempt {
 @derive(Copy)
 priv enum Replacement { Pending, Cancelling }
 
-// A steer supersedes the old attempt. Stop can also interrupt a start that the server already dispatched.
-priv fn track_replacements(mut service: Service, events: [raktar_messages.EventEnvelope]) {
+// Workers can receive a prompt result or a stop before their next action claim.
+priv fn track_worker_events(mut service: Service, events: [raktar_messages.EventEnvelope]) {
     for event in events {
-        if event.payload is .EmergencyStopped(_) {
+        if event.payload is .RequestResolved(row) && active_agent(service, row.thread_id) is .Some(i) {
+            service.agents[i].worker.confirm_answer(row)
+        }
+        if event.payload is .EmergencyStopped(_) | .ThreadDeleted(_) {
             let _ = service.replacements.remove(event.stream)
         }
+        if event.payload is .StopRequested(stop) && service.attempts.lookup_str(event.stream) is .Some(current) &&
+            stop.run_id == .Some(current.run.clone()) {
+            current.stopping = true
+            if active_agent(service, event.stream) is .Some(i) { service.agents[i].worker.stop_permissions(current.id) }
+            service.attempts.insert(event.stream.clone(), move current)
+        }
         let .AttemptStatusChanged(old) = event.payload else { continue }
-        if !(old.status is .Superseded | .Interrupted) { continue }
+        if !(old.status is .Superseded | .Interrupted | .Cancelled) { continue }
         let .Some(current) = service.attempts.lookup_str(event.stream) else { continue }
         if current.id != old.attempt_id { continue }
         if old.status == .Superseded {
             service.replacements.insert(event.stream.clone(), .Pending)
-        } else if !current.started && !current.ended {
-            let .Some(i) = active_agent(service, event.stream) else { continue }
-            service.agents[i].worker.cancel_start(old.attempt_id)
-            // A local start failure can still await its first poll. The committed Stop takes precedence.
-            let _ = service.agents[i].worker.take_observations()
-            current.ended = true
-            service.attempts.insert(event.stream.clone(), move current)
         }
+        if current.ended { continue }
+        if active_agent(service, event.stream) is .Some(i) {
+            if current.started {
+                service.agents[i].worker.stop_permissions(old.attempt_id)
+            } else {
+                service.agents[i].worker.cancel_start(old.attempt_id)
+                let _ = service.agents[i].worker.take_observations()
+            }
+        }
+        // Delete or Emergency stop can remove a replacement while the old peer still owns its pipe.
+        current.ended = true
+        service.attempts.insert(event.stream.clone(), move current)
     }
 }
 
@@ -95,7 +110,9 @@ priv fn start_turn(mut service: Service, thread: str, turn: raktar_messages.Star
         worker_id: agent.worker.record.id.clone(), thread_id: thread.clone(), provider_id: turn.provider_id.clone(),
     }
     reserve(mut service.keys, owner, turn.attempt_id, raktar_provider.Time.now())?
-    let result = try agent.start(provider, thread, input, mut service.keys)
+    let flag = share_switch(service.wait.flag)
+    defer release_switch(move flag)
+    let result = try agent.start_interruptible(provider, thread, input, mut service.keys, { => closed_switch(flag) })
     release_unclaimed(mut service.keys, turn.attempt_id)
     if result.is_err() { fail problem(.Unavailable, "provider-not-usable") }
     service.attempts.insert(thread.clone(), Attempt {
@@ -109,7 +126,7 @@ priv fn release_agent(mut service: Service, index: u64)
     let thread = agent.worker.conversation.thread_id.clone()
     let _ = service.attempts.remove(thread)
     let _ = service.replacements.remove(thread)
-    if (try agent.dispose(mut service.keys)).is_err() { fail internal() }
+    if !retire_agent(mut service, move agent) { fail internal() }
 }
 
 priv fn direct_action(mut service: Service, job: raktar_messages.FollowUpAction)
@@ -152,10 +169,12 @@ priv fn dispatch_action(mut service: Service, thread: str)
     let .Claim(next) = decide(mut service, move claim)? else { fail internal() }
     let .Some(job) = next else { return }
     if job.owner != .Some(owner.clone()) || job.thread_id != thread { fail internal() }
+    if closed_switch(service.wait.flag) { return }
     let status = match try direct_action(mut service, job) {
         .Ok(value) => value,
         .Err(error) => raktar_engine.Resolution.Fail(error.message.clone()),
     }
+    if closed_switch(service.wait.flag) { return }
     let failed = status is .Fail(_)
     let resolution = raktar_engine.Work.Resolve(job.action_id.clone(), owner, move status, raktar_host.unix_millis())
     let response = try { work_service(mut service, move resolution)? } catch { error => fail engine_error(error) }

@@ -70,14 +70,18 @@ priv fn raw_request(port: u16, text: str) -> http.Reply
     http.parse_reply(bytes.view_of(), false)?
 }
 
-priv fn signed_call(port: u16, path: str, data: str, token: str, proof: str) -> http.Reply
-    needs { ClientHost } fails { std.sys.IoError, http.BadReply, http.BodyTooLarge } {
+priv fn signed_input(path: str, data: str, token: str, proof: str) -> str {
     let method = if data.is_empty() { "GET" } else { "POST" }
     let head = "$method $path HTTP/1.1\r\nHost: EXAMPLE.Local:80\r\nConnection: close\r\n"
     head.push("DPoP: $proof\r\n")
     if !token.is_empty() { head.push("Authorization: DPoP $token\r\n") }
     head.push("Content-Type: application/json\r\nContent-Length: ${data.len()}\r\n\r\n$data")
-    raw_request(port, head)?
+    head
+}
+
+priv fn signed_call(port: u16, path: str, data: str, token: str, proof: str) -> http.Reply
+    needs { ClientHost } fails { std.sys.IoError, http.BadReply, http.BodyTooLarge } {
+    raw_request(port, signed_input(path, data, token, proof))?
 }
 
 priv fn sign(method: str, path: str, token: Option<str> = .None) -> str

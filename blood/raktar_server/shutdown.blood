@@ -1,0 +1,63 @@
+namespace raktar_server
+
+// The answer command can commit before the backend claims its follow-up action.
+priv fn handoff_choices(records: raktar_engine.ApprovalRecords, mut worker: raktar_provider.Worker) -> bool
+    needs { std.sys.Clock, std.sys.Stdio } {
+    let ok = true
+    let index = 0u64
+    while index < worker.pending.len() {
+        let record = worker.pending[index].record.clone()
+        match try records.saved_answer(record) {
+            .Ok(.None) => {
+                index += 1
+                continue
+            },
+            .Ok(.Some(decision)) => {
+                let answer = raktar_messages.AnswerRequest { request_id: record.request_id.clone(), decision }
+                if (try worker.answer(answer, raktar_provider.Time.now())).is_ok() { continue }
+            },
+            .Err(_) => (),
+        }
+        // A failed handoff must never turn a committed answer into a cancellation.
+        std.sys.Stdio.eprintln("The server could not deliver an approval decision.")
+        ok = false
+        if (try worker.pending.remove(index)).is_err() {
+            worker.pending.clear()
+            return false
+        }
+    }
+    ok
+}
+
+priv fn handoff_group(move records: raktar_engine.ApprovalRecords, mut agents: Vec<raktar_provider.Agent>) -> bool
+    needs { std.sys.Clock, std.sys.Stdio } {
+    defer records.release()
+    let selected = true
+    for agent in mut agents {
+        if !handoff_choices(records, mut agent.worker) { selected = false }
+    }
+    selected
+}
+
+priv fn save_cancellations(mut engine: raktar_engine.Engine, mut log: Journal) -> bool
+    needs { std.sys.Random, std.sys.Clock } {
+    if !engine.has_pending_approvals() { return true }
+    let .Ok(id) = try fresh_id() else { return false }
+    (try engine.cancel_pending_approvals(id, raktar_host.unix_millis(), mut log)).is_ok()
+}
+
+priv fn finish_approvals(mut service: Service, flag: Switch) -> bool needs { std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    // A failed check can return ownership to the backend after the answer has already committed.
+    let selected = service.agents.is_empty() || handoff_group(service.engine.approval_records(), mut service.agents)
+    let state = get_switch(flag)
+    if !state.finishing_writes || state.failed { return selected }
+    let paused = service.engine.has_pending_approvals() && pause_workers(mut service)
+    let saved = save_cancellations(mut service.engine, mut service.log)
+    if paused { resume_workers(mut service) }
+    if !saved {
+        std.sys.Stdio.eprintln("The server could not save approval cancellations.")
+        fail_server_switch(flag)
+    }
+    flag.value.with_mutex { state => state.finishing_writes = false }
+    selected && saved
+}

@@ -1,0 +1,119 @@
+namespace raktar_server
+
+// The server closes this pipe before it waits for the process group.
+priv fn owns_pipe(pid: u64, pipe: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = "/proc/$pid/fd"
+    for entry in std.sys.Fs.list(folder)? {
+        let target = try { std.sys.Fs.read_link("$folder/${entry.name}")? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue,
+            error => fail error,
+        }
+        if target == pipe { return true }
+    }
+    false
+}
+
+priv fn start_group(c: ApprovalCase, server: u64, exits: bool, unplanned: bool) -> (str, u64, u64, str)
+    needs { Integration } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, raktar_crypto.StartupError,
+        raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let token = desktop(c.port)?
+    let script = std.path.join(c.home, "pair.json")
+    let marker = std.path.join(c.home, "quiet")
+    std.sys.write_text(script, approval_script())?
+    register_project(c.port, token, c.home)?
+    // Only the quiet agent and its child ignore the normal end signal.
+    let wrapper = if unplanned {
+        // The orphan keeps its process group but must not hold either agent pipe open.
+        r#"if [ -f "$1" ]; then trap '' TERM; sleep 20 </dev/null >/dev/null 2>&1 & fi; shift; exec "$@""#
+    } else { r#"if [ -f "$1" ]; then trap '' TERM; sleep 20 & fi; shift; exec "$@""# }
+    configure_peer(c.port, token, "/bin/sh", ["-c", wrapper, "peer", marker.clone(), c.peer.clone(),
+        "--script", script.clone(), "--log", c.log.clone()])?
+    std.sys.write_text(marker, "start")?
+    let close = if exits { r#"{"calls":{"session/close":{"after":[{"exit":0}]}}}"# }
+        else { r#"{"calls":{"session/close":{"after":[{"delayMs":15000}]}}}"# }
+    start_quiet(c, token, script, close)?
+    std.sys.Fs.remove(marker)?
+    let leaders = server_children(server)?
+    assert leaders.len() == 1
+    let leader = leaders[0]
+    let children = server_children(leader)?
+    assert children.len() == 1
+    let pipe = std.sys.Fs.read_link("/proc/$leader/fd/0")?
+    assert owns_pipe(server, pipe)?
+    (token, leader, children[0], pipe)
+}
+
+priv fn confirm_group(server: u64, pipe: str, leader: u64, descendant: u64, exits: bool)
+    needs { Integration } fails { std.sys.IoError } {
+    let until = raktar_host.Deadline.after(CHECK_EXIT_NS)
+    while !until.is_expired() && owns_pipe(server, pipe)? { raktar_host.sleep_ns(POLL_NS) }
+    assert !owns_pipe(server, pipe)? && raktar_host.owner_alive(descendant)?
+    assert raktar_host.owner_alive(leader)? != exits
+    std.sys.Stdio.eprintln("The close pipe is gone. The group still has a child. The leader exited=$exits.")
+}
+
+priv fn during_group_wait(exits: bool, slow_owner: bool = false, unplanned: bool = false) needs { Integration }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
+        raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload,
+        raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    let server = if slow_owner { launch_delayed(c)? } else { launch_server(c.home, c.port)? }
+    defer server.dispose()?
+    let (token, leader, descendant, pipe) = start_group(c, server.pid(), exits, unplanned)?
+    create_dialog(c.port, token)?
+    wait_for_approvals(c.port, token)?
+    let before = approval_snapshot(c.port, token)?
+    let request_id = decline_first(c, token, before.projection)?
+    let others = [pid for pid in server_children(server.pid())? if pid != leader]
+    assert others.len() == 1
+    let seen = if unplanned {
+        std.sys.Process.kill(leader, CRASH_SIGNAL)?
+        raktar_host.now_ns()
+    } else { begin_ordinary_close(c, token, true)? }
+    confirm_group(server.pid(), pipe, leader, descendant, exits)?
+    let start = raktar_host.now_ns()
+    let limits = raktar_host.Shutdown.at(start)
+    send_line(mut server, r#"{"kind":"stop_request"}"#)?
+    let reply = raktar_host.Deadline.from_start(start, CHECK_EXIT_NS)
+    while !reply.is_expired() && peer_results(c.log)?.cancelled == 0 { raktar_host.sleep_ns(POLL_NS) }
+    let early = peer_results(c.log)?
+    try { wait_stopped(mut server, c.home, limits)? } catch {
+        error => {
+            let waited = raktar_host.now_ns() - start
+            std.sys.Stdio.eprintln("The group stop failed after $waited ns.")
+            fail error
+        },
+    }
+    assert wait_for_exit(descendant, limits.end)?
+    let elapsed = raktar_host.now_ns() - start
+    assert elapsed < STOP_LIMIT_NS && !raktar_host.owner_alive(leader)? && !raktar_host.owner_alive(others[0])?
+    assert early.cancelled == 1 && early.declined == 1 && early.replies == APPROVAL_COUNT
+    let peer = peer_results(c.log)?
+    let expected = if unplanned { 1u64 } else { OVERLAP_AGENTS }
+    assert peer.replies == APPROVAL_COUNT && peer.closes == expected
+    let delay = if slow_owner { owner_delay(c.home)? } else { 0u64 }
+    check_restart(c, Choice { token, before, request_id }, true, unplanned)?
+    let name = if unplanned { "agent-exit" } else if slow_owner { "owner-group" } else if exits { "descendant" } else { "group" }
+    let overlap = start - seen
+    stop_report(name, "overlap_ns=$overlap elapsed_ns=$elapsed owner_ns=$delay exit=0 agents_gone=2 child=gone replies=${peer.replies}")?
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "05 B108 B214 a server stop shortens ordinary process grace for an agent and its child" {
+    provide { Integration } { during_group_wait(false)? }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "05 B108 B214 a server stop shortens ordinary process grace after the leader exits" {
+    provide { Integration } { during_group_wait(true)? }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "05 B12 B214 an unexpected exit leaves time for an unrelated worker and a surviving child" {
+    provide { Integration } { during_group_wait(true, false, true)? }
+}

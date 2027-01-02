@@ -145,3 +145,32 @@ test "emergency_and_delete_cancel_each_pending_approval" {
         assert_commit(opened.state, result, 6)?
     }
 }
+
+test "server shutdown cancels only pending approvals across threads and leaves runs for recovery" {
+    let answered = raise(queued_state()?, "done", 6)?
+    let resolved = command(answered.state, answer("done", .Approve), next_facts(answered, 7))?
+    let first = raise(resolved.state, "q", 8)?
+    let created = command(first.state, create_input("other", .None), facts(9))?
+    let sent = command(created.state, .SendMessage {
+        thread_id: "other", message_id: "second", text: "Other", delivery: .Automatic,
+    }, facts(10))?
+    let next = turn(.Running)
+    next.attempt_id = "attempt-10"
+    next.turn_id = "second-turn"
+    let running = turn_started(sent.state, "run-10", next, facts(11))?
+    let other = request("r", 12)
+    other.thread_id = "other"
+    other.provider_turn_id = .Some(next.turn_id.clone())
+    let second = request_raised(running.state, "run-10", other, .{ label: "Save file" }, facts(12))?
+    let input = next_facts(first, 13)
+    input.items.push(activity(second)[0].clone())
+    let closed = cancel_pending_approvals(second.state, input)?
+    assert closed.state.pending.is_empty() && closed.state.runs == second.state.runs
+    assert closed.actions.is_empty() && closed.cancellations.is_empty()
+    assert closed.events.len() == 4
+    assert closed.events[0] is .RequestCancelled(q) && q.request_id == "q" && q.resolved_at == .Some(13)
+    assert closed.events[2] is .RequestCancelled(r) && r.request_id == "r" && r.resolved_at == .Some(13)
+    for thread in closed.state.threads { assert thread.pending_request.is_none() }
+    assert cancel_pending_approvals(closed.state, facts(14))?.events.is_empty()
+    assert_projection(second.state, closed, input)?
+}

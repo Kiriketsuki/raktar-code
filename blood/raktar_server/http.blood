@@ -143,8 +143,7 @@ priv fn share_opt_signal(signal: Option<SocketSignal>) -> Option<SocketSignal> {
 }
 
 priv fn serve_peer(move peer: Peer) needs { Workers } {
-    let Peer { connection, link, previews } = move peer
-    defer previews.release()
+    let Peer { connection, link } = move peer
     defer release_link(move link)
     let remote = connection.peer.ip().text()
     let local = connection.local.ip().text()
@@ -156,6 +155,10 @@ priv fn serve_peer(move peer: Peer) needs { Workers } {
     defer { if move signal is .Some(flag) { release_signal(move flag) } }
     let shared = share_opt_signal(signal)
     let reply = route_request(link, request, server.is_tls(), remote, local, move shared)
+    if closed_switch(link.flag) {
+        request.zeroize()
+        return server.close()
+    }
     if reply.upgrade {
         let upgrade: Option<raktar_transport.WebSocket> = try server.upgrade(request, deadline(WRITE_MS))
         request.zeroize()
@@ -169,12 +172,12 @@ priv fn serve_peer(move peer: Peer) needs { Workers } {
         reply = ask_link(link, .Continue(connected))
         if !connected { return server.close() }
     }
-    if reply.poll_ms > 0 { return server.close() }
+    if reply.poll_ms > 0 || closed_switch(link.flag) { return server.close() }
     if reply.read is .Some(plan) {
-        reply = provide { LatePreviews(previews.share()) } { host_read(plan, link.variables) }
+        reply = host_read(plan, link)
     }
     defer server.close()
-    if !reply.close && !send_response(mut server, move reply) { return }
+    if !reply.close && !closed_switch(link.flag) && !send_response(mut server, move reply) { return }
 }
 
 priv fn read_socket(link: Link, mut socket: raktar_transport.WebSocket, wait_ms: u64)
@@ -187,17 +190,19 @@ priv fn read_socket(link: Link, mut socket: raktar_transport.WebSocket, wait_ms:
     if frame.opcode != http.WS_OPCODE_TEXT { return }
     let .Ok(data) = try frame.payload.to_str() else { fail .MalformedFrame }
     let reply = ask_link(link, .Frame(move data))
-    if !reply.body.is_empty() {
+    if !reply.body.is_empty() && !closed_switch(link.flag) {
         let sent: Option<()> = try socket.send_text(reply.body, deadline(WRITE_MS))
         if sent.is_none() { fail .Closed }
     }
     if reply.close { fail .Closed }
 }
 
-priv fn send_frames(mut socket: raktar_transport.WebSocket, frames: [str]) -> Option<u64>
+priv fn send_frames(flag: Switch, mut socket: raktar_transport.WebSocket, frames: [str]) -> Option<u64>
     needs { std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock } {
     let total = 0u64
     for frame in frames {
+        // A reader can make progress within each frame deadline while delaying the entire batch.
+        if closed_switch(flag) { return .None }
         let sent: Option<()> = try socket.send_text(frame, deadline(WRITE_MS))
         if sent.is_none() { return .None }
         total += frame.len()
@@ -216,10 +221,11 @@ priv fn serve_socket(link: Link, move socket: raktar_transport.WebSocket, signal
         if ready {
             let reply = ask_link(link, .Take)
             if reply.close { break }
-            let .Some(bytes) = send_frames(mut socket, reply.frames) else { return }
+            let .Some(bytes) = send_frames(link.flag, mut socket, reply.frames) else { return }
             sent_since_read += bytes
             more = reply.more
         }
+        if closed_switch(link.flag) { return }
         let busy = more || (signal is .Some(flag) && signal_pending(flag))
         let due = sent_since_read >= INBOUND_CHECK_BYTES || std.sys.Clock.now() >= next_read
         if busy && !due { continue }

@@ -76,11 +76,17 @@ priv fn roots(view_: raktar_queries.Projections) -> Vec<str> {
     paths
 }
 
+priv fn recorded_command(mut service: Service, id: str) -> bool fails { raktar_wire.ErrorPayload } {
+    let paused = pause_workers(mut service)
+    defer { if paused { resume_workers(mut service) } }
+    try { service.engine.record(id)?.is_some() } catch { error => fail engine_error(error) }
+}
+
 priv fn project_path(mut service: Service, cmd: raktar_messages.Command)
     -> Option<str> needs { Workers } fails { raktar_wire.ErrorPayload } {
     let .CreateProject { title, workspace_root, create_folder, .. } = cmd.body else { return .None }
-    let prior = try { service.engine.record(cmd.command_id)? } catch { error => fail engine_error(error) }
-    if prior.is_some() { return .None }
+    if recorded_command(mut service, cmd.command_id)? { return .None }
+    if closed_switch(service.wait.flag) { fail engine_error(.WorkerUnavailable) }
     let request = raktar_files.ProjectRequest {
         title: title.clone(), workspace_root: workspace_root.clone(), create_folder,
     }
@@ -121,8 +127,7 @@ priv fn perform_command(mut service: Service, caller: raktar_sessions.Principal,
     -> Reply needs { Workers } fails { raktar_wire.ErrorPayload } {
     let cmd = checked_input(caller.scopes, input)?
     if cmd.body is .RequestProviderCheck(target) {
-        let prior = try { service.engine.record(cmd.command_id)? } catch { error => fail engine_error(error) }
-        if prior.is_none() { return start_check(mut service, caller, input.name, cmd, target)? }
+        if !recorded_command(mut service, cmd.command_id)? { return start_check(mut service, caller, input.name, cmd, target)? }
     }
     commit_input(mut service, caller, input.name, cmd)?
 }
@@ -132,7 +137,7 @@ priv fn commit_input(mut service: Service, caller: raktar_sessions.Principal, na
     let path = project_path(mut service, cmd)?
     let request = Decision.User(caller.access_session_id.clone(), cmd.clone(), move path)
     let .Command(outcome) = decide(mut service, move request)? else { fail internal() }
-    if !outcome.repeated {
+    if !outcome.repeated && !closed_switch(service.wait.flag) {
         if cmd.body is .ResetServerSettings { std.sys.Stdio.eprintln("The server reset the saved settings.") }
         if cmd.body is .SaveProviderConfig(_) | .ResetServerSettings { configure(mut service)? }
         settings_changed(mut service, cmd.body)?

@@ -124,12 +124,22 @@ priv fn Onboarding.drive(mut monitor: Onboarding, move child: raktar_host.Child)
         monitor.install(move child)?
         return .None
     }
-    let status = close_peer(move child)?
+    let status = try close_peer(mut child)
+    if status is .Err(error) {
+        cancel_peer(move child)?
+        fail error.clone()
+    }
+    // Release the monitor between polls so Stop can shorten the grace for a surviving child.
+    if !child.stop_complete() {
+        monitor.install(move child)?
+        return .None
+    }
+    child.dispose()?
     let outcome = monitor.exchange.probe.outcome.take() ?? Outcome.Attention
     let result = monitor.complete(outcome)
     if outcome is .Ready { .. } {
         monitor.state.capabilities = .Some(monitor.exchange.probe.capabilities)
-    } else if status is .Some(exit) && (monitor.exchange.lost_peer || !(exit is .Code(0))) {
+    } else if status is .Ok(.Some(exit)) && (monitor.exchange.lost_peer || !(exit is .Code(0))) {
         result.log = .Some(exit_line(monitor.state.settings.id, monitor.exchange.failed_at, exit))
     }
     .Some(result)

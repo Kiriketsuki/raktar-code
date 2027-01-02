@@ -47,6 +47,7 @@ pub struct Worker {
     priv deadline: Option<u64> = .None,
     priv close_idle_until: u64 = 0,
     priv stop_at: Option<u64> = .None,
+    priv permissions_stopped: bool = false,
     priv connected: bool = false,
     priv opened: bool = false,
     priv attempted: bool = false,
@@ -124,6 +125,7 @@ priv fn Worker.reset_attempt(mut worker: Worker, provider: Provider, input: rakt
     worker.plans = Map.new()
     worker.text = .None
     worker.stop_at = .None
+    worker.permissions_stopped = false
     worker.stop_timeout = false
     worker.fallback = false
     // A rejected input creates a turn record without opening the worker.

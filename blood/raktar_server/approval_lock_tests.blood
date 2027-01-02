@@ -1,0 +1,142 @@
+namespace raktar_server
+
+priv const CHECK_EXIT_NS: u64 = 1_000_000_000
+priv const PARENT_WAIT_NS: u64 = 6_000_000_000
+priv const EXIT_MARGIN_NS: u64 = 100_000_000
+priv const LOCKED_CALL_MS: u64 = 100
+
+@derive(Copy, Eq)
+priv enum LockedWrite { Final, Rename, Answer }
+
+// Linux reports a child under the thread that started it. Connection threads can exit during the scan.
+priv fn server_children(pid: u64) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let tasks = "/proc/$pid/task"
+    let children: Vec<u64> = []
+    for task in std.sys.Fs.list(tasks)? {
+        let path = "$tasks/${task.name}/children"
+        let text = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue,
+            error => fail error,
+        }
+        for name in std.text.split(text.trim(), " ") {
+            if !name.is_empty() { children.push(std.num.parse_u64(name)?) }
+        }
+    }
+    children
+}
+
+priv fn wait_for_exit(pid: u64, end: raktar_host.Deadline) -> bool
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    while !end.is_expired() {
+        if !raktar_host.owner_alive(pid)? { return true }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    !raktar_host.owner_alive(pid)?
+}
+
+priv fn saw_store_failure(mut child: raktar_host.Child) -> bool
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let _ = child.drain_stderr()?
+    for line in child.take_stderr() {
+        if line.bytes.to_str()?.contains("could not finish its last store request") { return true }
+    }
+    false
+}
+
+priv fn locked_command(kind: LockedWrite, before: ApprovalView) -> str
+    fails { raktar_messages.CodecError, raktar_wire.ErrorPayload } {
+    if kind == .Rename {
+        let payload = client_command("locked", .RenameThread { thread_id: "thread", title: "Blocked" })?
+        return body("rename-thread", payload, "locked")?
+    }
+    let .Some(index) = before.requests.find_index({ r => r.request_id.ends_with(":request:1") }) else { fail invalid() }
+    let payload = client_command("locked", .AnswerRequest {
+        thread_id: "thread", request_id: before.requests[index].request_id.clone(), decision: .Approve,
+    })?
+    body("answer-approval-request", payload, "locked")?
+}
+
+priv fn block_write(c: ApprovalCase, token: str, kind: LockedWrite, before: ApprovalView)
+    needs { ClientHost } fails { raktar_messages.CodecError, raktar_wire.ErrorPayload } {
+    if kind == .Final { return }
+    let call = raktar_transport.ClientRequest {
+        url: "http://127.0.0.1:${c.port}/v1/commands", method: .Post, body: locked_command(kind, before)?,
+        timeout_ms: LOCKED_CALL_MS, headers: [("Authorization", "Bearer $token")],
+    }
+    assert (try raktar_transport.request(call)) is .Err(.Timeout)
+}
+
+priv fn hold_until_exit(kind: LockedWrite) needs { Integration }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
+        raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    let child = launch_server(c.home, c.port)?
+    defer child.dispose()?
+    let (token, before) = open_pair(c, kind == .Rename)?
+    let active = server_children(child.pid())?
+    assert active.len() == 1 && raktar_host.owner_alive(active[0])?
+    start_slow_check(c, token)?
+    let probes = [pid for pid in server_children(child.pid())? if pid != active[0]]
+    assert probes.len() == 1 && raktar_host.owner_alive(probes[0])?
+    let files = raktar_runtime.state_home(c.home)?
+    let fd = std.sys.Fs.open(files.shm, .ReadWriteNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.lock(fd, .RangeExclusive { start: WAL_WRITE_SLOT, len: 1 })?
+    block_write(c, token, kind, before.projection)?
+    let start = raktar_host.now_ns()
+    let limits = raktar_host.Shutdown.at(start)
+    send_line(mut child, r#"{"kind":"stop_request"}"#)?
+    let checked = wait_for_exit(probes[0], raktar_host.Deadline.from_start(start, CHECK_EXIT_NS))?
+    let stopped = wait_for_exit(active[0], .{ end_ns: limits.end.end_ns - EXIT_MARGIN_NS })?
+    // Allow time to report a late exit. The assertion still enforces the server limit.
+    let status = child.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
+    let elapsed = raktar_host.now_ns() - start
+    let reported = saw_store_failure(mut child)?
+    std.sys.Fs.lock(fd, .RangeUnlock { start: WAL_WRITE_SLOT, len: 1 })?
+    assert checked && stopped
+    assert status is .Code(1) && reported
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, token)?
+    check_locked_result(kind, before.projection, after.projection, peer_results(c.log)?)
+    if kind != .Rename { check_approval_replay(next, token, before.cursor, after.projection)? }
+    stop_child(mut restarted, c.home)?
+    let name = match kind { .Rename => "rename", .Answer => "answer", .Final => "final" }
+    stop_report("locked-$name", "elapsed_ns=$elapsed exit=1 check=gone agent=gone")?
+    std.sys.Stdio.eprintln("The blocked $name stop took $elapsed ns.")
+    assert elapsed < STOP_LIMIT_NS
+}
+
+priv fn check_locked_result(kind: LockedWrite, before: ApprovalView, after: ApprovalView, peer: PeerResults)
+    needs { std.sys.Stdio } {
+    check_recovered_work(before, after)
+    if kind == .Rename {
+        assert after.requests.is_empty() && after.thread.title == before.thread.title
+        assert peer.closed && peer.replies == 0
+        return
+    }
+    check_approval_rows(before, after, .Expired)
+    if kind == .Answer { assert peer.first_replies == 0 }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "03 E6 and 05 B214 B215 a blocked writer reports failure after stopping the check and agent" {
+    provide { Integration } { hold_until_exit(.Final)? }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "05 B214 a busy agent without a card closes while a rename holds the writer" {
+    provide { Integration } { hold_until_exit(.Rename)? }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "05 B38 and B214 a blocked answer stops the agent without sending an unconfirmed decision" {
+    provide { Integration } { hold_until_exit(.Answer)? }
+}

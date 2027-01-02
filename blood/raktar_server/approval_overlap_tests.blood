@@ -1,0 +1,186 @@
+namespace raktar_server
+
+priv const STOP_LIMIT_NS: u64 = 5_000_000_000
+priv const OVERLAP_AGENTS: u64 = 2
+priv const HOLD_CLOSE_NS: u64 = 150_000_000
+
+// Blood captures output on success. Separate files keep concurrent test reports independent.
+priv fn stop_report(name: str, data: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if std.sys.Env.var_non_empty("RAKTAR_SERVER_REPORT") is .Some(prefix) {
+        std.sys.write_text("$prefix-$name.txt", "$name $data\n")?
+    }
+}
+
+// A peer with a prompt in progress rejects session/close. A completed turn can leave that call unanswered.
+priv fn start_quiet(c: ApprovalCase, token: str, script: str,
+    close: str = r#"{"calls":{"session/close":{"silent":true}}}"#)
+    needs { ClientHost, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_messages.CodecError,
+        http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    std.sys.write_text(script, close)?
+    let quiet = """
+        {"thread_id":"quiet","project_id":"p","title":"Quiet","provider_id":"local",
+         "model":"small","permission_mode":"ask_first","work_style":"normal_work"}
+        """
+    let _ = command(c.port, token, "create-thread", quiet, "create-quiet")?
+    let socket = open_socket(c.port, pass_for(c.port, token)?)?
+    defer socket.abort()
+    subscribe(mut socket, "thread", "quiet", r#"{"thread_id":"quiet","wait_for_marker":true}"#)?
+    let _ = receive(mut socket, .Snapshot, "thread", "quiet")?
+    let _ = receive(mut socket, .Marker, "thread", "quiet")?
+    let send = r#"{"thread_id":"quiet","message_id":"quiet-message","text":"Hello","delivery":"automatic"}"#
+    let _ = command(c.port, token, "send-message", send, "send-quiet")?
+    loop {
+        let data = receive(mut socket, .Update, "thread", "quiet")?
+        let update = std.json.decode<TurnUpdate>(data)?
+        let event = raktar_messages.decode_event(update.event)?
+        if event.payload is .RunStatusChanged(run) {
+            assert run.status != .Failed && run.status != .Cancelled
+            if run.status == .Completed { break }
+        }
+    }
+    std.sys.write_text(script, approval_script())?
+}
+
+priv fn decline_first(c: ApprovalCase, token: str, before: ApprovalView) -> str needs { ClientHost, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, raktar_messages.CodecError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let .Some(i) = before.requests.find_index({ row => row.request_id.ends_with(":request:1") }) else { fail invalid() }
+    let id = before.requests[i].request_id.clone()
+    let answer = client_command("decline", .AnswerRequest { thread_id: "thread", request_id: id.clone(), decision: .Decline })?
+    let _ = command(c.port, token, "answer-approval-request", answer, "decline")?
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !limit.is_expired() && peer_results(c.log)?.replies == 0 { raktar_host.sleep_ns(POLL_NS) }
+    assert peer_results(c.log)?.declined == 1
+    id
+}
+
+priv fn begin_ordinary_close(c: ApprovalCase, token: str, retire: bool) -> u64
+    needs { ClientHost, std.sys.Fs } fails { std.sys.IoError, std.Malformed, raktar_messages.CodecError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    assert !peer_results(c.log)?.closed
+    if retire {
+        let request = client_command("retire", .RetireThread { thread_id: "quiet" })?
+        let _ = command(c.port, token, "retire-thread", request, "retire")?
+    } else {
+        let config = raktar_messages.ProviderConfigInput {
+            provider_id: LOCAL, executable: c.peer.clone(), arguments: ["--scenario", "basic"],
+        }
+        let _ = command(c.port, token, "local-agent-settings-update", std.json.encode(config), "change")?
+    }
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !limit.is_expired() && !peer_results(c.log)?.closed { raktar_host.sleep_ns(POLL_NS) }
+    let seen = raktar_host.now_ns()
+    raktar_host.sleep_ns(HOLD_CLOSE_NS)
+    let peer = peer_results(c.log)?
+    assert peer.closes == 1 && peer.cancelled == 0 && peer.first_cancelled == 0
+    seen
+}
+
+priv fn signal_with_lock(mut child: raktar_host.Child, c: ApprovalCase, pids: [u64]) -> u64
+    needs { Integration } fails { raktar_runtime.Failure, std.sys.IoError, std.os.Errno, std.Malformed } {
+    let files = raktar_runtime.state_home(c.home)?
+    let fd = std.sys.Fs.open(files.shm, .ReadWriteNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.lock(fd, .RangeExclusive { start: WAL_WRITE_SLOT, len: 1 })?
+    let start = raktar_host.now_ns()
+    std.sys.Process.kill(child.pid(), std.sys.Signal.Term.number())?
+    raktar_host.sleep_ns(STORE_DELAY_NS)
+    if child.try_wait()? is .Some(status) {
+        match status {
+            .Code(code) => std.sys.Stdio.eprintln("The server exited with code $code while the writer lock was held."),
+            .Signal(number) => std.sys.Stdio.eprintln("Signal $number ended the server while the writer lock was held."),
+        }
+        assert false
+    }
+    let peer = peer_results(c.log)?
+    assert peer.replies == APPROVAL_COUNT && peer.first_cancelled == 1 && peer.cancelled == 1
+    for pid in pids { assert !raktar_host.owner_alive(pid)? }
+    std.sys.Fs.lock(fd, .RangeUnlock { start: WAL_WRITE_SLOT, len: 1 })?
+    start
+}
+
+priv fn check_restart(c: ApprovalCase, choice: Choice, declined: bool, unplanned: bool = false)
+    needs { Integration } fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
+        raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload,
+        raktar_transport.ClientError } {
+    let next = test_port()?
+    let restarted = launch_server(c.home, next, false)?
+    defer restarted.dispose()?
+    let after = approval_snapshot(next, choice.token)?
+    if declined {
+        check_choice(choice, after.projection, .Decline)
+    } else {
+        check_approval_rows(choice.before.projection, after.projection, .Cancelled)
+        check_recovered_work(choice.before.projection, after.projection)
+    }
+    let answer: Option<str> = if declined { .Some("decline") } else { .None }
+    check_approval_replay(next, choice.token, choice.before.cursor, after.projection, answer)?
+    let quiet = approval_snapshot(next, choice.token, "quiet")?
+    assert quiet.projection.thread.retired == (declined && !unplanned) && quiet.projection.runs.len() == 1
+    assert quiet.projection.runs[0].status == .Completed
+    stop_child(mut restarted, c.home)?
+}
+
+@derive(Copy, Eq)
+priv enum Overlap { Settings, Retire, Signal, SlowRetire }
+
+priv fn overlap_close(mode: Overlap) needs { Integration }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.os.Errno, std.json.Bad,
+        raktar_host.HostError, raktar_crypto.StartupError, raktar_runtime.Failure, raktar_transport.ListenError,
+        raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let c = approval_case(dir.path())?
+    isolate_peer(mut c)?
+    let child = if mode == .SlowRetire { launch_delayed(c)? } else { launch_server(c.home, c.port)? }
+    defer child.dispose()?
+    let retire = mode is .Retire | .SlowRetire
+    let (token, before) = open_pair(c, false, true)?
+    let request_id = if retire { decline_first(c, token, before.projection)? } else { "" }
+    let pids = if std.os.target() is .Windows { windows_peers(c)? } else { server_children(child.pid())? }
+    assert pids.len() == OVERLAP_AGENTS && pids[0] != pids[1]
+    let seen = begin_ordinary_close(c, token, retire)?
+    for pid in pids { assert raktar_host.owner_alive(pid)? }
+    std.sys.Stdio.eprintln("The peer received one close call. Both agents are still alive.")
+    let start = if mode == .Signal {
+        signal_with_lock(mut child, c, pids)?
+    } else {
+        let sent = raktar_host.now_ns()
+        send_line(mut child, r#"{"kind":"stop_request"}"#)?
+        sent
+    }
+    try { wait_stopped(mut child, c.home, raktar_host.Shutdown.at(start))? } catch {
+        error => {
+            let waited = raktar_host.now_ns() - start
+            std.sys.Stdio.eprintln("The wait for server exit failed after $waited ns.")
+            fail error
+        },
+    }
+    let elapsed = raktar_host.now_ns() - start
+    let overlap = start - seen
+    for pid in pids { assert !raktar_host.owner_alive(pid)? }
+    assert elapsed < STOP_LIMIT_NS && overlap >= HOLD_CLOSE_NS
+    let peer = peer_results(c.log)?
+    assert peer.replies == APPROVAL_COUNT && peer.first_replies == 1 && peer.cancelled == 1
+    if retire { assert peer.declined == 1 } else { assert peer.first_cancelled == 1 }
+    assert peer.closes == OVERLAP_AGENTS
+    check_restart(c, Choice { token, before, request_id }, retire)?
+    if mode == .SlowRetire { assert elapsed >= STORE_DELAY_NS }
+    let name = match mode { .Signal => "signal-wal", .Retire => "retire", .SlowRetire => "slow-retire", .Settings => "settings" }
+    stop_report(name, "overlap_ns=$overlap elapsed_ns=$elapsed exit=0 agents_gone=${pids.len()} replies=${peer.replies}")?
+}
+
+@timeout(secs: 120)
+test "05 B103 B214 a stop during a silent settings close cancels approvals on another agent" {
+    provide { Integration } { overlap_close(.Settings)? }
+}
+
+@timeout(secs: 120)
+test "05 B103 B214 a stop during a silent thread close keeps the decline and cancels the other request" {
+    provide { Integration } { overlap_close(.Retire)? }
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "05 B214 a signal during a settings close stops both agents while the final write waits" {
+    provide { Integration } { overlap_close(.Signal)? }
+}

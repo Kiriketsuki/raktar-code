@@ -8,16 +8,25 @@ priv const HARBOR_DARK: u32 = 0x514132
 
 priv fn project_bar() -> ui.Id { root().child("body").child("layout").child("work").child("bar") }
 
-priv fn bar_frame(scene: ui.Scene<Message>, app: Example) -> ui.engine.FrameBuffers {
-    let frame = ui.engine.FrameBuffers.empty()
-    frame.ensure_for(scene.slab.v.decl, scene.slab.shown)
-    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, app.palette.theme(), mut frame)
-    frame
+priv fn tile_signs_id(scene: ui.Scene<Message>, tile: ui.Id, signs: str) -> ui.Id {
+    let decl = scene.slab.v.decl
+    let first = (decl.find(tile) ?? ui.NO_NODE).to_u64()
+    assert first < decl.len()
+    let letters = ui.Id.none()
+    for i in first..decl.end[first].to_u64() {
+        assert scene.a11y.speak(decl.id[i]).is_empty()
+        if !has_text(scene, decl.id[i], signs) { continue }
+        assert letters.is_none()
+        letters = decl.id[i]
+    }
+    assert !letters.is_none()
+    letters
 }
 
 priv fn bar_text(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, key: str, text: str) -> ui.Rect {
-    let id = project_bar().child(key)
-    let box = bounds(scene, id)
+    let field = project_bar().child(key)
+    let box = bounds(scene, field)
+    let id = if key == "tile" { tile_signs_id(scene, field, text) } else { field }
     assert fits_status(bounds(scene, project_bar()), box) && has_text(scene, id, text)
     let decl = scene.slab.v.decl
     let i = (decl.find(id) ?? ui.NO_NODE).to_u64()
@@ -28,6 +37,7 @@ priv fn bar_text(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, key: s
         let at = status_rect(run.rect).offset(shift[0], shift[1])
         let clip = status_clip(frame, run)
         assert run.rgba[3] > 0 && fits_status(box, at)
+        assert fits_status(bounds(scene, id), at)
         assert ui.engine.is_no_clip(clip) || fits_status(clip, at)
         assert scene.slab.laid.line[i] > 0.0 && scene.slab.laid.line[i] <= at.w + STATUS_EPSILON
         return box
@@ -102,12 +112,12 @@ priv fn draft_and_thread_tiles() -> (TileSample, TileSample) fails { std.json.Ba
     app.source.drafts = [draft("fresh", "")]
     app.source.history = app.source.history.push(.Draft("fresh"))
     refresh(mut scene, mut app)
-    let draft_frame = bar_frame(scene, app)
+    let draft_frame = bar_frame(scene, app.palette)
     let _ = bar_text(scene, draft_frame, "title", "New thread")
     let first = project_sample(scene, draft_frame, "project", "PT")
     app.source.history = app.source.history.push(key_at().route())
     refresh(mut scene, mut app)
-    let thread_frame = bar_frame(scene, app)
+    let thread_frame = bar_frame(scene, app.palette)
     let _ = bar_text(scene, thread_frame, "title", "Repair gate")
     (first, project_sample(scene, thread_frame, "project", "PT"))
 }
@@ -142,13 +152,13 @@ priv fn remove_open_project() -> TileSample fails { std.json.Bad } {
     let app = Example {}
     app.source.catalogs = [catalog()?]
     refresh(mut scene, mut app)
-    expect_no_tile(scene, bar_frame(scene, app))
+    expect_no_tile(scene, bar_frame(scene, app.palette))
     app.source.history = app.source.history.push(key_at().route())
     refresh(mut scene, mut app)
-    let before = project_sample(scene, bar_frame(scene, app), "Harbor", "HR")
+    let before = project_sample(scene, bar_frame(scene, app.palette), "Harbor", "HR")
     app.source.catalogs[0].projects.clear()
     refresh(mut scene, mut app)
-    let frame = bar_frame(scene, app)
+    let frame = bar_frame(scene, app.palette)
     let _ = bar_text(scene, frame, "title", "Repair gate")
     expect_no_tile(scene, frame)
     before
@@ -171,7 +181,7 @@ priv fn start_sidebar(palette: raktar_ui_base.Palette, title: str, signs: str) -
     app.source.catalogs[0].projects[0].title = title.clone()
     app.source.history = app.source.history.push(key_at().route())
     refresh(mut scene, mut app)
-    project_sample(scene, bar_frame(scene, app), title, signs)
+    project_sample(scene, bar_frame(scene, app.palette), title, signs)
 }
 
 priv fn check_restart(colour: fn(TileSample) -> [u16; 3]) fails { std.json.Bad } {

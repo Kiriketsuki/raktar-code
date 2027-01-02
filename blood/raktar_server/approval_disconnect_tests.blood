@@ -1,0 +1,196 @@
+namespace raktar_server
+
+priv const APPROVAL_PEER: str = "RAKTAR_TEST_APPROVAL_PEER"
+priv const PEER_STDIN: i32 = 0
+priv const PEER_STDOUT: i32 = 1
+priv const PEER_REQUESTS: u64 = 3
+
+@derive(Copy, Eq)
+priv enum PeerEnd { Output, Input, BadText, Exit, LargeLine, Complete }
+
+priv fn peer_call(mut input: raktar_host.ControlInput, method: str) -> str
+    needs { ServerHost } fails { std.sys.IoError, raktar_host.HostError, std.json.Bad, std.NotFound, raktar_wire.ErrorPayload }
+{
+    let .Message(text) = input.read_within(START_NS)? else { fail invalid() }
+    let call = std.json.Value.parse(text)?
+    assert call.get("method")?.as_str() == .Some(method.clone())
+    call.get("id")?.encode()
+}
+
+priv fn peer_prompt(mut input: raktar_host.ControlInput) -> str
+    needs { ServerHost } fails { std.sys.IoError, raktar_host.HostError, std.json.Bad, std.NotFound, raktar_wire.ErrorPayload }
+{
+    let init = peer_call(mut input, "initialize")?
+    let hello = r#"{"protocolVersion":1,"agentCapabilities":{}}"#
+    raktar_host.write_control("{\"jsonrpc\":\"2.0\",\"id\":$init,\"result\":$hello}")?
+    let new_id = peer_call(mut input, "session/new")?
+    let models = r#"{"currentModelId":"small","availableModels":[{"modelId":"small","name":"Small"}]}"#
+    let session = "{\"sessionId\":\"s\",\"models\":$models}"
+    raktar_host.write_control("{\"jsonrpc\":\"2.0\",\"id\":$new_id,\"result\":$session}")?
+    peer_call(mut input, "session/prompt")?
+}
+
+// Only the child closes a pipe. The parent answers the first approval after all three rows reach the store.
+priv fn approval_peer(end: PeerEnd) needs { ServerHost }
+    fails { std.sys.IoError, raktar_host.HostError, std.json.Bad, std.NotFound, raktar_wire.ErrorPayload }
+{
+    let input = raktar_host.ControlInput.new()
+    let prompt_id = peer_prompt(mut input)?
+    if end == .Input { std.sys.Fs.close(std.os.from_raw(PEER_STDIN))? }
+    for name in ["held", "second", "third"] {
+        let tool = "{\"toolCallId\":\"$name\",\"kind\":\"execute\",\"rawInput\":{\"command\":\"echo $name\"}}"
+        let params = "{\"sessionId\":\"s\",\"options\":$ALLOW_ONCE,\"toolCall\":$tool}"
+        let call = "{\"jsonrpc\":\"2.0\",\"id\":\"$name\",\"method\":\"session/request_permission\",\"params\":$params}"
+        raktar_host.write_control(call)?
+    }
+    if end == .Input { return raktar_host.sleep_ns(START_NS) }
+    let .Message(text) = input.read_within(START_NS)? else { fail invalid() }
+    let answer = std.json.Value.parse(text)?
+    assert answer.get("id")?.as_str() == .Some("held")
+    assert answer.get("result")?.get("outcome")?.get("optionId")?.as_str() == .Some("yes")
+    if end == .Exit { std.sys.Process.exit(7) }
+    if end == .Complete {
+        let result = r#"{"stopReason":"end_turn"}"#
+        raktar_host.write_control("{\"jsonrpc\":\"2.0\",\"id\":$prompt_id,\"result\":$result}")?
+    }
+    if end == .BadText {
+        std.sys.Stdio.write_out_no_sigpipe([0xffu8, 10u8])?
+    } else if end == .LargeLine {
+        std.sys.Stdio.write_out("x".repeat(APPROVAL_LINE + 1))?
+    } else {
+        std.sys.Fs.close(std.os.from_raw(PEER_STDOUT))?
+    }
+    raktar_host.sleep_ns(START_NS)
+}
+
+priv fn check_peer_events(mut service: Service, view_: raktar_queries.ThreadSnapshot)
+    fails { raktar_engine.EngineError, std.json.Bad }
+{
+    let page = service.engine.events(raktar_engine.event_range())?
+    let turns: Vec<raktar_messages.TurnStatus> = []
+    let ended: Vec<str> = []
+    for event in page.events {
+        if event.event_type == "turn_changed" {
+            let turn = std.json.decode<raktar_messages.TurnState>(event.payload)?
+            assert turn.attempt_id == view_.attempts[0].attempt_id
+            turns.push(turn.status)
+        }
+        if !(event.event_type is "request_resolved" | "request_cancelled" | "request_expired") { continue }
+        let request = std.json.decode<raktar_messages.RequestRecord>(event.payload)?
+        assert view_.requests.contains(request) && !ended.contains(request.request_id)
+        assert (event.event_type == "request_expired") == (request.status == .Expired)
+        assert (event.event_type == "request_resolved") == (request.status == .Resolved)
+        assert turns.len() == 1
+        ended.push(request.request_id.clone())
+    }
+    assert ended.len() == PEER_REQUESTS
+    let final_status: raktar_messages.TurnStatus = if view_.runs[0].status == .Completed { .Completed } else { .Failed }
+    assert turns == [raktar_messages.TurnStatus.Running, final_status]
+}
+
+priv fn check_peer_result(before: raktar_queries.ThreadSnapshot, after: raktar_queries.ThreadSnapshot,
+    answered: str, end: PeerEnd) needs { std.sys.Stdio } fails { raktar_wire.ErrorPayload }
+{
+    assert after.thread.pending_request.is_none() && after.requests.len() == PEER_REQUESTS
+    assert after.runs.len() == 1 && after.attempts.len() == 1
+    let errors = [item.clone() for item in after.items if item.item_type == .Error]
+    if end == .Complete {
+        assert after.runs[0].status == .Completed && after.attempts[0].status == .Completed && errors.is_empty()
+    } else {
+        assert after.runs[0].status == .Failed && after.attempts[0].status == .Failed
+        assert errors.len() == 1 && errors[0].body.error_code == .Some("transport")
+        let .Some(detail) = errors[0].body.text else { fail invalid() }
+        if end == .Exit { assert detail.contains("Exit code 7.") }
+        else if end == .LargeLine { assert detail.contains("16 MiB") }
+        else { assert detail.contains("The agent connection failed.") }
+    }
+    let expires = end is .Output | .Input | .BadText
+    for original in before.requests {
+        let id = original.request_id
+        let .Some(old) = before.items.find({ item => item.body.request_id == .Some(id.clone()) }) else { fail invalid() }
+        let .Some(request) = after.requests.find({ r => r.request_id == id }) else { fail invalid() }
+        let .Some(row) = after.items.find({ item => item.item_id == old.item_id }) else { fail invalid() }
+        assert old.status == .Waiting && row.body == old.body && row.ordinal == old.ordinal
+        assert row.run_id == old.run_id && row.attempt_id == old.attempt_id && request.resolved_at.is_some()
+        if id == answered {
+            assert request.status == .Resolved && request.decision == .Some(.Approve) && row.status == .Completed
+        } else {
+            std.sys.Stdio.eprintln("Pending approval ${std.Name.name(request.status)}, row ${std.Name.name(row.status)}.")
+            assert request.decision.is_none()
+            if expires { assert request.status == .Expired && row.status == .Failed }
+            else { assert request.status == .Cancelled && row.status == .Cancelled }
+        }
+    }
+}
+
+priv fn exercise_peer_end(end: PeerEnd) needs { ServerHost, std.r#test.Asserts }
+    fails { std.sys.IoError, raktar_host.HostError, std.json.Bad, std.NotFound, raktar_wire.ErrorPayload,
+        raktar_runtime.Failure, raktar_engine.EngineError, raktar_queries.QueryError, raktar_provider.ProviderError }
+{
+    if std.sys.Env.var(APPROVAL_PEER) == .Some("yes") { return approval_peer(end)? }
+    let .Some(selector) = std.sys.Env.arg(0) else { fail invalid() }
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let (before, after, answered) = {
+        let service = test_service(dir.path())?
+        defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+        queue_start(mut service, dir.path(), .{
+            provider_id: LOCAL, executable: std.sys.Process.self_path()?, arguments: [selector],
+            variables: [.{ name: APPROVAL_PEER, sensitive: false, value: .Some("yes") }],
+        })?
+        let first = reach_wait(mut service, PEER_REQUESTS)?
+        check_open_wait(mut service, first, PEER_REQUESTS)?
+        let opened = wait_snapshot(mut service)?
+        assert !opened.requests.any({ r => r.status != .Pending })
+        end_wait(mut service, .Answer)?
+        let closed = ended_wait(mut service)?
+        let limit = raktar_host.Deadline.after(START_NS)
+        while end == .Complete && !service.agents.is_empty() {
+            if limit.is_expired() { fail invalid() }
+            poll_workers(mut service)
+            raktar_host.sleep_ns(POLL_NS)
+        }
+        check_peer_events(mut service, closed)?
+        (opened, closed, first.request_id.clone())
+    }
+    let restarted = test_service(dir.path())?
+    defer { assert stop_service(move restarted, raktar_host.Shutdown.start()) }
+    let saved = wait_snapshot(mut restarted)?
+    assert saved.requests.len() == after.requests.len() && saved.items == after.items
+    for request in after.requests { assert saved.requests.contains(request) }
+    assert after.thread.pending_request.is_none()
+    assert saved.runs == after.runs && saved.attempts == after.attempts
+    assert raktar_queries.read_thread_history(projections(mut restarted)?, "t0", .None)?.items == saved.items
+    check_peer_events(mut restarted, saved)?
+    check_peer_result(before, saved, answered, end)?
+}
+
+@timeout(secs: 90)
+test "server spec05_b41 a live peer closes output after one answer and two pending approvals expire" {
+    provide { ServerHost } { exercise_peer_end(.Output)? }
+}
+
+@timeout(secs: 90)
+test "server spec05_b41 a failed write expires only the unanswered approvals" {
+    provide { ServerHost } { exercise_peer_end(.Input)? }
+}
+
+@timeout(secs: 90)
+test "server spec05_b41 a failed read expires only the unanswered approvals" {
+    provide { ServerHost } { exercise_peer_end(.BadText)? }
+}
+
+@timeout(secs: 90)
+test "server spec05_b12_e4 an exit after one answer cancels the other approvals" {
+    provide { ServerHost } { exercise_peer_end(.Exit)? }
+}
+
+@timeout(secs: 90)
+test "server spec05_e18 an oversized line cancels only the unanswered approvals" {
+    provide { ServerHost } { exercise_peer_end(.LargeLine)? }
+}
+
+@timeout(secs: 90)
+test "server spec05_a10 a prompt reply before output closes keeps the completed turn and cancellations" {
+    provide { ServerHost } { exercise_peer_end(.Complete)? }
+}

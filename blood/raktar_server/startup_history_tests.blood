@@ -18,15 +18,34 @@ priv fn queue_start(mut service: Service, home: str, config: raktar_messages.Pro
 }
 
 priv const SILENT_STARTS: u64 = 64
-priv struct EarlyChildReapTimeout {}
+priv const HANDSHAKE_LIMIT_NS: u64 = 90_000_000_000
 
-priv fn live_time_ns() -> u64 needs { std.sys.Clock } {
-    provide { std.sys.Clock.Live } { raktar_host.now_ns() }
+// The same poll waits for the live child to exit. Keep its sleeps on the host clock.
+priv layer AfterHandshakeLimit: std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now().saturating_add(HANDSHAKE_LIMIT_NS) }
+    ..
+}
+
+test "server spec05_a3_e3 the handshake expires but a new child wait keeps its full duration" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        let start = raktar_host.now_ns()
+        let handshake = raktar_host.Deadline.after(std.time.seconds(90).ns.to_u64())
+        provide { AfterHandshakeLimit } {
+            assert raktar_host.now_ns() == handshake.end_ns
+            let wait = raktar_host.Deadline.after(POLL_NS)
+            assert wait.remaining_ns() == POLL_NS
+            raktar_host.sleep_ns(POLL_NS)
+            assert wait.is_expired()
+        }
+        assert raktar_host.now_ns() == start + POLL_NS
+    }
 }
 
 priv fn expire_handshake(mut service: Service, log: str)
     needs { Workers, std.sys.Env, std.r#test.Asserts }
-    fails { std.sys.IoError, std.Malformed, raktar_provider.ProviderError, raktar_wire.ErrorPayload, EarlyChildReapTimeout }
+    fails { std.sys.IoError, std.Malformed, raktar_provider.ProviderError, raktar_wire.ErrorPayload }
 {
     let limit = raktar_host.Deadline.after(START_NS)
     loop {
@@ -36,27 +55,11 @@ priv fn expire_handshake(mut service: Service, log: str)
         if std.sys.Fs.exists(log)? && std.sys.Fs.read_text(log)?.contains("initialize") { break }
         raktar_host.sleep_ns(POLL_NS)
     }
-    // Advance only the worker clock after the live peer records the call.
-    let received = raktar_host.now_ns()
-    provide { std.sys.Clock.Test } {
-        std.sys.Clock.Test.reset()
-        std.sys.Clock.Test.advance(std.time.Duration { ns: received.to_i64() })
-        std.sys.Clock.Test.advance(std.time.seconds(90))
-        let before = std.sys.Clock.Test.reading()
-        service.agents[0].poll(0, mut service.keys) catch {
-            std.sys.IoError { kind, path } => {
-                let simulated = std.sys.Clock.Test.reading() - before
-                let elapsed = live_time_ns() - received
-                std.sys.Stdio.eprintln("Silent handshake poll at $path failed with $kind.")
-                std.sys.Stdio.eprintln("The poll took $simulated test ns and $elapsed live ns.")
-                if kind is .TimedOut && path == "reap child" && elapsed < simulated {
-                    fail EarlyChildReapTimeout {}
-                }
-                fail std.sys.io(kind, path)
-            },
-            error => fail error,
-        }
+    assert service.agents[0].pid().is_some()
+    provide { AfterHandshakeLimit } {
+        service.agents[0].poll(0, mut service.keys)?
     }
+    assert service.agents[0].pid().is_none()
     assert service.agents[0].worker.outcome() == .Some(.Failed)
 }
 

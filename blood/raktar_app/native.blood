@@ -64,7 +64,13 @@ priv fn clock_tick(mut scene: ui.Scene<Message>, mut app: Desktop) needs { std.s
         if app.files.advance_hints(scene, elapsed) { app.dirty = true }
         scene.input_with(mut app, .Tick { now_ns: now }, draw, update)
     }
-    if now < app.refresh_at { return }
+    if now < app.refresh_at {
+        // A short wait can cross the note deadline between two editor refreshes.
+        if app.timeline.history_note_due(app.now) && current_screen(app) is .Waiting | .Failed(_) | .Thread {
+            reconcile(mut app)
+        }
+        return
+    }
     app.refresh_at = now.saturating_add(REFRESH_NS)
     tick_editor(mut app)
     visit(mut app)

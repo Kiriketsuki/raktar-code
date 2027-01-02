@@ -17,7 +17,10 @@ Use `TimelineSource` for the latest state of the open thread.
 - Use the current snapshot generation. Set `older` to the next page token only when older items exist.
 - Set `composing` during text composition. Set `available` to false when the thread disappears.
 
-Call `refresh` on each change and clock tick.
+Before the first page, call `await_history` with the thread key, time and any failure cause.
+Show `history_note` at the end of the empty view.
+When `history_note_due` returns true, update the view before the next regular refresh.
+After the page arrives, call `refresh` on each change and clock tick.
 Keep the last records during a disconnect.
 Call `leave` when the route leaves the timeline.
 The window remembers scroll positions and folds for the 100 most recently visited threads.

@@ -151,6 +151,10 @@ priv fn shell_event(mut app: Desktop, event: raktar_shell.ShellEvent) {
     }
     if event is .Ended { .. } {
         app.page.input.local_live = false
+        // A catalog from before the restart cannot disprove a send that was still in flight.
+        for catalog in mut app.page.catalogs {
+            if catalog.environment.local { catalog.live = false }
+        }
     }
     if event is .Stopped | .Relaunch | .Owned | .Incompatible {
         app.closing = true
@@ -257,8 +261,14 @@ priv fn reconcile(mut app: Desktop) {
     let sidebar = sidebar_source(app)
     app.side.refresh(sidebar)
     refresh_access(mut app)
-    if current_screen(app) is .Thread { refresh_thread(mut app) }
-    if current_screen(app) is .Draft { draft_row(mut app) }
+    match current_screen(app) {
+        .Thread => refresh_thread(mut app),
+        .Draft => draft_row(mut app),
+        .Waiting | .Failed(_) => {
+            if selected_thread(app) is .Some(key) { app.timeline.await_history(key, app.now, app.thread_failure) }
+        },
+        _ => (),
+    }
     let source = composer_source(app)
     app.editor.refresh(source, .None)
     app.dirty = true

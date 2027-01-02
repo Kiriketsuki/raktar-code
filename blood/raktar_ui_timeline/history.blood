@@ -3,20 +3,43 @@ namespace raktar_ui_timeline
 priv const SYNC_DELAY_MS: i64 = 400
 priv const SYNC_MINIMUM_MS: i64 = 400
 
-priv fn update_sync_note(mut state: Timeline, subscription: SubscriptionNote) {
+priv fn update_sync_note(mut state: Timeline, subscription: SubscriptionNote, initial: str = "") {
     if state.subscription == .Ready && subscription != .Ready && !state.syncing { state.sync_start = state.now }
     state.subscription = subscription
     if state.sync_visible is .Some(shown) && state.now.saturating_sub(shown) < SYNC_MINIMUM_MS { return }
     if !state.syncing && subscription == .Ready {
         state.sync_visible = .None
+        state.sync_text = ""
         return
     }
-    let failed = subscription == .Failed
     if state.sync_visible.is_none() && state.now.saturating_sub(state.sync_start) < SYNC_DELAY_MS { return }
-    if state.sync_visible.is_none() || state.sync_failed != failed {
-        state.sync_failed = failed
+    let text = if !initial.is_empty() { initial.clone() }
+        else if subscription == .Failed { "Could not sync this thread." } else { "Syncing this thread" }
+    if state.sync_visible.is_none() || state.sync_text != text {
+        state.sync_text = text
         state.sync_visible = .Some(state.now)
     }
+}
+
+// A first page can arrive during the minimum display time. Keep one clock across that transition.
+pub fn Timeline.await_history(mut state: Timeline, key: raktar_view.ThreadKey, now: i64, cause: Option<str>) {
+    if state.key != .Some(key.clone()) { enter(mut state, key) }
+    state.now = now
+    let subscription: SubscriptionNote = if cause.is_some() { .Failed } else { .Syncing }
+    update_sync_note(mut state, subscription, cause.clone() ?? "Loading conversation")
+}
+
+pub fn Timeline.history_note(state: Timeline) -> Option<str> {
+    if state.sync_visible.is_none() { return .None }
+    .Some(state.sync_text.clone())
+}
+
+pub fn Timeline.history_note_due(state: Timeline, now: i64) -> bool {
+    if state.sync_visible is .Some(shown) {
+        let end = shown.saturating_add(SYNC_MINIMUM_MS)
+        return state.now < end && now >= end
+    }
+    (state.syncing || state.subscription != .Ready) && now.saturating_sub(state.sync_start) >= SYNC_DELAY_MS
 }
 
 priv fn history_cursor(history: raktar_view.HistoryState) -> Option<str> {

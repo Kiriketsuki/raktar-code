@@ -21,18 +21,13 @@ priv struct StreamRowUpdate {
 priv fn catalog_titles_match(expected: Option<Vec<CatalogTitle>>, catalogs: Vec<raktar_view.Catalog>) -> bool {
     let .Some(titles) = expected else { return false }
     let at: u64 = 0
-    for catalog in catalogs {
-        let env = catalog.environment.environment_id
-        for row in catalog.threads {
-            if !row.available() { continue }
-            if at >= titles.len() { return false }
-            let want = titles[at]
-            if want.environment_id != env || want.thread_id != row.record.thread_id ||
-                want.title != row.record.title { return false }
-            at += 1
-        }
-    }
-    at == titles.len()
+    let matched = visit_titles(catalogs, |env, row| {
+        if at >= titles.len() { return false }
+        let want = titles[at]
+        at += 1
+        want.environment_id == env && want.thread_id == row.record.thread_id && want.title == row.record.title
+    })
+    matched && at == titles.len()
 }
 
 priv fn guard_matches(state: Timeline, src: TimelineSource) -> bool {

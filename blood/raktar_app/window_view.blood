@@ -80,18 +80,29 @@ priv fn content(mut v: ui.View<Message>, app: Desktop, p: raktar_ui_base.Palette
                 |move event| .Landing(move event), |request| .Landing(.Scroll(request)))
         },
         .Thread => conversation(mut v, app, p),
-        .Waiting => status(mut v, "Loading conversation", p, false),
-        .Unavailable => status(mut v, "No connection", p, true),
-        .Failed(reason) => status(mut v, reason, p, false),
+        .Waiting => status(mut v, "", p, false, app.timeline.history_note()),
+        .Unavailable => status(mut v, "No connection", p, true, .None),
+        .Failed(reason) => status(mut v, reason, p, false, app.timeline.history_note()),
     }
 }
 
-priv fn status(mut v: ui.View<Message>, text: str, p: raktar_ui_base.Palette, link: bool) {
-    let box = ui.Box { h: .Fill, align: .Center, justify: .Center, gap: raktar_ui_base.SPACE_MEDIUM }
+priv fn status(mut v: ui.View<Message>, text: str, p: raktar_ui_base.Palette, link: bool, note: Option<str>) {
+    let box = ui.Box { h: .Fill, align: .Center, pad: ui.Insets.all(raktar_ui_base.SPACE_MEDIUM),
+        gap: raktar_ui_base.SPACE_MEDIUM }
     v.col("missing", box) { mut v =>
-        let style = v.style(ui.Style { font: raktar_ui_base.font(.Heading), color: .Some(raktar_ui_base.color(p.text)) })
-        v.text_box("message", text, .Hug, .Hug, style)
+        if !text.is_empty() {
+            v.spacer("before", .Fill, .Fill)
+            let style = v.style(ui.Style { font: raktar_ui_base.font(.Heading), color: .Some(raktar_ui_base.color(p.text)) })
+            let heading = if note == .Some(text.clone()) { "Conversation unavailable" } else { text.clone() }
+            v.text_box("message", heading, .Hug, .Hug, style)
+        }
         if link { raktar_ui_base.button(mut v, "environments", "Environments", p, .Environments) }
+        v.spacer("after", .Fill, .Fill)
+        if note is .Some(label) {
+            let color = if text == label { p.danger } else { p.muted }
+            let ink = v.style(ui.Style { font: raktar_ui_base.font(.Body), color: .Some(raktar_ui_base.color(color)) })
+            v.text_box("sync", label, .Fill, .Hug, ink)
+        }
     }
 }
 

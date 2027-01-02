@@ -32,11 +32,8 @@ pub struct AgentMessage {
 pub fn thread_title(key: ThreadKey, catalogs: Vec<Catalog>) -> Option<str> {
     for catalog in catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
-        for row in catalog.threads {
-            if row.available() && row.record.thread_id == key.thread_id {
-                return .Some(raktar_messages.trim_text(row.record.title))
-            }
-        }
+        let row = catalog.readable(key.thread_id)?
+        return .Some(raktar_messages.trim_text(row.record.title))
     }
     .None
 }

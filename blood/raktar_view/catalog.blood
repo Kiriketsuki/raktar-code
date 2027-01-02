@@ -84,7 +84,7 @@ pub struct Catalog {
     pub live: bool = false,
     pub projects: Vec<raktar_messages.ProjectRecord> = [],
     pub threads: Vec<CatalogThread> = [],
-    // A live thread page can cover a retirement older than the catalog snapshot.
+    // A listed thread or its detail can outlive its place in a capped snapshot.
     pub opened: Option<CatalogThread> = .None,
 }
 

@@ -20,13 +20,15 @@ priv fn answer_error(answer: Answer) -> Option<str> {
 }
 
 // Supervisor.take preserves the original ticket across a replay. A new identity retires it before delivery.
-priv fn replay_confirmation(app: Desktop, job: Job, result: Answer) -> bool {
-    if !(job.owner is .Composer(_)) || !(result is .Committed(_)) { return false }
+priv fn local_replay_result(app: Desktop, job: Job, result: Answer) -> bool {
+    if !(job.owner is .Composer(_)) || !(result is .Committed(_) | .CreateInterrupted) { return false }
     if !app.page.catalogs.any({ row => row.environment.local && row.environment.environment_id == job.environment }) {
         return false
     }
-    if job.intent is .Promote { command, .. } { return command.command_id == job.command_id }
-    job.intent is .Dispatch(command) && command.body is .SendMessage { .. }
+    if job.intent is .Promote { environment_id, command } {
+        return environment_id == job.environment && command.command_id == job.command_id && command.body is .CreateThread { .. }
+    }
+    result is .Committed(_) && job.intent is .Dispatch(command) && command.body is .SendMessage { .. }
 }
 
 priv fn complete(mut app: Desktop, key: raktar_shell.EventKey, result: Answer) -> bool {
@@ -37,7 +39,7 @@ priv fn complete(mut app: Desktop, key: raktar_shell.EventKey, result: Answer) -
         if external_check(job) { refresh_checks(mut app) }
         if app.draining && job.intent is .Persist(_) && answer_error(result).is_some() { app.flushed = false }
         let stale = key.generation != 0 && key.generation != app.connection
-        if stale && !replay_confirmation(app, job, result) { resolve(mut app, job, .Lost) }
+        if stale && !local_replay_result(app, job, result) { resolve(mut app, job, .Lost) }
         else { resolve(mut app, job, result) }
         reconcile(mut app)
         return true

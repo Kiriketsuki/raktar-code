@@ -23,6 +23,8 @@ Separate workers check environment cards and join environments.
 The UI thread owns the window, the scene and the view state.
 The shell inbox carries replies to the UI thread.
 Each reply matches one environment, generation and request.
+A local restart keeps the original ticket for a message replay in the same environment.
+If a repeat cannot start, the desktop waits for live evidence before it restores a dispatched first message.
 The desktop combines repeated edits to each draft, conversation and sidebar setting.
 At shutdown, it drains the latest edits and reserves the final window placement for the shell.
 It finishes pending device writes before it releases the log and the home lock.
@@ -45,3 +47,8 @@ It builds the server for the loopback test and checks the desktop binary on each
 The desktop tests use a headless scene and temporary device directories.
 They test exposure changes with saved preferences and sample interfaces.
 They open no native window or system dialog.
+
+The local replay test sends through the composer and checks the message identifier from a second desktop.
+It holds the reply at the sender and restarts the loopback server with the same state.
+The test supplies the failure to start the repeat request.
+Separate tests control the order of catalog snapshots, thread details and live markers.

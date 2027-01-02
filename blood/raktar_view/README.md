@@ -17,8 +17,9 @@ Window measurements use logical pixels.
    Keep the time of the latest message from a person separate from the time of any user message.
    Set `in_flight_provider` on each thread or call `Catalog.with_in_flight` with all runs of that environment.
    A thread can show a queued run while an earlier run still uses the provider.
-   If the retired list omits the selected thread, set `opened` from its confirmed page until the selection changes.
-   `Catalog.readable` checks the listed rows first. The open page adds no row to the sidebar.
+   If a capped list omits the selected thread, keep its last listed row in `opened` until its detail arrives.
+   Use the live detail when available. Clear `opened` on removal, confirmed absence or a change of selection.
+   `Catalog.readable` checks the listed rows first. The open thread adds no row to the sidebar.
 2. Start each window with `RouteHistory.new()`.
    Use `welcome_gate` on the home route and pass the time of the settings read.
    After the gate opens, call `home_view` with the elapsed wait for the local catalog.

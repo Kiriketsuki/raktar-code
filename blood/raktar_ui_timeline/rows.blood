@@ -56,19 +56,24 @@ priv struct ProjectContext {
     parses: u64 = 0,
 }
 
-priv fn catalog_titles(catalogs: Vec<raktar_view.Catalog>) -> Vec<CatalogTitle> {
-    let entries: Vec<CatalogTitle> = []
+// Both the Markdown cache and the stream guard must see changes to the open title.
+priv fn visit_titles(catalogs: Vec<raktar_view.Catalog>, visit: |str, raktar_view.CatalogThread| -> bool) -> bool {
     for catalog in catalogs {
         let env = catalog.environment.environment_id
         for row in catalog.threads {
-            if !row.available() { continue }
-            entries.push(CatalogTitle {
-                environment_id: env.clone(),
-                thread_id: row.record.thread_id.clone(),
-                title: row.record.title.clone(),
-            })
+            if row.available() && !visit(env, row) { return false }
         }
+        if catalog.opened is .Some(row) && row.available() && !visit(env, row) { return false }
     }
+    true
+}
+
+priv fn catalog_titles(catalogs: Vec<raktar_view.Catalog>) -> Vec<CatalogTitle> {
+    let entries: Vec<CatalogTitle> = []
+    let _ = visit_titles(catalogs, |env, row| {
+        entries.push(.{ environment_id: env.clone(), thread_id: row.record.thread_id.clone(), title: row.record.title.clone() })
+        true
+    })
     entries
 }
 

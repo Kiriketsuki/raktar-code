@@ -65,7 +65,7 @@ priv struct Visit {
     sync_start: i64,
     sync_visible: Option<i64>,
     subscription: SubscriptionNote,
-    sync_failed: bool,
+    sync_text: str,
 }
 
 @derive(Eq, Hash)
@@ -90,7 +90,7 @@ pub struct Timeline {
     priv sync_start: i64 = 0,
     priv sync_visible: Option<i64> = .None,
     priv subscription: SubscriptionNote = .Ready,
-    priv sync_failed: bool = false,
+    priv sync_text: str = "",
     pub rename_ticket: u64 = 0,
     pub copy_mark: Option<raktar_view.CopyMark> = .None,
     priv editor: raktar_ui_base.RenameEditor = raktar_ui_base.RenameEditor { field: ui.TextField {}, active: false },
@@ -159,7 +159,7 @@ priv fn remember(mut state: Timeline) {
         anchor: if state.view.pin.is_some() { state.view.pin.clone() } else { state.view.anchor.clone() },
         generation: state.generation, syncing: state.syncing,
         sync_start: state.sync_start, sync_visible: state.sync_visible,
-        subscription: state.subscription, sync_failed: state.sync_failed,
+        subscription: state.subscription, sync_text: state.sync_text.clone(),
     }]
     for visit in state.visits {
         if visits.len() == raktar_view.TIMELINE_CACHE_LIMIT { break }
@@ -207,7 +207,7 @@ priv fn enter(mut state: Timeline, key: raktar_view.ThreadKey) {
         state.sync_start = visit.sync_start
         state.sync_visible = visit.sync_visible
         state.subscription = visit.subscription
-        state.sync_failed = visit.sync_failed
+        state.sync_text = visit.sync_text.clone()
         state.older = history_cursor(visit.history)
         state.history = visit.history.clone()
         break

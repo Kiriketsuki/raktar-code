@@ -24,13 +24,10 @@ priv fn current_project(source: SidebarSource) -> Option<raktar_view.ProjectKey>
     let .Some(key) = open_thread(route) else { return .None }
     for catalog in source.catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
-        for row in catalog.threads {
-            if row.record.thread_id == key.thread_id && row.available() {
-                return .Some(raktar_view.ProjectKey {
-                    environment_id: key.environment_id.clone(), project_id: row.record.project_id.clone(),
-                })
-            }
-        }
+        let row = catalog.readable(key.thread_id)?
+        return .Some(raktar_view.ProjectKey {
+            environment_id: key.environment_id.clone(), project_id: row.record.project_id.clone(),
+        })
     }
     .None
 }

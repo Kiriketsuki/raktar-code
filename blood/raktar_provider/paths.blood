@@ -6,6 +6,7 @@ priv const MARK_LIMIT: u64 = 4_096
 priv struct Paths {
     named: Vec<str> = [],
     seen: Set<str> = Set.new<str>(),
+    name_units: u64 = 0,
     changed: Vec<str> = [],
     checked: Vec<str> = [],
     count: u64 = 0,
@@ -16,11 +17,11 @@ priv fn remember_policy_path(mut names: Vec<str>, name: str) {
     if names.len() < PATH_LIMIT && !names.contains(name) { names.push(name.clone()) }
 }
 
-priv fn paths_add(mut paths: Paths, name: str, changed: bool) {
+priv fn paths_add(mut paths: Paths, name: str, changed: bool, lease: Option<Lease> = .None) {
     paths.count += 1
     if paths.count > PATH_LIMIT { paths.unknown = true }
-    // The view needs the end of the approval text even after the file list fills.
-    if !name.is_empty() && paths.seen.insert(name.clone()) { paths.named.push(name.clone()) }
+    // Hide private text before a cut can divide it. Policy still checks the original name.
+    remember_approval_name(mut paths, visible_text(lease, name))
     if !known_path(name, std.os.target() is .Windows) {
         paths.unknown = true
         return
@@ -29,38 +30,38 @@ priv fn paths_add(mut paths: Paths, name: str, changed: bool) {
     else { remember_policy_path(mut paths.checked, name) }
 }
 
-priv fn Paths.inspect(mut paths: Paths, node: std.json.DocNode, top: bool) {
+priv fn Paths.inspect(mut paths: Paths, node: std.json.DocNode, top: bool, lease: Option<Lease>) {
     if node.is_array() {
         let it = node.elems()
-        while it.next(node) is .Some(value) { paths.inspect(value, false) }
+        while it.next(node) is .Some(value) { paths.inspect(value, false, lease) }
     } else if node.is_object() {
         let fields = node.fields()
         while fields.next(node) is .Some(field) {
             let key = field.key_str()
             let direct = key is "path" | "filePath" | "file_path"
             if direct || key is "relativePath" | "filename" | "fileName" | "newPath" | "oldPath" {
-                if field.value.as_str() is .Some(name) { paths_add(mut paths, name, top && direct) }
+                if field.value.as_str() is .Some(name) { paths_add(mut paths, name, top && direct, lease) }
                 else if !field.value.is_null() { paths.unknown = true }
             }
-            paths.inspect(field.value, false)
+            paths.inspect(field.value, false, lease)
         }
     }
 }
 
-priv fn paths_include(mut paths: Paths, call: raktar_provider_acp.ToolCall) {
+priv fn paths_include(mut paths: Paths, call: raktar_provider_acp.ToolCall, lease: Option<Lease>) {
     if call.paths_unknown { paths.unknown = true }
     if call.locations is .Some(locations) {
-        for location in locations { paths_add(mut paths, location.path, true) }
+        for location in locations { paths_add(mut paths, location.path, true, lease) }
     }
     if call.content is .Some(entries) {
-        for entry in entries { if entry is .Diff { path, .. } { paths_add(mut paths, path, true) } }
+        for entry in entries { if entry is .Diff { path, .. } { paths_add(mut paths, path, true, lease) } }
     }
     if call.raw_input is .Some(input) {
         let .Ok(doc) = try std.json.Doc.parse(input) else {
             paths.unknown = true
             return
         }
-        paths.inspect(doc.root(), true)
+        paths.inspect(doc.root(), true, lease)
     }
 }
 

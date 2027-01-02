@@ -12,7 +12,7 @@ priv fn isolate_peer(mut c: ApprovalCase) needs { std.sys.Fs } fails { std.sys.I
 
 priv fn windows_peers(c: ApprovalCase) -> Vec<u64> needs { std.sys.Process }
     fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, raktar_wire.ErrorPayload } {
-    let .Some(name) = std.path.file_name(c.peer) else { fail invalid() }
+    let .Ok(name) = try std.path.file_name(c.peer) else { fail invalid() }
     let command = std.sys.command(r"C:\Windows\System32\tasklist.exe")
     for arg in ["/FO", "CSV", "/NH", "/FI", "IMAGENAME eq $name"] { std.sys.arg(mut command, arg) }
     std.sys.timeout(mut command, START_NS)
@@ -35,7 +35,11 @@ priv fn active_peer(c: ApprovalCase) -> u64 needs { std.sys.Fs, std.sys.Process 
     } else {
         let matches: Vec<u64> = []
         for pid in server_children(std.sys.Process.pid().to_u64())? {
-            if std.sys.Fs.read_link("/proc/$pid/cwd")? == c.home { matches.push(pid) }
+            let cwd = try { std.sys.Fs.read_link("/proc/$pid/cwd")? } catch {
+                std.sys.IoError { kind: .NotFound, .. } => continue,
+                error => fail error,
+            }
+            if cwd == c.home { matches.push(pid) }
         }
         matches
     }

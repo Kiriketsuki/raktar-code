@@ -57,10 +57,23 @@ priv fn page_before_model_row(mut desk: LiveDesk, first: raktar_view.PendingText
     fail .Timeout
 }
 
+// The speech helper replaces non-ASCII bytes. Check the full provider and model name in the scene tree.
+priv fn chooser_label(scene: ui.Scene<Message>, button: ui.Id, label: str) -> bool {
+    let .Some(node) = scene.a11y.node(button) else { return false }
+    let names = scene.a11y.curr.name_bytes()
+    let start = node.label_at.to_u64()
+    if node.label_len.to_u64() != label.len() || start + label.len() > names.len() { return false }
+    for i in 0..label.len() {
+        if names[start + i] != label.byte(i) { return false }
+    }
+    has_label(scene, button, label)
+}
+
 priv fn started_chooser(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
     assert shows_model(app, "small") && app.editor.face.mode == .AcceptEdits
     let button = editor_tools(app).child("models")
-    assert scene.a11y.speak(button).contains(app.editor.face.label)
+    assert chooser_label(scene, button, app.editor.face.label)
+    assert scene.a11y.speak(button).contains("Small")
     click_action(mut scene, mut app, button)
     assert app.editor.menu.rows.any({ row => row.control == .Model("small") && row.selected })
     assert app.editor.menu.rows.any({ row => row.control == .Model("large") && row.disabled &&

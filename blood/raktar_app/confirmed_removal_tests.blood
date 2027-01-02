@@ -110,7 +110,7 @@ priv layer RefuseEntryWrites: raktar_device.WorkerStorage needs { raktar_ui_acce
     }
 }
 
-priv fn refused_removal(store: raktar_device.DeviceStore, mut app: Desktop, entry: raktar_device.EnvironmentEntry,
+priv fn refused_entry_write(store: raktar_device.DeviceStore, mut app: Desktop, entry: raktar_device.EnvironmentEntry,
     mut scene: ui.Scene<Message>) needs { ActionHost } fails { raktar_client.Failure } {
     let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
         started: true, entries_loaded: true }
@@ -151,7 +151,7 @@ test "a refused removal after closing Settings shows a window notice and leaves 
         let _ = panel_machine(mut app)?
         let scene = test_scene(1680.0, 960.0)
         defer scene.close()
-        provide { RefuseEntryWrites } { refused_removal(store, mut app, entry, mut scene)? }
+        provide { RefuseEntryWrites } { refused_entry_write(store, mut app, entry, mut scene)? }
         assert store.load_environments()?.entries == [entry.clone()]
         assert store.cache().load("away")? == .Some("Previous")
         assert store.load_drafts("away").composer_text("t") == .Some("Keep")

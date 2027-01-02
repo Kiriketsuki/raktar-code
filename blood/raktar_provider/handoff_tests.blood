@@ -42,6 +42,7 @@ priv fn queue_next_turn(mut agent: Agent, provider: Provider, folder: str, phase
     assert agent.worker.phase == phase && !agent.worker.caps.session.close
 }
 
+@derive(Copy)
 priv struct HandoffCounts {
     selected: u64 = 0,
     shutdown: u64 = 0,

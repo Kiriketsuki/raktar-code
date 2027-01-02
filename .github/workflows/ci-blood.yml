@@ -319,8 +319,8 @@ jobs:
           log="$RUNNER_TEMP/blood-raktar_server.log"
           blood test raktar_server 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ -z "$executed" ] || [ "$executed" -lt 59 ]; then
-            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 59." >&2
+          if [ -z "$executed" ] || [ "$executed" -lt 63 ]; then
+            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 63." >&2
             exit 1
           fi
       - name: Prepare the Linux native UI toolchain
@@ -755,8 +755,8 @@ jobs:
           blood test raktar_server 2>&1 | Tee-Object -Variable lines
           if ($LASTEXITCODE -ne 0) { throw 'Blood tests failed for raktar_server' }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 56) {
-            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 56."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 58) {
+            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 58."
           }
       - name: Run native UI tests on Windows
         if: matrix.shard == 'ui'

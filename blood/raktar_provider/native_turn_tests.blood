@@ -41,6 +41,7 @@ test "one worker reuses its conversation and applies changed setup before the pr
         assert wire.contains(r#""value":"large""#) && wire.contains(r#""value":"plan""#)
         assert wire.contains(r#""value":"ask""#)
         check_option_order()?
+        check_dispatch_options()?
     }
 }
 

@@ -101,6 +101,7 @@ test "an orderly close waits ten seconds only on an eligible live connection" {
         check_close_order()?
         check_close_progress()?
         check_split_close()?
+        check_dispatch_permission(.Closing)?
     }
 }
 

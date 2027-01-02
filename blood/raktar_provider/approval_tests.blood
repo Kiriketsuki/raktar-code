@@ -72,6 +72,7 @@ test "a permission request during close gets a cancellation and no card" {
         check_turn_handoff()?
         check_steady_sends()?
         check_cached_permissions()?
+        check_dispatch_permission(.Prompt)?
     }
 }
 

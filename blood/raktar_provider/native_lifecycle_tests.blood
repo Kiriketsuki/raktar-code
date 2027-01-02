@@ -97,6 +97,7 @@ test "expired credentials restart only agents that can recover the session" {
             agent.close(mut ports)?
             assert ports.released == ports.acquired && agent.worker.lease.is_none()
         }
+        check_expired_receipts()?
     }
 }
 

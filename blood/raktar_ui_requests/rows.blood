@@ -90,15 +90,15 @@ priv fn prompt(src: RequestSource, i: u64, kind: str) -> str {
     NO_TEXT
 }
 
-priv fn cached_detail(mut formats: u64, raw: str, rows: Vec<RequestRow>, prev_at: Option<u64>,
+priv fn cached_detail(mut formats: u64, raw: str, omitted: u64, rows: Vec<RequestRow>, prev_at: Option<u64>,
     item_id: str) -> (raktar_view.SafeText, TextLayout) {
     if prev_at is .Some(at) {
         let old = rows[at]
-        if old.item_id == item_id && old.raw_ready && old.detail_raw == raw {
+        if old.item_id == item_id && old.raw_ready && old.omitted_units == omitted && old.detail_raw == raw {
             return (old.detail.clone(), old.detail_layout.clone())
         }
     }
-    let safe = raktar_view.safe_text(raw)
+    let safe = raktar_view.safe_text(raw, omitted)
     formats += 1
     let layout = build_layout(safe)
     (move safe, move layout)
@@ -149,7 +149,8 @@ priv fn activity_row(mut state: Requests, src: RequestSource, i: u64, id: str, s
     let text = prompt(src, i, kind)
     let reason_raw = body.reason.clone().unwrap_or("")
     let formats = 0u64
-    let (detail, detail_layout) = cached_detail(mut formats, text, state.rows, prev_at, item.item_id)
+    let omitted = raktar_view.omitted_path_units(body)
+    let (detail, detail_layout) = cached_detail(mut formats, text, omitted, state.rows, prev_at, item.item_id)
     let (reason, reason_layout) = cached_reason(mut formats, reason_raw, state.rows, prev_at, item.item_id)
     let last_width = prev_row_width(state.rows, prev_at, item.item_id)
     state.block_formats += formats
@@ -158,7 +159,7 @@ priv fn activity_row(mut state: Requests, src: RequestSource, i: u64, id: str, s
         state: status, actions: .Ended, paths_unknown: kind == CHANGE && body.paths_unknown, kind,
         detail: move detail, reason: move reason,
         detail_layout: move detail_layout, reason_layout: move reason_layout,
-        detail_raw: move text, reason_raw: move reason_raw, raw_ready: true, last_width,
+        detail_raw: move text, omitted_units: omitted, reason_raw: move reason_raw, raw_ready: true, last_width,
     }
     let splits = 0u64
     prepare_row_lines(mut row, state.last_advance, state.last_width, mut splits)

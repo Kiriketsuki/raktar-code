@@ -1,0 +1,213 @@
+namespace raktar_server
+
+priv const ERROR_SAMPLE: str = "omitProbe"
+priv const MAX_TURN_UPDATES: u64 = 48
+
+priv fn error_script() -> str {
+    let message = "Could\u{0001}not\u{007f}read\tat "
+    message.push("https://omitProbeUser:omitProbePass@example.invalid:8443/a/b?q=omitProbeQuery#omitProbeFragment\r\n")
+    message.push("Bad link https://?omitProbeLink\nBearer omitProbeBearer Basic omitProbeBasic sk-omitProbeKey\n")
+    // A field name can include spaces. Keep the previous value outside it and use neutral suffixes.
+    message.push("Fields | access_token=omitProbe01 | api_key=omitProbe02 | authorization=omitProbe03")
+    message.push(" | credential=omitProbe04 | password=omitProbe05 | secret=omitProbe06 | token=omitProbe07")
+    message.push(" | stage=showProbe08")
+    let text = std.json.encode(message)
+    let data = r#"{"omitProbeDetail":"omitProbeData"}"#
+    "{\"turns\":[{\"error\":{\"code\":-32073,\"message\":$text,\"data\":$data}}]}"
+}
+
+priv fn check_error_item(item: raktar_messages.ActivityItemRecord) {
+    let expected = "Could not read\tat https://example.invalid:8443/a/b\r\n"
+    expected.push("Bad link [redacted]\nBearer [redacted] Basic [redacted] [redacted]\n")
+    expected.push("Fields | access_token=[redacted] | api_key=[redacted] | authorization=[redacted]")
+    expected.push(" | credential=[redacted] | password=[redacted] | secret=[redacted] | token=[redacted]")
+    expected.push(" | stage=showProbe08")
+    assert item.item_type == .Error && item.status == .Failed && item.thread_id == "thread"
+    assert item.run_id.is_some() && item.attempt_id.is_some()
+    assert item.body.text == .Some(expected) && item.body.error_code == .Some("-32073")
+    assert item.body.detail is .Null && item.body.input is .Null && item.body.output is .Null
+}
+
+priv fn check_excluded(text: str, sample: str) {
+    let lower = text.ascii_lower_str()
+    assert !lower.contains(sample.ascii_lower_str())
+    assert !text.contains("\u{0001}") && !text.contains("\u{007f}")
+    assert !lower.contains(r#"\u0001"#) && !lower.contains(r#"\u007f"#)
+}
+
+priv fn live_prompt_error(port: u16, token: str) -> raktar_messages.ActivityItemRecord
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    subscribe(mut socket, "thread", "live", r#"{"thread_id":"thread","wait_for_marker":true}"#)?
+    let initial = receive(mut socket, .Snapshot, "thread", "live")?
+    let cursor = std.json.decode<ClientCommit>(initial)?.cursor.sequence
+    let _ = receive(mut socket, .Marker, "thread", "live")?
+    prompt(port, token)?
+    let found: Option<raktar_messages.ActivityItemRecord> = .None
+    let failed = false
+    for _ in 0..MAX_TURN_UPDATES {
+        let raw = receive(mut socket, .Update, "thread", "live")?
+        check_excluded(raw, ERROR_SAMPLE)
+        let update = std.json.decode<TurnUpdate>(raw)?
+        let event = raktar_messages.decode_event(update.event)?
+        assert update.cursor > cursor && update.cursor == event.event_sequence && event.stream == "thread"
+        cursor = update.cursor
+        if event.payload is .ActivityItemUpdated(item) && item.item_type == .Error {
+            assert found.is_none()
+            check_error_item(item)
+            found = .Some(item.clone())
+        }
+        if event.payload is .RunStatusChanged(run) && run.status == .Failed {
+            let .Some(item) = found else { fail invalid() }
+            assert run.user_message_id == "first" && item.run_id == .Some(run.run_id.clone())
+            assert item.attempt_id == run.current_attempt
+            failed = true
+        }
+        if event.payload is .ThreadStatusChanged(state) && state.status == .Failed {
+            assert failed && state.thread_id == "thread"
+            let .Some(item) = found else { fail invalid() }
+            return item.clone()
+        }
+    }
+    fail invalid()
+}
+
+@derive(std.Json)
+priv struct TurnSnapshot { projection: ThreadHistory, has_older_items: bool }
+
+priv fn thread_and_history(port: u16, token: str, id: str, sample: str) -> Vec<raktar_messages.ActivityItemRecord>
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, http.WsConnError, raktar_wire.ErrorPayload,
+        raktar_transport.ClientError } {
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    subscribe(mut socket, "thread", "saved", "{\"thread_id\":\"$id\"}")?
+    let raw = receive(mut socket, .Snapshot, "thread", "saved")?
+    check_excluded(raw, sample)
+    let snapshot = std.json.decode<TurnSnapshot>(raw)?
+    assert !snapshot.has_older_items
+    let history = reply(get(port, "/v1/threads/$id/history", token)?)?
+    check_excluded(history.payload, sample)
+    let items = std.json.decode<ThreadHistory>(history.payload)?.items
+    assert snapshot.projection.items == items
+    items
+}
+
+priv fn stop_and_check_error_log(mut child: raktar_host.Child, home: str, port: u16)
+    needs { Integration } fails { std.sys.IoError, std.Malformed, raktar_host.HostError, raktar_transport.ClientError } {
+    // A separate request produces a known diagnostic even when the prompt failure logs nothing.
+    assert post(port, "/mcp", MCP_INIT)?.status == 401
+    stop_child(mut child, home)?
+    let captured = false
+    loop {
+        let more = child.drain_stderr()?
+        assert child.take_stderr_drops() == 0
+        for line in child.take_stderr() {
+            assert !line.truncated && line.dropped == 0
+            let text = line.bytes.to_str()?
+            check_excluded(text, ERROR_SAMPLE)
+            if text.starts_with("Rejected a session tool request (") { captured = true }
+        }
+        if !more { break }
+    }
+    assert captured
+}
+
+// A history page can omit rows. Read all thread records in the committed generation.
+priv fn check_turn_rows(view_: raktar_queries.Projections, expected: raktar_messages.ActivityItemRecord, sample: str) {
+    assert view_.threads.len() == 1 && view_.threads[0].thread_id == expected.thread_id
+    let saved = [item.clone() for item in view_.items if item.item_id == expected.item_id]
+    assert saved == [expected.clone()]
+    check_excluded(std.json.encode(view_.threads), sample)
+    check_excluded(std.json.encode(view_.runs), sample)
+    check_excluded(std.json.encode(view_.attempts), sample)
+    check_excluded(std.json.encode(view_.items), sample)
+    check_excluded(std.json.encode(view_.requests), sample)
+}
+
+// Read the raw event payloads before any client filtering or replay limits.
+priv fn check_turn_store(mut engine: raktar_engine.Engine, versions: Vec<raktar_messages.ActivityItemRecord>, sample: str)
+    fails { raktar_engine.EngineError, raktar_queries.QueryError, std.json.Bad } {
+    let last = versions[versions.len() - 1]
+    let generation = engine.generation()
+    defer generation.release()
+    let view_ = raktar_queries.read_snapshot(generation.snapshot)?
+    check_turn_rows(view_, last, sample)
+    let page = engine.events(raktar_engine.event_range())?
+    assert page.latest_sequence == view_.cursor.latest_sequence && page.latest_sequence > 0
+    assert page.events.len().to_i64() == page.latest_sequence
+    let updates: Vec<raktar_messages.ActivityItemRecord> = []
+    for row in page.events {
+        check_excluded(row.payload, sample)
+        if row.event_type != "activity_item_updated" { continue }
+        let item = std.json.decode<raktar_messages.ActivityItemRecord>(row.payload)?
+        if item.item_id == last.item_id {
+            assert row.stream == last.thread_id && row.run_id == last.run_id
+            updates.push(move item)
+        }
+    }
+    assert updates == versions
+}
+
+// Check the closed files before recovery can change a row. The script lives outside this home.
+priv fn check_closed_files(home: str, item: raktar_messages.ActivityItemRecord, sample: str)
+    needs { std.sys.Fs } fails { raktar_runtime.Failure, std.sys.IoError, raktar_messages.CodecError } {
+    let files = raktar_runtime.state_home(home)?
+    let expected = raktar_messages.encode_record(.ActivityItem(item.clone()))?
+    let database = std.sys.Fs.read(files.database)?
+    assert std.bytes.rfind(database.view_of(), expected).is_some()
+    assert std.bytes.rfind(database.view_of(), sample).is_none()
+    for path in [files.wal, files.journal] {
+        if !std.sys.Fs.exists(path)? { continue }
+        let data = std.sys.Fs.read(path)?
+        assert std.bytes.rfind(data.view_of(), sample).is_none()
+    }
+}
+
+priv fn check_reopened_store(home: str, versions: Vec<raktar_messages.ActivityItemRecord>, sample: str)
+    needs { ServerHost } fails { raktar_runtime.Failure, raktar_engine.EngineError, raktar_messages.CodecError,
+        raktar_queries.QueryError, std.json.Bad, std.sys.IoError } {
+    check_closed_files(home, versions[versions.len() - 1], sample)?
+    let files = raktar_runtime.state_home(home)?
+    let config = raktar_engine.Startup {
+        root: home.clone(), path: files.database.clone(), environment_id: raktar_runtime.environment_id(files)?,
+        now_ms: raktar_host.unix_millis(), source_id: "inspect-history",
+    }
+    let log = Journal {}
+    let engine = raktar_engine.open(config, mut log)?
+    defer engine.close(mut log)?
+    check_turn_store(mut engine, versions, sample)?
+}
+
+@timeout(secs: 120)
+test "server spec05_a39_b129 spec05_a40_b130_b131 only the cleaned prompt error reaches the thread and saved history" {
+    provide { ServerHost, std.sys.TlsRoots.Empty, http.LiteralLookup, AddressLookup.Empty } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let scripts = std.test.TempDir.new()?
+        defer scripts.close()?
+        let script = scripts.join("error.json")?
+        std.sys.write_text(script, error_script())?
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        let port = test_port()?
+        let child = launch_server(dir.path(), port)?
+        defer child.dispose()?
+        let token = desktop(port)?
+        register_project(port, token, dir.path())?
+        configure_peer(port, token, peer, ["--script", script])?
+        create_dialog(port, token)?
+        let error = live_prompt_error(port, token)?
+        let items = thread_and_history(port, token, "thread", ERROR_SAMPLE)?
+        let errors = [item.clone() for item in items if item.item_type == .Error]
+        assert errors == [error.clone()]
+        stop_and_check_error_log(mut child, dir.path(), port)?
+        check_closed_files(dir.path(), error, ERROR_SAMPLE)?
+        let next = test_port()?
+        let restarted = launch_server(dir.path(), next, false)?
+        defer restarted.dispose()?
+        assert thread_and_history(next, token, "thread", ERROR_SAMPLE)? == items
+        stop_and_check_error_log(mut restarted, dir.path(), next)?
+        check_reopened_store(dir.path(), [error], ERROR_SAMPLE)?
+    }
+}

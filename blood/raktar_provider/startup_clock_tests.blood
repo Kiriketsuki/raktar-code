@@ -86,9 +86,10 @@ priv fn complete_session(mut worker: Worker, phase: Phase, sent: u64, mut ports:
     still_starting(mut worker, phase, answer, mut ports)?
     let result = if phase == .New { r#"{"sessionId":"fresh"}"# } else { "{}" }
     reply_at(mut worker, id, result, answer, mut ports)?
-    assert worker.opened && worker.outcome() == .Some(.Running)
+    assert worker.opened && worker.phase == .Prompt
     assert worker.session.id == (if phase == .New { "fresh" } else { "saved" })
     let prompt = send_at(mut worker, .Prompt, answer)?
+    assert worker.outcome() == .Some(.Running)
     reply_at(mut worker, prompt, r#"{"stopReason":"end_turn"}"#, answer + 1, mut ports)?
     assert worker.outcome() == .Some(.Completed) && !worker.busy() && worker.items.is_empty()
     assert worker.turn is .Some(turn) && turn.ordinal == 1 && turn.started_at == answer.to_i64()

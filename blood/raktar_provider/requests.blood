@@ -37,6 +37,11 @@ priv fn Worker.card_item(mut worker: Worker, request: raktar_provider_acp.Permis
         request_kind: .Some(card.kind), changed_files: card.files.clone(), paths_unknown: card.unknown,
         separate_command: if card.kind == .FileChange && !card.command.is_empty() { .Some(true) } else { .None },
     }
+    if card.omitted_path_units > 0 {
+        let input = std.json.object()
+        input.push("omitted_path_units", std.json.Value.from_u64(card.omitted_path_units))
+        body.input = input.finish()
+    }
     let item = worker_item(mut worker, .None, .Request, .Waiting, move body, now)
     let record = raktar_messages.RequestRecord {
         request_id: id, thread_id: worker.conversation.thread_id.clone(), turn_step_id: worker.items[item].item_id.clone(),
@@ -49,10 +54,11 @@ priv fn Worker.card_item(mut worker: Worker, request: raktar_provider_acp.Permis
     })
 }
 
-priv fn Worker.card_view(worker: Worker, move card: Card) -> Card {
+priv fn Worker.card_view(worker: Worker, move card: Card, mut paths: Paths) -> Card {
     card.command = worker_visible(worker, card.command)
     card.title = worker_visible(worker, card.title)
-    for path in mut card.files { path = worker_visible(worker, path) }
+    if card.kind == .FileChange { approval_names(mut card, mut paths) }
+    else { for path in mut card.files { path = worker_visible(worker, path) } }
     for path in mut card.checked { path = worker_visible(worker, path) }
     card
 }
@@ -66,7 +72,7 @@ priv fn worker_permission<P: ?Discard + Ports>(mut worker: Worker, request: rakt
     let call = request.tool_call
     let i = worker_call_index(mut worker, call.id)
     let facts = worker.calls[i].facts.clone()
-    tool_facts_apply(mut facts, call)
+    tool_facts_apply(mut facts, call, worker.lease)
     if call.malformed { marks_add(mut worker.marks, call.id) }
     if marks_has(worker.marks, call.id) { facts.paths.unknown = true }
     call_include(mut worker.calls[i], facts.paths.changed)
@@ -80,7 +86,7 @@ priv fn worker_permission<P: ?Discard + Ports>(mut worker: Worker, request: rakt
         if !card.command.is_empty() { card.title = "" }
     }
     if decision == .Ask {
-        worker.card_item(request, worker.card_view(move card), now)
+        worker.card_item(request, worker.card_view(move card, mut facts.paths), now)
         return
     }
     let answer: raktar_provider_acp.Answer = if decision == .Allow { .AutoApprove } else { .PolicyDeny }

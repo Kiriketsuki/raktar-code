@@ -77,12 +77,20 @@ priv fn finish_card(
 @derive(Copy, Eq)
 priv enum RequestEnd { Closed, Stopped, Restart, ConnectionFailed }
 
+// Startup still owns interrupted runs, their notices and the queue.
+pub fn cancel_pending_approvals(state: CoreState, input: DecisionFacts) -> DecisionOutcome fails { DecisionError } {
+    let out = observing(state, input)?
+    end_requests(mut out, state.pending.clone(), .Closed, input)?
+    out
+}
+
 priv fn close_requests(mut out: DecisionOutcome, id: str, cause: RequestEnd, input: DecisionFacts) -> () fails { DecisionError } {
-    let matching: Vec<raktar_messages.RequestRecord> = []
-    for request in out.state.pending {
-        if request.thread_id == id { matching.push(request.clone()) }
-    }
-    if matching.is_empty() { return }
+    let matching = [request.clone() for request in out.state.pending if request.thread_id == id]
+    end_requests(mut out, move matching, cause, input)?
+}
+
+priv fn end_requests(mut out: DecisionOutcome, move matching: Vec<raktar_messages.RequestRecord>,
+    cause: RequestEnd, input: DecisionFacts) fails { DecisionError } {
     let status: raktar_messages.ActivityItemStatus = match cause {
         .Closed | .Restart => .Cancelled,
         .Stopped => .Interrupted,

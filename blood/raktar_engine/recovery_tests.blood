@@ -9,6 +9,37 @@ priv fn approval() -> Observation {
     .RequestRaised("run-3", request, body)
 }
 
+test "the shutdown commit saves approvals and their rows once before recovery" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        running(mut writer, mut log)?
+        let _ = writer.observe(approval(), facts(6), mut log)?
+        let prior = log.generations.len()
+        assert (try writer.cancel_pending_approvals("source-6", 7, mut log)) is .Err(.Store(.Conflict))
+        assert writer.state.pending.len() == 1 && log.generations.len() == prior
+        writer.cancel_pending_approvals("shutdown", 8, mut log)?
+        assert log.generations.len() == prior + 1 && writer.state.pending.is_empty()
+        let saved = writer.snapshot()
+        defer saved.release()
+        let .Some(row) = saved.lookup("request", "q") else { fail EngineError.InvalidRecord }
+        let .Request(request) = raktar_messages.decode_record(row.record_text)? else { fail EngineError.InvalidRecord }
+        assert request.status == .Cancelled && request.resolved_at == .Some(8) && request.decision.is_none()
+        let .Some(card) = saved.lookup("activity_item", "request:q") else { fail EngineError.InvalidRecord }
+        let .ActivityItem(item) = raktar_messages.decode_record(card.record_text)? else { fail EngineError.InvalidRecord }
+        assert item.status == .Cancelled && item.body.changed_files == ["file"]
+        assert writer.state.runs[0].record.status == .Running
+        let events = writer.events(raktar_store.EventRange { command_id: .Some("shutdown") })?
+        assert events.events.len() == 2 && events.events[0].event_type == "request_cancelled"
+        assert events.events[1].event_type == "activity_item_updated"
+        writer.cancel_pending_approvals("again", 9, mut log)?
+        assert log.generations.len() == prior + 1 && writer.record("again")?.is_none()
+    }
+}
+
 test "startup expires approvals and cancels interrupted work in one batch before readiness" {
     provide { TestHost } {
         let dir = std.test.TempDir.new()?

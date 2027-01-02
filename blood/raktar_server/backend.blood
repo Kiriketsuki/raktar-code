@@ -322,9 +322,22 @@ priv fn operate(move port: raktar_engine.Attachment, move requests: std.sync.Cha
     }
     let result = serve_requests(mut service, requests, flag)
     if !result { fail_server_switch(flag) }
-    let limits = get_switch(flag).stop ?? raktar_host.Shutdown.start()
+    let state = get_switch(flag)
+    let limits = state.stop ?? raktar_host.Shutdown.start()
+    if state.finishing_writes {
+        if !state.failed && !save_cancellations(mut service) {
+            std.sys.Stdio.eprintln("The server could not save approval cancellations.")
+            fail_server_switch(flag)
+        }
+        flag.value.with_mutex { status => status.finishing_writes = false }
+    }
     let stopped = stop_service(move service, limits)
     result && stopped
+}
+
+priv fn save_cancellations(mut service: Service) -> bool needs { std.sys.Random, std.sys.Clock } {
+    let .Ok(id) = try fresh_id() else { return false }
+    (try service.engine.cancel_pending_approvals(id, raktar_host.unix_millis(), mut service.log)).is_ok()
 }
 
 priv fn stop_service(move service: Service, limits: raktar_host.Shutdown) -> bool needs { Workers, std.sys.Env } {

@@ -74,3 +74,25 @@ pub fn Engine.observe<O: ?Discard + Observer>(
     let saved = commit(mut engine, move batch)?
     install(mut engine, move decision, move saved, mut observer)?
 }
+
+pub fn Engine.cancel_pending_approvals<O: ?Discard + Observer>(
+    mut engine: Engine, id: str, now_ms: i64, mut observer: O,
+) fails { EngineError } {
+    require_ready(engine.db)?
+    if engine.state.pending.is_empty() { return }
+    let input = decision_facts(now_ms, checked_id(id)?)
+    // Close only committed request rows. The worker can still hold unpublished text.
+    for row in engine.state.open_items {
+        if row.request_id.is_some() { read_item(engine.current, row.item_id, mut input)? }
+    }
+    let decision = try { raktar_core.cancel_pending_approvals(engine.state, input)? } catch {
+        error => fail EngineError.Decision(error),
+    }
+    let command = raktar_store.Command {
+        command_id: input.source_id, command_name: "cancel_pending_approvals", accepted_at: now_ms,
+        target_kind: "thread", target: engine.environment_id.clone(),
+    }
+    let batch = prepare_batch(engine, command, decision)?
+    let saved = commit(mut engine, move batch)?
+    let _ = install(mut engine, move decision, move saved, mut observer)?
+}

@@ -34,6 +34,10 @@ priv fn serve<V: ActionCheck + std.Portable + std.Clone>(
     let result = try drive(mut driver, writer, lock)
     let cause = if result is .Ok(trigger) { trigger } else { StopCause.Failure }
     begin_stop(cause, mut stop)
+    if (try finish_writes(mut driver, writer, stop)).is_err() {
+        stop.failed = true
+        std.sys.Stdio.eprintln("The server could not finish its last store request.")
+    }
     let closed = try close_writer(move writer)
     if result is .Err(error) {
         if closed.is_err() { secondary(.Store) }

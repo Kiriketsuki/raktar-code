@@ -43,3 +43,56 @@ test "the recovery reader can use the single writer before the readiness report"
         check_released(files)?
     }
 }
+
+priv layer FinalWrite: Server needs { Server } {
+    let step: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+
+    fn stop(cause: StopCause, limits: raktar_host.Shutdown) fails { Failure } {
+        Server.stop(cause, limits)?
+        step.store(1, .Release)
+    }
+
+    fn finishing_writes() -> bool { step.load(.Acquire) < 4 }
+
+    fn request() -> Option<StoreRequest> {
+        if step.load(.Acquire) == 0 { return Server.request() }
+        assert step.load(.Acquire) == 1
+        step.store(2, .Release)
+        let command = raktar_store.Command {
+            command_id: "last", command_name: "stop", target_kind: "thread", target: "thread", accepted_at: 1,
+        }
+        .Some(StoreRequest { value: .Commit(raktar_store.Commit { command }) })
+    }
+
+    fn publish(value: Publication) {
+        if step.load(.Acquire) == 2 { step.store(3, .Release) }
+        Server.publish(value)
+    }
+
+    fn reply(move response: StoreReply) {
+        if step.load(.Acquire) == 0 { return Server.reply(move response) }
+        assert step.load(.Acquire) == 3
+        assert response.result is .Ok(.Outcome(saved)) && saved.record.command_id == "last"
+        step.store(4, .Release)
+    }
+
+    fn drain(limits: raktar_host.Shutdown) fails { Failure } {
+        assert step.load(.Acquire) == 4
+        Server.drain(limits)?
+    }
+    ..
+}
+
+test "an orderly stop forwards the final snapshot and reply before the writer closes" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let frame = local_frame(files.home, "127.0.0.1", 30001)?
+        provide { Scripted(frame, .Stop, files.clone()), FinalWrite } {
+            let report = run(options_for(files.home), KnownActions {})?
+            assert report.cause == .StopRequest && !report.forced
+        }
+        check_released(files)?
+    }
+}

@@ -176,11 +176,13 @@ priv fn stop_choices(mode: ChoiceStage) needs { Integration }
     let status = server.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
     let elapsed = raktar_host.now_ns() - start
     let .Code(code) = status else { fail invalid() }
+    let owner = std.sys.Fs.exists(std.path.join(c.home, "owner.json"))?
+    let seen = peer_results(c.log)?
+    std.sys.Stdio.eprintln("Stop took $elapsed ns. Exit $code. Owner present=$owner. Replies=${seen.replies}. $actions")
     if mode is .Queued | .Unclaimed { assert code == 1 && saw_store_failure(mut server)? }
     else { assert code == 0 }
-    assert elapsed < STOP_LIMIT_NS && !std.sys.Fs.exists(std.path.join(c.home, "owner.json"))?
+    assert !owner
     for pid in pids { assert !raktar_host.owner_alive(pid)? }
-    let seen = peer_results(c.log)?
     let next = test_port()?
     let restarted = launch_server(c.home, next, false)?
     defer restarted.dispose()?
@@ -192,6 +194,7 @@ priv fn stop_choices(mode: ChoiceStage) needs { Integration }
     let first = "selected=${seen.selected} first_cancelled=${seen.first_cancelled} second_declined=${seen.second_declined}"
     let other = "cancelled=${seen.cancelled} replies=${seen.replies} saved=approve second=$second agent=gone"
     stop_report("choice-$name", "elapsed_ns=$elapsed exit=$code $actions $first $other")?
+    assert elapsed < STOP_LIMIT_NS
     assert seen.first_replies == 1 && seen.selected == 1 && seen.first_cancelled == 0
     if mode == .Completed { assert seen.replies == APPROVAL_COUNT && seen.cancelled == 1 }
     else if mode == .Delayed { assert seen.replies == APPROVAL_COUNT && seen.second_declined }

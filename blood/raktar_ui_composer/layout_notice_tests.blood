@@ -61,7 +61,7 @@ priv fn painted(scene: ui.Scene<ComposerEvent>, app: Example, parent: ui.Id, tex
         let clip = run_clip(frame, run)
         assert fits(bounds(scene, parent), at) && fits(bounds(scene, decl.id[i]), at)
         assert fits(bounds(scene, root()), at) && (ui.engine.is_no_clip(clip) || fits(clip, at))
-        let width = scene.slab.v.measure_text(text, decl.font[i])
+        let width = scene.slab.laid.line[i]
         assert width > 0.0 && width <= at.w + PAINT_EPSILON
         assert run.size_milli.to_f32() / POINT_UNITS >= raktar_ui_base.font(.Caption).effective_pt()
         assert at.h + PAINT_EPSILON >= ui.OutlineText {}.line * decl.font[i].effective_scale()

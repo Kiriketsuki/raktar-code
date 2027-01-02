@@ -98,7 +98,7 @@ priv fn signal_with_lock(mut child: raktar_host.Child, c: ApprovalCase, pids: [u
     start
 }
 
-priv fn check_restart(c: ApprovalCase, choice: Choice, retire: bool)
+priv fn check_restart(c: ApprovalCase, choice: Choice, declined: bool, unplanned: bool = false)
     needs { Integration } fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
         raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload,
         raktar_transport.ClientError } {
@@ -106,16 +106,16 @@ priv fn check_restart(c: ApprovalCase, choice: Choice, retire: bool)
     let restarted = launch_server(c.home, next, false)?
     defer restarted.dispose()?
     let after = approval_snapshot(next, choice.token)?
-    if retire {
+    if declined {
         check_choice(choice, after.projection, .Decline)
     } else {
         check_approval_rows(choice.before.projection, after.projection, .Cancelled)
         check_recovered_work(choice.before.projection, after.projection)
     }
-    let answer: Option<str> = if retire { .Some("decline") } else { .None }
+    let answer: Option<str> = if declined { .Some("decline") } else { .None }
     check_approval_replay(next, choice.token, choice.before.cursor, after.projection, answer)?
     let quiet = approval_snapshot(next, choice.token, "quiet")?
-    assert quiet.projection.thread.retired == retire && quiet.projection.runs.len() == 1
+    assert quiet.projection.thread.retired == (declined && !unplanned) && quiet.projection.runs.len() == 1
     assert quiet.projection.runs[0].status == .Completed
     stop_child(mut restarted, c.home)?
 }

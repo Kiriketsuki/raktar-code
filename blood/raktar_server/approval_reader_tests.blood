@@ -1,0 +1,74 @@
+namespace raktar_server
+
+priv const REPLAY_DELAY_NS: u64 = 800_000_000
+priv const REPLAY_UPDATES: u64 = 10
+priv const REPLAY_WRITING: str = r#"{"stage":"replay_writing"}"#
+
+// Give each replay frame a slow but successful socket write. The loopback client waits until exit to read.
+priv layer SlowReplay: std.sys.Net needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let started: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        if from == 0 && tx.len() > 10 && tx.view_of()[0] == 0x81 {
+            let data = std.bytes.to_str(tx.view_range(10, tx.len())) ?? ""
+            if data.contains("slow-reader") {
+                if !started.load(.Acquire) {
+                    started.store(true, .Release)
+                    signal_stage(REPLAY_WRITING)
+                }
+                raktar_host.sleep_ns(REPLAY_DELAY_NS)
+            }
+        }
+        std.sys.Net.send_from(fd, tx, from)?
+    }
+    ..
+}
+
+priv fn slow_replay(c: ApprovalCase, token: str, cursor: u64) -> raktar_transport.WebSocketClient
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    for n in 0..REPLAY_UPDATES {
+        let id = "rename-$n"
+        let payload = client_command(id, .RenameThread { thread_id: "thread", title: "Name $n" })?
+        let _ = command(c.port, token, "rename-thread", payload, id)?
+    }
+    let socket = open_socket(c.port, pass_for(c.port, token)?)?
+    errdefer socket.abort()
+    let resume = "{\"thread_id\":\"thread\",\"cursor\":$cursor,\"wait_for_marker\":true}"
+    subscribe(mut socket, "thread", "slow-reader", resume)?
+    move socket
+}
+
+@timeout(secs: 120)
+test "05 B214 a slow reader cannot renew the socket deadline across a replay batch during stop" {
+    provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
+        if std.sys.Env.var(SLOW_HOME) is .Some(home) {
+            let report = provide { SlowReplay, ReportExpiry } { run(options(home))? }
+            assert report.cause == .StopRequest && !report.forced
+            return
+        }
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let c = approval_case(dir.path())?
+        isolate_peer(mut c)?
+        let child = launch_delayed(c)?
+        defer child.dispose()?
+        let (token, before) = open_pair(c)?
+        let pid = active_peer(c, .Some(child.pid()))?
+        let socket = slow_replay(c, token, before.cursor)?
+        defer socket.abort()
+        assert child.read_control_within(START_NS)? is .Message(line) && line == REPLAY_WRITING
+        let start = raktar_host.now_ns()
+        send_line(mut child, r#"{"kind":"stop_request"}"#)?
+        wait_stopped(mut child, c.home, raktar_host.Shutdown.at(start))?
+        let elapsed = raktar_host.now_ns() - start
+        assert elapsed < STOP_LIMIT_NS && !raktar_host.owner_alive(pid)?
+        let _ = receive(mut socket, .Update, "thread", "slow-reader")?
+        let another: Option<raktar_wire.Envelope> = try next_frame(mut socket)
+        assert another.is_none()
+        let seen = peer_results(c.log)?
+        assert seen.first_cancelled == 1 && seen.cancelled == 1 && seen.replies == APPROVAL_COUNT
+        check_access_stop(c, token, before)?
+        stop_report("slow-reader", "elapsed_ns=$elapsed exit=0 frames=1 updates=$REPLAY_UPDATES cancelled=2 agent=gone")?
+    }
+}

@@ -1,0 +1,83 @@
+namespace raktar_provider
+
+priv fn check_start_error(worker: Worker, input: raktar_messages.StartTurn, reason: str, code: Option<str>)
+    needs { std.r#test.Asserts } fails { raktar_messages.CodecError }
+{
+    assert !worker.busy() && worker.outcome() == .Some(.Failed) && !worker_has_outbound(worker)
+    assert worker.items.len() == 1
+    let error = worker.items[0]
+    assert error.thread_id == "thread" && error.run_id == .Some(input.run_id.clone())
+    assert error.attempt_id == .Some(input.attempt_id.clone())
+    assert error.item_type == .Error && error.status == .Failed && error.body.maker == .System
+    assert error.body.text == .Some(reason.clone()) && error.body.error_code == code
+    assert worker.record.last_error == error.body.text
+    // The server takes the reason from the activity before it handles the failed turn.
+    let published = false
+    let ended = false
+    for event in worker.observations {
+        if event is .Activity(item) {
+            assert !published && !ended && item == error
+            let record = raktar_messages.encode_record(.ActivityItem(item.clone()))?
+            assert raktar_messages.decode_record(record)? is .ActivityItem(saved) && saved == error
+            published = true
+        }
+        if event is .Turn(turn) {
+            assert published && !ended && turn.status == .Failed && turn.completed_at.is_some()
+            assert turn.conversation_id == input.conversation_id
+            ended = true
+        }
+    }
+    assert published && ended
+}
+
+priv fn check_open_error(worker: Worker, input: raktar_messages.StartTurn, detail: str, code: Option<str>)
+    needs { std.r#test.Asserts } fails { raktar_messages.CodecError }
+{
+    let reason = "Could not open the conversation. $detail Check the installation and sign-in, then try again."
+    check_start_error(worker, input, reason, code)?
+    assert worker.record.status == .Error && !worker.connected && !worker.opened
+}
+
+test "provider spec05_a3_e2 a missing program publishes the launch failure for the requesting thread" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let absent = dir.join("absent-agent.exe")?
+        assert !std.sys.Fs.exists(absent)?
+        let provider = Provider {
+            config: raktar_messages.ProviderConfig { provider_id: "local", driver: "acp", executable: absent },
+        }
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        let input = turn_input(dir.path(), 1)
+        agent.start(provider, "thread", input, mut ports)?
+        assert agent.worker.phase == .Launch
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.starts == 1 && agent.pid().is_none()
+        check_open_error(agent.worker, input, "The agent did not start.", .Some("transport"))?
+    }
+}
+
+test "provider spec05_a25_b92 a version two reply to a version one offer publishes a thread error" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let log = dir.join("offer")?
+        let script = r#"{"calls":{"initialize":{"result":{"info":{"name":"Test peer","version":"2"}}}}}"#
+        let provider = scripted_peer(script, dir.path(), log)?
+        let ports = TestPorts {}
+        let agent = Agent.new("w", "thread", .None)
+        defer agent.dispose(mut ports)?
+        let input = turn_input(dir.path(), 1)
+        agent.start(provider, "thread", input, mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.starts == 1 && agent.pid().is_none()
+        check_open_error(agent.worker, input, "The agent did not return a valid version one reply.", .None)?
+        let wire = std.sys.Fs.read_text(log)?
+        let offer = std.json.Doc.parse(wire)?
+        assert case_text(offer.root(), "method")? == "initialize"
+        let params = case_field(offer.root(), "params")?
+        assert case_field(params, "protocolVersion")?.as_u64() == .Some(1)
+    }
+}

@@ -1,0 +1,173 @@
+namespace raktar_provider
+
+priv const CANCEL_PREFIX: str = "Red fox.\n\n"
+priv const CANCEL_ANSWER: str = "Red fox.\n\nBlue"
+
+// The last chunk and the reply start different clocks.
+priv const CHUNK_AT: u64 = 1_000
+priv const REPLY_AT: u64 = 1_200
+priv const COMMAND_AT: u64 = 1_500
+priv const RELEASE_AT: u64 = CHUNK_AT + 800
+priv const CANCEL_AT: u64 = REPLY_AT + 3_000
+
+priv fn check_cancel_wait(worker: Worker, visible: str) needs { std.r#test.Asserts } {
+    assert worker.busy() && worker.phase == .Grace && worker.conversation.status == .Active
+    assert worker.turn is .Some(turn) && turn.status == .Running && turn.completed_at.is_none()
+    assert worker.stop_at.is_none()
+    assert !worker.items.is_empty()
+    let item = worker.items[0]
+    assert item.item_type == .Message && item.status == .Running
+    assert item.body.streaming == .Some(true) && item.body.text == .Some(visible.clone())
+    assert item.run_id == .Some("run-1") && item.attempt_id == .Some("attempt-1")
+}
+
+priv fn check_refused_start(worker: Worker) needs { std.r#test.Asserts } {
+    assert worker.items.len() == 2
+    let error = worker.items[1]
+    assert error.item_type == .Error && error.status == .Failed
+    assert error.run_id == .Some("run-2") && error.attempt_id == .Some("attempt-2")
+    assert worker.observations.any({ event => event is .Activity(item) && item == error })
+    assert worker.input is .Some(current) && current.attempt_id == "attempt-1"
+}
+
+priv fn check_cancel_end(worker: Worker, expected: raktar_messages.TurnStatus)
+    needs { std.r#test.Asserts } fails { NotFound, raktar_messages.CodecError }
+{
+    assert !worker.busy() && worker.outcome() == .Some(expected)
+    assert worker.record.status == .Ready && worker.conversation.status == .Idle
+    let .Some(turn) = worker.turn else { fail NotFound {} }
+    let answer = worker.items[0]
+    assert answer.body.message_id.is_some() && answer.body.text == .Some(CANCEL_ANSWER)
+    assert answer.item_type == .Message && answer.status == .Completed && answer.body.streaming == .Some(false)
+    assert answer.run_id == .Some("run-1") && answer.attempt_id == .Some("attempt-1")
+    verify_records(worker.observations)?
+    let started = false
+    let completed = false
+    let ended = false
+    let steps: u64 = 0
+    for event in worker.observations {
+        assert !(event is .StopTimeout)
+        if event is .Turn(row) {
+            assert row.id == turn.id && row.ordinal == 1 && !ended
+            if row.status == .Running {
+                assert !started && row.completed_at.is_none()
+                started = true
+            } else {
+                assert completed && row.status == expected && row.completed_at.is_some()
+                ended = true
+            }
+        }
+        if event is .Activity(item) && item.item_type == .Message {
+            assert started && !completed && item.item_id == answer.item_id
+            assert item.body.message_id == answer.body.message_id && item.body.created_at == answer.body.created_at
+            if item.status == .Running {
+                let text = if steps == 0 { CANCEL_PREFIX } else { CANCEL_ANSWER }
+                assert steps < 2 && item.body.text == .Some(text) && item.body.streaming == .Some(true)
+                steps += 1
+            } else {
+                assert steps > 0 && item == answer
+                completed = true
+            }
+        }
+    }
+    assert ended && (expected != .Cancelled || steps == 2)
+}
+
+priv fn check_cancel_exit(worker: Worker) needs { std.r#test.Asserts } {
+    assert worker.items.len() == 2
+    let error = worker.items[1]
+    assert error.item_type == .Error && error.status == .Failed && error.body.error_code == .Some("transport")
+    assert error.attempt_id == .Some("attempt-1")
+    assert worker.observations.any({ event => event is .Activity(item) && item == error })
+}
+
+priv fn timed_cancel(mut ports: TestPorts) -> Worker
+    needs { ProviderHost, std.r#test.Asserts } fails { ProviderError }
+{
+    let worker = Worker.new("w", "thread", .None)
+    let provider = mock_worker().provider
+    worker_start(mut worker, provider, "thread", turn_input(".", 1), at(0), mut ports)?
+    assert worker.phase == .Launch
+    worker_initialize(mut worker)?
+    let init = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}"#
+    let session = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#
+    let chunk = r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Red fox.\n\nBlue"}}"#
+    let reply = r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#
+    worker_clear_outbound(mut worker)
+    worker_line(mut worker, init, at(10), mut ports)?
+    worker_clear_outbound(mut worker)
+    worker_line(mut worker, session, at(20), mut ports)?
+    assert worker.phase == .Prompt
+    worker_clear_outbound(mut worker)
+    session_update(mut worker, chunk, CHUNK_AT)?
+    worker_line(mut worker, reply, at(REPLY_AT), mut ports)?
+    check_cancel_wait(worker, CANCEL_PREFIX)
+    worker
+}
+
+priv fn check_cancel_clocks(mut worker: Worker, mut ports: TestPorts)
+    needs { std.r#test.Asserts } fails { ProviderError, NotFound, raktar_messages.CodecError }
+{
+    let before = worker.observations.len()
+    worker_tick(mut worker, at(RELEASE_AT - 1), mut ports)?
+    check_cancel_wait(worker, CANCEL_PREFIX)
+    assert worker.observations.len() == before
+    worker_tick(mut worker, at(RELEASE_AT), mut ports)?
+    check_cancel_wait(worker, CANCEL_ANSWER)
+    assert worker.observations.len() == before + 1
+    assert worker.observations[before] is .Activity(item) && item == worker.items[0]
+    worker_tick(mut worker, at(CANCEL_AT - 1), mut ports)?
+    check_cancel_wait(worker, CANCEL_ANSWER)
+    worker_tick(mut worker, at(CANCEL_AT), mut ports)?
+    assert !worker.busy() && worker.outcome() == .Some(.Cancelled)
+    assert worker.turn is .Some(turn) && turn.completed_at == .Some(CANCEL_AT.to_i64())
+    worker_tick(mut worker, at(CANCEL_AT + 1), mut ports)?
+    check_cancel_end(worker, .Cancelled)?
+}
+
+test "provider spec05_a43_b137 spec05_a8_e8 supplied times release the answer before the turn cancels" {
+    provide { ProviderHost } {
+        let ports = TestPorts {}
+        let worker = timed_cancel(mut ports)?
+        check_cancel_clocks(mut worker, mut ports)?
+        assert worker.items.len() == 1
+    }
+}
+
+test "provider spec05_a8_e8_e9 a second start keeps both original deadlines at supplied times" {
+    provide { ProviderHost } {
+        let ports = TestPorts {}
+        let worker = timed_cancel(mut ports)?
+        let provider = worker.provider.clone()
+        let next = turn_input(".", 2)
+        assert (try worker_start(mut worker, provider, "thread", next, at(COMMAND_AT), mut ports)) is .Err(.Busy)
+        check_refused_start(worker)
+        check_cancel_clocks(mut worker, mut ports)?
+    }
+}
+
+test "provider spec05_a8_e8_e4 an early exit releases held text and fails once at the supplied time" {
+    provide { ProviderHost } {
+        let ports = TestPorts {}
+        let worker = timed_cancel(mut ports)?
+        worker_lost(mut worker, .Exit(.Code { value: 7 }), at(COMMAND_AT), mut ports)?
+        assert worker.turn is .Some(turn) && turn.completed_at == .Some(COMMAND_AT.to_i64())
+        assert worker.outcome() == .Some(.Failed) && worker.items[0].body.text == .Some(CANCEL_ANSWER)
+        worker_tick(mut worker, at(CANCEL_AT), mut ports)?
+        check_cancel_exit(worker)
+        check_cancel_end(worker, .Failed)?
+    }
+}
+
+test "provider spec05_a8_b28 Stop releases held text and wins over the supplied cancellation deadline" {
+    provide { ProviderHost } {
+        let ports = TestPorts {}
+        let worker = timed_cancel(mut ports)?
+        worker.stop(at(COMMAND_AT))?
+        assert worker.turn is .Some(turn) && turn.completed_at == .Some(COMMAND_AT.to_i64())
+        assert worker.outcome() == .Some(.Interrupted) && worker.items[0].body.text == .Some(CANCEL_ANSWER)
+        worker_tick(mut worker, at(CANCEL_AT), mut ports)?
+        assert worker.items.len() == 1
+        check_cancel_end(worker, .Interrupted)?
+    }
+}

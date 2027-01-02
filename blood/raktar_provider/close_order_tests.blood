@@ -1,0 +1,116 @@
+namespace raktar_provider
+
+priv const NOTICE_COUNT: u64 = 128
+
+priv fn check_close_order() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("order")?
+    let total = WRITE_BATCH_LIMIT + 1
+    // The peer exits on close. It cannot read a reply that follows the close call.
+    let script = """
+        {"calls":{"session/close":{"after":[{"exit":0}]}},
+         "turns":[{"messages":[
+           {"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false,"times":$total}
+         ]}]}
+        """
+    let ports = TestPorts {}
+    let agent = Agent.new("batch", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(scripted_peer(script, dir.path(), log)?, "thread", turn_input(dir.path(), 1), mut ports)?
+    drive(mut agent, mut ports, { worker => worker.pending.len() == WRITE_BATCH_LIMIT })?
+    assert agent.worker.busy() && agent.worker.caps.session.close
+    agent.close(mut ports)?
+    assert agent.pid().is_none() && agent.worker.record.status == .Stopped
+    assert agent.worker.request_count == WRITE_BATCH_LIMIT && agent.worker.pending.is_empty()
+    assert agent.worker.outcome() == .Some(.Interrupted)
+    let wire = std.sys.Fs.read_text(log)?
+    assert count_lines(wire, "session/close") == 1
+    let before = count_lines(wire.split("session/close")[0], "cancelled")
+    let received = count_lines(wire, "cancelled")
+    std.r#test.assert_msg(before == total, "The peer got $before of $total replies before close and $received in total.")
+    check_close_log(wire, total)?
+}
+
+priv fn backlog_script(scenario: str) -> str {
+    let burst = """
+        {"method":"notice","params":{},"times":$NOTICE_COUNT},
+        {"method":"session/request_permission","params":$CLOSE_PERMISSION}
+        """
+    let messages = if scenario == "first" {
+        """
+        {"method":"ready","params":{}},$burst
+        """
+    } else {
+        """
+        {"method":"session/request_permission","params":{
+           "sessionId":"s","toolCall":{"toolCallId":"start","kind":"execute","title":"Run"},
+           "options":[{"kind":"allow_once","optionId":"once","name":"Allow once"}]
+        },"on":{"$scenario":[$burst]}}
+        """
+    }
+    """
+    {"calls":{"initialize":{"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}}},
+     "turns":[{"messages":[$messages]}]}
+    """
+}
+
+priv fn start_backlog_peer(scenario: str, folder: str, mut agent: Agent, mut ports: TestPorts)
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, NotFound, ProviderError }
+{
+    let provider = scripted_peer(backlog_script(scenario), folder, std.path.join(folder, scenario))?
+    agent.start(provider, "thread", turn_input(folder, 1), mut ports)?
+    if scenario == "first" {
+        drive(mut agent, mut ports, { worker => worker.phase == .Prompt })?
+        send_setup(mut agent)?
+        // Read only the marker. The first permission stays behind the notices on the pipe.
+        assert agent_read(mut agent, EXCHANGE_NS, mut ports)?
+        assert agent.worker.pending.is_empty()
+    } else {
+        drive(mut agent, mut ports, { worker => !worker.pending.is_empty() })?
+        if scenario == "selected" {
+            let id = agent.worker.pending[0].record.request_id.clone()
+            agent.worker.answer(raktar_messages.AnswerRequest { request_id: id, decision: .Approve }, Time.now())?
+            assert worker_outbound_writing(agent.worker)
+        }
+    }
+    assert agent.worker.busy() && !agent.worker.caps.session.close
+}
+
+priv fn check_shutdown_backlog() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let ports = TestPorts {}
+    let group: Vec<Agent> = Vec.new()
+    defer dispose_group(move group, mut ports)?
+    let scenarios = ["first", "cancelled", "selected"]
+    for i in 0..scenarios.len() {
+        group.push(Agent.new(scenarios[i], "thread", .None))
+        start_backlog_peer(scenarios[i], dir.path(), mut group[i], mut ports)?
+    }
+    let start = raktar_host.now_ns()
+    shutdown_all(mut group, mut ports, raktar_host.Shutdown.at(start))?
+    assert raktar_host.now_ns() - start < 5_000_000_000
+    let logs: Vec<str> = []
+    for i in 0..group.len() {
+        assert group[i].pid().is_none() && group[i].worker.record.status == .Stopped
+        assert group[i].worker.pending.is_empty() && group[i].worker.outcome() == .Some(.Interrupted)
+        assert group[i].worker.request_count == (if scenarios[i] == "first" { 0 } else { 1 })
+        let wire = std.sys.Fs.read_text(dir.join(scenarios[i])?)?
+        assert !wire.contains("session/close")
+        logs.push(move wire)
+    }
+    let first = count_lines(logs[0], "cancelled")
+    let cancelled = count_lines(logs[1], "cancelled")
+    let selected = count_lines(logs[2], "selected")
+    let late = count_lines(logs[2], "cancelled")
+    std.r#test.assert_msg(first == 1 && cancelled == 2 && selected == 1 && late == 1,
+        "After $NOTICE_COUNT notices the peers got $first of 1, $cancelled of 2, $selected selected and $late late replies.")
+    check_close_log(logs[0], 1)?
+    check_close_log(logs[1], 2)?
+    check_close_log(logs[2], 2, true)?
+}

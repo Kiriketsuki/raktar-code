@@ -1,0 +1,147 @@
+namespace raktar_provider
+
+priv const NOTICE_PADDING: u64 = 2 * 1024
+
+@derive(Copy, Eq)
+priv enum PendingSend { Prompt, Started, Model, Mode, Stop, Close, Answer }
+
+priv fn owes_answer(send: PendingSend) -> bool {
+    send is .Prompt | .Model | .Mode | .Stop | .Answer
+}
+
+priv fn growing_peer(folder: str, log: str, send: PendingSend) -> Provider needs { ProviderHost }
+    fails { std.sys.IoError, NotFound }
+{
+    let permission = if owes_answer(send) {
+        """
+        {"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false},
+        """
+    } else { "" }
+    let padding = std.text.repeat("x", NOTICE_PADDING)
+    let event = if send == .Stop { r#"{"waitForCancel":true}"# } else { r#"{"text":"current"}"# }
+    let script = """
+        {"calls":{"test/release":{"silent":true,"messages":[{"stderr":"$LATE_MARK"}]}},
+         "turns":[{"after":[$permission
+          {"update":{"sessionUpdate":"current_mode_update","currentModeId":"code","_meta":{"pad":"$padding"}}},
+          {"stderr":"$LATE_MARK"}]},{"messages":[$event]}]}
+        """
+    scripted_peer(script, folder, log)?
+}
+
+priv fn queue_during_notice(mut agent: Agent, provider: Provider, folder: str, send: PendingSend, mut ports: TestPorts)
+    -> std.bytes.Bytes needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, Malformed, ProviderError }
+{
+    agent.start(provider, "thread", turn_input(folder, 1), mut ports)?
+    drive(mut agent, mut ports, { worker => worker.phase == .Prompt })?
+    send_setup(mut agent)?
+    expect_peer_marker(mut agent, LATE_MARK)?
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.outcome() == .Some(.Completed) && agent.worker.session.current_mode() == "ask"
+    if owes_answer(send) {
+        assert agent_read(mut agent, READ_NS, mut ports)?
+        assert worker_has_outbound(agent.worker) && agent.worker.outbound[agent.worker.outbound_head].answer
+    }
+    let bytes = std.bytes.Bytes.new()
+    let ends = receive_burst(mut agent, mut bytes, 1)?
+    assert ends[1] == bytes.len() && bytes.len() > NOTICE_PADDING
+    if send is .Close | .Answer {
+        agent_begin_close(mut agent)?
+        assert agent.worker.waiting.is_some() == (send == .Close)
+    } else {
+        let next = turn_input(folder, 2)
+        if send == .Model { next.model = "large" }
+        if send == .Mode { next.work_style = .PlanOnly }
+        agent.start(provider, "thread", next, mut ports)?
+        assert worker_session_call_queued(agent.worker)
+        if send == .Started { start_prompt_line(mut agent)? }
+        if send == .Stop { agent.worker.stop(Time.now())? }
+    }
+    bytes
+}
+
+// The peer writes a whole notice. Give the decoder one more byte before every poll.
+priv fn feed_one_byte_per_poll(mut agent: Agent, bytes: std.bytes.Bytes, send: PendingSend, mut ports: TestPorts) -> u64
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, Malformed, ProviderError }
+{
+    let before = agent.received
+    let given: u64 = 0
+    for _ in 0..NOTICE_POLLS {
+        agent.closing.bytes.push_bytes(bytes.view_range(given, given + 1))
+        given += 1
+        if send is .Close | .Answer { let _ = agent_close_step(mut agent, 0, mut ports)? }
+        else { agent.poll(0, mut ports)? }
+        assert agent.received == before && agent.closing.partial
+        if !worker_has_outbound(agent.worker) {
+            // The marker follows every prior input frame, including the Stop notification.
+            release_peer_input(mut agent)?
+            break
+        }
+        raktar_host.sleep_ns(IO_QUANTUM_NS)
+    }
+    given
+}
+
+priv fn check_notice_log(wire: str, send: PendingSend, received: u64) needs { std.r#test.Asserts }
+    fails { NotFound, std.json.Bad }
+{
+    let closing = send is .Close | .Answer
+    let setup = send is .Model | .Mode
+    let prompts = count_lines(wire, "session/prompt")
+    let changes = count_lines(wire, "session/set_config_option")
+    let closes = count_lines(wire, "session/close")
+    assert count_lines(wire, "initialize") == 1 && prompts == (if closing { 1 } else { 2 })
+    assert changes == (if setup { 1 } else { 0 }) && closes == (if send == .Answer { 0 } else { 1 })
+    if send == .Stop {
+        assert count_lines(wire, "session/cancel") == 1 && count_lines(wire.split("session/cancel")[0], "session/prompt") == 2
+    }
+    if owes_answer(send) {
+        let prior = wire.split("cancelled")[0]
+        assert count_lines(prior, "session/prompt") == 1 && !prior.contains("session/set_config_option")
+    }
+    check_close_log(wire, if owes_answer(send) { 1 } else { 0 })?
+    // The first prompt ended before the notice. Only the next prompt can produce text.
+    let results = prompts - 1 + changes + closes
+    let chunks = if closing || send == .Stop { 0u64 } else { 1u64 }
+    assert received == 1 + results + chunks
+}
+
+priv fn growing_receipt(send: PendingSend) -> u64 needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("growing")?
+    let provider = growing_peer(dir.path(), log, send)?
+    let ports = TestPorts {}
+    let agent = Agent.new("growing", "thread", .None)
+    defer agent.dispose(mut ports)?
+    let bytes = queue_during_notice(mut agent, provider, dir.path(), send, mut ports)?
+    let method = match send {
+        .Prompt | .Started => "session/prompt",
+        .Model | .Mode => "session/set_config_option",
+        .Stop => "session/cancel",
+        .Close => "session/close",
+        .Answer => "cancelled",
+    }
+    let prior = count_lines(std.sys.Fs.read_text(log)?, method)
+    let start = agent.received
+    let pid = agent.pid()
+    let given = feed_one_byte_per_poll(mut agent, bytes, send, mut ports)?
+    assert pid.is_some() && agent.pid() == pid && given < bytes.len()
+    assert agent.worker.session.current_mode() == "ask" && !agent.worker.stop_timeout
+    let seen = count_lines(std.sys.Fs.read_text(log)?, method) - prior
+    agent.closing.bytes.push_bytes(bytes.view_range(given, bytes.len()))
+    if !(send is .Close | .Answer) {
+        finish_turn(mut agent, mut ports)?
+        if send == .Stop { assert agent.worker.outcome() == .Some(.Interrupted) && !agent.worker.stop_timeout }
+        else {
+            assert agent.worker.outcome() == .Some(.Completed)
+            assert agent.worker.items.any({ item => item.body.text == .Some("current") })
+        }
+    }
+    agent.close(mut ports)?
+    assert agent.pid().is_none() && agent.worker.request_count == 0 && agent.worker.pending.is_empty()
+    assert agent.worker.session.modes is .Some(modes) && modes.current_id == "code"
+    check_notice_log(std.sys.Fs.read_text(log)?, send, agent.received - start)?
+    seen
+}

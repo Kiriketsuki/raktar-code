@@ -145,17 +145,18 @@ priv fn patch_payload(diff: raktar_git.FileDiff) -> str {
 }
 
 pub shareable service ReadCommand {
-    fn prepare(move spec: raktar_host.SpawnSpec) -> raktar_host.SpawnSpec;
+    fn prepare(mut spec: raktar_host.SpawnSpec) fails { std.sys.IoError };
 }
 
 pub layer ReadCommand.Live: ReadCommand {
-    fn prepare(move spec: raktar_host.SpawnSpec) -> raktar_host.SpawnSpec { move spec }
+    fn prepare(mut _spec: raktar_host.SpawnSpec) {}
 }
 
 priv layer ReadQuery: raktar_git.GitProcess needs { ReadCommand, raktar_host.ProcessHost, std.sys.Env, std.sys.Clock } {
     fn launch(move spec: raktar_host.SpawnSpec) -> raktar_host.Child
         fails { raktar_host.HostError, std.sys.IoError } {
-        raktar_host.spawn(ReadCommand.prepare(move spec))?
+        ReadCommand.prepare(mut spec)?
+        raktar_host.spawn(spec)?
     }
 }
 

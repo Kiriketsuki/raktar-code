@@ -25,21 +25,14 @@ priv layer HoldPreview: std.sys.Fs needs { std.sys.Fs, std.sys.Process, std.sys.
 
 // Keep the real Git pipe, process group and wait. Only the program that answers rev-parse changes.
 priv layer HoldQuery: ReadCommand needs { std.sys.Fs, std.sys.Process } {
-    fn prepare(move spec: raktar_host.SpawnSpec) -> raktar_host.SpawnSpec {
+    fn prepare(mut spec: raktar_host.SpawnSpec) fails { std.sys.IoError } {
         assert spec.arguments.contains("rev-parse") && spec.arguments.contains("--show-toplevel")
-        let action: Option<str> = try std.sys.Fs.read_text("query-selector")
-        let .Some(selector) = action else {
-            assert false
-            return move spec
+        let selector = try { std.sys.Fs.read_text("query-selector")? } catch {
+            _ => fail std.sys.io(.Invalid, "test selector"),
         }
-        let .Ok(program) = try std.sys.Process.self_path() else {
-            assert false
-            return move spec
-        }
-        spec.program = program
+        spec.program = std.sys.Process.self_path()?
         spec.arguments = [selector]
         spec.environment.push(raktar_host.Variable { name: QUERY_HOME, value: spec.working_folder.clone() })
-        move spec
     }
 }
 

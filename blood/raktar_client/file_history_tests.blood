@@ -1,0 +1,232 @@
+namespace raktar_client
+
+priv const FILE_READ_MS: u64 = 30_000
+priv const FILE_REQUEST_BYTES: u64 = 4096
+priv const FILE_HISTORY_TARGET: str = "/v1/threads/t/history?cursor=files"
+priv const FILE_PATH_BYTES: u64 = 4_194_304
+priv const FILE_HEAD_BYTES: u64 = 100_001
+priv const FILE_TAIL_BYTES: u64 = 6_001
+
+priv fn file_paths() -> Vec<str> {
+    let fill = "x".repeat(FILE_PATH_BYTES)
+    ["first.txt", "part-1-$fill-1.txt", "part-2-$fill-2.txt", "last.txt"]
+}
+
+priv fn file_prompt() -> raktar_messages.ActivityItemRecord {
+    let row = approval_row()
+    row.item_id = "request:check"
+    let start = "first.txt\npart-1-"
+    let head = "x".repeat(FILE_HEAD_BYTES - start.len())
+    let tail = "x".repeat(FILE_TAIL_BYTES - "-2.txt".len())
+    let names: Vec<str> = ["$start$head", "$tail-2.txt\n~/unknown.txt\nlast.txt"]
+    let units = 2 * FILE_PATH_BYTES + "first.txt\npart-1--1.txt\npart-2--2.txt\n~/unknown.txt\nlast.txt".len()
+    let input = std.json.object()
+    input.push("omitted_path_units", std.json.Value.from_u64(units - std.text.join(names, "\n").len()))
+    row.body = raktar_messages.ActivityBody {
+        label: "Approval", maker: .Agent, request_id: .Some("check"), request_kind: .Some(.FileChange),
+        changed_files: names, paths_unknown: true, input: input.finish(),
+        text: .Some("apply  last.txt"), separate_command: .Some(true), created_at: .Some(4),
+    }
+    row
+}
+
+priv fn recover_file_prompt(mut client: Supervisor, later: bool) needs { TestDevice }
+    fails { Failure, raktar_wire.ErrorPayload }
+{
+    let page = user_starts(1)
+    page.projection.runs[0].status = .Running
+    page.projection.runs[0].completed_at = .None
+    page.projection.thread.status = .Running
+    page.has_older_items = false
+    page.older_page_token = .None
+    watch_page(mut client, page)?
+    let stream = thread_stream(client)?
+    send_thread_frame(mut client, stream, .Error, stream_error("window-full"), 5)?
+    let topic = Topic.Thread("t")
+    assert client.streams.status(topic).reason == .Some(.WindowFull)
+    let .Some(.Send(frame)) = next_action(mut client, at(255))? else { fail Failure.NotConnected }
+    let env = raktar_wire.decode_envelope(frame, .SocketFrame)?
+    let sub = raktar_wire.SubscribePayload.decode(.Thread, env.payload)?
+    assert env.kind == .Subscribe && env.id != .Some(stream) && sub.thread_id == .Some("t")
+    assert sub.cursor == .Some(page.cursor) && sub.wait_for_marker && sub.stream_text
+    page.cursor.sequence += 3
+    page.projection.thread.pending_request = .Some(.{ request_id: "check", kind: .FileChange, created_at: 4 })
+    page.projection.requests = [approval("check", 4)]
+    let prompt = file_prompt()
+    let newest = if later { large_answer(3, "run-1") } else { prompt.clone() }
+    page.projection.items = [move newest]
+    page.has_older_items = true
+    page.older_page_token = if later { .Some("prompt") } else { .Some("files") }
+    send_thread_page(mut client, page, 256)?
+    let held = client.streams.thread("t") ?? fail Failure.InvalidReply
+    assert held.projection.requests == page.projection.requests && held.cursor == page.cursor
+    assert held.projection.thread.pending_request is .Some(mark) && mark.request_id == "check"
+    if !later {
+        assert positions(held) == [2u64] && held.projection.items[0] == prompt
+        return
+    }
+    // The request record alone does not contain the paths or command.
+    assert positions(held) == [3u64] && held.projection.items[0].item_type == .Message
+    let ticket = client.older("t", at(257))?
+    let job = http_job(mut client, at(257))?
+    assert job.request.url.ends_with("/history?cursor=prompt")
+    let older = HistoryPage { items: [prompt.clone()], has_older_items: true, next_cursor: .Some("files") }
+    reply(mut client, job, std.json.encode(older), at(258))?
+    assert client.take(ticket) is .Some(.Done(.History(_)))
+    let joined = client.streams.thread("t") ?? fail Failure.InvalidReply
+    assert positions(joined) == [2u64, 3] && joined.projection.items[0] == prompt
+    assert joined.projection.items[1] == held.projection.items[0] && joined.cursor == page.cursor
+}
+
+priv fn answer_file_prompt(mut client: Supervisor, index: u64, decision: raktar_messages.ApprovalDecision)
+    needs { TestDevice } fails { Failure, raktar_wire.ErrorPayload, raktar_messages.CodecError }
+{
+    let page = client.streams.thread("t") ?? fail Failure.InvalidReply
+    let row = page.projection.items[index]
+    let request = page.projection.requests[0]
+    assert row == file_prompt() && request.status == .Pending && request.answer_state == .Live
+    let id = row.body.request_id.clone() ?? fail Failure.InvalidReply
+    assert request.request_id == id && request.kind == .FileChange && request.thread_id == row.thread_id
+    let answer = raktar_messages.Command {
+        command_id: "answer", body: .AnswerRequest { thread_id: row.thread_id.clone(), request_id: id, decision },
+    }
+    let ticket = client.submit(.Command(answer), at(1265))?
+    let job = http_job(mut client, at(1265))?
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest)?
+    assert frame.name == "answer-approval-request" && frame.id == .Some("answer")
+    let command = raktar_messages.decode_command(frame.payload)?
+    let .AnswerRequest { thread_id, request_id, decision: chosen } = command.body else { fail Failure.InvalidRequest }
+    assert command.command_id == "answer" && thread_id == "t" && request_id == "check" && chosen == decision
+    reply(mut client, job, r#"{"cursor":105}"#, at(1266))?
+    assert client.take(ticket) is .Some(.Done(.Command(commit))) && commit.cursor.sequence == 105
+}
+
+test "client spec02_b7_b191 spec12_b1_b3 the client answers the latest prompt before reading the file page" {
+    provide { TestDevice } {
+        let client = live_local()?
+        recover_file_prompt(mut client, false)?
+        answer_file_prompt(mut client, 0, .Approve)?
+    }
+}
+
+priv fn file_history_request(mut peer: http.Socket, limit: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure }
+{
+    let bytes = std.bytes.Bytes.new()
+    let scan = 0u64
+    while bytes.len() < FILE_REQUEST_BYTES {
+        let room = FILE_REQUEST_BYTES - bytes.len()
+        let count = peer.read(mut bytes, room, limit) ?? fail .Network
+        if count == 0 { fail .Break }
+        match http.next_request(bytes.view_of(), mut scan, FILE_REQUEST_BYTES) {
+            .More => continue,
+            .Refused { .. } => fail .InvalidRequest,
+            .Whole { req } => {
+                assert req.head.method is .Get && http.target(bytes.view_of(), req.head) == FILE_HISTORY_TARGET
+                assert http.request_header(req, bytes.view_of(), "Authorization") == .Some("Bearer desktop")
+                return
+            },
+        }
+    }
+    fail .InvalidRequest
+}
+
+priv fn file_reply_head(bytes: u64) -> str { "HTTP/1.1 200 OK\r\nContent-Length: $bytes\r\n\r\n" }
+
+priv fn file_history_peer(listener: std.os.Fd, body: Option<str>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure, std.sys.IoError }
+{
+    let limit = http.read_deadline(std.sys.Clock.now(), FILE_READ_MS)
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll)?
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    if http.poll.wait_until(mut poll, mut events, .Some(limit))? != .Ready { fail Failure.Timeout }
+    let fd = std.sys.Net.accept(listener)?
+    let peer = http.Socket.from_fd(move fd)?
+    defer peer.close()
+    file_history_request(mut peer, limit)?
+    if body is .Some(text) {
+        let head = file_reply_head(text.len())
+        assert head.len() + text.len() < raktar_wire.MAX_HTTP_REPLY_BYTES
+        peer.write_all(head, limit) ?? fail Failure.Network
+        peer.write_all(text, limit) ?? fail Failure.Network
+        return
+    }
+    // Count the header too. Send no body and require the client to close first.
+    let cap = raktar_wire.MAX_HTTP_REPLY_BYTES
+    let size = cap + 1 - file_reply_head(cap).len()
+    let head = file_reply_head(size)
+    assert cap == 67_108_864 && head.len() + size == cap + 1
+    peer.write_all(head, limit) ?? fail Failure.Network
+    let extra = std.bytes.Bytes.new()
+    let count = peer.read(mut extra, 1, limit) ?? fail Failure.Network
+    assert count == 0
+}
+
+priv fn file_history_call(mut client: Driver, listener: std.os.Fd, body: Option<str>, ms: u64) -> u64
+    needs { TestDevice, std.sys.Threads, std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock,
+        std.sys.TlsRoots, http.HostLookup }
+    fails { Failure, std.sys.IoError }
+{
+    let ticket = client.supervisor.older("t", at(ms))?
+    let job = http_job(mut client.supervisor, at(ms))?
+    assert job.name == "history-page" && job.request.max_reply_bytes == raktar_wire.MAX_HTTP_REPLY_BYTES
+    start_http(mut client, move job, at(ms))
+    file_history_peer(listener, body)?
+    let .Ok(result) = client.results.recv_timeout(FILE_READ_MS * NS_PER_MS) else { fail Failure.Timeout }
+    deliver(mut client, result, at(ms + 1))
+    ticket
+}
+
+priv fn file_history_body() -> str fails { raktar_wire.ErrorPayload } {
+    let row = raktar_messages.ActivityItemRecord {
+        thread_id: "t", item_id: "change", ordinal: 1, run_id: .Some("run-1"),
+        item_type: .FileChange, status: .Running, updated_at: 3,
+        body: .{
+            label: "Edit", maker: .Agent, changed_files: file_paths(),
+        },
+    }
+    let page = HistoryPage { items: [row], has_older_items: true, next_cursor: .Some("question") }
+    response("history-page", std.json.encode(page))?
+}
+
+@timeout(secs: 120)
+test "client spec02_b7_b191_b201_b208_b223 a failed file page keeps the prompt and only a manual retry reads it again" {
+    provide {
+        TestDevice, std.sys.Threads.Live, std.sys.Net.Live, raktar_transport.Tls, std.sys.Poll.Live,
+        std.sys.Clock.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let supervisor = live_local()?
+        supervisor.base = "http://127.0.0.1:$port"
+        recover_file_prompt(mut supervisor, true)?
+        let client = new_driver(move supervisor)
+        defer close_driver(move client)
+        let first = client.supervisor.streams.thread("t") ?? fail Failure.InvalidReply
+        let failed = file_history_call(mut client, listener, .None, 259)?
+        assert client.supervisor.take(failed) is .Some(.Failed(e)) && e.reason == .TooLarge && e.status == 0
+        assert client.supervisor.state == .Connected && next_action(mut client.supervisor, at(1260))?.is_none()
+        let held = client.supervisor.streams.thread("t") ?? fail Failure.InvalidReply
+        assert std.json.encode(held) == std.json.encode(first) && held.older_page_token == .Some("files")
+        let retry = file_history_call(mut client, listener, .Some(file_history_body()?), 1261)?
+        assert client.supervisor.take(retry) is .Some(.Done(.History(_)))
+        let last = client.supervisor.older("t", at(1263))?
+        let job = http_job(mut client.supervisor, at(1263))?
+        assert job.request.url.ends_with("/history?cursor=question")
+        let initial = user_starts(1)
+        reply(mut client.supervisor, job, std.json.encode(final_history(initial.projection.items)), at(1264))?
+        assert client.supervisor.take(last) is .Some(.Done(.History(_)))
+        let all = client.supervisor.streams.thread("t") ?? fail Failure.InvalidReply
+        assert positions(all) == [0u64, 1, 2, 3] && !all.has_older_items && all.older_page_token.is_none()
+        assert all.cursor == first.cursor && all.projection.items[0] == initial.projection.items[0]
+        let change = all.projection.items[1]
+        assert change.item_type == .FileChange && change.item_id == "change"
+        std.r#test.assert_msg(change.body.changed_files == file_paths(), "The large file page changed a path or its position.")
+        assert all.projection.items[2] == file_prompt() && all.projection.items[3] == first.projection.items[1]
+        assert all.projection.requests == [approval("check", 4)]
+        answer_file_prompt(mut client.supervisor, 2, .Decline)?
+    }
+}

@@ -1,0 +1,409 @@
+namespace raktar_server
+
+priv const FILE_LINE_MAX: u64 = 16_777_216
+priv const FILE_PADDING: u64 = 4_194_304
+priv const LATER_CHUNK_UNITS: u64 = 65_536
+priv const LATER_CHUNKS: u64 = 128
+priv const FILE_HEAD_UNITS: u64 = 96_000
+priv const FILE_TAIL_UNITS: u64 = 4_000
+priv const FILE_WAIT_MS: u64 = 120_000
+priv const FILE_EVENTS: u64 = 48
+priv const FILE_PARTS: u64 = 4
+priv const FILE_COMMAND: str = "apply  last.txt"
+priv const FILE_WATCH: str = r#"{"thread_id":"thread","stream_text":true,"wait_for_marker":true}"#
+
+@derive(std.Json)
+priv struct FileProjection {
+    thread: raktar_messages.ThreadRecord,
+    runs: Vec<raktar_messages.RunRecord>,
+    requests: Vec<raktar_messages.RequestRecord>,
+    items: Vec<raktar_messages.ActivityItemRecord>,
+}
+
+@derive(std.Json)
+priv struct FileSnapshot {
+    cursor: u64,
+    projection: FileProjection,
+    older_page_token: Option<str>,
+    has_older_items: bool,
+}
+
+@derive(std.Json)
+priv struct FileHistory {
+    items: Vec<raktar_messages.ActivityItemRecord>,
+    next_cursor: Option<str>,
+    has_older_items: bool,
+}
+
+// Spec 05 caps each message chunk. Single newlines keep the lines in one paragraph until the idle flush.
+priv fn later_chunk() -> str {
+    let line = "x".repeat(LATER_CHUNK_UNITS - 1)
+    line.push("\n")
+    line
+}
+
+priv fn file_script(later: bool) -> str needs { std.r#test.Asserts } {
+    // The peer expands {n} to a single digit. Two updates share one block in the temporary script.
+    let fill = "x".repeat(FILE_PADDING)
+    let chunk = std.json.encode(later_chunk())
+    let more = if later { "{\"times\":$LATER_CHUNKS,\"text\":$chunk},{\"text\":\"!\"}," } else { "" }
+    let script = """
+        {"turns":[{"messages":[
+          {"update":{"sessionUpdate":"tool_call","toolCallId":"edit","kind":"edit",
+            "title":"Edit these files","locations":[{"path":"first.txt"}]}},
+          {"times":2,"update":{"sessionUpdate":"tool_call_update","toolCallId":"edit",
+            "locations":[{"path":"part-{n}-$fill-{n}.txt"}]}},
+          {"method":"session/request_permission","id":"file-choice","wait":false,"params":{
+            "sessionId":"s","toolCall":{"toolCallId":"edit",
+              "locations":[{"path":"~/unknown.txt"},{"path":"last.txt"}],"rawInput":{"command":"$FILE_COMMAND"}},
+            "options":[{"optionId":"keep","kind":"allow_once","name":"Keep"},
+                       {"optionId":"skip","kind":"reject_once","name":"Skip"}]}},
+          $more{"waitForCancel":true}
+        ]}]}
+        """
+    // The full script plus the peer envelope bounds each expanded update and permission line.
+    let envelope = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{}}}"#
+    assert raktar_wire.MAX_SUB_QUEUE_BYTES == 8_388_608 && raktar_wire.MAX_SOCKET_FRAME_BYTES == 8_388_608
+    assert raktar_wire.FIRST_PAGE_MAX_BYTES == 524_288 && raktar_wire.HISTORY_PAGE_MAX_BYTES == 2_097_152
+    std.r#test.assert_msg(script.len() + envelope.len() < raktar_wire.MAX_SUB_QUEUE_BYTES,
+        "Each generated file update must fit the live window by itself.")
+    assert raktar_wire.MAX_SUB_QUEUE_BYTES < FILE_LINE_MAX
+    assert LATER_CHUNKS * LATER_CHUNK_UNITS == raktar_wire.MAX_SOCKET_FRAME_BYTES
+    script
+}
+
+priv fn file_session(home: str, port: u16, later: bool, log: str) -> str needs { Integration, std.r#test.Asserts }
+    fails { std.sys.IoError, raktar_crypto.StartupError, std.Malformed, std.json.Bad,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError }
+{
+    let token = desktop(port)?
+    let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+    let path = std.path.join(home, "edit.json")
+    std.sys.write_text(path, file_script(later))?
+    register_project(port, token, home)?
+    configure_peer(port, token, peer, ["--script", path, "--log", log.clone()])?
+    create_dialog(port, token)?
+    token
+}
+
+priv fn file_frame(mut socket: raktar_transport.WebSocketClient, limit: u64) -> str
+    needs { ClientHost } fails { http.WsConnError, raktar_wire.ErrorPayload }
+{
+    loop {
+        let .Some(event) = socket.next_event(limit)? else { fail invalid() }
+        if event is .Closed(_) { fail invalid() }
+        if move event is .Message(.Text(text)) {
+            assert text.len() <= raktar_wire.MAX_SOCKET_FRAME_BYTES
+            return text
+        }
+    }
+}
+
+priv fn file_overflow(mut socket: raktar_transport.WebSocketClient, id: str, after: u64) -> u64
+    needs { ClientHost } fails { http.WsConnError, raktar_wire.ErrorPayload, std.json.Bad, raktar_messages.CodecError }
+{
+    errdefer std.sys.Stdio.eprintln("The $id subscription did not report a full window.")
+    let last = after
+    let position: Option<u64> = .None
+    let limit = deadline(FILE_WAIT_MS)
+    for _ in 0..FILE_EVENTS {
+        let frame = raktar_wire.decode_envelope(file_frame(mut socket, limit)?, .SocketFrame)?
+        assert frame.id == .Some(id.clone()) && frame.name == "thread"
+        if frame.kind == .Error {
+            let error = raktar_wire.ErrorPayload.decode(frame.payload)?
+            assert error.tag == .InternalError && error.tag.retryable() && error.details.reason == .Some("window-full")
+            return last
+        }
+        assert frame.kind == .Update
+        let update = std.json.decode<TurnUpdate>(frame.payload)?
+        let event = raktar_messages.decode_event(update.event)?
+        assert event.stream == "thread" && event.event_sequence == update.cursor && update.cursor > last
+        if position is .Some(prior) { assert event.stream_position == prior + 1 }
+        position = .Some(event.stream_position)
+        last = update.cursor
+        assert !(event.payload is .RequestOpened(_))
+        if event.payload is .ActivityItemUpdated(row) {
+            assert row.item_type != .Request && row.item_type != .Error
+            if row.item_type == .FileChange { assert row.body.changed_files.len() <= 2 }
+        }
+    }
+    fail invalid()
+}
+
+// The large activity can end the thread subscription before the provider asks for approval.
+priv fn file_pending(port: u16, pass: str) -> str
+    needs { ClientHost } fails { http.WsConnError, raktar_wire.ErrorPayload, std.json.Bad, std.NotFound }
+{
+    errdefer std.sys.Stdio.eprintln("The catalog did not identify the pending file approval.")
+    let catalog = open_socket(port, pass)?
+    defer catalog.abort()
+    subscribe(mut catalog, "catalog", "pending")?
+    let limit = deadline(FILE_WAIT_MS)
+    for _ in 0..FILE_EVENTS {
+        let frame = raktar_wire.decode_envelope(file_frame(mut catalog, limit)?, .SocketFrame)?
+        assert frame.name == "catalog" && frame.id == .Some("pending")
+        let data = std.json.Value.parse(frame.payload)?
+        let record = if frame.kind == .Snapshot { data.get("threads")?.at(0)? } else {
+            assert frame.kind == .Update
+            let .Some(change) = data.get_view("change") else { continue }
+            change.get("record")?
+        }
+        let thread = std.json.decode<raktar_messages.ThreadRecord>(record.get("thread")?.encode())?
+        assert thread.thread_id == "thread"
+        if thread.pending_request is .Some(mark) {
+            assert mark.kind == .FileChange
+            return mark.request_id.clone()
+        }
+    }
+    fail invalid()
+}
+
+priv fn check_later_text(text: str) {
+    assert text.len() == raktar_wire.MAX_SOCKET_FRAME_BYTES + 1 && text.ends_with("!")
+    let expected = later_chunk()
+    for i in 0..LATER_CHUNKS {
+        let start = i * LATER_CHUNK_UNITS
+        assert text[start..start + LATER_CHUNK_UNITS] == expected
+    }
+}
+
+priv fn file_snapshot(mut socket: raktar_transport.WebSocketClient, id: str, after: u64) -> FileSnapshot
+    needs { ClientHost } fails { http.WsConnError, raktar_wire.ErrorPayload, std.json.Bad }
+{
+    errdefer std.sys.Stdio.eprintln("The $id subscription did not finish the replacement snapshot.")
+    let sub = raktar_wire.SubscribePayload {
+        thread_id: .Some("thread"), cursor: .Some(.{ sequence: after }), wait_for_marker: true, stream_text: true,
+    }
+    subscribe(mut socket, "thread", id, sub.encode(.Thread)?)?
+    let assembly = raktar_wire.SnapshotAssembler.new(id)?
+    let limit = deadline(FILE_WAIT_MS)
+    for part in 1..=FILE_PARTS {
+        let .Some(frame) = assembly.accept(file_frame(mut socket, limit)?)? else { continue }
+        assert frame.kind == .Snapshot && frame.name == "thread" && frame.id == .Some(id.clone())
+        let marker = receive(mut socket, .Marker, "thread", id)?
+        assert raktar_wire.MarkerPayload.decode(.Thread, marker)?.cursor.is_none()
+        let page = std.json.decode<FileSnapshot>(frame.payload)?
+        assert page.cursor > after && page.has_older_items && page.older_page_token.is_some()
+        assert page.projection.items.len() == 1
+        let newest = page.projection.items[0]
+        if newest.item_type == .Request {
+            assert part == 1 && std.json.encode(newest).len() < raktar_wire.FIRST_PAGE_MAX_BYTES
+        } else {
+            assert newest.item_type == .Message && newest.body.role == .Some(.Assistant)
+            assert part > 1
+            let .Some(text) = newest.body.text else { fail invalid() }
+            check_later_text(text)
+        }
+        return page
+    }
+    fail invalid()
+}
+
+priv fn recover_files(mut socket: raktar_transport.WebSocketClient, port: u16, token: str, later: bool)
+    -> (FileSnapshot, str) needs { ClientHost }
+    fails { http.WsConnError, raktar_wire.ErrorPayload, std.json.Bad, std.NotFound,
+        raktar_messages.CodecError, raktar_transport.ClientError, std.Malformed }
+{
+    subscribe(mut socket, "thread", "live", FILE_WATCH)?
+    let initial = receive(mut socket, .Snapshot, "thread", "live")?
+    let cursor = std.json.decode<ClientCommit>(initial)?.cursor.sequence
+    let _ = receive(mut socket, .Marker, "thread", "live")?
+    prompt(port, token)?
+    let last = file_overflow(mut socket, "live", cursor)?
+    let pending = file_pending(port, pass_for(port, token)?)?
+    let id = "resume"
+    let page = file_snapshot(mut socket, id, last)?
+    // The new message can arrive after the first snapshot and overflow the subscription again.
+    if later && page.projection.items[0].item_type == .Request {
+        let next = file_overflow(mut socket, id, page.cursor)?
+        id = "newer"
+        page = file_snapshot(mut socket, id, next)?
+    }
+    let data = page.projection
+    assert data.requests.len() == 1 && data.runs.len() == 1
+    assert data.thread.thread_id == "thread" && data.runs[0].status == .Running && data.runs[0].completed_at.is_none()
+    let request = data.requests[0]
+    assert request.request_id == pending && request.thread_id == "thread" && request.kind == .FileChange
+    assert request.status == .Pending && request.answer_state == .Live && request.decision.is_none()
+    assert request.resolved_at.is_none() && request.unavailable_reason.is_none()
+    let .Some(mark) = data.thread.pending_request else { fail invalid() }
+    assert mark.request_id == pending && mark.kind == request.kind && mark.created_at == request.created_at
+    assert (data.items[0].item_type == .Message) == later
+    (page, id)
+}
+
+priv fn file_older(port: u16, token: str, cursor: str, more: bool) -> FileHistory needs { ClientHost }
+    fails { std.Malformed, std.json.Bad, raktar_wire.ErrorPayload, raktar_transport.ClientError }
+{
+    let call = raktar_transport.ClientRequest {
+        url: "http://127.0.0.1:$port/v1/threads/thread/history?cursor=$cursor",
+        headers: [("Authorization", "Bearer $token")], timeout_ms: FILE_WAIT_MS,
+    }
+    let frame = reply(raktar_transport.request(call)?)?
+    assert frame.name == "history-page"
+    let page = std.json.decode<FileHistory>(frame.payload)?
+    assert page.items.len() == 1 && page.has_older_items == more && page.next_cursor.is_some() == more
+    assert page.next_cursor != .Some(cursor.clone())
+    page
+}
+
+priv fn check_file_prompt(row: raktar_messages.ActivityItemRecord, data: FileProjection)
+    fails { raktar_wire.ErrorPayload }
+{
+    let request = data.requests[0]
+    assert row.item_type == .Request && row.status == .Waiting && row.thread_id == request.thread_id
+    assert row.run_id == .Some(data.runs[0].run_id.clone()) && row.attempt_id == data.runs[0].current_attempt
+    assert row.body.request_id == .Some(request.request_id.clone()) && row.body.request_kind == .Some(.FileChange)
+    assert row.body.created_at == .Some(request.created_at) && row.body.paths_unknown
+    assert std.json.encode(row).len() < raktar_wire.FIRST_PAGE_MAX_BYTES
+    let kept = std.text.join(row.body.changed_files, "\n")
+    let head = "x".repeat(FILE_HEAD_UNITS)
+    let tail = "x".repeat(FILE_TAIL_UNITS)
+    assert kept.starts_with("first.txt\npart-1-$head") && kept.ends_with("$tail-2.txt\n~/unknown.txt\nlast.txt")
+    let total = 2 * FILE_PADDING + "first.txt\npart-1--1.txt\npart-2--2.txt\n~/unknown.txt\nlast.txt".len()
+    let units = raktar_messages.utf16_length(kept)
+    assert units < total
+    let .Some(omitted) = row.body.input.get_view("omitted_path_units") else { fail invalid() }
+    assert omitted.as_u64() == .Some(total - units)
+    assert row.body.text == .Some(FILE_COMMAND) && row.body.separate_command == .Some(true)
+}
+
+priv fn check_file_change(row: raktar_messages.ActivityItemRecord, waiting: raktar_messages.ActivityItemRecord) {
+    assert row.item_type == .FileChange && row.thread_id == waiting.thread_id
+    assert row.run_id == waiting.run_id && row.attempt_id == waiting.attempt_id
+    assert row.ordinal + 1 == waiting.ordinal && row.item_id != waiting.item_id
+    let size = std.json.encode(row).len()
+    assert size > raktar_wire.MAX_SUB_QUEUE_BYTES && size > raktar_wire.HISTORY_PAGE_MAX_BYTES
+    assert size < raktar_wire.MAX_HTTP_REPLY_BYTES
+    let files = row.body.changed_files
+    assert files.len() == 4 && files[0] == "first.txt" && files[3] == "last.txt"
+    let fill = "x".repeat(FILE_PADDING)
+    assert files[1] == "part-1-$fill-1.txt" && files[2] == "part-2-$fill-2.txt"
+}
+
+priv fn check_file_history(port: u16, token: str, page: FileSnapshot) -> raktar_messages.ActivityItemRecord
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_wire.ErrorPayload, raktar_transport.ClientError }
+{
+    let newest = page.projection.items[0]
+    let cursor = page.older_page_token.clone() ?? fail invalid()
+    let waiting = if newest.item_type == .Message {
+        let earlier = file_older(port, token, cursor, true)?
+        let row = earlier.items[0]
+        assert row.ordinal + 1 == newest.ordinal && row.item_id != newest.item_id
+        assert row.thread_id == newest.thread_id && row.run_id == newest.run_id
+        cursor = earlier.next_cursor.clone() ?? fail invalid()
+        row.clone()
+    } else { newest.clone() }
+    check_file_prompt(waiting, page.projection)?
+    let older = file_older(port, token, cursor, true)?
+    let change = older.items[0]
+    check_file_change(change, waiting)
+    assert change.item_id != newest.item_id
+    let before = older.next_cursor.clone() ?? fail invalid()
+    let first = file_older(port, token, before, false)?
+    let question = first.items[0]
+    assert question.item_type == .Message && question.body.role == .Some(.User)
+    assert question.body.text == .Some("Question") && question.body.message_id == .Some("first")
+    assert question.thread_id == change.thread_id && question.run_id == change.run_id
+    assert question.ordinal + 1 == change.ordinal && question.item_id != change.item_id
+    assert question.item_id != newest.item_id && question.item_id != waiting.item_id
+    waiting
+}
+
+priv fn file_answer(mut socket: raktar_transport.WebSocketClient, port: u16, token: str, sub: str,
+    page: FileSnapshot, waiting: raktar_messages.ActivityItemRecord, later: bool)
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_wire.ErrorPayload, raktar_transport.ClientError,
+        raktar_messages.CodecError, http.WsConnError }
+{
+    errdefer std.sys.Stdio.eprintln("The $sub subscription did not resolve the recovered file approval.")
+    let id = page.projection.requests[0].request_id
+    let decision: raktar_messages.ApprovalDecision = if later { .Decline } else { .Approve }
+    let input = client_command("answer", .AnswerRequest { thread_id: "thread", request_id: id.clone(), decision })?
+    let committed = command(port, token, "answer-approval-request", input, "answer")?
+    let end = std.json.decode<ClientCommit>(committed)?.cursor.sequence
+    let last = page.cursor
+    let resolved = false
+    for _ in 0..FILE_EVENTS {
+        let update = std.json.decode<TurnUpdate>(receive(mut socket, .Update, "thread", sub)?)?
+        let event = raktar_messages.decode_event(update.event)?
+        assert event.event_sequence == update.cursor && update.cursor > last && update.cursor <= end
+        last = update.cursor
+        if event.payload is .RequestResolved(request) {
+            assert !resolved && request.request_id == id && request.status == .Resolved
+            assert request.decision == .Some(decision) && request.resolved_at.is_some()
+            resolved = true
+        }
+        if event.payload is .ActivityItemUpdated(row) && row.item_id == waiting.item_id {
+            assert resolved && row.ordinal == waiting.ordinal && row.body == waiting.body
+            assert row.item_type == .Request && row.thread_id == waiting.thread_id
+            if later { assert row.status == .Cancelled } else { assert row.status == .Completed }
+            return
+        }
+    }
+    fail invalid()
+}
+
+priv fn await_file_choice(log: str) needs { std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, raktar_wire.ErrorPayload }
+{
+    let limit = raktar_host.Deadline.after(START_NS)
+    while !limit.is_expired() {
+        let trace = std.sys.Fs.read_text(log)?
+        defer std.text.zeroize(mut trace)
+        if trace.contains("file-choice") && trace.ends_with("\n") { return }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    fail invalid()
+}
+
+priv fn check_file_choice(log: str, later: bool) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound }
+{
+    let trace = std.sys.Fs.read_text(log)?
+    defer std.text.zeroize(mut trace)
+    let replies = 0u64
+    for line in trace.lines() {
+        if line.is_empty() { continue }
+        let value = std.json.Value.parse(line)?
+        let .Some(id) = value.get_view("id") else { continue }
+        if id.as_str() != .Some("file-choice") { continue }
+        replies += 1
+        let result = value.get("result")?.get("outcome")?
+        let expected = if later { "skip" } else { "keep" }
+        assert result.get("outcome")?.as_str() == .Some("selected")
+        assert result.get("optionId")?.as_str() == .Some(expected)
+    }
+    assert replies == 1
+}
+
+priv fn exercise_file_recovery(later: bool) needs { Integration, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound, raktar_host.HostError, raktar_crypto.StartupError,
+        raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload,
+        raktar_transport.ClientError }
+{
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let port = test_port()?
+    let child = launch_server(dir.path(), port)?
+    defer child.dispose()?
+    let log = dir.join("replies")?
+    let token = file_session(dir.path(), port, later, log)?
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    let (page, id) = recover_files(mut socket, port, token, later)?
+    let waiting = check_file_history(port, token, page)?
+    file_answer(mut socket, port, token, id, page, waiting, later)?
+    await_file_choice(log)?
+    stop_child(mut child, dir.path())?
+    check_file_choice(log, later)?
+}
+
+@timeout(secs: 300)
+test "server spec05_b112_b213 spec12_b1_b3 spec02_b7_b191 the latest prompt survives a large file change and sends approval" {
+    provide { Integration } { exercise_file_recovery(false)? }
+}
+
+@timeout(secs: 300)
+test "server spec02_b184_b188_b200_b201_b208 history recovers the displaced prompt and the agent receives the decline" {
+    provide { Integration } { exercise_file_recovery(true)? }
+}

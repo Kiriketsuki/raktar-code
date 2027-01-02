@@ -184,3 +184,46 @@ test "a final row shows its state and prompt without a stale notice or actions" 
         assert scene.rect_of(approve(app)) is .None && !shows(scene, root(), STALE)
     }
 }
+
+priv fn check_file_detail(scene: ui.Scene<Message>, app: Example) {
+    let parent = row(app).child("detail")
+    let area = bounds(scene, parent)
+    let words = ["a.txt", "src/b.txt", "make files"]
+    let decl = scene.slab.v.decl
+    let node = decl.find(parent).unwrap_or(ui.NO_NODE)
+    assert node != ui.NO_NODE
+    let count = 0u64
+    let top = area.y
+    for i in node.to_u64()..decl.end[node.to_u64()].to_u64() {
+        let len = decl.text_len[i]
+        if len == 0 { continue }
+        let at = decl.text_at[i]
+        let box = bounds(scene, decl.id[i])
+        assert count < words.len() && shows(scene, decl.id[i], words[count])
+        assert box.y >= top && box.bottom() <= area.bottom()
+        assert box.x >= area.x && box.right() <= area.right()
+        assert scene.slab.out.runs.any({ run => run.text_at == at && run.text_len == len &&
+            run.alpha > 0.0 && run.clip.y <= box.y && run.clip.bottom() >= box.bottom() &&
+            run.clip.x <= box.x && run.clip.right() >= box.right() })
+        top = box.bottom()
+        count += 1
+    }
+    assert count == words.len()
+}
+
+test "12 A3 A4 B3 B11 the card draws both paths above the command before and after an answer" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 560.0)
+    defer scene.close()
+    let app = Example { src: source("make files", "file_change")? }
+    app.src.timeline.items[0].body.changed_files = ["a.txt", "src/b.txt"]
+    refresh(mut scene, mut app)
+    check_file_detail(scene, app)
+    let action = approve(app)
+    click(mut scene, mut app, action)
+    assert app.effects.len() == 1
+    let ticket = answer_id(.Some(app.effects[0].clone()), "one", .Approve)
+    assert app.state.reply(app.src, ticket, .None) is .None
+    refresh(mut scene, mut app)
+    check_file_detail(scene, app)
+    assert scene.control(approve(app)).is_none() && scene.control(decline(app)).is_none()
+}

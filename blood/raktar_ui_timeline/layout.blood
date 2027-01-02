@@ -54,6 +54,7 @@ priv struct LayoutKey {
 priv struct CachedLayout {
     key: LayoutKey,
     layout: Layout,
+    prompt: Option<raktar_ui_base.ApprovalText> = .None,
 }
 
 @derive(Copy)
@@ -239,8 +240,12 @@ priv fn layout_key(state: Timeline, row: Row, room: f32, font_sig: u64) -> Layou
     }
 }
 
+priv fn needs_layout(row: Row) -> bool {
+    row.prompt.is_some() || !row.document.blocks.is_empty()
+}
+
 priv fn row_layout_room(state: Timeline, row: Row, width: f32, user_width: f32) -> Option<f32> {
-    if row.document.blocks.is_empty() { return .None }
+    if !needs_layout(row) { return .None }
     match row.record.kind {
         .Waiting(_) => .None,
         .Message(message) => {
@@ -260,7 +265,7 @@ priv fn sync_layouts<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, root: u
     let .Some(column) = scene.rect_of(folder(root)) else { return }
     let col_w = ui.nonneg_f32(column.w).to_u64()
     let col_w_bits = std.f32.to_bits(ui.nonneg_f32(column.w))
-    if !state.rows.any({ row => !row.document.blocks.is_empty() }) {
+    if !state.rows.any({ row => needs_layout(row) }) {
         state.layout_sync_valid = true
         state.layout_sync_rev = state.geometry_rev
         state.layout_sync_w_bits = col_w_bits
@@ -283,10 +288,14 @@ priv fn sync_layouts<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, root: u
         let .Some(room) = row_layout_room(state, row, width, user_width) else { continue }
         let key = layout_key(state, row, room, sig)
         if state.layouts.get_view_str(row.id) is .Some(cached) && cached.key == key { continue }
-        let computed = layout_document(mut scene.slab.v, state, row, room)
+        let computed = if row.prompt is .Some(prompt) {
+            prompt_layout(mut scene.slab.v, prompt, key, room)
+        } else {
+            CachedLayout { key, layout: layout_document(mut scene.slab.v, state, row, room) }
+        }
         let id = row.id.clone()
         state.layout_computes = state.layout_computes.wrapping_add(1)
-        state.layouts.insert(move id, CachedLayout { key, layout: move computed })
+        state.layouts.insert(move id, move computed)
     }
     state.layout_sync_valid = true
     state.layout_sync_rev = state.geometry_rev

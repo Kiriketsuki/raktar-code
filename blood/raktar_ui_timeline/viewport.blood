@@ -269,6 +269,17 @@ priv fn activity_row_height<Msg>(mut v: ui.View<Msg>, state: Timeline, row: Row,
     }
     if !row.mark.is_empty() { add_child_height(mut total, mut count, BADGE_HEIGHT) }
     if row.jump.is_some() { add_child_height(mut total, mut count, ACTION_HEIGHT) }
+    if row.prompt is .Some(prompt) {
+        let key = layout_key(state, row, width, sig)
+        let height = if state.layouts.get_view_str(row.id) is .Some(cached) && cached.key == key {
+            cached.layout.height
+        } else { prompt_layout(mut v, prompt, key, width).layout.height }
+        add_child_height(mut total, mut count, height)
+        if row.paths_unknown {
+            let warning = raktar_ui_base.UNKNOWN_APPROVAL_PATHS
+            add_child_height(mut total, mut count, estimate_label_height(mut v, warning, width, .Body))
+        }
+    }
     for i in 0..row.details.len() {
         add_child_height(mut total, mut count, estimate_label_height(mut v, row.details[i], width, .Code))
     }
@@ -344,7 +355,7 @@ priv fn geometry_ready<Msg>(state: Timeline, mut scene: ui.Scene<Msg>, root: ui.
     if state.geometry.heights.len() != state.rows.len() { return false }
     let col_w_bits = std.f32.to_bits(ui.nonneg_f32(column.w))
     if state.geometry.col_w_bits != col_w_bits { return false }
-    let sig = if state.rows.any({ row => !row.document.blocks.is_empty() }) {
+    let sig = if state.rows.any({ row => needs_layout(row) }) {
         font_signature(mut scene.slab.v)
     } else { 0u64 }
     state.geometry.font_sig == sig
@@ -385,7 +396,7 @@ priv fn sync_geometry<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, root: 
     let .Some(column) = scene.rect_of(folder(root)) else { return false }
     let col_w = ui.nonneg_f32(column.w).to_u64()
     let col_w_bits = std.f32.to_bits(ui.nonneg_f32(column.w))
-    let sig = if state.rows.any({ row => !row.document.blocks.is_empty() }) {
+    let sig = if state.rows.any({ row => needs_layout(row) }) {
         font_signature(mut scene.slab.v)
     } else { 0u64 }
     let failed_h = measure_failed_history(scene, root, state.history)

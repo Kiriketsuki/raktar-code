@@ -96,6 +96,10 @@ priv fn activity_view<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, r
     } else { label(mut v, "label", row.label, paint.p.muted) }
     if !row.mark.is_empty() { status_mark(mut v, row.mark, paint.p) }
     if row.jump.is_some() { action(mut v, "jump", row.label, row, paint, .Jump, send) }
+    if row.prompt is .Some(prompt) {
+        draw_prompt(mut v, state, row, prompt, paint, send)
+        if row.paths_unknown { label(mut v, "paths", raktar_ui_base.UNKNOWN_APPROVAL_PATHS, paint.p.warning) }
+    }
     for i in 0..row.details.len() {
         label(mut v, "detail-$i", row.details[i], paint.p.text, .Code)
     }

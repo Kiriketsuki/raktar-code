@@ -1,0 +1,286 @@
+namespace raktar_ui_timeline
+
+priv const FILE_REQUEST: str = r#"{"request_id":"edit","thread_id":"t","turn_step_id":"i3","kind":"file_change","status":"pending","answer_state":"live","created_at":3000}"#
+
+@derive(Copy, Eq)
+priv enum RequestEnd { Approve, Decline, Stop, Exit, Close, Disconnect, Restart }
+
+priv fn mixed_request() -> Window fails { std.json.Bad } {
+    let src = running()?
+    add_item(mut src, 2, "command", "before")?
+    add_item(mut src, 3, "request", "make files")?
+    add_item(mut src, 4, "command", "after")?
+    src.timeline.requests.push(std.json.decode(FILE_REQUEST)?)
+    src.timeline.items[2].status = .Waiting
+    src.timeline.items[2].body.label = "Approval"
+    src.timeline.items[2].body.maker = .Agent
+    src.timeline.items[2].body.request_id = .Some("edit")
+    src.timeline.items[2].body.request_kind = .Some(.FileChange)
+    src.timeline.items[2].body.changed_files = ["a.txt", "src/b.txt"]
+    Window { src: move src }
+}
+
+priv fn finish_request(mut src: TimelineSource, cause: RequestEnd) {
+    src.timeline.requests[0].status = match cause {
+        .Approve | .Decline => .Resolved,
+        .Disconnect | .Restart => .Expired,
+        _ => .Cancelled,
+    }
+    src.timeline.requests[0].resolved_at = .Some(5_000)
+    src.timeline.items[2].updated_at = 5_000
+    src.timeline.items[2].status = match cause {
+        .Approve => .Completed, .Stop => .Interrupted, .Disconnect => .Failed, _ => .Cancelled,
+    }
+    if cause is .Approve | .Decline {
+        src.timeline.requests[0].decision = if cause == .Approve { .Some(.Approve) } else { .Some(.Decline) }
+        return
+    }
+    end_run(mut src)
+    src.timeline.runs[0].status = match cause {
+        .Stop => .Interrupted, .Exit | .Disconnect => .Failed, _ => .Cancelled,
+    }
+    if cause == .Stop { src.timeline.runs[0].stopped_by = .Some(.Person) }
+}
+
+priv fn check_request_place(mut scene: ui.Scene<Message>, app: Window, target: ui.Id) {
+    let before = column().child("item-i2").child("control").child("label").child("line-0")
+    let after = column().child("item-i4").child("control").child("label").child("line-0")
+    let viewport = app.state.metrics.viewport
+    assert visible_summary(mut scene, before, viewport).ends_with(" before")
+    assert visible_summary(mut scene, after, viewport).ends_with(" after")
+    let area = bounds(scene, target)
+    assert fits_paint(viewport, area)
+    assert bounds(scene, before).bottom() <= area.y && area.bottom() <= bounds(scene, after).y
+}
+
+priv fn expand_request(mut scene: ui.Scene<Message>, mut app: Window) -> ui.Id {
+    let run = column().child("run-r").child("control").child("toggle")
+    if scene.control(run).is_some() { click(mut scene, mut app, run) }
+    click(mut scene, mut app, column().child("group-i2").child("control").child("toggle"))
+    let target = column().child("item-i3")
+    click(mut scene, mut app, target.child("control").child("toggle"))
+    target
+}
+
+priv fn prompt_lines(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, target: ui.Id) -> Vec<str> {
+    let area = bounds(scene, target)
+    let header = scene.rect_of(target.child("status")) ?? bounds(scene, target.child("control"))
+    let lines: Vec<str> = []
+    for run in frame.runs {
+        if run.rgba[3] == 0 || run.byte_len == 0 { continue }
+        let box = run_bounds(run)
+        if box.y < header.bottom() || !fits_paint(area, box) { continue }
+        let clip = run_clip(frame, run)
+        assert ui.engine.is_no_clip(clip) || fits_paint(clip, box)
+        let at = run.byte_off.to_u64()
+        let end = at + run.byte_len.to_u64()
+        lines.push(std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()[at..end]))
+    }
+    lines
+}
+
+priv fn check_request_end(cause: RequestEnd, mark: str) needs { std.r#test.Asserts } fails { std.json.Bad } {
+    let app = mixed_request()?
+    let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, MESSAGE_SCENE_HEIGHT)
+    defer scene.close()
+    refresh(mut scene, mut app)
+    let waiting = column().child("waiting-edit")
+    check_request_place(mut scene, app, waiting)
+    assert visible_summary(mut scene, waiting, app.state.metrics.viewport) == "Waiting for approval"
+    let input = raktar_view.ApprovalInput {
+        request: app.src.timeline.requests[0].clone(), body: app.src.timeline.items[2].body.clone(),
+    }
+    let card = raktar_view.approval_card(input, app.src.machine)
+    assert card.detail.plain() == "a.txt\nsrc/b.txt\nmake files" && card.actions == .Enabled
+    finish_request(mut app.src, cause)
+    refresh(mut scene, mut app)
+    let target = expand_request(mut scene, mut app)
+    assert scene.rect_of(waiting).is_none()
+    check_request_place(mut scene, app, target)
+    let frame = message_frame(scene, app)
+    let shown = std.text.join(prompt_lines(scene, frame, target), "\n")
+    std.r#test.assert_msg(shown == card.detail.plain(),
+        "Expected both paths before the command. The expanded row drew [$shown].")
+    let first = painted_text(scene, frame, target, "a.txt", app.palette.text)
+    let second = painted_text(scene, frame, target, "src/b.txt", app.palette.text)
+    let command = painted_text(scene, frame, target, "make files", app.palette.text)
+    assert first.bottom() <= second.y && second.bottom() <= command.y
+    if !mark.is_empty() {
+        let tone = if mark == "Failed" { app.palette.danger } else { app.palette.warning }
+        let badge = painted_text(scene, frame, target.child("status"), mark, tone)
+        assert badge.bottom() <= first.y
+    }
+    let count = if mark.is_empty() { 4u64 } else { 5u64 }
+    assert painted_count(frame, bounds(scene, target)) == count
+    assert scene.control(target.child("file-0").child("diff")).is_none()
+    assert !shows(scene, target, "Approve") && !shows(scene, target, "Decline")
+    click(mut scene, mut app, text_id(scene, target, "a.txt") ?? ui.Id.none())
+    assert app.sent.is_empty()
+}
+
+test "12 A3 A4 B3 B11 B16 approval keeps the file prompt between the same commands" {
+    check_request_end(.Approve, "")?
+}
+
+test "12 A3 A4 B3 B11 B16 decline keeps the file prompt between the same commands" {
+    check_request_end(.Decline, "Declined")?
+}
+
+test "12 A6 B18 E7 Stop keeps the file prompt in the interrupted run" {
+    check_request_end(.Stop, "Stopped")?
+}
+
+test "12 A6 B18 E8 agent exit keeps the cancelled file prompt in the failed run" {
+    check_request_end(.Exit, "Stopped")?
+}
+
+test "12 A6 B18 E8 an orderly server close keeps the cancelled file prompt" {
+    check_request_end(.Close, "Stopped")?
+}
+
+test "12 A6 B18 E9 a connection failure keeps the expired file prompt in the failed run" {
+    check_request_end(.Disconnect, "Failed")?
+}
+
+test "12 A6 B18 E9 a server restart keeps the expired file prompt in the cancelled run" {
+    check_request_end(.Restart, "Stopped")?
+}
+
+test "12 A4 B3 B16 a history row without a request record shows names once with or without a command" {
+    let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, MESSAGE_SCENE_HEIGHT)
+    defer scene.close()
+    let app = mixed_request()?
+    finish_request(mut app.src, .Approve)
+    app.src.timeline.requests = []
+    app.src.timeline.items[2].body.text = .None
+    refresh(mut scene, mut app)
+    let target = expand_request(mut scene, mut app)
+    assert prompt_lines(scene, message_frame(scene, app), target) == ["a.txt", "src/b.txt"]
+    app.src.timeline.items[2].body.text = .Some("a.txt\nsrc/b.txt\nmake files")
+    refresh(mut scene, mut app)
+    assert prompt_lines(scene, message_frame(scene, app), target) == ["a.txt", "src/b.txt", "make files"]
+}
+
+test "12 A4 B3 B11 a separate command keeps its first line when it matches a path" {
+    let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, MESSAGE_SCENE_HEIGHT)
+    defer scene.close()
+    let app = mixed_request()?
+    finish_request(mut app.src, .Approve)
+    app.src.timeline.items[2].body.changed_files = ["make"]
+    app.src.timeline.items[2].body.text = .Some("make")
+    refresh(mut scene, mut app)
+    let target = expand_request(mut scene, mut app)
+    assert prompt_lines(scene, message_frame(scene, app), target) == ["make"]
+    app.src.timeline.items[2].body.separate_command = .Some(true)
+    refresh(mut scene, mut app)
+    let lines = prompt_lines(scene, message_frame(scene, app), target)
+    let shown = std.text.join(lines, " / ")
+    std.r#test.assert_msg(lines == ["make", "make"], "Expected the path and command. The row drew [$shown].")
+    app.src.timeline.items[2].body.text = .Some("make\necho done")
+    refresh(mut scene, mut app)
+    assert prompt_lines(scene, message_frame(scene, app), target) == ["make", "make", "echo done"]
+    app.src.timeline.items[2].body.separate_command = .None
+    refresh(mut scene, mut app)
+    assert prompt_lines(scene, message_frame(scene, app), target) == ["make", "echo done"]
+}
+
+test "12 A4 B3 B18 a file request without names keeps the warning and never substitutes the title" {
+    let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, MESSAGE_SCENE_HEIGHT)
+    defer scene.close()
+    let app = mixed_request()?
+    finish_request(mut app.src, .Exit)
+    app.src.timeline.items[2].body.changed_files = []
+    app.src.timeline.items[2].body.paths_unknown = true
+    app.src.timeline.items[2].body.label = "Edit title"
+    refresh(mut scene, mut app)
+    let target = expand_request(mut scene, mut app)
+    let note = "The server could not read one or more paths of this change."
+    assert prompt_lines(scene, message_frame(scene, app), target) == ["make files", note.clone()]
+    app.src.timeline.items[2].body.text = .None
+    refresh(mut scene, mut app)
+    let empty = "The agent gave no text for this call."
+    assert prompt_lines(scene, message_frame(scene, app), target) == [empty, note]
+}
+
+test "12 A1 A16 B3 B31 a file prompt marks invisible characters and keeps the unknown path warning" {
+    let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, MESSAGE_SCENE_HEIGHT)
+    defer scene.close()
+    let app = mixed_request()?
+    finish_request(mut app.src, .Approve)
+    app.src.timeline.items[2].body.changed_files = ["src/\u{202E}name"]
+    app.src.timeline.items[2].body.paths_unknown = true
+    app.src.timeline.items[2].body.text = .Some("make\rfiles")
+    refresh(mut scene, mut app)
+    let target = expand_request(mut scene, mut app)
+    let frame = message_frame(scene, app)
+    let prefix = painted_text(scene, frame, target, "src/", app.palette.text)
+    let direction = painted_text(scene, frame, target, "U+202E", app.palette.warning)
+    let suffix = painted_text(scene, frame, target, "name", app.palette.text)
+    let carriage = painted_text(scene, frame, target, "\\r", app.palette.warning)
+    let warning = "The server could not read one or more paths of this change."
+    let note = painted_text(scene, frame, target, warning, app.palette.warning)
+    assert prefix.right() <= direction.x && direction.right() <= suffix.x
+    assert suffix.bottom() <= carriage.y && carriage.bottom() <= note.y
+}
+
+priv fn check_prompt_cut(mut scene: ui.Scene<Message>, mut app: Window, target: ui.Id, hidden: u64) {
+    let scroll = target.child("detail").child("scroll")
+    let view = raktar_ui_base.measure_scroll(scene, scroll)
+    assert view.viewport.h > 0.0 && view.viewport.h <= 160.0 && view.maximum() > 0.0
+    assert shows(scene, target, "Scroll to see all the text.")
+    let outer = app.state.metrics.offset
+    let x = view.viewport.x + 8.0
+    let y = view.viewport.y + 8.0
+    let thumb = scroll.child("track").child("thumb")
+    send(mut scene, mut app, .Focus { id: thumb })
+    key(mut scene, mut app, .Home)
+    let pitch = bounds(scene, text_id(scene, target, "h") ?? ui.Id.none()).h
+    send(mut scene, mut app, .Wheel { x, y, dy: 48_000.0 * pitch })
+    let marker = "[$hidden UTF-16 code units hidden]"
+    let cut = painted_text(scene, message_frame(scene, app), target, marker, app.palette.warning)
+    assert fits_paint(view.viewport, cut)
+    send(mut scene, mut app, .Focus { id: thumb })
+    key(mut scene, mut app, .End)
+    let end = painted_text(scene, message_frame(scene, app), target, "echo end", app.palette.text)
+    assert fits_paint(view.viewport, end)
+    key(mut scene, mut app, .Home)
+    let start = painted_text(scene, message_frame(scene, app), target, "h", app.palette.text)
+    assert fits_paint(view.viewport, start)
+    assert app.state.metrics.offset == outer && app.sent.is_empty()
+}
+
+test "12 A16 B29 B30 the expanded file prompt shows the cut and scrolls to the command end" {
+    let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, 720.0)
+    defer scene.close()
+    let app = mixed_request()?
+    finish_request(mut app.src, .Approve)
+    app.src.older = .Some("more")
+    let head = std.text.repeat("h\n", 48_000)
+    let tail = std.text.repeat("t\n", 1_995)
+    app.src.timeline.items[2].body.changed_files = ["${head}abc${tail}x"]
+    app.src.timeline.items[2].body.text = .Some("echo end")
+    refresh(mut scene, mut app)
+    let target = expand_request(mut scene, mut app)
+    check_prompt_cut(mut scene, mut app, target, 3)
+}
+
+test "12 A4 A16 B3 B30 an earlier cut adds to the visible count and never appears as input" {
+    let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, 720.0)
+    defer scene.close()
+    let app = mixed_request()?
+    finish_request(mut app.src, .Restart)
+    let head = std.text.repeat("h\n", 50_000)
+    let tail = std.text.repeat("t\n", 3_000)
+    app.src.timeline.items[2].body.changed_files = ["${head}a", "${tail}z"]
+    app.src.timeline.items[2].body.text = .Some("echo end")
+    app.src.timeline.items[2].body.input = std.json.decode(r#"{"omitted_path_units":75000}"#)?
+    refresh(mut scene, mut app)
+    let target = expand_request(mut scene, mut app)
+    let raw = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+    std.r#test.assert_msg(!raw.contains("omitted_path_units"), "The row shows the internal count as input.")
+    // The two retained parts, two newlines and command add 6,012 units beyond the display limit.
+    check_prompt_cut(mut scene, mut app, target, 81_012)
+    app.src.timeline.items[2].body.input = std.json.decode(r#"{"omitted_path_units":85000}"#)?
+    refresh(mut scene, mut app)
+    check_prompt_cut(mut scene, mut app, target, 91_012)
+}

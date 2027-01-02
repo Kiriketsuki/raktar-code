@@ -91,6 +91,7 @@ pub fn Timeline.sync_scroll<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, 
     let drawn = visible_window(state)
     observe_press(mut state, scene, root, drawn)
     let focus_changed = observe_focus(mut state, scene, root, drawn)
+    let prompt_changed = sync_prompts(mut state, scene, root, drawn)
     let was_ready = geometry_ready(state, mut scene, root)
     sync_layouts(mut state, mut scene, root)
     let geom_changed = sync_geometry(mut state, mut scene, root, drawn)
@@ -103,8 +104,8 @@ pub fn Timeline.sync_scroll<Msg>(mut state: Timeline, mut scene: ui.Scene<Msg>, 
         return true
     }
     let changed = measure(mut state, scene, root, drawn)
-    if changed || focus_changed || geom_changed { scene.invalidate() }
-    changed || focus_changed || geom_changed
+    if changed || focus_changed || geom_changed || prompt_changed { scene.invalidate() }
+    changed || focus_changed || geom_changed || prompt_changed
 }
 
 priv fn reveal_selection<Msg>(state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, id: str) -> Option<ui.Input> {

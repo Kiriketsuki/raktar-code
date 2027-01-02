@@ -7,6 +7,8 @@ priv const SCROLL_EPSILON: f32 = 0.25
 
 priv struct Viewport {
     step: Option<raktar_ui_base.ScrollStep> = .None,
+    prompt_step: Option<raktar_ui_base.ScrollRequest> = .None,
+    prompts: Map<u64, raktar_ui_base.ScrollMetrics> = Map.new<u64, raktar_ui_base.ScrollMetrics>(),
     restore: bool = false,
     home: bool = false,
     auto_load: bool = false,
@@ -223,6 +225,10 @@ priv fn measure<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, dra
 }
 
 priv fn scroll_input<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+    if state.view.prompt_step is .Some(request) {
+        state.view.prompt_step = .None
+        if contains_id(scene, folder(root), request.area) { return request.input(scene) }
+    }
     let step = state.view.step?
     state.view.step = .None
     let request = raktar_ui_base.ScrollRequest { area: scroll_area(root), step }

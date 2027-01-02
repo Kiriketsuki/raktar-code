@@ -3,7 +3,7 @@ namespace raktar_ui_requests
 priv const COMMAND: str = "Command"
 priv const CHANGE: str = "File change"
 priv const READ: str = "File read"
-priv const NO_TEXT: str = "The agent gave no text for this call."
+priv const NO_TEXT: str = raktar_ui_base.NO_APPROVAL_TEXT
 
 priv fn activity_order(src: RequestSource) -> Vec<u64> {
     let order: Vec<u64> = []

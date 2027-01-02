@@ -4,7 +4,7 @@ priv const GAP: f32 = raktar_ui_base.SPACE_MEDIUM
 priv const PAD: f32 = raktar_ui_base.SPACE_LARGE
 priv const ACTION_WIDTH: f32 = 190.0
 priv const WARNING: str = "A message declines the visible live requests and gives the agent a new direction."
-priv const UNKNOWN_PATHS: str = "The server could not read one or more paths of this change."
+priv const UNKNOWN_PATHS: str = raktar_ui_base.UNKNOWN_APPROVAL_PATHS
 priv const STALE: str = "The agent connection is gone. Stop or restart the run before you answer."
 
 priv fn label<Msg>(mut v: ui.View<Msg>, key: str, value: str, ink: u32, size: raktar_ui_base.TypeSize = .Body) {

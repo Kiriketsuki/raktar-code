@@ -48,18 +48,32 @@ priv fn worker_event(mut service: Service, thread: str, mut current: Attempt, tu
     schedule(mut service, thread)
 }
 
-// The opening activity and the request arrive together. The listener can own the worker by the second save.
-priv fn pending_request(mut service: Service, run: str, request: raktar_messages.RequestRecord,
-    messages: [raktar_provider.Observation], terminal: bool) needs { Workers } fails { raktar_wire.ErrorPayload } {
-    if request.status != .Pending { return }
+priv struct WorkerPoll {
+    thread: str,
+    messages: Vec<raktar_provider.Observation>,
+    cards: Map<str, raktar_messages.ActivityBody>,
+}
+
+// Take the newest approval body before a save transfers the worker. Its opening activity can lack later details.
+priv fn take_worker_poll(mut worker: raktar_provider.Worker) -> WorkerPoll {
+    let messages = worker.take_observations()
+    let cards = Map.new<str, raktar_messages.ActivityBody>()
     for message in messages {
-        let .Activity(row) = message else { continue }
-        if row.item_id != request.turn_step_id || row.status != .Waiting || row.item_type != .Request { continue }
-        let item = raktar_engine.Observation.RequestRaised(run.clone(), request.clone(), row.body.clone())
-        if terminal { return save_turn_result(mut service, move item)? }
-        return observe(mut service, move item)?
+        let .Request(request) = message else { continue }
+        if request.status != .Pending { continue }
+        let position = worker.items.find_index({ row => row.item_id == request.turn_step_id })
+        if position is .Some(i) { cards.insert(request.turn_step_id.clone(), worker.items[i].body.clone()) }
     }
-    fail internal()
+    WorkerPoll { thread: worker.conversation.thread_id.clone(), messages, cards }
+}
+
+priv fn pending_request(mut service: Service, run: str, request: raktar_messages.RequestRecord,
+    batch: WorkerPoll, terminal: bool) needs { Workers } fails { raktar_wire.ErrorPayload } {
+    if request.status != .Pending { return }
+    let .Some(body) = batch.cards.lookup_str(request.turn_step_id) else { fail internal() }
+    let item = raktar_engine.Observation.RequestRaised(run.clone(), request.clone(), move body)
+    if terminal { return save_turn_result(mut service, move item)? }
+    observe(mut service, move item)?
 }
 
 priv fn save_conversation(mut service: Service, current: Attempt, row: raktar_provider.Conversation)
@@ -80,13 +94,13 @@ priv fn save_conversation(mut service: Service, current: Attempt, row: raktar_pr
     if !closed_switch(service.wait.flag) { flush(mut service) }
 }
 
-priv fn apply_observations(mut service: Service, mut current: Attempt, thread: str,
-    messages: [raktar_provider.Observation], terminal: bool)
+priv fn apply_observations(mut service: Service, mut current: Attempt, batch: WorkerPoll, terminal: bool)
     needs { Workers } fails { raktar_wire.ErrorPayload } {
     if current.ended { return }
+    let thread = batch.thread
     // The provider reports expiry before the failed turn. An exit also fails the turn but cancels its requests.
     let expired_turn: Option<str> = .None
-    for message in messages {
+    for message in batch.messages {
         if service.replacements.lookup_str(thread).is_some() { return }
         if message is .Request(row) && row.status == .Expired { expired_turn = row.provider_turn_id.clone() }
         if closed_switch(service.wait.flag) {
@@ -111,7 +125,7 @@ priv fn apply_observations(mut service: Service, mut current: Attempt, thread: s
                     else { observe(mut service, .Activity(item.clone()))? }
                 }
             },
-            .Request(request) => pending_request(mut service, current.run, request, messages, terminal)?,
+            .Request(request) => pending_request(mut service, current.run, request, batch, terminal)?,
             .StopTimeout => observe(mut service, .StopUnanswered(current.run.clone()))?,
         }
     }
@@ -127,11 +141,11 @@ priv fn note_loss(mut service: Service, current: Attempt) needs { Workers } fail
     }
 }
 
-priv fn publish_observations(mut service: Service, index: u64, thread: str, mut current: Attempt, active: bool)
+priv fn publish_observations(mut service: Service, index: u64, mut current: Attempt, active: bool)
     needs { Workers } fails { raktar_wire.ErrorPayload } {
-    let messages = service.agents[index].worker.take_observations()
-    let terminal = active && messages.any({ event => event is .Turn(turn) && turn.status is .Failed | .Completed })
-    apply_observations(mut service, mut current, thread, messages, terminal)?
+    let batch = take_worker_poll(mut service.agents[index].worker)
+    let terminal = active && batch.messages.any({ event => event is .Turn(turn) && turn.status is .Failed | .Completed })
+    apply_observations(mut service, mut current, batch, terminal)?
 }
 
 priv fn poll_agent(mut service: Service, index: u64) -> bool
@@ -144,7 +158,7 @@ priv fn poll_agent(mut service: Service, index: u64) -> bool
     let poll: Option<()> = try service.agents[index].poll_interruptible(0, mut service.keys, { => closed_switch(flag) }, active)
     let logs = std.mem.take(mut service.agents[index].worker.logs)
     for line in logs { std.sys.Stdio.eprintln(line) }
-    publish_observations(mut service, index, thread, mut current, active)?
+    publish_observations(mut service, index, mut current, active)?
     // The listener can already own this worker after any storage operation.
     if closed_switch(flag) {
         service.attempts.insert(thread, move current)
@@ -230,7 +244,7 @@ priv fn update_workers(mut service: Service) needs { Workers, std.sys.Env } fail
         if result.is_err() { failed = true }
         // A settings close can fail the turn and then yield to Stop while its process group still exists.
         if active && service.attempts.lookup_str(thread) is .Some(current) && current.started && !current.ended {
-            publish_observations(mut service, index, thread, mut current, true)?
+            publish_observations(mut service, index, mut current, true)?
             service.attempts.insert(thread, move current)
         }
     }

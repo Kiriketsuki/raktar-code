@@ -7,14 +7,9 @@ priv linear struct WaitingWorkers {
     answering: bool,
 }
 
-priv struct FinalPoll {
-    thread: str,
-    messages: Vec<raktar_provider.Observation>,
-}
-
 priv linear struct WorkerSlot {
     groups: Vec<WaitingWorkers>,
-    exits: Vec<FinalPoll> = [],
+    exits: Vec<WorkerPoll> = [],
 }
 
 // The listener can take the workers during an unrelated write, such as a socket disconnect.
@@ -92,7 +87,7 @@ priv fn flush_earlier_answers(mut group: WaitingWorkers, force: raktar_host.Dead
 }
 
 // Take the output before closing the group. Only the backend can commit it against the pending store reply.
-priv fn read_exits(mut agents: Vec<raktar_provider.Agent>, mut keys: Keys, mut exits: Vec<FinalPoll>,
+priv fn read_exits(mut agents: Vec<raktar_provider.Agent>, mut keys: Keys, mut exits: Vec<WorkerPoll>,
     force: raktar_host.Deadline) -> bool needs { Workers, std.sys.Env } {
     let ok = true
     for agent in mut agents {
@@ -104,9 +99,7 @@ priv fn read_exits(mut agents: Vec<raktar_provider.Agent>, mut keys: Keys, mut e
             continue
         }
         if read == .Some(true) {
-            let thread = agent.worker.conversation.thread_id.clone()
-            let messages = agent.worker.take_observations()
-            exits.push(FinalPoll { thread, messages })
+            exits.push(take_worker_poll(mut agent.worker))
         }
     }
     ok
@@ -121,7 +114,7 @@ priv fn finish_exits(mut service: Service, flag: Switch) -> bool needs { Workers
     for result in exits {
         let .Some(current) = service.attempts.lookup_str(result.thread) else { continue }
         if !current.started || current.ended { continue }
-        let saved = try apply_observations(mut service, mut current, result.thread, result.messages, true)
+        let saved = try apply_observations(mut service, mut current, result, true)
         if saved.is_err() {
             std.sys.Stdio.eprintln("The server could not save the last agent reply.")
             ok = false

@@ -3,6 +3,11 @@ namespace raktar_ui_composer
 priv const CAPACITY: u64 = 1024
 priv const STEPS: u64 = 16
 priv const BAR: u64 = 48
+priv const HIGH_WINDOW: u64 = 545
+priv const LOW_DRAFT_INSET: u64 = 192
+priv const DRAFT_RISE: u64 = 80
+priv const DRAFT_PROJECT: str = "East quay"
+priv const DRAFT_MESSAGE: str = "Inspect the dock"
 
 priv struct Example {
     pub state: Composer,
@@ -107,20 +112,92 @@ priv fn click(mut scene: ui.Scene<ComposerEvent>, mut app: Example, id: ui.Id) {
     deliver(mut scene, mut app, .Up { x, y })
 }
 
+priv fn draft_heading(scene: ui.Scene<ComposerEvent>, app: Example, name: str) -> ui.Rect {
+    let id = body().child("heading")
+    let heading = bounds(scene, id)
+    let box = bounds(scene, form())
+    let view = bounds(scene, message_viewport())
+    let input = bounds(scene, field())
+    let h = app.height
+    let top = if h <= LOW_WINDOW { h - LOW_DRAFT_INSET } else { BAR + (h - BAR) / 2 - DRAFT_RISE }
+    assert box.y == top.to_f32() && view.y == box.y && fits(box, view)
+    assert input.y == view.y && fits(view, input)
+    assert heading.bottom() == input.y && heading.x == box.x && heading.w == box.w
+    assert fits(bounds(scene, body()), heading) && accessible_label(scene, id, name)
+    let _ = painted(scene, app, id, name, app.palette.text)
+    heading
+}
+
 test "draft placement changes at 544 and the empty field has two visible lines" {
-    for h in [544u64, 545u64] {
-        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, 800.0, h.to_f32())
+    for h in [LOW_WINDOW, HIGH_WINDOW] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, VIEW_WIDTH, h.to_f32())
         defer scene.close()
         let app = example()?
         app.height = h
         paint(mut scene, mut app)
         let editor = bounds(scene, form())
-        let expected = if h == 544 { h - 192 } else { BAR + (h - BAR) / 2 - 80 }
-        assert editor.y == expected.to_f32() && editor.w == 704.0 && editor.x == 48.0
-        assert bounds(scene, body().child("heading")).bottom() == editor.y
+        assert editor.w == 704.0 && editor.x == 48.0
+        let _ = draft_heading(scene, app, "Harbor")
         assert bounds(scene, field()).h >= 40.0 && scene.focused() == field()
         assert scene.a11y.speak(field()).contains("Message")
         assert scene.a11y.speak(body().child("strip").child("mode")).contains("Unrestricted")
+    }
+}
+
+priv fn send_draft(mut scene: ui.Scene<ComposerEvent>, mut app: Example, message: str) -> u64 {
+    press(mut scene, mut app, .Enter)
+    assert app.effects.len() == 1
+    let .Send(revision) = app.effects[0] else {
+        assert false
+        return 0
+    }
+    let target = ids(message)
+    target.thread_id = "thread-$message"
+    let save = app.state.begin(app.src, revision, target, "mode-$message")
+    app.effects.clear()
+    let calls = app.state.reply(app.src, stored(save), .Saved)
+    assert calls.len() == 1 && calls[0] is .Command { intent: .Promote { environment_id: "east", command }, .. } &&
+        command.command_id == target.command_id && command.body is .CreateThread {
+            project_id: "p", thread_id: .Some(id), first_message: .Some(first), ..
+        } && id == target.thread_id && first.message_id == .Some(message.clone()) && first.text == DRAFT_MESSAGE
+    paint(mut scene, mut app)
+    assert app.state.route == .Draft("d") && app.state.face.position == .Promoting
+    dispatched(calls)
+}
+
+priv fn bottom_field(scene: ui.Scene<ComposerEvent>, app: Example) -> ui.Rect {
+    let id = body().child("heading")
+    assert scene.rect_of(id) is .None && scene.a11y.node(id) is .None
+    assert text_node(scene, root(), DRAFT_PROJECT) is .None
+    thread_field(scene, app)
+}
+
+test "10 A17 the project heading returns above the draft field after refusal at 544 and 545 pixels" {
+    for h in [LOW_WINDOW, HIGH_WINDOW] {
+        let scene = ui.Scene.open<ComposerEvent>(CAPACITY, VIEW_WIDTH, h.to_f32())
+        defer scene.close()
+        let app = example(DRAFT_MESSAGE, false, "east")?
+        app.src.catalogs[1].projects[0].title = DRAFT_PROJECT
+        app.height = h
+        paint(mut scene, mut app)
+        let heading = draft_heading(scene, app, DRAFT_PROJECT)
+        let draft_view = bounds(scene, message_viewport())
+        let first = send_draft(mut scene, mut app, "first")
+        let waiting = bottom_field(scene, app)
+        assert waiting.y > draft_view.y
+        let _ = app.state.reply(app.src, first, .Failed("Not accepted"))
+        paint(mut scene, mut app)
+        assert app.state.route == .Draft("d") && app.state.face.position == .Draft
+        assert draft_heading(scene, app, DRAFT_PROJECT) == heading
+        assert bounds(scene, message_viewport()) == draft_view && app.state.text() == DRAFT_MESSAGE
+        let retry = send_draft(mut scene, mut app, "retry")
+        assert retry != first && bottom_field(scene, app) == waiting
+        let accepted = app.state.reply(app.src, retry, .Accepted)
+        let route = thread("east", "thread-retry").route()
+        assert has_intent(accepted, .Navigate { route: route.clone(), change: .Replace })
+        paint(mut scene, mut app)
+        assert app.state.route == route && app.state.face.position == .Thread
+        assert bottom_field(scene, app) == waiting
     }
 }
 
@@ -155,6 +232,7 @@ test "a long draft scrolls within 208 pixels and moves to the bottom during prom
     let app = example()?
     app.height = 544
     paint(mut scene, mut app)
+    let heading = draft_heading(scene, app, "Harbor")
     deliver(mut scene, mut app, .Commit { text: std.text.repeat("line\n", 40) })
     let viewport = form().child("text").child("scroll").child("viewport")
     assert bounds(scene, viewport).h == 208.0 && scene.scroll_of(viewport) > 0.0
@@ -166,6 +244,7 @@ test "a long draft scrolls within 208 pixels and moves to the bottom during prom
     deliver(mut scene, mut app, .Commit { text: "after" })
     let _ = app.state.reply(app.src, ticket, .Failed("Not accepted"))
     paint(mut scene, mut app)
+    assert draft_heading(scene, app, "Harbor") == heading
     assert bounds(scene, form()).y == 352.0 && app.state.text() == "after" && scene.focused() == field()
 }
 

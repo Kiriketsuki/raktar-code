@@ -79,7 +79,7 @@ priv fn thread_field(scene: ui.Scene<ComposerEvent>, app: Example) -> ui.Rect {
     let box = bounds(scene, form())
     let view = bounds(scene, message_viewport())
     let document = bounds(scene, field())
-    assert area.y == BAR.to_f32() && area.bottom() == box.y && box.bottom() == VIEW_HEIGHT
+    assert area.y == BAR.to_f32() && area.bottom() == box.y && box.bottom() == app.height.to_f32()
     assert view.y == box.y && view.bottom() == bounds(scene, form().child("tools")).y
     assert fits(box, view) && scene.focused() == field()
     assert document.x >= view.x && document.right() <= view.right()

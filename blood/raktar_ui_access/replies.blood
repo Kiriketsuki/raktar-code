@@ -142,7 +142,9 @@ priv fn finish_request(mut state: AccessPages, src: AccessSource, call: Pending,
     needs { Crypto } {
     if call.action is .Add | .AddRoute(_) { return joined(mut state, src, call, reply) }
     if call.action == .Create && reply is .Created { code, .. } { remember_code(mut state, code) }
-    if call.visit != state.visit { return .None }
+    // A confirmed removal still owes a result after the person leaves Settings.
+    let removal = call.action is .Remove(_) | .RemoveRoute { .. }
+    if call.visit != state.visit && !removal { return .None }
     if call.action is .CopyCode(_) | .CopyLink(_) | .CopyDetails(_) {
         return copy_reply(mut state, src, call, reply)
     }

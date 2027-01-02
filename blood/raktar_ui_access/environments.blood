@@ -62,7 +62,7 @@ priv fn route_buttons(state: AccessPages, row: raktar_view.EnvironmentRow, i: u6
     let id = row.environment_id
     let address = route.address
     let disabled = !row.controls_enabled || state.pending.any({ call =>
-        call.visit == state.visit && call.target == id && call.action is .Move { .. } | .RemoveRoute { .. }
+        call.target == id && (call.action is .RemoveRoute { .. } || call.visit == state.visit && call.action is .Move { .. })
     })
     let items: Vec<Control> = [
         control(.Move { id: id.clone(), address: address.clone(), up: true }, "Move up", disabled || i == 0),

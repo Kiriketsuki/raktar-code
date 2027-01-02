@@ -113,27 +113,36 @@ test "a failed fallback preserves history and the next turn loads the original c
     }
 }
 
-test "the program reads the configured variable in the working folder" {
+test "provider spec05_a1_b2 the configured variable overrides the host value in the agent process" {
     provide { ProviderHost } {
         let dir = peer_dir()?
         defer dir.close()?
         let log = dir.join("trace")?
         let key = "RAKTAR_FAKE_AGENT_TEST_COLOR"
-        let script = r#"{"logStartup":true,"logEnv":["RAKTAR_FAKE_AGENT_TEST_COLOR"]}"#
+        let other = "RAKTAR_FAKE_AGENT_TEST_OTHER"
+        let script = r#"{"logStartup":true,"logEnv":["RAKTAR_FAKE_AGENT_TEST_COLOR","RAKTAR_FAKE_AGENT_TEST_OTHER"]}"#
         let provider = scripted_peer(script, dir.path(), log)?
         provider.config.variables = [.Plain { name: key.clone(), value: "indigo" }]
-        let ports = TestPorts {}
-        let agent = Agent.new("w", "thread", .None)
-        defer agent.dispose(mut ports)?
-        agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
-        finish_turn(mut agent, mut ports)?
-        assert agent.worker.outcome() == .Some(.Completed)
-        agent.close(mut ports)?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set(key, "teal")
+            std.sys.Env.Test.set(other, "ochre")
+            assert std.sys.Env.var(key) == .Some("teal")
+            let ports = TestPorts {}
+            let agent = Agent.new("w", "thread", .None)
+            defer agent.dispose(mut ports)?
+            agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+            finish_turn(mut agent, mut ports)?
+            assert agent.worker.outcome() == .Some(.Completed)
+            agent.close(mut ports)?
+            assert std.sys.Env.var(key) == .Some("teal")
+        }
         let trace = std.sys.Fs.read_text(log)?
         let doc = std.json.Doc.parse(trace.split("\n")[0])?
         let work = case_text(doc.root(), "cwd")?
         assert raktar_paths.same_path_in(std.os.target(), work, dir.path())
-        assert case_text(case_field(doc.root(), "env")?, key)? == "indigo"
+        let variables = case_field(doc.root(), "env")?
+        assert case_text(variables, key)? == "indigo"
+        assert case_text(variables, other)? == "ochre"
     }
 }
 

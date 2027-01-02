@@ -1,0 +1,153 @@
+namespace raktar_provider
+
+@derive(Copy, Eq)
+priv enum PendingModel { Default, Auto, Renamed, ToNative, ToConfig }
+
+priv fn offered_models(key: str) -> str {
+    """
+    [{"id":"$key","category":"model","type":"select","currentValue":"small",
+      "options":[{"value":"small"},{"value":"large"},{"value":"default"},{"value":"auto"}]}]
+    """
+}
+
+priv fn pending_model_script(change: PendingModel, partial: bool) -> str {
+    let native = """
+        {"currentModelId":"small","availableModels":[{"modelId":"small","name":"Small"},{"modelId":"large","name":"Large"}]}
+        """
+    let first = if change == .ToConfig { "[]" } else { offered_models("model") }
+    let last = match change {
+        .Default | .Auto => sole_model("small"),
+        .ToNative => "[]",
+        .Renamed | .ToConfig => offered_models("chosen"),
+    }
+    let notice = choice_notice("s", last)
+    let request = if partial { "" } else {
+        """
+        {"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false},
+        """
+    }
+    let refused = r#"{"error":{"code":-32602,"message":"Old selection"}}"#
+    let legacy = if change == .ToNative { "{}" } else { refused.clone() }
+    """
+    {"calls":{
+      "session/new":{"result":{"sessionId":"s","models":$native,"configOptions":$first}},
+      "session/load":{"result":{"models":$native,"configOptions":$last}},
+      "session/set_config_option:model":$refused,
+      "session/set_config_option:chosen":{"result":{"configOptions":$last}},
+      "session/set_model":$legacy,
+      "test/release":{"silent":true,"messages":[$request $notice,{"stderr":"$LATE_MARK"}]}}}
+    """
+}
+
+priv struct SelectionDelivery {
+    stale: u64 = 0,
+    valid: u64 = 0,
+    prompts: u64 = 0,
+    completed: u64 = 0,
+    loads: u64 = 0,
+}
+
+priv fn record_selection(wire: str, change: PendingModel, partial: bool, mut result: SelectionDelivery)
+    needs { std.r#test.Asserts } fails { std.json.Bad, NotFound }
+{
+    assert count_lines(wire, "session/new") == 1 && count_lines(wire, "test/release") == 1
+    assert count_lines(wire, "message number 1") == 1
+    let prompts = count_lines(wire, "message number 2")
+    let loads = count_lines(wire, "session/load")
+    let calls = count_lines(wire, "session/set_")
+    assert prompts <= 1 && calls <= 1 && loads <= 1 && count_lines(wire, "initialize") == loads + 1
+    assert count_lines(wire, "session/prompt") == 1 + prompts
+    if !partial {
+        check_close_log(wire, 1)?
+        assert !wire.split("cancelled")[0].contains("session/set_") && loads == 0
+    }
+    let correct = match change {
+        .Default | .Auto => 0u64,
+        .ToNative => count_lines(wire, "session/set_model"),
+        .Renamed | .ToConfig => count_lines(wire, r#""configId":"chosen""#),
+    }
+    if correct == 1 {
+        assert wire.contains(r#""large""#) && !wire.split("session/set_")[0].contains("message number 2")
+    }
+    result.stale += calls - correct
+    result.valid += correct
+    result.prompts += prompts
+    result.loads += loads
+}
+
+priv fn pending_selection(change: PendingModel, partial: bool, mut result: SelectionDelivery)
+    needs { ProviderHost, std.r#test.Asserts }
+    fails { ProviderError, std.sys.IoError, Malformed, NotFound, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("choices")?
+    let provider = scripted_peer(pending_model_script(change, partial), dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("selection", "thread", .None)
+    defer agent.dispose(mut ports)?
+    first_choice(mut agent, provider, dir.path(), "small", mut ports)?
+    let model = match change { .Default => "default", .Auto => "auto", _ => "large" }
+    agent.start(provider, "thread", choice_turn(dir.path(), 2, model), mut ports)?
+    assert agent.worker.phase == .SetModel && worker_session_call_queued(agent.worker)
+    release_peer_input(mut agent)?
+    // The first bytes belong to the model call. Only a later poll can complete it.
+    if partial { start_prompt_line(mut agent)? }
+    finish_turn(mut agent, mut ports)?
+    if agent.worker.outcome() == .Some(.Completed) {
+        assert agent.worker.record.last_error.is_none() && agent.worker.conversation.native_id == .Some("s")
+        assert agent.worker.turn is .Some(turn) && turn.ordinal == 2
+        assert agent.worker.starts == (if partial { 1 } else { 0 })
+        result.completed += 1
+    }
+    agent.close(mut ports)?
+    record_selection(std.sys.Fs.read_text(log)?, change, partial, mut result)?
+}
+
+priv fn check_pending_models() needs { ProviderHost, std.r#test.Asserts }
+    fails { ProviderError, std.sys.IoError, Malformed, NotFound, std.json.Bad }
+{
+    let result = SelectionDelivery {}
+    for change in [PendingModel.Renamed, .ToNative, .ToConfig] {
+        pending_selection(change, false, mut result)?
+        pending_selection(change, true, mut result)?
+    }
+    pending_selection(.Default, true, mut result)?
+    pending_selection(.Auto, true, mut result)?
+    let selected = result.stale == 0 && result.valid == 6 && result.loads == 5
+    let detail = "The peers got ${result.stale} obsolete calls, ${result.valid}/6 current calls and ${result.loads}/5 loads."
+    std.r#test.assert_msg(selected && result.prompts == 8 && result.completed == 8,
+        "$detail They got ${result.prompts}/8 second prompts. The workers completed ${result.completed}/8 turns.")
+}
+
+priv fn check_settings_prefix() needs { ProviderHost, std.r#test.Asserts }
+    fails { ProviderError, std.sys.IoError, Malformed, NotFound, raktar_messages.CodecError }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let old = dir.join("old")?
+    let next = dir.join("next")?
+    let provider = scripted_peer(choice_script(.BeforeStart), dir.path(), old)?
+    let ports = TestPorts {}
+    let agent = Agent.new("settings", "thread", .None)
+    defer agent.dispose(mut ports)?
+    first_choice(mut agent, provider, dir.path(), "small", mut ports)?
+    let input = choice_turn(dir.path(), 2, "small")
+    agent.start(provider, "thread", input, mut ports)?
+    assert agent.worker.phase == .Prompt && agent.worker.turn.is_none()
+    release_peer_input(mut agent)?
+    start_prompt_line(mut agent)?
+    let replacement = replacement_peer(dir.path(), next)?
+    agent.settings(replacement, mut ports)?
+    finish_turn(mut agent, mut ports)?
+    let wire = std.sys.Fs.read_text(old)?
+    let stale = count_lines(wire, "message number 2")
+    let fresh = if std.sys.Fs.exists(next)? { std.sys.Fs.read_text(next)? } else { "" }
+    let loads = count_lines(fresh, "session/load")
+    std.r#test.assert_msg(stale == 0 && loads == 1,
+        "After withdrawal and settings the old peer got $stale more prompts. The replacement got $loads/1 loads.")
+    assert count_lines(wire, "session/prompt") == 1 && !fresh.contains("session/prompt")
+    assert agent.worker.starts == 1 && agent.worker.conversation.native_id == .Some("s")
+    let advice = "Start a new thread with another model or use an agent that offers this model."
+    check_start_error(agent.worker, input, "The agent did not accept model small. $advice", .Some("model-unavailable"))?
+}

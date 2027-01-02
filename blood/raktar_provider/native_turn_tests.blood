@@ -47,6 +47,7 @@ test "one worker reuses its conversation and applies changed setup before the pr
         std.r#test.assert_msg(model == 1 && mode == 1,
             "Before the notice suffix the peers logged $model/1 model changes and $mode/1 mode changes.")
         check_valid_choices()?
+        check_pending_models()?
     }
 }
 
@@ -128,6 +129,7 @@ test "unlisted and refused models fail without a prompt and only opening setup r
         }
         check_retry_reply()?
         check_withdrawn_choices()?
+        check_settings_prefix()?
     }
 }
 

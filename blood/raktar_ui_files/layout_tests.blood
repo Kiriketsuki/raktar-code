@@ -32,6 +32,23 @@ test "a wide window shares space with the chat and a narrow window overlays it" 
     assert bounds(scene, panel()).w == 540.0 && shows(scene, tabs(), "one")
 }
 
+test "the narrow panel takes 88 percent of the window below the 384 pixel cap" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 500.0, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    toggle_key(mut scene, mut app)
+    assert bounds(scene, panel()).w == 384.0
+    for width in [400.0f32, 350.0] {
+        deliver(mut scene, mut app, .Resize { width, height: 640.0 })
+        let rect = bounds(scene, panel())
+        assert rect.w < 384.0 && rect.w * 100.0 == width * 88.0
+        assert rect.right() == width && rect.y == app.frame.top_bar
+        let shade = bounds(scene, root().child("outside").child("shade"))
+        assert shade.x == 0.0 && shade.right() == rect.x
+    }
+}
+
 test "mac overlays start at the top and a popup gets escape first" {
     let scene = ui.Scene.open<Message>(CAPACITY, 700.0, 520.0)
     defer scene.close()

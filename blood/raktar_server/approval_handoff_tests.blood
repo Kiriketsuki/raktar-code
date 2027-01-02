@@ -15,7 +15,8 @@ priv fn submit_choice(move chooser: Chooser) -> Option<Choice> needs { ClientHos
     let Chooser { ready, input } = move chooser
     defer ready.release()
     if ready.recv_timeout(START_NS).is_err() { return .None }
-    let .Ok(pair) = try open_pair(input) else { return .None }
+    let opened: Option<(str, ApprovalSnapshot)> = try open_pair(input)
+    let .Some(pair) = opened else { return .None }
     let (token, before) = pair
     let first = before.projection.requests.find_index({ r => r.request_id.ends_with(":request:1") })
     let .Some(index) = first else { return .None }
@@ -29,8 +30,14 @@ priv fn submit_choice(move chooser: Chooser) -> Option<Choice> needs { ClientHos
     .Some(Choice { token, request_id: id, before })
 }
 
-priv layer StopAfterChoice(move launch: str, held: view std.sync.Mutex<Option<raktar_runtime.StoreReply>>):
+priv struct Handoff {
+    reply: Option<raktar_runtime.StoreReply> = .None,
+    observed: Option<PeerResults> = .None,
+}
+
+priv layer StopAfterChoice(move launch: str, move handoff: std.sync.Shared<std.sync.Mutex<Handoff>>):
     raktar_runtime.Control needs { raktar_runtime.Control, std.sys.Clock } {
+    defer handoff.release_mutex()
     let started: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let limit: raktar_host.Deadline = raktar_host.Deadline.after(START_NS)
 
@@ -39,7 +46,7 @@ priv layer StopAfterChoice(move launch: str, held: view std.sync.Mutex<Option<ra
             started.store(true, .Release)
             return .Message(launch.clone())
         }
-        if held.with({ item => item.is_some() }) || limit.is_expired() {
+        if handoff.with_mutex({ state => state.reply.is_some() }) || limit.is_expired() {
             return .Message(r#"{"kind":"stop_request"}"#)
         }
         .Timeout
@@ -48,9 +55,10 @@ priv layer StopAfterChoice(move launch: str, held: view std.sync.Mutex<Option<ra
 }
 
 // Hold the durable reply until admission closes. This removes any scheduling race with the next action claim.
-priv layer HeldChoice(move path: str, ready: view std.sync.Sink<()>,
-    held: view std.sync.Mutex<Option<raktar_runtime.StoreReply>>, observed: view std.sync.Mutex<Option<PeerResults>>):
+priv layer HeldChoice(move path: str, move ready: std.sync.Sink<()>, move handoff: std.sync.Shared<std.sync.Mutex<Handoff>>):
     raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Clock, std.sys.Fs } {
+    defer ready.release()
+    defer handoff.release_mutex()
 
     fn phase(value: raktar_runtime.Phase) {
         raktar_runtime.Server.phase(value)
@@ -59,7 +67,7 @@ priv layer HeldChoice(move path: str, ready: view std.sync.Sink<()>,
 
     fn reply(move response: raktar_runtime.StoreReply) {
         if response.result is .Ok(.Outcome(saved)) && saved.record.command_id == CHOICE_ID {
-            held.with { item => item = .Some(response.clone()) }
+            handoff.with_mutex { state => state.reply = .Some(response.clone()) }
             return
         }
         raktar_runtime.Server.reply(move response)
@@ -67,7 +75,7 @@ priv layer HeldChoice(move path: str, ready: view std.sync.Sink<()>,
 
     fn stop(cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
         raktar_runtime.Server.stop(cause, limits)?
-        if held.with({ item => item.take() }) is .Some(reply) { raktar_runtime.Server.reply(move reply) }
+        if handoff.with_mutex({ state => state.reply.take() }) is .Some(reply) { raktar_runtime.Server.reply(move reply) }
     }
 
     fn request() -> Option<raktar_runtime.StoreRequest> {
@@ -75,8 +83,8 @@ priv layer HeldChoice(move path: str, ready: view std.sync.Sink<()>,
         if next is .Some(request) && request.value is .Commit(batch) &&
             batch.command.command_name == "cancel_pending_approvals" {
             raktar_host.sleep_ns(STORE_DELAY_NS)
-            let result = (try peer_results(path)).ok()
-            observed.with { value => value = result.clone() }
+            let result: Option<PeerResults> = try peer_results(path)
+            handoff.with_mutex { state => state.observed = result.clone() }
         }
         next
     }
@@ -120,14 +128,15 @@ test "05 B38 B41 and B103 a delayed stop preserves the saved choice and sends bo
                     fail invalid()
                 },
             }
-            let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
-            let observed: std.sync.Mutex<Option<PeerResults>> = std.sync.Mutex.new(Option.None)
-            let outcome = provide { StopAfterChoice(launch.clone(), held), HeldChoice(c.log.clone(), signal, held, observed) } {
+            let handoff = std.sync.Shared.new_mutex(Handoff {})
+            defer handoff.release_mutex()
+            let outcome = provide {
+                StopAfterChoice(launch.clone(), handoff.share()), HeldChoice(c.log.clone(), signal.share(), handoff.share()),
+            } {
                 try raktar_runtime.run(options(c.home), ActionCheck {})
             }
             let chosen = thread.join()
-            let evidence = observed.into_inner()
-            assert held.into_inner().is_none()
+            let evidence = handoff.with_mutex { state => state.observed.clone() }
             let report = outcome?
             assert report.cause == .StopRequest && !report.forced && !report.limits.end.is_expired()
             let .Some(choice) = chosen else { fail invalid() }

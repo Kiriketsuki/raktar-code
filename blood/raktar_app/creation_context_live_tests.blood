@@ -1,0 +1,137 @@
+namespace raktar_app
+
+priv fn prefer_other_project(mut desk: LiveDesk, env: str)
+    needs { ActionHost } fails { raktar_device.DeviceError } {
+    assert wait_live(mut desk, |a| a.page.catalogs[0].projects.len() == 2)
+    let saved = desk.pool.store.load_sidebar()
+    saved.project_order = [.{ environment_id: env.clone(), project_id: "other" }]
+    desk.pool.store.save_sidebar(saved)?
+    desk.pool.store.save_welcome(.{ welcome_completed: true })?
+    restore(mut desk.app, read_device(desk.pool.store))
+    reconcile(mut desk.app)
+    let projects = raktar_view.project_entries(desk.app.page.catalogs)
+    let fallback = raktar_view.new_thread_target(projects, .None, desk.app.order)
+    assert fallback is .Some(project) && project.environment_id == env && project.project_id == "other"
+}
+
+priv fn creation_bar(scene: ui.Scene<Message>, title: str) {
+    let bar = retirement_bar()
+    assert scene.rect_of(bar.child("tile")).is_some() && has_label(scene, bar, "/")
+    assert has_label(scene, bar, "Test project") && has_label(scene, bar, title)
+    assert !has_label(scene, bar, "Other project")
+}
+
+// Collect the first real page without giving the window its catalog or message receipt.
+priv fn hold_created_page(mut desk: LiveDesk, first: raktar_view.PendingText, mut held: Vec<Batch>)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        let batch = action_pulse(mut desk)
+        let ready = batch.catalog.any({ data => data.machine.environment_id == first.key.environment_id &&
+            data.thread == first.key.thread_id && data.phase == .Live && data.page is .Some(page) &&
+            page.projection.items.any({ item => item.body.message_id == .Some(first.message_id.clone()) })
+        })
+        held.push(move batch)
+        if ready { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    fail .Timeout
+}
+
+priv fn open_next_before_catalog(mut scene: ui.Scene<Message>, mut app: Desktop, env: str, draft: str) -> str
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let next = new_from_header(mut scene, mut app)?
+    assert next != draft && app.editor.book.drafts.any({ row => row.draft_id == next &&
+        row.project.environment_id == env && row.project.project_id == "project" })
+    creation_bar(scene, raktar_ui_composer.DRAFT_TITLE)
+    type_message(mut scene, mut app, "Keep writing")
+    next
+}
+
+priv fn check_late_creation(mut desk: LiveDesk, mut scene: ui.Scene<Message>, draft: str,
+    first: raktar_view.PendingText, next: Option<str>) needs { ActionHost } {
+    assert wait_live(mut desk, |a| a.pending.is_empty() && a.edits.is_empty() && a.awaiting_catalog.is_none() &&
+        !a.editor.book.drafts.any({ row => row.draft_id == draft }) &&
+        a.page.catalogs[0].threads.any({ row => row.record.thread_id == first.key.thread_id }))
+    paint(mut scene, mut desk.app)
+    let saved = desk.pool.store.load_drafts(first.key.environment_id)
+    assert saved.find(draft).is_none() && saved.composer_text(first.key.thread_id) == .Some("Follow up")
+    assert desk.app.settings.notices().is_empty()
+    if next is .Some(id) {
+        assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+        assert desk.app.page.history.current() == .Draft(id.clone()) && desk.app.editor.text() == "Keep writing"
+        assert saved.find(id) is .Some(row) && row.text == "Keep writing" && row.project_id == "project"
+        creation_bar(scene, raktar_ui_composer.DRAFT_TITLE)
+    } else {
+        assert selected_thread(desk.app) == .Some(first.key.clone()) && received_count(desk.app, first.text) == 1
+        assert desk.app.editor.text() == "Follow up"
+        creation_bar(scene, first.text)
+    }
+}
+
+priv fn act_before_catalog(mut desk: LiveDesk, mut reader: LiveDesk, env: str, create_next: bool)
+    needs { ActionHost } fails { raktar_client.Failure, raktar_device.DeviceError } {
+    prefer_other_project(mut desk, env)?
+    let (draft, first, key) = dispatch_live_first(mut desk, env, "Follow up")?
+    verify_remote_commit(mut reader, mut desk, first, key)?
+    let held = create_before_streams(mut desk, key)?
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    assert selected_thread(desk.app) == .Some(first.key.clone()) && desk.app.awaiting_catalog == .Some(first.key.clone())
+    assert current_screen(desk.app) is .Thread && desk.app.editor.text() == "Follow up"
+    assert desk.app.page.catalogs[0].readable(first.key.thread_id).is_none()
+    assert scene.rect_of(action_row(desk.app, first.key.thread_id)).is_none()
+    hold_created_page(mut desk, first, mut held)?
+    let next: Option<str> = .None
+    if create_next {
+        next = .Some(open_next_before_catalog(mut scene, mut desk.app, env, draft)?)
+    } else {
+        creation_bar(scene, "First message")
+        assert window_title(desk.app) == "Test project / First message"
+    }
+    let visit = desk.app.page.history.visit()
+    for batch in move held { deliver_action(mut desk, move batch) }
+    check_late_creation(mut desk, mut scene, draft, first, next)
+    assert desk.app.page.history.visit() == visit && received_count(reader.app, first.text) == 1
+}
+
+priv fn first_project_flow(remote: bool) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure, raktar_device.DeviceError } {
+    let home = std.test.TempDir.with_prefix("create-context")?
+    defer home.close_quiet()
+    let project = std.test.TempDir.with_prefix("create-project")?
+    defer project.close_quiet()
+    let other = std.test.TempDir.with_prefix("create-other")?
+    defer other.close_quiet()
+    let guest = std.test.TempDir.with_prefix("create-guest")?
+    defer guest.close_quiet()
+    let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let host = connect_live(home.path(), session, "context-host")
+    defer release_live(move host)
+    flow_project(mut host, project.path(), peer, "basic")
+    let env = host.app.access_data.local.environment_id.clone()
+    send_live(mut host, .{ environment_id: env.clone(), body: .CreateProject {
+        project_id: "other", title: "Other project", workspace_root: other.path().clone(),
+    } })
+    let joined = join_live(mut host, guest.path(), session.port, "context-guest")?
+    defer release_live(move joined)
+    if remote { act_before_catalog(mut joined, mut host, env, true)? }
+    else { act_before_catalog(mut host, mut joined, env, false)? }
+    assert server.shutdown(mut log.writer)? is .Stopped
+}
+
+@timeout(secs: 160)
+test "a committed first send shows the project and thread title before either stream arrives" {
+    provide { ActionFixture } { first_project_flow(false)? }
+}
+
+@timeout(secs: 160)
+test "New thread before either stream keeps the remote project and ignores late delivery to the first visit" {
+    provide { ActionFixture } { first_project_flow(true)? }
+}

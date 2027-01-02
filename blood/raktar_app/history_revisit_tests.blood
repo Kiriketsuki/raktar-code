@@ -1,0 +1,166 @@
+namespace raktar_app
+
+priv const CLOSED_HISTORY_MS: u64 = 300_000
+
+test "leaving a page with another reader keeps the visible sync failure through recovery" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("sync-reader")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = wire_thread(.{ directory: home.path().clone() }, user_row("user", "Held message", 1))?
+        let now = desk_time(desk)
+        desk.peer.client.streams.watch(.Thread("t"), now.ms)?
+        desk.peer.window_full(now, false)?
+        turn(mut desk)
+        after_ms(mut desk.app, 400)
+        paint(mut scene, mut desk.app)
+        assert scene.a11y.speak(sync_label()).contains("Could not sync")
+        let _ = new_from_header(mut scene, mut desk.app)?
+        turn(mut desk)
+        assert desk.link.thread.is_empty() && desk.peer.client.streams.thread("t").is_some()
+        choose_row(mut scene, mut desk.app, "t")
+        turn(mut desk)
+        paint(mut scene, mut desk.app)
+        assert received_count(desk.app, "Held message") == 1
+        assert scene.a11y.speak(sync_label()).contains("Could not sync")
+        let retry = desk_time(desk)
+        desk.peer.client.streams.release(.Thread("t"), retry.ms)?
+        desk.peer.resume_quiet_thread(retry)?
+        turn(mut desk)
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert thread_ready(desk.app, "t") && scene.a11y.speak(sync_label()).contains("Could not sync")
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none() && received_count(desk.app, "Held message") == 1
+    }
+}
+
+priv fn leave_before_page(mut desk: TestDesk, mut scene: ui.Scene<Message>, failed: bool)
+    needs { FixtureHost } fails { raktar_client.Failure } {
+    let now = desk_time(desk)
+    if failed {
+        desk.peer.window_full(now, true)?
+        turn(mut desk)
+        after_ms(mut desk.app, 400)
+        paint(mut scene, mut desk.app)
+        expect_end_note(scene, "Too many requests")
+    } else {
+        desk.peer.start_count(now)?
+        after_ms(mut desk.app, 100)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(first_history_note()).is_none()
+    }
+    let _ = new_from_header(mut scene, mut desk.app)?
+    turn(mut desk)
+    let closed = desk_time(desk)
+    if !failed { desk.peer.left_thread(closed)? }
+    let state = desk.peer.client.streams.status(.Thread("t"))
+    assert desk.link.thread.is_empty() && state.phase == .Closed && state.id.is_none()
+    assert desk.app.thread.is_none() && desk.peer.client.streams.thread("t").is_none()
+    if failed { assert state.reason == .Some(.WindowFull) }
+}
+
+priv fn reopen_expired(store: raktar_device.DeviceStore, mut scene: ui.Scene<Message>, failed: bool)
+    -> TestDesk needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = opening_history(store, mut scene)?
+    let initial = desk.peer.client.streams.status(.Thread("t")).id
+    assert initial.is_some()
+    leave_before_page(mut desk, mut scene, failed)?
+    after_ms(mut desk.app, CLOSED_HISTORY_MS)
+    let now = desk_time(desk)
+    // Exercise the client expiry before the next click, with the catalog socket still connected.
+    desk.peer.client.streams.watch(.Catalog, now.ms)?
+    desk.peer.client.streams.release(.Catalog, now.ms)?
+    assert desk.peer.client.streams.status(.Thread("t")).reason.is_none()
+    desk.peer.catalog_frame(r#"{"cursor":4}"#, now)?
+    turn(mut desk)
+    choose_row(mut scene, mut desk.app, "t")
+    turn(mut desk)
+    let fresh = desk.peer.client.streams.status(.Thread("t"))
+    assert fresh.phase == .WaitingForSnapshot && fresh.id.is_some() && fresh.id != initial && fresh.cursor.is_none()
+    assert current_screen(desk.app) is .Waiting && desk.app.thread.is_none() && desk.app.thread_failure.is_none()
+    paint(mut scene, mut desk.app)
+    assert scene.rect_of(first_history_note()).is_none() && !has_label(scene, work_root(), "Loading conversation")
+    assert !has_label(scene, work_root(), "Too many requests")
+    desk
+}
+
+priv fn show_reopened_page(mut desk: TestDesk, mut scene: ui.Scene<Message>)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let now = desk_time(desk)
+    desk.peer.thread(wire_page(user_row("reopened", "Fresh page", 1))?, now)?
+    turn(mut desk)
+    paint(mut scene, mut desk.app)
+    assert current_screen(desk.app) is .Thread && received_count(desk.app, "Fresh page") == 1
+    assert scene.rect_of(first_history_note()).is_none()
+}
+
+test "a quick revisit after the last reader and five minutes shows no first loading note" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("quick-revisit")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = reopen_expired(.{ directory: home.path().clone() }, mut scene, false)?
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(first_history_note()).is_none()
+        show_reopened_page(mut desk, mut scene)?
+        assert scene.rect_of(sync_label()).is_none()
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none() && !has_label(scene, work_root(), "Loading conversation")
+    }
+}
+
+test "a slow revisit starts a new delay and keeps the loading note through the first page" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("slow-revisit")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = reopen_expired(.{ directory: home.path().clone() }, mut scene, false)?
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(first_history_note()).is_none()
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        expect_end_note(scene, "Loading conversation")
+        show_reopened_page(mut desk, mut scene)?
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.a11y.speak(sync_label()).contains("Loading conversation")
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none()
+    }
+}
+
+test "an expired failure stays out of the next visit and a new failure has its own delay" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("failed-revisit")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = reopen_expired(.{ directory: home.path().clone() }, mut scene, true)?
+        let now = desk_time(desk)
+        desk.peer.window_full(now, true)?
+        turn(mut desk)
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.a11y.speak(work_root().child("missing").child("message")).contains("Too many requests")
+        assert scene.rect_of(first_history_note()).is_none()
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        expect_end_note(scene, "Too many requests")
+        show_reopened_page(mut desk, mut scene)?
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.a11y.speak(sync_label()).contains("Too many requests")
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none()
+    }
+}

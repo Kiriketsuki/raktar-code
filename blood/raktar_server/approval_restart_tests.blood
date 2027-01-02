@@ -1,0 +1,174 @@
+namespace raktar_server
+
+priv const CRASH_SIGNAL: i32 = 9
+priv const APPROVAL_COUNT: u64 = 2
+
+priv fn approval_script() -> str {
+    """
+    {"turns":[{"messages":[
+      {"method":"session/request_permission","times":$APPROVAL_COUNT,"wait":false,"params":{
+        "sessionId":"{session}","toolCall":{"toolCallId":"call-{n}","kind":"execute","title":"Run check {n}"},
+        "options":[{"optionId":"allow","kind":"allow_once","name":"Allow once"},
+                   {"optionId":"deny","kind":"reject_once","name":"Decline"}]}},
+      {"waitForCancel":true}
+    ]}]}
+    """
+}
+
+@derive(std.Json)
+priv struct ApprovalView {
+    thread: raktar_messages.ThreadRecord,
+    requests: Vec<raktar_messages.RequestRecord>,
+    items: Vec<raktar_messages.ActivityItemRecord>,
+    runs: Vec<raktar_messages.RunRecord>,
+    attempts: Vec<raktar_messages.AttemptRecord>,
+}
+
+@derive(std.Json)
+priv struct ApprovalSnapshot {
+    cursor: u64,
+    projection: ApprovalView,
+}
+
+priv fn approval_snapshot(port: u16, token: str) -> ApprovalSnapshot needs { ClientHost }
+    fails { std.Malformed, std.json.Bad, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    subscribe(mut socket, "thread", "saved", r#"{"thread_id":"thread"}"#)?
+    std.json.decode<ApprovalSnapshot>(receive(mut socket, .Snapshot, "thread", "saved")?)?
+}
+
+priv fn wait_for_approvals(port: u16, token: str) needs { ClientHost }
+    fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    subscribe(mut socket, "thread", "watch", r#"{"thread_id":"thread","wait_for_marker":true}"#)?
+    let _ = receive(mut socket, .Snapshot, "thread", "watch")?
+    let _ = receive(mut socket, .Marker, "thread", "watch")?
+    prompt(port, token)?
+    let opened = 0u64
+    while opened < APPROVAL_COUNT {
+        let data = receive(mut socket, .Update, "thread", "watch")?
+        let update = std.json.decode<TurnUpdate>(data)?
+        let event = raktar_messages.decode_event(update.event)?
+        if event.payload is .RequestOpened(request) {
+            assert request.status == .Pending
+            opened += 1
+        }
+    }
+    let queue = r#"{"thread_id":"thread","message_id":"next","text":"Later","delivery":"queue"}"#
+    let _ = command(port, token, "send-message", queue, "queue")?
+}
+
+priv fn check_approval_rows(before: ApprovalView, after: ApprovalView, expected: raktar_messages.RequestStatus)
+    needs { std.sys.Stdio } {
+    assert after.requests.len() == APPROVAL_COUNT && after.thread.pending_request.is_none()
+    for request in after.requests {
+        let id = request.request_id
+        assert before.requests.any({ old => old.request_id == id && old.status == .Pending })
+        assert request.decision.is_none() && request.resolved_at.is_some()
+        if request.status != expected {
+            std.sys.Stdio.eprintln("Restart found ${std.Name.name(request.status)}. Expected ${std.Name.name(expected)}.")
+        }
+        assert request.status == expected
+        let prior = [row.clone() for row in before.items if row.body.request_id == .Some(id.clone())]
+        let saved = [row.clone() for row in after.items if row.body.request_id == .Some(id.clone())]
+        assert prior.len() == 1 && saved.len() == 1
+        assert prior[0].status == .Waiting && prior[0].body.text.is_some()
+        assert saved[0].item_type == .Request && saved[0].status == .Cancelled
+        assert saved[0].item_id == prior[0].item_id && saved[0].ordinal == prior[0].ordinal
+        assert saved[0].body == prior[0].body
+    }
+}
+
+priv fn check_recovered_work(before: ApprovalView, after: ApprovalView) {
+    assert after.runs.len() == 2 && after.thread.status == .Cancelled
+    let active = after.runs[0]
+    assert active.run_id == before.runs[0].run_id && active.status == .Cancelled
+    assert after.attempts.any({ attempt => attempt.run_id == active.run_id && attempt.status == .Cancelled })
+    assert after.runs[1].status == .Queued && after.runs[1].on_hold
+    assert after.runs[1].queued_message == before.runs[1].queued_message
+    let notices = [row.clone() for row in after.items if row.item_type == .Notice]
+    assert notices.len() == 1 && notices[0].run_id == .Some(active.run_id.clone())
+    assert notices[0].body.text.is_some() && notices[0].item_id == after.items[after.items.len() - 1].item_id
+}
+
+priv fn check_approval_replay(port: u16, token: str, cursor: u64, expected: raktar_messages.RequestStatus)
+    needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
+        raktar_wire.ErrorPayload, raktar_transport.ClientError } {
+    let socket = open_socket(port, pass_for(port, token)?)?
+    defer socket.abort()
+    let resume = "{\"thread_id\":\"thread\",\"cursor\":$cursor,\"wait_for_marker\":true}"
+    subscribe(mut socket, "thread", "replay", resume)?
+    let ended = Set.new<str>()
+    let cancelled_turn = false
+    loop {
+        let frame = next_frame(mut socket)?
+        assert frame.name == "thread" && frame.id == .Some("replay")
+        if frame.kind == .Marker { break }
+        assert frame.kind == .Update
+        let update = std.json.decode<TurnUpdate>(frame.payload)?
+        let event = raktar_messages.decode_event(update.event)?
+        match event.payload {
+            .RequestCancelled(row) | .RequestExpired(row) => {
+                assert row.status == expected && ended.insert(row.request_id.clone())
+            },
+            .TurnChanged(turn) => {
+                assert turn.status == .Cancelled
+                cancelled_turn = true
+            },
+            _ => (),
+        }
+    }
+    assert cancelled_turn && ended.len() == APPROVAL_COUNT
+}
+
+priv fn restart_with_approvals(orderly: bool) needs { Integration }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
+        raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload,
+        raktar_transport.ClientError } {
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let port = test_port()?
+    let child = launch_server(dir.path(), port)?
+    defer child.dispose()?
+    let token = desktop(port)?
+    let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+    let script = std.path.join(dir.path(), "approvals.json")
+    std.sys.write_text(script, approval_script())?
+    register_project(port, token, dir.path())?
+    configure_peer(port, token, peer, ["--script", script.clone()])?
+    create_dialog(port, token)?
+    wait_for_approvals(port, token)?
+    let before = approval_snapshot(port, token)?
+    assert before.projection.requests.len() == APPROVAL_COUNT && before.projection.thread.pending_request.is_some()
+    assert before.projection.runs.len() == 2 && before.projection.runs[0].status == .Running
+    assert before.projection.runs[1].status == .Queued && !before.projection.runs[1].on_hold
+    if orderly {
+        stop_child(mut child, dir.path())?
+    } else {
+        std.sys.Process.kill(child.pid(), CRASH_SIGNAL)?
+        assert !(child.wait_until(raktar_host.Shutdown.start().end)? is .Code(0))
+    }
+    let next = test_port()?
+    let restarted = launch_server(dir.path(), next, false)?
+    defer restarted.dispose()?
+    let expected: raktar_messages.RequestStatus = if orderly { .Cancelled } else { .Expired }
+    let after = approval_snapshot(next, token)?
+    check_recovered_work(before.projection, after.projection)
+    check_approval_rows(before.projection, after.projection, expected)
+    check_approval_replay(next, token, before.cursor, expected)?
+    stop_child(mut restarted, dir.path())?
+    std.sys.Stdio.eprintln("Restart confirmed $APPROVAL_COUNT ${std.Name.name(expected)} requests and a held queue.")
+}
+
+@timeout(secs: 120)
+test "05 B41 and 12 E9 a crash leaves both approvals for expiry on restart" {
+    provide { Integration } { restart_with_approvals(false)? }
+}
+
+@timeout(secs: 120)
+test "05 B41 and 12 E8 an orderly server stop saves both approval cancellations before restart" {
+    provide { Integration } { restart_with_approvals(true)? }
+}

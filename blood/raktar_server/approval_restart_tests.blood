@@ -137,8 +137,7 @@ priv fn check_approval_replay(port: u16, token: str, cursor: u64, after: Approva
         raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let socket = open_socket(port, pass_for(port, token)?)?
     defer socket.abort()
-    let resume = "{\"thread_id\":\"thread\",\"cursor\":$cursor,\"wait_for_marker\":true}"
-    subscribe(mut socket, "thread", "replay", resume)?
+    subscribe(mut socket, "thread", "replay", "{\"thread_id\":\"thread\",\"cursor\":$cursor,\"wait_for_marker\":true}")?
     let commands = Map.new<str, str>()
     let cards = Set.new<str>()
     let ids = Set.new<str>()

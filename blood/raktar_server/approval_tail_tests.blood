@@ -67,9 +67,10 @@ priv fn check_tail_replay(port: u16, token: str, cursor: u64, after: ApprovalVie
         raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let socket = open_socket(port, pass_for(port, token)?)?
     defer socket.abort()
-    let resume = "{\"thread_id\":\"thread\",\"cursor\":$cursor,\"wait_for_marker\":true}"
-    subscribe(mut socket, "thread", "tail", resume)?
+    subscribe(mut socket, "thread", "tail", "{\"thread_id\":\"thread\",\"cursor\":$cursor,\"wait_for_marker\":true}")?
     let opened = false
+    let waiting: Option<str> = .None
+    let closed = false
     let cancelled: Option<str> = .None
     let ended = false
     loop {
@@ -81,7 +82,20 @@ priv fn check_tail_replay(port: u16, token: str, cursor: u64, after: ApprovalVie
         match event.payload {
             .RequestOpened(row) => {
                 assert !opened && !ended && row.request_id == after.requests[0].request_id
+                assert row.turn_step_id == after.requests[0].turn_step_id && row.status == .Pending
                 opened = true
+            },
+            .ActivityItemUpdated(row) => {
+                if row.item_type != .Request { continue }
+                assert opened && !closed && row.body.request_id == .Some(after.requests[0].request_id.clone())
+                if row.status == .Waiting {
+                    assert waiting.is_none() && cancelled.is_none()
+                    waiting = .Some(row.item_id.clone())
+                    continue
+                }
+                assert waiting == .Some(row.item_id.clone()) && after.items.contains(row)
+                assert cancelled.is_some() && cancelled == event.command_id
+                closed = true
             },
             .RequestCancelled(row) => {
                 assert opened && !ended && cancelled.is_none() && row == after.requests[0]
@@ -89,7 +103,7 @@ priv fn check_tail_replay(port: u16, token: str, cursor: u64, after: ApprovalVie
             },
             .TurnChanged(turn) => {
                 if turn.status == .Running { continue }
-                assert !ended && cancelled.is_some() && cancelled == event.command_id
+                assert !ended && closed && cancelled == event.command_id
                 if complete { assert turn.status == .Completed } else { assert turn.status == .Failed }
                 ended = true
             },
@@ -141,19 +155,24 @@ priv fn stop_at_last_permission(complete: bool) needs { Integration }
 }
 
 priv fn check_tail_result(view_: ApprovalView, complete: bool) {
-    assert view_.requests.len() == 1 && view_.thread.pending_request.is_none() && view_.requests[0].status == .Cancelled
-    let items = [row.clone() for row in view_.items if row.item_type == .Request]
-    assert items.len() == 1 && items[0].status == .Cancelled && items[0].item_id == view_.requests[0].turn_step_id
-    assert !view_.items.any({ row => row.item_type == .Notice })
-    let errors = [row.clone() for row in view_.items if row.item_type == .Error]
     assert view_.runs.len() == 1 && view_.attempts.len() == 1
     if complete {
         assert view_.runs[0].status == .Completed && view_.attempts[0].status == .Completed && view_.thread.status == .Completed
+    } else {
+        assert view_.runs[0].status == .Failed && view_.attempts[0].status == .Failed && view_.thread.status == .Failed
+    }
+    assert view_.requests.len() == 1 && view_.thread.pending_request.is_none() && view_.requests[0].status == .Cancelled
+    let items = [row.clone() for row in view_.items if row.item_type == .Request]
+    assert items.len() == 1 && items[0].status == .Cancelled
+    assert items[0].body.request_id == .Some(view_.requests[0].request_id.clone())
+    assert items[0].run_id == .Some(view_.runs[0].run_id.clone()) && items[0].attempt_id == view_.runs[0].current_attempt
+    assert !view_.items.any({ row => row.item_type == .Notice })
+    let errors = [row.clone() for row in view_.items if row.item_type == .Error]
+    if complete {
         assert errors.is_empty() && view_.items.any({ row =>
             row.body.role == .Some(.Assistant) && row.body.text == .Some("A complete last line")
         })
     } else {
-        assert view_.runs[0].status == .Failed && view_.attempts[0].status == .Failed && view_.thread.status == .Failed
         assert errors.len() == 1 && errors[0].body.error_code == .Some("transport")
         assert errors[0].body.text is .Some(text) && text.contains("Exit code 7.")
     }

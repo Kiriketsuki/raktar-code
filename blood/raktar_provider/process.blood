@@ -40,7 +40,7 @@ pub fn Agent.start<P: ?Discard + Ports>(mut agent: Agent, provider: Provider, th
     if !agent.worker.busy() {
         worker_verify_start(agent.worker, thread, input)?
         agent.drain_exit(mut ports)?
-        agent.closing.end_window()
+        end_read_window(mut agent.closing)
     }
     if agent.worker.connected && !agent.worker.busy() && agent.worker.provider.changed(provider) {
         agent.settings(provider, mut ports)?
@@ -130,7 +130,7 @@ priv fn agent_write(mut agent: Agent, allow_call: bool) -> bool needs { Provider
         if call {
             // A paused line still belongs to the time before this call.
             agent.worker.before_call = agent.closing.partial
-            agent.closing.end_window()
+            end_read_window(mut agent.closing)
             worker_sent(mut agent.worker, Time.now())
         }
     }

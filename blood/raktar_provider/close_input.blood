@@ -19,7 +19,7 @@ priv fn buffered_input(input: CloseInput) -> bool {
     input.partial || input.first < input.bytes.len()
 }
 
-priv fn CloseInput.end_window(mut input: CloseInput) {
+priv fn end_read_window(mut input: CloseInput) {
     input.drain_until = .None
     input.captured = false
 }

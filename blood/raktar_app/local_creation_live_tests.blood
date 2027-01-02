@@ -44,8 +44,10 @@ priv fn confirm_local_creation(mut desk: LiveDesk, draft: str, first: raktar_vie
     assert desk.app.page.history.current() == .Draft(draft.clone()) && desk.app.editor.text().is_empty()
     assert desk.app.editor.book.drafts.any({ row => row.draft_id == draft && row.phase is .Promoting { .. } })
     assert paused_record(desk.pool.store, draft, first, "")
-    assert wait_live(mut desk, |a| a.page.catalogs[0].live && received_count(a, "First message") == 1 &&
-        a.pending.is_empty() && a.edits.is_empty())
+    let settled = wait_live(mut desk, |a| a.page.catalogs[0].live && received_count(a, "First message") == 1 &&
+        a.pending.is_empty() && a.edits.is_empty() && thread_ready(a, first.key.thread_id))
+    if !settled { creation_deadline(desk.app, desk.pool.peers[0].link, first) }
+    assert settled
     paint(mut scene, mut desk.app)
     assert selected_thread(desk.app) == .Some(first.key.clone()) && current_screen(desk.app) is .Thread
     assert desk.app.thread is .Some(view) && view.timeline.items.any({ row =>
@@ -56,6 +58,48 @@ priv fn confirm_local_creation(mut desk: LiveDesk, draft: str, first: raktar_vie
     let saved = desk.pool.store.load_drafts(first.key.environment_id)
     assert saved.find(draft).is_none() && saved.composer_text(first.key.thread_id).is_none()
     assert saved.first_copies is .Some(copies) && copies.is_empty()
+}
+
+priv fn creation_phase(phase: raktar_client.StreamPhase) -> str {
+    match phase {
+        .Closed => "closed", .WaitingForSnapshot => "snapshot", .WaitingForMarker => "marker",
+        .Live => "live", .Retrying => "retrying", .Failed => "failed", .Deleted => "deleted",
+    }
+}
+
+// Report only counts and phases. The local session and the user's message stay out of the log.
+priv fn creation_deadline(app: Desktop, link: Link, first: raktar_view.PendingText) {
+    let catalog = app.page.catalogs[0]
+    let live = if catalog.live { "yes" } else { "no" }
+    let listed = if catalog.threads.any({ row => row.record.thread_id == first.key.thread_id }) { "yes" } else { "no" }
+    let selected = if selected_thread(app) == .Some(first.key.clone()) { "yes" } else { "no" }
+    let watching = if link.thread == first.key.thread_id { "yes" } else { "no" }
+    let rows = received_count(app, "First message")
+    let drafts = app.editor.book.drafts.len()
+    let pending = app.pending.len()
+    let edits = app.edits.len()
+    let notices = app.settings.notices().len()
+    let .Some(mark) = link.previous else {
+        assert false
+        return
+    }
+    let feed = creation_phase(mark.catalog.phase)
+    let page = creation_phase(mark.page.phase)
+    let cursor = mark.catalog.cursor
+    let index = mark.page.cursor
+    let message = "Creation deadline live=$live listed=$listed selected=$selected watching=$watching "
+    message.push("catalog=$feed cursor=$cursor page=$page index=$index rows=$rows drafts=$drafts ")
+    message.push("pending=$pending edits=$edits notices=$notices\n")
+    provide { std.sys.SystemStdio } { assert (try std.sys.Stdio.write_err_bytes(message)).is_ok() }
+    assert catalog.live
+    assert catalog.threads.any({ row => row.record.thread_id == first.key.thread_id })
+    assert selected_thread(app) == .Some(first.key.clone())
+    assert link.thread == first.key.thread_id
+    assert rows > 0
+    assert rows == 1
+    assert app.pending.is_empty()
+    assert app.edits.is_empty()
+    assert thread_ready(app, first.key.thread_id)
 }
 
 @timeout(secs: 160)

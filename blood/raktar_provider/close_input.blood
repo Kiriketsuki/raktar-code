@@ -11,7 +11,7 @@ priv struct CloseInput {
     first: u64 = 0,
     partial: bool = false,
     drain_until: Option<raktar_host.Deadline> = .None,
-    finish_chunk: bool = false,
+    captured: bool = false,
     retry_until: Option<raktar_host.Deadline> = .None,
 }
 
@@ -19,16 +19,31 @@ priv fn buffered_input(input: CloseInput) -> bool {
     input.partial || input.first < input.bytes.len()
 }
 
-// After the read window, finish the current chunk and a line that crosses its end.
-// The next chunk may itself end in a new partial line. It cannot start another window.
-priv fn drain_ready(mut input: CloseInput, closing: bool, continuation: bool) -> bool needs { std.sys.Clock } {
-    let .Some(until) = input.drain_until else { return false }
-    if !until.is_expired() { return false }
-    if continuation && !input.partial {
-        if closing { return true }
-        input.finish_chunk = true
+priv fn CloseInput.end_window(mut input: CloseInput) {
+    input.drain_until = .None
+    input.captured = false
+}
+
+// A chunk can contain only the host cache. Sample the pipe as well before the last batch.
+// Bound the sample so a continuing stream of notices cannot keep extending the batch.
+priv fn capture_ready(mut agent: Agent) needs { ProviderHost } fails { std.sys.IoError } {
+    let .Some(until) = agent.closing.drain_until else { return }
+    if agent.closing.captured || !until.is_expired() { return }
+    if agent.closing.first == agent.closing.bytes.len() {
+        agent.closing.first = 0
+        agent.closing.bytes.clear()
     }
-    input.first == input.bytes.len() && (!input.partial || (!closing && input.finish_chunk))
+    let _ = agent.children[0].drain_stderr()?
+    for _ in 0..READ_BATCH_LIMIT {
+        let n = agent.children[0].read_chunk_within(.Stdout, mut agent.closing.bytes, 0)?
+        // Let the normal reader handle EOF after it consumes any final frames.
+        if n is .Some(0) { return }
+        if n.is_none() { break }
+    }
+    let first = agent.closing.first
+    let size = agent.closing.bytes.len()
+    // Keep reading a growing line. A paused prefix stays in the decoder across the write.
+    agent.closing.captured = first == size || std.bytes.find_byte(agent.closing.bytes.view_of(), first, size, '\n') < size
 }
 
 priv fn close_fragment<P: ?Discard + Ports>(mut input: CloseInput, mut worker: Worker, mut ports: P) -> bool
@@ -54,11 +69,19 @@ priv fn agent_drain_input<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, m
     needs { ProviderHost } fails { ProviderError }
 {
     let limit = raktar_host.Deadline.after(CLOSE_POLL_NS)
+    if (try capture_ready(mut agent)).is_err() {
+        worker_lost(mut agent.worker, .Disconnect, Time.now(), mut ports)?
+        return .Stopped
+    }
     for i in 0..READ_BATCH_LIMIT {
         if agent.closing.first == agent.closing.bytes.len() {
+            if agent.closing.captured {
+                agent.closing.captured = false
+                return .Idle
+            }
             let ns = if i == 0 { wait_ns } else { 0u64 }
             let result = try close_read(mut agent, ns)
-            if result is .Ok(.Some(0)) && agent.worker.phase != .Closing {
+            if result is .Ok(.Some(0)) && !worker_draining(agent.worker) {
                 agent_end_of_pipe(mut agent, mut ports)?
                 return .Stopped
             }
@@ -67,18 +90,22 @@ priv fn agent_drain_input<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, m
                 return .Stopped
             }
             if result is .Ok(.None) {
-                if i > 0 && agent.worker.phase != .Closing && !agent.closing.partial { return .Ready }
+                if i > 0 && !worker_draining(agent.worker) && !agent.closing.partial { return .Ready }
                 if i > 0 { return .Progress }
                 if agent.closing.partial { return .Partial }
                 return .Idle
             }
         }
-        let continuation = agent.closing.partial
         let complete = close_fragment(mut agent.closing, mut agent.worker, mut ports)?
-        if complete { agent.received += 1 }
+        if complete {
+            agent.received += 1
+            agent.worker.before_call = false
+        }
         if !agent.worker.connected { return .Stopped }
-        if complete && (continuation || !buffered_input(agent.closing)) { agent.worker.before_prompt = false }
-        if drain_ready(mut agent.closing, agent.worker.phase == .Closing, continuation) { return .Ready }
+        if agent.closing.captured && agent.closing.first == agent.closing.bytes.len() {
+            agent.closing.captured = false
+            return .Ready
+        }
         if limit.is_expired() { break }
     }
     // A scheduling limit says nothing about whether the peer has finished writing.

@@ -32,9 +32,17 @@ priv fn worker_model_failure(mut worker: Worker, now: Time) fails { ProviderErro
     worker_fail_turn(mut worker, text, .Some("model-unavailable"), now)?
 }
 
-priv fn worker_retry_setup(mut worker: Worker) -> bool {
+priv fn worker_retry_setup(mut worker: Worker, now: Time) -> bool {
     if !worker.retryable || worker.starts >= MAX_STARTS { return false }
-    worker_restart(mut worker)
+    if worker.connected {
+        // The original process owns all replies, including requests next to the setup error.
+        worker.retry_pending = true
+        worker.waiting = .None
+        worker.close_idle_until = now.ms.saturating_add(CLOSE_IDLE_MS)
+        worker.deadline = .Some(now.ms.saturating_add(CLOSE_MS))
+    } else {
+        worker_restart(mut worker)
+    }
     true
 }
 
@@ -42,7 +50,7 @@ priv fn worker_retry_setup(mut worker: Worker) -> bool {
 priv enum SetupError { Refused, InvalidReply }
 
 priv fn worker_setup_failure(mut worker: Worker, now: Time, cause: SetupError) fails { ProviderError } {
-    if worker_retry_setup(mut worker) { return }
+    if worker_retry_setup(mut worker, now) { return }
     if worker.phase == .SetModel && cause is .Refused { return worker_model_failure(mut worker, now)? }
     let detail = match cause {
         .Refused => "The agent refused the setup.",
@@ -73,6 +81,7 @@ priv fn worker_connection_error(mut worker: Worker, detail: str, now: Time) fail
 }
 
 priv fn worker_lost<P: ?Discard + Ports>(mut worker: Worker, cause: Loss, now: Time, mut ports: P) fails { ProviderError } {
+    if worker.retry_pending { return worker_restart(mut worker) }
     let closing = worker.phase == .Closing
     let preparing = worker.phase is .Initialize | .Launch | .Authenticate | .New | .Load | .Resume
     let exit: Option<raktar_host.ExitStatus> = if cause is .Exit(status) { .Some(status) } else { .None }
@@ -99,7 +108,7 @@ priv fn worker_lost<P: ?Discard + Ports>(mut worker: Worker, cause: Loss, now: T
     let end: RequestEnd = if cause is .Disconnect { .ConnectionFailed } else { .Closed }
     worker_cancel_requests(mut worker, end, false, now)?
     let setup = worker.phase is .SetModel | .SetMode
-    if setup && worker_retry_setup(mut worker) { return }
+    if setup && worker_retry_setup(mut worker, now) { return }
     if preparing && worker.conversation.native_id.is_some() { worker.conversation.status = .Error }
     let text = if preparing || setup { worker.start_message(detail) } else { "Agent transport error. $detail" }
     worker_fail_turn(mut worker, text, .Some("transport"), now)?

@@ -5,13 +5,20 @@ priv const CLOSE_IDLE_MS: u64 = 100
 @derive(Copy)
 priv enum CloseReason { Orderly, Settings }
 
+priv fn worker_draining(worker: Worker) -> bool {
+    worker.phase == .Closing || worker.retry_pending
+}
+
 priv fn worker_begin_close(mut worker: Worker, live: bool, now: Time, reason: CloseReason = .Orderly)
     fails { ProviderError }
 {
     let send = live && worker.connected
     let _ = worker_keep_answers(mut worker)
-    // Only an unfinished answer rules out close. A started notification still needs its suffix.
-    let close = send && worker.opened && worker.caps.session.close && !worker.outbound.any({ frame => frame.answer })
+    // A partial notification can finish before the close call.
+    let close = send && worker.opened && worker.caps.session.close && !worker.retry_pending &&
+        !worker.outbound.any({ frame => frame.answer })
+    worker.retry_pending = false
+    worker.close_idle_until = 0
     worker_cancel_requests(mut worker, .Closed, send, now)?
     if worker.busy() && reason is .Settings {
         worker_close_tools(mut worker, .Interrupted, now)
@@ -49,7 +56,7 @@ priv fn agent_begin_close(mut agent: Agent, reason: CloseReason = .Orderly) need
     if agent.worker.phase is .Closing | .Closed { return }
     let live = !agent.children.is_empty() && !agent.write_failed && (try agent.children[0].try_wait()) is .Ok(.None)
     worker_begin_close(mut agent.worker, live, Time.now(), reason)?
-    agent.closing.drain_until = .None
+    agent.closing.end_window()
     if agent.worker.waiting.is_some() {
         agent.closing.drain_until = .Some(raktar_host.Deadline.after(IO_QUANTUM_NS))
     }
@@ -76,7 +83,8 @@ priv fn agent_close_step<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mu
     if writing && agent.closing.retry_until is .Some(until) && !until.is_expired() { return .Retry }
     if input == .Idle && agent.worker.waiting.is_none() && !worker_has_outbound(agent.worker) &&
         now.ms >= agent.worker.close_idle_until {
-        worker_disconnect(mut agent.worker)
+        if agent.worker.retry_pending { worker_restart(mut agent.worker) }
+        else { worker_disconnect(mut agent.worker) }
         return .Stopped
     }
     input

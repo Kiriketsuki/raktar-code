@@ -7,7 +7,7 @@ priv fn worker_receive_options(mut worker: Worker, id: str, move options: Vec<ra
     }
     if !worker.opened || worker.session.id != id { return }
     worker.session.options = move options
-    if worker.phase is .SetModel | .SetMode { worker.options_changed = true }
+    if (worker.phase is .SetModel | .SetMode) && worker_call_active(worker) { worker.options_changed = true }
     worker_update_report(mut worker)
     worker_publish(mut worker, now)
 }

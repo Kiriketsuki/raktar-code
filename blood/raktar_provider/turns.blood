@@ -25,6 +25,7 @@ priv fn worker_finish(mut worker: Worker, status: raktar_messages.TurnStatus, no
     worker_close_tools(mut worker, result, now)
     worker_set_turn(mut worker, status, now)
     worker.input = .None
+    worker.retry_pending = false
     worker.stop_at = .None
     worker.deadline = .None
     worker.waiting = .None

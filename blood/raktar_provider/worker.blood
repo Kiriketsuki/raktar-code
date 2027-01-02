@@ -42,7 +42,7 @@ pub struct Worker {
     priv waiting: Option<jsonrpc.Id> = .None,
     priv outbound: Vec<Outbound> = [],
     priv outbound_head: u64 = 0,
-    priv before_prompt: bool = false,
+    priv before_call: bool = false,
     priv deadline: Option<u64> = .None,
     priv close_idle_until: u64 = 0,
     priv stop_at: Option<u64> = .None,
@@ -51,6 +51,7 @@ pub struct Worker {
     priv attempted: bool = false,
     priv first: bool = false,
     priv retryable: bool = false,
+    priv retry_pending: bool = false,
     priv starts: u64 = 0,
     priv fallback: bool = false,
     priv early_failure: bool = true,
@@ -186,6 +187,9 @@ priv fn worker_restart(mut worker: Worker) {
     worker.phase = .Launch
     worker.connected = false
     worker.opened = false
+    worker.before_call = false
+    worker.retry_pending = false
+    worker.close_idle_until = 0
     worker.early_failure = true
     worker.fallback = false
     worker.early = Early {}
@@ -211,8 +215,12 @@ priv fn worker_session_call_queued(worker: Worker) -> bool {
     false
 }
 
+priv fn worker_call_active(worker: Worker) -> bool {
+    !worker.retry_pending && !worker.before_call && !worker_session_call_queued(worker)
+}
+
 priv fn worker_prompt_running(worker: Worker) -> bool {
-    worker.phase == .Prompt && !worker.before_prompt && !worker_session_call_queued(worker)
+    worker.phase == .Prompt && worker_call_active(worker)
 }
 
 priv fn worker_outbound_writing(worker: Worker) -> bool {

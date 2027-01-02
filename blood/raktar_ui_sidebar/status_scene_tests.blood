@@ -5,6 +5,10 @@ priv const STATUS_HEIGHT: f32 = 780.0
 priv const STATUS_EPSILON: f32 = 0.01
 priv const STATUS_SIZE_UNITS: f32 = 16.0
 priv const ROW_TEXT_RUNS: u64 = 4
+// Keep the expected clock boundaries independent of the formatter and visit interval.
+priv const MINUTE: i64 = 60_000
+priv const HOUR: i64 = 3_600_000
+priv const DAY: i64 = 86_400_000
 priv const ASK: str = r#"{"request_id":"q","thread_id":"0","turn_step_id":"step","kind":"command","status":"pending","answer_state":"live","created_at":16000}"#
 priv const SUMMARY: str = r#"{"request_id":"q","kind":"command","created_at":16000}"#
 
@@ -55,6 +59,8 @@ priv fn expect_badge(scene: ui.Scene<Message>, app: Example, text: str, id: str 
         if run.byte_off != decl.text_at[i] || run.byte_len != decl.text_len[i] { continue }
         badges += 1
         assert fits_status(box, at) && fits_status(visible, at)
+        let ink = (run.rgba[0].to_u32() << 16) | (run.rgba[1].to_u32() << 8) | run.rgba[2].to_u32()
+        assert ink != app.palette.canvas
         assert run.size_milli.to_f32() / STATUS_SIZE_UNITS >= raktar_ui_base.font(.Caption).effective_pt()
         assert at.h + STATUS_EPSILON >= ui.OutlineText {}.line * decl.font[i].effective_scale()
         assert scene.slab.laid.line[i] > 0.0 && scene.slab.laid.line[i] <= at.w + STATUS_EPSILON
@@ -62,7 +68,7 @@ priv fn expect_badge(scene: ui.Scene<Message>, app: Example, text: str, id: str 
     assert badges == 1 && labels == ROW_TEXT_RUNS
 }
 
-test "09 A6 the approval mark replaces working and its elapsed time until the answer reaches the catalog" {
+test "09 A6 B8 the approval mark replaces Working and its elapsed time until the catalog clears the request" {
     let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
     defer scene.close()
     let app = Example {}
@@ -156,7 +162,7 @@ priv fn echo_visit(mut app: Example, visit: raktar_view.VisitUpdate, index: u64 
     app.source.catalogs[0].threads[index].record.last_visit_at = .Some(visited_at)
 }
 
-test "09 A7 a visit clears only the chosen unread result and reveals its own finish time" {
+test "09 A7 B9 B10 a visit clears only the chosen unread result and reveals its own finish time" {
     let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
     defer scene.close()
     let app = Example {}
@@ -190,21 +196,27 @@ test "09 A7 a visit clears only the chosen unread result and reveals its own fin
     expect_badge(scene, app, "2m", "1")
 }
 
-test "13 A19 a focused finish clears at once and a later unseen finish waits for focus" {
+priv fn visit_running_row(mut scene: ui.Scene<Message>, mut app: Example) -> raktar_view.VisitUpdate fails { std.json.Bad } {
+    let data = catalog()?
+    data.threads[0].record.status = .Running
+    data.threads[0].run_started = .Some(10_000)
+    data.threads[0].record.updated_at = 11_000
+    app.source.catalogs = [data]
+    app.source.now = 12_000
+    refresh(mut scene, mut app)
+    let opened = open_for_visit(mut scene, mut app)
+    expect_badge(scene, app, "Working 2s")
+    let first = schedule_visit(app, opened, true)
+    echo_visit(mut app, first)
+    first
+}
+
+test "13 A19 B35 B39 B53 a focused finish triggers a visit and an unseen finish waits for focus" {
     for failed in [false, true] {
         let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
         defer scene.close()
         let app = Example {}
-        let data = catalog()?
-        data.threads[0].record.status = .Running
-        data.threads[0].run_started = .Some(10_000)
-        data.threads[0].record.updated_at = 11_000
-        app.source.catalogs = [data]
-        app.source.now = 12_000
-        refresh(mut scene, mut app)
-        let opened = open_for_visit(mut scene, mut app)
-        let first = schedule_visit(app, opened, true)
-        echo_visit(mut app, first)
+        let first = visit_running_row(mut scene, mut app)?
         app.source.catalogs[0].threads[0].record.status = .Completed
         app.source.catalogs[0].threads[0].run_finished = .Some(18_000)
         app.source.catalogs[0].threads[0].record.updated_at = 19_000
@@ -235,26 +247,20 @@ test "13 A19 a focused finish clears at once and a later unseen finish waits for
         echo_visit(mut app, back)
         refresh(mut scene, mut app)
         expect_badge(scene, app, "now")
+        app.source.now = 90_000
+        refresh(mut scene, mut app)
+        expect_badge(scene, app, "1m")
         assert schedule_visit(app, back.state, true).command is .None
     }
 }
 
-test "13 A19 ordinary changes on the open row get one visit per minute" {
+test "13 A19 B53 ordinary changes on the open row get one visit per minute" {
     let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
     defer scene.close()
     let app = Example {}
-    let data = catalog()?
-    data.threads[0].record.status = .Running
-    data.threads[0].run_started = .Some(10_000)
-    data.threads[0].record.updated_at = 11_000
-    app.source.catalogs = [data]
-    app.source.now = 12_000
-    refresh(mut scene, mut app)
-    let opened = open_for_visit(mut scene, mut app)
-    let visit = schedule_visit(app, opened, true)
-    echo_visit(mut app, visit)
+    let visit = visit_running_row(mut scene, mut app)?
     for elapsed in ["Working 1m", "Working 2m", "Working 3m"] {
-        app.source.now += raktar_view.MINUTE_MS - 1
+        app.source.now += MINUTE - 1
         app.source.catalogs[0].threads[0].record.updated_at = app.source.now - 1
         let early = schedule_visit(app, visit.state, true)
         assert early.command is .None
@@ -266,7 +272,7 @@ test "13 A19 ordinary changes on the open row get one visit per minute" {
     }
 }
 
-test "13 A19 a deliberate unread mark survives a focus change until the thread changes" {
+test "13 A19 B40 B53 a deliberate unread mark survives a focus change until the thread changes" {
     let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
     defer scene.close()
     let app = Example {}
@@ -286,7 +292,7 @@ test "13 A19 a deliberate unread mark survives a focus change until the thread c
     refresh(mut scene, mut app)
     expect_badge(scene, app, "Done")
     let away = schedule_visit(app, covered.state, false)
-    app.source.now += raktar_view.VISIT_INTERVAL_MS
+    app.source.now += MINUTE
     let back = schedule_visit(app, away.state, true)
     assert away.command is .None && back.command is .None
     refresh(mut scene, mut app)
@@ -307,7 +313,7 @@ test "13 A19 a deliberate unread mark survives a focus change until the thread c
     expect_badge(scene, app, "1m")
 }
 
-test "09 A8 an interrupted run and a cancelled queue entry return to time without a visit" {
+test "09 A8 B10 an interrupted run and a cancelled queue entry return to time without a visit" {
     let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
     defer scene.close()
     let app = Example {}
@@ -338,54 +344,54 @@ test "09 A8 an interrupted run and a cancelled queue entry return to time withou
     assert app.intents.is_empty()
 }
 
-test "09 A8 each newer activity wins over the other times and a later thread edit" {
+test "09 A8 B11 each newer activity wins over the other times and a later thread edit" {
     let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
     defer scene.close()
     let app = Example {}
     let data = catalog()?
-    let now = raktar_view.DAY_MS * 7
+    let now = DAY * 7
     data.threads[0].record.status = .Interrupted
     data.threads[0].record.updated_at = now
-    data.threads[0].latest_person_message = .Some(now - raktar_view.DAY_MS * 6)
-    data.threads[0].run_requested = .Some(now - raktar_view.DAY_MS * 5)
-    data.threads[0].run_started = .Some(now - raktar_view.DAY_MS * 4)
-    data.threads[0].run_finished = .Some(now - raktar_view.DAY_MS * 3)
-    data.threads[0].latest_user_message = .Some(now - raktar_view.DAY_MS * 2)
+    data.threads[0].latest_person_message = .Some(now - DAY * 6)
+    data.threads[0].run_requested = .Some(now - DAY * 5)
+    data.threads[0].run_started = .Some(now - DAY * 4)
+    data.threads[0].run_finished = .Some(now - DAY * 3)
+    data.threads[0].latest_user_message = .Some(now - DAY * 2)
     app.source.catalogs = [data]
     app.source.now = now
     refresh(mut scene, mut app)
     expect_badge(scene, app, "2d")
-    app.source.catalogs[0].threads[0].run_requested = .Some(now - raktar_view.HOUR_MS * 6)
+    app.source.catalogs[0].threads[0].run_requested = .Some(now - HOUR * 6)
     refresh(mut scene, mut app)
     expect_badge(scene, app, "6h")
-    app.source.catalogs[0].threads[0].run_started = .Some(now - raktar_view.MINUTE_MS * 17)
+    app.source.catalogs[0].threads[0].run_started = .Some(now - MINUTE * 17)
     refresh(mut scene, mut app)
     expect_badge(scene, app, "17m")
-    app.source.catalogs[0].threads[0].run_finished = .Some(now - raktar_view.MINUTE_MS * 4)
+    app.source.catalogs[0].threads[0].run_finished = .Some(now - MINUTE * 4)
     refresh(mut scene, mut app)
     expect_badge(scene, app, "4m")
 }
 
-test "09 A8 an idle row uses its update time and changes at the full minute" {
+test "09 A8 B10 B11 B12 an idle row uses its update time and changes at the full minute" {
     let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
     defer scene.close()
     let app = Example {}
-    let changed = raktar_view.DAY_MS + 13_000
+    let changed = DAY + 13_000
     app.source.catalogs = [catalog()?]
     app.source.catalogs[0].threads[0].record.updated_at = changed
-    app.source.now = changed + raktar_view.MINUTE_MS - 1
+    app.source.now = changed + MINUTE - 1
     refresh(mut scene, mut app)
     expect_badge(scene, app, "now")
     app.source.now += 1
     refresh(mut scene, mut app)
     expect_badge(scene, app, "1m")
-    app.source.now = changed + raktar_view.HOUR_MS - 1
+    app.source.now = changed + HOUR - 1
     refresh(mut scene, mut app)
     expect_badge(scene, app, "59m")
     app.source.now += 1
     refresh(mut scene, mut app)
     expect_badge(scene, app, "1h")
-    app.source.now = changed + raktar_view.DAY_MS - 1
+    app.source.now = changed + DAY - 1
     refresh(mut scene, mut app)
     expect_badge(scene, app, "23h")
     app.source.now += 1

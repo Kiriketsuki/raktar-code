@@ -187,7 +187,10 @@ priv fn refused_setting(pin: bool)
     let store = raktar_device.DeviceStore { directory: home.path().clone() }
     let entry = saved_machine("previous")
     let _ = store.load_environments()?.put_entry(entry)?
-    provide { RefuseEntryWrites } { late_setting_error(store, pin)? }
+    // Both the bridge and the client worker need the same refusal.
+    provide { RefuseEntryWrites } {
+        provide { raktar_device.SecureBackend.Worker } { late_setting_error(store, pin)? }
+    }
     assert store.load_environments()?.entries == [entry.clone()]
 }
 

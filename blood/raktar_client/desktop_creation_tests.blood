@@ -1,5 +1,9 @@
 namespace raktar_client
 
+pub fn Supervisor.desktop_creation_pending(client: Supervisor, ticket: u64) -> bool {
+    client.jobs.any({ job => job.work == .Call(ticket) && job.request.name == CREATE_NAME && job.sent })
+}
+
 // Hold the HTTP job while the real supervisor processes subscriptions and Pause.
 pub fn DesktopFixture.hold_creation(mut peer: DesktopFixture, now: Time)
     needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
@@ -28,6 +32,22 @@ pub fn DesktopFixture.pause_creation(mut peer: DesktopFixture)
     peer.client.set_enabled(false)?
     assert peer.client.state == .NotConnected && find_job(peer.client, job.id).is_none()
     assert peer.client.results.any({ row => row.result is .Failed(error) && error.reason == .Cancelled })
+}
+
+// A new connection puts the same command back on the HTTP queue with sent reset.
+pub fn DesktopFixture.queue_creation_retry(mut peer: DesktopFixture, now: Time, reconnect: bool)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    assert find_job(peer.client, job.id).is_some()
+    dropped(mut peer.client, peer.socket, .Break, now)
+    assert peer.client.resend.len() == 1 && peer.client.resend[0].request.id == job.command_id
+    assert peer.client.resend[0].retries > 0 && peer.client.results.is_empty()
+    if !reconnect { return }
+    peer.client.retry()?
+    peer.rejoin_routes(now, false)?
+    assert peer.client.resend.is_empty() && peer.client.jobs.any({ next =>
+        next.request.id == job.command_id && next.id != job.id && !next.sent && next.retries > 0 && next.until == 0
+    })
 }
 
 pub fn DesktopFixture.answer_creation(mut peer: DesktopFixture, now: Time, success: bool)

@@ -1,0 +1,161 @@
+namespace raktar_app
+
+priv fn flush_paused_first(mut desk: TestDesk) needs { FixtureHost } fails { raktar_device.DeviceError } {
+    turn(mut desk)
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    turn(mut desk)
+    assert !desk.store.load_environments()?.entries[0].enabled && desk.link.waiting.is_empty()
+    assert desk.app.page.catalogs[0].environment.connection == .Off && !desk.app.page.catalogs[0].live
+    assert desk.app.pending.is_empty() && desk.app.outgoing.is_empty() && desk.app.edits.is_empty()
+}
+
+priv fn unresolved_first(desk: TestDesk, edit: str) -> bool needs { FixtureHost } {
+    let book = desk.store.load_drafts("east")
+    let expected: Option<str> = if edit.is_empty() { .None } else { .Some(edit.clone()) }
+    promotion(desk.app, thread_key("east")) is .Some(row) && row.message_id == "original" &&
+        book.find("first") is .Some(draft) && draft.state == .Promoting && draft.text == "Earlier message" &&
+        draft.pending_command_id == .Some("create-first") && draft.first_message_id == .Some("original") &&
+        draft.promotion_target is .Some(target) && target.environment_id == "east" && target.thread_id == "t" &&
+        book.composer_text("t") == expected && book.first_copies is .Some(copies) && copies.is_empty() &&
+        desk.app.settings.notices().is_empty()
+}
+
+@derive(Copy, Eq)
+priv enum PauseAt { FirstAttempt, Reconnecting, RetryQueued }
+
+priv fn pause_before_receipt(mut desk: TestDesk, at: PauseAt)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    let now = desk_time(desk)
+    desk.peer.catalog_frame(std.json.encode(later_catalog(5)?), now, true)?
+    turn(mut desk)
+    first_waiting(desk)
+    dispatch(mut desk.app, .Navigate { route: .Draft("moving"), change: .Push })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    assert desk.link.thread.is_empty() && desk.link.queued_threads.is_empty() && desk.link.recovery_threads.is_empty()
+    if at == .FirstAttempt { desk.peer.pause_creation()? }
+    else {
+        desk.peer.queue_creation_retry(now, at == .RetryQueued)?
+        turn(mut desk)
+        first_waiting(desk)
+        desk.peer.client.set_enabled(false)?
+    }
+    flush_paused_first(mut desk)?
+}
+
+priv fn resume_with_receipt(mut desk: TestDesk)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let now = desk_time(desk)
+    desk.peer.client.set_enabled(true)?
+    desk.peer.rejoin_routes(now, true)?
+    turn(mut desk)
+    dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    assert desk.link.thread.is_empty() && desk.link.queued_threads == ["t"]
+    let page = work_page_at(10)?
+    page.projection.runs[0].user_message_id = "original"
+    desk.peer.thread(page, now)?
+    turn(mut desk)
+    assert desk.app.servers[0].run_count == .Ready && provider_target(desk.app) == "east"
+    dispatch(mut desk.app, .CloseSettings)
+    reconcile(mut desk.app)
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    desk.peer.left_thread(now)?
+    turn(mut desk)
+    assert desk.link.waiting.is_empty() && desk.link.recovery_threads.is_empty()
+    no_request(mut desk)?
+}
+
+priv fn check_paused_first(store: raktar_device.DeviceStore, edit: str, at: PauseAt)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    let desk = held_first(store, edit)?
+    pause_before_receipt(mut desk, at)?
+    let held = unresolved_first(desk, edit)
+    resume_with_receipt(mut desk)?
+    let retired = first_retired(desk.app, store, edit)
+    let next = first_catalog_desk(.{ directory: store.directory.clone() }, true)?
+    assert first_records(next.app).is_empty() && next.app.settings.notices().is_empty()
+    assert next.app.editor.book.texts.any({ row => row.key == thread_key("east") && row.text == edit }) == !edit.is_empty()
+    assert held && retired
+}
+
+test "Pause before the first page cannot leave an accepted message as a second draft" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("pause-before-page")?
+        defer home.close_quiet()
+        check_paused_first(.{ directory: home.path().clone() }, "", .FirstAttempt)?
+    }
+}
+
+test "Pause before the first page keeps a later edit on the accepted thread and leaves the current draft alone" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("pause-before-page-edit")?
+        defer home.close_quiet()
+        check_paused_first(.{ directory: home.path().clone() }, "Later edit", .FirstAttempt)?
+    }
+}
+
+test "Pause before the first page keeps an equal edit separate from the accepted message" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("pause-before-page-equal")?
+        defer home.close_quiet()
+        check_paused_first(.{ directory: home.path().clone() }, "Earlier message", .FirstAttempt)?
+    }
+}
+
+test "Pause while Create waits for reconnect remembers the first attempt" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("pause-in-resend")?
+        defer home.close_quiet()
+        check_paused_first(.{ directory: home.path().clone() }, "Later edit", .Reconnecting)?
+    }
+}
+
+test "Pause before the next HTTP dispatch remembers an earlier Create on the old connection" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("pause-in-retry")?
+        defer home.close_quiet()
+        check_paused_first(.{ directory: home.path().clone() }, "Later edit", .RetryQueued)?
+    }
+}
+
+test "a capped catalog after Pause needs the background thread page before it can resolve Create" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("pause-retired-target")?
+        defer home.close_quiet()
+        let desk = held_first(.{ directory: home.path().clone() }, "Later edit")?
+        let rows = later_catalog(5)?
+        rows.threads.swap(0, 1)
+        rows.threads.truncate(1)
+        for i in 0..25u64 {
+            let recent = rows.threads[0].clone()
+            recent.thread.thread_id = "recent-$i"
+            recent.thread.retired = true
+            rows.retired_threads.push(move recent)
+        }
+        let now = desk_time(desk)
+        desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+        dispatch(mut desk.app, .Navigate { route: .Draft("moving"), change: .Push })
+        reconcile(mut desk.app)
+        turn(mut desk)
+        first_waiting(desk)
+        desk.peer.pause_creation()?
+        flush_paused_first(mut desk)?
+        desk.peer.client.set_enabled(true)?
+        desk.peer.rejoin_routes(now, true)?
+        turn(mut desk)
+        turn(mut desk)
+        assert unresolved_first(desk, "Later edit") && desk.link.recovery_threads == ["t"]
+        let page = wire_page(user_row("original", "Earlier message", 1))?
+        page.projection.thread.retired = true
+        desk.peer.thread(page, now)?
+        turn(mut desk)
+        turn(mut desk)
+        desk.peer.left_thread(now)?
+        no_request(mut desk)?
+        assert desk.link.recovery_threads.is_empty() && first_retired(desk.app, desk.store, "Later edit")
+    }
+}

@@ -1,0 +1,183 @@
+namespace raktar_app
+
+// Finish every earlier pump before the single turn that dispatches Create.
+priv fn drain_before_creation(mut client: raktar_client.Client) needs { ActionHost } fails { raktar_client.Failure } {
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        match try client.manage(.Reload) {
+            .Ok(()) => {
+                assert client.take_change(TEST_TIMEOUT_NS) is .Some(.Ok(_))
+                return
+            },
+            .Err(.WindowFull) => std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS }),
+            .Err(reason) => fail reason,
+        }
+    }
+    fail .Timeout
+}
+
+priv fn dispatch_live_first(mut desk: LiveDesk, env: str, edit: str)
+    -> (str, raktar_view.PendingText, raktar_shell.EventKey) needs { ActionHost } fails { raktar_client.Failure } {
+    dispatch(mut desk.app, .NewDraft { project: .{ environment_id: env.clone(), project_id: "project" }, change: .Push })
+    assert wait_live(mut desk, |a| a.page.history.current() is .Draft(_) && shows_model(a, "small"))
+    let .Draft(draft) = desk.app.page.history.current() else { fail .InvalidRequest }
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    type_message(mut scene, mut desk.app, "First message")
+    press_enter(mut scene, mut desk.app)
+    assert wait_live(mut desk, |a| a.outgoing.any({ job => job.intent is .Promote { .. } }))
+    let key = for job in desk.app.outgoing {
+        if job.intent is .Promote { .. } { break job.key }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    let first = desk.app.editor.early() ?? fail raktar_client.Failure.InvalidRequest
+    if !edit.is_empty() { type_message(mut scene, mut desk.app, edit) }
+    drain_before_creation(mut desk.pool.peers[0].client)?
+    live_step(mut desk)
+    assert desk.pool.peers[0].link.waiting.any({ item => item.key == key })
+    (draft.clone(), first, key)
+}
+
+// Only the other desktop reads the server after dispatch. The sender has no thread subscription.
+priv fn verify_remote_commit(mut host: LiveDesk, mut desk: LiveDesk, first: raktar_view.PendingText,
+    key: raktar_shell.EventKey) needs { ActionHost } fails { raktar_client.Failure } {
+    view_live(mut host, first.key.thread_id)
+    assert wait_live(mut host, |a| received_count(a, "First message") == 1)
+    assert host.app.thread is .Some(view) && view.timeline.key == first.key && view.timeline.items.any({ item =>
+        item.body.role == .Some(.User) && item.body.message_id == .Some(first.message_id.clone())
+    })
+    let ticket = for item in desk.pool.peers[0].link.waiting {
+        if item.key == key { break item.ticket }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    let pending = desk.pool.peers[0].client.access().with_mutex { mut driver =>
+        driver.supervisor.desktop_creation_pending(ticket)
+    }
+    assert pending && desk.pool.peers[0].link.thread.is_empty() && desk.pool.peers[0].link.queued_threads.is_empty()
+    assert !desk.app.page.catalogs[0].threads.any({ row => row.record.thread_id == first.key.thread_id })
+    assert desk.app.editor.early() == .Some(first.clone())
+}
+
+priv fn pause_live_creation(mut desk: LiveDesk, env: str, key: raktar_shell.EventKey)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+    reconcile(mut desk.app)
+    let route = desk.app.page.history.current()
+    dispatch(mut desk.app, .Environment { environment_id: env.clone(), action: .Switch(false) })
+    let cancelled = false
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        let batch = action_pulse(mut desk)
+        assert batch.receipts.is_empty()
+        for result in batch.results {
+            if result.key == key {
+                assert !cancelled && !(result.result is .Committed(_) | .Done)
+                cancelled = true
+            } else { assert answer_error(result.result).is_none() }
+        }
+        deliver_action(mut desk, move batch)
+        if cancelled && desk.app.pending.is_empty() && desk.app.edits.is_empty() &&
+            desk.app.page.catalogs[0].environment.connection == .Off {
+            assert action_socket(mut desk) == 0 && desk.app.page.history.current() == route
+            return
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    fail .Timeout
+}
+
+priv fn paused_record(store: raktar_device.DeviceStore, id: str, first: raktar_view.PendingText, edit: str)
+    -> bool needs { ActionHost } {
+    let saved = store.load_drafts(first.key.environment_id)
+    let expected: Option<str> = if edit.is_empty() { .None } else { .Some(edit.clone()) }
+    saved.find(id) is .Some(draft) && draft.state == .Promoting && draft.text == first.text &&
+        draft.first_message_id == .Some(first.message_id.clone()) && draft.pending_command_id.is_some() &&
+        draft.promotion_target is .Some(target) && target.thread_id == first.key.thread_id &&
+        saved.composer_text(first.key.thread_id) == expected && saved.first_copies is .Some(copies) && copies.is_empty()
+}
+
+priv fn resume_live_creation(mut desk: LiveDesk, id: str, first: raktar_view.PendingText, edit: str)
+    needs { ActionHost } {
+    let env = first.key.environment_id
+    let route = desk.app.page.history.current()
+    dispatch(mut desk.app, .Environment { environment_id: env.clone(), action: .Switch(true) })
+    assert wait_live(mut desk, |a| a.page.catalogs[0].live && a.page.catalogs[0].threads.len() == 2 &&
+        a.pending.is_empty() && a.edits.is_empty())
+    assert desk.app.page.history.current() == route && selected_thread(desk.app).is_none()
+    view_live(mut desk, first.key.thread_id)
+    assert wait_live(mut desk, |a| received_count(a, "First message") == 1 && a.pending.is_empty() && a.edits.is_empty())
+    let saved = desk.pool.store.load_drafts(env)
+    assert saved.find(id).is_none() && !desk.app.editor.book.drafts.any({ row => row.draft_id == id })
+    assert desk.app.editor.text() == edit && desk.app.settings.notices().is_empty()
+    assert saved.first_copies is .Some(copies) && copies.is_empty()
+    if edit.is_empty() { assert saved.composer_text(first.key.thread_id).is_none() }
+    else { assert saved.composer_text(first.key.thread_id) == .Some(edit.clone()) }
+}
+
+priv fn send_and_pause(mut host: LiveDesk, path: str, port: u16, edit: str, restart: bool)
+    -> (str, raktar_view.PendingText, bool) needs { ActionHost } fails { raktar_client.Failure } {
+    let env = host.app.access_data.local.environment_id.clone()
+    let desk = join_live(mut host, path, port, "paused-sender")?
+    defer release_live(move desk)
+    let (id, first, key) = dispatch_live_first(mut desk, env, edit)?
+    verify_remote_commit(mut host, mut desk, first, key)?
+    pause_live_creation(mut desk, env, key)?
+    let held = paused_record(desk.pool.store, id, first, edit)
+    if !restart { resume_live_creation(mut desk, id, first, edit) }
+    (id, first, held)
+}
+
+priv fn restart_while_paused(store: raktar_device.DeviceStore, id: str, first: raktar_view.PendingText, edit: str)
+    needs { ActionHost } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true }
+    let app = fixture()
+    app.seed = "paused-restart"
+    app.page.catalogs = []
+    let desk = LiveDesk { pool: move pool, app }
+    defer release_live(move desk)
+    let batch = Batch {}
+    load_entries(mut desk.pool, mut batch)
+    assert batch.errors.is_empty() && desk.pool.peers.len() == 1
+    assert wait_live(mut desk, |a| a.page.catalogs.len() == 1 && a.page.catalogs[0].environment.connection == .Off)
+    assert action_socket(mut desk) == 0 && !desk.app.page.catalogs[0].live
+    let held = paused_record(store, id, first, edit) && promotion(desk.app, first.key) == .Some(first.clone())
+    resume_live_creation(mut desk, id, first, edit)
+    assert held
+}
+
+priv fn paused_loopback(edit: str, restart: bool) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
+    let home = std.test.TempDir.with_prefix("pause-owner")?
+    defer home.close_quiet()
+    let project = std.test.TempDir.with_prefix("pause-project")?
+    defer project.close_quiet()
+    let guest = std.test.TempDir.with_prefix("pause-guest")?
+    defer guest.close_quiet()
+    let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let host = connect_live(home.path(), session, "pause-owner")
+    defer release_live(move host)
+    flow_project(mut host, project.path(), peer, "basic")
+    create_idle(mut host, "earlier")
+    let (id, first, held) = send_and_pause(mut host, guest.path(), session.port, edit, restart)?
+    let store = raktar_device.DeviceStore { directory: guest.path().clone() }
+    if restart { restart_while_paused(store, id, first, edit) }
+    let next = receipt_reader(store, first.key.environment_id, "pause-check")
+    defer release_live(move next)
+    assert !next.app.editor.book.drafts.any({ row => row.draft_id == id })
+    assert next.app.editor.book.texts.any({ row => row.key == first.key && row.text == edit }) == !edit.is_empty()
+    assert server.shutdown(mut log.writer)? is .Stopped
+    assert held && next.app.settings.notices().is_empty()
+}
+
+@timeout(secs: 160)
+test "a remote commit before Pause leaves no duplicate draft when the sender resumes without a reply" {
+    provide { ActionFixture } { paused_loopback("", false)? }
+}
+
+@timeout(secs: 160)
+test "a remote commit before Pause keeps an equal edit on the accepted thread across a paused restart" {
+    provide { ActionFixture } { paused_loopback("First message", true)? }
+}

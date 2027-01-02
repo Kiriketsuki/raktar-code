@@ -32,7 +32,7 @@ priv fn first_waiting(desk: TestDesk) needs { FixtureHost } {
         saved.first_message_id == .Some("original") && saved.text == "Earlier message"
 }
 
-priv fn held_first(store: raktar_device.DeviceStore, edit: str) -> TestDesk
+priv fn held_first(store: raktar_device.DeviceStore, edit: str, dispatch_create: bool = true) -> TestDesk
     needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
     let desk = first_catalog_desk(store, false)?
     first_draft(mut desk.app, "Earlier message")?
@@ -51,7 +51,7 @@ priv fn held_first(store: raktar_device.DeviceStore, edit: str) -> TestDesk
     assert desk.app.outgoing.any({ job => job.intent is .Promote { .. } })
     turn(mut desk)
     let sent = desk_time(desk)
-    desk.peer.hold_creation(sent)?
+    if dispatch_create { desk.peer.hold_creation(sent)? }
     if !edit.is_empty() {
         let scene = test_scene()
         defer scene.close()
@@ -60,7 +60,7 @@ priv fn held_first(store: raktar_device.DeviceStore, edit: str) -> TestDesk
     after_ms(mut desk.app, 70_000)
     tick_editor(mut desk.app)
     let now = desk_time(desk)
-    desk.peer.creation_waits(now)?
+    if dispatch_create { desk.peer.creation_waits(now)? }
     turn(mut desk)
     first_waiting(desk)
     assert desk.app.editor.early().is_some() && desk.app.settings.notices().is_empty()
@@ -302,12 +302,27 @@ priv fn unrelated_first_reads(mut desk: TestDesk) needs { FixtureHost } {
     assert desk.app.editor.early().is_some() && desk.app.settings.notices().is_empty()
 }
 
-priv fn refused_first(store: raktar_device.DeviceStore, later: bool, pause: bool)
+@derive(Copy, Eq)
+priv enum FirstFailure { Refusal, BeforeDispatch, MissingAfterPause }
+
+priv fn refused_first(store: raktar_device.DeviceStore, later: bool, failure: FirstFailure)
     needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
-    let desk = held_first(store, if later { "Later edit" } else { "" })?
+    let edit = if later { "Later edit" } else { "" }
+    let desk = held_first(store, edit, failure != .BeforeDispatch)?
     unrelated_first_reads(mut desk)
     let now = desk_time(desk)
-    if pause { desk.peer.pause_creation()? } else { desk.peer.answer_creation(now, false)? }
+    match failure {
+        .Refusal => desk.peer.answer_creation(now, false)?,
+        .BeforeDispatch => desk.peer.client.set_enabled(false)?,
+        .MissingAfterPause => {
+            desk.peer.pause_creation()?
+            flush_paused_first(mut desk)?
+            assert unresolved_first(desk, edit)
+            desk.peer.client.set_enabled(true)?
+            // Only the live marker makes the complete list without this thread proof of absence.
+            desk.peer.rejoin_routes(now, false)?
+        },
+    }
     turn(mut desk)
     after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
     turn(mut desk)
@@ -330,14 +345,24 @@ priv fn refused_first(store: raktar_device.DeviceStore, later: bool, pause: bool
     }
 }
 
-test "failure before first message ownership restores the draft or offers Copy after unrelated and negative reads" {
+test "a Create refusal or Pause before dispatch restores the draft or offers Copy after unrelated reads" {
     provide { FixtureHost, std.sys.SystemEnv } {
         for later in [true, false] {
-            for pause in [false, true] {
+            for failure in [FirstFailure.Refusal, FirstFailure.BeforeDispatch] {
                 let home = std.test.TempDir.with_prefix("first-before-acceptance")?
                 defer home.close_quiet()
-                refused_first(.{ directory: home.path().clone() }, later, pause)?
+                refused_first(.{ directory: home.path().clone() }, later, failure)?
             }
+        }
+    }
+}
+
+test "Pause after dispatch waits for a live negative catalog before restoring the draft or offering Copy" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for later in [true, false] {
+            let home = std.test.TempDir.with_prefix("first-negative-replay")?
+            defer home.close_quiet()
+            refused_first(.{ directory: home.path().clone() }, later, .MissingAfterPause)?
         }
     }
 }

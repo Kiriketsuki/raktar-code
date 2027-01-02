@@ -73,6 +73,11 @@ priv fn worker_permission<P: ?Discard + Ports>(mut worker: Worker, request: rakt
     let card = tool_facts_card(facts)
     let denied = ports.deny(worker_owner(worker), card)
     let decision = decide(facts, worker.record.folder, worker.permission, denied)
+    // The command describes the change to the person who approves it. Keep the policy input unchanged.
+    if decision == .Ask && card.kind == .FileChange {
+        card.command = command_text(facts.input, facts.kind, facts.title, false)
+        if !card.command.is_empty() { card.title = "" }
+    }
     if decision == .Ask {
         worker.card_item(request, worker.card_view(move card), now)
         return

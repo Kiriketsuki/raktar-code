@@ -137,15 +137,15 @@ priv fn start_server(launch: raktar_runtime.Launch, id: str, early: raktar_runti
     let monitor = new_check()
     let backend = Backend {
         port, flag: share_switch(flag), requests, launch: launch.clone(), id: id.clone(),
-        host: host.clone(), monitor: monitor.share(),
+        host: host.clone(), monitor: share_ready_check(monitor),
     }
     match std.sys.Thread.spawn(move backend, std.sys.Thread.Options {}, serve_backend) {
         .Ok(driver) => Running { flag, monitor, bridge: .Some(move bridge), listener: move thread, driver },
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {
             fail_server_switch(flag)
             let Backend { port, requests, flag: copy, monitor: other, .. } = move arg
-            other.release()
-            monitor.release()
+            release_ready_check(move other)
+            release_ready_check(move monitor)
             port.release()
             requests.close_drain(abandon)
             release_switch(move copy)

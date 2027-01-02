@@ -10,7 +10,7 @@ priv fn test_service(home: str) -> Service needs { ServerHost }
     let log = Journal {}
     let engine = raktar_engine.open(config, mut log)?
     let monitor = new_check()
-    defer monitor.release()
+    defer release_ready_check(move monitor)
     open_service(move engine, move log, launch, "local", host_facts(VERSION), monitor)?
 }
 

@@ -22,7 +22,7 @@ priv fn close_checks(move pending: Vec<PendingCheck>) {
 priv fn start_check(mut service: Service, caller: raktar_sessions.Principal, name: str,
     command: raktar_messages.Command, target: Option<str>) -> Reply fails { raktar_wire.ErrorPayload } {
     let scopes = ["state-read", "state-operate"]
-    let ticket = try { service.monitor.request(scopes, target)? } catch { _ => fail invalid() }
+    let ticket = try { request_ready_check(service.monitor, scopes, target)? } catch { _ => fail invalid() }
     let wait = CheckRequest { ticket, caller: caller.clone(), name: name.clone(), command: command.clone() }
     Reply { check: .Some(move wait) }
 }
@@ -74,7 +74,7 @@ priv fn check_result(mut service: Service, publication: raktar_onboarding.Public
 }
 
 priv fn poll_checks(mut service: Service) needs { Workers, raktar_onboarding.Native } {
-    match try service.monitor.poll() {
+    match try poll_ready_check(service.monitor) {
         .Ok(.Some(publication)) => {
             if (try check_result(mut service, publication, true)).is_err() && !service.log.writer_closed {
                 std.sys.Stdio.eprintln("The server could not save the provider check.")
@@ -125,13 +125,13 @@ priv fn check_settings(mut service: Service, config: raktar_messages.ProviderCon
 priv fn configure(mut service: Service) needs { Workers } fails { raktar_wire.ErrorPayload } {
     let config = local_config(projections(mut service)?)
     let input = check_settings(mut service, config)?
-    let publication = try { service.monitor.configure(input)? } catch { _ => fail internal() }
+    let publication = try { configure_ready_check(service.monitor, input)? } catch { _ => fail internal() }
     service.configure_agents = true
     check_result(mut service, publication, !config.enabled)?
 }
 
 priv fn init_checks(mut service: Service) -> bool needs { Workers } {
-    let .Ok(record) = try service.monitor.snapshot(["state-read"]) else { return false }
+    let .Ok(record) = try read_ready_check(service.monitor, ["state-read"]) else { return false }
     service.records = [record]
     if (try configure(mut service)).is_err() {
         std.sys.Stdio.eprintln("The server could not load the local provider settings.")

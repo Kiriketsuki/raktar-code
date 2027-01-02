@@ -55,7 +55,7 @@ priv linear struct Running {
 
 priv fn Running.stop(mut server: Running, limits: raktar_host.Shutdown, orderly: bool = false) needs { StopIO } {
     stop_switch(server.flag, limits, orderly)
-    if !server.monitor.stop() { server.check_failed = true }
+    if !stop_ready_check(server.monitor) { server.check_failed = true }
     if orderly && get_switch(server.flag).finishing_writes { return }
     // Closing the bridge wakes an attachment that is still waiting for the first snapshot.
     if move server.bridge.take() is .Some(connection) { connection.release() }
@@ -66,7 +66,7 @@ priv fn finish_server(move server: Running) -> bool needs { StopIO } {
     server.stop(limits)
     let Running { flag, bridge, listener, driver, monitor, check_failed, .. } = move server
     defer release_switch(move flag)
-    defer monitor.release()
+    defer release_ready_check(move monitor)
     if move bridge is .Some(connection) { connection.release() }
     let network = listener.join()
     let writer = driver.join()

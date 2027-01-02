@@ -11,9 +11,9 @@ priv fn new_check() -> ReadyCheck {
     ReadyCheck { active: std.sync.Shared.new_mutex(Vec.new_linear<raktar_onboarding.Onboarding>()) }
 }
 
-priv fn ReadyCheck.share(check: ReadyCheck) -> ReadyCheck { ReadyCheck { active: check.active.share() } }
+priv fn share_ready_check(check: ReadyCheck) -> ReadyCheck { ReadyCheck { active: check.active.share() } }
 
-priv fn ReadyCheck.start(check: ReadyCheck, folder: str, home: str, saved: Option<str>)
+priv fn open_ready_check(check: ReadyCheck, folder: str, home: str, saved: Option<str>)
     needs { std.sys.Clock, std.sys.Env } fails { raktar_engine.EngineError } {
     check.active.with_mutex { slot =>
         if !slot.is_empty() { fail raktar_engine.EngineError.InvalidRecord }
@@ -24,7 +24,7 @@ priv fn ReadyCheck.start(check: ReadyCheck, folder: str, home: str, saved: Optio
     }
 }
 
-priv fn ReadyCheck.request(check: ReadyCheck, scopes: [str], target: Option<str>)
+priv fn request_ready_check(check: ReadyCheck, scopes: [str], target: Option<str>)
     -> u64 fails { raktar_onboarding.RequestError } {
     check.active.with_mutex { slot =>
         if slot.is_empty() { fail raktar_onboarding.RequestError.InvalidRequest }
@@ -32,7 +32,7 @@ priv fn ReadyCheck.request(check: ReadyCheck, scopes: [str], target: Option<str>
     }
 }
 
-priv fn ReadyCheck.snapshot(check: ReadyCheck, scopes: [str])
+priv fn read_ready_check(check: ReadyCheck, scopes: [str])
     -> raktar_messages.ProviderCheckResult fails { raktar_onboarding.RequestError } {
     check.active.with_mutex { slot =>
         if slot.is_empty() { fail raktar_onboarding.RequestError.InvalidRequest }
@@ -40,7 +40,7 @@ priv fn ReadyCheck.snapshot(check: ReadyCheck, scopes: [str])
     }
 }
 
-priv fn ReadyCheck.configure(check: ReadyCheck, input: raktar_messages.ProviderConfigInput)
+priv fn configure_ready_check(check: ReadyCheck, input: raktar_messages.ProviderConfigInput)
     -> raktar_onboarding.Publication needs { raktar_host.ProcessHost, std.sys.Clock }
     fails { raktar_onboarding.RequestError, std.sys.IoError } {
     check.active.with_mutex { slot =>
@@ -49,7 +49,7 @@ priv fn ReadyCheck.configure(check: ReadyCheck, input: raktar_messages.ProviderC
     }
 }
 
-priv fn ReadyCheck.poll(check: ReadyCheck) -> Option<raktar_onboarding.Publication>
+priv fn poll_ready_check(check: ReadyCheck) -> Option<raktar_onboarding.Publication>
     needs { raktar_onboarding.Native } fails { std.sys.IoError } {
     check.active.with_mutex { slot =>
         if slot.is_empty() { return .None }
@@ -68,7 +68,7 @@ priv fn stop_check(move active: Vec<raktar_onboarding.Onboarding>) -> bool needs
     ok
 }
 
-priv fn ReadyCheck.stop(check: ReadyCheck) -> bool needs { StopIO } {
+priv fn stop_ready_check(check: ReadyCheck) -> bool needs { StopIO } {
     let active = check.active.with_mutex { slot => std.mem.take(mut slot) }
     stop_check(move active)
 }
@@ -77,7 +77,7 @@ priv fn release_check(move remaining: Vec<raktar_onboarding.Onboarding>) needs {
     let _ = stop_check(move remaining)
 }
 
-priv fn ReadyCheck.release(move check: ReadyCheck) needs { StopIO } {
+priv fn release_ready_check(move check: ReadyCheck) needs { StopIO } {
     let ReadyCheck { active } = move check
     active.release_mutex_with(release_check)
 }

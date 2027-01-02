@@ -291,10 +291,10 @@ priv fn open_service(move engine: raktar_engine.Engine, move log: Journal, launc
     let saved = engine.saved_provider_check(LOCAL)?
     let gateway = new_gateway()?
     let home = user_home()
-    monitor.start(folder, home, saved)?
+    open_ready_check(monitor, folder, home, saved)?
     Service {
         engine, inbox, sender, log, launch: launch.clone(), id: id.clone(), home, folder, machine, version: host.version.clone(),
-        monitor: monitor.share(), checks: Vec.new_linear<PendingCheck>(), agents: Vec.new_linear<raktar_provider.Agent>(),
+        monitor: share_ready_check(monitor), checks: Vec.new_linear<PendingCheck>(), agents: Vec.new_linear<raktar_provider.Agent>(),
         clients: Vec.new_linear<Client>(), keys: new_keys(id), gateway, endpoint: tool_endpoint(launch),
     }
 }
@@ -305,7 +305,7 @@ priv fn serve_backend(move backend: Backend) -> bool needs { Workers, AddressLoo
 
 priv fn serve_configured(move backend: Backend) -> bool needs { Workers, std.sys.Env, AddressLookup } {
     let Backend { port, requests, flag, launch, id, host, monitor } = move backend
-    defer monitor.release()
+    defer release_ready_check(move monitor)
     provide { raktar_onboarding.WorkerChecks } {
         operate(move port, move requests, move flag, launch, id, host, monitor)
     }
@@ -334,8 +334,8 @@ priv fn stop_service(move service: Service, limits: raktar_host.Shutdown, move f
     -> bool needs { Workers, std.sys.Env } {
     close_gateway(mut service)
     let Service { engine, inbox, sender, log, monitor, checks, agents, clients, keys, .. } = move service
-    let stopped = monitor.stop()
-    monitor.release()
+    let stopped = stop_ready_check(monitor)
+    release_ready_check(move monitor)
     close_clients(move clients)
     close_checks(move checks)
     let joined = match move final_write {

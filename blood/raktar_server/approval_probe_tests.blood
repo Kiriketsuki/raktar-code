@@ -2,7 +2,7 @@ namespace raktar_server
 
 // Only the ready check gets a child. It outlives the leader without keeping either output pipe open.
 priv fn check_with_orphan(c: ApprovalCase, pid: u64) -> (str, ApprovalSnapshot, u64, u64)
-    needs { Integration } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.json.Bad,
+    needs { Integration } fails { std.sys.IoError, std.os.Errno, std.Malformed, std.Overflow, std.json.Bad,
         raktar_crypto.StartupError, raktar_messages.CodecError, http.WsConnError, raktar_wire.ErrorPayload,
         raktar_transport.ClientError } {
     let token = desktop(c.port)?

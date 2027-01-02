@@ -29,30 +29,13 @@ priv layer HoldPermission(move home: str): raktar_runtime.Server
     ..
 }
 
-priv fn tail_script(complete: bool) -> str {
-    let end = if complete { r#"{"text":"A complete last line"}"# } else { r#"{"exit":7}"# }
-    """
-    {"turns":[{"messages":[
-      {"delayMs":750,"method":"session/request_permission","wait":false,"params":{
-        "sessionId":"s","options":$ALLOW_ONCE,
-        "toolCall":{"toolCallId":"unanswered","kind":"execute","title":"At exit"}
-      }},
-      {"method":"n","params":{},"times":$TAIL_NOTICES},$end
-    ],"after":[{"exit":7}]}]}
-    """
-}
-
 priv fn stage_tail(c: ApprovalCase, mut server: raktar_host.Child, complete: bool) -> (str, u64, u64)
     needs { Integration } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad,
         raktar_crypto.StartupError, raktar_host.HostError, http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let token = desktop(c.port)?
-    let script = std.path.join(c.home, "tail.json")
     let marker = std.path.join(c.home, "active")
-    std.sys.write_text(script, tail_script(complete))?
     register_project(c.port, token, c.home)?
-    let wrap = r#"if [ -f "$1" ]; then trap '' TERM; sleep 20 & fi; shift; exec "$@""#
-    configure_peer(c.port, token, "/bin/sh", ["-c", wrap, "peer", marker.clone(), c.peer.clone(),
-        "--script", script, "--log", c.log.clone()])?
+    configure_gate(c, token, if complete { "complete" } else { "exit" })?
     std.sys.write_text(marker, "start")?
     create_dialog(c.port, token)?
     let before = approval_snapshot(c.port, token)?
@@ -65,6 +48,9 @@ priv fn stage_tail(c: ApprovalCase, mut server: raktar_host.Child, complete: boo
     let kids = server_children(leader)?
     assert kids.len() == 1
     let pipe = std.sys.Fs.read_link("/proc/$leader/fd/0")?
+    wait_gate(c.home, GATED_READY)?
+    std.sys.write_text(std.path.join(c.home, GATED_RELEASE), "exit")?
+    if complete { wait_gate(c.home, GATED_WRITTEN)? }
     let limit = raktar_host.Deadline.after(START_NS)
     while !limit.is_expired() && !std.sys.Fs.read_text("/proc/$leader/stat")?.contains(") Z ") {
         raktar_host.sleep_ns(POLL_NS)
@@ -177,7 +163,8 @@ priv fn check_tail_result(view_: ApprovalView, complete: bool) {
 @timeout(secs: 120)
 test "05 E4 B146 the last permission cannot hide an earlier exit during a store wait" {
     provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
-        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_last_permission(home)? }
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_last_permission(home)? }
         else { stop_at_last_permission(false)? }
     }
 }
@@ -186,7 +173,8 @@ test "05 E4 B146 the last permission cannot hide an earlier exit during a store 
 @timeout(secs: 120)
 test "05 B146 the last permission cannot hide a complete reply beyond the read batch" {
     provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
-        if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_last_permission(home)? }
+        if std.sys.Env.var(GATED_PEER) is .Some(path) { run_gated_peer(path)? }
+        else if std.sys.Env.var(SLOW_HOME) is .Some(home) { serve_last_permission(home)? }
         else { stop_at_last_permission(true)? }
     }
 }

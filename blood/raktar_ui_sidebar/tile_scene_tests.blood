@@ -36,7 +36,12 @@ priv fn bar_text(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, key: s
     ui.Rect.zero()
 }
 
-priv fn project_fill(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, title: str, signs: str) -> [f16; 4] {
+// Blood 0.0.23 can compare arrays of channel bits but has no Eq for f16.
+priv fn rgb_bits(red: f16, green: f16, blue: f16) -> [u16; 3] {
+    [red.to_bits(), green.to_bits(), blue.to_bits()]
+}
+
+priv fn project_fill(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, title: str, signs: str) -> [u16; 3] {
     let tile = bar_text(scene, frame, "tile", signs)
     let name = bar_text(scene, frame, "project", title)
     assert tile.w == raktar_ui_base.TILE_SIZE && tile.h == tile.w
@@ -48,10 +53,10 @@ priv fn project_fill(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, ti
         assert ui.engine.is_no_clip(clip) || fits_status(clip, tile)
         let fill = std.simd.f16x4.to_array(quad.fill)
         assert fill[3].to_f32() == 1.0
-        return fill
+        return rgb_bits(fill[0], fill[1], fill[2])
     }
     assert false
-    [0.0, 0.0, 0.0, 0.0]
+    [0, 0, 0]
 }
 
 test "07 A17 B34 B37 the top bar paints the tile before the project title in a draft and a thread" {
@@ -105,7 +110,7 @@ test "07 A17 B34 the top bar omits the tile without a project title even when a 
 }
 
 // Each call closes its scene. Only the encoded fill survives the sidebar restart in this test process.
-priv fn start_sidebar(palette: raktar_ui_base.Palette, title: str, signs: str) -> [f16; 4] fails { std.json.Bad } {
+priv fn start_sidebar(palette: raktar_ui_base.Palette, title: str, signs: str) -> [u16; 3] fails { std.json.Bad } {
     let scene = ui.Scene.open<Message>(SCENE_CAPACITY, BAR_TEST_WIDTH, BAR_TEST_HEIGHT)
     defer scene.close()
     let app = Example { palette }
@@ -127,6 +132,6 @@ test "07 A17 B39 a new sidebar scene paints the same project colour in each them
         assert start_sidebar(palette, "map7 tools", "M7")? == other
         let rgb = if palette.theme() is .Dark { HARBOR_DARK } else { HARBOR_LIGHT }
         let expected = raktar_ui_base.color(rgb)
-        assert after[0] == expected.r.to_f16() && after[1] == expected.g.to_f16() && after[2] == expected.b.to_f16()
+        assert after == rgb_bits(expected.r.to_f16(), expected.g.to_f16(), expected.b.to_f16())
     }
 }

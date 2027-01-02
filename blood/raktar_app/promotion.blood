@@ -31,22 +31,6 @@ priv fn show_created(mut app: Desktop) {
     }
 }
 
-priv fn clear_opening(mut app: Desktop) {
-    app.awaiting_catalog = .None
-    app.opening_record = .None
-}
-
-// The live page supplies the model and mode before the catalog lists the thread.
-priv fn offer_opening_page(app: Desktop, key: raktar_view.ThreadKey, mut src: raktar_ui_composer.ComposerSource) {
-    let .Some(row) = app.opening_record else { return }
-    if row.record.thread_id != key.thread_id || !waiting_for_catalog(app, key) { return }
-    for catalog in mut src.catalogs {
-        if catalog.environment.environment_id != key.environment_id { continue }
-        catalog.opened = .Some(row.clone())
-        return
-    }
-}
-
 // The message receipt can retire the draft while the catalog still lacks the new row.
 priv fn opening_thread(app: Desktop) -> Option<raktar_ui_sidebar.ThreadHeading> {
     let .Some(key) = app.awaiting_catalog else { return .None }

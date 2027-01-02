@@ -113,6 +113,18 @@ priv fn follow_before_catalog(mut desk: LiveDesk, mut scene: ui.Scene<Message>, 
     for item in move updates { held.push(move item) }
     assert wait_live(mut reader, |a| received_count(a, "Next message") == 1)
     assert received_count(reader.app, first.text) == 1 && desk.app.awaiting_catalog == .Some(first.key.clone())
+    assert received_count(desk.app, "Next message") == 0
+    assert desk.app.editor.face.mode == .AcceptEdits
+}
+
+// The server can finish the command before the sender receives the corresponding thread event.
+priv fn sender_caught_up(app: Desktop, new_draft: bool) -> bool {
+    if !app.pending.is_empty() || !app.edits.is_empty() || app.awaiting_catalog.is_some() { return false }
+    if new_draft { return true }
+    assert app.editor.face.mode == .AcceptEdits
+    let count = received_count(app, "Next message")
+    assert count <= 1
+    count == 1
 }
 
 priv fn use_opening_model(mut desk: LiveDesk, mut reader: LiveDesk, new_draft: bool)
@@ -135,13 +147,14 @@ priv fn use_opening_model(mut desk: LiveDesk, mut reader: LiveDesk, new_draft: b
     } else { follow_before_catalog(mut desk, mut scene, first, mut reader, mut held)? }
     let visit = desk.app.page.history.visit()
     for batch in move held { deliver_action(mut desk, move batch) }
-    assert wait_live(mut desk, |a| a.pending.is_empty() && a.edits.is_empty() && a.awaiting_catalog.is_none())
+    assert wait_live(mut desk, |a| sender_caught_up(a, new_draft))
     assert desk.app.page.history.visit() == visit && shows_model(desk.app, "small")
     assert desk.app.settings.notices().is_empty()
     if new_draft { assert desk.app.editor.text() == "Later draft" && selected_thread(desk.app).is_none() }
     else {
         assert selected_thread(desk.app) == .Some(first.key.clone()) && desk.app.editor.text().is_empty()
-        assert received_count(desk.app, "Next message") == 1 && desk.app.editor.face.mode == .AcceptEdits
+        assert received_count(desk.app, "Next message") == 1
+        assert desk.app.editor.face.mode == .AcceptEdits
     }
 }
 

@@ -175,7 +175,7 @@ priv fn find_machine(src: AccessSource, id: str) -> Option<raktar_view.Environme
 }
 
 priv fn busy(state: AccessPages, action: Action) -> bool {
-    state.pending.any({ p => p.action == action && (p.visit == state.visit || action is .Remove(_)) })
+    state.pending.any({ p => p.visit == state.visit && p.action == action })
 }
 
 priv fn removing(state: AccessPages, src: AccessSource, id: str) -> bool {

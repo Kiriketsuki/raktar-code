@@ -142,7 +142,13 @@ priv fn finish_request(mut state: AccessPages, src: AccessSource, call: Pending,
     needs { Crypto } {
     if call.action is .Add | .AddRoute(_) { return joined(mut state, src, call, reply) }
     if call.action == .Create && reply is .Created { code, .. } { remember_code(mut state, code) }
-    if call.visit != state.visit { return .None }
+    if call.visit != state.visit {
+        // The confirmed change belongs to the device after the person leaves Settings.
+        if call.action is .Remove(_) | .RemoveRoute { .. } && reply is .Failed(reason) {
+            return notice(mut state, problem(reason))
+        }
+        return .None
+    }
     if call.action is .CopyCode(_) | .CopyLink(_) | .CopyDetails(_) {
         return copy_reply(mut state, src, call, reply)
     }

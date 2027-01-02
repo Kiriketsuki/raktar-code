@@ -195,7 +195,7 @@ test "12 A4 B3 B18 a file request without names keeps the warning and never subs
     refresh(mut scene, mut app)
     let target = expand_request(mut scene, mut app)
     let note = "The server could not read one or more paths of this change."
-    assert prompt_lines(scene, message_frame(scene, app), target) == ["make files", note]
+    assert prompt_lines(scene, message_frame(scene, app), target) == ["make files", note.clone()]
     app.src.timeline.items[2].body.text = .None
     refresh(mut scene, mut app)
     let empty = "The agent gave no text for this call."

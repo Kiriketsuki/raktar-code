@@ -20,7 +20,10 @@ priv fn local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Option<Ans
     match work.intent {
         .Persist(change) => match try save_change(mut pool, work, change) {
             .Ok(result) => .Some(move result),
-            .Err(_) => .Some(.Failed("Could not save the change on this device.")),
+            .Err(_) => {
+                if change is .DefaultLinkAddress(_) { .Some(.AccessError(.Save)) }
+                else { .Some(.Failed("Could not save the change on this device.")) }
+            },
         },
         .ReloadSettings | .ReloadStartup => {
             batch.device = .Some(read_device(pool.store))

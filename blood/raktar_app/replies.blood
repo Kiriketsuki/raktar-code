@@ -14,6 +14,7 @@ priv fn answer_error(answer: Answer) -> Option<str> {
         .Lost | .CreateInterrupted => .Some("The connection ended before the reply."),
         .TimedOut => .Some("The request timed out."),
         .ScopeDenied => .Some("This session does not have permission for the action."),
+        .AccessError(.SettingsRejected) => .Some(raktar_ui_access.SETTINGS_REJECTION),
         .AccessError(_) => .Some("The environment could not complete this action."),
         _ => .None,
     }
@@ -40,7 +41,9 @@ priv fn complete(mut app: Desktop, key: raktar_shell.EventKey, result: Answer) -
         if app.draining && (job.intent is .Persist(_) || saved_change(job.intent)) &&
             answer_error(result).is_some() { app.flushed = false }
         let stale = key.generation != 0 && key.generation != app.connection
-        if stale && !local_replay_result(app, job, result) { resolve(mut app, job, .Lost) }
+        // A reconnect cannot change the reason an accepted Access request failed.
+        let access_failure = job.owner is .Access(_) && answer_error(result).is_some()
+        if stale && !access_failure && !local_replay_result(app, job, result) { resolve(mut app, job, .Lost) }
         else { resolve(mut app, job, result) }
         reconcile(mut app)
         return true
@@ -85,7 +88,12 @@ priv fn resolve(mut app: Desktop, job: Job, result: Answer) {
         },
         .Approval { ticket, source, sending } => approval_reply(mut app, source, ticket, error, sending),
         .Operation { ticket } => operation_reply(mut app, ticket, result),
-        .Access(ticket) => access_reply(mut app, ticket, access_result(job.intent, result, app.now)),
+        .Access(ticket) => {
+            if result is .Done && job.intent is .Persist(.DefaultLinkAddress(kind)) {
+                app.access_data.exposure.preferred = .Some(kind)
+            }
+            access_reply(mut app, ticket, access_result(job.intent, result, app.now))
+        },
     }
 }
 
@@ -169,10 +177,11 @@ priv fn access_result(intent: raktar_view.ViewIntent, result: Answer, now: i64) 
         .Card(id) => .Card(id.clone()),
         .Ended(count) => .Ended(count),
         .AccessError(reason) => .Failed(reason),
+        .ScopeDenied => .Failed(.Denied),
         .Lost => .Failed(.Offline),
         .TimedOut => .Failed(.Timeout),
-        .Failed(_) => .Failed(.Rejected),
-        _ => .Done,
+        .Done | .Committed(_) => .Done,
+        _ => .Failed(.Rejected),
     }
 }
 

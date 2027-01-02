@@ -153,7 +153,7 @@ priv fn collect_calls(mut link: Link, mut client: raktar_client.Supervisor, mut 
                     link.repaired = true
                     .NoLongerRejected
                 } else if request.settings_save && error.settings_rejected() {
-                    .Failed("The server rejected the settings file (settings-file-rejected).")
+                    .AccessError(.SettingsRejected)
                 } else { failed_call(request, error.reason, error.details.reason, error.resolved_path, link.local) }
             },
         }

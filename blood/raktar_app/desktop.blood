@@ -157,7 +157,8 @@ priv fn shell_event(mut app: Desktop, event: raktar_shell.ShellEvent) {
             if catalog.environment.local { catalog.live = false }
         }
     }
-    if event is .Stopped | .Relaunch | .Owned | .Incompatible {
+    // A final batch can arrive while Quit is saving the window placement.
+    if !app.closing && event is .Stopped | .Relaunch | .Owned | .Incompatible {
         app.closing = true
         app.restart = event is .Relaunch
     }

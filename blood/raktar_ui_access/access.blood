@@ -65,7 +65,7 @@ pub enum AccessEvent {
 
 @derive(Copy, Eq)
 pub enum AccessFailure {
-    NoAnswer, InvalidCode, NoAddress, Timeout, Denied, Offline, Save, Clipboard, OwnSession, Rejected,
+    NoAnswer, InvalidCode, NoAddress, Timeout, Denied, Offline, Save, Clipboard, OwnSession, SettingsRejected, Rejected,
 }
 
 pub enum AccessReply {

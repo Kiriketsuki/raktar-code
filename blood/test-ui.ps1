@@ -10,7 +10,7 @@ if ($CI) {
         raktar_app = 564
         raktar_ui_base = 122
         raktar_shell = if ($IsWindows) { 127 } else { 128 }
-        raktar_ui_welcome = 71
+        raktar_ui_welcome = 74
         raktar_ui_sidebar = 112
         raktar_ui_requests = 120
         raktar_ui_operations = 106

@@ -77,6 +77,7 @@ priv fn exposure(state: AccessPages, src: AccessSource, machine: raktar_view.Env
     needs { Crypto } {
     if !can_expose(src, machine) { return raktar_view.ExposureState {} }
     let clean = src.exposure.clone()
+    clean.changing = clean.changing || state.pending.any({ call => call.action == .Exposure })
     clean.addresses = []
     if !clean.checked() || clean.loading { return clean }
     for address in src.exposure.addresses {

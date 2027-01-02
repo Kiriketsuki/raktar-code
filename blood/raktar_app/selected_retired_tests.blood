@@ -1,0 +1,175 @@
+namespace raktar_app
+
+priv fn old_retired_page() -> raktar_client.ThreadPage fails { std.json.Bad } {
+    let page = wire_page(user_row("original", "Earlier message", 1))?
+    page.projection.thread.retired = true
+    page.projection.thread.retired_at = .Some(8)
+    page.projection.thread.updated_at = 8
+    page
+}
+
+priv fn newer_retirements() -> raktar_client.Catalog fails { std.json.Bad } {
+    let rows = raktar_client.Catalog {
+        cursor: .{ sequence: 55 }, projects: [std.json.decode(TEST_PROJECT)?], threads: [], retired_threads: [],
+    }
+    for i in 0..25u64 {
+        let time = 50 - i.to_i64()
+        let record = raktar_client.CatalogThread { thread: std.json.decode(TEST_THREAD)?, latest_activity_at: time }
+        record.thread.thread_id = "recent-$i"
+        record.thread.retired = true
+        record.thread.retired_at = .Some(time)
+        record.thread.updated_at = time
+        rows.retired_threads.push(move record)
+    }
+    rows
+}
+
+priv fn check_retired_selection(mut desk: TestDesk, mut scene: ui.Scene<Message>, text: str) needs { FixtureHost } {
+    let key = thread_key("east")
+    assert selected_thread(desk.app) == .Some(key.clone()) && current_screen(desk.app) is .Thread
+    assert desk.app.thread is .Some(view) && view.timeline.key == key && view.subscription == .Ready
+    assert received_count(desk.app, "Earlier message") == 1 && window_title(desk.app) == "Harbor / Repair gate"
+    assert desk.app.editor.route == key.route() && desk.app.editor.face.available && desk.app.editor.text() == text
+    paint(mut scene, mut desk.app)
+    assert scene.focused() == editor_id(desk.app) && scene.rect_of(timeline_root()).is_some()
+    assert desk.app.page.catalogs[0].threads.len() == 25 && !desk.app.page.catalogs[0].threads.any({ row =>
+        row.record.thread_id == "t"
+    })
+    assert desk.link.thread == "t" && desk.link.recovery_threads.is_empty()
+}
+
+priv fn paused_selection(store: raktar_device.DeviceStore) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    let desk = held_first(store, "Earlier message")?
+    let now = desk_time(desk)
+    desk.peer.catalog_frame(std.json.encode(newer_retirements()?), now, true)?
+    turn(mut desk)
+    first_waiting(desk)
+    desk.peer.pause_creation()?
+    flush_paused_first(mut desk)?
+    desk.peer.client.set_enabled(true)?
+    desk.peer.rejoin_routes(now, true)?
+    turn(mut desk)
+    turn(mut desk)
+    assert desk.link.thread.is_empty() && desk.link.recovery_threads == ["t"]
+    desk.peer.hold_thread_page(old_retired_page()?, now)?
+    turn(mut desk)
+    assert desk.app.page.history.current() == .Draft("first") && unresolved_first(desk, "Earlier message")
+    desk
+}
+
+test "a selected first draft opens its confirmed thread beyond the 25 newest retirements and keeps focus" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("first-selected-retired")?
+        defer home.close_quiet()
+        let desk = paused_selection(.{ directory: home.path().clone() })?
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        paint(mut scene, mut desk.app)
+        input(mut scene, mut desk.app, .Focus { id: editor_id(desk.app) })
+        let depth = desk.app.page.history.snapshot().entries.len()
+        let now = desk_time(desk)
+        desk.peer.mark_thread_page(now)?
+        turn(mut desk)
+        assert first_records(desk.app).is_empty()
+        assert selected_thread(desk.app) == .Some(thread_key("east"))
+        assert desk.app.page.history.snapshot().entries.len() == depth
+        paint(mut scene, mut desk.app)
+        turn(mut desk)
+        turn(mut desk)
+        check_retired_selection(mut desk, mut scene, "Earlier message")
+        let saved = desk.store.load_drafts("east")
+        assert saved.find("first").is_none() && saved.composer_text("t") == .Some("Earlier message")
+        assert saved.find("moving") is .Some(other) && other.text == "Continue here"
+        assert saved.first_copies is .Some(copies) && copies.is_empty()
+        assert desk.app.settings.notices().is_empty()
+    }
+}
+
+test "leaving the first draft during a retired thread lookup keeps the later selection and text" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("left-first-retired")?
+        defer home.close_quiet()
+        let desk = paused_selection(.{ directory: home.path().clone() })?
+        let now = desk_time(desk)
+        desk.peer.mark_thread_page(now)?
+        dispatch(mut desk.app, .Navigate { route: .Draft("moving"), change: .Push })
+        reconcile(mut desk.app)
+        let visit = desk.app.page.history.visit()
+        turn(mut desk)
+        turn(mut desk)
+        assert desk.app.page.history.visit() == visit && first_retired(desk.app, desk.store, "Earlier message")
+    }
+}
+
+priv fn open_old_retirement(store: raktar_device.DeviceStore) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = wire_catalog(store)?
+    let now = desk_time(desk)
+    let rows = newer_retirements()?
+    let page = old_retired_page()?
+    rows.cursor.sequence = page.cursor.sequence
+    rows.retired_threads = [.{ thread: page.projection.thread.clone(), latest_activity_at: 8 }]
+    desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+    turn(mut desk)
+    dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    desk.peer.thread(page, now)?
+    turn(mut desk)
+    assert current_screen(desk.app) is .Thread && desk.app.editor.face.available
+    desk
+}
+
+test "a fresh capped snapshot and a later revival keep the selected retired page readable without a first send" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("selected-older-retirement")?
+        defer home.close_quiet()
+        let desk = open_old_retirement(.{ directory: home.path().clone() })?
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        type_message(mut scene, mut desk.app, "Later edit")
+        let visit = desk.app.page.history.visit()
+        let now = desk_time(desk)
+        desk.peer.catalog_frame(std.json.encode(newer_retirements()?), now, true)?
+        turn(mut desk)
+        assert desk.app.page.history.visit() == visit
+        check_retired_selection(mut desk, mut scene, "Later edit")
+        revive_retired(mut desk)?
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        turn(mut desk)
+        check_retired_selection(mut desk, mut scene, "Later edit")
+        assert desk.store.load_drafts("east").composer_text("t") == .Some("Later edit")
+        desk.peer.catalog_frame(r#"{"cursor":57,"change":{"type":"thread-removed","location":"retired","id":"t"}}"#, now)?
+        turn(mut desk)
+        turn(mut desk)
+        assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+        assert desk.store.load_drafts("east").composer_text("t").is_none()
+    }
+}
+
+test "a live old page cannot overrule a complete catalog or an archived or deleted row" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for kind in ["absent", "archived", "deleted"] {
+            let home = std.test.TempDir.with_prefix("retired-unavailable")?
+            defer home.close_quiet()
+            let desk = open_old_retirement(.{ directory: home.path().clone() })?
+            let record = desk.app.page.catalogs[0].threads[0].clone()
+            let rows = newer_retirements()?
+            if kind == "absent" { rows.retired_threads.truncate(24) }
+            else {
+                if kind == "archived" { record.archived = true }
+                else { record.record.deleted_at = .Some(55) }
+            }
+            let batch = Snapshot {
+                machine: desk.app.page.catalogs[0].environment.clone(), catalog: .Some(rows), live: true,
+            }
+            let catalog = view_catalog(batch)
+            if kind != "absent" { catalog.threads.push(move record) }
+            desk.app.page.catalogs[0] = move catalog
+            reconcile(mut desk.app)
+            assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+        }
+    }
+}

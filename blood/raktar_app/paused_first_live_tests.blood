@@ -65,6 +65,13 @@ priv fn pause_live_creation(mut desk: LiveDesk, env: str, key: raktar_shell.Even
     let scene = test_scene(1440.0, 950.0)
     defer scene.close()
     type_message(mut scene, mut desk.app, "Continue here")
+    pause_on_current_route(mut desk, env, key)?
+    assert desk.app.page.history.current() == route
+}
+
+priv fn pause_on_current_route(mut desk: LiveDesk, env: str, key: raktar_shell.EventKey)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let route = desk.app.page.history.current()
     dispatch(mut desk.app, .Environment { environment_id: env.clone(), action: .Switch(false) })
     let cancelled = false
     let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
@@ -130,19 +137,24 @@ priv fn send_and_pause(mut host: LiveDesk, path: str, port: u16, edit: str, rest
     (id, first, held)
 }
 
-priv fn restart_while_paused(store: raktar_device.DeviceStore, id: str, first: raktar_view.PendingText, edit: str)
-    needs { ActionHost } fails { raktar_client.Failure } {
+priv fn paused_reader(store: raktar_device.DeviceStore) -> LiveDesk needs { ActionHost } {
     let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true }
     let app = fixture()
     app.seed = "paused-restart"
     app.page.catalogs = []
     let desk = LiveDesk { pool: move pool, app }
-    defer release_live(move desk)
     let batch = Batch {}
     load_entries(mut desk.pool, mut batch)
     assert batch.errors.is_empty() && desk.pool.peers.len() == 1
     assert wait_live(mut desk, |a| a.page.catalogs.len() == 1 && a.page.catalogs[0].environment.connection == .Off)
     assert action_socket(mut desk) == 0 && !desk.app.page.catalogs[0].live
+    move desk
+}
+
+priv fn restart_while_paused(store: raktar_device.DeviceStore, id: str, first: raktar_view.PendingText, edit: str)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let desk = paused_reader(store)
+    defer release_live(move desk)
     let held = paused_record(store, id, first, edit) && promotion(desk.app, first.key) == .Some(first.clone())
     let other = for row in desk.app.editor.book.drafts {
         if row.draft_id != id && row.text == "Continue here" { break row.draft_id.clone() }

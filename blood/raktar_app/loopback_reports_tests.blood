@@ -76,10 +76,11 @@ priv fn live_call(mut desk: LiveDesk, call: raktar_client.Call) -> raktar_client
     fail .Timeout
 }
 
-priv fn enroll_live(mut host: LiveDesk, store: raktar_device.DeviceStore, port: u16, name: str)
+priv fn enroll_live(mut host: LiveDesk, store: raktar_device.DeviceStore, port: u16, name: str,
+    scopes: Vec<str> = ["state-read", "state-operate"])
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } fails { raktar_client.Failure } {
     let id = host.app.access_data.local.environment_id.clone()
-    let .Some(call) = raktar_client.invitation_call(name, ["state-read", "state-operate"]) else { fail .InvalidRequest }
+    let .Some(call) = raktar_client.invitation_call(name, scopes) else { fail .InvalidRequest }
     let .Invitation(invite) = live_call(mut host, call)? else { fail .InvalidReply }
     let request = raktar_client.Join {
         local_id: name.clone(), address: "http://127.0.0.1:$port", code: invite.invitation_code.clone(),

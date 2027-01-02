@@ -1,7 +1,7 @@
 use raktar_core::ApprovalRequestEndReason;
 use raktar_provider_acp::AcpConnection;
 
-use super::super::config::CONNECTION_CLOSE_TIMEOUT;
+use super::super::config::{CONNECTION_CLOSE_TIMEOUT, PENDING_CANCEL_DELIVERY_TIMEOUT};
 use super::super::data::{ConversationStatus, ProviderEvent, WorkerStatus};
 use super::state::{failure, timestamp, upsert_worker};
 use super::{
@@ -80,6 +80,9 @@ impl WorkerActor {
             initialized: _,
             loaded_conversation: _,
         } = runtime;
+        connection
+            .wait_pending_cancel_delivery(PENDING_CANCEL_DELIVERY_TIMEOUT)
+            .await;
         process.begin_stop();
         self.close_connection(connection).await;
         process.stop().await;

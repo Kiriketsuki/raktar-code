@@ -143,7 +143,7 @@ priv fn check_mixed_request(mut failures: Vec<str>) needs { ProviderHost, std.r#
     worker_permission(mut worker, request, at(2), TestPorts {})?
     assert worker.items[0].item_type == .FileChange
     assert worker.items[0].body.changed_files == ["before", "good", "after", "input"]
-    let names = ["before", "good", "meta", "old", "missing", "after", "input"]
+    let names: Vec<str> = ["before", "good", "meta", "old", "missing", "after", "input"]
     check_request_names(worker, "Mixed request", names, mut failures)?
 }
 

@@ -71,9 +71,14 @@ test "an orderly close waits ten seconds only on an eligible live connection" {
         worker.session.id = "s"
         worker.connected = true
         worker.opened = missing != "setup"
+        worker.phase = if worker.opened { .Prompt } else { .New }
         worker.caps.session.close = missing != "unavailable"
         if missing == "answer" { worker.outbound.push(Outbound { line: "reply", answer: true, sent: 2 }) }
         worker_begin_close(mut worker, missing != "closed", at(0))?
+        if missing == "unavailable" || missing == "setup" {
+            assert worker.connected && worker.waiting.is_none() && worker.outbound.is_empty()
+            worker_tick(mut worker, at(10000), mut ports)?
+        }
         if missing == "answer" {
             assert worker.waiting.is_none() && worker.outbound.len() == 1
             assert worker.outbound[0].answer && worker.outbound[0].sent == 2

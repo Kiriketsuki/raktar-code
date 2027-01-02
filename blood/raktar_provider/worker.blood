@@ -201,6 +201,19 @@ priv fn worker_has_outbound(worker: Worker) -> bool {
     worker.outbound_head < worker.outbound.len()
 }
 
+// The next turn can be queued while the pipe still holds requests from the previous one.
+priv fn worker_session_call_queued(worker: Worker) -> bool {
+    if !(worker.phase is .Prompt | .SetModel | .SetMode) { return false }
+    for i in worker.outbound_head..worker.outbound.len() {
+        if worker.outbound[i].call { return true }
+    }
+    false
+}
+
+priv fn worker_prompt_running(worker: Worker) -> bool {
+    worker.phase == .Prompt && !worker_session_call_queued(worker)
+}
+
 priv fn worker_outbound_writing(worker: Worker) -> bool {
     for i in worker.outbound_head..worker.outbound.len() {
         let frame = worker.outbound[i]

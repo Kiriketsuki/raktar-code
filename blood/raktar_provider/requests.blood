@@ -11,11 +11,13 @@ pub struct Pending {
 priv fn worker_queue_answer(mut worker: Worker, move line: str) {
     let tail = worker.outbound.len()
     worker.outbound.push(Outbound { line: move line, answer: true })
-    if worker.phase != .Closing || tail <= worker.outbound_head { return }
-    // Keep the unsent close last. Once any byte is on the pipe, the frame must stay intact.
-    let prior = tail - 1
-    if worker.outbound[prior].call && worker.outbound[prior].sent == 0 {
+    if worker.phase != .Closing && !worker_session_call_queued(worker) { return }
+    // Keep earlier replies and started frames intact. A stop can already follow the queued prompt.
+    while tail > worker.outbound_head {
+        let prior = tail - 1
+        if worker.outbound[prior].answer || worker.outbound[prior].sent != 0 { break }
         worker.outbound.swap(prior, tail)
+        tail = prior
     }
 }
 
@@ -57,7 +59,7 @@ priv fn Worker.card_view(worker: Worker, move card: Card) -> Card {
 priv fn worker_permission<P: ?Discard + Ports>(mut worker: Worker, request: raktar_provider_acp.PermissionRequest, now: Time, ports: P)
     needs { std.sys.Fs, raktar_paths.NativePaths } fails { ProviderError }
 {
-    if worker.phase != .Prompt || worker.stop_at.is_some() || request.session_id != worker.session.id {
+    if !worker_prompt_running(worker) || worker.stop_at.is_some() || request.session_id != worker.session.id {
         return worker.reply(request.id, .Cancelled)?
     }
     let call = request.tool_call

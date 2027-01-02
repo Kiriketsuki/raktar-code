@@ -1,7 +1,7 @@
 namespace raktar_provider
 
 @derive(Copy, Eq)
-priv enum CloseStep { Idle, Partial, Progress, Stopped }
+priv enum CloseStep { Idle, Partial, Progress, Ready, Retry, Stopped }
 
 // The host hands over its unread line buffer on the first chunk read.
 // Keep the decoder across polls so a partial line stays subject to the ACP byte limit.
@@ -10,6 +10,8 @@ priv struct CloseInput {
     bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
     first: u64 = 0,
     partial: bool = false,
+    drain_until: Option<raktar_host.Deadline> = .None,
+    retry_until: Option<raktar_host.Deadline> = .None,
 }
 
 priv fn close_fragment<P: ?Discard + Ports>(mut input: CloseInput, mut worker: Worker, mut ports: P) -> bool
@@ -31,7 +33,7 @@ priv fn close_read(mut agent: Agent, ns: u64) -> Option<u64> needs { ProviderHos
     agent.children[0].read_chunk_within(.Stdout, mut agent.closing.bytes, ns)?
 }
 
-priv fn agent_close_input<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P) -> CloseStep
+priv fn agent_drain_input<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P) -> CloseStep
     needs { ProviderHost } fails { ProviderError }
 {
     let limit = raktar_host.Deadline.after(CLOSE_POLL_NS)
@@ -39,18 +41,29 @@ priv fn agent_close_input<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, m
         if agent.closing.first == agent.closing.bytes.len() {
             let ns = if i == 0 { wait_ns } else { 0u64 }
             let result = try close_read(mut agent, ns)
+            if result is .Ok(.Some(0)) && agent.worker.phase != .Closing {
+                agent.end_of_pipe(mut ports)?
+                return .Stopped
+            }
             if result is .Err(_) | .Ok(.Some(0)) {
                 worker_lost(mut agent.worker, .Disconnect, Time.now(), mut ports)?
                 return .Stopped
             }
             if result is .Ok(.None) {
+                if i > 0 && agent.worker.phase != .Closing && !agent.closing.partial { return .Ready }
                 if i > 0 { return .Progress }
                 if agent.closing.partial { return .Partial }
                 return .Idle
             }
         }
-        if close_fragment(mut agent.closing, mut agent.worker, mut ports)? { agent.received += 1 }
+        // A continuous producer cannot keep an advertised close queued forever.
+        // Finish the buffered bytes and any line that straddles their boundary.
+        let due = agent.closing.drain_until is .Some(at) && at.is_expired()
+        let continuation = agent.closing.partial
+        let complete = close_fragment(mut agent.closing, mut agent.worker, mut ports)?
+        if complete { agent.received += 1 }
         if !agent.worker.connected { return .Stopped }
+        if due && complete && (continuation || agent.closing.first == agent.closing.bytes.len()) { return .Ready }
         if limit.is_expired() { break }
     }
     // A scheduling limit says nothing about whether the peer has finished writing.

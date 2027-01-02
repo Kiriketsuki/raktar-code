@@ -92,21 +92,31 @@ priv fn send_bytes(mut child: raktar_host.Child, bytes: [u8], start: u64) -> u64
     child.write(bytes[start..bytes.len()])?
 }
 
-priv fn agent_flush(mut agent: Agent, allow_close: bool = true) needs { ProviderHost } {
-    if agent.write_failed || agent.children.is_empty() { return }
+priv fn agent_flush(mut agent: Agent, allow_call: bool = true) needs { ProviderHost } {
+    let _ = agent_write(mut agent, allow_call)
+}
+
+priv fn agent_write(mut agent: Agent, allow_call: bool) -> bool needs { ProviderHost } {
+    if agent.write_failed || agent.children.is_empty() { return false }
+    let wrote = false
     let flushed: u64 = 0
     while flushed < WRITE_BATCH_LIMIT && worker_has_outbound(agent.worker) {
         let head = agent.worker.outbound_head
         let sent = agent.worker.outbound[head].sent
-        // Finish any started frame. Keep an unsent close behind requests still on the pipe.
-        if !allow_close && agent.worker.outbound[head].call && sent == 0 { break }
+        // Keep a queued call behind requests still on the pipe. A started frame cannot change position.
+        if !allow_call && agent.worker.outbound[head].call && (sent == 0 || agent.worker.phase != .Closing) { break }
         let total = agent.worker.outbound[head].line.len()
         let .Ok(written) = try send_bytes(mut agent.children[0], agent.worker.outbound[head].line, sent) else {
             agent.write_failed = true
             break
         }
+        if written > 0 { wrote = true }
         if written + sent < total {
             agent.worker.outbound[head].sent += written
+            // Give the reader one poll interval to free pipe space before sleeping on backpressure.
+            if written > 0 && agent.worker.phase == .Closing {
+                agent.closing.retry_until = .Some(raktar_host.Deadline.after(CLOSE_POLL_NS))
+            }
             break
         }
         let call = agent.worker.outbound[head].call
@@ -116,9 +126,13 @@ priv fn agent_flush(mut agent: Agent, allow_close: bool = true) needs { Provider
         }
         agent.worker.outbound_head += 1
         flushed += 1
-        if call { worker_sent(mut agent.worker, Time.now()) }
+        if call {
+            agent.closing.drain_until = .None
+            worker_sent(mut agent.worker, Time.now())
+        }
     }
     worker_compact_outbound(mut agent.worker)
+    wrote
 }
 
 priv fn Agent.end_of_pipe<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
@@ -178,6 +192,7 @@ priv fn agent_read_batch<P: ?Discard + Ports>(mut agent: Agent, first_ns: u64, m
         read += 1
         // Yield after a turn ends or a new approval request opens so callers observe the transition immediately.
         if (was_busy && !agent.worker.busy()) || agent.worker.pending.len() > pending_before { break }
+        if worker_session_call_queued(agent.worker) { break }
     }
 }
 
@@ -185,11 +200,22 @@ pub fn Agent.poll<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
     if agent.worker.phase == .Launch { agent.launch(mut ports)? }
-    if agent.worker.connected {
+    let buffered = agent.closing.partial || agent.closing.first < agent.closing.bytes.len()
+    if agent.worker.connected && (buffered || worker_session_call_queued(agent.worker)) {
+        // Consume the previous turn's tail before a new prompt can own its requests.
+        let input = agent_drain_input(mut agent, 0, mut ports)?
+        if agent.worker.connected {
+            agent_flush(mut agent, input is .Idle | .Ready)
+            if agent.write_failed { agent.end_of_pipe(mut ports)? }
+        }
+    } else if agent.worker.connected {
         agent_flush(mut agent)
         let ns = if !worker_has_outbound(agent.worker) { std.num.min(wait_ns, IO_QUANTUM_NS) } else { 0u64 }
         agent_read_batch(mut agent, ns, mut ports)?
-        if agent.worker.connected && worker_has_outbound(agent.worker) { agent_flush(mut agent) }
+        if agent.worker.connected && worker_has_outbound(agent.worker) {
+            let ready = !worker_session_call_queued(agent.worker)
+            agent_flush(mut agent, ready)
+        }
     }
     worker_tick(mut agent.worker, Time.now(), mut ports)?
     if !agent.worker.busy() && !agent.worker.attached && agent.worker.lease.is_some() {

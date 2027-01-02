@@ -56,7 +56,7 @@ pub fn shutdown_all<P: ?Discard + Ports>(mut group: Vec<Agent>, mut ports: P, li
     let close_until = raktar_host.Deadline { end_ns: limit.force.end_ns.saturating_sub(reserve) }
     loop {
         let done = true
-        let progress = false
+        let again = false
         for agent in mut group {
             let result: Option<CloseStep> = try agent.shutdown_step(mut ports, close_until, limit.force)
             if result is .None {
@@ -64,11 +64,11 @@ pub fn shutdown_all<P: ?Discard + Ports>(mut group: Vec<Agent>, mut ports: P, li
                 worker_closed(mut agent.worker, Time.now(), mut ports)
             } else if result is .Some(step) && step != .Stopped {
                 done = false
-                if step == .Progress { progress = true }
+                if step is .Progress | .Retry { again = true }
             }
         }
         if done { break }
-        if !progress {
+        if !again {
             raktar_host.sleep_ns(std.num.min(CLOSE_POLL_NS, close_until.remaining_ns()))
         }
     }

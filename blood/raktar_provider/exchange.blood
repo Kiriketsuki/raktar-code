@@ -22,6 +22,7 @@ priv fn worker_receive_mode(mut worker: Worker, id: str, mode: str) {
 
 priv fn Worker.notice(mut worker: Worker, note: jsonrpc.Notification, now: Time) {
     let update = raktar_provider_acp.decode_update(note)
+    let running = worker_prompt_running(worker)
     match move update {
         .ConfigOptions { session_id, options } => worker_receive_options(mut worker, session_id, move options, now),
         .CurrentMode { session_id, mode_id } => worker_receive_mode(mut worker, session_id, mode_id),
@@ -31,16 +32,16 @@ priv fn Worker.notice(mut worker: Worker, note: jsonrpc.Notification, now: Time)
             worker_unreadable(mut worker, call_id, invalid_kind)
         },
         .Message { session_id, block } => {
-            if worker.phase == .Prompt && session_id == worker.session.id { worker_chunk(mut worker, false, block.text, now) }
+            if running && session_id == worker.session.id { worker_chunk(mut worker, false, block.text, now) }
         },
         .Thought { session_id, block } => {
-            if worker.phase == .Prompt && session_id == worker.session.id { worker_chunk(mut worker, true, block.text, now) }
+            if running && session_id == worker.session.id { worker_chunk(mut worker, true, block.text, now) }
         },
         .ToolCall { session_id, call } | .ToolCallUpdate { session_id, call } => {
-            if worker.phase == .Prompt && session_id == worker.session.id { worker_tool(mut worker, call, now) }
+            if running && session_id == worker.session.id { worker_tool(mut worker, call, now) }
         },
         .Plan { session_id, plan } => {
-            if worker.phase == .Prompt && session_id == worker.session.id { worker_plan(mut worker, plan, now) }
+            if running && session_id == worker.session.id { worker_plan(mut worker, plan, now) }
         },
         .Ignored => (),
     }

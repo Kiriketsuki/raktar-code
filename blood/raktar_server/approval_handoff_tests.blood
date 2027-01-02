@@ -4,6 +4,7 @@ priv struct Choice {
     token: str,
     request_id: str,
     before: ApprovalSnapshot,
+    agent: u64 = 0,
 }
 
 priv fn prepare_handoff(mut service: Service, c: ApprovalCase) -> str
@@ -66,15 +67,27 @@ test "05 B38 the server hands each saved choice to the worker once and leaves it
 priv linear struct Chooser {
     ready: std.sync.Channel<()>,
     input: ApprovalCase,
+    blocked: Option<LockedWrite>,
 }
 
-priv fn submit_choice(move chooser: Chooser) -> Option<Choice> needs { ClientHost, raktar_crypto.Crypto, std.sys.Fs } {
-    let Chooser { ready, input } = move chooser
+priv fn submit_choice(move chooser: Chooser) -> Option<Choice>
+    needs { ClientHost, raktar_crypto.Crypto, std.sys.Fs, std.sys.Process } {
+    let Chooser { ready, input, blocked } = move chooser
     defer ready.release()
     if ready.recv_timeout(START_NS).is_err() { return .None }
-    let opened: Option<(str, ApprovalSnapshot)> = try open_pair(input)
+    let opened: Option<(str, ApprovalSnapshot)> = try open_pair(input, blocked == .Some(.Rename))
     let .Some(pair) = opened else { return .None }
     let (token, before) = pair
+    if blocked is .Some(kind) {
+        let pid: Option<u64> = try active_peer(input)
+        let .Some(agent) = pid else { return .None }
+        let data: Option<str> = try locked_command(kind, before.projection)
+        let .Some(payload) = data else { return .None }
+        let check: Option<()> = try start_slow_check(input, token)
+        if check.is_none() { return .None }
+        if (try post(input.port, "/v1/commands", payload, token)) is .Ok(response) && response.status == 200 { return .None }
+        return .Some(Choice { token, request_id: "", before, agent })
+    }
     let check: Option<()> = try start_slow_check(input, token)
     if check.is_none() { return .None }
     let first = before.projection.requests.find_index({ r => r.request_id.ends_with(":request:1") })
@@ -92,6 +105,8 @@ priv fn submit_choice(move chooser: Chooser) -> Option<Choice> needs { ClientHos
 priv struct Handoff {
     reply: Option<raktar_runtime.StoreReply> = .None,
     observed: Option<PeerResults> = .None,
+    blocked: bool = false,
+    limits: Option<raktar_host.Shutdown> = .None,
 }
 
 priv layer StopAfterChoice(move launch: str, move handoff: std.sync.Shared<std.sync.Mutex<Handoff>>):
@@ -104,7 +119,7 @@ priv layer StopAfterChoice(move launch: str, move handoff: std.sync.Shared<std.s
             started.store(true, .Release)
             return .Message(launch.clone())
         }
-        if handoff.with_mutex({ state => state.reply.is_some() }) || limit.is_expired() {
+        if handoff.with_mutex({ state => state.reply.is_some() || state.blocked }) || limit.is_expired() {
             return .Message(r#"{"kind":"stop_request"}"#)
         }
         .Timeout
@@ -133,12 +148,18 @@ priv layer HeldChoice(move path: str, move ready: std.sync.Sink<()>, move handof
     }
 
     fn stop(cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
+        handoff.with_mutex { state => state.limits = .Some(limits) }
         raktar_runtime.Server.stop(cause, limits)?
         if handoff.with_mutex({ state => state.reply.take() }) is .Some(reply) { raktar_runtime.Server.reply(move reply) }
     }
 
     fn request() -> Option<raktar_runtime.StoreRequest> {
         let next = raktar_runtime.Server.request()
+        // Stop only once the named command has reached the writer bridge. Never submit that commit.
+        if next is .Some(request) && request.value is .Commit(batch) && batch.command.command_id == "locked" {
+            handoff.with_mutex { state => state.blocked = true }
+            return .None
+        }
         if next is .Some(request) && request.value is .Commit(batch) &&
             batch.command.command_name == "cancel_pending_approvals" {
             raktar_host.sleep_ns(STORE_DELAY_NS)
@@ -168,49 +189,62 @@ priv fn check_choice(choice: Choice, after: ApprovalView) {
     assert approved == 1
 }
 
+priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>) -> (Choice, Option<PeerResults>)
+    needs { ServerHost, AddressLookup, ClientHost, raktar_runtime.Control }
+    fails { raktar_crypto.StartupError, raktar_runtime.Failure, raktar_wire.ErrorPayload, std.sys.IoError } {
+    let launch = launch_line(c.home, c.port)?
+    let stage = starter(host_facts(VERSION))?
+    provide { Environment(move stage) } {
+        let ready = std.sync.Channel.new<()>(1)
+        let signal = ready.sink()
+        defer signal.release()
+        let chooser = Chooser { ready, input: c.clone(), blocked }
+        let thread = match std.sys.Thread.spawn(move chooser, std.sys.Thread.Options {}, submit_choice) {
+            .Ok(started) => move started,
+            .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+                let Chooser { ready: unused, .. } = move arg
+                unused.release()
+                fail invalid()
+            },
+        }
+        let handoff = std.sync.Shared.new_mutex(Handoff {})
+        defer handoff.release_mutex()
+        let outcome = provide {
+            StopAfterChoice(launch.clone(), handoff.share()), HeldChoice(c.log.clone(), signal.share(), handoff.share()),
+        } {
+            try raktar_runtime.run(options(c.home), ActionCheck {})
+        }
+        let .Some(choice) = thread.join() else { fail invalid() }
+        if blocked.is_some() {
+            assert handoff.with_mutex({ state => state.blocked })
+            assert outcome is .Err(.Shutdown)
+            let .Some(limits) = handoff.with_mutex({ state => state.limits }) else { fail invalid() }
+            assert !raktar_host.owner_alive(choice.agent)?
+            assert limits.force.is_expired() && !limits.end.is_expired()
+        } else {
+            let report = outcome?
+            assert report.cause == .StopRequest && !report.forced && !report.limits.end.is_expired()
+        }
+        (choice, handoff.with_mutex({ state => state.observed }))
+    }
+}
+
 @timeout(secs: 120)
 test "05 B38 B41 and B103 a delayed stop preserves the saved choice and sends both distinct replies" {
     provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
         let dir = std.test.TempDir.new()?
         defer dir.close()?
         let c = approval_case(dir.path())?
-        let launch = launch_line(c.home, c.port)?
-        let stage = starter(host_facts(VERSION))?
-        provide { Environment(move stage) } {
-            let ready = std.sync.Channel.new<()>(1)
-            let signal = ready.sink()
-            defer signal.release()
-            let chooser = Chooser { ready, input: c.clone() }
-            let thread = match std.sys.Thread.spawn(move chooser, std.sys.Thread.Options {}, submit_choice) {
-                .Ok(started) => move started,
-                .Err(std.sys.Thread.SpawnError { arg, .. }) => {
-                    let Chooser { ready: unused, .. } = move arg
-                    unused.release()
-                    fail invalid()
-                },
-            }
-            let handoff = std.sync.Shared.new_mutex(Handoff {})
-            defer handoff.release_mutex()
-            let outcome = provide {
-                StopAfterChoice(launch.clone(), handoff.share()), HeldChoice(c.log.clone(), signal.share(), handoff.share()),
-            } {
-                try raktar_runtime.run(options(c.home), ActionCheck {})
-            }
-            let chosen = thread.join()
-            let evidence = handoff.with_mutex { state => state.observed }
-            let report = outcome?
-            assert report.cause == .StopRequest && !report.forced && !report.limits.end.is_expired()
-            let .Some(choice) = chosen else { fail invalid() }
-            let next = test_port()?
-            let child = launch_server(c.home, next, false)?
-            defer child.dispose()?
-            check_choice(choice, approval_snapshot(next, choice.token)?.projection)
-            stop_child(mut child, c.home)?
-            let .Some(early) = evidence else { fail invalid() }
-            std.sys.Stdio.eprintln("Before store release the peer saw ${early.selected} selected and ${early.cancelled} cancelled.")
-            assert early.checking && !early.late_check
-            assert early.selected == 1 && early.cancelled == 1 && early.replies == APPROVAL_COUNT
-            assert peer_results(c.log)?.replies == APPROVAL_COUNT
-        }
+        let (choice, evidence) = run_held(c, .None)?
+        let next = test_port()?
+        let child = launch_server(c.home, next, false)?
+        defer child.dispose()?
+        check_choice(choice, approval_snapshot(next, choice.token)?.projection)
+        stop_child(mut child, c.home)?
+        let .Some(early) = evidence else { fail invalid() }
+        std.sys.Stdio.eprintln("Before store release the peer saw ${early.selected} selected and ${early.cancelled} cancelled.")
+        assert early.checking && !early.late_check
+        assert early.selected == 1 && early.cancelled == 1 && early.replies == APPROVAL_COUNT
+        assert peer_results(c.log)?.replies == APPROVAL_COUNT
     }
 }

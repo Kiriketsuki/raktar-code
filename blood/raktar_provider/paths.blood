@@ -4,24 +4,27 @@ priv const PATH_LIMIT: u64 = raktar_provider_acp.MAX_TOOL_PATHS
 priv const MARK_LIMIT: u64 = 4_096
 
 priv struct Paths {
+    named: Vec<str> = [],
     changed: Vec<str> = [],
     checked: Vec<str> = [],
     count: u64 = 0,
     unknown: bool = false,
 }
 
+priv fn remember_path(mut names: Vec<str>, name: str) {
+    if names.len() < PATH_LIMIT && !names.contains(name) { names.push(name.clone()) }
+}
+
 priv fn paths_add(mut paths: Paths, name: str, changed: bool) {
     paths.count += 1
     if paths.count > PATH_LIMIT { paths.unknown = true }
+    remember_path(mut paths.named, name)
     if !known_path(name, std.os.target() is .Windows) {
         paths.unknown = true
         return
     }
-    if changed {
-        if paths.changed.len() < PATH_LIMIT && !paths.changed.contains(name) { paths.changed.push(name.clone()) }
-    } else if paths.checked.len() < PATH_LIMIT && !paths.checked.contains(name) {
-        paths.checked.push(name.clone())
-    }
+    if changed { remember_path(mut paths.changed, name) }
+    else { remember_path(mut paths.checked, name) }
 }
 
 priv fn Paths.inspect(mut paths: Paths, node: std.json.DocNode, top: bool) {

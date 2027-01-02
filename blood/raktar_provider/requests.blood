@@ -74,6 +74,8 @@ priv fn worker_permission<P: ?Discard + Ports>(mut worker: Worker, request: rakt
     let denied = ports.deny(worker_owner(worker), card)
     let decision = decide(facts, worker.record.folder, worker.permission, denied)
     if decision == .Ask {
+        // A person needs every name, including paths the app cannot open.
+        if card.kind == .FileChange { card.files = std.mem.take(mut facts.paths.named) }
         worker.card_item(request, worker.card_view(move card), now)
         return
     }

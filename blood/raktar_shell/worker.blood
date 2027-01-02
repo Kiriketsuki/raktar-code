@@ -106,7 +106,7 @@ priv fn run_worker(move queue: WorkQueue) -> bool
             if request is .Save(last) { closing = .Some(last) }
             break
         }
-        if queue.input.is_closed() && !(request is .Save) {
+        if queue.input.is_closed() && !(request is .Save(_) | .Select { .. }) {
             sender.release()
             continue
         }
@@ -160,13 +160,19 @@ pub fn ServerWorker.drain(mut worker: ServerWorker, current: EventKey -> bool, l
     worker.inbox.drain(current, limit)
 }
 
-pub fn ServerWorker.close(move worker: ServerWorker, bounds: Option<raktar_device.WindowPlacement> = .None)
-    fails { ShellError } {
+pub fn ServerWorker.close(move worker: ServerWorker, bounds: Option<raktar_device.WindowPlacement> = .None,
+    selection: Option<EventKey> = .None) fails { ShellError } {
     let ServerWorker { requests, inbox, thread } = move worker
     let submitted = true
     if bounds is .Some(last) { submitted = submit_work(requests, Work { request: .Save(last), reply: .None }) }
     requests.close()
     requests.release()
-    inbox.close()
+    // Every accepted request already owns one inbox slot. Retain the result through shutdown.
+    defer inbox.close()
     if !thread.join() || !submitted { fail .Transport }
+    if selection is .Some(pending) {
+        let replies = inbox.drain(|key| key == pending, REQUEST_LIMIT)
+        if replies.len() != 1 { fail .Transport }
+        if replies[0].value is .Err(reason) { fail reason }
+    }
 }

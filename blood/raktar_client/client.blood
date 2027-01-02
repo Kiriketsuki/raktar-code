@@ -166,10 +166,19 @@ pub fn join_environment(store: raktar_device.DeviceStore, input: Join, expected:
     needs { raktar_crypto.Crypto,
         std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup,
         std.sys.Fs, raktar_device.SecureBackend } fails { Refusal } {
+    let saved = join_with_revision(store, input, expected)?
+    move saved.entry
+}
+
+pub fn join_with_revision(store: raktar_device.DeviceStore, input: Join, expected: Option<str>)
+    -> SavedJoin
+    needs { raktar_crypto.Crypto,
+        std.sys.Net, raktar_transport.Tls, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup,
+        std.sys.Fs, raktar_device.SecureBackend } fails { Refusal } {
     let check = try { start_join(store, input)? } catch { reason => fail Refusal { reason } }
     let card = join_exchange(store, check.address, check.card, .Public)?
     let offer = try { redeem(store, check, card)? } catch { reason => fail Refusal { reason } }
     if expected is .Some(id) && offer.profile.environment_id != id { fail Refusal { reason: .Mismatch } }
     let payload = join_exchange(store, offer.address, offer.call, .Device)?
-    try { save_join(store, offer, payload, current_time().seconds)? } catch { reason => fail Refusal { reason } }
+    try { commit_join(store, offer, payload, current_time().seconds)? } catch { reason => fail Refusal { reason } }
 }

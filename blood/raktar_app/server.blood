@@ -33,8 +33,21 @@ priv fn stop_service(move service: Option<Hosted>) -> bool {
     let .Some(hosted) = move service else { return true }
     let Hosted { worker, log, control } = move hosted
     defer log.release()
+    let pending = if control.request is .Select { .. } { control.pending } else { .None }
+    let accepted = true
+    if control.selection is .Some(change) {
+        let request = selection_request(change)
+        if pending.is_some() {
+            // Confirmation from another visit can repeat the same selection.
+            accepted = control.request == request
+        } else {
+            let key = raktar_shell.EventKey { environment: 0, generation: 1, request: control.serial + 1 }
+            accepted = control.ready && control.network && (try worker.submit(key, request)).is_ok()
+            if accepted { pending = .Some(key) }
+        }
+    }
     // The reserved final slot follows any placement write already in flight.
-    (try worker.close(control.placement)).is_ok()
+    (try worker.close(control.placement, pending)).is_ok() && accepted
 }
 
 priv fn serve(mut task: Background, mut link: Link, pulse: Pulse, mut batch: Batch)
@@ -66,13 +79,17 @@ priv fn receive_commands(mut control: Control, pulse: Pulse) {
     control.visiting = visiting
 }
 
+priv fn selection_request(change: Selection) -> raktar_shell.ServerRequest {
+    if change.mode == .Network { .Select { mode: .Network, request: .LocalConfirmed } }
+    else { .Select { mode: .Loopback, request: .LocalConfirmed } }
+}
+
 priv fn next_request(mut control: Control, mut link: Link) -> raktar_shell.ServerRequest {
     if control.serial == 0 { return .Launch }
     if control.ready && control.network && control.selection is .Some(change) {
         control.selected = change.ticket
         control.selection = .None
-        return if change.mode == .Network { .Select { mode: .Network, request: .LocalConfirmed } }
-        else { .Select { mode: .Loopback, request: .LocalConfirmed } }
+        return selection_request(change)
     }
     if control.ready && link.refresh {
         link.refresh = false

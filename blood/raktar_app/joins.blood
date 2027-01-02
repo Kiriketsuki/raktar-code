@@ -12,7 +12,11 @@ priv struct JoinTask {
 
 // Only the background pool can see the saved entry. The window gets the result and public identity.
 priv enum Enrollment { Finished(Answer), Saved(raktar_device.EnvironmentEntry) }
-priv struct Joined { key: raktar_shell.EventKey, outcome: Enrollment }
+priv struct Joined {
+    key: raktar_shell.EventKey,
+    outcome: Enrollment,
+    revision: Option<raktar_device.EnvironmentRevision> = .None,
+}
 
 priv fn join_request(pool: Clients, work: Work) -> Option<Exchange> {
     if work.intent is .ReadEnvironmentCard(origin) { return .Some(.Card(origin.clone())) }
@@ -45,31 +49,41 @@ priv fn begin_join(mut pool: Clients, work: Work) -> Option<Answer>
 
 priv fn run_join(move task: JoinTask) -> Joined needs { WorkerHost, raktar_device.WorkerStorage } {
     provide { raktar_device.SecureBackend.Worker } {
+        let revision: Option<raktar_device.EnvironmentRevision> = .None
         let outcome: Enrollment = match task.exchange {
             .Card(origin) => match try raktar_client.read_environment_card(task.store, origin) {
                 .Ok(id) => .Finished(.Card(id.clone())),
                 .Err(error) => .Finished(refusal(error.reason, true)),
             },
-            .Join { request, expected } => match try raktar_client.join_environment(task.store, request, .Some(expected.clone())) {
-                .Ok(entry) => .Saved(move entry),
+            .Join { request, expected } => match try raktar_client.join_with_revision(task.store, request, .Some(expected.clone())) {
+                .Ok(saved) => {
+                    revision = .Some(saved.revision.clone())
+                    .Saved(move saved.entry)
+                },
                 .Err(error) => .Finished(refusal(error.reason, true)),
             },
         }
-        Joined { key: task.key, outcome }
+        Joined { key: task.key, outcome, revision }
     }
 }
 
 // A saved reply can wait behind a removal or a new join. Only the current entry can open a peer.
-priv fn apply_saved_join(mut pool: Clients, id: str) -> Option<bool>
+priv fn apply_saved_join(mut pool: Clients, entry: raktar_device.EnvironmentEntry,
+    revision: Option<raktar_device.EnvironmentRevision>) -> Option<bool>
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
+    let id = entry.environment_id
     for i in 0..pool.peers.len() {
         if pool.peers[i].link.id != id { continue }
         if pool.peers[i].change.is_some() || !pool.peers[i].queued_changes.is_empty() { return .None }
     }
-    let .Ok(saved) = try pool.store.load_environments() else { return .Some(false) }
-    if saved.status() is .Issue(_) { return .Some(false) }
-    for entry in saved.entries {
-        if entry.environment_id == id { return add_remote(mut pool, entry) }
+    if revision is .Some(version) && (try pool.store.same_environments(version)) is .Ok(true) {
+        return add_remote(mut pool, entry)
+    }
+    // Another write may have replaced this entry. Keep its reply until the current list is readable.
+    let .Ok(saved) = try pool.store.load_environments() else { return .None }
+    if saved.status() is .Issue(_) { return .None }
+    for current in saved.entries {
+        if current.environment_id == id { return add_remote(mut pool, current) }
     }
     // The save succeeded. A later Remove already retired this entry.
     .Some(true)
@@ -86,9 +100,12 @@ priv fn collect_joins(mut pool: Clients, mut batch: Batch)
     for item in move arrivals {
         let result: Answer = match item.outcome {
             .Finished(answer) => answer.clone(),
-            .Saved(entry) => match apply_saved_join(mut pool, entry.environment_id) {
+            .Saved(entry) => match apply_saved_join(mut pool, entry, item.revision) {
                 .Some(true) => .Done,
-                .Some(false) => .AccessError(.Save),
+                .Some(false) => {
+                    batch.errors.push("Could not open a saved environment.")
+                    .Done
+                },
                 .None => {
                     pool.arrivals.push(item.clone())
                     continue

@@ -19,6 +19,20 @@ pub struct EnvironmentStore {
 
 pub fn EnvironmentStore.status(store: EnvironmentStore) -> StoreStatus { store.load_status }
 
+pub struct EnvironmentRevision { priv digest: Option<str> }
+
+pub fn EnvironmentStore.saved_revision(store: EnvironmentStore) -> EnvironmentRevision {
+    EnvironmentRevision { digest: store.revision.clone() }
+}
+
+// Compare the protected record with the one just committed without a second keyring request.
+pub fn DeviceStore.same_environments(store: DeviceStore, revision: EnvironmentRevision) -> bool
+    needs { raktar_crypto.Crypto, std.sys.Fs } fails { DeviceError } {
+    let .Some(expected) = revision.digest else { return false }
+    let .Some(data) = read_record(store.directory, ENTRY_FILE)? else { return false }
+    raktar_crypto.sha256_hex(data.view_of()) == expected
+}
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct StoredEnvironments { entries: Vec<EnvironmentEntry> }

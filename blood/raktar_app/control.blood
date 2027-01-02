@@ -32,8 +32,10 @@ priv fn apply_server(mut app: Desktop, frame: ServerFrame) {
     }
     if frame.addresses is .Some(items) { app.access_data.exposure.addresses = items.clone() }
     if frame.selected is .Some((ticket, failure)) {
-        if failure is .Some(reason) { access_reply(mut app, ticket, .Failed(reason)) }
-        else { access_reply(mut app, ticket, .Done) }
+        if failure is .Some(reason) {
+            if app.draining { app.flushed = false }
+            access_reply(mut app, ticket, .Failed(reason))
+        } else { access_reply(mut app, ticket, .Done) }
     }
     app.progress = frame.progress
     match frame.notice {

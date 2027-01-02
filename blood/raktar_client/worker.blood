@@ -5,15 +5,16 @@ pub enum Management {
     Reload
     Retry
     SetEnabled(bool)
+    SetPinned(bool)
     Reorder(Vec<str>)
     RemoveRoute(str)
     Forget
 }
 
-// Only the worker knows whether removing a route also removed the saved entry.
+// The worker returns the committed fields even if a later read of the list fails.
 pub enum ManagementOutcome {
     Applied
-    RouteRemoved { name: str, pinned: bool }
+    Saved { name: str, pinned: bool }
     Forgotten
 }
 
@@ -37,21 +38,22 @@ priv fn manage_environment(mut client: Supervisor, change: Management) -> Manage
     needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
         raktar_transport.Tls, std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
     match change {
-        .Reload => client.reload()?,
-        .Retry => client.retry()?,
+        .Reload => {
+            client.reload()?
+            return .Applied
+        },
+        .Retry => {
+            client.retry()?
+            return .Applied
+        },
         .SetEnabled(enabled) => client.set_enabled(enabled)?,
+        .SetPinned(pinned) => client.set_pinned(pinned)?,
         .Reorder(order) => client.reorder(order)?,
-        .RemoveRoute(route) => {
-            client.remove_route(route, current_time())?
-            let .Some(entry) = client.entry else { return .Forgotten }
-            return .RouteRemoved { name: entry.display_name.clone(), pinned: entry.pinned }
-        },
-        .Forget => {
-            client.forget(current_time())?
-            return .Forgotten
-        },
+        .RemoveRoute(route) => client.remove_route(route, current_time())?,
+        .Forget => client.forget(current_time())?,
     }
-    .Applied
+    let .Some(entry) = client.entry else { return .Forgotten }
+    .Saved { name: entry.display_name.clone(), pinned: entry.pinned }
 }
 
 priv fn release_worker(move worker: Worker) {

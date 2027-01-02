@@ -84,18 +84,6 @@ pub struct Catalog {
     pub live: bool = false,
     pub projects: Vec<raktar_messages.ProjectRecord> = [],
     pub threads: Vec<CatalogThread> = [],
-    // A live thread page can cover a retirement older than the catalog snapshot.
-    pub opened: Option<CatalogThread> = .None,
-}
-
-pub fn Catalog.readable(catalog: Catalog, id: str) -> Option<view CatalogThread> from { catalog } {
-    for row in catalog.threads {
-        if row.record.thread_id != id { continue }
-        if !row.available() { return .None }
-        return .Some(row)
-    }
-    if catalog.opened is .Some(row) && row.record.thread_id == id && row.available() { return .Some(row) }
-    .None
 }
 
 pub fn Catalog.with_in_flight(catalog: Catalog, runs: Vec<raktar_messages.RunRecord>) -> Catalog {

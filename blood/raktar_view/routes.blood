@@ -89,7 +89,9 @@ pub fn thread_view(key: ThreadKey, catalogs: Vec<Catalog>, entries_ready: bool) 
     if !entries_ready { return .Waiting }
     for catalog in catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
-        if catalog.readable(key.thread_id).is_some() { return .Show }
+        for row in catalog.threads {
+            if row.record.thread_id == key.thread_id && row.available() { return .Show }
+        }
         if catalog.environment.connection is .Off { return .NoConnection }
         if catalog.live && catalog.environment.connection is .Connected { return .ReplaceHome }
         return .Waiting

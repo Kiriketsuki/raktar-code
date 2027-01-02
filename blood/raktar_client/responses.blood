@@ -37,12 +37,6 @@ priv fn successful(mut client: Supervisor, job: Job, payload: str, now: Time)
     }
 }
 
-priv fn blocked_attempt(job: Job, error: Refusal) -> bool {
-    // The HTTP worker can fail to start after preparation marks the request as sent.
-    if !job.sent || (error.status == 0 && (error.reason is .Network | .NoAnswer | .Timeout)) { return true }
-    error.tag is .Some(.Unauthenticated) | .Some(.ScopeDenied)
-}
-
 priv fn rejected(mut client: Supervisor, job: Job, error: Refusal, now: Time) needs { raktar_crypto.Crypto } {
     let reason = error.reason
     if reason == .Version {
@@ -81,8 +75,7 @@ priv fn rejected(mut client: Supervisor, job: Job, error: Refusal, now: Time) ne
                     queue_job(mut client, move next, now)
                 }
             } else {
-                if blocked_attempt(job, error) { blocked_call(mut client, job, error.clone()) }
-                else { finish(mut client, job, .Failed(error.clone())) }
+                finish(mut client, job, .Failed(error.clone()))
                 if error.tag is .Some(.Unauthenticated) || error.details.required_scope is .Some(.StateRead) {
                     failed_route(mut client, reason, now)
                 }

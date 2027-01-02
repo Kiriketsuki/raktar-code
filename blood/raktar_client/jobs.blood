@@ -89,12 +89,6 @@ priv fn finish(mut client: Supervisor, job: Job, move result: Outcome) {
     if job.work is .Call(ticket) { client.results.push(Completed { ticket, result }) }
 }
 
-// The new session can block a repeat without learning whether the server took the earlier command.
-priv fn blocked_call(mut client: Supervisor, job: Job, move error: Refusal, in_flight: bool = false) {
-    error.interrupted_create = job.request.name == CREATE_NAME && (in_flight || job.retries > 0)
-    finish(mut client, job, .Failed(move error))
-}
-
 priv fn timed_out(job: Job, now: u64) -> bool { job.until != 0 && job.until <= now }
 
 priv fn cancel_call(mut client: Supervisor, job: Job, send_again: bool, now: u64) {
@@ -105,9 +99,14 @@ priv fn cancel_call(mut client: Supervisor, job: Job, send_again: bool, now: u64
         let next = job.clone()
         if job.sent { next.retries += 1 }
         client.resend.push(move next)
-    } else if send_again && job.sent {
-        finish(mut client, job, .Failed(Refusal { reason: .Break }))
-    } else { blocked_call(mut client, job, .{ reason: .Cancelled }, job.sent) }
+    } else {
+        let broken = send_again && job.sent
+        // A queued retry resets sent. The earlier attempt can already have reached the server.
+        let interrupted_create = !send_again && job.request.name == CREATE_NAME && (job.sent || job.retries > 0)
+        finish(mut client, job, .Failed(Refusal {
+            reason: if broken { .Break } else { .Cancelled }, interrupted_create,
+        }))
+    }
 }
 
 priv fn cancel_jobs(mut client: Supervisor, send_again: bool, now: u64) {

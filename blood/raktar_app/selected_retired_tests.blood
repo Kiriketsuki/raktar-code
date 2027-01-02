@@ -151,6 +151,10 @@ test "a fresh capped snapshot and a later revival keep the selected retired page
         turn(mut desk)
         turn(mut desk)
         assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+        assert !desk.app.editor.book.texts.any({ row => row.key == thread_key("east") })
+        // Clearing stored composer text uses the same delay as writing it.
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
         assert desk.store.load_drafts("east").composer_text("t").is_none()
     }
 }

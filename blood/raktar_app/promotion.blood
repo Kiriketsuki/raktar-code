@@ -29,7 +29,6 @@ priv fn waiting_for_catalog(app: Desktop, key: raktar_view.ThreadKey) -> bool {
     if app.awaiting_catalog != .Some(key.clone()) { return false }
     for catalog in app.page.catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
-        if catalog.opened is .Some(row) && row.record.thread_id == key.thread_id { return false }
         return !catalog.threads.any({ row => row.record.thread_id == key.thread_id })
     }
     false

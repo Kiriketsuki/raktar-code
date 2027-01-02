@@ -106,10 +106,12 @@ priv fn operation_source(app: Desktop, src: raktar_ui_timeline.TimelineSource) -
 priv fn thread_folder(app: Desktop, key: raktar_view.ThreadKey) -> Option<str> {
     for catalog in app.page.catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
-        let .Some(thread) = catalog.readable(key.thread_id) else { continue }
-        for project in catalog.projects {
-            if project.project_id == thread.record.project_id && project.deleted_at.is_none() {
-                return .Some(project.workspace_root.clone())
+        for thread in catalog.threads {
+            if thread.record.thread_id != key.thread_id { continue }
+            for project in catalog.projects {
+                if project.project_id == thread.record.project_id && project.deleted_at.is_none() {
+                    return .Some(project.workspace_root.clone())
+                }
             }
         }
     }

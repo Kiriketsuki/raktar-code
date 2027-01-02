@@ -64,6 +64,8 @@ test "each request and card observation encodes before and after its answer path
         let failures: Vec<str> = []
         check_location_line(mut failures)?
         check_mixed_request(mut failures)?
+        check_ordered_request(mut failures)?
+        check_omitted_request(mut failures)?
         if !failures.is_empty() { std.r#test.fail_msg(std.text.join(failures, "\n")) }
     }
 }
@@ -145,6 +147,65 @@ priv fn check_mixed_request(mut failures: Vec<str>) needs { ProviderHost, std.r#
     assert worker.items[0].body.changed_files == ["before", "good", "after", "input"]
     let names: Vec<str> = ["before", "good", "meta", "old", "missing", "after", "input"]
     check_request_names(worker, "Mixed request", names, mut failures)?
+}
+
+// A checked name appears on the approval even though it occupies no place in the file list.
+priv fn request_after_checked(path: str, command: str) -> Worker needs { ProviderHost, std.r#test.Asserts }
+    fails { ProviderError, raktar_provider_acp.ProtocolError, raktar_messages.CodecError }
+{
+    let worker = active_prompt()?
+    worker.permission = .AcceptEdits
+    worker.lease = .Some(Lease { id: "id", secret: "sample" })
+    let first = r#"{"sessionUpdate":"tool_call","toolCallId":"f","kind":"edit","rawInput":{"relativePath":"first"}}"#
+    session_update(mut worker, first, 0)?
+    assert worker.items[0].body.changed_files.is_empty() && !worker.items[0].body.paths_unknown
+    let request = permission("""
+        {"toolCallId":"f","locations":[{"path":${std.json.encode(path)},"line":"1"},{"path":"open"}],
+         "content":[{"type":"diff","path":"last"},{"type":"diff","path":"open","newText":"x"}],
+         "rawInput":{"command":${std.json.encode(command)}}}
+        """)?
+    worker_permission(mut worker, request, at(1), TestPorts {})?
+    assert worker.items[0].item_type == .FileChange && worker.items[0].body.changed_files == ["open"]
+    assert worker.pending.len() == 1 && worker.outbound.is_empty()
+    let pending = worker.pending[0]
+    let item = worker.items[pending.item]
+    assert pending.card.unknown && item.body.paths_unknown
+    assert pending.card.files == item.body.changed_files
+    assert pending.card.command == command && item.body.text == .Some(command.clone())
+    assert item.body.separate_command == .Some(true)
+    let wire = raktar_messages.encode_record(.ActivityItem(item.clone()))?
+    assert raktar_messages.decode_record(wire)? == .ActivityItem(item.clone())
+    worker
+}
+
+priv fn check_ordered_request(mut failures: Vec<str>) needs { ProviderHost, std.r#test.Asserts }
+    fails { ProviderError, raktar_provider_acp.ProtocolError, raktar_messages.CodecError }
+{
+    let worker = request_after_checked("late", "first\nlate\nopen\nlast\nrun 𐐀  ")?
+    assert worker.pending[0].card.omitted_path_units == 0
+    check_request_names(worker, "Earlier checked name", ["first", "late", "open", "last"], mut failures)?
+}
+
+priv fn check_omitted_request(mut failures: Vec<str>) needs { ProviderHost, std.r#test.Asserts }
+    fails { ProviderError, raktar_provider_acp.ProtocolError, raktar_messages.CodecError }
+{
+    let head = std.text.repeat("h", 96_000)
+    let middle = std.text.repeat("𐐀", 25_000)
+    let tail = std.text.repeat("t", 4_000)
+    let command = std.text.repeat("q", DISPLAY_BYTES)
+    let worker = request_after_checked("sample-$head$middle$tail-sample", "first\n$command\nend  ")?
+    let pending = worker.pending[0]
+    let body = worker.items[pending.item].body
+    let shown = std.text.join(body.changed_files, "\n")
+    let kept = raktar_messages.utf16_length(shown)
+    let total = raktar_messages.utf16_length("first\n[hidden]-$head$middle$tail-[hidden]\nopen\nlast")
+    let omitted = pending.card.omitted_path_units
+    let count = if body.input.get_view("omitted_path_units") is .Some(n) { n.as_u64() ?? 0u64 } else { 0u64 }
+    let ordered = shown.starts_with("first\n[hidden]-$head") && shown.ends_with("$tail-[hidden]\nopen\nlast")
+    if !ordered || kept > NAME_HISTORY_UNITS || omitted == 0 || kept + omitted != total || count != omitted {
+        let size = "Expected $total path units. Kept $kept. Correct start and end $ordered."
+        failures.push("$size The card omitted $omitted units and the request reported $count.")
+    }
 }
 
 test "an idle disconnect publishes a safe worker error without failing the finished turn" {

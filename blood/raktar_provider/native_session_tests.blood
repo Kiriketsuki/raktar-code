@@ -1,0 +1,184 @@
+namespace raktar_provider
+
+priv fn session_call(frame: std.json.DocNode) -> str needs { std.r#test.Asserts } fails { NotFound } {
+    if frame.get("cwd").is_some() { return "launch" }
+    if frame.get("method").is_none() {
+        let request_id = case_text(frame, "id")?
+        return "reply $request_id"
+    }
+    let method = case_text(frame, "method")?
+    if method is "initialize" | "session/new" { return method }
+    let params = case_field(frame, "params")?
+    let id = case_text(params, "sessionId")?
+    if method == "session/load" { return "load $id" }
+    if method == "session/close" { return "close $id" }
+    if method == "session/prompt" {
+        let prompt = case_field(params, "prompt")?
+        let it = prompt.elems()
+        let block = it.next(prompt) ?? fail NotFound {}
+        assert case_text(block, "type")? == "text" && it.next(prompt).is_none()
+        let text = case_text(block, "text")?
+        return "prompt $id $text"
+    }
+    if method == "session/set_mode" {
+        let mode = case_text(params, "modeId")?
+        return "mode $id $mode"
+    }
+    if method == "session/set_config_option" {
+        let key = case_text(params, "configId")?
+        let value = case_text(params, "value")?
+        return "option $id $key $value"
+    }
+    method
+}
+
+priv fn session_trace(path: str) -> Vec<str> needs { std.sys.Fs, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, std.json.Bad, NotFound }
+{
+    let calls: Vec<str> = []
+    for line in std.sys.Fs.read_text(path)?.split("\n") {
+        if line.trim().is_empty() { continue }
+        let frame = std.json.Doc.parse(line)?
+        calls.push(session_call(frame.root())?)
+    }
+    calls
+}
+
+priv fn check_load_replies(worker: Worker) needs { std.r#test.Asserts } fails { NotFound } {
+    let .Some(reply) = worker.initialized else { fail NotFound {} }
+    assert reply.protocol_version == "1"
+    assert reply.agent_info is .Some(info) && info.name == "Archive" && info.version == "3.2"
+    assert reply.auth_methods.len() == 1 && reply.auth_methods[0].id == "local"
+    assert reply.auth_methods[0].name == "Local" && reply.auth_methods[0].description == .Some("Local account")
+    let caps = reply.capabilities
+    assert caps.load_session && !caps.session.load && caps.session.resume
+    assert caps.session.close && !caps.session.fork && caps.session.delete
+    assert caps.mcp.http && !caps.mcp.acp
+    let session = worker.session
+    assert session.id == "loaded" && worker.conversation.native_id == .Some("loaded")
+    let .Some(models) = session.models else { fail NotFound {} }
+    assert models.current_id == "deep" && models.available.len() == 2
+    assert models.available[0].id == "quick" && models.available[0].name == "Quick"
+    assert models.available[1].id == "deep" && models.available[1].name == "Deep"
+    assert models.available[1].description == .Some("Full analysis")
+    let .Some(modes) = session.modes else { fail NotFound {} }
+    assert modes.current_id == "review" && modes.available.len() == 2 && session.current_mode() == "review"
+    assert modes.available[0].id == "review" && modes.available[0].name == "Review"
+    assert modes.available[1].id == "plan" && modes.available[1].name == "Plan"
+    assert session.options.len() == 2
+    let option = session.options[0]
+    assert option.id == "depth" && option.category == .Some("thinking") && option.name == "Depth"
+    assert option.option_type == "select" && option.current_value == .Some("high")
+    assert option.choices.len() == 2
+    assert option.choices[0].id == "low" && option.choices[0].name == "Low"
+    assert option.choices[1].id == "high" && option.choices[1].name == "High"
+    let format = session.options[1]
+    assert format.id == "format" && format.name == "Format" && format.description == .Some("Reply format")
+    assert format.option_type == "select" && format.current_value == .Some("plain")
+    assert format.choices.len() == 2 && format.choices[0].id == "plain" && format.choices[1].id == "rich"
+}
+
+test "provider spec05_a23_b85 a new worker keeps the initialize and load replies together" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let log = dir.join("load")?
+        let script = """
+            {"calls":{
+              "initialize":{"result":{"protocolVersion":1,"agentInfo":{"name":"Archive","version":"3.2"},
+                "authMethods":[{"id":"local","name":"Local","description":"Local account"}],
+                "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"close":{},"delete":{}},
+                  "mcpCapabilities":{"http":true}}}},
+              "session/load":{"result":{"sessionId":"loaded",
+                "models":{"currentModelId":"deep","availableModels":[
+                  {"modelId":"quick","name":"Quick"},{"modelId":"deep","name":"Deep","description":"Full analysis"}]},
+                "modes":{"currentModeId":"review","availableModes":[
+                  {"id":"review","name":"Review"},{"id":"plan","name":"Plan"}]},
+                "configOptions":[
+                  {"id":"depth","category":"thinking","type":"select","name":"Depth","currentValue":"high",
+                   "options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]},
+                  {"id":"format","name":"Format","description":"Reply format","type":"select","currentValue":"plain",
+                   "options":[{"value":"plain","name":"Plain"},{"value":"rich","name":"Rich"}]}]}}},
+             "turns":[{"messages":[{"text":"Reply {session}"}]}]}
+            """
+        let provider = scripted_peer(script, dir.path(), log)?
+        let ports = TestPorts {}
+        let agent = Agent.new("loader", "thread", .Some("saved"))
+        defer agent.dispose(mut ports)?
+        let input = turn_input(dir.path(), 1)
+        input.model = "deep"
+        agent.start(provider, "thread", input, mut ports)?
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed) && agent.worker.record.status == .Ready
+        assert agent.worker.items.len() == 1 && agent.worker.items[0].body.text == .Some("Reply loaded")
+        assert agent.worker.conversation.id == input.conversation_id && replacement_count(agent.worker.observations) == 0
+        check_load_replies(agent.worker)?
+        agent.close(mut ports)?
+        assert session_trace(log)? == ["initialize", "load saved", "prompt loaded Hello", "close loaded"]
+    }
+}
+
+priv fn normal_work_script(config: bool, changed: bool) -> str {
+    let modes = if config {
+        """
+        "configOptions":[{"id":"style","type":"select","name":"Style","category":"mode","currentValue":"code",
+          "options":[{"value":"ask","name":"Ask"},{"value":"code","name":"Code"},{"value":"plan","name":"Plan"}]}]
+        """
+    } else {
+        """
+        "modes":{"currentModeId":"code","availableModes":[
+          {"id":"ask","name":"Ask"},{"id":"code","name":"Code"},{"id":"plan","name":"Plan"}]}
+        """
+    }
+    let update = if changed {
+        r#"{"update":{"sessionUpdate":"current_mode_update","currentModeId":"ask"}}"#
+    } else { "" }
+    """
+    {"calls":{"session/new":{"result":{"sessionId":"work",$modes}}},
+     "turns":[{},{"messages":[$update]},{}]}
+    """
+}
+
+priv fn check_normal_work(config: bool, changed: bool) needs { ProviderHost, std.r#test.Asserts }
+    fails { NotFound, std.sys.IoError, Malformed, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("mode")?
+    let provider = scripted_peer(normal_work_script(config, changed), dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("modes", "thread", .None)
+    defer agent.dispose(mut ports)?
+    for index in 1..4 {
+        let input = turn_input(dir.path(), index)
+        input.message.text = "turn-$index"
+        if index == 1 { input.work_style = .PlanOnly }
+        // Force setup after the peer changes mode so the setup cache cannot hide a second restoration.
+        if index == 3 && changed { input.model = "auto" }
+        agent.start(provider, "thread", input, mut ports)?
+        drive(mut agent, mut ports, { worker => worker.phase == .Prompt || !worker.busy() })?
+        assert agent.worker.phase == .Prompt
+        let mode = if index == 1 { "plan" } else if index == 3 && changed { "ask" } else { "code" }
+        assert agent.worker.session.current_mode() == mode
+        if index == 1 { assert agent.worker.session.previous == .Some("code") }
+        else { assert agent.worker.session.previous.is_none() }
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed)
+    }
+    agent.close(mut ports)?
+    let change = if config { "option work style" } else { "mode work" }
+    assert session_trace(log)? == [
+        "initialize", "session/new", "$change plan", "prompt work turn-1", "$change code",
+        "prompt work turn-2", "prompt work turn-3", "close work",
+    ]
+}
+
+@timeout(secs: 90)
+test "provider spec05_a37_b125 only the first Normal work turn after Plan only restores the saved mode" {
+    provide { ProviderHost } {
+        for config in [true, false] {
+            check_normal_work(config, false)?
+            check_normal_work(config, true)?
+        }
+    }
+}

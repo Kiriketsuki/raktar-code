@@ -1,0 +1,74 @@
+namespace raktar_provider
+
+// The desktop cuts at 100,000 UTF-16 units and keeps at most 4,000 at the end.
+// Keep more on each side so that both readers can apply the same cut after adding a command.
+priv const NAME_HISTORY_UNITS: u64 = 128_000
+priv const NAME_HEAD_UNITS: u64 = 100_001
+// Leave room for more names even when each retained unit takes three bytes.
+priv const NAME_TAIL_UNITS: u64 = 6_000
+priv const NAME_TAIL_BYTES: u64 = 24_000
+priv const TEXT_VARIANT: u32 = 0xfe0e
+priv const EMOJI_VARIANT: u32 = 0xfe0f
+priv const SKIN_TONE_START: u32 = 0x1f3fb
+priv const SKIN_TONE_END: u32 = 0x1f3ff
+
+priv fn approval_tail(text: str) -> str {
+    let at = tail_start(text, NAME_TAIL_UNITS)
+    // A joiner can depend on the emoji before a long run of selectors and skin tones.
+    let pos = at
+    while pos > 0 {
+        let prior = text.char_start_before(pos)
+        let c = std.text.scalar_at(text, prior)
+        if c != TEXT_VARIANT && c != EMOJI_VARIANT && (c < SKIN_TONE_START || c > SKIN_TONE_END) {
+            let result = text[prior..pos].clone()
+            result.push(text[at..])
+            return result
+        }
+        pos = prior
+    }
+    text[at..].clone()
+}
+
+priv fn append_name_tail(mut tail: str, name: str) {
+    if name.len() > NAME_TAIL_BYTES {
+        tail = approval_tail(name)
+        return
+    }
+    if !tail.is_empty() { tail.push("\n") }
+    tail.push(name)
+    if tail.len() > NAME_TAIL_BYTES { tail = approval_tail(tail) }
+}
+
+priv fn remember_approval_name(mut paths: Paths, move name: str) {
+    if name.is_empty() || paths.seen.contains(name) { return }
+    let previous = paths.name_units
+    let before = if previous == 0 { 0u64 } else { previous.saturating_add(1) }
+    paths.name_units = before.saturating_add(raktar_messages.utf16_length(name))
+    if paths.name_units <= NAME_HISTORY_UNITS {
+        let _ = paths.seen.insert(name.clone())
+        paths.named.push(move name)
+        return
+    }
+    // Freeze the index when the history fills. Later names still contribute to the count and the end.
+    if previous > NAME_HISTORY_UNITS {
+        append_name_tail(mut paths.named[1], name)
+        return
+    }
+    let tail = std.text.join(paths.named, "\n")
+    let head = prefix_units(tail, NAME_HEAD_UNITS)
+    if previous < NAME_HEAD_UNITS {
+        if previous > 0 { head.push("\n") }
+        head.push(prefix_units(name, NAME_HEAD_UNITS - before))
+    }
+    append_name_tail(mut tail, name)
+    paths.named = [move head, move tail]
+}
+
+priv fn approval_names(mut card: Card, mut paths: Paths) {
+    card.files = std.mem.take(mut paths.named)
+    if paths.name_units > NAME_HISTORY_UNITS {
+        // The readers insert a newline between the two retained parts.
+        let kept = raktar_messages.utf16_length(std.text.join(card.files, "\n"))
+        card.omitted_path_units = paths.name_units - kept
+    }
+}

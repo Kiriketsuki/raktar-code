@@ -183,13 +183,11 @@ priv fn window_title(app: Desktop) -> str {
     let .Some(key) = selected_thread(app) else { return APP_NAME }
     for catalog in app.page.catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
-        for row in catalog.threads {
-            if row.record.thread_id != key.thread_id || !row.available() { continue }
-            let project = for item in catalog.projects {
-                if item.project_id == row.record.project_id { break item.title.clone() }
-            } else { "" }
-            return raktar_shell.window_title(APP_NAME, .Some(project), .Some(row.record.title.clone()))
-        }
+        let .Some(row) = catalog.readable(key.thread_id) else { continue }
+        let project = for item in catalog.projects {
+            if item.project_id == row.record.project_id { break item.title.clone() }
+        } else { "" }
+        return raktar_shell.window_title(APP_NAME, .Some(project), .Some(row.record.title.clone()))
     }
     APP_NAME
 }
@@ -201,6 +199,7 @@ priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
     app.awaiting_catalog = .None
     app.echo = .None
     if selected_thread(app) is .Some(key) {
+        for catalog in mut app.page.catalogs { catalog.opened = .None }
         leave_approvals(mut app, key)
         app.timeline.leave()
         app.operations.leave(app.now)

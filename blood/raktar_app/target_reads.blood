@@ -23,7 +23,8 @@ priv fn target_reads(environment: str, reads: Vec<ProviderMark>, streams: raktar
                 continue
             }
             let accepted = raktar_client.accepted_messages(page.projection.items, page.projection.runs)
-            results.push(.{ key, state: .Present, accepted })
+            let row = raktar_view.CatalogThread { record: page.projection.thread.clone() }
+            results.push(.{ key, state: .Present, accepted, row: .Some(move row) })
         }
     }
     results

@@ -87,9 +87,10 @@ A pending send can expire during reconnection. Create thread has no separate tim
 After a local restart or route change, the client checks the environment identity and the new scopes.
 Pending commands resume only if these checks pass.
 A socket close cancels other commands and interrupts their HTTP waits. A late reply cannot complete a new ticket.
-When cancellation ends a Create after dispatch, the client sets `interrupted_create` on the `Cancelled` result.
-An earlier dispatch counts even if the next try still waits in the queue.
-The server may already hold the new thread.
+The client sets `interrupted_create` when cancellation leaves a dispatched Create without a reply.
+It sets the same flag if a later try cannot proceed because preparation, authorization or renewal fails.
+The client keeps the reason for the failure. The server may already hold the new thread.
+The flag stays clear for a failure before the first dispatch, a refused command or exhausted retries.
 
 ## Wire choices
 

@@ -88,7 +88,7 @@ priv fn replay_calls(mut client: Supervisor, jobs: [Job], now: Time) {
             continue
         }
         if !permitted(job.request, scopes) {
-            finish(mut client, job, .Failed(Refusal { reason: .MissingScope }))
+            blocked_call(mut client, job, .{ reason: .MissingScope })
             continue
         }
         let next = job.clone()
@@ -130,6 +130,7 @@ priv fn retry_authorized(mut client: Supervisor, job: Job, now: Time) -> bool ne
         return true
     }
     if (try request_renewal(mut client, now)) is .Err(reason) {
+        blocked_call(mut client, job, .{ reason })
         failed_route(mut client, reason, now)
         return true
     }
@@ -140,7 +141,7 @@ priv fn retry_authorized(mut client: Supervisor, job: Job, now: Time) -> bool ne
 priv fn renewal_failed(mut client: Supervisor, error: Refusal, now: Time) needs { raktar_crypto.Crypto } {
     let held = move client.waiting
     client.waiting = []
-    for job in held { finish(mut client, job, .Failed(error.clone())) }
+    for job in held { blocked_call(mut client, job, error.clone()) }
     let reason = error.reason
     if client.token is .Some(token) {
         if reason.temporary() || reason == .Storage {

@@ -27,7 +27,8 @@ priv layer HoldPreview: std.sys.Fs needs { std.sys.Fs, std.sys.Process, std.sys.
 priv layer HoldQuery: ReadCommand needs { std.sys.Fs, std.sys.Process } {
     fn prepare(move spec: raktar_host.SpawnSpec) -> raktar_host.SpawnSpec {
         assert spec.arguments.contains("rev-parse") && spec.arguments.contains("--show-toplevel")
-        let .Ok(selector) = try std.sys.Fs.read_text("query-selector") else {
+        let action: Option<str> = try std.sys.Fs.read_text("query-selector")
+        let .Some(selector) = action else {
             assert false
             return move spec
         }

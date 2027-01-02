@@ -16,7 +16,7 @@ priv struct QueuedChange {
 }
 
 priv fn local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Option<Answer>
-    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
+    needs { WorkerHost, raktar_device.WorkerStorage } {
     match work.intent {
         .Persist(change) => match try save_change(mut pool, work, change) {
             .Ok(result) => .Some(move result),

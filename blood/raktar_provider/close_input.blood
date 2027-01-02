@@ -95,12 +95,17 @@ priv fn read_input_batch<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mu
             if result is .Ok(.None) {
                 if i > 0 && !worker_draining(agent.worker) && !agent.closing.partial { return .Ready }
                 if i > 0 { return .Progress }
-                if agent.closing.partial { return .Partial }
+                if agent.closing.partial {
+                    if agent.closing.retry_until is .Some(until) && !until.is_expired() { return .Retry }
+                    return .Partial
+                }
                 return .Idle
             }
         }
         consume_fragment(mut agent, mut ports)?
         if !agent.worker.connected { return .Stopped }
+        // A writer can refill the pipe between polls. Only fresh bytes justify another poll before the batch expires.
+        if agent.closing.partial && worker_draining(agent.worker) { agent.closing.retry_until = .Some(limit) }
         if agent.closing.captured && agent.closing.first == agent.closing.bytes.len() {
             agent.closing.captured = false
             return .Ready

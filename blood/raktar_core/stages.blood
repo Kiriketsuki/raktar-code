@@ -62,16 +62,22 @@ pub fn turn_started(
     out
 }
 
+@derive(Copy, Eq)
+pub enum TurnEnd { Reported, ConnectionFailed }
+
 pub fn turn_ended(
     state: CoreState, run_id: str, turn: raktar_messages.TurnState, input: DecisionFacts,
+    cause: TurnEnd = .Reported,
 ) -> DecisionOutcome fails { DecisionError } {
     let slot = run_for(state, run_id)?
     let active = current_turn(slot)?
     if turn.attempt_id != active.attempt_id || turn.conversation_id != active.conversation_id ||
         turn.turn_id != active.turn_id || turn.status == .Running { fail stale() }
+    if cause == .ConnectionFailed && turn.status != .Failed { fail invalid_field("status") }
     let out = observing(state, input)?
     let status: raktar_messages.TurnStatus = if slot.stop is .Some(_) { .Interrupted } else { turn.status }
-    finish(mut out, slot, status, slot.stop, input)?
+    let request_end: RequestEnd = if status == .Failed && cause == .ConnectionFailed { .ConnectionFailed } else { .Closed }
+    finish(mut out, slot, status, slot.stop, input, request_end)?
     let id = slot.record.thread_id
     if status == .Completed && latest_work(state, slot.record) { holds(mut out, id, .ReleaseCallers, input)? }
     promote(mut out, id, input)?
@@ -127,12 +133,12 @@ priv fn fail_run(
 
 priv fn finish(
     mut out: DecisionOutcome, slot: RunSlot, status: raktar_messages.TurnStatus,
-    stop: Option<raktar_messages.StopNotice>, input: DecisionFacts,
+    stop: Option<raktar_messages.StopNotice>, input: DecisionFacts, request_end: RequestEnd = .Closed,
 ) -> () fails { DecisionError } {
     let attempt = current_attempt(slot)?
     let run = slot.record.clone()
     if in_flight(run.status) {
-        close_requests(mut out, run.thread_id, .Closed, input)?
+        close_requests(mut out, run.thread_id, request_end, input)?
         end_activity(mut out, run.run_id, status, input)?
     }
     if slot.turn is .Some(active) && active.status == .Running {

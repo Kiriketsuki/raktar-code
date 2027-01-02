@@ -37,6 +37,7 @@ pub struct Card {
     pub command: str = "",
     pub title: str = "",
     pub files: Vec<str> = [],
+    pub omitted_path_units: u64 = 0,
     pub checked: Vec<str> = [],
     pub unknown: bool = false,
 }
@@ -68,7 +69,7 @@ priv fn patch_text(previous: str, patch: std.FieldPatch<str>) -> str {
     }
 }
 
-priv fn tool_facts_apply(mut facts: ToolFacts, call: raktar_provider_acp.ToolCall) {
+priv fn tool_facts_apply(mut facts: ToolFacts, call: raktar_provider_acp.ToolCall, lease: Option<Lease> = .None) {
     facts.title = patch_text(facts.title, call.title)
     facts.kind = patch_text(facts.kind, call.kind)
     if call.invalid_kind { facts.kind = "" }
@@ -87,7 +88,7 @@ priv fn tool_facts_apply(mut facts: ToolFacts, call: raktar_provider_acp.ToolCal
             _ => facts.status,
         }
     }
-    paths_include(mut facts.paths, call)
+    paths_include(mut facts.paths, call, lease)
     let command = command_text(facts.input, facts.kind, facts.title, true)
     if !command.is_empty() { facts.command = move command }
 }

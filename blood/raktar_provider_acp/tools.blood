@@ -8,6 +8,12 @@ pub struct Location {
     pub meta: Option<str>,
 }
 
+// Count complete paths before each skipped name so a malformed entry keeps its place on the card.
+pub struct SkippedPath {
+    pub after: u64,
+    pub name: str,
+}
+
 pub enum ToolContent {
     Content { block: ContentBlock, meta: Option<str> },
     Diff { path: str, old_text: Option<str>, new_text: str, meta: Option<str> },
@@ -26,6 +32,7 @@ pub struct ToolCall {
     pub meta: Option<str>,
     pub locations: Option<Vec<Location>> = .None,
     pub content: Option<Vec<ToolContent>> = .None,
+    pub skipped_paths: Vec<SkippedPath> = [],
     pub invalid_kind: bool = false,
     pub path_count: u64 = 0,
     pub paths_unknown: bool = false,
@@ -88,7 +95,13 @@ priv fn read_entry(node: std.json.DocNode) -> ToolContent fails { ProtocolError 
     }
 }
 
-priv fn read_locations(node: std.json.DocNode, mut call: ToolCall) {
+priv fn keep_request_path(node: std.json.DocNode, mut call: ToolCall) {
+    let .Some(name) = text_field(node, "path") else { return }
+    if name.is_empty() { return }
+    call.skipped_paths.push(SkippedPath { after: call.path_count, name: move name })
+}
+
+priv fn read_locations(node: std.json.DocNode, mut call: ToolCall, request: bool) {
     let .Some(list) = field(node, "locations") else { return }
     if !list.is_array() {
         call.malformed = true
@@ -99,6 +112,7 @@ priv fn read_locations(node: std.json.DocNode, mut call: ToolCall) {
     while it.next(list) is .Some(item) {
         let .Ok(location) = try read_location(item) else {
             call.malformed = true
+            if request { keep_request_path(item, mut call) }
             continue
         }
         note_path(mut call, location.path)
@@ -107,7 +121,7 @@ priv fn read_locations(node: std.json.DocNode, mut call: ToolCall) {
     call.locations = .Some(move locations)
 }
 
-priv fn read_content(node: std.json.DocNode, mut call: ToolCall) {
+priv fn read_content(node: std.json.DocNode, mut call: ToolCall, request: bool) {
     let .Some(list) = field(node, "content") else { return }
     if !list.is_array() {
         call.malformed = true
@@ -118,6 +132,7 @@ priv fn read_content(node: std.json.DocNode, mut call: ToolCall) {
     while it.next(list) is .Some(item) {
         let .Ok(entry) = try read_entry(item) else {
             call.malformed = true
+            if request && text_field(item, "type") is .Some("diff") { keep_request_path(item, mut call) }
             continue
         }
         if entry is .Terminal { .. } | .Unknown { .. } { call.paths_unknown = true }
@@ -158,8 +173,8 @@ priv fn read_tool(node: std.json.DocNode, move id: str, request: bool) -> ToolCa
         invalid_kind,
         malformed,
     }
-    read_locations(node, mut call)
-    read_content(node, mut call)
+    read_locations(node, mut call, request)
+    read_content(node, mut call, request)
     read_input(node, mut call)
     call.paths_unknown = call.paths_unknown || call.malformed
     call

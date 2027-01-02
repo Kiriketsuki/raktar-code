@@ -154,6 +154,11 @@ priv fn spawn_bench_server(home: str, renames: u64, title_pad: str = "") -> Benc
     fails { raktar_runtime.Failure, raktar_engine.EngineError, raktar_wire.ErrorPayload, raktar_transport.ListenError } {
     let .Unavailable(early) = raktar_runtime.gate(.Starting) else { fail raktar_runtime.Failure.Listener }
     let (service, pass) = seed_or_stop(test_service(home)?, home, renames, title_pad)?
+    serve_seeded(move service, move pass, move early)?
+}
+
+priv fn serve_seeded(move service: Service, move pass: str, move early: raktar_runtime.EarlyResponse) -> BenchServer
+    needs { ServerHost, AddressLookup } fails { raktar_runtime.Failure, raktar_transport.ListenError } {
     let listener = try { raktar_transport.listen(.Two, "127.0.0.1", 0)? } catch { error => {
         let _ = stop_service(move service, raktar_host.Shutdown.start())
         fail error

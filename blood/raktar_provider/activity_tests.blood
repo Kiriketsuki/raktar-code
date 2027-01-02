@@ -2,10 +2,7 @@ namespace raktar_provider
 
 test "file activity includes prior edits and approval paths but excludes checked fields" {
     provide { ProviderHost } {
-        let worker = mock_worker()
-        worker.phase = .Prompt
-        worker.session.id = "s"
-        worker.permission = .Unrestricted
+        let worker = approval_worker(.Unrestricted)
         let first = permission(r#"{"toolCallId":"e","kind":"edit","locations":[{"path":"a"}],"rawInput":{"filePath":"b"}}"#)?
         worker_tool(mut worker, first.tool_call, at(0))
         let second = permission(r#"{"toolCallId":"e","rawInput":{"file_path":"c","filename":"extra"}}"#)?
@@ -14,7 +11,26 @@ test "file activity includes prior edits and approval paths but excludes checked
         worker_tool(mut worker, last.tool_call, at(2))
         assert worker.pending.is_empty() && worker.items.len() == 1
         assert worker.items[0].status == .Completed && worker.items[0].body.changed_files == ["a", "b", "c"]
+        check_move_approval()?
     }
+}
+
+priv fn check_move_approval() needs { ProviderHost, std.r#test.Asserts }
+    fails { raktar_provider_acp.ProtocolError, ProviderError, raktar_messages.CodecError }
+{
+    let worker = approval_worker(.AcceptEdits)
+    let input = r#"{"ops":[{"filePath":"nested"},{"oldPath":"~/old"}]}"#
+    let move_call = r#"{"sessionUpdate":"tool_call","toolCallId":"m","kind":"move","locations":[{"path":"before"}]"#
+    session_update(mut worker, "$move_call,\"rawInput\":$input}", 0)?
+    let tool = """
+        {"toolCallId":"m","locations":[{"path":"before"}],
+         "content":[{"type":"diff","path":"draft:part","newText":"new"}],"rawInput":{"file_path":"after"}}
+        """
+    worker_permission(mut worker, permission(tool)?, at(1), TestPorts {})?
+    verify_records(worker.observations)?
+    assert worker.observations.any({ event => event is .Activity(row) && row.item_type == .FileChange &&
+        row.body.changed_files == ["before", "after"] })
+    check_approval_paths(worker, ["before", "nested", "~/old", "draft:part", "after"], true)
 }
 
 priv fn plan_of(statuses: [str]) -> raktar_provider_acp.Plan {

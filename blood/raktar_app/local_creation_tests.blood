@@ -83,9 +83,18 @@ test "an interrupted creation from the old identity cannot enter a replacement l
     let next = restarted_catalog(app, true)?
     next.machine.environment_id = "next"
     let generation = app.connection
-    let batch = Batch { removed: ["local"], catalog: [next], results: [.{ key, result: .CreateInterrupted }] }
+    let replacement = Snapshot { machine: next.machine.clone() }
+    let batch = Batch { removed: ["local"], catalog: [replacement], results: [.{ key, result: .CreateInterrupted }] }
     apply_batch(mut app, move batch, generation)
     assert app.editor.book.drafts.is_empty() && app.editor.book.texts.is_empty()
+    assert app.settings.notices().is_empty() && selected_thread(app).is_none()
+    assert !complete(mut app, key, .CreateInterrupted)
+    // Home creates a blank draft once the replacement has a project with the same identifiers.
+    apply_batch(mut app, Batch { catalog: [next] }, generation)
+    assert app.editor.book.drafts.len() == 1 && app.editor.book.texts.is_empty()
+    let draft = app.editor.book.drafts[0]
+    assert draft.project.environment_id == "next" && draft.draft_id != "first"
+    assert draft.phase == .Saved && draft.text.is_empty() && app.editor.text().is_empty()
     assert app.settings.notices().is_empty() && selected_thread(app).is_none()
     assert !complete(mut app, key, .CreateInterrupted)
 }

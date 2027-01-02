@@ -27,7 +27,7 @@ priv fn check_ids(
     now: i64, mut log: Trace,
 ) needs { raktar_values.Storage } fails { EngineError } {
     let id = text_at_limit("command-$now", ID_LIMIT)
-    let invalid = [command("${id}x", body)]
+    let invalid: Vec<raktar_messages.Command> = [command("${id}x", body)]
     for bad in oversized {
         let index = invalid.len()
         invalid.push(command("bad-$now-$index", bad))

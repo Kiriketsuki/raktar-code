@@ -38,12 +38,8 @@ priv fn release_wait(move wait: WorkerWait, variables: std.sys.EnvMap) needs { W
 }
 
 priv fn pause_workers(mut service: Service) -> bool {
+    // A busy worker can have no approval card and still need its full close window.
     if service.agents.is_empty() { return false }
-    let pending = service.engine.has_pending_approvals()
-    for agent in service.agents {
-        if !agent.worker.pending.is_empty() { pending = true }
-    }
-    if !pending { return false }
     service.wait.held.with_mutex { slot =>
         if !slot.is_empty() { return false }
         let group = WaitingWorkers {
@@ -61,7 +57,8 @@ priv fn resume_workers(mut service: Service) {
     let WaitingWorkers { agents, keys, records } = move group
     records.release()
     close_keys(std.mem.replace(mut service.keys, move keys))
-    for agent in move agents { service.agents.push_linear(move agent) }
+    let added = std.mem.replace(mut service.agents, move agents)
+    for agent in move added { service.agents.push_linear(move agent) }
 }
 
 priv fn stop_waiting(network: Network) -> bool needs { Workers } {

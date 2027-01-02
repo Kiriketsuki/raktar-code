@@ -78,6 +78,7 @@ priv fn mixed_diff(mut socket: raktar_transport.WebSocketClient) -> raktar_messa
             assert item.status == .Waiting && item.body.request_kind == .Some(.FileChange)
             assert request.is_some() && item.body.request_id == request
             assert item.body.changed_files == ["a.txt"] && item.body.paths_unknown
+            assert item.body.reason.is_none()
             return item.clone()
         }
         if event is .RunStatusChanged(run) { assert run.completed_at.is_none() }
@@ -117,7 +118,7 @@ priv fn check_approval_reply(mut socket: raktar_transport.WebSocketClient, waiti
 }
 
 @timeout(secs: 120)
-test "server spec12_a1_b3 spec05_b191 a mixed diff sends the readable path and warning together" {
+test "server spec12_a1_b3_b4 spec05_b30_b191 a mixed diff sends the readable path and warning together" {
     provide { Integration } {
         let dir = std.test.TempDir.new()?
         defer dir.close()?

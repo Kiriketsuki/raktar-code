@@ -3,8 +3,17 @@ namespace raktar_server
 @derive(Copy, Eq)
 priv enum WaitEnd { Answer, Stop, Exit, Close }
 
+priv const FIRST_HOLD_SECONDS: i64 = 90
 priv const DAY_SECONDS: i64 = 86_400
 priv const YEAR_SECONDS: i64 = 365 * DAY_SECONDS
+priv const YEAR_MS: i64 = YEAR_SECONDS * 1_000
+
+// Keep the real sleeps for peer IO and process exit while both clock readings move forward.
+priv layer ApprovalClock(move offset: std.time.Duration): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now().saturating_add(offset.ns.to_u64()) }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sys.Clock.wall().ns + offset.ns } }
+    ..
+}
 
 priv fn wait_script(end: WaitEnd) -> str {
     // A separate reply releases the exit. The first request still has no answer.
@@ -74,24 +83,6 @@ priv fn check_open_wait(mut service: Service, request: raktar_messages.RequestRe
     assert wait_row(view_, request.request_id).status == .Waiting
 }
 
-priv fn advance_wait(mut service: Service, request: raktar_messages.RequestRecord, count: u64)
-    needs { Workers, std.sys.Env } fails { raktar_queries.QueryError, raktar_wire.ErrorPayload }
-{
-    assert request.status == .Pending && request.answer_state == .Live
-    assert request.decision.is_none() && request.resolved_at.is_none()
-    check_open_wait(mut service, request, count)?
-    let start = raktar_host.now_ns()
-    provide { std.sys.Clock.Test } {
-        std.sys.Clock.Test.reset()
-        std.sys.Clock.Test.advance(std.time.Duration { ns: start.to_i64() })
-        for elapsed in [90i64, DAY_SECONDS, YEAR_SECONDS] {
-            std.sys.Clock.Test.advance(std.time.seconds(elapsed))
-            poll_workers(mut service)
-            check_open_wait(mut service, request, count)?
-        }
-    }
-}
-
 priv fn end_wait(mut service: Service, owner: str, end: WaitEnd)
     needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload, raktar_provider.ProviderError }
 {
@@ -128,7 +119,7 @@ priv fn check_wait_end(view_: raktar_queries.ThreadSnapshot, id: str, end: WaitE
     let .Some(request) = view_.requests.find({ r => r.request_id == id }) else { fail invalid() }
     let item = wait_row(view_, id)
     let run = view_.runs[0]
-    assert request.resolved_at.is_some()
+    assert request.resolved_at is .Some(at) && at >= request.created_at + YEAR_MS
     if end == .Answer {
         assert request.status == .Resolved && request.decision == .Some(.Approve)
         assert item.status == .Completed && run.status == .Completed
@@ -173,7 +164,7 @@ priv fn check_wait_peer(log: str, end: WaitEnd) needs { std.sys.Fs }
     assert prompts == 1 && replies == 1
 }
 
-priv fn exercise_wait(end: WaitEnd) needs { ServerHost, AddressLookup, std.r#test.Asserts }
+priv fn exercise_wait(end: WaitEnd) needs { ServerHost, std.r#test.Asserts }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound, raktar_wire.ErrorPayload,
         raktar_runtime.Failure, raktar_engine.EngineError, raktar_queries.QueryError, raktar_provider.ProviderError }
 {
@@ -190,28 +181,40 @@ priv fn exercise_wait(end: WaitEnd) needs { ServerHost, AddressLookup, std.r#tes
     })?
     let count = if end == .Exit { 2u64 } else { 1u64 }
     let request = reach_wait(mut service, count)?
-    advance_wait(mut service, request, count)?
-    end_wait(mut service, owner, end)?
-    check_wait_end(ended_wait(mut service)?, request.request_id, end)?
+    assert request.status == .Pending && request.answer_state == .Live
+    assert request.decision.is_none() && request.resolved_at.is_none()
+    check_open_wait(mut service, request, count)?
+    let start = raktar_host.now_ns()
+    for elapsed in [FIRST_HOLD_SECONDS, DAY_SECONDS, YEAR_SECONDS] {
+        provide { ApprovalClock(std.time.seconds(elapsed)) } {
+            assert raktar_host.now_ns() >= start + std.time.seconds(elapsed).ns.to_u64()
+            poll_workers(mut service)
+            check_open_wait(mut service, request, count)?
+            if elapsed == YEAR_SECONDS {
+                end_wait(mut service, owner, end)?
+                check_wait_end(ended_wait(mut service)?, request.request_id, end)?
+            }
+        }
+    }
     check_wait_peer(log, end)?
 }
 
 @timeout(secs: 90)
 test "server spec12_a11_b22 an answer resolves the live request after a year on the test clock" {
-    provide { ServerHost, AddressLookup.Empty } { exercise_wait(.Answer)? }
+    provide { ServerHost } { exercise_wait(.Answer)? }
 }
 
 @timeout(secs: 90)
 test "server spec12_a11_b22 Stop cancels the unanswered request and interrupts its row" {
-    provide { ServerHost, AddressLookup.Empty } { exercise_wait(.Stop)? }
+    provide { ServerHost } { exercise_wait(.Stop)? }
 }
 
 @timeout(secs: 90)
 test "server spec12_a11_b22 a peer exit cancels the unanswered request and fails the run" {
-    provide { ServerHost, AddressLookup.Empty } { exercise_wait(.Exit)? }
+    provide { ServerHost } { exercise_wait(.Exit)? }
 }
 
 @timeout(secs: 90)
 test "server spec12_a11_b22 an orderly worker close cancels the unanswered request" {
-    provide { ServerHost, AddressLookup.Empty } { exercise_wait(.Close)? }
+    provide { ServerHost } { exercise_wait(.Close)? }
 }

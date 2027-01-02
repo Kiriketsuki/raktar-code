@@ -21,7 +21,8 @@ priv struct LargeApprovalSnapshot {
 priv fn command_script(bytes: u64) -> (str, str) needs { std.r#test.Asserts } {
     // The peer adds the JSON-RPC member and LF. The fixed session and ID need no expansion.
     let member = r#""jsonrpc":"2.0","#
-    let head = r#"{"id":"limit","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"cmd","kind":"execute","rawInput":{"command":""#
+    let call = r#"{"toolCallId":"cmd","kind":"execute","name":"shell","title":"Run the tests","rawInput":{"command":""#
+    let head = "{\"id\":\"limit\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":$call"
     let tail = "\"}},\"options\":$ALLOW_ONCE}}"
     let first = "echo "
     let last = " end"
@@ -107,7 +108,7 @@ priv fn full_command(view_: ApprovalProjection, expected: str) -> str fails { ra
 }
 
 @timeout(secs: 300)
-test "server spec12_a10_b19_b21 spec05_b112 spec02_b7_b184 the client recovers the entire command at 16 MiB" {
+test "server spec12_a10_b4_b19_b21 spec05_b30_b112_b202 spec02_b7_b184 the client recovers the entire command at 16 MiB" {
     provide { Integration } {
         let dir = std.test.TempDir.new()?
         defer dir.close()?
@@ -121,11 +122,15 @@ test "server spec12_a10_b19_b21 spec05_b112 spec02_b7_b184 the client recovers t
         let cursor = watch_approval(mut socket)?
         prompt(port, token)?
         wait_for_window(mut socket)?
+        let page = reply(get(port, "/v1/threads/thread/history", token)?)?
+        let history = std.json.decode<ThreadHistory>(page.payload)?
+        assert history.items.len() == 1
+        let row = history.items[0]
+        assert row.item_type == .Request && row.status == .Waiting && row.body.reason.is_none()
+        assert row.body.text is .Some(stored) && stored == detail
         let resume = "{\"thread_id\":\"thread\",\"cursor\":$cursor,\"wait_for_marker\":true}"
         let view_ = large_approval(mut socket, resume, cursor)?
         let id = full_command(view_, detail)?
-        let page = reply(get(port, "/v1/threads/thread/history", token)?)?
-        let history = std.json.decode<ThreadHistory>(page.payload)?
         assert history.items == view_.items
         approve_on_client(port, token, id)?
         stop_child(mut child, dir.path())?
@@ -146,16 +151,17 @@ priv fn supply_reason(mut service: Service, home: str, reason: str) -> str
         service.agents[0].poll(POLL_NS, mut service.keys)?
         assert service.agents[0].worker.busy()
     }
-    // Supply the reason at the server boundary. This does not specify an ACP field.
+    // Slice 1 has no separate ACP reason. Supply one on the newest row before the server reads it.
     let id = service.agents[0].worker.pending[0].record.turn_step_id.clone()
     assert service.agents[0].worker.items.len() == 1 && service.agents[0].worker.items[0].item_id == id
+    assert service.agents[0].worker.items[0].body.reason.is_none()
     service.agents[0].worker.items[0].body.reason = .Some(reason.clone())
     poll_workers(mut service)
     pass
 }
 
 @timeout(secs: 180)
-test "server spec12_a10_b21_b4 a client receives a 16 MiB reason supplied at the worker boundary" {
+test "server spec12_a10_b4_b21 spec02_b184_b191 a client receives a 16 MiB reason supplied on the newest row" {
     provide { ServerHost, std.sys.TlsRoots.Empty, http.LiteralLookup, AddressLookup.Empty } {
         let dir = std.test.TempDir.new()?
         defer dir.close()?

@@ -142,8 +142,10 @@ test "requests spec12_a1_b3_b4 the scene shows the detail and warning on the sam
     for unknown in [false, true] {
         app.src.timeline.items[1].body.paths_unknown = unknown
         refresh(mut scene, mut app)
-        assert shows(scene, second, "a.txt")
-        assert shows(scene, second, "The server could not read one or more paths of this change.") == unknown
+        let change = row(app, 1)
+        assert shows(scene, change, "File change") && shows(scene, change, "a.txt")
+        assert shows(scene, row(app), "Reason") && !shows(scene, change, "Reason")
+        assert shows(scene, change, "The server could not read one or more paths of this change.") == unknown
         assert !shows(scene, row(app), UNKNOWN_PATHS)
     }
     assert shows(scene, window().child("warning"), WARNING)

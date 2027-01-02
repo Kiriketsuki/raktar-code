@@ -184,6 +184,40 @@ test "the header toggles an empty panel and describes its state and default bind
     assert scene.rect_of(panel()) is .None && app.intents.is_empty()
 }
 
+priv fn check_toggle(scene: ui.Scene<Message>, palette: raktar_ui_base.Palette, open: bool) {
+    let id = toggle()
+    assert bounds(scene, id).right() <= bounds(scene, thread()).right()
+    assert shows(scene, id, "Work panel")
+    let .Some(node) = scene.a11y.node(id) else {
+        assert false
+        return
+    }
+    assert node.role is .Button && (node.flags & ui.SELECTABLE) != 0
+    assert ((node.flags & ui.SELECTED) != 0) == open
+    if open {
+        assert scene.a11y.speak(id) == "Work panel, button, selected"
+        assert live_style(scene, id).bg == .Some(raktar_ui_base.color(palette.selected))
+        assert bounds(scene, panel()).x >= bounds(scene, thread()).right()
+        assert shows(scene, panel(), "No open files")
+    } else {
+        assert scene.a11y.speak(id) == "Work panel, button"
+        assert live_style(scene, id).bg == .Some(raktar_ui_base.color(palette.raised))
+        assert scene.rect_of(panel()) is .None
+    }
+}
+
+test "the work panel button reports selection only while the panel is open" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 1300.0, 640.0)
+    defer scene.close()
+    let app = Sample {}
+    refresh(mut scene, mut app)
+    check_toggle(scene, app.palette, false)
+    deliver(mut scene, mut app, .Activate { id: toggle() })
+    check_toggle(scene, app.palette, true)
+    deliver(mut scene, mut app, .Activate { id: toggle() })
+    check_toggle(scene, app.palette, false)
+}
+
 test "the header stays disabled with no project" {
     let scene = ui.Scene.open<Message>(CAPACITY, 1100.0, 600.0)
     defer scene.close()

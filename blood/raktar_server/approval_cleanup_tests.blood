@@ -51,7 +51,7 @@ priv fn serve_held_answer(home: str) needs { ServerHost, AddressLookup, raktar_r
 
 priv fn held_answer_exit() needs { Integration }
     fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError,
-        raktar_crypto.StartupError, raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError,
+        raktar_crypto.StartupError, raktar_transport.ListenError, raktar_messages.CodecError,
         http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let dir = std.test.TempDir.new()?
     defer dir.close()?
@@ -62,16 +62,20 @@ priv fn held_answer_exit() needs { Integration }
     let (token, before) = open_pair(c)?
     let agent = active_peer(c, .Some(child.pid()))?
     start_slow_check(c, token)?
+    let live = if std.os.target() is .Windows { windows_peers(c)? } else { server_children(child.pid())? }
+    let probes = [pid for pid in live if pid != agent]
+    assert probes.len() == 1 && raktar_host.owner_alive(probes[0])?
     block_write(c, token, .Answer, before.projection)?
     assert child.read_control_within(START_NS)? is .Message(line) && line == ANSWER_HELD
     let start = raktar_host.now_ns()
     send_line(mut child, r#"{"kind":"stop_request"}"#)?
+    let checked = wait_for_exit(probes[0], raktar_host.Deadline.from_start(start, CHECK_EXIT_NS))?
     let status = child.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
     let elapsed = raktar_host.now_ns() - start
     let owner = std.sys.Fs.exists(std.path.join(c.home, "owner.json"))?
     std.sys.Stdio.eprintln("The blocked answer stopped after $elapsed ns. The owner record remains=$owner.")
     assert status is .Code(1) && saw_store_failure(mut child)?
-    assert elapsed < STOP_LIMIT_NS && !owner && !raktar_host.owner_alive(agent)?
+    assert checked && elapsed < STOP_LIMIT_NS && !owner && !raktar_host.owner_alive(agent)?
     let delay = owner_delay(c.home)?
     let peer = peer_results(c.log)?
     assert peer.checking && !peer.late_check
@@ -82,7 +86,7 @@ priv fn held_answer_exit() needs { Integration }
     check_locked_result(.Answer, before.projection, after.projection, peer)
     check_approval_replay(next, token, before.cursor, after.projection)?
     stop_child(mut restarted, c.home)?
-    stop_report("owner-answer", "elapsed_ns=$elapsed owner_ns=$delay exit=1 agent=gone")?
+    stop_report("owner-answer", "elapsed_ns=$elapsed owner_ns=$delay exit=1 check=gone agent=gone")?
 }
 
 @timeout(secs: 120)

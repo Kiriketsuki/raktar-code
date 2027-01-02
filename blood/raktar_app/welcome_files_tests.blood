@@ -1,0 +1,74 @@
+namespace raktar_app
+
+priv fn empty_workspace(store: raktar_device.DeviceStore, second: bool) -> Desktop needs { std.sys.Fs } {
+    let app = if second { fixture(false) } else { first_slice() }
+    restore(mut app, read_device(store))
+    reconcile(mut app)
+    app
+}
+
+test "starting without an agent on the first slice leaves an empty workspace at Welcome on restart" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-welcome-first")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let app = empty_workspace(store, false)
+        assert app.page.gate() == .Welcome
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        ui.dispatch_with(mut scene, mut app, .Landing(.WithoutAgent), draw, update)
+        let bridge = start_bridge(store)?
+        assert flush_device(move bridge, mut app)
+        let fresh = empty_workspace(.{ directory: home.path().clone() }, false)
+        assert fresh.page.gate() == .Welcome && !(store.load_welcome()?).welcome_completed
+        assert app.page.input.done
+    }
+}
+
+test "only the second slice honors a saved Welcome completion" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-welcome-saved")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        store.save_welcome(.{ welcome_completed: true })?
+        let first = empty_workspace(store, false)
+        let second = empty_workspace(store, true)
+        assert first.page.gate() == .Welcome && !first.page.input.done
+        assert second.page.gate() == .App && second.page.input.done
+        assert (store.load_welcome()?).welcome_completed
+    }
+}
+
+test "unreadable preferences offer Retry and read the repaired file before leaving recovery" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-preferences-retry")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let file = home.join("device-preferences.json")?
+        std.sys.write_text(file, "{")?
+        let app = empty_workspace(store, false)
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let retry = landing_root().child("main").child("recovery").child("retry")
+        assert app.page.gate() == .SettingsRecovery && has_label(scene, retry, "Retry")
+        click_action(mut scene, mut app, retry)
+        assert app.page.gate() == .SettingsRetry && has_label(scene, retry, "Retrying")
+        assert app.outgoing.len() == 1 && app.outgoing[0].intent is .ReloadSettings
+        std.sys.Fs.remove(file)?
+        store.restore_defaults()?
+        let pool = Clients { store, peers: Vec.new(), remotes: false }
+        defer close_pool(move pool)
+        let batch = Batch { ready: true }
+        let pulse = work_pulse(mut app)
+        let job = pulse.jobs[0].clone()
+        app.outgoing = []
+        assert local_job(mut pool, job, mut batch) is .Some(.Done)
+        batch.results.push(.{ key: job.key, result: .Done })
+        let generation = app.connection
+        apply_batch(mut app, move batch, generation)
+        paint(mut scene, mut app)
+        assert app.page.gate() == .Welcome && scene.control(retry).is_none()
+    }
+}

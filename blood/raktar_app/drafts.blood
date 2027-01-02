@@ -1,0 +1,88 @@
+namespace raktar_app
+
+priv struct DraftOwner { id: str, environment: str, revision: u64 = 0, created_at: i64 = 0 }
+
+priv fn draft_owner(item: raktar_device.SavedDraft) -> DraftOwner {
+    DraftOwner { id: item.draft_id.clone(), environment: item.environment_id.clone(),
+        revision: item.revision ?? 0, created_at: item.created_at }
+}
+
+// Older records have only the original timestamp. Break exact ties independently of load order.
+priv fn later(item: DraftOwner, old: DraftOwner) -> bool {
+    if item.revision != old.revision { return item.revision > old.revision }
+    if item.created_at != old.created_at { return item.created_at > old.created_at }
+    item.environment < old.environment
+}
+
+priv fn newest(owners: Vec<DraftOwner>, id: str) -> Option<DraftOwner> {
+    let best: Option<DraftOwner> = .None
+    for entry in owners {
+        if entry.id != id { continue }
+        if best is .Some(old) && !later(entry, old) { continue }
+        best = .Some(entry.clone())
+    }
+    best
+}
+
+priv fn editing_draft(app: Desktop, id: str) -> bool {
+    let key = EditKey.Draft(id.clone())
+    app.edits.any({ edit => edit.target == key }) ||
+        app.pending.any({ job => edit_key(job.intent) == .Some(key.clone()) })
+}
+
+priv fn remember_draft(mut pool: Clients, owner: DraftOwner) {
+    for entry in mut pool.owners {
+        if entry.id == owner.id && entry.environment == owner.environment {
+            if later(owner, entry) { entry = owner.clone() }
+            return
+        }
+    }
+    pool.owners.push(owner.clone())
+}
+
+priv fn open_book(mut pool: Clients, id: str) -> raktar_device.DraftBook
+    needs { raktar_ui_access.Crypto, std.sys.Fs } {
+    let book = pool.store.load_drafts(id)
+    let drafts: Vec<raktar_device.SavedDraft> = []
+    for item in book.drafts {
+        let owner = draft_owner(item)
+        let known = newest(pool.owners, item.draft_id)
+        remember_draft(mut pool, owner)
+        if known is .Some(old) && old.environment != id {
+            if !later(owner, old) {
+                if (try remove_copies(mut pool, item.draft_id, old.environment)).is_err() { pool.cleanup_failed = true }
+                continue
+            }
+            if (try remove_copies(mut pool, item.draft_id, id)).is_err() { pool.cleanup_failed = true }
+        }
+        drafts.push(item.clone())
+    }
+    raktar_device.DraftBook { drafts, unsent: move book.unsent, first_copies: move book.first_copies }
+}
+
+priv fn remove_copies(mut pool: Clients, id: str, keep: str)
+    needs { raktar_ui_access.Crypto, std.sys.Fs } fails { raktar_device.DeviceError } {
+    for entry in pool.owners {
+        if entry.id == id && entry.environment != keep { pool.store.remove_draft(entry.environment, id)? }
+    }
+    pool.owners = [entry.clone() for entry in pool.owners if entry.id != id || entry.environment == keep]
+}
+
+// Give a move a later revision without changing the creation time that determines sidebar order.
+priv fn save_draft(mut pool: Clients, item: raktar_view.Draft)
+    needs { raktar_ui_access.Crypto, std.sys.Fs } fails { raktar_device.DeviceError } {
+    let target = item.project.environment_id
+    let saved = device_draft(item)
+    let revision = if newest(pool.owners, item.draft_id) is .Some(old) { old.revision } else { 0u64 }
+    if revision.saturating_add(1) == revision { fail .InvalidRecord }
+    saved.revision = .Some(revision + 1)
+    pool.store.save_draft(saved)?
+    remember_draft(mut pool, draft_owner(saved))
+    remove_copies(mut pool, item.draft_id, target)?
+}
+
+priv fn delete_draft(mut pool: Clients, id: str, environment: str)
+    needs { raktar_ui_access.Crypto, std.sys.Fs } fails { raktar_device.DeviceError } {
+    if !environment.is_empty() { remember_draft(mut pool, .{ id: id.clone(), environment: environment.clone() }) }
+    remove_copies(mut pool, id, "")?
+}

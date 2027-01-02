@@ -10,6 +10,7 @@ priv struct WireProjection {
     runs: Vec<raktar_messages.RunRecord> = []
     requests: Vec<raktar_messages.RequestRecord> = []
     attempts: Vec<raktar_messages.AttemptRecord> = []
+    pending_stop: Option<PendingStop> = .None
 }
 
 @derive(std.Json)
@@ -114,8 +115,10 @@ priv fn snapshot_view(move data: WireThread<WireProjection>) -> ThreadPage fails
     validate_older(older_page_token, has_older_items)?
     for run in raw.runs { if run.thread_id != id { fail .Mismatch } }
     for request in raw.requests { if request.thread_id != id { fail .Mismatch } }
+    if raw.pending_stop is .Some(stop) && !running_target(raw.runs, stop.run_id) { fail .Mismatch }
     let projection = Projection {
         thread: raw.thread, items, plans: raw.plans, runs: raw.runs, requests: raw.requests, attempts: raw.attempts,
+        pending_stop: raw.pending_stop,
     }
     snapshot_limits(projection, range.len())?
     ThreadPage {

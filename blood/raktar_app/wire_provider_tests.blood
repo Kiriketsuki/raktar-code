@@ -1,0 +1,94 @@
+namespace raktar_app
+
+priv fn provider_field(mut scene: ui.Scene<Message>, mut desk: TestDesk, field: str, text: str)
+    needs { raktar_ui_access.Crypto } {
+    let id = provider_row(field).child("field")
+    input(mut scene, mut desk.app, .Focus { id })
+    assert scene.focused() == id
+    input(mut scene, mut desk.app, .Key { key: .Char { ch: 'a' }, mods: .{ cmd: true } })
+    input(mut scene, mut desk.app, .Commit { text: text.clone() })
+    input(mut scene, mut desk.app, .Key { key: .Enter })
+}
+
+priv fn wait_for_count(mut desk: TestDesk, mut scene: ui.Scene<Message>)
+    needs { FixtureHost } fails { raktar_client.Failure } {
+    dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+    reconcile(mut desk.app)
+    paint(mut scene, mut desk.app)
+    provider_field(mut scene, mut desk, "display-name", "Desk")
+    provider_field(mut scene, mut desk, "executable", "new-agent")
+    assert desk.app.outgoing.len() == 1
+    turn(mut desk)
+    let now = desk_time(desk)
+    assert desk.peer.read_save(now)? != "new-agent"
+    desk.peer.queue_thread(now)?
+    turn(mut desk)
+    paint(mut scene, mut desk.app)
+    assert desk.app.servers[0].run_count == .Checking
+    assert scene.a11y.speak(provider_row("enabled").child("action")).contains("dimmed")
+    desk.peer.saved(now)?
+    turn(mut desk)
+    assert desk.app.outgoing.is_empty() && desk.app.settings.notices().is_empty()
+}
+
+priv fn deliver_count(mut desk: TestDesk, closed: bool) needs { FixtureHost }
+    fails { raktar_client.Failure, std.json.Bad } {
+    turn(mut desk)
+    assert desk.link.queued_threads == ["t"] && desk.app.settings.modal.open != closed
+    let now = desk_time(desk)
+    let page = wire_page("")?
+    page.projection.thread.status = .Queued
+    desk.peer.thread(page, now)?
+    turn(mut desk)
+    assert desk.app.servers[0].run_count == .Ready && desk.app.outgoing.len() == 1
+    turn(mut desk)
+    assert desk.peer.read_save(now)? == "new-agent"
+    desk.peer.saved(now)?
+    turn(mut desk)
+    turn(mut desk)
+    assert desk.link.waiting.is_empty() && desk.app.outgoing.is_empty()
+    assert desk.app.settings.modal.open != closed && desk.app.settings.notices().is_empty()
+    if closed { assert desk.link.queued_threads.is_empty() }
+}
+
+test "a real catalog count resumes the queued provider command once with the page open or closed" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-count-save")?
+        defer home.close_quiet()
+        for closed in [false, true] {
+            let desk = wire_catalog(.{ directory: home.path().clone() })?
+            let scene = test_scene(1440.0, 950.0)
+            defer scene.close()
+            wait_for_count(mut desk, mut scene)?
+            if closed { input(mut scene, mut desk.app, .Key { key: .Escape }) }
+            deliver_count(mut desk, closed)?
+        }
+    }
+}
+
+test "closing during a new run count keeps the first unsubmitted provider edit until the count returns" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-count-close")?
+        defer home.close_quiet()
+        let desk = wire_catalog(.{ directory: home.path().clone() })?
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+        reconcile(mut desk.app)
+        paint(mut scene, mut desk.app)
+        assert desk.app.servers[0].run_count == .Ready
+        let id = provider_row("executable").child("field")
+        input(mut scene, mut desk.app, .Focus { id })
+        input(mut scene, mut desk.app, .Key { key: .Char { ch: 'a' }, mods: .{ cmd: true } })
+        input(mut scene, mut desk.app, .Commit { text: "new-agent" })
+        assert scene.focused() == id && desk.app.pending.is_empty() && desk.app.outgoing.is_empty()
+        let now = desk_time(desk)
+        desk.peer.queue_thread(now)?
+        turn(mut desk)
+        paint(mut scene, mut desk.app)
+        assert desk.app.servers[0].run_count == .Checking
+        input(mut scene, mut desk.app, .Key { key: .Escape })
+        assert !desk.app.settings.modal.open && desk.app.outgoing.is_empty() && desk.link.waiting.is_empty()
+        deliver_count(mut desk, true)?
+    }
+}

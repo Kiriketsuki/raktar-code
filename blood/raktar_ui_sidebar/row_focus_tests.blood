@@ -1,0 +1,20 @@
+namespace raktar_ui_sidebar
+
+test "Tab moves row focus between the draft and the conversation and releases it outside the list" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, 1100.0, 780.0)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.drafts = [draft("writing", "In progress")]
+    refresh(mut scene, mut app)
+    send(mut scene, mut app, .Focus { id: header() })
+    assert !app.side.row_focused(root())
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == draft_item("writing").child("open") && app.side.row_focused(root())
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == discard_button(draft_item("writing")) && app.side.row_focused(root())
+    press(mut scene, mut app, .Tab)
+    assert scene.focused() == thread_button(key_at()) && app.side.row_focused(root())
+    send(mut scene, mut app, .Focus { id: settings() })
+    assert scene.focused() == settings() && !app.side.row_focused(root())
+}

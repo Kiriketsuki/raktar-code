@@ -45,7 +45,7 @@ priv fn search_control(s: Settings, item: raktar_view.SettingEntry) -> Option<st
     let server = s.servers[index_of(s, id)?]
     let agent = server.agent
     if !connected(server) || agent.provider_id.is_empty() { return .None }
-    let editable = raktar_view.provider_controls(server.catalog, agent.provider_id, agent.checking).edit
+    let editable = can_save_provider(server)
     if editable && key != "check" { return .Some(key) }
     if (key == "enabled" || key == "check") && can_check(s, server) { return .Some("check") }
     .None

@@ -1,0 +1,188 @@
+namespace raktar_app
+
+priv fn can_append(app: Desktop) -> bool {
+    app.active && !app.composing && !app.editor.area.composing() && !app.editor.area.read_only &&
+        !app.panel_overlay && app.operations.edit.is_none() && focus_owner(app) == .None &&
+        current_screen(app) is .Thread | .Draft && !app.editor.face.no_connection && !app.editor.face.deleted
+}
+
+priv fn paste_requested(app: Desktop, input: ui.Input, repeat: bool) -> bool {
+    if repeat || !app.active || app.composing || app.settings.recording() { return false }
+    input is .Key { key, mods } && ui.edit_key(key, mods) is .Paste &&
+        (app.field is .Some(.SingleLine) || can_append(app))
+}
+
+priv fn append_unfocused(mut scene: ui.Scene<Message>, mut app: Desktop, text: str, mods: ui.Mods,
+    paste: bool) -> bool {
+    let source = composer_source(app)
+    let effects = app.editor.unfocused(source, text, mods, paste)
+    if effects.is_empty() { return false }
+    compose(mut app, move effects)
+    reconcile(mut app)
+    scene.invalidate()
+    true
+}
+
+// Window.event_input maps text to character keys. The multiline editor expects text events.
+priv fn type_character(mut scene: ui.Scene<Message>, mut app: Desktop, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> bool {
+    if !app.active || app.composing || app.editor.area.composing() || mods.cmd || mods.ctrl || mods.opt { return false }
+    let free = can_append(app)
+    if !free && focus_owner(app) != .Composer { return false }
+    if !(key is .Char { .. } | .Space) { return false }
+    if app.side.shortcut(app.width, key, mods) is .Some(event) {
+        if !repeat { ui.dispatch_with(mut scene, mut app, .Sidebar(event.clone()), draw, update) }
+        return true
+    }
+    if current_screen(app) is .Thread && app.files.has_shortcut(key, mods) { return false }
+    let text = match key {
+        .Char { ch } => std.text.from_scalar(ch),
+        .Space if free => " ",
+        _ => return false,
+    }
+    if free { return append_unfocused(mut scene, mut app, text, mods, false) }
+    scene.input_with(mut app, .Commit { text }, draw, update)
+    true
+}
+
+priv fn paste_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.Input, mods: ui.Mods,
+    native_paste: Option<str>) {
+    if app.field is .Some(.SingleLine) {
+        // The field handles selection and undo. A failed host read supplies empty text.
+        if native_paste is .Some(text) {
+            let previous = std.mem.replace(mut scene.clipboard, text.clone())
+            scene.input_with(mut app, input, draw, update)
+            scene.clipboard = move previous
+        } else { scene.input_with(mut app, input, draw, update) }
+        return
+    }
+    let text = native_paste.clone() ?? scene.clipboard.clone()
+    let _ = append_unfocused(mut scene, mut app, text, mods, true)
+}
+
+priv fn timeline_press(mut scene: ui.Scene<Message>, mut app: Desktop) {
+    let timeline = if current_screen(app) is .Draft { draft_history(app) } else { timeline_root() }
+    if scene.focused() != timeline_history(timeline) { return }
+    // Record the focus transfer before clearing the wheel handler. Otherwise a lost control triggers recovery.
+    let side = app.side.sync_scroll(mut scene, side_root())
+    let panel = current_screen(app) is .Thread && app.files.sync_layout(mut scene, panel_root())
+    if side || panel { scene.invalidate() }
+    scene.input_with(mut app, .Focus { id: ui.Id.none() }, draw, update)
+}
+
+priv fn route_input(mut scene: ui.Scene<Message>, mut app: Desktop, input: ui.Input, repeat: bool,
+    native_paste: Option<str> = .None) {
+    match input {
+        .Move { x, y } | .Down { x, y } | .Up { x, y } => app.pointer = .Some((x, y)),
+        .Cancel => app.pointer = .None,
+        .Preedit { text, .. } => app.composing = !text.is_empty(),
+        .Commit { .. } => app.composing = false,
+        .Tick { now_ns } => app.ticks = now_ns,
+        _ => (),
+    }
+    app.page.project.composing = app.composing
+    if !repeat && !app.composing && app.settings.slot().is_some() && !app.settings.confirming() &&
+        input is .Key { key: .Escape, mods } && (mods == ui.Mods {}) {
+        if app.access.menu_escape() is .Some(escape) {
+            ui.dispatch_with(mut scene, mut app, .Access(move escape), draw, update)
+            return
+        }
+    }
+    if !app.access.modal() && app.settings.intercept(scene, settings_root(), input, repeat) is .Some(event) {
+        ui.dispatch_with(mut scene, mut app, .Settings(move event), draw, update)
+        return
+    }
+    if input is .Key { key, mods } {
+        if intercept_key(mut scene, mut app, key, mods, repeat) { return }
+        if paste_requested(app, input, repeat) {
+            paste_input(mut scene, mut app, input, mods, native_paste)
+            return
+        }
+        if type_character(mut scene, mut app, key, mods, repeat) { return }
+    }
+    if input is .Commit { text, .. } {
+        if can_append(app) && append_unfocused(mut scene, mut app, text, ui.Mods {}, false) { return }
+    }
+    scene.input_with(mut app, input, draw, update)
+    if input is .Down { .. } { timeline_press(mut scene, mut app) }
+    if input is .Preedit { .. } | .Commit { .. } {
+        reconcile(mut app)
+        scene.invalidate()
+    }
+}
+
+priv fn intercept_key(mut scene: ui.Scene<Message>, mut app: Desktop, key: ui.KeyIn, mods: ui.Mods,
+    repeat: bool) -> bool {
+    let context = shortcuts(app)
+    if context.composing && key == .Escape {
+        scene.input_with(mut app, .Preedit { text: "" }, draw, update)
+        app.composing = false
+        return true
+    }
+    // ui.Input.Key does not carry the repeat bit from the host event.
+    if repeat && key == .Enter { return true }
+    if (context.composing || repeat) && (key == .Escape || mods.cmd || mods.ctrl) { return true }
+    if context.settings || context.popup || context.composing { return false }
+    if repeat && current_screen(app) is .Thread && app.files.has_shortcut(key, mods) { return true }
+    if !repeat { app.held_since = app.ticks }
+    if app.side.frame.overlay_open || app.panel_overlay { return false }
+    if key == .Escape && (mods == ui.Mods {}) && app.focus == editor_id(app) && app.operations.edit.is_some() {
+        let cancel = for item in app.operations.rows {
+            if item.row.editing { break item.event(.Cancel) }
+        } else { return true }
+        ui.dispatch_with(mut scene, mut app, .Operations(move cancel), draw, update)
+        return true
+    }
+    if scroll_key(scene, mut app, key, mods) {
+        scene.invalidate()
+        return true
+    }
+    if repeat || !app.operations.can_stop() || !(current_screen(app) is .Thread) { return false }
+    for binding in bindings(app).stop {
+        let .Some(chord) = raktar_ui_base.native_shortcut(binding, context.platform) else { continue }
+        if key != chord.key || mods != chord.mods { continue }
+        if key == .Escape && escape(app, repeat) != .Stop { return false }
+        let event = app.operations.stop_shortcut()
+        ui.dispatch_with(mut scene, mut app, .Operations(event), draw, update)
+        return true
+    }
+    false
+}
+
+priv fn escape(app: Desktop, repeat: bool) -> raktar_view.EscapeAction {
+    let context = shortcuts(app)
+    let focus: raktar_view.FocusTarget = if app.panel_focus { .WorkPanel }
+    else if app.focus == editor_id(app) { .Composer } else if app.field.is_some() { .Editable } else { .Other }
+    raktar_view.escape_action(.{
+        composing: context.composing, repeat, popup: context.popup, settings: context.settings,
+        sidebar_overlay: app.side.frame.overlay_open, work_overlay: app.panel_overlay, focus,
+        composer_empty: context.empty_composer, can_stop: app.operations.can_stop(),
+    })
+}
+
+priv fn scroll_key(scene: ui.Scene<Message>, mut app: Desktop, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if app.focus != editor_id(app) || app.operations.edit.is_some() { return false }
+    let step: raktar_view.ScrollKey = match key {
+        .PageUp => .PageUp, .PageDown => .PageDown, .Home => .Home, .End => .End, _ => return false,
+    }
+    let scroll = editor_root(app).child("body").child("form").child("text").child("scroll")
+    let area = raktar_ui_base.measure_scroll(scene, scroll)
+    let keys = raktar_view.TimelineKeys {
+        composer_focused: true, empty: app.editor.text().is_empty(), modified: mods != ui.Mods {},
+        can_scroll_up: area.offset > 0.0, can_scroll_down: area.offset < area.maximum(),
+        held_ms: app.ticks.saturating_sub(app.held_since) / NS_PER_MS,
+    }
+    if raktar_view.timeline_scroll(step, keys, app.timeline.history) is .Ignore { return false }
+    let intent = match current_screen(app) {
+        .Thread => {
+            let .Some(thread) = app.thread else { return false }
+            app.timeline.composer_key(thread, step, keys)
+        },
+        .Draft => {
+            let .Some(draft) = draft_source(app) else { return false }
+            app.timeline.composer_key(draft, step, keys)
+        },
+        _ => return false,
+    }
+    if intent is .Some(action) { dispatch(mut app, action) }
+    true
+}

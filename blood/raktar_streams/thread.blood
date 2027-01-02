@@ -1,6 +1,12 @@
 namespace raktar_streams
 
 @derive(std.Json)
+priv struct PendingStop {
+    run_id: str,
+    requested_at: i64,
+}
+
+@derive(std.Json)
 priv struct Projection {
     thread: raktar_messages.ThreadRecord,
     runs: Vec<raktar_messages.RunRecord>,
@@ -8,6 +14,8 @@ priv struct Projection {
     requests: Vec<raktar_messages.RequestRecord>,
     plans: Vec<raktar_messages.ActivityItemRecord>,
     items: Vec<raktar_messages.ActivityItemRecord>,
+    @std.Json(omit_empty)
+    pending_stop: Option<PendingStop> = .None,
 }
 
 @derive(std.Json)
@@ -43,19 +51,41 @@ priv fn seed_text(mut sub: Subscription, items: Vec<raktar_messages.ActivityItem
     }
 }
 
-priv fn thread_payload(mut sub: Subscription, view: raktar_queries.Projections)
-    -> str fails { raktar_wire.ErrorPayload } {
+// The projection omits stop notices. Use the same committed cut as the snapshot.
+priv fn pending_stop<S: ?Discard + StateSource>(mut source: S, runs: Vec<raktar_messages.RunRecord>,
+    id: str, head: u64) -> Option<PendingStop> fails { raktar_wire.ErrorPayload } {
+    let target = for run in runs {
+        if run.thread_id == id && run.status == .Running && run.completed_at.is_none() { break run.run_id.clone() }
+    } else { return .None }
+    let batch = try {
+        source.events(.{ thread_id: .Some(id.clone()), event_type: .Some("stop_requested"), end_seq: .Some(head.to_i64()) })?
+    } catch { error => fail query_error(error) }
+    let i = batch.events.len()
+    while i > 0 {
+        i -= 1
+        let event = batch.events[i]
+        if event.stream != id || event.event_sequence > head { continue }
+        if event.payload is .StopRequested(stop) && stop.thread_id == id && stop.run_id == .Some(target.clone()) {
+            return .Some(PendingStop { run_id: target, requested_at: event.occurred_at })
+        }
+    }
+    .None
+}
+
+priv fn thread_payload<S: ?Discard + StateSource>(mut sub: Subscription, view: raktar_queries.Projections,
+    mut source: S) -> str fails { raktar_wire.ErrorPayload } {
     let .Some(id) = sub.input.thread_id else { fail invalid() }
     let snapshot = try { raktar_queries.read_thread_snapshot(view, id)? } catch {
         error => fail query_error(error),
     }
+    let pending_stop = pending_stop(mut source, snapshot.runs, id, sub.cursor)?
     if sub.input.stream_text {
         seed_text(mut sub, snapshot.plans)
         seed_text(mut sub, snapshot.items)
     }
     let projection = Projection {
         thread: snapshot.thread, runs: snapshot.runs, attempts: snapshot.attempts,
-        requests: snapshot.requests, plans: snapshot.plans, items: snapshot.items,
+        requests: snapshot.requests, plans: snapshot.plans, items: snapshot.items, pending_stop,
     }
     std.json.encode(ThreadFirst {
         cursor: sub.cursor, projection, older_page_token: snapshot.older_page_token,

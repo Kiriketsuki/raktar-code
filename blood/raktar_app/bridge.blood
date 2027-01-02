@@ -1,0 +1,226 @@
+namespace raktar_app
+
+priv const MAILBOX: u32 = 1
+
+priv struct Work {
+    key: raktar_shell.EventKey,
+    environment: str,
+    command_id: str,
+    intent: raktar_view.ViewIntent,
+    send_mode: Option<raktar_ui_composer.Mode> = .None,
+    restore_id: Option<str> = .None,
+}
+
+priv struct Pulse {
+    appearance: Option<AppearanceRequest> = .None,
+    placement: Option<raktar_device.WindowPlacement> = .None,
+    selection: Option<Selection> = .None,
+    draining: bool = false,
+    launched: bool = false,
+    resume: bool = false,
+    thread: Option<raktar_view.ThreadKey>,
+    visit: u64 = 0,
+    access: str,
+    provider: str = "",
+    pending_counts: Vec<str> = [],
+    recovery_targets: Vec<raktar_view.ThreadKey> = [],
+    jobs: Vec<Work> = [],
+    folder: Option<FolderQuery> = .None,
+}
+
+priv struct Completion { key: raktar_shell.EventKey, result: Answer }
+
+priv struct Batch {
+    system: Option<raktar_shell.SystemPreferences> = .None,
+    appearance: Option<AppearanceReply> = .None,
+    device: Option<DeviceSnapshot> = .None,
+    folder: Option<FolderAnswer> = .None,
+    books: Vec<raktar_device.DraftBook> = [],
+    ready: bool = false,
+    secure: bool = false,
+    receipts: Vec<ReceiptBatch> = [],
+    catalog: Vec<Snapshot> = [],
+    removed: Vec<str> = [],
+    results: Vec<Completion> = [],
+    errors: Vec<str> = [],
+    server: Option<ServerFrame> = .None,
+}
+
+priv linear struct Turn {
+    pulse: Pulse,
+    reply: raktar_shell.Delivery<Batch>,
+}
+
+priv linear struct Background {
+    store: raktar_device.DeviceStore,
+    preferences: raktar_shell.PreferenceSource,
+    remotes: bool,
+    home: str,
+    service: Option<Hosted>,
+    input: std.sync.Channel<Turn>,
+}
+
+priv linear struct Bridge {
+    requests: std.sync.Sink<Turn>,
+    inbox: raktar_shell.Inbox<Batch>,
+    worker: std.sys.Thread<bool>,
+    waiting: Option<raktar_shell.EventKey> = .None,
+    serial: u64 = 0,
+}
+
+priv fn start_bridge(store: raktar_device.DeviceStore, remotes: bool = false, home: str = "",
+    move service: Option<Hosted> = .None) -> Bridge
+    needs { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.WorkerStorage }
+    fails { raktar_shell.ShellError } {
+    let inbox = match try raktar_shell.new_inbox<Batch>(MAILBOX) {
+        .Ok(channel) => move channel,
+        .Err(error) => {
+            if !stop_service(move service) { fail .Transport }
+            fail error
+        },
+    }
+    errdefer inbox.close()
+    let input = std.sync.Channel.new<Turn>(MAILBOX.to_u64())
+    let requests = input.sink()
+    errdefer requests.release()
+    let task = Background {
+        store: store.clone(), preferences: raktar_shell.preference_source(), remotes, home: home.clone(),
+        service: move service, input: move input,
+    }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_bridge) {
+        .Ok(worker) => Bridge { requests: move requests, inbox: move inbox, worker: move worker },
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            if !release_background(move arg) { fail .Transport }
+            fail .Launch
+        },
+    }
+}
+
+priv fn release_background(move task: Background) -> bool {
+    let Background { input, service, .. } = move task
+    input.close_drain(|move turn: Turn| { release_turn(move turn) })
+    stop_service(move service)
+}
+
+priv fn release_turn(move turn: Turn) {
+    let Turn { reply, .. } = move turn
+    reply.release()
+}
+
+priv fn make_pulse(app: Desktop) -> Pulse {
+    let selected = if app.settings.slot() == .Some(.Access) { app.access.selected() } else { "" }
+    Pulse {
+        placement: app.placement, selection: app.exposure, resume: app.resume, thread: selected_thread(app),
+        access: selected, provider: provider_target(app), pending_counts: app.settings.pending_counts(),
+        draining: app.draining, launched: app.launched, visit: app.page.history.visit(),
+    }
+}
+
+priv fn work_pulse(mut app: Desktop) -> Pulse {
+    stage_edits(mut app)
+    stage_recovery(mut app)
+    let pulse = make_pulse(app)
+    // Promotions can decide the initial route. Check other saved text after the first frame.
+    let include_existing = app.ticks > 0 && !app.closing && !app.draining
+    pulse.recovery_targets = app.editor.recovery_targets(app.unsent, include_existing, app.ticks)
+    pulse.appearance = appearance_request(mut app)
+    if !app.folder.ready { pulse.folder = app.folder.query.clone() }
+    for job in app.outgoing {
+        let mode: Option<raktar_ui_composer.Mode> = if job.owner is .Composer(ticket) {
+            app.editor.send_mode(ticket)
+        } else { .None }
+        let restore_id: Option<str> = if job.removals.len() == 1 { .Some(job.removals[0].clone()) } else { .None }
+        pulse.jobs.push(Work { key: job.key, environment: job.environment.clone(), send_mode: mode, restore_id,
+            command_id: job.command_id.clone(), intent: job.intent.clone() })
+    }
+    pulse
+}
+
+// The client and the draft store take the same lock. Keep these writes until removal retires them or fails.
+priv fn hold_device_writes(app: Desktop, mut pulse: Pulse) -> Vec<Job> {
+    let removing = [job.environment.clone() for job in app.pending if confirmed_removal(job.intent)]
+    if removing.is_empty() { return [] }
+    let held = [job.clone() for job in app.outgoing if job.intent is .Persist(_) && removing.contains(job.environment)]
+    if !held.is_empty() {
+        pulse.jobs = [job.clone() for job in pulse.jobs if !held.any({ item => item.key == job.key })]
+    }
+    held
+}
+
+priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
+    if bridge.waiting.is_some() { return true }
+    bridge.serial += 1
+    let key = raktar_shell.EventKey { environment: 0, generation: app.connection, request: bridge.serial }
+    let .Ok(reply) = try bridge.inbox.reserve(key) else { return false }
+    let ticket = reply.ticket
+    let pulse = work_pulse(mut app)
+    let held = hold_device_writes(app, mut pulse)
+    match bridge.requests.try_send(Turn { pulse: move pulse, reply: move reply }) {
+        .Ok(_) => {
+            bridge.waiting = .Some(key)
+            app.outgoing = move held
+            app.placement = .None
+            app.exposure = .None
+            if app.draining { app.final_sent = true }
+            app.resume = false
+            true
+        },
+        .Err(.Full(turn)) | .Err(.Closed(turn)) => {
+            release_turn(move turn)
+            let _ = bridge.inbox.cancel(ticket)
+            false
+        },
+    }
+}
+
+priv fn receive_work(mut bridge: Bridge, mut app: Desktop) {
+    let wanted = bridge.waiting
+    let delivered = bridge.inbox.drain(|key| wanted == .Some(key), MAILBOX)
+    for batch in move delivered {
+        bridge.waiting = .None
+        apply_batch(mut app, move batch.value, batch.key.generation)
+    }
+}
+
+priv fn close_bridge(move bridge: Bridge) -> bool {
+    let Bridge { requests, inbox, worker, .. } = move bridge
+    requests.close()
+    requests.release()
+    // One response slot stays open until the last accepted device write finishes.
+    let ok = worker.join()
+    inbox.close()
+    ok
+}
+
+priv fn apply_batch(mut app: Desktop, move next: Batch, generation: u64) {
+    let changed = (next.ready && !app.entries_ready) || next.device.is_some() || !next.books.is_empty() || !next.catalog.is_empty() ||
+        !next.receipts.is_empty() || !next.results.is_empty() || !next.removed.is_empty() || !next.errors.is_empty()
+    let current = generation == app.connection
+    if current && next.server is .Some(frame) { apply_server(mut app, frame) }
+    // A terminal server event can share its batch with confirmed remote changes.
+    let was_draining = app.draining
+    if app.closing { app.draining = true }
+    if !app.device_ready && next.system is .Some(system) {
+        app.settings.system_appearance = if system.dark { .Dark } else { .Light }
+        app.settings.system_clock = resolved_clock(system.clock)
+    }
+    if next.device is .Some(saved) { restore(mut app, saved) }
+    if next.appearance is .Some(value) && accept_appearance(mut app, value) { changed = true }
+    if next.folder is .Some(answer) { folder_result(mut app, answer) }
+    for id in next.removed { remove_environment(mut app, id) }
+    for records in next.books { load_book(mut app, records) }
+    for group in next.receipts {
+        if (!current && group.local) || next.removed.contains(group.environment) { continue }
+        confirm_receipts(mut app, group.reads)
+    }
+    app.access_data.secure_storage = next.secure
+    for snapshot in next.catalog {
+        if !current && snapshot.machine.local { continue }
+        observe(mut app, snapshot)
+    }
+    if next.ready { app.entries_ready = true }
+    for completion in next.results { let _ = complete(mut app, completion.key, completion.result) }
+    for reason in next.errors { warn(mut app, reason) }
+    if changed { reconcile(mut app) }
+    app.draining = was_draining
+}

@@ -1,0 +1,21 @@
+namespace raktar_client
+
+pub fn DesktopFixture.refuse_rename(mut peer: DesktopFixture, now: Time, denied: bool)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    assert job.name == "server-settings-save"
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    let cmd = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    assert cmd.body is .SaveServerSettings { display_name: .Some("Garden"), .. }
+    if !denied {
+        peer.saving = .Some(move job)
+        peer.refused_save("settings-file-rejected", now)?
+        return
+    }
+    let error = raktar_wire.ErrorPayload {
+        tag: .ScopeDenied, message: "Private server input", details: .{ required_scope: .Some(.SettingsUpdate) },
+    }
+    let data = response(job.name, error.encode(), job.command_id, true) ?? fail Failure.InvalidReply
+    respond(mut peer.client, job.id, 403, data, now)
+    assert peer.client.results.any({ row => row.result is .Failed(reason) && reason.reason == .MissingScope })
+}

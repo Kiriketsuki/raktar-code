@@ -1,0 +1,86 @@
+namespace raktar_app
+
+priv fn local_binding(app: Desktop, action: str, chord: str) -> bool {
+    for server in app.servers {
+        if !server.catalog.environment.local { continue }
+        return server.bindings.any({ edit => edit.rule.action == action && edit.rule.chord == chord })
+    }
+    false
+}
+
+priv fn add_panel_key(mut desk: LiveDesk, close: bool) needs { ActionHost } {
+    let env = desk.app.access_data.local.environment_id.clone()
+    let action = if close { "close_panel_tab" } else { "work_panel_show_hide" }
+    let chord = if close { "F6" } else { "F7" }
+    let original = if close { "Primary+W" } else { "Primary+Alt+B" }
+    let condition: Option<str> = if close { .Some("!terminal") } else { .None }
+    send_live(mut desk, .{ environment_id: env, body: .SaveKeyboardBinding {
+        rule: .{ action: action.clone(), chord: chord.clone(), condition }, replaces: .None,
+    } })
+    assert wait_live(mut desk, |a| local_binding(a, action, chord))
+    assert local_binding(desk.app, action, original)
+}
+
+priv fn live_preview(mut desk: LiveDesk, mut scene: ui.Scene<Message>, project: str, name: str, text: str)
+    needs { ActionHost } fails { std.sys.IoError, raktar_client.Failure } {
+    std.sys.write_text(std.path.join_in(std.path.host_flavor(), project, name), text)?
+    let thread = selected_thread(desk.app) ?? fail raktar_client.Failure.InvalidRequest
+    dispatch(mut desk.app, .OpenPreview { key: thread, target: .{ path: name.clone(), line: .Some(1) } })
+    assert wait_live(mut desk, |a| a.pending.is_empty())
+    paint(mut scene, mut desk.app)
+    assert has_label(scene, panel_root(), text)
+}
+
+priv fn check_panel_close(mut scene: ui.Scene<Message>, mut app: Desktop, repeat: bool)
+    needs { raktar_ui_access.Crypto } {
+    if repeat { key(mut scene, mut app, "F6") } else { key(mut scene, mut app, "Primary+W") }
+    assert scene.control(panel_tab(0)).is_some() && scene.control(panel_tab(1)).is_none()
+    if repeat { input(mut scene, mut app, .Key { key: .F { n: 6 } }, true) }
+    assert scene.control(panel_tab(0)).is_some() && !app.closing
+    assert scene.a11y.speak(panel_tab(0)).contains("one.txt")
+    if repeat { key(mut scene, mut app, "Primary+W") } else { key(mut scene, mut app, "F6") }
+    assert scene.control(panel_tab(0)).is_none() && app.panel_width == 0 && !app.closing
+}
+
+priv fn check_panel_toggle(mut scene: ui.Scene<Message>, mut app: Desktop, repeat: bool)
+    needs { raktar_ui_access.Crypto } {
+    if repeat { key(mut scene, mut app, "F7") } else { key(mut scene, mut app, "Primary+Alt+B") }
+    assert app.panel_width == 0
+    if repeat { input(mut scene, mut app, .Key { key: .F { n: 7 } }, true) }
+    assert app.panel_width == 0
+    key(mut scene, mut app, "Primary+W")
+    if repeat { key(mut scene, mut app, "Primary+Alt+B") } else { key(mut scene, mut app, "F7") }
+    assert scene.control(panel_tab(0)).is_some() && scene.control(panel_tab(1)).is_some()
+    assert scene.a11y.speak(panel_tab(1)).contains("selected")
+}
+
+priv fn panel_shortcuts(mut desk: LiveDesk, mut scene: ui.Scene<Message>, project: str, mode: SceneCase)
+    needs { ActionHost } fails { std.sys.IoError, raktar_client.Failure } {
+    let close = mode is .Close | .RepeatClose
+    add_panel_key(mut desk, close)
+    live_preview(mut desk, mut scene, project, "one.txt", "First file")?
+    live_preview(mut desk, mut scene, project, "two.txt", "Second file")?
+    assert scene.control(panel_tab(0)).is_some() && scene.control(panel_tab(1)).is_some()
+    if close { check_panel_close(mut scene, mut desk.app, mode == .RepeatClose) }
+    else { check_panel_toggle(mut scene, mut desk.app, mode == .RepeatToggle) }
+}
+
+@timeout(secs: 100)
+test "the default close shortcut and F6 both close a work panel tab after the server adds F6" {
+    provide { ActionFixture } { run_scene_case(.Close)? }
+}
+
+@timeout(secs: 100)
+test "holding F6 closes only one work panel tab until a new key press" {
+    provide { ActionFixture } { run_scene_case(.RepeatClose)? }
+}
+
+@timeout(secs: 100)
+test "the default work panel shortcut and F7 both toggle the panel after the server adds F7" {
+    provide { ActionFixture } { run_scene_case(.Toggle)? }
+}
+
+@timeout(secs: 100)
+test "holding F7 keeps the work panel hidden and preserves both tabs" {
+    provide { ActionFixture } { run_scene_case(.RepeatToggle)? }
+}

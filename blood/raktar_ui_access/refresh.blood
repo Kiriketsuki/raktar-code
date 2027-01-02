@@ -22,7 +22,6 @@ priv fn reset_view(mut state: AccessPages, id: str) {
     state.copy_address = ""
     state.list_error = ""
     state.network_error = ""
-    state.restart = false
     state.focus.wanted = .Idle
     state.focus.request = .None
 }
@@ -173,12 +172,18 @@ priv fn reconcile_access(mut state: AccessPages, src: AccessSource) needs { Cryp
 priv fn update_visit(mut state: AccessPages, src: AccessSource) {
     if state.prior is .Some(old) {
         if src.local.environment_id != old.local.environment_id {
-            // An unfinished card read belongs to the original desktop only.
-            state.pending = []
+            // Drop unfinished card reads and copies. Accepted changes can still fail on this device.
+            state.pending = [call.clone() for call in state.pending if needs_failure_notice(call.action)]
         } else if src.page == old.page {
             if src.page == .Access && src.generation != old.generation {
                 let selected = state.selected()
+                let previous = state.visit
                 reset_view(mut state, selected)
+                // The exposure row on this page still represents the same machine.
+                let current = state.visit
+                for call in mut state.pending {
+                    if call.visit == previous && call.action == .Exposure { call.visit = current }
+                }
             }
             return
         }

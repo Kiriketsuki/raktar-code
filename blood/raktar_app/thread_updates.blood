@@ -1,0 +1,194 @@
+namespace raktar_app
+
+priv fn held_selection(app: Desktop, index: u64) -> Option<raktar_view.CatalogThread> {
+    if index >= app.page.catalogs.len() { return .None }
+    let key = selected_thread(app)?
+    let catalog = app.page.catalogs[index]
+    if catalog.environment.environment_id != key.environment_id { return .None }
+    // A link can open a listed retirement before its first detail or live marker arrives.
+    let row = catalog.readable(key.thread_id)?
+    .Some(row.to_owned())
+}
+
+// A recovery reader can confirm the selected draft one turn before its foreground subscription takes over.
+priv fn selected_page(app: Desktop, data: Snapshot, index: u64, held: Option<raktar_view.CatalogThread>)
+    -> Option<raktar_view.CatalogThread> {
+    let key = selected_thread(app)?
+    if !app.editor.omitted(key, app.page.catalogs[index]) { return .None }
+    if data.thread == key.thread_id {
+        if data.phase == .Deleted { return .None }
+        if data.phase == .Live && data.page is .Some(page) {
+            let record = page.projection.thread
+            if record.thread_id != key.thread_id || record.deleted_at.is_some() { return .None }
+            return .Some(.{ record: record.clone() })
+        }
+    }
+    for read in data.targets {
+        if read.key == key { return if read.state == .Present { read.row.clone() } else { .None } }
+    }
+    if held is .Some(row) && row.record.thread_id == key.thread_id { return .Some(row.clone()) }
+    .None
+}
+
+priv fn load_failure(reason: Option<raktar_client.Failure>) -> str {
+    let title = "Could not load the conversation."
+    let .Some(cause) = reason else { return title }
+    let detail = match cause {
+        .WindowFull => "Too many requests. Try again.",
+        .InvalidReply => "The server sent an invalid reply.",
+        .InvalidRequest => "The server rejected the request.",
+        .TooLarge => "The reply was too large.",
+        .Cancelled => "The request was cancelled.",
+        .NotConnected => "The connection is unavailable.",
+        .Storage => "Could not read the saved data.",
+        .Duplicate => "The request was a duplicate.",
+        .InvalidAddress => "The address is invalid.",
+        .InvalidCode => "The code is invalid.",
+        .LocalEnvironment => "The address belongs to this device.",
+        .PermissionChanged => "Permissions changed.",
+        _ => failure_reason(cause).label(),
+    }
+    "$title $detail"
+}
+
+priv fn observe_thread(mut app: Desktop, data: Snapshot) {
+    let .Some(key) = selected_thread(app) else { return }
+    if data.thread != key.thread_id || data.machine.environment_id != key.environment_id { return }
+    if data.phase != .Live { app.recovery = .None }
+    if data.phase == .Deleted {
+        confirmed_deletion(mut app, key)
+        clear_opening(mut app)
+        if deleting_here(app, key) { return }
+        let source = sidebar_source(app)
+        if source.remote_removal(key, app.entries_ready) is .Some(intent) { dispatch(mut app, intent) }
+        return
+    }
+    let subscription = subscription_note(data)
+    if app.thread.is_none() && data.page.is_none() {
+        // Keep the original cause while a retry waits for its first response.
+        if subscription == .Failed { app.thread_failure = .Some(load_failure(data.thread_reason)) }
+        return
+    }
+    app.thread_failure = .None
+    if data.phase != .Live && std.mem.replace(mut app.thread, .None) is .Some(held) {
+        let waiting = data.phase is .WaitingForSnapshot | .WaitingForMarker
+        if !(waiting && held.subscription == .Failed && data.machine.connection == .Connected) {
+            held.subscription = subscription
+        }
+        app.thread = .Some(move held)
+        return
+    }
+    let .Some(page) = data.page else { return }
+    if page.projection.thread.thread_id != key.thread_id { return }
+    install_page(mut app, data, key, page, subscription)
+    if data.phase == .Live {
+        observe_stop_report(mut app, page)
+        recover_messages(mut app, key, page.has_older_items)
+        if page.has_older_items && app.unsent.any({ item => item.key == key }) {
+            begin_recovery(mut app, key, data.generation)
+        } else { app.recovery = .None }
+    }
+}
+
+// Both cursors are event sequences. A newer catalog can already include a rename or a visit.
+priv fn page_is_newer(data: Snapshot, page: PageView) -> bool {
+    let .Some(catalog) = data.catalog else { return true }
+    if page.cursor > catalog.cursor.sequence { return true }
+    !catalog.threads.any({ row => row.thread.thread_id == data.thread }) &&
+        !catalog.retired_threads.any({ row => row.thread.thread_id == data.thread })
+}
+
+priv fn install_page(mut app: Desktop, data: Snapshot, key: raktar_view.ThreadKey, page: PageView,
+    subscription: raktar_ui_timeline.SubscriptionNote) {
+    let projection = page.projection
+    if data.phase == .Live && waiting_for_catalog(app, key) {
+        app.opening_record = .Some(.{ record: projection.thread.clone() })
+    }
+    let timeline = raktar_view.TimelineInput {
+        key: key.clone(), items: projection.items.clone(), requests: projection.requests.clone(),
+        attempts: projection.attempts.clone(), runs: projection.runs.clone(), now: app.now,
+        agent_running: projection.runs.any({ run => run.status is .Running }),
+    }
+    app.cursor = page.cursor
+    app.thread_connection = data.connection_id
+    if page_is_newer(data, page) {
+        app.changed_at = projection.thread.updated_at
+        app.last_visit = projection.thread.last_visit_at
+    }
+    app.thread = .Some(.{
+        timeline, machine: data.machine.clone(), title: projection.thread.title.clone(),
+        project_id: projection.thread.project_id.clone(),
+        generation: data.generation, older: page.older_page_token.clone(), available: true, subscription,
+    })
+}
+
+priv fn observe_stop_report(mut app: Desktop, page: PageView) {
+    let id = if page.stop_event is .Some(event) { event.run_id.clone() }
+        else if page.projection.pending_stop is .Some(stop) { stop.run_id.clone() }
+        else { return }
+    let .Some(thread) = app.thread else { return }
+    let source = operation_source(app, thread)
+    let target = raktar_view.RunKey { thread: thread.timeline.key.clone(), run_id: id }
+    let state = raktar_view.StopState.Idle
+    if page.projection.pending_stop is .Some(stop) && stop.run_id == target.run_id {
+        state = .Pending { target: target.clone(), since: stop.requested_at }
+    }
+    if page.stop_event is .Some(event) { state = state.event(target, event.payload, event.at) }
+    app.operations.observe_stop(source, state)
+}
+
+priv fn subscription_note(data: Snapshot) -> raktar_ui_timeline.SubscriptionNote {
+    if data.machine.connection != .Connected { return .Ready }
+    match data.phase {
+        .Failed => .Failed,
+        .Retrying if data.thread_reason.is_some() => .Failed,
+        .Retrying | .WaitingForSnapshot | .WaitingForMarker => .Syncing,
+        _ => .Ready,
+    }
+}
+
+priv fn recover_messages(mut app: Desktop, key: raktar_view.ThreadKey, older: bool) {
+    let check = app.editor.awaits_message(key)
+    if !check && app.unsent.is_empty() && app.echo.is_none() && promotion(app, key).is_none() { return }
+    let .Some(thread) = app.thread else { return }
+    if thread.timeline.key != key { return }
+    let read = raktar_ui_composer.TargetRead {
+        key: key.clone(), state: .Present,
+        accepted: raktar_client.accepted_messages(thread.timeline.items, thread.timeline.runs),
+    }
+    if app.echo is .Some(row) && read.confirms(row) { app.echo = .None }
+    confirm_promotion(mut app, read)
+    let src = composer_source(app)
+    let pending = std.mem.take(mut app.unsent)
+    for item in move pending {
+        if item.key != key {
+            app.unsent.push(move item)
+            continue
+        }
+        let evidence: raktar_view.MessageEvidence = if read.confirms(item) { .Accepted }
+        else if older { .Waiting } else { .Missing }
+        if evidence == .Waiting {
+            app.unsent.push(move item)
+            continue
+        }
+        if evidence == .Missing && already_restored(app, item) {
+            dispatch(mut app, item.remove())
+            continue
+        }
+        let effects = app.editor.recover_message(src, item, key, evidence)
+        if effects.is_empty() { app.unsent.push(move item) }
+        else { compose(mut app, move effects) }
+    }
+    if check {
+        let effects = app.editor.confirm_messages([move read])
+        compose(mut app, move effects)
+    }
+}
+
+// A crash after the replacement write can leave the same text in both durable records.
+priv fn already_restored(app: Desktop, item: raktar_view.PendingText) -> bool {
+    let key = EditKey.Text(item.key.clone())
+    if app.edits.any({ edit => edit.target == key }) { return false }
+    if app.pending.any({ job => edit_key(job.intent) == .Some(key.clone()) }) { return false }
+    app.editor.book.texts.any({ row => row.key == item.key && row.text == item.text })
+}

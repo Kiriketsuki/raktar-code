@@ -1,0 +1,161 @@
+namespace raktar_app
+
+// The peer controls frame timing. The worker posts only the production batch to the UI.
+priv struct TrafficState {
+    link: Link,
+    client: raktar_client.Supervisor,
+}
+
+priv linear struct TrafficTask {
+    state: TrafficState,
+    pulse: Pulse,
+    now: raktar_client.Time,
+    wall: i64,
+    server: Option<ServerFrame>,
+    reply: raktar_shell.Delivery<Batch>,
+}
+
+priv fn deliver_traffic(move task: TrafficTask) -> TrafficState {
+    let TrafficTask { state, pulse, now, wall, server, reply } = move task
+    let batch = Batch { ready: true, server }
+    step_link(mut state.link, mut state.client, pulse, mut batch, now, wall)
+    assert reply.post(move batch)
+    state
+}
+
+priv fn traffic_turn(mut desk: TestDesk, server: Option<ServerFrame> = .None)
+    needs { std.sys.Threads } fails { raktar_shell.ShellError } {
+    let inbox = raktar_shell.new_inbox<Batch>(MAILBOX)?
+    defer inbox.close()
+    let key = raktar_shell.EventKey { environment: 0, generation: desk.app.connection, request: 1 }
+    let pulse = work_pulse(mut desk.app)
+    assert pulse.jobs.is_empty()
+    let state = TrafficState { link: desk.link.clone(), client: desk.peer.client.clone() }
+    let task = TrafficTask {
+        state, pulse, now: desk_time(desk), wall: desk.app.now, server: server.clone(), reply: inbox.reserve(key)?,
+    }
+    let result = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, deliver_traffic) {
+        .Ok(worker) => worker.join(),
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let TrafficTask { reply, .. } = move arg
+            reply.release()
+            fail .Launch
+        },
+    }
+    desk.peer.client = move result.client
+    desk.link = move result.link
+    let delivered = inbox.drain(|k| k == key, MAILBOX)
+    assert delivered.len() == 1 && inbox.active() == 0
+    for update in move delivered { apply_batch(mut desk.app, move update.value, update.key.generation) }
+}
+
+priv fn active_change(row: raktar_client.CatalogThread, sequence: u64) -> str {
+    let data = std.json.encode(row)
+    "{\"cursor\":$sequence,\"change\":{\"type\":\"thread-changed\",\"location\":\"active\",\"record\":$data}}"
+}
+
+priv fn revive_retired(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    let now = desk_time(desk)
+    let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+    assert rows.retired_threads.len() == 25 && rows.threads.is_empty()
+    let revived = rows.retired_threads[0].clone()
+    revived.thread.retired = false
+    desk.peer.catalog_frame(active_change(revived, rows.cursor.sequence + 1), now)?
+    assert desk.peer.client.streams.catalog is .Some(next) &&
+        next.threads.len() == 1 && next.retired_threads.len() == 24
+}
+
+priv fn keep_omitted(store: raktar_device.DeviceStore, together: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError, raktar_device.DeviceError, std.json.Bad } {
+    let desk = unopened(store)?
+    let now = desk_time(desk)
+    desk.peer.drop_thread(now, .Capped)?
+    if !together { traffic_turn(mut desk)? }
+    revive_retired(mut desk)?
+    traffic_turn(mut desk)?
+    assert desk.app.page.catalogs[0].threads.len() == 25
+    check_removed(mut desk, false)?
+    desk.peer.catalog_frame(r#"{"cursor":6}"#, now)?
+    traffic_turn(mut desk)?
+    check_removed(mut desk, false)?
+}
+
+test "revival without backfill keeps the older omitted message on disk across restart" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-revive")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        keep_omitted(store, false)?
+        let reopened = wire_thread(store, "")?
+        assert reopened.app.editor.text() == "AB"
+        turn(mut reopened)
+        turn(mut reopened)
+        assert store.load_drafts("east").composer_text("t") == .Some("AB")
+        assert store.load_drafts("east").unsent.len() == 1
+        no_request(mut reopened)?
+    }
+}
+
+test "a capped snapshot and a revival delivered together retain the original snapshot limit" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-combined-revive")?
+        defer home.close_quiet()
+        keep_omitted(.{ directory: home.path().clone() }, true)?
+    }
+}
+
+test "a fresh complete catalog can prove deletion after a capped snapshot and revival" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-complete-list")?
+        defer home.close_quiet()
+        let desk = unopened(.{ directory: home.path().clone() })?
+        let now = desk_time(desk)
+        desk.peer.drop_thread(now, .Capped)?
+        traffic_turn(mut desk)?
+        revive_retired(mut desk)?
+        traffic_turn(mut desk)?
+        check_removed(mut desk, false)?
+        let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+        desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+        traffic_turn(mut desk)?
+        check_removed(mut desk, true)?
+    }
+}
+
+priv fn active_and_capped(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    let now = desk_time(desk)
+    let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+    for i in 0..25u64 {
+        let other = rows.threads[0].clone()
+        other.thread.thread_id = "retired-$i"
+        other.thread.retired = true
+        rows.retired_threads.push(move other)
+    }
+    rows.cursor.sequence = 4
+    desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+}
+
+test "an explicit removal clears an unopened message even with a capped list and a later cursor" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for together in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-active-remove")?
+            defer home.close_quiet()
+            let desk = unopened(.{ directory: home.path().clone() })?
+            active_and_capped(mut desk)?
+            if !together {
+                traffic_turn(mut desk)?
+                assert desk.app.page.catalogs[0].threads.len() == 26
+                check_removed(mut desk, false)?
+            }
+            let now = desk_time(desk)
+            desk.peer.drop_thread(now, .Update)?
+            desk.peer.catalog_frame(r#"{"cursor":6}"#, now)?
+            traffic_turn(mut desk)?
+            assert desk.app.page.catalogs[0].threads.len() == 25
+            check_removed(mut desk, true)?
+            let reopened = wire_thread(desk.store, "")?
+            assert reopened.app.editor.text().is_empty() && reopened.app.unsent.is_empty()
+            no_request(mut reopened)?
+        }
+    }
+}

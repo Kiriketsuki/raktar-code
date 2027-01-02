@@ -1,0 +1,105 @@
+namespace raktar_app
+
+priv fn exposure_exit(home: str) -> bool needs { std.sys.Fs, raktar_ui_access.Crypto }
+    fails { raktar_shell.ShellError, raktar_device.DeviceError } {
+    let store = raktar_device.DeviceStore { directory: home.clone() }
+    let binding = raktar_shell.load_binding(store, [], false, .Slice2)?
+    let app = fixture()
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    let control = Control { network: true, serial: 1 }
+    let link = Link { id: "local", local: true }
+    let server = raktar_shell.log_test_server()
+    let ready = server.report(.ReadinessReport { protocol_version: 1, state: "ready" }, 11)
+    apply_server(mut app, shell_status(mut control, mut link, ready, .Loopback))
+    request_network(mut scene, mut app)
+    receive_commands(mut control, make_pulse(app))
+    let request = next_request(mut control, mut link)
+    let .Select { mode, request: consent } = request else {
+        assert false
+        return false
+    }
+    let restart = raktar_shell.change_exposure(store, binding, mode, 28173,
+        [.{ name: "eth0", ipv4: [.{ address: "192.168.0.2" }] }], consent, .Slice2)?
+    assert restart && store.load_exposure()? is .Network
+    control.request = request
+    apply_server(mut app, shell_status(mut control, mut link, server.stop(restart, 20), .Loopback))
+    assert !app.restart && !app.closing
+    let advance = next_request(mut control, mut link)
+    control.request = advance
+    let stopped = server.exited(.Code { value: 0 }, 30)
+    apply_server(mut app, shell_status(mut control, mut link, stopped, .Loopback))
+    assert app.closing && app.restart
+    app.restart
+}
+
+priv fn wait_for_log(move first: Result<raktar_shell.LogTotals, raktar_shell.PendingLog>)
+    -> raktar_shell.LogTotals needs { std.sys.Clock } {
+    let result = move first
+    loop {
+        match move result {
+            .Ok(summary) => return summary,
+            .Err(pending) => {
+                std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+                result = pending.poll()
+            },
+        }
+    }
+}
+
+priv fn expect_finished(move exit: PrimaryExit, status: u8, restart: bool) needs { std.sys.Clock } {
+    let PrimaryExit { code, arguments, pending } = move exit
+    match move pending {
+        .Some(worker) => {
+            let _ = wait_for_log(worker.poll())
+            assert false
+        },
+        .None => (),
+    }
+    assert code == status
+    if restart { assert arguments == .Some(["--slice-2"]) }
+    else { assert arguments.is_none() }
+}
+
+test "a completed log write failure keeps the exposure relaunch and preserves other exit codes" {
+    provide { raktar_ui_access.Crypto, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Threads.Live } {
+        let home = std.test.TempDir.with_prefix("desktop-log-complete")?
+        defer home.close_quiet()
+        std.sys.write_text(home.join("logs")?, "occupied")?
+        let restart = exposure_exit(home.path())?
+        for status in [0u8, LAUNCH_FAILURE] {
+            let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+            assert log.writer.note(.Started)
+            let totals = wait_for_log(log.close())
+            assert totals.errors == 1 && totals.written == 0
+            expect_finished(finish_primary(status, restart, .Ok(totals)), status, status == 0)
+        }
+    }
+}
+
+test "a blocked log writer cannot postpone the relaunch decision or replace a launch failure" {
+    provide { raktar_ui_access.Crypto, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Threads.Live } {
+        let home = std.test.TempDir.with_prefix("desktop-log-pending")?
+        defer home.close_quiet()
+        std.sys.write_text(home.join("logs")?, "occupied")?
+        let restart = exposure_exit(home.path())?
+        for status in [0u8, LAUNCH_FAILURE] {
+            let gate = std.sync.Channel.new<()>(1)
+            let release = gate.sink()
+            defer release.release()
+            let log = raktar_shell.gated_test_log(home.path(), APP_VERSION, move gate)?
+            assert log.writer.note(.Started)
+            let exit = finish_primary(status, restart, log.close())
+            let PrimaryExit { code, arguments, pending } = move exit
+            release.close()
+            let .Some(writer) = move pending else {
+                assert false
+                return
+            }
+            let totals = wait_for_log(writer.poll())
+            assert totals.errors == 1 && totals.written == 0 && code == status
+            if status == 0 { assert arguments == .Some(["--slice-2"]) }
+            else { assert arguments.is_none() }
+        }
+    }
+}

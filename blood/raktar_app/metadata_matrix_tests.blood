@@ -1,0 +1,138 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum RowEdit { Title, SameTime, Visit, Model, Permission, Style, Together }
+
+priv fn edit_active_row(mut row: raktar_client.CatalogThread, edit: RowEdit) {
+    if edit is .Title | .SameTime | .Together { row.thread.title = "New name" }
+    if edit is .Visit | .Together { row.thread.last_visit_at = .Some(59_000) }
+    if edit is .Permission | .Together { row.thread.permission_mode = .AskFirst }
+    if edit is .Style | .Together { row.thread.work_style = .PlanOnly }
+    if edit is .Model | .Together { row.thread.model = "two" }
+    if edit is .SameTime | .Visit { return }
+    if row.latest_activity_at == row.thread.updated_at { row.latest_activity_at = 60_000 }
+    row.thread.updated_at = 60_000
+}
+
+priv fn submit_active_row(mut desk: TestDesk, rows: raktar_client.Catalog, full: bool)
+    needs { FixtureHost } fails { raktar_client.Failure } {
+    let now = desk_time(desk)
+    if full { desk.peer.catalog_frame(std.json.encode(rows), now, true)? }
+    else { desk.peer.catalog_frame(active_change(rows.threads[0], rows.cursor.sequence), now)? }
+}
+
+priv fn edit_closed_row(mut desk: TestDesk, edit: RowEdit, full: bool, running: bool, fallback: bool = false)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let rows = quiet_rows(9, false, running)?
+    if fallback { rows.threads[0].latest_activity_at = rows.threads[0].thread.updated_at }
+    edit_active_row(mut rows.threads[0], edit)
+    let expected = rows.threads[0]
+    submit_active_row(mut desk, rows, full)?
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].threads.any({ row =>
+        row.record == expected.thread && row.latest_activity_at == .Some(expected.latest_activity_at)
+    })
+    check_closed_clock(desk, running)
+}
+
+priv fn closed_edits(store: raktar_device.DeviceStore, edit: RowEdit, full: bool, running: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    let desk = quiet_desk(store, running, false, running)?
+    leave_work(mut desk, running)?
+    check_closed_clock(desk, running)
+    if edit == .Together { pin_refresh(mut desk, true)? }
+    edit_closed_row(mut desk, edit, full, running)?
+    if edit == .Together {
+        pin_refresh(mut desk, false)?
+        check_closed_clock(desk, running)
+    }
+    stopped_between_turns(mut desk, running)?
+}
+
+test "a title and update time change keeps the closed work clock on both catalog paths" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for full in [false, true] {
+            for running in [false, true] {
+                let home = std.test.TempDir.with_prefix("active-title")?
+                defer home.close_quiet()
+                closed_edits(.{ directory: home.path().clone() }, .Title, full, running)?
+            }
+        }
+    }
+}
+
+@timeout(secs: 90)
+test "visits and separate thread preferences keep elapsed time until a stop on each catalog path" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for edit in [RowEdit.SameTime, RowEdit.Visit, RowEdit.Model, RowEdit.Permission, RowEdit.Style] {
+            for full in [false, true] {
+                for running in [true, false] {
+                    let home = std.test.TempDir.with_prefix("active-fields")?
+                    defer home.close_quiet()
+                    closed_edits(.{ directory: home.path().clone() }, edit, full, running)?
+                }
+            }
+        }
+    }
+}
+
+test "pin and unpin around a combined visit and title change keep only display time" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for full in [true, false] {
+            for running in [true, false] {
+                let home = std.test.TempDir.with_prefix("pinned-title")?
+                defer home.close_quiet()
+                closed_edits(.{ directory: home.path().clone() }, .Together, full, running)?
+            }
+        }
+    }
+}
+
+test "a title change also keeps elapsed time when activity follows the update time" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for full in [true, false] {
+            for running in [true, false] {
+                let home = std.test.TempDir.with_prefix("title-activity")?
+                defer home.close_quiet()
+                let desk = matrix_reader(.{ directory: home.path().clone() }, running, false)?
+                leave_work(mut desk, running)?
+                edit_closed_row(mut desk, .Title, full, running, true)?
+                stopped_between_turns(mut desk, running)?
+            }
+        }
+    }
+}
+
+priv fn reopen_count(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    assert desk.peer.client.streams.status(.Thread("t")).phase == .WaitingForMarker
+    check_waiting_reader(mut desk)
+    let now = desk_time(desk)
+    desk.peer.resume_quiet_thread(now)?
+    turn(mut desk)
+    check_waiting_reader(mut desk)
+}
+
+test "a stale page after a rename keeps the clock but a provider change still needs a fresh count and warning" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for full in [false, true] {
+            let home = std.test.TempDir.with_prefix("rename-count")?
+            defer home.close_quiet()
+            let desk = quiet_desk(.{ directory: home.path().clone() }, true, false)?
+            leave_work(mut desk, true)?
+            edit_closed_row(mut desk, .Title, full, false)?
+            reopen_count(mut desk)?
+            check_closed_clock(desk, false)
+            let page = work_page_at(10)?
+            page.projection.thread.title = "New name"
+            page.projection.thread.updated_at = 60_000
+            let now = desk_time(desk)
+            desk.peer.replace_page(page, now)?
+            turn(mut desk)
+            check_active_reader(desk)
+            warned_edit(mut desk)
+        }
+    }
+}

@@ -1,0 +1,88 @@
+namespace raktar_app
+
+priv fn live_environment(id: str, rejected: bool) -> raktar_client.Environment {
+    let environment = raktar_client.Environment {
+        environment_profile: .{ environment_id: id.clone(), display_name: "Work", server_version: "0.3",
+            platform: .{ os: "linux", architecture: "x64" }, protocol_version: 1, capabilities: "{}" },
+        server_settings: .{}, keyboard_bindings: .{ rules: [], problems: [] },
+        provider_records: [.{ provider_id: "local", status: .Ready, found: true, sign_in_status: .Unknown,
+            checked_at: INVITE_NOW - 5_000, models: [.{ id: "one", name: "One" }] }],
+        local_agent_settings: .{ provider_id: "local", driver: "acp" },
+        startup_report: .None, reported_addresses: .None,
+    }
+    if rejected { environment.server_settings.problem = .Some(.{ message: "Server details" }) }
+    environment
+}
+
+priv fn settings_snapshot(id: str, rejected: bool) -> Snapshot {
+    let client = raktar_client.Supervisor.local(.{ directory: "fixture" })
+    let link = Link { id: id.clone(), local: id == "local" }
+    client.streams.environment = .Some(live_environment(id, rejected))
+    let mark = stamp(link, client)
+    mark.state = .Connected
+    mark.catalog.phase = .Live
+    mark.scopes = .Some(["state-read", "state-operate", "settings-update", "providers-configure"])
+    snapshot(link, client, mark, 80, INVITE_NOW)
+}
+
+priv fn provider_row(key: str) -> ui.Id {
+    settings_root().child("screen").child("frame").child("panel").child("body").child("page")
+        .child("list").child("viewport").child("content").child("items").child(key)
+}
+
+test "a live settings problem shows the local reset once and keeps it on the Providers page" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        let app = fixture()
+        app.now = INVITE_NOW
+        let bad = settings_snapshot("local", true)
+        observe(mut app, bad)
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        let card = notices_root().child("rejection")
+        assert app.settings.notices().len() == 1 && scene.control(card.child("reset")).is_some()
+        assert app.servers[0].agent.checked_at == .Some(INVITE_NOW - 5_000)
+        assert app.page.provider.checked_at == .Some(INVITE_NOW - 5_000)
+        input(mut scene, mut app, .Activate { id: card.child("dismiss") })
+        assert app.settings.notices().is_empty()
+        let waiting = Snapshot { machine: bad.machine.clone() }
+        waiting.machine.connection = .Reconnecting
+        observe(mut app, waiting)
+        waiting.machine.connection = .Connected
+        observe(mut app, waiting)
+        observe(mut app, bad)
+        assert app.settings.notices().is_empty()
+        dispatch(mut app, .OpenSettings { page: .Providers, target: .Some(.One("local")) })
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        let reset = provider_row("reset-file")
+        assert scene.control(reset).is_some()
+        input(mut scene, mut app, .Activate { id: reset })
+        assert app.settings.confirming()
+        observe(mut app, settings_snapshot("local", false))
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert !app.settings.confirming() && scene.control(reset).is_none()
+        observe(mut app, bad)
+        assert app.settings.notices().len() == 1
+        observe(mut app, settings_snapshot("local", false))
+        assert app.settings.notices().is_empty()
+    }
+}
+
+test "a remote settings problem shows the warning text only in the selected environment" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        let app = fixture()
+        observe(mut app, settings_snapshot("local", false))
+        observe(mut app, settings_snapshot("away", true))
+        dispatch(mut app, .OpenSettings { page: .Providers, target: .Some(.One("away")) })
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert app.settings.notices().is_empty() && scene.control(provider_row("reset-file")).is_none()
+        assert scene.a11y.speak(provider_row("rejection")).contains("rejected the stored settings")
+        assert !same_profile(.Some(live_environment("away", true)), .Some(live_environment("away", false)))
+    }
+}

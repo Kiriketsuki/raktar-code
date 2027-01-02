@@ -1,0 +1,47 @@
+namespace raktar_app
+
+priv fn click_draft_space(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    let history = draft_history(app).child("surface").child("history")
+    let viewport = scene.rect_of(history.child("viewport")) ?? ui.Rect.zero()
+    assert viewport.w > 0.0 && viewport.h > 0.0
+    let x = viewport.x + viewport.w / 2.0
+    let y = viewport.y + viewport.h / 2.0
+    input(mut scene, mut app, .Move { x, y })
+    input(mut scene, mut app, .Down { x, y })
+    input(mut scene, mut app, .Up { x, y })
+}
+
+priv fn pending_input(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: SceneCase)
+    needs { ActionHost } {
+    assert wait_live(mut desk, |a| a.page.history.current() is .Draft(_) && a.editor.face.choice().is_some())
+    let first = "Start here"
+    type_message(mut scene, mut desk.app, first)
+    press_enter(mut scene, mut desk.app)
+    // Keep the real create request queued until the person finishes the next edit.
+    assert wait_live(mut desk, |a| a.outgoing.any({ job => job.intent is .Promote { .. } }))
+    paint(mut scene, mut desk.app)
+    assert current_screen(desk.app) is .Draft && desk.app.editor.early() is .Some(row) && row.text == first
+    assert scene.rect_of(draft_history(desk.app)).is_some()
+    type_message(mut scene, mut desk.app, "Follow")
+    click_draft_space(mut scene, mut desk.app)
+    let released = scene.focused().is_none() && focus_owner(desk.app) == .None
+    if mode == .Paste { paste_key(mut scene, mut desk.app, " up\r\nhere") }
+    else { input(mut scene, mut desk.app, .Commit { text: " up" }) }
+    let expected = if mode == .Paste { "Follow up\nhere" } else { "Follow up" }
+    assert released && desk.app.editor.text() == expected && scene.focused() == editor_id(desk.app)
+    assert current_screen(desk.app) is .Draft && desk.app.editor.early().is_some()
+    assert wait_live(mut desk, |a| received_text(a, first))
+    paint(mut scene, mut desk.app)
+    assert received_count(desk.app, first) == 1 && current_screen(desk.app) is .Thread
+    assert desk.app.editor.text() == expected && scene.focused() == editor_id(desk.app)
+}
+
+@timeout(secs: 100)
+test "a paste after a click on the early timeline appends text until thread creation completes" {
+    provide { ActionFixture } { run_scene_case(.Paste)? }
+}
+
+@timeout(secs: 100)
+test "typing after a click on the early timeline appends text and restores composer focus" {
+    provide { ActionFixture } { run_scene_case(.Type)? }
+}

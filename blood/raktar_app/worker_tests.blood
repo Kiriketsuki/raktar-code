@@ -1,0 +1,131 @@
+namespace raktar_app
+
+test "the first device snapshot and local client need no keyring" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.LinuxWorkerStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-settings")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let pool = Clients { store, peers: Vec.new(), remotes: true }
+        defer close_pool(move pool)
+        let batch = Batch {}
+        assert start_pool(mut pool, mut batch)
+        assert batch.device.is_some() && pool.peers.len() == 1
+        assert pool.peers[0].link.local && !pool.secure && !pool.entries_loaded
+    }
+}
+
+test "one reconnect requests one new local session until the client connects" {
+    let link = Link { id: "local", local: true }
+    assert request_session(mut link, .Reconnecting, false)
+    assert !request_session(mut link, .Reconnecting, true)
+    assert !request_session(mut link, .Reconnecting, false)
+    assert !request_session(mut link, .Connected, false)
+    assert request_session(mut link, .Reconnecting, false)
+    link.local = false
+    assert !request_session(mut link, .Connected, false)
+    assert !request_session(mut link, .Reconnecting, false)
+}
+
+test "a busy client keeps a local process exit and a resume until its next turn" {
+    let local = Link { id: "local", local: true }
+    let remote = Link { id: "remote", local: false }
+    let change = Pulse { thread: .None, access: "", resume: true }
+    let idle = Pulse { thread: .None, access: "" }
+    let control = Control {}
+    let _ = shell_status(mut control, mut local, .Ended { retry_ms: 500, notify: false }, .Loopback)
+    remember_activity(mut local, change)
+    remember_activity(mut remote, change)
+    remember_activity(mut local, idle)
+    remember_activity(mut remote, idle)
+    assert local.ended && local.resume
+    assert !remote.ended && remote.login.is_none() && remote.resume
+}
+
+test "device preferences survive conversion in both directions" {
+    let prefs = raktar_view.Preferences {
+        appearance: .Dark, language: .System, clock: .TwentyFourHour, shortcut: .Always,
+    }
+    assert view_preferences(device_preferences(prefs)) == prefs
+    let defaults = raktar_device.DevicePreferences.defaults()
+    assert device_preferences(view_preferences(defaults)) == defaults
+}
+
+test "a promotion keeps all three identities and text across a restart" {
+    let draft = raktar_view.Draft {
+        draft_id: "d", project: .{ environment_id: "e", project_id: "p" },
+        text: "Keep this", created_at: 10, choice: .Some(.{ provider_id: "local", model_id: "one" }),
+        permission_mode: .AskFirst, chosen_by_person: true,
+        phase: .Promoting { thread_id: "t", command_id: "c", message_id: "m" },
+    }
+    let stored = device_draft(draft)
+    assert stored.state == .Promoting && stored.environment_id == "e"
+    assert view_draft(stored) == draft
+}
+
+test "the client bridge preserves command ids and file read targets" {
+    let command = raktar_view.ViewIntent.Dispatch(.{ environment_id: "local", body: .StopThread { thread_id: "t" } })
+    let .Some(.Command(call)) = client_call(command, "id") else {
+        assert false
+        return
+    }
+    assert call.command_id == "id" && call.body is .StopThread("t")
+    let read = raktar_view.ViewIntent.ReadPanel(.Preview {
+        key: thread_key(), generation: 8, folder: "/work", path: "notes.txt",
+    })
+    assert client_call(read, "unused") is .Some(.Content { folder: "/work", file_path: "notes.txt" })
+    assert client_call(.Persist(.FinishWelcome), "other").is_none()
+}
+
+test "the desktop issues a different id for every action in the same millisecond" {
+    let app = fixture()
+    let first = fresh(mut app)
+    let second = fresh(mut app)
+    assert !first.is_empty() && first != second
+    let other = new_desktop("other", 100)
+    assert first != fresh(mut other)
+}
+
+test "the shell and client reach the local catalog without a native window" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.LinuxWorkerStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-loopback")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let command = raktar_shell.server_command(.Development { output: "" })?
+        let config = raktar_shell.ServerConfig { home: home.path().clone(), command }
+        let bridge = start_desktop(store, config, log.writer)?
+        let app = new_desktop("loopback", wall_ms())
+        let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+        while !app.closing && !app.page.input.local_live && std.sys.Clock.now() < deadline {
+            if (try poll_startup(mut bridge, mut app)).is_err() { break }
+        }
+        let ready = app.boot.ready && app.page.input.local_live
+        let last = raktar_device.WindowPlacement { x: 12, y: 19, width: 1100, height: 800, maximized: false }
+        app.placement = .Some(.{ width: 1000, ..last })
+        let submitted = submit_work(mut bridge, mut app)
+        let local = app.access_data.local.environment_id.clone()
+        for i in 0..(RESPONSE_LIMIT * 2) { edit_message(mut app, "Final $i", local) }
+        app.placement = .Some(last)
+        let saved = flush_device(move bridge, mut app)
+        assert submitted && saved && ready
+        assert store.load_placement() == .Saved(last)
+        assert store.load_drafts(local).composer_text("t") == .Some("Final 255")
+        assert !app.access_data.host && app.access_data.exposure.running == .Some(.Loopback)
+        assert app.page.catalogs.len() == 1
+        assert app.page.catalogs[0].environment.local && app.page.catalogs[0].live
+        assert !app.page.catalogs[0].environment.environment_id.is_empty()
+        assert app.page.catalogs[0].environment.can_operate()
+    }
+}
+
+priv const TEST_TIMEOUT_NS: u64 = 45_000_000_000
+
+priv fn finish_test_log(move log: raktar_shell.ShellLog) needs { std.sys.Clock } {
+    let result = log.close()
+    loop {
+        let .Err(pending) = move result else { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+        result = pending.poll()
+    }
+}

@@ -1,0 +1,110 @@
+namespace raktar_ui_composer
+
+@derive(Copy, Eq)
+pub enum TargetState { Present, Missing, Deleted }
+
+pub struct TargetRead {
+    pub key: raktar_view.ThreadKey,
+    pub state: TargetState,
+    pub accepted: Set<str> = Set.new<str>(),
+    pub row: Option<raktar_view.CatalogThread> = .None,
+}
+
+pub fn TargetRead.confirms(read: TargetRead, pending: raktar_view.PendingText) -> bool {
+    read.state == .Present && read.key == pending.key && read.accepted.contains(pending.message_id)
+}
+
+priv fn target_presence(src: ComposerSource, key: raktar_view.ThreadKey, lists: Vec<RetiredList>,
+    reads: Vec<TargetRead>) -> ThreadPresence {
+    let presence = thread_presence(src, key, lists)
+    if presence != .Omitted { return presence }
+    for read in reads {
+        if read.key != key { continue }
+        return match read.state {
+            .Present => .Present, .Missing => .Missing, .Deleted => .Deleted,
+        }
+    }
+    .Omitted
+}
+
+priv fn needs_lookup(state: Composer, key: raktar_view.ThreadKey) -> bool {
+    !is_deleted(state.deleted, key) && state.retired_lists.any({ item =>
+        item.environment_id == key.environment_id && item.retired_truncated
+    })
+}
+
+// A revival can shorten the list without backfilling the missing retirements.
+pub fn Composer.omitted(state: Composer, key: raktar_view.ThreadKey, catalog: raktar_view.Catalog) -> bool {
+    catalog.environment.environment_id == key.environment_id && needs_lookup(state, key) &&
+        !catalog.threads.any({ row => row.record.thread_id == key.thread_id })
+}
+
+priv struct SavedTarget {
+    priv key: raktar_view.ThreadKey,
+    priv ready_at: u64,
+    priv early: bool,
+}
+
+priv fn schedule_read(mut state: Composer, key: raktar_view.ThreadKey, ready_at: u64 = 0, early: bool = false) {
+    for target in mut state.saved_targets {
+        if target.key != key { continue }
+        if ready_at < target.ready_at { target.ready_at = ready_at }
+        if early { target.early = true }
+        return
+    }
+    state.saved_targets.push(.{ key: key.clone(), ready_at, early })
+}
+
+priv fn delivering(state: Composer, key: raktar_view.ThreadKey) -> bool {
+    state.deliveries.any({ item => item.pending.key == key })
+}
+
+// Keep the check while a send waits. Its receipt can leave a later edit, a restored edit or a copy.
+pub fn Composer.recheck_saved(mut state: Composer, src: ComposerSource, id: str,
+    pending: [raktar_view.PendingText], ready_at: u64) {
+    if state.withdrawn.contains(id) || !state.retired_lists.any({ list =>
+        list.environment_id == id && list.retired_truncated
+    }) { return }
+    for key in saved_threads(state, pending) {
+        if key.environment_id != id || is_deleted(state.deleted, key) { continue }
+        if thread_presence(src, key, state.retired_lists) != .Omitted { continue }
+        let due = if delivering(state, key) { 0u64 } else { ready_at }
+        schedule_read(mut state, key, due)
+    }
+}
+
+priv fn recover_existing(mut state: Composer, src: ComposerSource, reads: Vec<TargetRead>) {
+    let saved = std.mem.take(mut state.saved_targets)
+    for target in move saved {
+        let key = target.key
+        if is_deleted(state.deleted, key) || state.withdrawn.contains(key.environment_id) { continue }
+        let presence = target_presence(src, key, state.retired_lists, reads)
+        if presence is .Waiting | .Omitted { state.saved_targets.push(move target) }
+        else if presence == .Present {
+            if !state.known.contains(key) { state.known.push(key.clone()) }
+        } else if presence == .Deleted || state.known.contains(key) {
+            // An absent first message can belong to a thread that was never created.
+            remember_deletion(mut state, key, presence)
+        }
+    }
+}
+
+pub fn Composer.recovery_targets(mut state: Composer, pending: [raktar_view.PendingText],
+    include_existing: bool = true, now: u64 = 0) -> Vec<raktar_view.ThreadKey> {
+    let keys: Vec<raktar_view.ThreadKey> = []
+    if state.saved_targets.is_empty() { return keys }
+    let records = saved_threads(state, pending)
+    let saved = std.mem.take(mut state.saved_targets)
+    for target in move saved {
+        let key = target.key
+        if !records.contains(key) || is_deleted(state.deleted, key) || state.withdrawn.contains(key.environment_id) {
+            continue
+        }
+        if (target.early || include_existing) && now >= target.ready_at && needs_lookup(state, key) &&
+            !delivering(state, key) {
+            keys.push(key.clone())
+        }
+        state.saved_targets.push(move target)
+    }
+    keys
+}

@@ -1,0 +1,63 @@
+namespace raktar_app
+
+priv fn sync_label() -> ui.Id {
+    timeline_root().child("surface").child("history").child("viewport").child("content")
+        .child("margin").child("column").child("sync")
+}
+
+test "a connected subscription failure leaves the conversation visible through retry and recovery" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        remote_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let data = away_snapshot(app)
+        data.machine.connection = .Connected
+        data.phase = .Failed
+        observe_thread(mut app, data)
+        reconcile(mut app)
+        after_ms(mut app, 400)
+        paint(mut scene, mut app)
+        assert current_screen(app) is .Thread
+        assert app.timeline.rows.any({ row => row.record.kind is .Message(message) && message.text == "Held message" })
+        assert scene.a11y.speak(sync_label()).contains("Could not sync")
+        data.phase = .Retrying
+        observe_thread(mut app, data)
+        reconcile(mut app)
+        after_ms(mut app, 400)
+        paint(mut scene, mut app)
+        assert scene.a11y.speak(sync_label()).contains("Syncing this thread")
+        assert app.timeline.rows.any({ row => row.record.kind is .Message(message) && message.text == "Held message" })
+        data.phase = .WaitingForMarker
+        observe_thread(mut app, data)
+        after_ms(mut app, 400)
+        data.phase = .Live
+        data.page = .Some(test_page()?)
+        observe_thread(mut app, data)
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert scene.rect_of(sync_label()).is_none()
+        assert !app.timeline.rows.any({ row => row.record.kind is .Message(message) && message.text == "Held message" })
+    }
+}
+
+test "a connected retry shows the sync note after four hundred milliseconds without replacing held rows" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        remote_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        let data = away_snapshot(app)
+        data.machine.connection = .Connected
+        observe_thread(mut app, data)
+        reconcile(mut app)
+        after_ms(mut app, 399)
+        paint(mut scene, mut app)
+        assert scene.rect_of(sync_label()).is_none()
+        after_ms(mut app, 1)
+        paint(mut scene, mut app)
+        assert scene.a11y.speak(sync_label()).contains("Syncing this thread")
+        assert current_screen(app) is .Thread
+    }
+}

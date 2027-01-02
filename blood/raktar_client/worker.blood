@@ -5,9 +5,17 @@ pub enum Management {
     Reload
     Retry
     SetEnabled(bool)
+    SetPinned(bool)
     Reorder(Vec<str>)
     RemoveRoute(str)
     Forget
+}
+
+// The worker returns the committed fields even if a later read of the list fails.
+pub enum ManagementOutcome {
+    Applied
+    Saved { name: str, pinned: bool }
+    Forgotten
 }
 
 priv enum Pulse { Tick, Manage(Management) }
@@ -15,7 +23,7 @@ priv enum Pulse { Tick, Manage(Management) }
 pub linear struct Client {
     priv state: std.sync.Shared<std.sync.Mutex<Driver>>
     priv requests: std.sync.Sink<Pulse>
-    priv changes: std.sync.Channel<Result<(), Failure>>
+    priv changes: std.sync.Channel<Result<ManagementOutcome, Failure>>
     priv changing: bool = false
     priv worker: std.sys.Thread<()>
 }
@@ -23,20 +31,29 @@ pub linear struct Client {
 priv linear struct Worker {
     state: std.sync.Shared<std.sync.Mutex<Driver>>
     requests: std.sync.Channel<Pulse>
-    changes: std.sync.Sink<Result<(), Failure>>
+    changes: std.sync.Sink<Result<ManagementOutcome, Failure>>
 }
 
-priv fn manage_environment(mut client: Supervisor, change: Management)
+priv fn manage_environment(mut client: Supervisor, change: Management) -> ManagementOutcome
     needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend, std.sys.Clock, std.sys.Net,
         raktar_transport.Tls, std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { Failure } {
     match change {
-        .Reload => client.reload()?,
-        .Retry => client.retry()?,
+        .Reload => {
+            client.reload()?
+            return .Applied
+        },
+        .Retry => {
+            client.retry()?
+            return .Applied
+        },
         .SetEnabled(enabled) => client.set_enabled(enabled)?,
+        .SetPinned(pinned) => pin_remote(mut client, pinned)?,
         .Reorder(order) => client.reorder(order)?,
         .RemoveRoute(route) => client.remove_route(route, current_time())?,
         .Forget => client.forget(current_time())?,
     }
+    let .Some(entry) = client.entry else { return .Forgotten }
+    .Saved { name: entry.display_name.clone(), pinned: entry.pinned }
 }
 
 priv fn release_worker(move worker: Worker) {
@@ -67,9 +84,9 @@ priv fn drive(move worker: Worker)
                 let result = worker.state.with_mutex { mut driver =>
                     let reply = try manage_environment(mut driver.supervisor, change)
                     cancel_obsolete(mut driver, false)
-                    reply
+                    move reply
                 }
-                if worker.changes.try_send(result) is .Err(_) { return }
+                if worker.changes.try_send(move result) is .Err(_) { return }
             },
         }
     }
@@ -95,14 +112,14 @@ pub fn Client.new(move supervisor: Supervisor) -> Client
 priv linear struct Host {
     state: std.sync.Shared<std.sync.Mutex<Driver>>
     requests: std.sync.Sink<Pulse>
-    changes: std.sync.Channel<Result<(), Failure>>
+    changes: std.sync.Channel<Result<ManagementOutcome, Failure>>
 }
 
 priv fn open_client(move supervisor: Supervisor) -> (Host, Worker) {
     let state = std.sync.Shared.new_mutex(new_driver(move supervisor))
     let pulses = std.sync.Channel.new<Pulse>(1)
     let requests = pulses.sink()
-    let changes = std.sync.Channel.new<Result<(), Failure>>(1)
+    let changes = std.sync.Channel.new<Result<ManagementOutcome, Failure>>(1)
     let task = Worker { state: state.share(), requests: move pulses, changes: changes.sink() }
     (Host { state, requests, changes }, move task)
 }
@@ -149,14 +166,21 @@ pub fn Client.manage(mut client: Client, move change: Management) fails { Failur
 }
 
 pub fn Client.take_change(mut client: Client, timeout_ns: u64 = 0) -> Option<Result<(), Failure>> {
-    if !client.changing { return .None }
-    let result: Result<(), Failure> = match client.changes.recv_timeout(timeout_ns) {
-        .Ok(result) => result,
-        .Err(.Closed) => .Err(.Cancelled),
-        .Err(.Timeout) => return .None,
+    let result = client.take_management(timeout_ns)?
+    match result {
+        .Ok(_) => .Some(.Ok(())),
+        .Err(reason) => .Some(.Err(reason)),
     }
+}
+
+/// Return the committed outcome without opening the saved list again.
+pub fn Client.take_management(mut client: Client, timeout_ns: u64 = 0) -> Option<Result<ManagementOutcome, Failure>> {
+    if !client.changing { return .None }
+    let reply = client.changes.recv_timeout(timeout_ns)
+    if reply is .Err(.Timeout) { return .None }
     client.changing = false
-    .Some(result)
+    let .Ok(result) = reply else { return .Some(.Err(.Cancelled)) }
+    .Some(result.clone())
 }
 
 /// The worker completes an accepted change and joins its network threads outside the event loop.

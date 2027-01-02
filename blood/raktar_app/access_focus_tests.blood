@@ -1,0 +1,58 @@
+namespace raktar_app
+
+priv fn open_access_page(mut scene: ui.Scene<Message>, mut app: Desktop, page: raktar_view.SettingsPage)
+    needs { raktar_ui_access.Crypto } {
+    app.access_data.secure_storage = true
+    app.access_data.entries = [.{ machine: .{
+        environment_id: "away", display_name: "Away", connection: .Connected, scopes: .Some(["state-read"]),
+    } }]
+    dispatch(mut app, .OpenSettings { page })
+    reconcile(mut app)
+    paint(mut scene, mut app)
+}
+
+test "Escape closes the environment actions menu before closing Settings" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene()
+        defer scene.close()
+        open_access_page(mut scene, mut app, .Environments)
+        let menu = app.access.id(access_root(), .Menu("away"))
+        assert scene.control(menu).is_some()
+        input(mut scene, mut app, .Activate { id: menu })
+        assert app.access.menu_escape().is_some()
+        input(mut scene, mut app, .Key { key: .Escape }, true)
+        assert app.access.menu_escape().is_some()
+        input(mut scene, mut app, .Key { key: .Escape })
+        assert app.access.menu_escape().is_none() && app.settings.modal.open
+        assert scene.focused() == menu
+        input(mut scene, mut app, .Key { key: .Escape })
+        assert !app.settings.modal.open
+    }
+}
+
+test "Tab and reverse Tab traverse every enabled Access control inside Settings" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene(1320.0, 820.0)
+        defer scene.close()
+        open_access_page(mut scene, mut app, .Access)
+        let stops = app.access.enabled_stops(access_root())
+        assert !stops.is_empty()
+        let close = settings_root().child("screen").child("frame").child("panel").child("header").child("close").child("action")
+        input(mut scene, mut app, .Focus { id: close })
+        let prior = ui.Input.Key { key: .Tab, mods: .{ shift: true } }
+        for i in 0..stops.len() {
+            input(mut scene, mut app, prior.clone())
+            assert scene.focused() == stops[stops.len() - i - 1]
+        }
+        input(mut scene, mut app, prior.clone())
+        assert !stops.contains(scene.focused())
+        for id in stops {
+            input(mut scene, mut app, .Key { key: .Tab })
+            assert scene.focused() == id
+        }
+        input(mut scene, mut app, .Key { key: .Tab })
+        assert scene.focused() == close && app.settings.modal.open
+    }
+}

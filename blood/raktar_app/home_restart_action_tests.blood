@@ -1,0 +1,72 @@
+namespace raktar_app
+
+priv fn save_inherited_draft(mut desk: LiveDesk, mut scene: ui.Scene<Message>) -> str
+    needs { raktar_shell.ShellHost, ActionHost } fails { raktar_shell.ShellError, raktar_client.Failure } {
+    assert wait_live(mut desk, |a| shows_model(a, "small"))
+    paint(mut scene, mut desk.app)
+    let id = new_from_header(mut scene, mut desk.app)?
+    pick_control(mut scene, mut desk.app, .Model("large"))
+    pick_control(mut scene, mut desk.app, .Mode(.AcceptEdits))
+    assert shows_model(desk.app, "large") && desk.app.editor.face.mode == .AcceptEdits
+    open_action(mut scene, mut desk, "early")
+    assert shows_model(desk.app, "small")
+    assert new_from_header(mut scene, mut desk.app)? == id
+    assert shows_model(desk.app, "small") && desk.app.editor.face.mode == .AcceptEdits
+    let env = desk.app.access_data.local.environment_id.clone()
+    let store = desk.pool.store.clone()
+    let bridge = start_bridge(store)?
+    assert flush_device(move bridge, mut desk.app)
+    let saved = store.load_drafts(env)
+    assert saved.drafts.len() == 1 && saved.drafts[0].draft_id == id && saved.drafts[0].text.is_empty()
+    assert saved.drafts[0].model == .Some("small") && saved.drafts[0].permission_mode == .Some(.AcceptEdits)
+    assert read_device(store).choice is .Some(last) && last.provider_id == "local" && last.model_id == "large"
+    id
+}
+
+priv fn await_home(mut bridge: Bridge, mut app: Desktop, ready: |Desktop| -> bool) -> bool needs { std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while !app.closing && std.sys.Clock.now() < deadline {
+        app.now = wall_ms()
+        app.ticks = std.sys.Clock.now()
+        if (try poll_startup(mut bridge, mut app)).is_err() { return false }
+        if ready(app) { return true }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    false
+}
+
+priv fn restart_from_home(home: str, log: raktar_shell.LogSink, id: str)
+    needs { raktar_shell.ShellHost, ActionHost } fails { raktar_shell.ShellError } {
+    let store = raktar_device.DeviceStore { directory: home.clone() }
+    let command = raktar_shell.server_command(.Development { output: "" })?
+    let config = raktar_shell.ServerConfig { home: home.clone(), command }
+    let bridge = start_desktop(store, config, log)?
+    let app = new_desktop("restart", wall_ms())
+    let scene = test_scene(1480.0, 960.0)
+    defer scene.close()
+    assert app.page.history.current() == .Home
+    assert await_home(mut bridge, mut app, |a| a.page.input.local_live &&
+        a.page.history.current() is .Draft(_) && a.editor.face.choice().is_some())
+    assert app.access_data.exposure.running == .Some(.Loopback)
+    assert app.page.history.current() == .Draft(id.clone()) && app.editor.text().is_empty()
+    assert app.editor.book.last_choice is .Some(last) && last.model_id == "large"
+    let text = "Send after restart"
+    type_message(mut scene, mut app, text)
+    let displayed = shows_model(app, "large") && app.editor.face.mode == .AcceptEdits
+    press_enter(mut scene, mut app)
+    let delivered = await_home(mut bridge, mut app, |a| received_text(a, text) &&
+        a.page.catalogs[0].threads.any({ row => row.record.thread_id != "early" }))
+    let created = selected_thread(app)
+    let saved = flush_device(move bridge, mut app)
+    assert saved && delivered && received_count(app, text) == 1
+    assert created is .Some(key) && app.page.catalogs[0].threads.any({ row =>
+        row.record.thread_id == key.thread_id && row.record.thread_id != "early" &&
+            row.record.model == "large" && row.record.permission_mode == .AcceptEdits
+    })
+    assert displayed && shows_model(app, "large")
+}
+
+@timeout(secs: 120)
+test "Home restores the last explicit model for the first send from an inherited blank draft after restart" {
+    provide { ActionFixture } { run_scene_case(.Home)? }
+}

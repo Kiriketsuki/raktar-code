@@ -1,0 +1,84 @@
+namespace raktar_app
+
+priv fn move_fixture() -> raktar_view.Draft {
+    raktar_view.Draft {
+        draft_id: "moving", project: .{ environment_id: "local", project_id: "p" },
+        created_at: 17, text: "Continue here", permission_mode: .AskFirst,
+    }
+}
+
+priv fn second_project(mut app: Desktop) fails { std.json.Bad } {
+    app.page.catalogs[0].projects = [std.json.decode(TEST_PROJECT)?]
+    let remote = app.page.catalogs[0].clone()
+    remote.environment.environment_id = "away"
+    remote.environment.local = false
+    remote.environment.display_name = "Other"
+    remote.projects[0].workspace_root = "/remote"
+    app.page.catalogs.push(move remote)
+}
+
+test "moving a saved draft to another environment keeps one copy after restart" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.LinuxWorkerStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-draft-move")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        store.save_draft(device_draft(move_fixture()))?
+        let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: false }
+        defer close_pool(move pool)
+        let app = fixture()
+        second_project(mut app)?
+        load_book(mut app, open_book(mut pool, "local"))
+        dispatch(mut app, .Navigate { route: .Draft("moving"), change: .Push })
+        reconcile(mut app)
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let source = composer_source(app)
+        let effects = app.editor.select_project(source, .{ environment_id: "away", project_id: "p" })
+        compose(mut app, move effects)
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert app.editor.text() == "Continue here" && scene.rect_of(editor_id(app)).is_some()
+        assert app.page.history.current() == .Draft("moving")
+        assert app.edits.len() == 1 && app.edits[0].job.environment == "away"
+        let .Persist(change) = app.edits[0].job.intent else {
+            assert false
+            return
+        }
+        save_device(mut pool, "away", change)?
+        let next = fixture()
+        load_book(mut next, store.load_drafts("local"))
+        load_book(mut next, store.load_drafts("away"))
+        assert store.load_drafts("local").drafts.is_empty() && next.editor.book.drafts.len() == 1
+        let saved = next.editor.book.drafts[0]
+        assert saved.project.environment_id == "away" && saved.draft_id == "moving"
+        assert saved.text == "Continue here" && saved.permission_mode == .AskFirst
+    }
+}
+
+test "a failed move retains the source and an immediate discard removes it" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.LinuxWorkerStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-draft-rollback")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: false }
+        defer close_pool(move pool)
+        let item = move_fixture()
+        save_device(mut pool, "local", .SaveDraft(item.clone()))?
+        item.project.environment_id = "away"
+        item.project.project_id = ""
+        assert (try save_device(mut pool, "away", .SaveDraft(item))).is_err()
+        assert store.load_drafts("local").find("moving").is_some()
+        save_device(mut pool, "away", .RemoveDraft("moving"))?
+        assert store.load_drafts("local").drafts.is_empty()
+    }
+}
+
+test "two saved copies from an interrupted move open only one editor" {
+    let app = fixture()
+    let draft = move_fixture()
+    load_book(mut app, .{ drafts: [device_draft(draft)], unsent: [] })
+    draft.project.environment_id = "away"
+    load_book(mut app, .{ drafts: [device_draft(draft)], unsent: [] })
+    assert app.editor.book.drafts.len() == 1 && app.page.drafts.len() == 1
+}

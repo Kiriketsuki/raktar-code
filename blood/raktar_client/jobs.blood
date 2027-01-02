@@ -5,6 +5,8 @@ priv enum Work { Probe(u64), Card(u64), Start, Pass, Renew, Own, Call(u64) }
 
 priv struct PageRequest { thread: str, token: str, generation: u64 }
 
+priv struct SendGuard { thread: str, mode: raktar_messages.PermissionMode }
+
 priv struct Job {
     id: u64
     work: Work
@@ -16,6 +18,7 @@ priv struct Job {
     renewed: bool = false
     retries: u64 = 0
     page: Option<PageRequest> = .None
+    guard: Option<SendGuard> = .None
 }
 
 pub enum Outcome { Done(Output), Failed(Refusal) }
@@ -86,6 +89,12 @@ priv fn finish(mut client: Supervisor, job: Job, move result: Outcome) {
     if job.work is .Call(ticket) { client.results.push(Completed { ticket, result }) }
 }
 
+// The new session can block a repeat without learning whether the server took the earlier command.
+priv fn blocked_call(mut client: Supervisor, job: Job, move error: Refusal, in_flight: bool = false) {
+    error.interrupted_create = job.request.name == CREATE_NAME && (in_flight || job.retries > 0)
+    finish(mut client, job, .Failed(move error))
+}
+
 priv fn timed_out(job: Job, now: u64) -> bool { job.until != 0 && job.until <= now }
 
 priv fn cancel_call(mut client: Supervisor, job: Job, send_again: bool, now: u64) {
@@ -96,10 +105,9 @@ priv fn cancel_call(mut client: Supervisor, job: Job, send_again: bool, now: u64
         let next = job.clone()
         if job.sent { next.retries += 1 }
         client.resend.push(move next)
-    } else {
-        let broken = send_again && job.sent
-        finish(mut client, job, .Failed(Refusal { reason: if broken { .Break } else { .Cancelled } }))
-    }
+    } else if send_again && job.sent {
+        finish(mut client, job, .Failed(Refusal { reason: .Break }))
+    } else { blocked_call(mut client, job, .{ reason: .Cancelled }, job.sent) }
 }
 
 priv fn cancel_jobs(mut client: Supervisor, send_again: bool, now: u64) {
@@ -122,6 +130,25 @@ pub fn Supervisor.take(mut client: Supervisor, ticket: u64) -> Option<Outcome> {
         let result = client.results[i].result.clone()
         remove_at(mut client.results, i)
         return .Some(result)
+    }
+    // The desktop drains live rows after collecting calls. A first send can be parked in any of these queues.
+    if client.streams.observations.is_empty() && client.streams.catalog_batches.is_empty() { return .None }
+    let ready = take_conflict(client.streams, mut client.jobs, ticket)
+    if ready.is_some() { return ready }
+    let renewing = take_conflict(client.streams, mut client.waiting, ticket)
+    if renewing.is_some() { return renewing }
+    take_conflict(client.streams, mut client.resend, ticket)
+}
+
+priv fn take_conflict(book: Streams, mut jobs: Vec<Job>, ticket: u64) -> Option<Outcome> {
+    for i in 0..jobs.len() {
+        let job = jobs[i]
+        if job.work != .Call(ticket) || job.guard.is_none() { continue }
+        if (try check_send(book, job.guard)) is .Err(reason) {
+            remove_at(mut jobs, i)
+            return .Some(.Failed(Refusal { reason }))
+        }
+        break
     }
     .None
 }
@@ -173,7 +200,39 @@ priv fn attach_history(mut client: Supervisor, thread: str, token: str) -> PageR
     PageRequest { thread: thread.clone(), token: token.clone(), generation: client.streams.feeds[i].state.generation }
 }
 
-pub fn Supervisor.submit(mut client: Supervisor, call: Call, now: Time) -> u64 fails { Failure } {
+priv fn approves(guard: SendGuard, row: CatalogThread) -> bool {
+    row.thread.deleted_at.is_none() && row.thread.permission_mode == guard.mode
+}
+
+priv fn permission_conflict(guard: SendGuard, changes: [CatalogObservation]) -> bool {
+    for change in changes {
+        match change {
+            .Removed(id) => { if id == guard.thread { return true } },
+            .Thread(row) => {
+                if row.thread.thread_id == guard.thread && !approves(guard, row) { return true }
+            },
+            .Snapshot(rows) => {
+                let current = rows.threads.any({ row => row.thread.thread_id == guard.thread && approves(guard, row) })
+                if !current && !rows.retired_threads.any({ row =>
+                    row.thread.thread_id == guard.thread && approves(guard, row)
+                }) { return true }
+            },
+        }
+    }
+    false
+}
+
+// The displayed catalog can trail an accepted command. Check every new live row, including earlier batches.
+priv fn check_send(book: Streams, expected: Option<SendGuard>) fails { Failure } {
+    let .Some(guard) = expected else { return }
+    for batch in book.catalog_batches {
+        if permission_conflict(guard, batch.changes) { fail .PermissionChanged }
+    }
+    if permission_conflict(guard, book.observations) { fail .PermissionChanged }
+}
+
+pub fn Supervisor.submit(mut client: Supervisor, call: Call, now: Time,
+    expected_mode: Option<raktar_messages.PermissionMode> = .None) -> u64 fails { Failure } {
     if client.state != .Connected { fail .NotConnected }
     let scopes: Vec<raktar_wire.Scope> = match client.session { .Some(s) => s.scopes.clone(), .None => [] }
     let request = build_call(call, scopes)?
@@ -181,8 +240,15 @@ pub fn Supervisor.submit(mut client: Supervisor, call: Call, now: Time) -> u64 f
         .History { thread_id, cursor } => .Some(attach_history(mut client, thread_id, cursor)?),
         _ => .None,
     }
+    let guard: Option<SendGuard> = .None
+    if expected_mode is .Some(mode) {
+        let .Command(command) = call else { fail .InvalidRequest }
+        let .SendMessage { thread_id, .. } = command.body else { fail .InvalidRequest }
+        guard = .Some(.{ thread: thread_id.clone(), mode })
+        check_send(client.streams, guard)?
+    }
     let ticket = next_id(mut client)
-    let job = Job { id: 0, work: .Call(ticket), address: client.base.clone(), request, page }
+    let job = Job { id: 0, work: .Call(ticket), address: client.base.clone(), request, page, guard }
     queue_job(mut client, move job, now)
     ticket
 }
@@ -205,6 +271,9 @@ priv fn accept_history(mut book: Streams, request: PageRequest, page: HistoryPag
         book.feeds[i].history_checks.insert(request.token.clone(), raktar_crypto.sha256_hex(payload))
         let _ = reload(mut book, i, now, .Cancelled)?
         fail .Cancelled
+    }
+    if book.observe_receipts && book.pages[p].projection.thread.deleted_at.is_none() {
+        record_receipts(mut book, request.thread, accepted_messages(page.items, []))
     }
     if !page.has_older_items { book.feeds[i].history_checks.clear() }
 }
@@ -258,6 +327,7 @@ priv fn prepare_job(client: Supervisor, job: Job, now: Time) -> HttpJob
     if job.work is .Call(_) {
         let scopes: Vec<raktar_wire.Scope> = match client.session { .Some(s) => s.scopes.clone(), .None => [] }
         if !permitted(job.request, scopes) { fail .MissingScope }
+        check_send(client.streams, job.guard)?
     }
     let auth = authorization(client, job.work)?
     let call = prepare(client.store, job.address, job.request, auth, now.seconds)?
@@ -273,6 +343,8 @@ priv fn ready_job(mut client: Supervisor, now: Time) -> Option<HttpJob>
     match try prepare_job(client, client.jobs[i], now) {
         .Ok(job) => {
             client.jobs[i].sent = true
+            // A retry resets sent but keeps the command ID so it can retrieve the original receipt.
+            client.jobs[i].guard = .None
             .Some(job)
         },
         .Err(reason) => {

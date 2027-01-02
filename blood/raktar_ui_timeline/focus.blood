@@ -40,8 +40,26 @@ priv fn button_value<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> u64 {
     0
 }
 
+// Time labels are plain text. Use their displayed bounds without adding a tab stop.
+priv fn message_at<Msg>(state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, drawn: TimelineWindow) -> ui.Id {
+    let x = scene.eph.pointer_x
+    let y = scene.eph.pointer_y
+    if !state.metrics.viewport.contains(x, y) { return ui.Id.none() }
+    let over = scene.hovered()
+    if !over.is_none() && !contains_id(scene, root, over) { return ui.Id.none() }
+    let column = folder(root)
+    for i in drawn.start..drawn.end {
+        if i >= state.rows.len() { break }
+        if state.rows[i].time.is_empty() { continue }
+        let id = column.child(state.rows[i].id)
+        if scene.rect_of(id) is .Some(rect) && rect.contains(x, y) { return id }
+    }
+    ui.Id.none()
+}
+
 // A stationary pointer must not override Tab. Movement within the same link returns the hint to the pointer.
-priv fn observe_hint<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, focus_changed: bool) -> bool {
+priv fn observe_hint<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id,
+    drawn: TimelineWindow, focus_changed: bool) -> bool {
     let focus = state.view.focused
     let hover = scene.hovered()
     let previous = state.view.hint_target
@@ -49,15 +67,21 @@ priv fn observe_hint<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id
     let moved = scene.eph.pointer_x != state.view.pointer_x || scene.eph.pointer_y != state.view.pointer_y
     state.view.pointer_x = scene.eph.pointer_x
     state.view.pointer_y = scene.eph.pointer_y
+    let prior_message = state.view.hover_message
+    let message = message_at(state, scene, root, drawn)
+    state.view.hover_message = message
+    let time = message.child("actions").child("time")
+    let over_time = !message.is_none() && scene.rect_of(time) is .Some(bounds) &&
+        bounds.contains(state.view.pointer_x, state.view.pointer_y)
     let pointing = button_value(scene, hover) != 0 && contains_id(scene, root, hover)
     let keyboard = (focus_changed && scene.focus_visible()) || (!moved && previous == focus)
-    let target = if button_value(scene, focus) != 0 && (keyboard || !pointing) { focus }
-        else if pointing { hover } else { ui.Id.none() }
+    let target = if button_value(scene, focus) != 0 && (keyboard || (!pointing && !over_time)) { focus }
+        else if pointing { hover } else if over_time { time } else { ui.Id.none() }
     let viewport = state.metrics.viewport
     state.view.hint_target = target
     state.view.hint_top = !target.is_none() && scene.rect_of(target) is .Some(rect) &&
         rect.y > viewport.y + viewport.h * 0.5
-    previous != target || above != state.view.hint_top
+    previous != target || above != state.view.hint_top || prior_message != message
 }
 
 priv fn observe_focus<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.Id, drawn: TimelineWindow) -> bool {
@@ -83,7 +107,7 @@ priv fn observe_focus<Msg>(mut state: Timeline, scene: ui.Scene<Msg>, root: ui.I
         }
     }
     let changed = prior != state.view.focused
-    let hint_changed = observe_hint(mut state, scene, root, changed)
+    let hint_changed = observe_hint(mut state, scene, root, drawn, changed)
     changed || hint_changed
 }
 

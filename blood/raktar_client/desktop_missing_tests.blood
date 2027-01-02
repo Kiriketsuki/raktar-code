@@ -1,0 +1,13 @@
+namespace raktar_client
+
+pub fn DesktopFixture.missing_target(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = next_subscription(mut peer, "thread", now)?
+    assert id == thread_stream(peer.client)?
+    let error = raktar_wire.ErrorPayload {
+        tag: .NotFound, message: "The thread does not exist.",
+        details: .{ reason: .Some(raktar_wire.UNKNOWN_THREAD) },
+    }
+    send_thread_frame(mut peer.client, id, .Error, error.encode(), now.ms)?
+    assert peer.client.streams.status(.Thread("t")).phase == .Deleted
+}

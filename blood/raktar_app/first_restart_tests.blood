@@ -1,0 +1,155 @@
+namespace raktar_app
+
+priv fn first_draft(mut app: Desktop, text: str) fails { std.json.Bad } {
+    enable_sending(mut app)?
+    let environment = app.page.catalogs[0].environment.environment_id.clone()
+    app.profiles[0].environment_id = environment.clone()
+    app.page.catalogs[0].projects = [std.json.decode(TEST_PROJECT)?]
+    let draft = raktar_view.Draft {
+        draft_id: "first", project: .{ environment_id: environment, project_id: "p" }, text: text.clone(),
+        choice: .Some(.{ provider_id: "local", model_id: "one" }), chosen_by_person: true, created_at: 1,
+    }
+    app.editor = raktar_ui_composer.Composer.new(.{ drafts: [draft] })
+    dispatch(mut app, .Navigate { route: .Draft("first"), change: .Replace })
+    reconcile(mut app)
+}
+
+test "the empty composer scrolls a long pending first message before creation returns" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        first_draft(mut app, std.text.repeat("Read this line\n", 128))?
+        begin_test_send(mut app)
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        let row = pending_message(mut scene, mut app)
+        click_action(mut scene, mut app, row.child("more"))
+        assert has_label(scene, row, "Show less")
+        let id = editor_id(app)
+        input(mut scene, mut app, .Focus { id })
+        assert scene.focused() == id && app.editor.text().is_empty() && app.thread.is_none()
+        let area = timeline_history(draft_history(app))
+        assert raktar_ui_base.measure_scroll(scene, area).maximum() > 0.0
+        input(mut scene, mut app, .Key { key: .End })
+        let end = raktar_ui_base.measure_scroll(scene, area)
+        assert end.offset > 0.0 && end.offset == end.maximum()
+        input(mut scene, mut app, .Key { key: .PageUp })
+        let up = raktar_ui_base.measure_scroll(scene, area).offset
+        assert up < end.offset
+        input(mut scene, mut app, .Key { key: .PageDown })
+        assert raktar_ui_base.measure_scroll(scene, area).offset > up
+        input(mut scene, mut app, .Key { key: .Home })
+        assert raktar_ui_base.measure_scroll(scene, area).offset == 0.0
+        input(mut scene, mut app, .Key { key: .End })
+        assert raktar_ui_base.measure_scroll(scene, area).offset == end.maximum()
+        assert scene.focused() == id && app.editor.early().is_some() && app.editor.text().is_empty()
+    }
+}
+
+priv fn wait_for_creation(store: raktar_device.DeviceStore) -> TestDesk
+    needs { FixtureHost } fails { std.json.Bad, raktar_client.Failure } {
+    let desk = wire_catalog(store)?
+    first_draft(mut desk.app, "Earlier message")?
+    let src = composer_source(desk.app)
+    let version = desk.app.editor.revision
+    let ids = raktar_view.PromotionIds { thread_id: "target", command_id: "send", message_id: "original" }
+    let effects = desk.app.editor.begin(src, version, ids, "permission")
+    compose(mut desk.app, move effects)
+    turn(mut desk)
+    assert store.load_drafts("east").find("first") is .Some(item) && item.state == .Promoting
+    assert desk.app.outgoing.len() == 1 && desk.app.outgoing[0].intent is .Promote { .. }
+    desk
+}
+
+priv fn quit_at_refusal(store: raktar_device.DeviceStore, closing: bool, later: bool)
+    needs { FixtureHost, raktar_shell.ShellHost }
+    fails { std.json.Bad, raktar_client.Failure, raktar_shell.ShellError } {
+    let desk = wait_for_creation(store)?
+    let scene = test_scene()
+    defer scene.close()
+    let ticket = desk.app.outgoing[0].key
+    desk.app.outgoing = []
+    if later {
+        type_message(mut scene, mut desk.app, "Later edit")
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        assert store.load_drafts("east").composer_text("target") == .Some("Later edit")
+    }
+    let generation = desk.app.connection
+    desk.app.closing = closing
+    let batch = Batch { results: [.{ key: ticket, result: .Failed("The project is unavailable.") }] }
+    apply_batch(mut desk.app, move batch, generation)
+    if !closing && later {
+        assert desk.app.settings.notices().any({ row => row.persistent && row.copy == .UnsentText("Earlier message") })
+    }
+    let bridge = start_bridge(store)?
+    assert flush_device(move bridge, mut desk.app)
+}
+
+priv fn reopened_first(directory: str, expected: str) -> TestDesk
+    needs { FixtureHost } fails { std.json.Bad, raktar_client.Failure } {
+    let disk = raktar_device.DeviceStore { directory: directory.clone() }
+    let saved = disk.load_drafts("east")
+    assert saved.composer_text("target").is_none()
+    let item = saved.find("first") ?? fail raktar_client.Failure.InvalidRequest
+    assert item.state == .Saved && item.text == expected && item.model == .Some("one")
+    let desk = wire_catalog(disk)?
+    dispatch(mut desk.app, .Navigate { route: .Draft("first"), change: .Push })
+    reconcile(mut desk.app)
+    assert desk.app.editor.text() == expected && desk.app.editor.early().is_none()
+    no_request(mut desk)?
+    desk
+}
+
+priv fn copy_after_restart(directory: str, dismiss: bool)
+    needs { FixtureHost, raktar_shell.ShellHost }
+    fails { std.json.Bad, raktar_client.Failure, raktar_shell.ShellError } {
+    let desk = reopened_first(directory, "Later edit")?
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    let notices = desk.app.settings.notices()
+    assert notices.len() == 1 && notices[0].persistent && notices[0].copy == .UnsentText("Earlier message")
+    let actions = notices_root().child(notices[0].id).child("actions")
+    click_action(mut scene, mut desk.app, actions.child("copy"))
+    assert desk.app.clipboard.any({ item => item is .Write { text: "Earlier message", .. } })
+    if dismiss { click_action(mut scene, mut desk.app, actions.child("dismiss")) }
+    assert desk.app.settings.notices().is_empty() == dismiss && desk.app.editor.text() == "Later edit"
+    let bridge = start_bridge(desk.store)?
+    assert flush_device(move bridge, mut desk.app)
+}
+
+priv fn check_refusal_restart(directory: str, closing: bool)
+    needs { FixtureHost, raktar_shell.ShellHost }
+    fails { std.json.Bad, raktar_client.Failure, raktar_shell.ShellError } {
+    quit_at_refusal(.{ directory: directory.clone() }, closing, true)?
+    copy_after_restart(directory, false)?
+    copy_after_restart(directory, true)?
+    let reopened = reopened_first(directory, "Later edit")?
+    assert reopened.app.settings.notices().is_empty()
+}
+
+test "quitting with the first refusal still open keeps both edits until explicit dismissal" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        let home = std.test.TempDir.with_prefix("desktop-first-refusal")?
+        defer home.close_quiet()
+        check_refusal_restart(home.path(), false)?
+    }
+}
+
+test "a first refusal delivered during shutdown keeps both edits on disk until explicit dismissal" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        let home = std.test.TempDir.with_prefix("desktop-first-close")?
+        defer home.close_quiet()
+        check_refusal_restart(home.path(), true)?
+    }
+}
+
+test "a first refusal with no later edit restores the original once without a copy notice" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        let home = std.test.TempDir.with_prefix("desktop-first-empty")?
+        defer home.close_quiet()
+        quit_at_refusal(.{ directory: home.path().clone() }, true, false)?
+        let desk = reopened_first(home.path(), "Earlier message")?
+        assert desk.app.settings.notices().is_empty()
+    }
+}

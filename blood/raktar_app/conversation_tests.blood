@@ -1,0 +1,62 @@
+namespace raktar_app
+
+priv const RUNNING: str = r#"{"run_id":"run","thread_id":"t","ordinal":1,"user_message_id":"user","status":"running","provider_id":"local","model":"one","requested_at":1}"#
+priv const QUEUED: str = r#"{"run_id":"later","thread_id":"t","ordinal":2,"user_message_id":"next","status":"queued","provider_id":"local","model":"one","requested_at":2,"queued_message":{"message_id":"next","created_at":2,"text":"Next step"}}"#
+priv const QUESTION: str = r#"{"request_id":"ask","thread_id":"t","turn_step_id":"step","kind":"command","status":"pending","answer_state":"live","created_at":1}"#
+priv const CARD: str = r#"{"item_id":"prompt","thread_id":"t","run_id":"run","ordinal":1,"type":"request","status":"waiting","body":{"label":"Approval","request_id":"ask","request_kind":"command","text":"Show status"},"updated_at":1}"#
+
+priv fn active_thread(mut app: Desktop, question: bool) fails { std.json.Bad } {
+    open_thread(mut app)?
+    let .Some(src) = app.thread.clone() else {
+        assert false
+        return
+    }
+    src.timeline.runs = [std.json.decode(RUNNING)?]
+    if question {
+        src.timeline.requests = [std.json.decode(QUESTION)?]
+        src.timeline.items = [std.json.decode(CARD)?]
+    } else { src.timeline.runs.push(std.json.decode(QUEUED)?) }
+    app.thread = .Some(move src)
+    reconcile(mut app)
+}
+
+test "one answer clears the matching approval in the thread header before the next snapshot" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        active_thread(mut app, true)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        assert app.operations.header.pending && app.approvals.rows.len() == 1
+        let row = app.approvals.rows[0].clone()
+        assert scene.rect_of(requests_root().child(row.key())).is_some()
+        ui.dispatch_with(mut scene, mut app, .Approval(row.answer(.Approve)), draw, update)
+        ui.dispatch_with(mut scene, mut app, .Approval(row.answer(.Approve)), draw, update)
+        assert app.outgoing.len() == 1
+        let job = app.outgoing[0].clone()
+        assert job.environment == "local" && job.owner is .Approval { .. }
+        assert job.intent is .Dispatch(cmd) && cmd.body is .AnswerRequest { request_id: "ask", decision: .Approve, .. }
+        assert complete(mut app, job.key, .Done)
+        assert app.approvals.waiting().is_none() && !app.operations.header.pending
+    }
+}
+
+test "a stop request and the queue share the last part of the conversation" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        active_thread(mut app, false)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let tail = requests_root().child("tail")
+        assert app.operations.rows.len() == 1
+        assert scene.rect_of(tail.child("count")).is_some()
+        let stop = app.operations.stop_button()
+        ui.dispatch_with(mut scene, mut app, .Operations(stop.clone()), draw, update)
+        ui.dispatch_with(mut scene, mut app, .Operations(move stop), draw, update)
+        paint(mut scene, mut app)
+        assert app.operations.line.is_some() && app.outgoing.len() == 1
+        assert app.outgoing[0].intent is .Dispatch(cmd) && cmd.body is .StopThread("t")
+        assert scene.rect_of(tail.child("count")).is_some()
+    }
+}

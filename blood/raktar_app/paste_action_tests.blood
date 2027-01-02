@@ -1,0 +1,107 @@
+namespace raktar_app
+
+priv fn timeline_click(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    let history = timeline_root().child("surface").child("history")
+    let viewport = history.child("viewport")
+    let area = scene.rect_of(viewport) ?? ui.Rect.zero()
+    assert area.w > 0.0 && area.h > 0.0
+    let x = area.x + area.w / 2.0
+    let y = area.y + area.h / 2.0
+    input(mut scene, mut app, .Move { x, y })
+    input(mut scene, mut app, .Down { x, y })
+    input(mut scene, mut app, .Up { x, y })
+    assert scene.focused() != editor_id(app)
+    assert scene.focused() != history
+    assert scene.focused() != viewport
+    assert scene.focused().is_none()
+    assert focus_owner(app) == .None
+}
+
+priv fn paste_key(mut scene: ui.Scene<Message>, mut app: Desktop, value: str, repeat: bool = false)
+    needs { raktar_ui_access.Crypto } {
+    scene.clipboard = value.clone()
+    input(mut scene, mut app, .Key { key: .Char { ch: 'v' }, mods: .{ cmd: true } }, repeat)
+}
+
+priv fn timeline_paste(mut desk: LiveDesk, mut scene: ui.Scene<Message>) needs { ActionHost } {
+    timeline_click(mut scene, mut desk.app)
+    input(mut scene, mut desk.app, .Commit { text: "Review" })
+    assert scene.focused() == editor_id(desk.app) && desk.app.editor.text() == "Review"
+    timeline_click(mut scene, mut desk.app)
+    paste_key(mut scene, mut desk.app, " this\r\nand that\rtoday")
+    let expected = "Review this\nand that\ntoday"
+    assert desk.app.editor.text() == expected
+    assert scene.focused() == editor_id(desk.app)
+    press_enter(mut scene, mut desk.app)
+    assert wait_live(mut desk, |a| received_text(a, expected))
+    assert received_count(desk.app, expected) == 1 && desk.app.editor.text().is_empty()
+}
+
+priv fn other_paste(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    type_message(mut scene, mut app, "Keep this")
+    input(mut scene, mut app, .Focus { id: ui.Id.none() })
+    paste_key(mut scene, mut app, "")
+    paste_key(mut scene, mut app, "Repeated", true)
+    assert scene.focused().is_none() && app.editor.text() == "Keep this"
+    tab_to_row(mut scene, mut app, "early")
+    let row = action_row(app, "early")
+    paste_key(mut scene, mut app, "Button")
+    assert scene.focused() == row.child("open") && app.editor.text() == "Keep this"
+    input(mut scene, mut app, .Key { key: .F { n: 2 } })
+    let rename = row.child("rename").child("field")
+    assert scene.focused() == rename
+    paste_key(mut scene, mut app, "New name")
+    assert scene.focused() == rename && app.editor.text() == "Keep this"
+    input(mut scene, mut app, .Key { key: .Escape })
+    click_action(mut scene, mut app, desktop_panel().child("footer").child("settings"))
+    let nav = settings_root().child("screen").child("frame").child("panel").child("body").child("nav")
+    let items = nav.child("list").child("viewport").child("content").child("items")
+    let search = items.child("search").child("field")
+    click_action(mut scene, mut app, search)
+    paste_key(mut scene, mut app, "clock")
+    assert app.settings.modal.open && app.settings.modal.query == "clock"
+    assert scene.focused() == search && app.editor.text() == "Keep this"
+}
+
+@timeout(secs: 100)
+test "a paste after a timeline click appends normalized clipboard text and sends it once" {
+    provide { ActionFixture } { run_editor_action(.Paste)? }
+}
+
+@timeout(secs: 100)
+test "paste respects the focused row, rename field and settings search" {
+    provide { ActionFixture } { run_editor_action(.OtherFocus)? }
+}
+
+test "a paste cannot reach the composer of an unavailable thread" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        input(mut scene, mut app, .Focus { id: ui.Id.none() })
+        app.page.catalogs[0].environment.connection = .Off
+        app.page.catalogs[0].threads = []
+        app.page.catalogs[0].live = false
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert current_screen(app) is .Unavailable && scene.rect_of(editor_id(app)).is_none()
+        paste_key(mut scene, mut app, "Hidden")
+        assert app.editor.text().is_empty() && app.clipboard.is_empty()
+    }
+}
+
+test "the paste shortcut reaches the editor when no control owns the keyboard" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        input(mut scene, mut app, .Focus { id: ui.Id.none() })
+        assert scene.focused().is_none() && focus_owner(app) == .None
+        paste_key(mut scene, mut app, "From the clipboard")
+        assert app.editor.text() == "From the clipboard" && scene.focused() == editor_id(app)
+    }
+}

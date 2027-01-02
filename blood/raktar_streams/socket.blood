@@ -39,6 +39,7 @@ priv struct Subscription {
     cursor: u64 = 0,
     position: Option<u64> = .None,
     texts: Map<str, str>,
+    revivals: Map<str, i64> = Map.new<str, i64>(),
     addresses: Option<Vec<ReportedAddress>> = .None,
     startup_sent: bool = false,
     display_name: str = "",

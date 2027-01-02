@@ -1,0 +1,66 @@
+namespace raktar_app
+
+test "Provider settings share a check started in the composer until it fails" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        warning_profile(mut app)?
+        open_thread(mut app)?
+        let local = app.page.catalogs[0].clone()
+        local.environment.scopes = .Some(["state-read", "state-operate", "providers-configure"])
+        app.servers = [.{ catalog: local, agent: .{ provider_id: "local" } }]
+        observe_servers(mut app)
+        let scene = test_scene(1460.0, 1000.0)
+        defer scene.close()
+        let ticket = start_check(mut scene, mut app)?
+        click_action(mut scene, mut app, editor_root(app).child("body").child("agent").child("settings"))
+        let check = provider_row("check")
+        assert scene.rect_of(check) is .Some(bounds) && bounds.w > 0.0 && bounds.h > 0.0
+        assert scene.control(check).is_none()
+        assert scene.a11y.speak(check).contains("Checking") && scene.a11y.speak(check).contains("dimmed")
+        input(mut scene, mut app, .Activate { id: check })
+        assert checks_for(app, "local") == 1
+        assert scene.a11y.speak(check).contains("Checking") && scene.a11y.speak(check).contains("dimmed")
+        observe_servers(mut app)
+        paint(mut scene, mut app)
+        assert scene.a11y.speak(check).contains("dimmed")
+        assert complete(mut app, ticket, .Failed("The agent did not answer."))
+        paint(mut scene, mut app)
+        assert scene.a11y.speak(check).contains("Check again") && !scene.a11y.speak(check).contains("dimmed")
+        input(mut scene, mut app, .Activate { id: check })
+        assert checks_for(app, "local") == 1
+    }
+}
+
+priv fn agent_report(message: str) -> Snapshot {
+    let data = settings_snapshot("local", false)
+    let env = live_environment("local", false)
+    env.provider_records[0].status = .Warning
+    env.provider_records[0].found = false
+    env.provider_records[0].message = .Some(message.clone())
+    data.profile = display_profile("local", .Some(env))
+    data
+}
+
+test "the initial agent record has no completed check age or missing configuration warning" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture(false)
+        app.now = INVITE_NOW
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        observe(mut app, agent_report("Checking the local agent."))
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert app.page.gate() == .Welcome
+        assert has_label(scene, landing_root(), "Checking the local agent")
+        assert !has_label(scene, landing_root(), "Missing configuration")
+        assert app.page.provider.checking && app.page.provider.checked_at.is_none()
+        assert app.servers[0].agent.checking && app.servers[0].agent.checked_at.is_none()
+        assert app.profiles[0].agents[0].checking
+        observe(mut app, agent_report("Choose an executable."))
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert has_label(scene, landing_root(), "Missing configuration")
+        assert !app.page.provider.checking && app.page.provider.checked_at == .Some(INVITE_NOW - 5_000)
+        assert !app.servers[0].agent.checking && !app.profiles[0].agents[0].checking
+    }
+}

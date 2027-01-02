@@ -1,0 +1,94 @@
+namespace raktar_app
+
+@derive(Eq)
+priv struct FolderQuery { visit: u64, serial: u64, environment: str, input: str, path: str }
+
+priv struct FolderCheck {
+    serial: u64 = 0,
+    query: Option<FolderQuery> = .None,
+    ready: bool = false,
+    submit: bool = false,
+}
+
+priv struct FolderAnswer { query: FolderQuery, missing: bool }
+
+priv fn current_folder(app: Desktop) -> Option<raktar_view.ProjectFolder> {
+    if selected_thread(app) is .Some(key) {
+        let root = thread_folder(app, key)?
+        return .Some(.{ environment_id: key.environment_id.clone(), root })
+    }
+    let .Draft(id) = app.page.history.current() else { return .None }
+    for item in app.editor.book.drafts {
+        if item.draft_id != id { continue }
+        for catalog in app.page.catalogs {
+            if catalog.environment.environment_id != item.project.environment_id { continue }
+            for project in catalog.projects {
+                if project.project_id == item.project.project_id && project.deleted_at.is_none() {
+                    return .Some(.{ environment_id: item.project.environment_id.clone(), root: project.workspace_root.clone() })
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn folder_query(app: Desktop) -> Option<FolderQuery> {
+    if !app.page.project_active(landing_root()) || app.page.project.composing || app.page.project.step.dialog_open {
+        return .None
+    }
+    let form = app.page.project
+    let .Some(id) = form.step.selected else { return .None }
+    for catalog in app.page.catalogs {
+        if !catalog.environment.local || catalog.environment.environment_id != id { continue }
+        let action = raktar_view.add_project(catalog, form.step.path, form.current, false)
+        let .Create { path, .. } = action else { return .None }
+        return .Some(.{
+            visit: app.page.history.visit(), serial: app.folder.serial,
+            environment: id.clone(), input: form.step.path.clone(), path: path.clone(),
+        })
+    }
+    .None
+}
+
+priv fn check_folder(query: FolderQuery, home: str) -> FolderAnswer needs { std.sys.Fs } {
+    let path = if query.path == "~" { home.clone() }
+    else if query.path.starts_with("~/") || query.path.starts_with("~\\") {
+        std.path.join_in(std.path.host_flavor(), home, query.path[2..].clone())
+    } else { query.path.clone() }
+    // An inaccessible folder is not proof that the server must create it.
+    let missing = !path.is_empty() && (try std.sys.Fs.stat(path)) is .Err(error) && error.kind is .NotFound
+    FolderAnswer { query: query.clone(), missing }
+}
+
+priv fn folder_result(mut app: Desktop, answer: FolderAnswer) {
+    if app.folder.ready || app.folder.query != .Some(answer.query.clone()) || folder_query(app) != app.folder.query { return }
+    app.folder.ready = true
+    app.page.project.folder_missing(answer.query.environment, answer.query.input, answer.missing)
+    if app.folder.submit && !answer.missing { app.deferred.push(.ResumeProject(answer.query.clone())) }
+    app.folder.submit = false
+    app.dirty = true
+}
+
+priv fn refresh_folder(mut app: Desktop) {
+    let next = folder_query(app)
+    if app.folder.query == next { return }
+    // Returning to the same path in a new dialog cannot reuse a reply from the previous one.
+    let serial = app.folder.serial.wrapping_add(1)
+    app.folder = FolderCheck { serial }
+    if next is .Some(query) {
+        app.folder.query = .Some(.{ serial, ..query.clone() })
+        app.page.project.folder_missing(query.environment, query.input, false)
+    }
+}
+
+priv fn landing_event(mut app: Desktop, mut cmds: ui.Cmds<Message>, move event: raktar_ui_welcome.LandingEvent) {
+    if event is .SubmitPath | .Dialog(.Accept) | .Dialog(.SubmitField(_)) {
+        refresh_folder(mut app)
+        if app.folder.query.is_some() && !app.folder.ready {
+            app.folder.submit = true
+            return
+        }
+    }
+    let id = fresh(mut app)
+    if app.page.handle(mut cmds, landing_root(), move event, id) is .Some(intent) { dispatch(mut app, intent) }
+}

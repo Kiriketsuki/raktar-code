@@ -1,0 +1,79 @@
+namespace raktar_app
+
+// The client saves Add route before it posts the result. Keep that result until Remove has committed.
+priv fn saved_route_reply(store: raktar_device.DeviceStore) -> Joined
+    needs { ActionHost } fails { raktar_device.DeviceError } {
+    let saved = store.load_environments()?
+    let added = raktar_client.second_loopback(saved.entries[0])?
+    let _ = saved.put_entry(added)?
+    assert added.routes.len() == 2 && store.load_environments()?.entries == [added.clone()]
+    Joined { key: .{ environment: 2, generation: 0, request: 800 }, outcome: .Saved(added.clone()) }
+}
+
+priv fn check_late_route(mut pool: Clients, mut app: Desktop, move earlier: Joined, rejoined: bool)
+    needs { ActionHost } fails { raktar_device.DeviceError } {
+    let key = earlier.key
+    pool.arrivals.push(move earlier)
+    let batch = Batch {}
+    process_pulse(mut pool, Pulse { thread: .None, access: "" }, mut batch)
+    assert batch.errors.is_empty() && pool.arrivals.is_empty()
+    assert batch.results.len() == 1 && batch.results[0].key == key
+    let generation = app.connection
+    apply_batch(mut app, move batch, generation)
+    let entries = pool.store.load_environments()?.entries
+    if !rejoined {
+        assert entries.is_empty()
+        assert pool.peers.is_empty() && !pool.loaded.contains("away")
+        assert !app.page.catalogs.any({ row => row.environment.environment_id == "away" })
+        assert app.access_data.entries.is_empty()
+    } else {
+        assert entries == [saved_machine("new")] && pool.peers.len() == 1
+        let routes = pool.peers[0].client.access().with_mutex { mut driver => driver.supervisor.current_routes() }
+        assert routes == entries[0].routes
+        assert app.access_data.entries.len() == 1 && app.access_data.entries[0].routes.len() == 1
+    }
+    assert pool.store.load_drafts("away").unsent.is_empty() && app.unsent.is_empty()
+}
+
+priv fn delayed_route(rejoined: bool) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.json.Bad, raktar_device.DeviceError, raktar_client.Failure, raktar_shell.ShellError } {
+    let home = std.test.TempDir.with_prefix("late-route")?
+    defer home.close_quiet()
+    let store = raktar_device.DeviceStore { directory: home.path().clone() }
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
+        started: true, entries_loaded: true }
+    defer close_pool(move pool)
+    let app = fixture()
+    let remote = panel_machine(mut app)?
+    let owner = save_machine_data(mut pool, mut app)?
+    let _ = pool.loaded.insert("away")
+    let earlier = saved_route_reply(store)?
+    let scene = test_scene(1680.0, 960.0)
+    defer scene.close()
+    let remove = removal_work(mut scene, mut app)
+    leave_removal_settings(mut scene, mut app)
+    let queued = Batch {}
+    assert local_job(mut pool, remove, mut queued).is_none()
+    let batch = await_removal(mut pool, remove)?
+    assert batch.removed == ["away"] && batch.results.len() == 1 && batch.results[0].result is .Done
+    let generation = app.connection
+    apply_batch(mut app, move batch, generation)
+    assert pool.peers.is_empty()
+    check_machine_data(store, app, owner)?
+    if rejoined { rejoin_machine(mut pool, mut app, remote)? }
+    check_late_route(mut pool, mut app, move earlier, rejoined)?
+    if !rejoined {
+        reload_removed(store, false)?
+        rejoin_machine(mut pool, mut app, remote)?
+    }
+    assert pool.peers.len() == 1 && pool.peers[0].link.routes == saved_machine("new").routes
+    assert store.jwk_thumbprint()? == owner
+}
+
+test "a saved Add route reply after Remove cannot reopen the entry and a later rejoin works" {
+    provide { ActionFixture } { delayed_route(false)? }
+}
+
+test "a saved Add route reply after a new join cannot replace the new routes" {
+    provide { ActionFixture } { delayed_route(true)? }
+}

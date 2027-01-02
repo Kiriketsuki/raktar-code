@@ -1,0 +1,160 @@
+namespace raktar_app
+
+priv fn queue_offer(mut desk: TestDesk, id: str) needs { FixtureHost } fails { raktar_client.Failure } {
+    fail_selected_send(mut desk, true)?
+    let name = raktar_ui_composer.message_notice_id(thread_key("east"), id)
+    assert has_copy(desk.app) && desk.app.settings.unsent_notice_ids() == [name.clone()]
+    settings_event(mut desk.app, .Notice(.Copy(name.clone())))
+    assert queued_copy(desk.app, name, "AB")
+}
+
+priv fn verify_home_receipt(mut desk: TestDesk, id: str, edit: str = "Later")
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    turn(mut desk)
+    assert desk.app.pending.is_empty() && desk.app.edits.is_empty()
+    assert selected_thread(desk.app).is_none() && desk.app.thread.is_none() && desk.app.cursor == 0
+    assert desk.link.thread.is_empty() && desk.link.recovery_threads.is_empty()
+    let name = raktar_ui_composer.message_notice_id(thread_key("east"), id)
+    assert has_copy(desk.app) && queued_copy(desk.app, name, "AB") && desk.app.editor.offers_copy(name)
+    let disk = raktar_device.DeviceStore { directory: desk.store.directory.clone() }
+    let book = disk.load_drafts("east")
+    assert book.composer_text("t") == .Some(edit.clone()) && disk.load_drafts("west").composer_text("t") == .Some("Keep")
+    let next = wire_catalog(disk)?
+    assert next.app.thread.is_none() && selected_thread(next.app).is_none() && next.link.recovery_threads.is_empty()
+    assert next.app.editor.book.texts.any({ row => row.key == thread_key("east") && row.text == edit })
+    assert book.send_text("t", id).is_none() && next.app.unsent.is_empty() && !has_copy(next.app)
+    assert !desk.app.editor.awaits_message(thread_key("east"))
+    settings_event(mut desk.app, .Notice(.Dismiss(name.clone())))
+    assert !has_copy(desk.app) && desk.app.outgoing.is_empty() && desk.app.edits.is_empty()
+}
+
+priv fn start_receipt_count(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    settle_home(mut desk)?
+    let now = desk_time(desk)
+    desk.peer.queue_thread(now)?
+    dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].threads.len() == 1 && desk.app.page.catalogs[0].threads[0].record.thread_id == "t"
+    assert desk.link.thread.is_empty() && desk.link.queued_threads == ["t"] && desk.link.recovery_threads.is_empty()
+    assert desk.app.servers[0].run_count == .Checking
+}
+
+test "a user message on Providers retires a timed out send while an assistant message and another run cannot" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("provider-copy")?
+        defer home.close_quiet()
+        let (desk, id) = wait_for_offer(.{ directory: home.path().clone() }, "Later")?
+        queue_offer(mut desk, id)?
+        after_last_edit(mut desk, false)?
+        start_receipt_count(mut desk)?
+        let now = desk_time(desk)
+        let page = wire_page(user_row(id, "AB", 1), .Some("older"))?
+        page.projection.thread.status = .Queued
+        page.projection.items[0].body.role = .Some(.Assistant)
+        page.projection.runs = [std.json.decode(RUNNING)?]
+        desk.peer.thread(page, now)?
+        turn(mut desk)
+        turn(mut desk)
+        check_ordinary_disk(desk.store, true, true)
+        assert desk.app.editor.awaits_message(thread_key("east")) && desk.app.servers[0].run_count == .Ready
+        page.cursor.sequence += 1
+        page.projection.items[0].body.role = .Some(.User)
+        desk.peer.replace_page(page, now)?
+        verify_home_receipt(mut desk, id)?
+        assert desk.link.queued_threads == ["t"] && desk.app.servers[0].run_count == .Ready
+    }
+}
+
+test "an unopened send waits for the Providers marker and stays confirmed through a second page in the same turn" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("provider-marker")?
+        defer home.close_quiet()
+        let desk = stored_desk(.{ directory: home.path().clone() }, .Both)?
+        start_receipt_count(mut desk)?
+        let now = desk_time(desk)
+        let page = work_page_at(10)?
+        page.projection.runs[1].user_message_id = "ordinary"
+        desk.peer.hold_thread_page(page, now)?
+        turn(mut desk)
+        turn(mut desk)
+        assert desk.app.unsent.len() == 1 && desk.app.servers[0].run_count == .Checking
+        check_ordinary_disk(desk.store, true, true)
+        desk.peer.mark_thread_page(now)?
+        desk.peer.replace_page(work_page_at(11)?, now)?
+        turn(mut desk)
+        turn(mut desk)
+        assert desk.app.settings.notices().is_empty() && desk.app.thread.is_none()
+        let next = wire_catalog(desk.store)?
+        assert selected_thread(next.app).is_none() && next.app.unsent.is_empty() && desk.app.unsent.is_empty()
+        check_ordinary_disk(desk.store, false, true)
+    }
+}
+
+test "a live message received just before the worker releases a thread retires its saved copy on Home" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("release-copy")?
+        defer home.close_quiet()
+        let (desk, id) = wait_for_offer(.{ directory: home.path().clone() }, "Later")?
+        queue_offer(mut desk, id)?
+        dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+        reconcile(mut desk.app)
+        assert desk.link.thread == "t" && selected_thread(desk.app).is_none()
+        selected_message(mut desk, id, false)?
+        turn(mut desk)
+        let now = desk_time(desk)
+        desk.peer.left_thread(now)?
+        verify_home_receipt(mut desk, id)?
+    }
+}
+
+test "a run delivered on Home before a timeout retires the send and preserves an equal later edit" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("delayed-run")?
+        defer home.close_quiet()
+        let (desk, id) = wait_for_offer(.{ directory: home.path().clone() }, "AB")?
+        selected_message(mut desk, id, true)?
+        let batch = Batch { ready: true }
+        let pulse = work_pulse(mut desk.app)
+        assert pulse.jobs.is_empty()
+        let now = desk_time(desk)
+        step_link(mut desk.link, mut desk.peer.client, pulse, mut batch, now, desk.app.now)
+        assert batch.catalog.len() == 1 && batch.catalog[0].thread == "t" && batch.catalog[0].phase == .Live
+        let generation = desk.app.connection
+        dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+        reconcile(mut desk.app)
+        apply_batch(mut desk.app, move batch, generation)
+        turn(mut desk)
+        desk.peer.left_thread(now)?
+        assert desk.link.waiting.len() == 1 && !has_copy(desk.app)
+        assert desk.store.load_drafts("east").send_text("t", id).is_none()
+        queue_offer(mut desk, id)?
+        verify_home_receipt(mut desk, id, "AB")?
+    }
+}
+
+test "a validated older message after navigation clears its saved send without installing history on Home" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("history-away")?
+        defer home.close_quiet()
+        let (desk, id) = wait_for_offer(.{ directory: home.path().clone() }, "Later")?
+        queue_offer(mut desk, id)?
+        let now = desk_time(desk)
+        desk.peer.replace_page(wire_page(user_row("later", "Other", 3), .Some("before"))?, now)?
+        turn(mut desk)
+        if desk.app.thread is .Some(src) && desk.app.timeline.load(src, .Button) is .Some(request) {
+            dispatch(mut desk.app, request)
+        }
+        turn(mut desk)
+        assert desk.link.waiting.len() == 1
+        dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+        reconcile(mut desk.app)
+        desk.peer.history("before", more_rows(id, "AB", 1, "older"), now)?
+        turn(mut desk)
+        desk.peer.left_thread(now)?
+        assert desk.link.waiting.is_empty() && desk.app.timeline.history is .Hidden
+        verify_home_receipt(mut desk, id)?
+    }
+}

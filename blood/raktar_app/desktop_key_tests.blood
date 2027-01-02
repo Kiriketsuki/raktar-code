@@ -1,0 +1,171 @@
+namespace raktar_app
+
+priv bundle InputFixture = { ui.WindowHost, raktar_ui_access.Crypto }
+
+priv fn host_key(code: i32, mods: ui.Mods = ui.Mods {}) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.mac_mod_bits(mods), a: code, b: 0, t_ns: 1 }
+}
+
+priv fn host_letter(letter: u32, mods: ui.Mods) -> ui.engine.HostEvent {
+    host_key(letter.to_i32(), mods)
+}
+
+priv fn host_paste() -> ui.engine.HostEvent {
+    host_letter('v', .{ cmd: true })
+}
+
+// A closed surface exercises the host read failure. Supply the successful read at the same boundary.
+priv fn desktop_key(mut scene: ui.Scene<Message>, mut app: Desktop, event: ui.engine.HostEvent,
+    external: Option<str> = .None) needs { InputFixture } {
+    let surface = ui.Window.headless(.Light)
+    let .Some(decoded) = surface.event_input(event, 0.0, 0.0) else {
+        assert false
+        return
+    }
+    let repeat = (event.mods & ui.engine.MOD_REPEAT) != 0
+    let paste: Option<str> = if paste_requested(app, decoded, repeat) {
+        let host = raktar_shell.paste_text(surface)
+        assert host.is_none()
+        .Some(external.clone() ?? (host ?? ""))
+    } else { .None }
+    route_input(mut scene, mut app, decoded, repeat, paste)
+    paint(mut scene, mut app)
+}
+
+priv fn host_type(mut scene: ui.Scene<Message>, mut app: Desktop, text: str) needs { InputFixture } {
+    for scalar in text.chars() {
+        let event = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: scalar.to_i32(), t_ns: 1 }
+        desktop_key(mut scene, mut app, event)
+    }
+}
+
+test "desktop text events type into a thread without consuming shortcuts" {
+    provide { InputFixture } {
+        let app = fixture()
+        enable_sending(mut app)?
+        open_thread(mut app)?
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        assert scene.focused() == editor_id(app)
+        host_type(mut scene, mut app, "café")
+        desktop_key(mut scene, mut app, host_key(ui.engine.HOST_KEY_SPACE))
+        host_type(mut scene, mut app, "東")
+        assert app.editor.text() == "café 東"
+        desktop_key(mut scene, mut app, host_letter('b', .{ cmd: true }))
+        assert !app.side.frame.inline_open && app.editor.text() == "café 東"
+        desktop_key(mut scene, mut app, host_letter('b', .{ cmd: true }))
+        assert app.side.frame.inline_open
+    }
+}
+
+test "desktop text events enter a fresh draft" {
+    provide { InputFixture } {
+        let app = fixture()
+        enable_sending(mut app)?
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let _ = new_from_header(mut scene, mut app)?
+        assert scene.focused() == editor_id(app)
+        host_type(mut scene, mut app, "draft")
+        assert app.editor.text() == "draft"
+    }
+}
+
+test "desktop text events extend a long multiline document and replace the selected text once" {
+    provide { InputFixture } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        let prefix = std.text.repeat("Review this line\n", 200)
+        type_message(mut scene, mut app, prefix)
+        host_type(mut scene, mut app, "last")
+        assert app.editor.text() == "${prefix}last"
+        desktop_key(mut scene, mut app, host_letter('a', .{ cmd: true }))
+        host_type(mut scene, mut app, "new")
+        assert app.editor.text() == "new" && scene.focused() == editor_id(app)
+    }
+}
+
+test "a timeline press accepts the first desktop character and ignores modified keys and buttons" {
+    provide { InputFixture } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        type_message(mut scene, mut app, "Read ")
+        timeline_click(mut scene, mut app)
+        desktop_key(mut scene, mut app, host_letter('x', .{ opt: true }))
+        assert app.editor.text() == "Read " && scene.focused().is_none()
+        host_type(mut scene, mut app, "this")
+        assert scene.focused() == editor_id(app) && app.editor.text() == "Read this"
+        timeline_click(mut scene, mut app)
+        desktop_key(mut scene, mut app, host_key(ui.engine.HOST_KEY_SPACE))
+        assert scene.focused() == editor_id(app) && app.editor.text() == "Read this "
+        tab_to_row(mut scene, mut app, "t")
+        host_type(mut scene, mut app, "x")
+        assert app.editor.text() == "Read this " && scene.focused() == action_row(app, "t").child("open")
+    }
+}
+
+priv fn settings_search(mut scene: ui.Scene<Message>, mut app: Desktop) -> ui.Id needs { InputFixture } {
+    click_action(mut scene, mut app, desktop_panel().child("footer").child("settings"))
+    let nav = settings_root().child("screen").child("frame").child("panel").child("body").child("nav")
+    let field = nav.child("list").child("viewport").child("content").child("items").child("search").child("field")
+    click_action(mut scene, mut app, field)
+    assert scene.focused() == field
+    field
+}
+
+test "focused settings search pastes the latest host value and keeps regular typing in the field" {
+    provide { InputFixture } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        type_message(mut scene, mut app, "Keep")
+        let field = settings_search(mut scene, mut app)
+        host_type(mut scene, mut app, "cl")
+        assert app.settings.modal.query == "cl"
+        scene.clipboard = "stale"
+        desktop_key(mut scene, mut app, host_paste(), .Some("ock"))
+        assert app.settings.modal.query == "clock" && scene.focused() == field
+        assert app.editor.text() == "Keep"
+    }
+}
+
+test "a failed host clipboard read cannot paste old scene text into search" {
+    provide { InputFixture } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        let field = settings_search(mut scene, mut app)
+        scene.clipboard = "stale"
+        desktop_key(mut scene, mut app, host_paste())
+        assert app.settings.modal.query.is_empty() && scene.focused() == field
+    }
+}
+
+test "the sidebar rename command uses the host paste instead of the scene clipboard" {
+    provide { InputFixture } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        tab_to_row(mut scene, mut app, "t")
+        desktop_key(mut scene, mut app, host_key(ui.engine.HOST_KEY_F2))
+        assert scene.focused() == action_row(app, "t").child("rename").child("field")
+        scene.clipboard = "stale"
+        desktop_key(mut scene, mut app, host_paste(), .Some("New title"))
+        desktop_key(mut scene, mut app, host_key(ui.engine.HOST_KEY_ENTER))
+        assert app.outgoing.any({ job => job.intent is .Dispatch(cmd) &&
+            cmd.body is .RenameThread { thread_id: "t", title: "New title" } })
+        assert app.editor.text().is_empty()
+    }
+}

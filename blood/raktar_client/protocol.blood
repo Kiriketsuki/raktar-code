@@ -16,6 +16,8 @@ priv const COMMAND_PATH: str = "/v1/commands"
 priv const OK: u16 = 200
 priv const UNAUTHORIZED: u16 = 401
 priv const CONFLICT: u16 = 409
+priv const SETTINGS_REPAIRED: str = "settings-file-not-rejected"
+priv const SETTINGS_REJECTED: str = "settings-file-rejected"
 priv const TOO_LARGE: u16 = 413
 priv const UPGRADE_REQUIRED: u16 = 426
 priv const SERVER_ERROR: u16 = 500
@@ -64,11 +66,21 @@ priv fn post(target: str, payload: str, timeout: u64) -> Request fails { Failure
 // The caller gets stable reasons. A peer cannot put credentials into a displayed error message.
 pub struct Refusal {
     pub reason: Failure
+    pub interrupted_create: bool = false
     pub status: u16 = 0
     pub tag: Option<raktar_wire.ErrorTag> = .None
     pub details: raktar_wire.ErrorDetails = raktar_wire.ErrorDetails {}
     pub resolved_path: Option<str> = .None
+    pub project_message: Option<str> = .None
     priv renew: bool = false
+}
+
+pub fn Refusal.settings_repaired(error: Refusal) -> bool {
+    error.status == CONFLICT && error.tag == .Some(.Conflict) && error.details.reason == .Some(SETTINGS_REPAIRED)
+}
+
+pub fn Refusal.settings_rejected(error: Refusal) -> bool {
+    error.status == CONFLICT && error.tag == .Some(.Conflict) && error.details.reason == .Some(SETTINGS_REJECTED)
 }
 
 priv fn wire_reason(error: raktar_wire.ErrorPayload) -> Failure {
@@ -109,10 +121,42 @@ priv fn public_details(details: raktar_wire.ErrorDetails) -> raktar_wire.ErrorDe
         raktar_wire.INVALID_SESSION, raktar_wire.EXPIRED_SESSION, raktar_wire.REVOKED_ACCESS, raktar_wire.OWN_SESSION,
         "folder-not-allowed", "path-outside-folder", "path-resolves-outside-folder", "not-a-file",
         "unreadable-as-text", "file-access-failed", "invalid-request", "path-outside-repository", "git-error",
-        "index-locked"] {
+        "index-locked", SETTINGS_REPAIRED, SETTINGS_REJECTED] {
         if reason == name { return details.clone() }
     }
     raktar_wire.ErrorDetails { reason: .None, ..details.clone() }
+}
+
+// Several folder errors share a reason code. Return only the matching public wording.
+priv fn project_message(error: raktar_wire.ErrorPayload) -> Option<str> {
+    let reason = error.details.reason ?? ""
+    if error.tag == .Conflict && reason == "invalid-request" {
+        let duplicate = "An active project already uses this folder."
+        return if error.message == duplicate { .Some(duplicate) } else { .None }
+    }
+    if error.tag != .InvalidRequest { return .None }
+    let messages: Vec<str> = match reason {
+        "folder-not-allowed" => ["The folder is outside the allowed workspace folders."],
+        "file-access-failed" => [
+            "The server could not create the project folder.",
+            "The server could not check the project folder.",
+        ],
+        "invalid-request" => [
+            "Check the project title and folder path.",
+            "This environment cannot use a Windows path.",
+            "The last folder name ends in white space.",
+            "Open a project before you use a relative path.",
+            "Use a WSL environment to open this folder.",
+            "The project folder does not exist.",
+            "The path does not name a folder.",
+            "Choose a worktree folder instead of its Git metadata folder.",
+        ],
+        _ => return .None,
+    }
+    for message in messages {
+        if error.message == message { return .Some(message.clone()) }
+    }
+    .None
 }
 
 priv fn refusal(error: raktar_wire.ErrorPayload, status: u16) -> Refusal {
@@ -146,6 +190,9 @@ priv fn read_reply(request: Request, status: u16, bytes: [u8], local: bool = fal
         let .Ok(error) = try raktar_wire.ErrorPayload.decode(frame.payload) else { fail malformed(status) }
         if error.tag.http_status() != status.to_u64() { fail malformed(status) }
         let result = refusal(error, status)
+        if request.route == .Commands && request.name == PROJECT_NAME {
+            result.project_message = project_message(error)
+        }
         if local && request.route == .FileContentRead &&
             result.details.reason == .Some("path-resolves-outside-folder") {
             let .Ok(detail) = try record<LocalDetails>(frame.payload) else { fail malformed(status) }

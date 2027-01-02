@@ -1,0 +1,207 @@
+namespace raktar_app
+
+priv fn shortcuts(app: Desktop) -> raktar_view.ShortcutContext {
+    let composer = app.focus == editor_id(app)
+    let editing = app.operations.edit.is_some()
+    let composing = if editing { app.queue_area.composing() } else { app.editor.area.composing() }
+    let empty = if editing { app.queue_area.value().is_empty() } else { app.editor.text().is_empty() }
+    raktar_view.ShortcutContext {
+        platform: app.settings.platform, settings: app.settings.blocks_background(),
+        popup: app.side_popup || app.editor.menu.kind != .Closed || app.page.project_active(landing_root()),
+        composing: app.composing || composing, work_panel: app.panel_focus,
+        editable: app.field.is_some() || composer, empty_composer: composer && empty,
+    }
+}
+
+priv fn focus_owner(app: Desktop) -> raktar_ui_composer.Owner {
+    if app.settings.blocks_background() { return .Settings }
+    if app.page.project_active(landing_root()) { return .Dialog }
+    if app.side_popup || app.editor.menu.kind != .Closed { return .Menu }
+    if app.side.frame.overlay_open { return .SidebarKey }
+    if app.focus.is_none() { return .None }
+    if app.focus == editor_id(app) { return .Composer }
+    if app.field.is_some() || app.panel_focus { return .OtherField }
+    .Button
+}
+
+priv fn can_add_project(app: Desktop) -> bool {
+    if app.multiple_projects { return true }
+    for catalog in app.page.catalogs {
+        if catalog.projects.any({ project => project.deleted_at.is_none() }) { return false }
+    }
+    true
+}
+
+// Welcome, Settings and the composer share pending commands. A profile update cannot complete a request.
+priv fn checking_provider(app: Desktop, environment: str, provider: str, include_settings: bool = true) -> bool {
+    for job in app.pending {
+        if job.environment != environment || (!include_settings && job.owner is .Settings(_)) { continue }
+        let .Dispatch(cmd) = job.intent else { continue }
+        let .RequestProviderCheck { provider_id } = cmd.body else { continue }
+        if provider_id.is_none() || provider_id == .Some(provider.clone()) { return true }
+    }
+    false
+}
+
+priv fn welcome_check(mut app: Desktop) {
+    let .Some(agent) = app.page.provider.record else { return }
+    let environment = app.access_data.local.environment_id
+    // The first server check has no desktop ticket. Keep it separate from a requested refresh.
+    let initial = app.profiles.any({ profile => profile.environment_id == environment &&
+        profile.agents.any({ entry => entry.record.provider_id == agent.provider_id && entry.checking }) })
+    let pending = checking_provider(app, environment, agent.provider_id)
+    app.page.provider.checking = initial || pending
+    app.page.provider.refreshing = pending && !initial
+}
+
+priv fn pending_checks(app: Desktop, mut src: raktar_ui_composer.ComposerSource) {
+    for profile in mut src.profiles {
+        for agent in mut profile.agents {
+            if checking_provider(app, profile.environment_id, agent.record.provider_id) { agent.checking = true }
+        }
+    }
+}
+
+priv fn composer_source(app: Desktop) -> raktar_ui_composer.ComposerSource {
+    let src = raktar_ui_composer.ComposerSource {
+        can_add_project: can_add_project(app),
+        catalogs: app.page.catalogs.clone(), profiles: app.profiles.clone(), now: app.now,
+        shortcut: app.settings.preferences.shortcut, owner: focus_owner(app),
+        selection: !app.editor.area.selected().is_empty(),
+    }
+    pending_checks(app, mut src)
+    banner_timing(app, mut src)
+    let .Some(thread) = app.thread else { return src }
+    let data = thread.timeline
+    offer_opening_page(app, data.key, mut src)
+    for run in data.runs {
+        if run.thread_id == data.key.thread_id && run.status is .Preparing | .Starting | .Running &&
+            !data.hidden_runs.contains(run.run_id) {
+            src.runs.push(.{ thread: data.key.clone(), run_id: run.run_id.clone() })
+        }
+    }
+    src.queue = raktar_view.queue_rows(data.key, data.runs, app.page.catalogs, app.operations.edit)
+    src
+}
+
+priv fn request_source(app: Desktop, src: raktar_ui_timeline.TimelineSource) -> raktar_ui_requests.RequestSource {
+    raktar_ui_requests.RequestSource {
+        timeline: src.timeline.clone(), machine: src.machine.clone(), draft: app.editor.text(),
+        focused: app.active && focus_owner(app) == .Composer, changed_at: app.editor.changed_at,
+    }
+}
+
+priv fn operation_source(app: Desktop, src: raktar_ui_timeline.TimelineSource) -> raktar_ui_operations.OperationSource {
+    let context = shortcuts(app)
+    context.popup = context.popup || app.side.frame.overlay_open || app.panel_overlay
+    raktar_ui_operations.OperationSource {
+        timeline: src.timeline.clone(), machine: src.machine.clone(), changed_at: app.changed_at,
+        thread_cursor: app.cursor, last_visit: app.last_visit,
+        connection_id: app.thread_connection ?? src.generation,
+        shortcuts: context, draft: app.editor.text(),
+        visible: !app.settings.blocks_background() && !app.side.frame.overlay_open && !app.panel_overlay,
+        focused: app.active, pending_approval: .Some(app.approvals.waiting().is_some()),
+    }
+}
+
+priv fn thread_folder(app: Desktop, key: raktar_view.ThreadKey) -> Option<str> {
+    for catalog in app.page.catalogs {
+        if catalog.environment.environment_id != key.environment_id { continue }
+        let .Some(thread) = raktar_ui_sidebar.thread_heading(catalog, key, opening_thread(app)) else { continue }
+        for project in catalog.projects {
+            if project.project_id == thread.project_id && project.deleted_at.is_none() {
+                return .Some(project.workspace_root.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn read_target(input: std.json.Value) -> Option<str> {
+    // The provider stores the tool input as display text. Accept the object form as well.
+    if input is .Str(text) {
+        let .Ok(value) = try std.json.decode<std.json.Value>(text) else { return .None }
+        return value.get_view("thread_id")?.as_str()
+    }
+    input.get_view("thread_id")?.as_str()
+}
+
+priv fn thread_reads(data: raktar_view.TimelineInput) -> Vec<raktar_ui_timeline.ThreadRead> {
+    let reads: Vec<raktar_ui_timeline.ThreadRead> = []
+    for item in data.items {
+        if item.thread_id != data.key.thread_id || item.item_type != .OtherToolCall { continue }
+        let .Some(name) = item.body.detail.get_view("name") else { continue }
+        if name.as_str() != .Some("raktar-code.show_thread") { continue }
+        let .Some(id) = read_target(item.body.input) else { continue }
+        if id.is_empty() { continue }
+        let key = raktar_view.ThreadKey { environment_id: data.key.environment_id.clone(), thread_id: id.clone() }
+        reads.push(.{ item_id: item.item_id.clone(), key })
+    }
+    reads
+}
+
+priv fn timeline_clock(app: Desktop) -> raktar_view.ClockFormat {
+    let clock = app.settings.preferences.clock
+    if clock == .System { app.settings.system_clock } else { clock }
+}
+
+priv fn refresh_thread(mut app: Desktop) {
+    let .Some(src) = std.mem.replace(mut app.thread, .None) else { return }
+    src.timeline.now = app.now
+    src.clock = timeline_clock(app)
+    add_early(app, mut src.timeline)
+    src.timeline.catalogs = app.page.catalogs.clone()
+    src.reads = thread_reads(src.timeline)
+    src.composing = app.composing
+    for item in app.page.catalogs {
+        if item.environment.environment_id == src.timeline.key.environment_id {
+            src.machine = item.environment.clone()
+        }
+    }
+    let request = request_source(app, src)
+    app.approvals.refresh(request)
+    let source = operation_source(app, src)
+    app.operations.refresh(source)
+    app.timeline.refresh(src)
+    let folder = app.page.project.current
+    let keys = shortcuts(app)
+    keys.popup = keys.popup || app.side.frame.overlay_open
+    let files = raktar_ui_files.FileSource {
+        key: src.timeline.key.clone(), project_open: folder.is_some(),
+        folder: if folder is .Some(project) { project.root.clone() } else { "" },
+        machine: src.machine.clone(), shortcuts: keys, bindings: bindings(app).files,
+    }
+    app.thread = .Some(move src)
+    sync_queue(mut app, source)
+    let read = app.files.refresh(files)
+    if read is .Some(intent) { dispatch(mut app, intent) }
+}
+
+priv struct Bindings {
+    side: raktar_ui_sidebar.SidebarBindings = raktar_ui_sidebar.SidebarBindings {},
+    files: raktar_ui_files.FileBindings = raktar_ui_files.FileBindings { toggle: "", close: "" },
+    stop: Vec<str> = [],
+}
+
+priv fn bindings(app: Desktop) -> Bindings {
+    let context = shortcuts(app)
+    let rules = raktar_view.default_bindings()
+    for server in app.servers {
+        if server.catalog.environment.local {
+            rules = raktar_view.effective_bindings([edit.rule.clone() for edit in server.bindings])
+        }
+    }
+    let bindings = Bindings {}
+    for rule in rules {
+        let .Some(action) = raktar_view.resolve_shortcut(rules, rule.chord, context) else { continue }
+        match action {
+            "sidebar_show_hide" => bindings.side.toggle.push(rule.chord.clone()),
+            "new_thread" => bindings.side.create.push(rule.chord.clone()),
+            "close_panel_tab" => bindings.files.add_close(rule.chord),
+            "work_panel_show_hide" => bindings.files.add_toggle(rule.chord),
+            "stop_work" => bindings.stop.push(rule.chord.clone()),
+            _ => (),
+        }
+    }
+    bindings
+}

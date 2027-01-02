@@ -9,6 +9,14 @@ pub struct LocalSession {
     pub token: raktar_launch.StartupToken,
 }
 
+/// The callback accepts the loopback port and the startup value for this session.
+pub fn LocalSession.handoff(session: LocalSession, accept: |u16, str| -> bool) -> bool {
+    if session.host != LOCAL_HOST || session.port == 0 { return false }
+    let value = session.token.expose().to_owned()
+    defer std.text.zeroize(mut value)
+    accept(session.port, value)
+}
+
 pub linear struct LocalServer {
     pub state: Supervisor = Supervisor {},
     pub port: u16 = 0,

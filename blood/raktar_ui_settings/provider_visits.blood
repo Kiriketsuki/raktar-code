@@ -147,21 +147,57 @@ priv fn refresh_closed_variables(mut changes: ClosingChanges, profile: ProfileRe
     }
 }
 
+// A first edit can reach blur or close before any request exists to carry its follow-up.
+priv struct WaitingProviderEdit {
+    target: str,
+    generation: u64,
+    changes: ClosingChanges = ClosingChanges {},
+}
+
+priv fn hold_closed(mut s: Settings, parts: Changes) {
+    for edit in mut s.waiting_edits {
+        if edit.target != s.form.target || edit.generation != s.form.generation { continue }
+        keep_changes(mut edit.changes, s.form, parts, s.visit)
+        return
+    }
+    let edit = WaitingProviderEdit { target: s.form.target.clone(), generation: s.form.generation }
+    keep_changes(mut edit.changes, s.form, parts, s.visit)
+    s.waiting_edits.push(move edit)
+}
+
+priv fn resume_closed(mut s: Settings, mut out: Vec<Request>) {
+    let pending = std.mem.take(mut s.waiting_edits)
+    for edit in move pending {
+        let .Some(i) = index_of(s, edit.target) else { continue }
+        if s.profiles[i].since != edit.generation || !provider_access(s.servers[i]) { continue }
+        if !can_save_provider(s.servers[i]) || active_save(s, i).is_some() {
+            s.waiting_edits.push(move edit)
+        } else { flush_closed(mut s, mut out, i, edit.changes) }
+    }
+}
+
 priv fn leave_provider(mut s: Settings) {
     if s.form.changes == (Changes {}) { return }
     let .Some(i) = index_of(s, s.form.target) else { return }
-    if s.profiles[i].since != s.form.generation || !can_save_provider(s.servers[i]) { return }
-    let .Some(at) = active_save(s, i) else { return }
+    if s.profiles[i].since != s.form.generation || !provider_access(s.servers[i]) { return }
     let parts = form_changes(s)
     if parts == (Changes {}) { return }
-    keep_changes(mut s.pending[at].closing, s.form, parts, s.visit)
+    if active_save(s, i) is .Some(at) {
+        keep_changes(mut s.pending[at].closing, s.form, parts, s.visit)
+    } else if s.servers[i].run_count != .Ready { hold_closed(mut s, parts) }
 }
 
 priv fn discard_unavailable(mut s: Settings) {
     let report = false
     if s.form.changes != (Changes {}) {
         if index_of(s, s.form.target) is .Some(i) {
-            report = s.form.generation != s.profiles[i].since || !can_save_provider(s.servers[i])
+            report = s.form.generation != s.profiles[i].since || !provider_access(s.servers[i])
+        } else { report = true }
+    }
+    let held = std.mem.take(mut s.waiting_edits)
+    for edit in move held {
+        if index_of(s, edit.target) is .Some(i) && s.profiles[i].since == edit.generation && provider_access(s.servers[i]) {
+            s.waiting_edits.push(move edit)
         } else { report = true }
     }
     let at: u64 = 0
@@ -172,7 +208,7 @@ priv fn discard_unavailable(mut s: Settings) {
             if take_at(mut s.pending, at) is .None { break }
             continue
         }
-        if call.closing.visit != NO_WRITE && index_of(s, call.target) is .Some(i) && !can_save_provider(s.servers[i]) {
+        if call.closing.visit != NO_WRITE && index_of(s, call.target) is .Some(i) && !provider_access(s.servers[i]) {
             s.pending[at].closing = ClosingChanges {}
             report = true
         }
@@ -325,8 +361,12 @@ priv fn close_changes(mut form: ProviderForm, changes: ClosingChanges, profile: 
 }
 
 priv fn flush_closed(mut s: Settings, mut out: Vec<Request>, index: u64, changes: ClosingChanges) {
-    if changes.visit == NO_WRITE || !can_save_provider(s.servers[index]) { return }
+    if changes.visit == NO_WRITE || !provider_access(s.servers[index]) { return }
     let profile = s.profiles[index]
+    if s.servers[index].run_count != .Ready {
+        s.waiting_edits.push(.{ target: server_id(s.servers[index]), generation: profile.since, changes: changes.clone() })
+        return
+    }
     let form = confirmed_form(s.servers[index], profile)
     let next_row = s.next_row
     close_changes(mut form, changes, profile, mut next_row)

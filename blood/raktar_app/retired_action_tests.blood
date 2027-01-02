@@ -1,0 +1,196 @@
+namespace raktar_app
+
+priv fn retirement_bar() -> ui.Id {
+    side_root().child("body").child("layout").child("work").child("bar")
+}
+
+priv fn check_retirement_bar(scene: ui.Scene<Message>, title: str) {
+    let bar = retirement_bar()
+    assert scene.rect_of(bar.child("tile")).is_some() && has_label(scene, bar, "/")
+    assert has_label(scene, bar, "Harbor") && has_label(scene, bar, title)
+}
+
+priv fn linked_page(id: str, title: str) -> PageView fails { std.json.Bad } {
+    let page = old_retired_page()?
+    page.projection.thread.thread_id = id.clone()
+    page.projection.thread.title = title.clone()
+    page.projection.thread.retired = id == "t"
+    if id != "t" { page.projection.thread.retired_at = .None }
+    page.projection.items[0].thread_id = id.clone()
+    page.projection.items[0].body.role = .Some(.Assistant)
+    page.projection.items[0].body.text = .Some("[Open](raktar://thread/east/t)")
+    PageView { projection: page.projection.clone(), cursor: page.cursor.sequence }
+}
+
+priv fn show_linked_page(mut app: Desktop, id: str, title: str) fails { std.json.Bad } {
+    let page = linked_page(id, title)?
+    let data = Snapshot {
+        machine: app.page.catalogs[0].environment.clone(), thread: id.clone(), live: true,
+        generation: 1, phase: .Live, page: .Some(page),
+    }
+    observe(mut app, data)
+    reconcile(mut app)
+}
+
+priv fn follow_retirement(mut scene: ui.Scene<Message>, mut app: Desktop, title: str)
+    needs { raktar_ui_access.Crypto } {
+    paint(mut scene, mut app)
+    let id = for row in app.timeline.rows {
+        if !row.document.links.is_empty() {
+            assert row.document.links[0].words == title
+            assert row.document.links[0].intent is .Some(.Navigate { route, .. }) && route == thread_key("east").route()
+            break requests_root().child(row.id)
+        }
+    } else { ui.Id.none() }
+    assert !id.is_none()
+    let link = id.child("body").child("text").child("block-0").child("line-0").child("link-0")
+    assert has_label(scene, link, title)
+    click_action(mut scene, mut app, link)
+    assert selected_thread(app) == .Some(thread_key("east"))
+}
+
+// Open the listed retirement through a rendered message before the worker gets its first detail.
+priv fn listed_retirement(store: raktar_device.DeviceStore, mut scene: ui.Scene<Message>) -> TestDesk
+    needs { FixtureHost } fails { std.json.Bad, raktar_client.Failure } {
+    let desk = wire_catalog(store)?
+    let rows = later_catalog(9)?
+    let page = old_retired_page()?
+    rows.threads.swap(0, 1)
+    rows.threads.truncate(1)
+    rows.retired_threads = [.{ thread: page.projection.thread.clone(), latest_activity_at: 8 }]
+    let now = desk_time(desk)
+    desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+    turn(mut desk)
+    choose_row(mut scene, mut desk.app, "other")
+    show_linked_page(mut desk.app, "other", "Next conversation")?
+    follow_retirement(mut scene, mut desk.app, "Repair gate")
+    turn(mut desk)
+    assert desk.link.thread == "t" && current_screen(desk.app) is .Waiting
+    desk
+}
+
+priv fn omit_retirement(mut desk: TestDesk) needs { FixtureHost } fails { std.json.Bad, raktar_client.Failure } {
+    let rows = newer_retirements()?
+    let other = rows.projects[0].clone()
+    other.project_id = "fallback"
+    other.title = "Default project"
+    other.workspace_root = "/default"
+    rows.projects.push(move other)
+    desk.app.order = [.{ environment_id: "east", project_id: "fallback" }]
+    let now = desk_time(desk)
+    desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+    turn(mut desk)
+    let listed = desk.app.page.catalogs[0].threads
+    assert listed.len() == 25 && !listed.any({ row => row.record.thread_id == "t" })
+}
+
+priv fn omit_around_marker(store: raktar_device.DeviceStore, before_snapshot: bool)
+    needs { FixtureHost } fails { std.json.Bad, raktar_client.Failure } {
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    let desk = listed_retirement(store, mut scene)?
+    let visit = desk.app.page.history.visit()
+    let now = desk_time(desk)
+    if before_snapshot { omit_retirement(mut desk)? }
+    assert desk.app.page.history.visit() == visit && desk.link.thread == "t"
+    desk.peer.hold_thread_page(old_retired_page()?, now)?
+    turn(mut desk)
+    if !before_snapshot { omit_retirement(mut desk)? }
+    paint(mut scene, mut desk.app)
+    assert desk.app.page.history.visit() == visit && desk.link.thread == "t"
+    check_retirement_bar(scene, "Repair gate")
+    desk.peer.mark_thread_page(now)?
+    turn(mut desk)
+    paint(mut scene, mut desk.app)
+    assert thread_ready(desk.app, "t") && received_count(desk.app, "Earlier message") == 1
+    assert desk.app.editor.face.available && scene.rect_of(editor_id(desk.app)).is_some()
+    assert desk.app.page.history.visit() == visit && desk.link.recovery_threads.is_empty()
+}
+
+test "a link to a listed retirement keeps its selection when a capped catalog arrives before any detail" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("retirement-before-detail")?
+        defer home.close_quiet()
+        omit_around_marker(.{ directory: home.path().clone() }, true)?
+    }
+}
+
+test "a link to a listed retirement survives omission between the first detail and its live marker" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("retirement-before-marker")?
+        defer home.close_quiet()
+        omit_around_marker(.{ directory: home.path().clone() }, false)?
+    }
+}
+
+test "the visible top bar keeps the project and title of an omitted open retirement" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("retired-bar")?
+        defer home.close_quiet()
+        let desk = open_old_retirement(.{ directory: home.path().clone() })?
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        paint(mut scene, mut desk.app)
+        check_retirement_bar(scene, "Repair gate")
+        omit_retirement(mut desk)?
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(action_row(desk.app, "t")).is_none()
+        check_retirement_bar(scene, "Repair gate")
+    }
+}
+
+test "New thread uses the open retirement over the first saved project and releases its context on exit" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("retired-new")?
+        defer home.close_quiet()
+        let desk = open_old_retirement(.{ directory: home.path().clone() })?
+        omit_retirement(mut desk)?
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        type_message(mut scene, mut desk.app, "Later edit")
+        let id = new_from_header(mut scene, mut desk.app)?
+        assert desk.app.editor.book.drafts.any({ row => row.draft_id == id && row.project.environment_id == "east" &&
+            row.project.project_id == "p" })
+        assert desk.app.editor.book.texts.any({ row => row.key == thread_key("east") && row.text == "Later edit" })
+        assert desk.app.page.catalogs[0].opened.is_none()
+        assert raktar_view.thread_link(thread_key("east"), "east", "Open", desk.app.page.catalogs).hint == .Some(.Missing)
+    }
+}
+
+test "a message link to its own omitted retirement opens the same page and follows a later title change" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("retired-self-link")?
+        defer home.close_quiet()
+        let desk = open_old_retirement(.{ directory: home.path().clone() })?
+        omit_retirement(mut desk)?
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        let visit = desk.app.page.history.visit()
+        for title in ["Repair gate", "Repair wharf"] {
+            show_linked_page(mut desk.app, "t", title)?
+            follow_retirement(mut scene, mut desk.app, title)
+            assert desk.app.page.history.visit() == visit && thread_ready(desk.app, "t")
+            check_retirement_bar(scene, title)
+        }
+        assert raktar_view.thread_link(thread_key("west"), "east", "Open", desk.app.page.catalogs).hint == .Some(.OtherMachine)
+    }
+}
+
+test "a missing detail clears the retained selection and a later unknown route cannot reuse it" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("retired-missing-detail")?
+        defer home.close_quiet()
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        let desk = listed_retirement(.{ directory: home.path().clone() }, mut scene)?
+        omit_retirement(mut desk)?
+        assert selected_thread(desk.app) == .Some(thread_key("east"))
+        let now = desk_time(desk)
+        desk.peer.missing_target(now)?
+        turn(mut desk)
+        assert selected_thread(desk.app).is_none() && desk.app.page.catalogs[0].opened.is_none()
+        dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push })
+        reconcile(mut desk.app)
+        assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+    }
+}

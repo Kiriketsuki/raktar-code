@@ -1,0 +1,122 @@
+namespace raktar_app
+
+priv const HELD_ITEM: str = r#"{"item_id":"a","thread_id":"t","run_id":"run","attempt_id":"one","ordinal":1,"type":"message","status":"completed","body":{"label":"Message","role":"user","message_id":"user","text":"Held message","streaming":false,"created_at":1},"updated_at":1}"#
+
+priv fn remote_thread(mut app: Desktop) fails { std.json.Bad } {
+    second_project(mut app)?
+    app.page.catalogs[1].threads = [.{ record: std.json.decode(TEST_THREAD)? }]
+    dispatch(mut app, .Navigate { route: thread_key("away").route(), change: .Push })
+    let page = test_page()?
+    page.projection.items = [std.json.decode(HELD_ITEM)?]
+    let data = Snapshot {
+        machine: app.page.catalogs[1].environment.clone(), thread: "t", generation: 1,
+        phase: .Live, page: .Some(page), live: true,
+    }
+    observe_thread(mut app, data)
+    reconcile(mut app)
+}
+
+priv fn away_snapshot(app: Desktop) -> Snapshot {
+    let machine = app.page.catalogs[1].environment.clone()
+    machine.connection = .Reconnecting
+    Snapshot { machine, thread: "t", phase: .Retrying, generation: 2, failure: .Some(.{ reason: .Network }) }
+}
+
+priv fn after_ms(mut app: Desktop, elapsed: u64) {
+    app.now += elapsed.to_i64()
+    app.ticks += elapsed * NS_PER_MS
+    reconcile(mut app)
+}
+
+priv fn disconnect_id(app: Desktop) -> ui.Id {
+    editor_root(app).child("body").child("connection").child("off")
+}
+
+test "held messages survive reconnect and the banner follows the original outage" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        remote_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let before = app.timeline.rows.len()
+        assert before > 0
+        let retry = away_snapshot(app)
+        retry.page = .Some(test_page()?)
+        observe(mut app, retry)
+        after_ms(mut app, 1999)
+        paint(mut scene, mut app)
+        assert current_screen(app) is .Thread && app.timeline.rows.len() == before && app.editor.face.banner.is_none()
+        observe(mut app, retry)
+        after_ms(mut app, 1)
+        assert app.editor.face.banner is .Some(b) && b.reason == .Some(.Network) && !b.disconnect
+        assert app.timeline.rows.any({ row => row.record.kind is .Message(message) && message.text == "Held message" })
+        after_ms(mut app, 17_999)
+        paint(mut scene, mut app)
+        assert scene.rect_of(disconnect_id(app)).is_none()
+        after_ms(mut app, 1)
+        paint(mut scene, mut app)
+        assert scene.rect_of(disconnect_id(app)).is_some()
+        retry.machine.connection = .Connected
+        retry.phase = .WaitingForSnapshot
+        observe(mut app, retry)
+        reconcile(mut app)
+        assert app.editor.face.banner.is_none() && app.timeline.rows.len() == before
+        retry.phase = .Live
+        observe(mut app, retry)
+        reconcile(mut app)
+        assert !app.timeline.rows.any({ row => row.record.kind is .Message(message) && message.text == "Held message" })
+        let next = away_snapshot(app)
+        observe(mut app, next)
+        after_ms(mut app, 2000)
+        assert app.editor.face.banner is .Some(b) && !b.disconnect
+    }
+}
+
+priv fn begin_disconnect(mut scene: ui.Scene<Message>, mut app: Desktop) -> raktar_shell.EventKey
+    needs { raktar_ui_access.Crypto } {
+    let retry = away_snapshot(app)
+    observe(mut app, retry)
+    after_ms(mut app, 20_000)
+    paint(mut scene, mut app)
+    let id = disconnect_id(app)
+    assert scene.rect_of(id).is_some()
+    input(mut scene, mut app, .Activate { id })
+    assert scene.rect_of(id).is_none()
+    assert app.outgoing.len() == 1 && app.outgoing[0].intent is .Environment { action: .Switch(false), .. }
+    app.outgoing[0].key
+}
+
+test "disconnect disables its button and only success replaces the current visit" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        remote_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        let first = begin_disconnect(mut scene, mut app)
+        app.outgoing = []
+        assert complete(mut app, first, .Failed("Could not switch off."))
+        paint(mut scene, mut app)
+        assert current_screen(app) is .Thread && scene.rect_of(disconnect_id(app)).is_some()
+        assert app.settings.notices().any({ item => item.message == "Could not switch off." })
+        let second = begin_disconnect(mut scene, mut app)
+        let history = app.page.history.snapshot().entries.len()
+        assert complete(mut app, second, .Done)
+        assert selected_thread(app).is_none() && app.page.history.snapshot().entries.len() == history
+    }
+}
+
+test "a late disconnect cannot close a later visit to the same conversation" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        remote_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        let request = begin_disconnect(mut scene, mut app)
+        dispatch(mut app, .Navigate { route: thread_key().route(), change: .Push })
+        dispatch(mut app, .Navigate { route: thread_key("away").route(), change: .Push })
+        assert complete(mut app, request, .Done)
+        assert app.page.history.current() == thread_key("away").route()
+        assert app.editor.face.banner is .Some(b) && !b.disconnect
+    }
+}

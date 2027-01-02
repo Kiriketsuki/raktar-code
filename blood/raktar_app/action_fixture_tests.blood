@@ -1,0 +1,180 @@
+namespace raktar_app
+
+priv bundle ActionFixture = { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker }
+priv bundle ActionHost = { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend }
+
+@derive(Copy, Eq)
+priv enum ActionCase {
+    Together, StreamFirst, ReplyFirst, NavigateAway, RemoteDelete, LastDelete,
+    ResumeVisit, ReplaceVisit, ReopenVisit, QuickReturn,
+    LiveRevival, ResumeRevival, ReplaceRevival, FirstRevival, CrossRevival,
+    LiveTimer, ResumeTimer, ReplaceTimer,
+}
+
+priv fn action_row(app: Desktop, id: str, slot: u64 = 0) -> ui.Id {
+    let thread = observed_key(app.page.catalogs[slot].environment.environment_id, id)
+    let list = side_root().child("body").child("layout").child("panel").child("list")
+    list.child("viewport").child("content").child(raktar_ui_sidebar.thread_key(thread))
+}
+
+priv fn click_action(mut scene: ui.Scene<Message>, mut app: Desktop, id: ui.Id)
+    needs { raktar_ui_access.Crypto } {
+    let rect = scene.rect_of(id) ?? ui.Rect.zero()
+    assert scene.control(id).is_some() && rect.w > 0.0 && rect.h > 0.0
+    let x = rect.x + rect.w / 2.0
+    let y = rect.y + rect.h / 2.0
+    input(mut scene, mut app, .Down { x, y })
+    input(mut scene, mut app, .Up { x, y })
+}
+
+priv fn choose_row(mut scene: ui.Scene<Message>, mut app: Desktop, id: str)
+    needs { raktar_ui_access.Crypto } {
+    paint(mut scene, mut app)
+    let button = action_row(app, id).child("open")
+    click_action(mut scene, mut app, button)
+    assert selected_thread(app) is .Some(key) && key.thread_id == id
+}
+
+priv fn thread_ready(app: Desktop, id: str) -> bool {
+    app.thread is .Some(view) && view.timeline.key.thread_id == id && view.subscription == .Ready
+}
+
+priv fn check_action_page(mut scene: ui.Scene<Message>, mut app: Desktop, id: str)
+    needs { raktar_ui_access.Crypto } {
+    paint(mut scene, mut app)
+    assert current_screen(app) is .Thread && thread_ready(app, id)
+    assert scene.rect_of(timeline_root()).is_some() && scene.rect_of(editor_id(app)).is_some()
+    assert scene.a11y.speak(action_row(app, id).child("open")).contains("selected")
+}
+
+priv fn open_action(mut scene: ui.Scene<Message>, mut desk: LiveDesk, id: str) needs { ActionHost } {
+    assert wait_live(mut desk, |a| a.page.catalogs[0].threads.any({ row => row.record.thread_id == id }))
+    choose_row(mut scene, mut desk.app, id)
+    assert wait_live(mut desk, |a| thread_ready(a, id))
+    check_action_page(mut scene, mut desk.app, id)
+}
+
+priv fn create_idle(mut desk: LiveDesk, id: str) needs { ActionHost } {
+    let env = desk.app.access_data.local.environment_id.clone()
+    send_live(mut desk, .{ environment_id: env, body: .CreateThread {
+        thread_id: .Some(id.clone()), project_id: "project", title: id.clone(), provider_id: "local",
+        model: "small", permission_mode: .AskFirst, work_style: .NormalWork, first_message: .None,
+    } })
+    assert wait_live(mut desk, |a| a.page.catalogs[0].threads.any({ row => row.record.thread_id == id }))
+}
+
+priv fn action_pulse(mut desk: LiveDesk) -> Batch needs { ActionHost } {
+    let pulse = work_pulse(mut desk.app)
+    desk.app.outgoing = []
+    let batch = Batch {}
+    process_pulse(mut desk.pool, pulse, mut batch)
+    assert batch.errors.is_empty()
+    batch
+}
+
+priv fn deliver_action(mut desk: LiveDesk, move batch: Batch) needs { ActionHost } {
+    let generation = desk.app.connection
+    desk.app.now = wall_ms()
+    desk.app.ticks = std.sys.Clock.now()
+    apply_batch(mut desk.app, move batch, generation)
+    reconcile(mut desk.app)
+}
+
+priv fn action_socket(mut desk: LiveDesk) -> u64 needs { ActionHost } {
+    desk.pool.peers[0].client.access().with_mutex { mut driver => driver.supervisor.desktop_socket() }
+}
+
+priv fn cycle_action(mut desk: LiveDesk, topic: Option<raktar_client.Topic>)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let now = raktar_client.current_time()
+    let result = desk.pool.peers[0].client.access().with_mutex { mut driver =>
+        if topic is .Some(feed) { try driver.supervisor.desktop_snapshot(feed, now) }
+        else { try driver.supervisor.retry() }
+    }
+    if result is .Err(error) { fail error }
+}
+
+priv fn check_cycle(mut desk: LiveDesk, socket: u64, before: FeedMark, page: bool, replace: bool)
+    needs { ActionHost } {
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        live_step(mut desk)
+        let current = action_socket(mut desk)
+        if current == 0 || (current == socket) != replace { continue }
+        let .Some(mark) = desk.pool.peers[0].link.previous else { continue }
+        if mark.state != .Connected || mark.catalog.phase != .Live || mark.page.phase != .Live { continue }
+        let after = if page { mark.page } else { mark.catalog }
+        if replace && after.generation == before.generation { continue }
+        assert after.cursor >= before.cursor
+        if replace { assert after.generation > before.generation }
+        else { assert after.generation == before.generation }
+        return
+    }
+    assert false
+}
+
+priv fn desktop_action(mut desk: LiveDesk, mode: ActionCase, root: str, peer: str, guest: str, port: u16)
+    needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
+    let env = desk.app.access_data.local.environment_id.clone()
+    send_live(mut desk, .{ environment_id: env, body: .CreateProject {
+        project_id: "project", title: "Test project", workspace_root: root.clone(),
+    } })
+    let timer = mode is .LiveTimer | .ResumeTimer | .ReplaceTimer
+    prepare_live(mut desk, peer, if timer { "ignore-cancel" } else { "basic" })
+    if !timer && mode != .LastDelete { create_idle(mut desk, "early") }
+    if mode != .LastDelete { create_idle(mut desk, "later") }
+    let scene = test_scene(1480.0, 960.0)
+    defer scene.close()
+    match mode {
+        .ResumeVisit | .ReplaceVisit | .ReopenVisit => visit_action(mut desk, mut scene, mode)?,
+        .QuickReturn => quick_return(mut desk, mut scene),
+        .CrossRevival => cross_environment(mut desk, mut scene, guest, peer, port)?,
+        .LiveRevival | .ResumeRevival | .ReplaceRevival | .FirstRevival =>
+            revival_action(mut desk, mut scene, mode, guest, port)?,
+        .LiveTimer | .ResumeTimer | .ReplaceTimer => timer_action(mut desk, mut scene, mode, guest, port)?,
+        _ => delete_action(mut desk, mut scene, mode, guest, port)?,
+    }
+}
+
+// Parallel tests must not all probe the first free port before their children bind it.
+priv fn action_server(home: str) -> raktar_shell.LocalServer
+    needs { raktar_shell.ShellHost } fails { std.sys.IoError, raktar_shell.ShellError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let command = raktar_shell.server_command(.Development { output: "" })?
+    raktar_shell.local_server(.{ home: home.clone(), command, fixed: .Some(port) })?
+}
+
+priv fn launch_action(mut server: raktar_shell.LocalServer, mut writer: raktar_shell.LogSink)
+    -> raktar_shell.LocalSession needs { raktar_shell.ShellHost } fails { raktar_shell.ShellError, std.NotFound } {
+    assert server.launch(mut writer)? is .Launched
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while server.state.phase != .Running && std.sys.Clock.now() < deadline {
+        let event = server.advance(mut writer)?
+        if event is .Ready { .. } { break }
+        assert !(event is .Ended { .. } | .Stopped | .Incompatible | .Owned)
+    }
+    server.session()? ?? fail std.NotFound {}
+}
+
+priv fn run_action(mode: ActionCase) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
+    let home = std.test.TempDir.with_prefix("action-home")?
+    defer home.close_quiet()
+    let project = std.test.TempDir.with_prefix("action-project")?
+    defer project.close_quiet()
+    let guest = std.test.TempDir.with_prefix("action-guest")?
+    defer guest.close_quiet()
+    let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let desk = connect_live(home.path(), session, "host")
+    defer release_live(move desk)
+    desktop_action(mut desk, mode, project.path(), peer, guest.path(), session.port)?
+    assert server.shutdown(mut log.writer)? is .Stopped
+}

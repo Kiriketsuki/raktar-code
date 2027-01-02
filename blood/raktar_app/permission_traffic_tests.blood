@@ -1,0 +1,148 @@
+namespace raktar_app
+
+priv fn permission_item(app: Desktop, options: ui.Id, control: raktar_ui_composer.Control) -> ui.Id {
+    for i in 0..app.editor.menu.rows.len() {
+        let item = app.editor.menu.rows[i]
+        if item.control != control { continue }
+        assert !item.disabled
+        return options.child("item-$i").child("pick")
+    }
+    assert false
+    options
+}
+
+priv fn choose_ask(mut scene: ui.Scene<Message>, mut desk: TestDesk) needs { raktar_ui_access.Crypto } {
+    paint(mut scene, mut desk.app)
+    let root = editor_root(desk.app)
+    let models = root.child("body").child("form").child("tools").child("models")
+    let options = root.child("layer").child("popup").child("list").child("viewport").child("content")
+    assert scene.control(models).is_some()
+    input(mut scene, mut desk.app, .Activate { id: models })
+    let modes = permission_item(desk.app, options, .Modes)
+    assert scene.control(modes).is_some()
+    input(mut scene, mut desk.app, .Activate { id: modes })
+    let ask = permission_item(desk.app, options, .Mode(.AskFirst))
+    assert scene.control(ask).is_some()
+    input(mut scene, mut desk.app, .Activate { id: ask })
+    assert desk.app.editor.face.mode == .AskFirst && scene.focused() == editor_id(desk.app)
+}
+
+priv fn hold_permission(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    turn(mut desk)
+    let disk = desk.store.load_drafts("east")
+    assert disk.composer_text("t").is_none() && disk.unsent.len() == 1
+    assert disk.unsent[0].message_id.is_some() && disk.unsent[0].text == "AB"
+    turn(mut desk)
+    let now = desk_time(desk)
+    desk.peer.read_permission(now)?
+    assert desk.link.waiting.len() == 1 && desk.app.editor.text() == "AB"
+    no_request(mut desk)?
+}
+
+priv fn waiting_desk(store: raktar_device.DeviceStore) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = wire_thread(store, "")?
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    choose_ask(mut scene, mut desk)
+    type_message(mut scene, mut desk.app, "AB")
+    input(mut scene, mut desk.app, .Key { key: .Enter })
+    hold_permission(mut desk)?
+    desk
+}
+
+priv fn accept_mode(mut desk: TestDesk) -> str needs { FixtureHost }
+    fails { raktar_client.Failure, raktar_shell.ShellError } {
+    let now = desk_time(desk)
+    desk.peer.saved(now)?
+    traffic_turn(mut desk)?
+    assert desk.app.editor.text().is_empty() && desk.app.settings.notices().is_empty()
+    assert desk.app.outgoing.len() == 1
+    turn(mut desk)
+    let (id, sent) = desk.peer.receive_message(now)?
+    assert sent == "AB" && desk.link.waiting.len() == 1
+    let saved = desk.store.load_drafts("east")
+    assert saved.send_text("t", id) == .Some("AB") && saved.composer_text("t").is_none()
+    no_request(mut desk)?
+    id
+}
+
+test "a cursor advance during permission approval does not cancel the message" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for together in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-mode-cursor")?
+            defer home.close_quiet()
+            let desk = waiting_desk(.{ directory: home.path().clone() })?
+            let now = desk_time(desk)
+            desk.peer.catalog_frame(r#"{"cursor":4}"#, now)?
+            if !together { traffic_turn(mut desk)? }
+            let _ = accept_mode(mut desk)?
+        }
+    }
+}
+
+test "another row and a stale update do not conflict with a pending permission request" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-mode-other")?
+        defer home.close_quiet()
+        let desk = waiting_desk(.{ directory: home.path().clone() })?
+        let now = desk_time(desk)
+        let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+        let other = rows.threads[0].clone()
+        other.thread.thread_id = "other"
+        desk.peer.catalog_frame(active_change(other, 4), now)?
+        desk.peer.catalog_frame(active_change(rows.threads[0], 4), now)?
+        desk.peer.catalog_frame(r#"{"cursor":5,"change":{"type":"project-removed","id":"unknown"}}"#, now)?
+        traffic_turn(mut desk)?
+        assert desk.app.page.catalogs[0].threads.len() == 2
+        let _ = accept_mode(mut desk)?
+    }
+}
+
+priv fn keep_after_conflict(mut desk: TestDesk) needs { FixtureHost }
+    fails { raktar_client.Failure, raktar_shell.ShellError } {
+    let now = desk_time(desk)
+    desk.peer.saved(now)?
+    traffic_turn(mut desk)?
+    assert desk.app.editor.text() == "AB" && desk.app.settings.notices().len() == 1
+    turn(mut desk)
+    turn(mut desk)
+    let saved = desk.store.load_drafts("east")
+    assert saved.composer_text("t") == .Some("AB") && saved.unsent.len() == 1
+    assert desk.link.waiting.is_empty()
+    no_request(mut desk)?
+}
+
+test "a repeated server row or full snapshot still conflicts with the pending permission request" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for full in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-mode-repeat")?
+            defer home.close_quiet()
+            let desk = waiting_desk(.{ directory: home.path().clone() })?
+            let now = desk_time(desk)
+            let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+            if full { desk.peer.catalog_frame(std.json.encode(rows), now, true)? }
+            else { desk.peer.catalog_frame(active_change(rows.threads[0], 4), now)? }
+            desk.peer.catalog_frame(r#"{"cursor":5}"#, now)?
+            keep_after_conflict(mut desk)?
+        }
+    }
+}
+
+test "a matching mode does not mask an earlier conflict delivered in the same worker turn" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for conflict in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-mode-order")?
+            defer home.close_quiet()
+            let desk = waiting_desk(.{ directory: home.path().clone() })?
+            let now = desk_time(desk)
+            let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+            if conflict { desk.peer.catalog_frame(active_change(rows.threads[0], 4), now)? }
+            let matching = rows.threads[0].clone()
+            matching.thread.permission_mode = .AskFirst
+            desk.peer.catalog_frame(active_change(matching, 5), now)?
+            if conflict { keep_after_conflict(mut desk)? }
+            else { let _ = accept_mode(mut desk)? }
+        }
+    }
+}

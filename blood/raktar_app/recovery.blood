@@ -1,0 +1,34 @@
+namespace raktar_app
+
+priv struct RecoveryRead {
+    key: raktar_view.ThreadKey,
+    generation: u64,
+    requested: Set<str> = Set.new<str>(),
+}
+
+priv fn begin_recovery(mut app: Desktop, key: raktar_view.ThreadKey, generation: u64) {
+    if app.recovery is .Some(read) && read.key == key && read.generation == generation { return }
+    app.recovery = .Some(.{ key: key.clone(), generation })
+}
+
+// Use the same in-flight, failure and generation checks as a person scrolling through history.
+priv fn stage_recovery(mut app: Desktop) {
+    if app.draining { return }
+    let .Some(read) = std.mem.replace(mut app.recovery, .None) else { return }
+    let .Some(src) = app.thread else { return }
+    if src.timeline.key != read.key || src.generation != read.generation || selected_thread(app) != .Some(read.key.clone()) {
+        return
+    }
+    if src.machine.connection != .Connected || src.subscription != .Ready { return }
+    if !app.unsent.any({ item => item.key == read.key }) { return }
+    if src.older.is_none() { return }
+    let request = app.timeline.load(src, .NearTop, true)
+    if request is .Some(.LoadHistory { token, generation, .. }) {
+        if !read.requested.insert(token.clone()) {
+            app.timeline.failed(src, token, generation, "The server repeated a history page.")
+            return
+        }
+    }
+    app.recovery = .Some(move read)
+    if request is .Some(intent) { dispatch(mut app, intent) }
+}

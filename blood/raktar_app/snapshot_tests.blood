@@ -1,0 +1,94 @@
+namespace raktar_app
+
+test "removing and adding the same machine waits for fresh thread content on the old route" {
+    let app = fixture()
+    open_thread(mut app)?
+    let remote = app.page.catalogs[0].clone()
+    remote.environment.environment_id = "remote"
+    remote.environment.local = false
+    app.page.catalogs.push(remote.clone())
+    let key = thread_key("remote")
+    dispatch(mut app, .Navigate { route: key.route(), change: .Push })
+    app.thread = .Some(raktar_ui_timeline.TimelineSource {
+        timeline: .{ key: key.clone(), now: 100 }, machine: remote.environment.clone(), title: "Saved",
+    })
+    app.access_data.stream = .{ environment_id: "remote", loaded: true }
+    reconcile(mut app)
+    assert current_screen(app) is .Thread
+    remove_environment(mut app, "remote")
+    reconcile(mut app)
+    assert current_screen(app) is .Unavailable && app.page.history.current() == key.route()
+    assert app.thread.is_none() && !app.access_data.stream.loaded
+    app.page.catalogs.push(move remote)
+    reconcile(mut app)
+    assert current_screen(app) is .Waiting && app.page.history.current() == key.route()
+}
+
+test "an unreachable saved environment stops holding the empty home after three attempts" {
+    let app = fixture()
+    let client = raktar_client.Supervisor.local(.{ directory: "fixture" })
+    let remote = Link { id: "remote", local: false }
+    let mark = stamp(remote, client)
+    mark.state = .Reconnecting
+    mark.failed_attempts = 2
+    observe(mut app, snapshot(remote, client, mark, 0, app.now))
+    reconcile(mut app)
+    assert app.page.home == .Waiting
+    mark.failed_attempts = 3
+    observe(mut app, snapshot(remote, client, mark, 0, app.now))
+    reconcile(mut app)
+    assert app.page.home == .Empty
+}
+
+test "an earlier local generation cannot replace the connection status" {
+    let app = fixture()
+    let stale = app.page.catalogs[0].environment.clone()
+    stale.connection = .Failed
+    apply_batch(mut app, Batch { catalog: [Snapshot { machine: stale }] }, 0)
+    assert app.page.catalogs[0].environment.connection == .Connected
+    assert app.page.input.local_live
+}
+
+test "a delayed reply for another thread leaves the visible conversation alone" {
+    let app = fixture()
+    open_thread(mut app)?
+    let held = app.page.catalogs[0].environment.clone()
+    let other = Snapshot { machine: held, thread: "different", phase: .Failed }
+    observe_thread(mut app, other)
+    assert current_screen(app) is .Thread && app.thread_failure.is_none()
+}
+
+test "visits follow the thread connection independently of the access panel" {
+    let app = fixture()
+    open_thread(mut app)?
+    let .Some(thread) = app.thread.clone() else {
+        assert false
+        return
+    }
+    app.access_data.generation = 9
+    thread.generation = 2
+    assert operation_source(app, thread).connection_id == 2
+    thread.generation = 3
+    assert operation_source(app, thread).connection_id == 3
+}
+
+test "the first live response exposes only one catalog per environment" {
+    let app = fixture()
+    let local = app.page.catalogs[0].environment.clone()
+    let response = Snapshot { machine: local, catalog: .Some(std.json.decode(
+        r#"{"cursor":1,"projects":[],"threads":[],"retired_threads":[]}"#)?), live: true }
+    observe(mut app, response)
+    observe(mut app, response)
+    assert app.page.input.local_live
+    assert app.page.catalogs.len() == 1 && app.servers.len() == 1
+}
+
+test "removing a saved environment cannot clear drafts on another environment" {
+    let app = fixture()
+    app.editor.book.drafts = [
+        .{ draft_id: "here", project: .{ environment_id: "local", project_id: "p" }, text: "one", created_at: 1 },
+        .{ draft_id: "away", project: .{ environment_id: "remote", project_id: "p" }, text: "two", created_at: 2 },
+    ]
+    remove_environment(mut app, "remote")
+    assert app.editor.book.drafts.len() == 1 && app.editor.book.drafts[0].draft_id == "here"
+}

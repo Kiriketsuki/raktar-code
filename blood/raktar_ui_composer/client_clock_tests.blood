@@ -1,0 +1,15 @@
+namespace raktar_ui_composer
+
+test "the client clock keeps the message visible until the transport gives a final result" {
+    let src = source()?
+    let state = started(src, "waiting")
+    let sent = next_call(mut state, src)
+    let ticket = dispatched(sent)
+    src.now += SEND_LIMIT_MS * 3
+    assert state.tick(src, true).is_empty()
+    assert state.early() is .Some(pending) && pending.text == "waiting"
+    let failed = state.reply(src, ticket, .Failed(UNCONFIRMED))
+    assert has_notice(failed, UNCONFIRMED)
+    assert state.text() == "waiting" && state.early().is_none()
+    assert state.tick(src, true).is_empty()
+}

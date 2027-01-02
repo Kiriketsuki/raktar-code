@@ -1,0 +1,218 @@
+namespace raktar_app
+
+priv const EDIT_DELAY_NS: u64 = raktar_device.DRAFT_SAVE_DELAY_MS * NS_PER_MS
+priv const SIDEBAR_DELAY_NS: u64 = raktar_device.SIDEBAR_SAVE_DELAY_MS * NS_PER_MS
+
+@derive(Eq)
+priv enum EditKey {
+    Draft(str), Text(raktar_view.ThreadKey), Pending { key: raktar_view.ThreadKey, id: str }, Sidebar, Choice,
+    First { key: raktar_view.ThreadKey, id: str },
+}
+
+priv struct Edit { target: EditKey, job: Job, due: u64 }
+
+priv fn edit_key(intent: raktar_view.ViewIntent) -> Option<EditKey> {
+    match intent {
+        .Persist(.SaveDraft(draft)) => .Some(.Draft(draft.draft_id.clone())),
+        .Persist(.SaveFirstCopy { pending, .. }) => .Some(.First { key: pending.key.clone(), id: pending.message_id.clone() }),
+        .Persist(.RemoveFirstCopy { key, message_id }) => .Some(.First { key: key.clone(), id: message_id.clone() }),
+        .Persist(.RemoveDraft(id)) => .Some(.Draft(id.clone())),
+        .Persist(.SaveThreadText(item)) => .Some(.Text(item.key.clone())),
+        .Persist(.SavePendingText { composer, message_id }) => .Some(.Pending { key: composer.key.clone(), id: message_id.clone() }),
+        .Persist(.RemovePendingText { key, message_id }) => .Some(.Pending { key: key.clone(), id: message_id.clone() }),
+        .Persist(.SidebarOpen(_)) => .Some(.Sidebar),
+        .Persist(.LastChoice(_)) => .Some(.Choice),
+        _ => .None,
+    }
+}
+
+// A newer value replaces the old write but must still finish its pending cleanup.
+priv fn supersede(mut next: Job, mut old: Job) {
+    old.superseded = true
+    next.retry = old.retry
+    for id in old.removals {
+        if !next.removals.contains(id) { next.removals.push(id.clone()) }
+    }
+}
+
+// The pending send or replacement draft clears the editor in its own write. A separate clear could run on failure.
+priv fn combined_clear(app: Desktop, change: raktar_view.ViewIntent) -> bool {
+    let .Persist(.SaveThreadText(row)) = change else { return false }
+    if !row.text.is_empty() { return false }
+    if saving_first_copy(app, .Text(row.key.clone())) { return true }
+    app.outgoing.any({ job => job.owner is .Composer(_) && job.environment == row.key.environment_id &&
+        job.intent is .Dispatch(cmd) && cmd.body is .SendMessage { thread_id, .. } && thread_id == row.key.thread_id })
+}
+
+// Keep the promotion and its later edit intact until the earlier text has its own durable record.
+priv fn copy_protects(job: Job, target: EditKey) -> bool {
+    if job.superseded { return false }
+    let .Persist(.SaveFirstCopy { draft_id, pending }) = job.intent else { return false }
+    if target is .Draft(id) { return id == draft_id }
+    target == .Text(pending.key.clone())
+}
+
+priv fn saving_first_copy(app: Desktop, target: EditKey) -> bool {
+    if !(target is .Draft(_) | .Text(_)) { return false }
+    app.pending.any({ job => copy_protects(job, target) }) ||
+        app.edits.any({ edit => copy_protects(edit.job, target) })
+}
+
+priv fn queue_edit(mut app: Desktop, mut job: Job) -> bool {
+    let .Some(target) = edit_key(job.intent) else { return false }
+    // Keep a restored first message with the draft edits. Forgetting an environment retires the group.
+    let delayed = job.owner is .Window && job.removals.is_empty() &&
+        job.intent is .Persist(.SaveDraft(_) | .SaveFirstCopy { .. } | .SaveThreadText(_) | .SidebarOpen(_))
+    for previous in mut app.pending {
+        if previous.superseded || !(previous.owner is .Window) { continue }
+        if edit_key(previous.intent) == .Some(target.clone()) { supersede(mut job, mut previous) }
+    }
+    let backoff = 0u64
+    for i in 0..app.edits.len() {
+        if app.edits[i].target != target { continue }
+        let .Ok(old) = try app.edits.swap_remove(i) else { return false }
+        if old.job.retry.consecutive_failures >= raktar_device.NOTICE_AFTER_FAILURES { backoff = old.due }
+        supersede(mut job, mut old.job)
+        break
+    }
+    if delayed && job.removals.is_empty() && combined_clear(app, job.intent) { return true }
+    if !delayed && !saving_first_copy(app, target) &&
+        ((backoff <= app.ticks && app.pending.len() < RESPONSE_LIMIT) || app.draining) { return false }
+    let delay = if !delayed { 0u64 } else if target is .Sidebar { SIDEBAR_DELAY_NS } else { EDIT_DELAY_NS }
+    let due = std.num.max(backoff, app.ticks.saturating_add(delay))
+    app.edits.push(.{ target, due, job: job.clone() })
+    true
+}
+
+// A typing deadline can expire in the same turn as the send. Let the atomic write settle first.
+priv fn preparing_send(app: Desktop, target: EditKey) -> bool {
+    let .Text(key) = target else { return false }
+    app.pending.any({ job => job.intent is .Persist(.SavePendingText { composer, .. }) && composer.key == key })
+}
+
+priv fn retire_saved_edit(mut app: Desktop, key: raktar_view.ThreadKey, send_order: u64) {
+    for i in 0..app.edits.len() {
+        if app.edits[i].target != .Text(key.clone()) || app.edits[i].job.edit_order > send_order { continue }
+        let .Ok(edit) = try app.edits.swap_remove(i) else { return }
+        for id in edit.job.removals {
+            dispatch(mut app, .Persist(.RemovePendingText { key: key.clone(), message_id: id.clone() }))
+        }
+        return
+    }
+}
+
+// The bridge accepts one batch at a time. A later edit cannot race an in-flight write.
+priv fn stage_edits(mut app: Desktop) {
+    let held = [edit.target.clone() for edit in app.edits if saving_first_copy(app, edit.target)]
+    let edits = std.mem.take(mut app.edits)
+    let count = 0u64
+    for item in move edits {
+        if count >= RESPONSE_LIMIT || held.contains(item.target) || preparing_send(app, item.target) ||
+            (!app.draining && (item.due > app.ticks || app.pending.len() >= RESPONSE_LIMIT)) {
+            app.edits.push(move item)
+            continue
+        }
+        app.pending.push(item.job.clone())
+        app.outgoing.push(move item.job)
+        count += 1
+    }
+}
+
+// A replacement may already be queued behind the one outstanding worker turn.
+priv fn transfer_retry(mut app: Desktop, target: EditKey, tracker: raktar_device.SaveRetryTracker, due: u64) -> bool {
+    for edit in mut app.edits {
+        if edit.target != target { continue }
+        edit.job.retry = tracker
+        edit.due = std.num.max(edit.due, due)
+        return true
+    }
+    for i in 0..app.pending.len() {
+        if app.pending[i].superseded || edit_key(app.pending[i].intent) != .Some(target.clone()) { continue }
+        app.pending[i].retry = tracker
+        let key = app.pending[i].key
+        if due <= app.ticks || !app.outgoing.any({ queued => queued.key == key }) { return true }
+        let .Ok(next) = try app.pending.swap_remove(i) else { return false }
+        app.outgoing = [row.clone() for row in app.outgoing if row.key != key]
+        app.edits.push(.{ target: target.clone(), job: move next, due })
+        return true
+    }
+    false
+}
+
+priv fn finish_replaced(mut app: Desktop, target: EditKey, job: Job, result: Answer) {
+    let .Some(reason) = answer_error(result) else {
+        let _ = transfer_retry(mut app, target, job.retry.succeeded(), 0)
+        return
+    }
+    let retry = job.retry.failed()
+    // A fresh edit keeps its debounce until the fourth failure starts the long backoff.
+    let due = if retry.tracker.consecutive_failures < raktar_device.NOTICE_AFTER_FAILURES { 0u64 }
+    else { app.ticks.saturating_add(retry.retry_ms * NS_PER_MS) }
+    if transfer_retry(mut app, target, retry.tracker, due) && retry.notice { warn(mut app, reason) }
+}
+
+priv fn finish_edit(mut app: Desktop, job: Job, result: Answer) -> bool {
+    let .Some(target) = edit_key(job.intent) else { return false }
+    if job.superseded {
+        finish_replaced(mut app, target, job, result)
+        return true
+    }
+    if job.intent is .Persist(.SavePendingText { composer, .. }) && job.owner is .Composer(_) {
+        // A failed preparation returns the text to normal draft saving. Never retry the command on its own.
+        if result is .Done { retire_saved_edit(mut app, composer.key, job.edit_order) }
+        return false
+    }
+    let .Some(reason) = answer_error(result) else {
+        if result is .RestoredText { return true }
+        if target is .Text(key) {
+            for message in job.removals {
+                dispatch(mut app, .Persist(.RemovePendingText { key: key.clone(), message_id: message.clone() }))
+            }
+        }
+        return false
+    }
+    let retry = job.retry.failed()
+    if retry.notice { warn(mut app, reason) }
+    // While closing, try the latest edit at once. A permanent error must not hold the process open.
+    if app.draining && retry.tracker.consecutive_failures >= raktar_device.NOTICE_AFTER_FAILURES {
+        if job.intent is .Persist(.SaveFirstCopy { .. }) {
+            app.edits = [edit.clone() for edit in app.edits if !copy_protects(job, edit.target)]
+        }
+        app.flushed = false
+        return true
+    }
+    let next = job.clone()
+    app.serial += 1
+    next.key.request = app.serial
+    next.retry = retry.tracker
+    let due = app.ticks.saturating_add(retry.retry_ms * NS_PER_MS)
+    app.edits.push(.{ target, job: move next, due })
+    true
+}
+
+// The composer emits the replacement text and its cleanup in one group of effects.
+priv struct RestoredMessage { key: raktar_view.ThreadKey, id: str }
+
+priv fn restored_messages(effects: Vec<raktar_ui_composer.ComposerEffect>) -> Vec<RestoredMessage> {
+    let restored: Vec<RestoredMessage> = []
+    for effect in effects {
+        let .Intent(.Persist(.RemovePendingText { key, message_id })) = effect else { continue }
+        if effects.any({ other => other is .Intent(.Persist(.SaveThreadText(row))) &&
+            row.key == key && !row.text.is_empty() }) {
+            restored.push(.{ key: key.clone(), id: message_id.clone() })
+        }
+    }
+    restored
+}
+
+priv fn save_restored(mut app: Desktop, intent: raktar_view.ViewIntent, restored: Vec<RestoredMessage>) -> bool {
+    if restored.is_empty() { return false }
+    if intent is .Persist(.RemovePendingText { key, message_id }) {
+        return restored.any({ item => item.key == key && item.id == message_id })
+    }
+    let .Persist(.SaveThreadText(row)) = intent else { return false }
+    let removals = [item.id.clone() for item in restored if item.key == row.key]
+    if removals.is_empty() { return false }
+    enqueue(mut app, intent, .Window, "", removals)
+    true
+}

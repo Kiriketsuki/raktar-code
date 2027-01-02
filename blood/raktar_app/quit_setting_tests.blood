@@ -1,0 +1,127 @@
+namespace raktar_app
+
+priv fn ordered_loopbacks(entry: raktar_device.EnvironmentEntry) -> raktar_device.EnvironmentEntry
+    fails { raktar_device.DeviceError } {
+    raktar_client.second_loopback(entry)?.reorder_routes(["previous", "next"])?
+}
+
+priv fn setting_actions(mut scene: ui.Scene<Message>, mut app: Desktop, actions: Vec<raktar_ui_access.Action>)
+    needs { raktar_ui_access.Crypto } {
+    dispatch(mut app, .OpenSettings { page: .Environments })
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    for action in actions {
+        let id = app.access.id(access_root(), action)
+        click_action(mut scene, mut app, id)
+    }
+}
+
+priv fn check_saved_order(store: raktar_device.DeviceStore, pin: bool, reorder: bool)
+    needs { raktar_shell.ShellHost, ActionHost } fails { raktar_shell.ShellError, raktar_device.DeviceError } {
+    let first = if reorder { "next" } else { "previous" }
+    let address = if reorder { "https://127.0.0.1:8124" } else { "http://127.0.0.1:1" }
+    assert store.load_environments()?.entries.any({ entry => entry.environment_id == "away" && entry.pinned == pin &&
+        entry.routes.len() == 2 && entry.routes[0].route_id == first })
+    let restarted = fixture()
+    restarted.entries_ready = false
+    let bridge = start_bridge(store, true)?
+    let ready = await_home(mut bridge, mut restarted, |a| a.entries_ready && a.access_data.entries.any({ row =>
+        row.machine.environment_id == "away" && row.machine.pinned == pin &&
+        row.routes.len() == 2 && row.routes[0].address == address
+    }))
+    let saved = flush_device(move bridge, mut restarted)
+    assert ready && saved
+}
+
+priv fn quit_with_settings(pin: bool, reorder: bool)
+    needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, raktar_device.DeviceError, raktar_shell.ShellError } {
+    let home = std.test.TempDir.with_prefix("exit-setting")?
+    defer home.close_quiet()
+    let store = raktar_device.DeviceStore { directory: home.path().clone() }
+    let owner = seed_exit_removal(store)?
+    let current = store.load_environments()?
+    let _ = current.put_entry(ordered_loopbacks(current.entries[0])?)?
+    let bridge = start_bridge(store, true)?
+    let app = fixture()
+    app.entries_ready = false
+    let ready = await_home(mut bridge, mut app, |a| a.entries_ready && a.access_data.entries.any({ row =>
+        row.machine.environment_id == "away" && row.routes.len() == 2
+    }))
+    assert ready && bridge.waiting.is_some()
+    let scene = test_scene(1840.0, 1240.0)
+    defer scene.close()
+    let actions: Vec<raktar_ui_access.Action> = []
+    if pin { actions.push(.Pin("away")) }
+    if reorder {
+        actions.push(.Routes("away"))
+        actions.push(.Move { id: "away", address: "http://127.0.0.1:1", up: false })
+    }
+    setting_actions(mut scene, mut app, actions)
+    edit_message(mut app, "Keep on exit", "other")
+    assert submit_work(mut bridge, mut app) && bridge.waiting.is_some()
+    assert app.outgoing.any({ job => job.intent is .Environment { action: .Pin(true), .. } }) == pin
+    assert app.outgoing.any({ job => job.intent is .Environment { action: .MoveRoute { position: 1, .. }, .. } }) == reorder
+    let tickets: Vec<u64> = []
+    for job in app.outgoing {
+        if job.owner is .Access(ticket) { tickets.push(ticket) }
+    }
+    let saved = flush_device(move bridge, mut app)
+    check_saved_order(store, pin, reorder)?
+    assert saved && app.pending.is_empty() && app.outgoing.is_empty() && !tickets.is_empty()
+    for id in tickets {
+        let count = 0u64
+        for task in app.access_tasks {
+            if task is .Reply { ticket, reply: .Done } && ticket == id { count += 1 }
+        }
+        assert count == 1
+    }
+    check_unrelated_exit_data(store, owner)?
+}
+
+@timeout(secs: 120)
+test "Quit before submission keeps Pin after restart" {
+    provide { ActionFixture } { quit_with_settings(true, false)? }
+}
+
+@timeout(secs: 120)
+test "Quit before submission keeps the new route order after restart" {
+    provide { ActionFixture } { quit_with_settings(false, true)? }
+}
+
+@timeout(secs: 120)
+test "Quit with both Pin and Move pending saves both choices once" {
+    provide { ActionFixture } { quit_with_settings(true, true)? }
+}
+
+@timeout(secs: 120)
+test "Quit before submission saves the local Pin from the Access menu" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("quit-local-pin")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        store.save_welcome(.{ welcome_completed: true })?
+        store.save_exposure(.Loopback)?
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let command = raktar_shell.server_command(.Development { output: "" })?
+        let config = raktar_shell.ServerConfig { home: home.path().clone(), command, policy: .Slice2 }
+        let bridge = start_desktop(store, config, log.writer)?
+        let app = new_desktop("exit-pin", wall_ms(), true)
+        let ready = await_home(mut bridge, mut app, |a| a.page.input.local_live && a.entries_ready && a.page.gate() == .App)
+        assert ready && bridge.waiting.is_some() && !app.access_data.local.pinned
+        let scene = test_scene(1680.0, 960.0)
+        defer scene.close()
+        dispatch(mut app, .OpenSettings { page: .Access })
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        let local = app.access_data.local.environment_id.clone()
+        let menu = app.access.id(access_root(), .Menu(local.clone()))
+        click_action(mut scene, mut app, menu)
+        let pin = app.access.id(access_root(), .Pin(local.clone()))
+        click_action(mut scene, mut app, pin)
+        assert app.outgoing.any({ job => job.environment == local && job.intent is .Environment { action: .Pin(true), .. } })
+        let saved = flush_device(move bridge, mut app)
+        assert store.load_local_pin()?.pinned && saved && app.pending.is_empty()
+    }
+}

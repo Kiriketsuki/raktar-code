@@ -134,6 +134,13 @@ pub fn Landing.welcome_saved(mut page: Landing, saved: bool) {
     page.input.done = true
 }
 
+// Hosts with a window-wide stack take the setup notice and own its lifetime.
+pub fn Landing.take_setup_notice(mut page: Landing) -> Option<raktar_view.Notice> {
+    if page.notices.queue.notices.is_empty() { return .None }
+    let banner = std.mem.replace(mut page.notices, Banner {})
+    .Some(banner.queue.notices[0].clone())
+}
+
 pub fn Landing.take_announcements(mut page: Landing) -> Vec<str> {
     if page.project.step.open && page.project.origin == page.history.visit() {
         return std.mem.take(mut page.project.banner.pending)

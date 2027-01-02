@@ -1,0 +1,80 @@
+namespace raktar_app
+
+priv struct Outage { id: str, since: u64, reason: Option<raktar_view.FailureReason> }
+
+priv fn observe_connection(mut app: Desktop, data: Snapshot) {
+    let id = data.machine.environment_id
+    let reason: Option<raktar_view.FailureReason> = if data.failure is .Some(failure) { .Some(failure.reason) } else { .None }
+    if data.machine.connection == .Connected || id.is_empty() {
+        app.outages = [item.clone() for item in app.outages if item.id != id]
+        return
+    }
+    for item in mut app.outages {
+        if item.id == id {
+            item.reason = reason
+            return
+        }
+    }
+    app.outages.push(.{ id: id.clone(), since: app.ticks, reason })
+}
+
+priv fn active_environment(app: Desktop) -> str {
+    if selected_thread(app) is .Some(key) { return key.environment_id.clone() }
+    if app.page.history.current() is .Draft(id) {
+        for draft in app.editor.book.drafts {
+            if draft.draft_id == id { return draft.project.environment_id.clone() }
+        }
+    }
+    ""
+}
+
+priv fn selection_clock(mut app: Desktop) {
+    let id = active_environment(app)
+    if id == app.selected_environment { return }
+    app.selected_environment = id
+    app.selected_since = app.ticks
+}
+
+// Keep duration measurements monotonic even when the device clock changes.
+priv fn clock_start(app: Desktop, since: u64) -> i64 {
+    app.now.saturating_sub((app.ticks.saturating_sub(since) / NS_PER_MS).to_i64())
+}
+
+priv fn banner_timing(app: Desktop, mut src: raktar_ui_composer.ComposerSource) {
+    let id = active_environment(app)
+    src.selected_at = clock_start(app, app.selected_since)
+    src.disconnected_at = src.selected_at
+    for row in app.outages {
+        if row.id != id { continue }
+        src.disconnected_at = clock_start(app, row.since)
+        src.reason = row.reason
+        break
+    }
+    src.switching_off = app.pending.any({ job => job.environment == id &&
+        job.intent is .Environment { action: .Switch(false), .. } })
+}
+
+priv fn disconnect_result(mut app: Desktop, key: raktar_view.ThreadKey, visit: u64, error: Option<str>) {
+    if error is .Some(reason) {
+        warn(mut app, reason)
+        return
+    }
+    if visit != app.page.history.visit() { return }
+    let current = app.page.history.current()
+    if raktar_view.after_disconnect(key, current, true) != current {
+        navigate(mut app, raktar_view.return_home())
+    }
+}
+
+priv fn held_catalog(app: Desktop, data: Snapshot) -> raktar_view.Catalog {
+    if data.catalog.is_none() {
+        for catalog in app.page.catalogs {
+            if catalog.environment.environment_id != data.machine.environment_id { continue }
+            let held = catalog.clone()
+            held.environment = data.machine.clone()
+            held.live = data.live
+            return held
+        }
+    }
+    view_catalog(data)
+}

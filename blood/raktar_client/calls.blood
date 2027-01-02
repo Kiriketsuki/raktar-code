@@ -5,8 +5,10 @@ priv const SEND_RETRIES: u64 = 2
 priv const UNTIL_DISCONNECT: u64 = 0
 priv const MAX_FILE_PATH: u64 = 4096
 priv const SEND_NAME: str = "send-message"
+priv const PROJECT_NAME: str = "create-project"
 priv const CREATE_NAME: str = "create-thread"
 priv const CHECK_NAME: str = "check-request"
+priv const REMOVE_QUEUED_NAME: str = "remove-queued-message"
 
 pub enum Call {
     Command(raktar_messages.Command)
@@ -29,7 +31,7 @@ priv fn repeat_send(request: Request, reason: Failure, retries: u64) -> bool {
 
 priv fn command_name(body: raktar_messages.CommandBody) -> str fails { Failure } {
     match body {
-        .CreateProject { .. } => "create-project",
+        .CreateProject { .. } => PROJECT_NAME,
         .CreateThread { .. } => CREATE_NAME,
         .SendMessage { .. } => SEND_NAME,
         .StopThread { .. } => "stop-thread",
@@ -39,7 +41,7 @@ priv fn command_name(body: raktar_messages.CommandBody) -> str fails { Failure }
         .DeleteThread { .. } => "delete-thread",
         .SetThreadPermissionMode { .. } => "set-thread-permission-mode",
         .EditQueuedMessage { .. } => "edit-queued-message",
-        .RemoveQueuedMessage { .. } => "remove-queued-message",
+        .RemoveQueuedMessage { .. } => REMOVE_QUEUED_NAME,
         .RecordThreadVisit { .. } => "visit-thread",
         .MarkThreadUnread { .. } => "mark-thread-unread",
         .AnswerRequest { .. } => "answer-approval-request",
@@ -188,7 +190,11 @@ priv fn build_call(call: Call, held: [raktar_wire.Scope]) -> Request fails { Fai
 }
 
 priv fn permitted(request: Request, held: [raktar_wire.Scope]) -> bool {
-    if request.scope is .Some(scope) && !raktar_wire.has_scope(held, scope) { return false }
+    if request.scope is .Some(scope) && !raktar_wire.has_scope(held, scope) {
+        // A reader can request removal. The server checks state-operate and leaves a denied message in the queue.
+        if request.route != .Commands || request.name != REMOVE_QUEUED_NAME ||
+            !raktar_wire.has_scope(held, .StateRead) { return false }
+    }
     for scope in request.extra_scopes { if !raktar_wire.has_scope(held, scope) { return false } }
     true
 }

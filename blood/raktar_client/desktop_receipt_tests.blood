@@ -1,0 +1,17 @@
+namespace raktar_client
+
+// Let the desktop take a turn between the complete snapshot and its live marker.
+pub fn DesktopFixture.hold_thread_page(mut peer: DesktopFixture, page: ThreadPage, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    peer.start_count(now)?
+    let stream = thread_stream(peer.client)?
+    send_thread_frame(mut peer.client, stream, .Snapshot, std.json.encode(page), now.ms)?
+    assert peer.client.streams.status(.Thread("t")).phase == .WaitingForMarker
+}
+
+pub fn DesktopFixture.mark_thread_page(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let stream = thread_stream(peer.client)?
+    send_thread_frame(mut peer.client, stream, .Marker, "{}", now.ms)?
+    assert peer.client.streams.status(.Thread("t")).phase == .Live
+}

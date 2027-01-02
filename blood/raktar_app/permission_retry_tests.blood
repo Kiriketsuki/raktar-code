@@ -1,0 +1,75 @@
+namespace raktar_app
+
+priv fn send_while_saving(mut bridge: Bridge, mut desk: TestDesk, parked: str)
+    needs { FixtureHost } fails { std.sys.IoError } {
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    choose_ask(mut scene, mut desk)
+    type_message(mut scene, mut desk.app, "A")
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    assert desk.store.load_drafts("east").composer_text("t") == .Some("A")
+    input(mut scene, mut desk.app, .Commit { text: "B" })
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    std.sys.Fs.rename(desk.store.directory, parked)?
+    std.sys.write_text(desk.store.directory, "occupied")?
+    assert submit_work(mut bridge, mut desk.app)
+    assert desk.app.pending.len() == 1 && desk.app.pending[0].intent is .Persist(.SaveThreadText(item)) && item.text == "AB"
+    let first = desk.app.pending[0].key
+    input(mut scene, mut desk.app, .Key { key: .Enter })
+    assert desk.app.outgoing.len() == 1 && desk.app.outgoing[0].intent is .Persist(.SavePendingText { .. })
+    let send = desk.app.outgoing[0].key
+    project_turn(mut bridge, mut desk.app)
+    assert desk.app.edits.len() == 1 && desk.app.edits[0].job.retry.consecutive_failures == 1
+    assert first.request < send.request && desk.app.edits[0].job.key.request > send.request
+    assert desk.app.settings.notices().is_empty()
+    std.sys.Fs.remove(desk.store.directory)?
+    std.sys.Fs.rename(parked, desk.store.directory)?
+    assert desk.store.load_drafts("east").composer_text("t") == .Some("A")
+}
+
+priv fn retry_during_mode(store: raktar_device.DeviceStore, parked: str) -> str
+    needs { raktar_shell.ShellHost, FixtureHost }
+    fails { std.sys.IoError, raktar_client.Failure, std.json.Bad, raktar_shell.ShellError } {
+    let bridge = start_bridge(store)?
+    defer { assert close_bridge(move bridge) }
+    let startup = fixture()
+    project_turn(mut bridge, mut startup)
+    let desk = wire_thread(store, "")?
+    send_while_saving(mut bridge, mut desk, parked)?
+    hold_permission(mut desk)?
+    after_ms(mut desk.app, 1_000)
+    turn(mut desk)
+    let waiting = store.load_drafts("east")
+    assert waiting.composer_text("t").is_none() && waiting.unsent.len() == 1
+    assert waiting.unsent[0].text == "AB" && waiting.unsent[0].message_id.is_some()
+    assert desk.app.edits.is_empty() && desk.app.settings.notices().is_empty()
+    no_request(mut desk)?
+    let id = accept_mode(mut desk)?
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    let sent = store.load_drafts("east")
+    assert sent.composer_text("t").is_none() && sent.send_text("t", id) == .Some("AB")
+    id
+}
+
+test "a failed draft retry cannot recreate saved text while permission waits or after an accepted send" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        for accepted in [true, false] {
+            let home = std.test.TempDir.with_prefix("desktop-mode-retry")?
+            defer home.close_quiet()
+            let store = raktar_device.DeviceStore { directory: home.join("state")? }
+            let id = retry_during_mode(store, home.join("parked")?)?
+            let record = if accepted { user_row(id, "AB", 1) } else { "" }
+            let next = wire_thread(store, record)?
+            turn(mut next)
+            turn(mut next)
+            let disk = store.load_drafts("east")
+            assert disk.send_text("t", id).is_none()
+            assert !next.app.settings.notices().any({ note => note.copy is .UnsentText(_) })
+            if accepted { assert disk.unsent.is_empty() && next.app.editor.text().is_empty() }
+            else { assert disk.composer_text("t") == .Some("AB") && next.app.editor.text() == "AB" }
+            no_request(mut next)?
+        }
+    }
+}

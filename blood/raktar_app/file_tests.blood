@@ -1,0 +1,65 @@
+namespace raktar_app
+
+priv fn has_label(scene: ui.Scene<Message>, root: ui.Id, text: str) -> bool {
+    let nodes = scene.slab.v.decl
+    let .Some(start) = nodes.find(root) else { return false }
+    for i in start.to_u64()..nodes.end[start.to_u64()].to_u64() {
+        if nodes.text_len[i].to_u64() != text.len() { continue }
+        let same = true
+        let offset = nodes.text_at[i].to_u64()
+        for j in 0..text.len() {
+            if nodes.bytes[offset + j] != text.byte(j) { same = false }
+        }
+        if same { return true }
+    }
+    false
+}
+
+priv fn preview_error(mut scene: ui.Scene<Message>, mut app: Desktop, local: bool, reason: str)
+    needs { raktar_ui_access.Crypto } {
+    app.page.catalogs[0].environment.local = local
+    app.page.catalogs[0].environment.scopes = .Some(["files-read", "state-read", "state-operate"])
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    dispatch(mut app, .OpenPreview { key: thread_key(), target: .{ path: "docs/link.txt", line: .None } })
+    paint(mut scene, mut app)
+    assert app.outgoing.len() == 1 && app.outgoing[0].intent is .ReadPanel(_)
+    let key = app.outgoing[0].key
+    app.outgoing = []
+    let call = CallTicket { key, ticket: 1, access: false, file: true }
+    let cause: raktar_client.Failure = if reason == "scope-denied" { .MissingScope } else { .InvalidRequest }
+    let details: Option<str> = if cause == .MissingScope { .None } else { .Some(reason.clone()) }
+    let response = failed_call(call, cause, details, .Some("/outside/target.txt"), local)
+    assert complete(mut app, key, response)
+    paint(mut scene, mut app)
+    assert has_label(scene, panel_root(), reason)
+    assert has_label(scene, panel_root(), "/work")
+}
+
+test "remote file refusals keep the reason and omit attempted and resolved paths" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene(1340.0, 700.0)
+        defer scene.close()
+        let app = fixture()
+        open_thread(mut app)?
+        for reason in ["path-outside-folder", "folder-not-allowed", "path-resolves-outside-folder", "scope-denied"] {
+            preview_error(mut scene, mut app, false, reason)
+            assert !has_label(scene, panel_root(), "docs/link.txt")
+            assert !has_label(scene, panel_root(), "/outside/target.txt")
+        }
+    }
+}
+
+test "only a local link refusal can show its resolved target" {
+    provide { raktar_ui_access.Crypto } {
+        let scene = test_scene(1340.0, 700.0)
+        defer scene.close()
+        let app = fixture()
+        open_thread(mut app)?
+        preview_error(mut scene, mut app, true, "path-resolves-outside-folder")
+        assert has_label(scene, panel_root(), "/outside/target.txt")
+        preview_error(mut scene, mut app, true, "path-outside-folder")
+        assert !has_label(scene, panel_root(), "docs/link.txt")
+        assert !has_label(scene, panel_root(), "/outside/target.txt")
+    }
+}

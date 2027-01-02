@@ -1,0 +1,49 @@
+namespace raktar_client
+
+pub struct ThreadReceipts {
+    pub thread_id: str
+    pub accepted: Set<str>
+}
+
+priv fn user_message(item: raktar_messages.ActivityItemRecord) -> bool {
+    item.item_type == .Message && item.body.role == .Some(.User)
+}
+
+// A page can contain the run even when the first message is on an earlier page.
+pub fn accepted_messages(items: [raktar_messages.ActivityItemRecord], runs: [raktar_messages.RunRecord]) -> Set<str> {
+    let ids = Set.new<str>()
+    for run in runs { let _ = ids.insert(run.user_message_id.clone()) }
+    for item in items {
+        if user_message(item) && item.body.message_id is .Some(id) { let _ = ids.insert(id.clone()) }
+    }
+    ids
+}
+
+priv fn accepted_event(event: raktar_messages.DomainEvent) -> Option<str> {
+    match event {
+        .ActivityItemUpdated(item) if user_message(item) => item.body.message_id.clone(),
+        .RunCreated(run) | .RunStatusChanged(run) | .MessageQueued(run) | .RunRecovered(run) => {
+            .Some(run.user_message_id.clone())
+        },
+        _ => .None,
+    }
+}
+
+// A replacement or the last reader leaving can remove the page before the desktop takes its turn.
+pub fn Streams.take_message_receipts(mut book: Streams) -> Vec<ThreadReceipts> {
+    book.observe_receipts = true
+    std.mem.take(mut book.receipts)
+}
+
+priv fn record_receipts(mut book: Streams, id: str, move accepted: Set<str>) {
+    if !accepted.is_empty() { book.receipts.push(.{ thread_id: id.clone(), accepted }) }
+}
+
+priv fn record_live_page(mut book: Streams, id: str) {
+    if !book.observe_receipts { return }
+    let .Some(p) = page_index(book, id) else { return }
+    let data = book.pages[p].projection
+    if data.thread.deleted_at.is_some() { return }
+    let accepted = accepted_messages(data.items, data.runs)
+    record_receipts(mut book, id, move accepted)
+}

@@ -1,0 +1,198 @@
+namespace raktar_ui_settings
+
+test "the provider page withholds a partial count and blocks changes until the count is ready" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let app = fixture()
+    let local = server()
+    local.catalog.threads = [running_thread("one", "acp")]
+    local.run_count = .Checking
+    app.screen.observe([local.clone()])
+    providers(mut scene, mut app)
+    for phase in [RunCount.Checking, .Failed] {
+        local.run_count = phase
+        app.screen.observe([local.clone()])
+        redraw(mut scene, mut app)
+        assert !can_save_provider(local) && !speaks(scene, app, "runs", "1 run")
+        let hint = if phase == .Checking { "Checking active runs" } else { "Could not check active runs" }
+        assert speaks(scene, app, "runs", hint)
+        for key in ["enabled", "display-name", "executable", "add-argument", "add-variable"] {
+            let id = id_of(app, key)
+            assert speaks(scene, app, key, "dimmed")
+            deliver(mut scene, mut app, .Activate { id })
+        }
+        assert app.sent.is_empty() && can_check(app.screen, local)
+    }
+    local.run_count = .Ready
+    app.screen.observe([local.clone()])
+    redraw(mut scene, mut app)
+    assert speaks(scene, app, "runs", "1 run") && can_save_provider(local)
+    focus(mut scene, mut app, "enabled")
+    press(mut scene, mut app, .Enter)
+    assert app.sent.len() == 1 && provider_config(app, 0).body is .SaveProviderConfig { .. }
+}
+
+test "search cannot lead to an edit with an incomplete run count in the selected environment" {
+    let app = fixture()
+    let local = server()
+    let item = raktar_view.SettingEntry { name: "Executable", page: .Providers, anchor: "program", description: "" }
+    assert search_control(app.screen, item) == .Some("executable")
+    for phase in [RunCount.Checking, .Failed] {
+        local.run_count = phase
+        app.screen.observe([local.clone()])
+        assert search_control(app.screen, item).is_none()
+    }
+    app.screen.observe([server()])
+    assert search_control(app.screen, item) == .Some("executable")
+}
+
+priv fn observe_count(mut scene: ui.Scene<SettingsEvent>, mut app: Fixture, server: Server, phase: RunCount) {
+    let current = Server { run_count: phase, ..server.clone() }
+    app.screen.observe([current])
+    for request in app.screen.resume_provider_saves() { app.sent.push(request.clone()) }
+    redraw(mut scene, mut app)
+}
+
+test "active provider edits stay in their original visit when the run count changes" {
+    for key in ["display-name", "executable", "arg-0", "value-0"] {
+        let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+        defer scene.close()
+        let local = variable_pair()
+        local.agent.lists.arguments = ["original"]
+        let app = provider_fixture(mut scene, local.clone())
+        let visit = app.screen.visit
+        edit(mut scene, mut app, key, "temporary-private")
+        let field = app.screen.form.editing
+        let value = app.screen.form.text.value.clone()
+        assert field.is_some() && field_changed(app.screen.form)
+        for phase in [RunCount.Checking, .Failed, .Ready] {
+            observe_count(mut scene, mut app, local, phase)
+            assert app.screen.visit == visit && app.screen.form.editing == field
+            assert app.screen.form.text.value == value && field_changed(app.screen.form)
+            assert speaks(scene, app, key, "dimmed") == (phase != .Ready)
+            if key == "value-0" { masked_first(scene, app) }
+            assert app.sent.is_empty() && app.screen.notices().is_empty()
+        }
+        focus(mut scene, mut app, key)
+        press(mut scene, mut app, .Enter)
+        assert app.sent.len() == 1
+        if key == "value-0" { private_first_request(app, 0, "temporary-private") }
+    }
+}
+
+test "run counts preserve refused arguments and masked variable rows without retrying them" {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let local = variable_pair()
+    local.agent.lists.arguments = ["original"]
+    let app = provider_fixture(mut scene, local.clone())
+    submit_field(mut scene, mut app, "arg-0", "revised")
+    finish(mut scene, mut app, 0, .Failed("Argument refused."))
+    dismiss_one(mut scene, mut app)
+    submit_field(mut scene, mut app, "value-0", "first-private")
+    private_first_request(app, 1, "first-private")
+    finish(mut scene, mut app, 1, .Failed("Variable refused."))
+    dismiss_one(mut scene, mut app)
+    let before = app.screen.visit
+    for phase in [RunCount.Checking, .Failed, .Ready] {
+        observe_count(mut scene, mut app, local, phase)
+        assert app.screen.visit == before && app.sent.len() == 2 && app.screen.notices().is_empty()
+        assert speaks(scene, app, "arg-0", "revised") && speaks(scene, app, "argument-error", "Argument refused.")
+        assert app.screen.form.variables[0].failed_fields.value == app.sent[1].ticket
+        assert app.screen.form.lists.variable_failure.is_some()
+        masked_first(scene, app)
+    }
+}
+
+priv fn later_provider_write(close: bool, reply_first: bool) {
+    let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+    defer scene.close()
+    let local = variable_pair()
+    local.agent.lists.arguments = ["initial"]
+    let app = provider_fixture(mut scene, local.clone())
+    submit_field(mut scene, mut app, "display-name", "New name")
+    submit_field(mut scene, mut app, "executable", "new-agent")
+    submit_field(mut scene, mut app, "arg-0", "changed")
+    submit_field(mut scene, mut app, "value-0", "next-private")
+    assert app.sent.len() == 1 && waiting_save(app)
+    observe_count(mut scene, mut app, local, .Checking)
+    if reply_first { finish(mut scene, mut app, 0, .Saved) }
+    if close { press(mut scene, mut app, .Escape) }
+    if !reply_first { finish(mut scene, mut app, 0, .Saved) }
+    assert app.screen.modal.open != close && app.screen.notices().is_empty()
+    let next = if close { 2u64 } else { 1u64 }
+    assert app.sent.len() == next && waiting_save(app)
+    observe_count(mut scene, mut app, local, .Failed)
+    assert app.sent.len() == next
+    observe_count(mut scene, mut app, local, .Ready)
+    private_first_request(app, next, "next-private")
+    assert provider_config(app, next).body is .SaveProviderConfig { config } &&
+        config.display_name == .Some("New name") && config.executable == "new-agent" && config.arguments == ["changed"]
+    observe_count(mut scene, mut app, local, .Ready)
+    assert app.sent.len() == next + 1 && app.screen.notices().is_empty()
+    finish(mut scene, mut app, next, .Saved)
+    assert app.screen.pending.is_empty() && app.sent.len() == next + 1
+}
+
+test "a provider reply during the count resumes the open form once with all later edits" {
+    later_provider_write(false, true)
+}
+
+test "a provider reply during the count resumes committed edits once before or after close" {
+    later_provider_write(true, false)
+    later_provider_write(true, true)
+}
+
+test "a first masked edit committed on close waits for a count and observes permission loss" {
+    for denied in [false, true] {
+        let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+        defer scene.close()
+        let local = variable_pair()
+        let app = provider_fixture(mut scene, local.clone())
+        edit(mut scene, mut app, "value-0", "first-private")
+        assert app.sent.is_empty()
+        observe_count(mut scene, mut app, local, .Checking)
+        press(mut scene, mut app, .Escape)
+        assert !app.screen.modal.open && app.sent.len() == 1 && app.sent[0].intent == .CloseSettings
+        assert app.screen.pending_counts() == ["local"]
+        if denied {
+            let restricted = local.clone()
+            restricted.catalog.environment.scopes = .Some(["state-read"])
+            observe_count(mut scene, mut app, restricted, .Checking)
+            assert app.screen.notices().len() == 1 && app.screen.pending_counts().is_empty()
+        }
+        observe_count(mut scene, mut app, local, .Ready)
+        observe_count(mut scene, mut app, local, .Ready)
+        if denied { assert app.sent.len() == 1 }
+        else {
+            private_first_request(app, 1, "first-private")
+            finish(mut scene, mut app, 1, .Saved)
+            assert app.sent.len() == 2 && app.screen.pending_counts().is_empty()
+        }
+    }
+}
+
+test "a refused save reports at once while a later committed edit waits for the active run count" {
+    for close in [false, true] {
+        let scene = ui.Scene.open<SettingsEvent>(SCENE_LIMIT, WIDE, TALL)
+        defer scene.close()
+        let local = server()
+        let app = provider_fixture(mut scene, local.clone())
+        submit_field(mut scene, mut app, "display-name", "Declined")
+        submit_field(mut scene, mut app, "executable", "new-agent")
+        assert app.sent.len() == 1
+        observe_count(mut scene, mut app, local, .Checking)
+        if close { press(mut scene, mut app, .Escape) }
+        finish(mut scene, mut app, 0, .Failed("Name refused."))
+        assert app.screen.notices().len() == 1 && app.screen.notices()[0].message == "Name refused."
+        let next = if close { 2u64 } else { 1u64 }
+        assert app.sent.len() == next
+        observe_count(mut scene, mut app, local, .Ready)
+        observe_count(mut scene, mut app, local, .Ready)
+        assert app.sent.len() == next + 1
+        assert provider_config(app, next).body is .SaveProviderConfig { config } &&
+            config.display_name.is_none() && config.executable == "new-agent"
+        finish(mut scene, mut app, next, .Saved)
+        assert app.screen.pending.is_empty()
+    }
+}

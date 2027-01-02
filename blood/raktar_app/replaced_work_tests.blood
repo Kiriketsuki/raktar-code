@@ -1,0 +1,126 @@
+namespace raktar_app
+
+priv fn check_waiting_reader(mut desk: TestDesk) needs { raktar_ui_access.Crypto } {
+    assert desk.app.servers[0].run_count == .Checking
+    let scene = test_scene(1460.0, 1000.0)
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    let switch = provider_row("enabled").child("action")
+    assert scene.a11y.speak(run_note()).contains("Checking active runs")
+    assert scene.a11y.speak(switch).contains("dimmed")
+    input(mut scene, mut desk.app, .Activate { id: switch })
+    assert !saves_agent(desk.app)
+}
+
+priv fn delayed_work(store: raktar_device.DeviceStore, selected: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = quiet_desk(store, selected, false)?
+    check_active_reader(desk)
+    let now = desk_time(desk)
+    let stopped = later_catalog(9)?
+    stopped.threads[0].thread.status = .Interrupted
+    stopped.threads[0].presented_run_finished_at = .Some(61_000)
+    desk.peer.catalog_frame(std.json.encode(stopped), now, true)?
+    // All three frames can arrive between two desktop turns. The final row looks like the original.
+    desk.peer.catalog_frame(std.json.encode(later_catalog(12)?), now, true)?
+    desk.peer.replace_page(work_page_at(7)?, now)?
+    turn(mut desk)
+    check_positions(desk, 12)
+    let row = desk.app.page.catalogs[0].threads[0]
+    assert row.record.status == .Queued && row.record.updated_at == stopped.threads[0].thread.updated_at
+    assert row.work_started.is_none() && row.run_started.is_none() && !queue_clock(desk.app.page.catalogs[0])
+    check_waiting_reader(mut desk)
+    // The next run began after the stop, before an unrelated event moved the catalog to 12.
+    let page = work_page_at(11)?
+    page.projection.runs[0].started_at = .Some(61_500)
+    page.projection.runs[1].requested_at = 61_750
+    desk.peer.replace_page(page, now)?
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].threads[0].work_started == .Some(61_500)
+    assert desk.app.servers[0].run_count == .Ready
+    warned_edit(mut desk)
+}
+
+test "a delayed selected page directly after full snapshots cannot revive stopped work" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("selected-after-stop")?
+        defer home.close_quiet()
+        delayed_work(.{ directory: home.path().clone() }, true)?
+    }
+}
+
+test "a delayed background page directly after full snapshots cannot revive stopped work" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("background-after-stop")?
+        defer home.close_quiet()
+        delayed_work(.{ directory: home.path().clone() }, false)?
+    }
+}
+
+test "a cleared start on a still queued row rejects the previous active page" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("cleared-work")?
+        defer home.close_quiet()
+        for selected in [true, false] {
+            let desk = quiet_desk(.{ directory: home.path().clone() }, selected, true)?
+            check_active_reader(desk)
+            let now = desk_time(desk)
+            desk.peer.catalog_frame(std.json.encode(later_catalog(9)?), now, true)?
+            desk.peer.replace_page(work_page_at(7)?, now)?
+            turn(mut desk)
+            check_positions(desk, 9)
+            assert !queue_clock(desk.app.page.catalogs[0])
+            check_waiting_reader(mut desk)
+            let current = work_page_at(9)?
+            current.projection.runs[0].status = .Interrupted
+            current.projection.runs[0].completed_at = .Some(61_000)
+            desk.peer.replace_page(current, now)?
+            turn(mut desk)
+            let server = desk.app.servers[0]
+            assert server.run_count == .Ready && !queue_clock(server.catalog)
+            assert raktar_view.provider_controls(server.catalog, "local", false).affected_runs == 0
+        }
+    }
+}
+
+test "a late idle page with an equal update time cannot clear a replacement warning" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("quiet-late-idle")?
+        defer home.close_quiet()
+        for selected in [true, false] {
+            let desk = quiet_desk(.{ directory: home.path().clone() }, selected, true)?
+            let now = desk_time(desk)
+            let rows = quiet_rows(10, true)?
+            let idle = wire_page("")?
+            assert idle.projection.thread.updated_at == rows.threads[0].thread.updated_at
+            desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+            desk.peer.replace_page(idle, now)?
+            turn(mut desk)
+            assert queue_clock(desk.app.page.catalogs[0])
+            check_waiting_reader(mut desk)
+            desk.peer.replace_page(work_page_at(10)?, now)?
+            turn(mut desk)
+            check_active_reader(desk)
+            warned_edit(mut desk)
+        }
+    }
+}
+
+test "a full replacement preserves the last explicit event for the same queued row" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("quiet-row-event")?
+        defer home.close_quiet()
+        let desk = older_queue(.{ directory: home.path().clone() })?
+        let now = desk_time(desk)
+        desk.peer.catalog_frame(active_change(older_queue_row()?, 8), now)?
+        desk.peer.catalog_frame(std.json.encode(later_catalog(10)?), now, true)?
+        desk.peer.replace_page(work_page_at(7)?, now)?
+        turn(mut desk)
+        check_positions(desk, 10)
+        assert !queue_clock(desk.app.page.catalogs[0]) && !queue_clock(other_reader(desk))
+        assert desk.app.servers[0].run_count == .Checking
+        desk.peer.replace_page(work_page_at(8)?, now)?
+        turn(mut desk)
+        check_active_reader(desk)
+    }
+}

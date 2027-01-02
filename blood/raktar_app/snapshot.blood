@@ -1,0 +1,208 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv struct FeedMark {
+    generation: u64,
+    cursor: u64,
+    phase: raktar_client.StreamPhase,
+    reason: Option<raktar_client.Failure>,
+    unknown_thread: bool = false,
+}
+
+@derive(Eq)
+priv struct Stamp {
+    state: raktar_client.State,
+    pinned: bool,
+    connection_id: Option<u64> = .None,
+    failed_attempts: u64,
+    reason: Option<raktar_client.Failure>,
+    scopes: Option<Vec<str>>,
+    session: str,
+    environment: FeedMark,
+    catalog: FeedMark,
+    thread: str,
+    page: FeedMark,
+    access: bool,
+    sessions: FeedMark,
+    provider: Vec<ProviderMark>,
+    recovery: Vec<ProviderMark> = [],
+    revision: u64,
+}
+
+priv struct PageView {
+    projection: raktar_client.Projection,
+    stop_event: Option<raktar_client.StopEvent> = .None,
+    cursor: u64,
+    position: raktar_client.WorkPosition = raktar_client.WorkPosition {},
+    older_page_token: Option<str> = .None,
+    has_older_items: bool = false,
+}
+
+priv struct Snapshot {
+    machine: raktar_view.Environment,
+    connection_id: Option<u64> = .None,
+    failure: Option<raktar_view.ConnectionFailure> = .None,
+    routes: Vec<raktar_view.RouteEntry> = [],
+    profile: Option<DisplayProfile> = .None,
+    catalog: Option<raktar_client.Catalog> = .None,
+    observations: Vec<raktar_client.CatalogBatch> = [],
+    live: bool = false,
+    catalog_failed: bool = false,
+    thread: str = "",
+    phase: raktar_client.StreamPhase = .Closed,
+    thread_reason: Option<raktar_client.Failure> = .None,
+    generation: u64 = 0,
+    page: Option<PageView> = .None,
+    queued_work: Vec<ProviderWork> = [],
+    quiet_work: Set<str> = Set.new<str>(),
+    targets: Vec<raktar_ui_composer.TargetRead> = [],
+    epoch: u64 = 0,
+    access: Option<raktar_ui_access.AccessStream> = .None,
+}
+
+priv fn feed(status: raktar_client.StreamState) -> FeedMark {
+    let cursor = if status.cursor is .Some(mark) { mark.sequence } else { 0u64 }
+    FeedMark { cursor, generation: status.generation, phase: status.phase, reason: status.reason,
+        unknown_thread: status.unknown_thread }
+}
+
+priv fn stamp(link: Link, client: raktar_client.Supervisor, reads: Vec<str> = []) -> Stamp {
+    let scopes: Option<Vec<str>> = .None
+    let session = ""
+    if client.session is .Some(current) {
+        scopes = .Some(raktar_client.scope_names(current.scopes))
+        session = current.access_session_id.clone()
+    }
+    let page = if link.thread.is_empty() { raktar_client.StreamState {} }
+    else { client.streams.status(.Thread(link.thread.clone())) }
+    Stamp {
+        connection_id: client.connection_id(), pinned: link.pinned,
+        state: client.state, failed_attempts: client.failed_attempts(), reason: client.reason, scopes, session,
+        environment: feed(client.streams.status(.Environment)), catalog: feed(client.streams.status(.Catalog)),
+        thread: link.thread.clone(), page: feed(page), access: link.access, sessions: feed(client.streams.status(.Access)),
+        provider: reader_marks(link.queued_threads, client.streams),
+        recovery: reader_marks(reads, client.streams),
+        revision: if client.streams.access is .Some(access) { access.revision } else { 0u64 },
+    }
+}
+
+// A catalog update can arrive before the profile reflects another session's reset.
+priv fn same_rejection(before: Option<raktar_client.Environment>, after: Option<raktar_client.Environment>) -> bool {
+    let .Some(a) = before else { return false }
+    let .Some(b) = after else { return false }
+    a.server_settings.problem.is_some() && a.server_settings.problem == b.server_settings.problem
+}
+
+// Environment deltas have no catalog cursor.
+priv fn same_profile(before: Option<raktar_client.Environment>, after: Option<raktar_client.Environment>) -> bool {
+    let .Some(a) = before else { return after.is_none() }
+    let .Some(b) = after else { return false }
+    a.environment_profile.display_name == b.environment_profile.display_name &&
+        a.environment_profile.server_version == b.environment_profile.server_version &&
+        a.local_agent_settings == b.local_agent_settings && a.keyboard_bindings == b.keyboard_bindings &&
+        a.provider_records == b.provider_records && a.server_settings == b.server_settings &&
+        std.json.encode(a.startup_report) == std.json.encode(b.startup_report) &&
+        std.json.encode(a.reported_addresses) == std.json.encode(b.reported_addresses)
+}
+
+priv fn snapshot(link: Link, client: raktar_client.Supervisor, mark: Stamp, ms: u64, wall: i64) -> Snapshot {
+    let machine = raktar_view.Environment {
+        environment_id: link.id.clone(), local: link.local, pinned: link.pinned, scopes: mark.scopes.clone(),
+        display_name: link.name.clone(), failed_attempts: mark.failed_attempts,
+        connection: match mark.state {
+            .NotConnected => .Off, .Connecting => .Connecting, .Connected => .Connected,
+            .Reconnecting => .Reconnecting, .Failed => .Failed,
+        },
+    }
+    if client.streams.environment is .Some(env) {
+        machine.windows = env.environment_profile.platform.os == "windows"
+        machine.display_name = env.environment_profile.display_name.clone()
+    }
+    let profile = display_profile(link.id, client.streams.environment)
+    if link.repaired && profile is .Some(row) { profile = .Some(.{ rejected: false, ..row.clone() }) }
+    let result = Snapshot {
+        machine, profile, catalog: client.streams.catalog.clone(),
+        quiet_work: quiet_work(link, client.streams, mark),
+        live: mark.catalog.phase == .Live && mark.state == .Connected,
+        catalog_failed: mark.catalog.phase is .Failed | .Deleted,
+        thread: link.thread.clone(), phase: mark.page.phase, thread_reason: mark.page.reason,
+        generation: mark.page.generation, epoch: link.epoch, connection_id: mark.connection_id,
+    }
+    if mark.reason is .Some(reason) {
+        result.failure = .Some(connection_failure(reason, client.retry_after_ms(ms), wall))
+    }
+    if !link.thread.is_empty() && client.streams.thread(link.thread) is .Some(page) {
+        result.page = .Some(.{
+            projection: page.projection.clone(), cursor: page.cursor.sequence, stop_event: page.stop_event.clone(),
+            position: client.streams.work_position(page),
+            older_page_token: page.older_page_token.clone(), has_older_items: page.has_older_items,
+        })
+    }
+    if result.live { result.targets = target_reads(link.id, mark.recovery, client.streams) }
+    for watch in mark.provider {
+        result.queued_work.push(queued_result(result.machine, client.streams, watch))
+    }
+    if link.access { result.access = .Some(access_snapshot(link, mark.sessions.phase, client.streams.access)) }
+    if !link.local {
+        for route in link.routes {
+            let active = client.active_route() == .Some(route.route_id.clone())
+            if display_route(route, active, client.declined(route.route_id)) is .Some(row) {
+                result.routes.push(row.clone())
+            }
+        }
+    }
+    result
+}
+
+priv fn connection_failure(reason: raktar_client.Failure, remaining: u64, wall: i64) -> raktar_view.ConnectionFailure {
+    let result = raktar_view.ConnectionFailure { reason: failure_reason(reason), app_version: .Some(APP_VERSION) }
+    if remaining > 0 { result.retry_at = .Some(wall.saturating_add(remaining.to_i64())) }
+    result
+}
+
+priv fn failure_reason(reason: raktar_client.Failure) -> raktar_view.FailureReason {
+    match reason {
+        .Network => .Network, .Timeout => .TimeLimit, .Break => .ConnectionBreak, .NoAnswer => .NoAnswer,
+        .Server => .ServerError, .ConnectionLimit => .SocketLimit, .NoCredential => .NoCredential,
+        .Expired => .Expired, .Revoked => .Revoked, .Rejected => .Rejected, .ClockDifference => .Clock,
+        .Mismatch => .WrongEnvironment, .Version => .Incompatible, .MissingScope => .MissingScope, _ => .Unknown,
+    }
+}
+
+// Access records use Unix seconds. The desktop clock and provider records use Unix milliseconds.
+priv const MS_PER_SECOND: i64 = 1_000
+
+priv fn access_ms(seconds: i64) -> i64 { seconds.saturating_mul(MS_PER_SECOND) }
+
+priv fn access_snapshot(link: Link, phase: raktar_client.StreamPhase,
+    data: Option<raktar_client.Access>) -> raktar_ui_access.AccessStream {
+    let stream = raktar_ui_access.AccessStream {
+        environment_id: link.id.clone(), loaded: phase == .Live && data.is_some(), failed: phase is .Failed | .Retrying,
+    }
+    let .Some(access) = data else { return stream }
+    stream.revision = access.revision
+    for invitation in access.invitations {
+        stream.invitations.push(.{
+            id: invitation.invitation_id.clone(), created_at: access_ms(invitation.created_at),
+            expires_at: access_ms(invitation.expires_at),
+            label: invitation.label.clone() ?? "", scopes: raktar_client.scope_names(invitation.scopes),
+        })
+    }
+    for i in 0..access.sessions.len() {
+        let session = access.sessions[i]
+        if i >= link.handles.len() || link.handles[i].id != session.access_session_id { continue }
+        let record = raktar_view.SessionRecord {
+            id: link.handles[i].row.clone(), issued_at: access_ms(session.issued_at), label: session.label.clone() ?? "",
+            kind: if session.kind == .LocalDesktop { "local desktop session" } else { "remote session" },
+            os: session.operating_system.clone() ?? "", ip: session.ip_address.clone(), current: session.current,
+            connected: session.connected, scopes: raktar_client.scope_names(session.scopes),
+        }
+        if session.last_connected_at is .Some(time) { record.last_connected = .Some(access_ms(time)) }
+        let device = match session.device_kind {
+            .Some(.Desktop) => "Desktop", .Some(.Mobile) => "Mobile", .Some(.Tablet) => "Tablet",
+            .Some(.Bot) => "Bot", _ => "",
+        }
+        stream.sessions.push(.{ record, device, expires_at: access_ms(session.expires_at) })
+    }
+    stream
+}

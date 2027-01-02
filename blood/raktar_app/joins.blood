@@ -1,0 +1,117 @@
+namespace raktar_app
+
+priv const MAX_JOINS: u64 = 4
+
+priv enum Exchange { Card(str), Join { request: raktar_client.Join, expected: str } }
+
+priv struct JoinTask {
+    key: raktar_shell.EventKey,
+    store: raktar_device.DeviceStore,
+    exchange: Exchange,
+}
+
+// Only the background pool can see the saved entry. The window gets the result and public identity.
+priv enum Enrollment { Finished(Answer), Saved(raktar_device.EnvironmentEntry) }
+priv struct Joined {
+    key: raktar_shell.EventKey,
+    outcome: Enrollment,
+    revision: Option<raktar_device.EnvironmentRevision> = .None,
+}
+
+priv fn join_request(pool: Clients, work: Work) -> Option<Exchange> {
+    if work.intent is .ReadEnvironmentCard(origin) { return .Some(.Card(origin.clone())) }
+    let .Environment { action: .Join { origin, code, kind }, .. } = work.intent else { return .None }
+    if !(kind is .AddEnvironment | .AddRoute | .ReplaceRoute) { return .None }
+    let local = for i in 0..pool.peers.len() {
+        if pool.peers[i].link.local { break pool.peers[i].link.id.clone() }
+    } else { "" }
+    if local.is_empty() || local == work.environment { return .None }
+    let request = raktar_client.Join {
+        local_id: local, address: origin.clone(), code: code.clone(),
+        operating_system: if std.os.target() is .Windows { "Windows" } else { "Linux" },
+        add_to: if kind == .AddRoute { .Some(work.environment.clone()) } else { .None },
+    }
+    .Some(.Join { request, expected: work.environment.clone() })
+}
+
+priv fn begin_join(mut pool: Clients, work: Work) -> Option<Answer>
+    needs { WorkerHost, raktar_device.WorkerStorage } {
+    if !pool.remotes || !pool.secure { return .Some(.AccessError(.Save)) }
+    if pool.joins.len() + pool.arrivals.len() >= MAX_JOINS { return .Some(.AccessError(.Rejected)) }
+    let .Some(exchange) = join_request(pool, work) else { return .Some(.AccessError(.Rejected)) }
+    let task = JoinTask { key: work.key, store: pool.store.clone(), exchange }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_join) {
+        .Ok(worker) => pool.joins.push(move worker),
+        .Err(_) => return .Some(.AccessError(.Offline)),
+    }
+    .None
+}
+
+priv fn run_join(move task: JoinTask) -> Joined needs { WorkerHost, raktar_device.WorkerStorage } {
+    provide { raktar_device.SecureBackend.Worker } {
+        let revision: Option<raktar_device.EnvironmentRevision> = .None
+        let outcome: Enrollment = match task.exchange {
+            .Card(origin) => match try raktar_client.read_environment_card(task.store, origin) {
+                .Ok(id) => .Finished(.Card(id.clone())),
+                .Err(error) => .Finished(refusal(error.reason, true)),
+            },
+            .Join { request, expected } => match try raktar_client.join_with_revision(task.store, request, .Some(expected.clone())) {
+                .Ok(saved) => {
+                    revision = .Some(saved.revision.clone())
+                    .Saved(move saved.entry)
+                },
+                .Err(error) => .Finished(refusal(error.reason, true)),
+            },
+        }
+        Joined { key: task.key, outcome, revision }
+    }
+}
+
+// A saved reply can wait behind a removal or a new join. Only the current entry can open a peer.
+priv fn apply_saved_join(mut pool: Clients, entry: raktar_device.EnvironmentEntry,
+    revision: Option<raktar_device.EnvironmentRevision>) -> Option<bool>
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
+    let id = entry.environment_id
+    for i in 0..pool.peers.len() {
+        if pool.peers[i].link.id != id { continue }
+        if pool.peers[i].change.is_some() || !pool.peers[i].queued_changes.is_empty() { return .None }
+    }
+    if revision is .Some(version) && (try pool.store.same_environments(version)) is .Ok(true) {
+        return add_remote(mut pool, entry)
+    }
+    // Another write may have replaced this entry. Keep its reply until the current list is readable.
+    let .Ok(saved) = try pool.store.load_environments() else { return .None }
+    if saved.status() is .Issue(_) { return .None }
+    for current in saved.entries {
+        if current.environment_id == id { return add_remote(mut pool, current) }
+    }
+    // The save succeeded. A later Remove already retired this entry.
+    .Some(true)
+}
+
+priv fn collect_joins(mut pool: Clients, mut batch: Batch)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
+    let pending = std.mem.take(mut pool.joins)
+    pending.drain_with({ move worker =>
+        if worker.is_finished() { pool.arrivals.push(worker.join()) }
+        else { pool.joins.push(move worker) }
+    })
+    let arrivals = std.mem.take(mut pool.arrivals)
+    for item in move arrivals {
+        let result: Answer = match item.outcome {
+            .Finished(answer) => answer.clone(),
+            .Saved(entry) => match apply_saved_join(mut pool, entry, item.revision) {
+                .Some(true) => .Done,
+                .Some(false) => {
+                    batch.errors.push("Could not open a saved environment.")
+                    .Done
+                },
+                .None => {
+                    pool.arrivals.push(item.clone())
+                    continue
+                },
+            },
+        }
+        batch.results.push(.{ key: item.key, result })
+    }
+}

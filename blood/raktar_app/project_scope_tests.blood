@@ -1,0 +1,110 @@
+namespace raktar_app
+
+priv fn first_slice() -> Desktop {
+    let app = new_desktop("first", 100)
+    let ready = fixture()
+    shell_event(mut app, .Launched)
+    shell_event(mut app, .Ready { version: 1 })
+    app.entries_ready = true
+    app.page.input = ready.page.input.clone()
+    app.page.catalogs = ready.page.catalogs.clone()
+    reconcile(mut app)
+    app
+}
+
+priv fn open_draft_picker(mut scene: ui.Scene<Message>, mut app: Desktop)
+    needs { raktar_ui_access.Crypto } fails { std.json.Bad, raktar_client.Failure } {
+    enable_sending(mut app)?
+    open_thread(mut app)?
+    paint(mut scene, mut app)
+    let _ = new_from_header(mut scene, mut app)?
+    let heading = editor_root(app).child("body").child("heading")
+    assert has_label(scene, heading, "Harbor")
+    click_action(mut scene, mut app, heading)
+}
+
+test "the first slice draft heading offers no second project even with empty search" {
+    provide { raktar_ui_access.Crypto } {
+        let app = first_slice()
+        let scene = test_scene()
+        defer scene.close()
+        open_draft_picker(mut scene, mut app)?
+        assert !app.editor.menu.rows.any({ item => item.control == .AddProject })
+        assert !has_label(scene, editor_root(app), "Add project")
+        let event = app.editor.event(.AddProject)
+        ui.dispatch_with(mut scene, mut app, .Editor(event), draw, update)
+        paint(mut scene, mut app)
+        assert !app.page.project_active(landing_root()) && !creates_project(app)
+    }
+}
+
+test "the first slice rejects an add action that reached a draft after its first project arrived" {
+    provide { raktar_ui_access.Crypto } {
+        let app = first_slice()
+        let scene = test_scene()
+        defer scene.close()
+        open_draft_picker(mut scene, mut app)?
+        key(mut scene, mut app, "Escape")
+        ui.dispatch_with(mut scene, mut app, .AddProject, draw, update)
+        paint(mut scene, mut app)
+        assert !app.page.project_active(landing_root()) && current_screen(app) is .Draft
+    }
+}
+
+test "the first slice can still open its first project form from Home" {
+    provide { raktar_ui_access.Crypto } {
+        let app = first_slice()
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let add = landing_root().child("main").child("home").child("add")
+        click_action(mut scene, mut app, add)
+        assert app.page.project_active(landing_root()) && scene.rect_of(project_fields()).is_some()
+    }
+}
+
+test "the second slice can add another project from the draft heading" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene()
+        defer scene.close()
+        open_draft_picker(mut scene, mut app)?
+        let list = editor_root(app).child("layer").child("popup").child("list").child("viewport").child("content")
+        let add = permission_item(app, list, .AddProject)
+        click_action(mut scene, mut app, add)
+        assert app.page.project_active(landing_root()) && scene.rect_of(project_fields()).is_some()
+    }
+}
+
+priv fn refused_folder(mut desk: LiveDesk, mut scene: ui.Scene<Message>, path: str, home: str)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    paste_path(mut scene, mut desk.app, path)
+    let query = folder_query(desk.app) ?? fail raktar_client.Failure.InvalidRequest
+    let answer = check_folder(query, home)
+    assert !answer.missing
+    folder_result(mut desk.app, answer)
+    press_enter(mut scene, mut desk.app)
+    assert creates_project(desk.app)
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while creates_project(desk.app) && std.sys.Clock.now() < deadline {
+        let batch = action_pulse(mut desk)
+        deliver_action(mut desk, move batch)
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    paint(mut scene, mut desk.app)
+    assert !creates_project(desk.app) && desk.app.page.catalogs[0].projects.is_empty()
+    assert desk.app.page.project_active(landing_root()) && desk.app.page.project.step.path == path
+    let notices = desk.app.page.project.banner.queue.notices
+    assert notices.len() == 1
+    assert notices[0].message == "No project was added. The path does not name a folder."
+    assert notices[0].copy is .Reason("The path does not name a folder.")
+    let card = landing_root().child("project").child("center").child("notices").child("refusal")
+    assert scene.rect_of(card.child("message")) is .Some(rect) && rect.h > 0.0
+    click_action(mut scene, mut desk.app, card.child("actions").child("copy"))
+    assert desk.app.clipboard.any({ item => item is .Write { text: "The path does not name a folder.", .. } })
+}
+
+@timeout(secs: 100)
+test "the local server refuses a file as a project and the visible notice keeps its exact public reason" {
+    provide { ActionFixture } { run_scope_case(.Folder)? }
+}

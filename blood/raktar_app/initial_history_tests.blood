@@ -1,0 +1,149 @@
+namespace raktar_app
+
+priv fn first_history_note() -> ui.Id { work_root().child("missing").child("sync") }
+
+priv fn expect_end_note(scene: ui.Scene<Message>, text: str) {
+    let body = scene.rect_of(work_root()) ?? ui.Rect.zero()
+    let note = scene.rect_of(first_history_note()) ?? ui.Rect.zero()
+    assert note.h > 0.0 && note.y > body.y + body.h * 0.75 && note.y + note.h <= body.y + body.h
+    assert scene.a11y.speak(first_history_note()).contains(text)
+}
+
+priv fn opening_history(store: raktar_device.DeviceStore, mut scene: ui.Scene<Message>) -> TestDesk
+    needs { FixtureHost } fails { std.json.Bad, raktar_client.Failure } {
+    let desk = wire_catalog(store)?
+    choose_row(mut scene, mut desk.app, "t")
+    turn(mut desk)
+    assert current_screen(desk.app) is .Waiting && desk.app.thread.is_none() && desk.link.thread == "t"
+    desk
+}
+
+test "opening a slow thread delays its loading note and keeps it at the end after the first page arrives" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("initial-loading")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = opening_history(.{ directory: home.path().clone() }, mut scene)?
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(first_history_note()).is_none()
+        assert !has_label(scene, work_root(), "Loading conversation")
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        expect_end_note(scene, "Loading conversation")
+        let now = desk_time(desk)
+        desk.peer.thread(wire_page(user_row("one", "First page", 1))?, now)?
+        turn(mut desk)
+        assert thread_ready(desk.app, "t") && received_count(desk.app, "First page") == 1
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.a11y.speak(sync_label()).contains("Loading conversation")
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none()
+    }
+}
+
+test "a first window refusal shows its cause immediately and keeps the delayed failure note through recovery" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("initial-failure")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = opening_history(.{ directory: home.path().clone() }, mut scene)?
+        let now = desk_time(desk)
+        desk.peer.window_full(now, true)?
+        turn(mut desk)
+        paint(mut scene, mut desk.app)
+        let cause = work_root().child("missing").child("message")
+        assert scene.a11y.speak(cause).contains("Too many requests")
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(first_history_note()).is_none()
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        expect_end_note(scene, "Too many requests")
+        let retry = desk_time(desk)
+        desk.peer.thread(wire_page(user_row("one", "Recovered", 1))?, retry)?
+        turn(mut desk)
+        assert thread_ready(desk.app, "t") && received_count(desk.app, "Recovered") == 1
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(cause).is_none() && scene.a11y.speak(sync_label()).contains("Too many requests")
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none()
+    }
+}
+
+test "a failure during the minimum loading time keeps its cause and starts a separate minimum display time" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("slow-first-failure")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = opening_history(.{ directory: home.path().clone() }, mut scene)?
+        after_ms(mut desk.app, 400)
+        let now = desk_time(desk)
+        desk.peer.window_full(now, true)?
+        turn(mut desk)
+        after_ms(mut desk.app, 399)
+        paint(mut scene, mut desk.app)
+        expect_end_note(scene, "Loading conversation")
+        assert scene.a11y.speak(work_root().child("missing").child("message")).contains("Too many requests")
+        after_ms(mut desk.app, 1)
+        paint(mut scene, mut desk.app)
+        expect_end_note(scene, "Too many requests")
+        let _ = new_from_header(mut scene, mut desk.app)?
+        assert scene.rect_of(first_history_note()).is_none() && !has_label(scene, work_root(), "Loading conversation")
+    }
+}
+
+test "a first page that arrives before the delay never shows a loading note" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("fast-first-page")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = opening_history(.{ directory: home.path().clone() }, mut scene)?
+        after_ms(mut desk.app, 399)
+        let now = desk_time(desk)
+        desk.peer.thread(wire_page(user_row("one", "Quick", 1))?, now)?
+        turn(mut desk)
+        after_ms(mut desk.app, 401)
+        paint(mut scene, mut desk.app)
+        assert received_count(desk.app, "Quick") == 1 && scene.rect_of(sync_label()).is_none()
+        assert !has_label(scene, work_root(), "Loading conversation")
+    }
+}
+
+test "the desktop clock shows and clears the first note between editor refreshes" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("idle-history")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = opening_history(.{ directory: home.path().clone() }, mut scene)?
+        // Hold the editor deadline so that only the window clock can advance the note.
+        let next = std.sys.Clock.now().saturating_add(TEST_TIMEOUT_NS)
+        desk.app.refresh_at = next
+        desk.app.now += 399
+        clock_tick(mut scene, mut desk.app)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(first_history_note()).is_none()
+        desk.app.now += 1
+        clock_tick(mut scene, mut desk.app)
+        paint(mut scene, mut desk.app)
+        expect_end_note(scene, "Loading conversation")
+        show_run(mut desk.app)?
+        desk.app.now += 399
+        clock_tick(mut scene, mut desk.app)
+        paint(mut scene, mut desk.app)
+        assert scene.a11y.speak(sync_label()).contains("Loading conversation")
+        desk.app.now += 1
+        clock_tick(mut scene, mut desk.app)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none() && desk.app.refresh_at == next
+    }
+}

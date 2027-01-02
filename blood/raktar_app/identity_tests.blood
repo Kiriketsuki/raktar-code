@@ -1,0 +1,68 @@
+namespace raktar_app
+
+priv fn retired_link() -> Link {
+    let first = raktar_shell.EventKey { environment: 1, generation: 1, request: 20 }
+    let second = raktar_shell.EventKey { environment: 1, generation: 1, request: 21 }
+    let queued = Work {
+        key: first, environment: "old", command_id: "refresh", intent: .RefreshThread(thread_key("old")),
+    }
+    Link {
+        local: true, pinned: true, id: "old", thread: "t", access: true,
+        queued: [queued], waiting: [.{ key: second, ticket: 7, access: false }],
+    }
+}
+
+test "a new local identity renews the catalog once and retires the old requests" {
+    let client = raktar_client.Supervisor.local(.{ directory: "fixture" })
+    let link = retired_link()
+    let batch = Batch {}
+    let pulse = Pulse { thread: .Some(thread_key("old")), access: "old" }
+    adopt_identity(mut link, "new", mut batch)
+    subscribe(mut link, mut client.streams, pulse, 10)?
+    subscribe(mut link, mut client.streams, pulse, 11)?
+    client.streams.release(.Catalog, 12)?
+    assert (try client.streams.release(.Catalog, 13)) is .Err(.InvalidRequest)
+    assert batch.removed == ["old"] && batch.results.len() == 2
+    assert batch.results.any({ item => item.key.request == 20 && item.result is .Lost })
+    assert batch.results.any({ item => item.key.request == 21 && item.result is .Lost })
+    assert link.id == "new" && link.local && link.pinned && link.thread.is_empty() && !link.access
+    assert link.waiting.is_empty() && link.queued.is_empty()
+}
+
+test "the same identity after a port change preserves its subscriptions and work" {
+    let link = retired_link()
+    let batch = Batch {}
+    adopt_identity(mut link, "old", mut batch)
+    assert batch.results.is_empty() && batch.removed.is_empty()
+    assert link.thread == "t" && link.access && !link.watch_catalog
+    assert link.queued.len() == 1 && link.waiting.len() == 1
+}
+
+test "the new local identity drops the old scene and unsent edits without touching remote drafts" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        assert scene.rect_of(timeline_root()).is_some()
+        edit_message(mut app, "Old")
+        edit_message(mut app, "Other", "away")
+        app.editor.book.drafts = [move_fixture()]
+        app.access_data.stream = .{ environment_id: "local", loaded: true }
+        app.page.provider = .{ found: true, version: .Some("old") }
+        app.page.input.startup = .Some(.{ start_folder: "/retired", project_id: .Some("p") })
+        app.changed_at = 42
+        let replacement = Snapshot { machine: .{ environment_id: "new", display_name: "Local", local: true } }
+        let generation = app.connection
+        apply_batch(mut app, Batch { removed: ["local"], catalog: [replacement], ready: true }, generation)
+        paint(mut scene, mut app)
+        assert current_screen(app) is .Unavailable && scene.rect_of(timeline_root()).is_none()
+        assert app.thread.is_none() && app.editor.book.drafts.is_empty() && !app.access_data.stream.loaded
+        assert app.page.catalogs.len() == 1 && app.page.catalogs[0].environment.environment_id == "new"
+        assert app.page.input.startup.is_none() && !app.page.provider.found && app.page.provider.version.is_none()
+        assert app.changed_at == 0
+        assert app.edits.any({ edit => edit.job.environment == "away" })
+        assert !app.edits.any({ edit => edit.job.environment == "local" })
+    }
+}

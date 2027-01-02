@@ -1,0 +1,193 @@
+namespace raktar_app
+
+priv fn connected_remote_thread(store: raktar_device.DeviceStore) -> TestDesk needs { FixtureHost }
+    fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
+    let desk = TestDesk {
+        app: fixture(), peer: raktar_client.renewal_fixture(store)?, store: store.clone(),
+        link: Link { id: "east", local: false, watch_catalog: true },
+    }
+    load_book(mut desk.app, store.load_drafts("east"))
+    turn(mut desk)
+    let rows = raktar_client.Catalog {
+        cursor: .{ sequence: 3 }, projects: [std.json.decode(TEST_PROJECT)?],
+        threads: [.{ thread: std.json.decode(TEST_THREAD)?, latest_activity_at: 1 }], retired_threads: [],
+    }
+    let now = desk_time(desk)
+    desk.peer.catalog(rows, now)?
+    turn(mut desk)
+    dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    desk.peer.thread(wire_page("")?, now)?
+    turn(mut desk)
+    assert desk.app.thread is .Some(src) && !src.machine.local && src.available
+    desk
+}
+
+priv fn renewing_desk(store: raktar_device.DeviceStore) -> TestDesk needs { FixtureHost }
+    fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad, raktar_shell.ShellError } {
+    let desk = connected_remote_thread(store)?
+    let now = desk_time(desk)
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    choose_ask(mut scene, mut desk)
+    type_message(mut scene, mut desk.app, "AB")
+    input(mut scene, mut desk.app, .Key { key: .Enter })
+    hold_permission(mut desk)?
+    desk.peer.saved(now)?
+    traffic_turn(mut desk)?
+    assert desk.app.outgoing.len() == 1 && desk.link.waiting.is_empty()
+    desk.peer.begin_renewal(now)?
+    desk
+}
+
+priv fn park_before_http(mut desk: TestDesk, renewal: bool, conflict: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError } {
+    submit_approved(mut desk)?
+    let updates = permission_updates(desk, true)?
+    let now = desk_time(desk)
+    desk.peer.catalog_frame(updates[0], now)?
+    if conflict {
+        desk.peer.catalog_frame(updates[1], now)?
+        desk.peer.catalog_frame(updates[2], now)?
+    }
+    if renewal { desk.peer.renew_before_send(now)? } else { desk.peer.park_send(now)? }
+    // The worker drains the live rows while the command is outside the normal HTTP queue.
+    traffic_turn(mut desk)?
+    if renewal {
+        desk.peer.finish_renewal(now)?
+    } else {
+        after_ms(mut desk.app, 1_000)
+        let later = desk_time(desk)
+        desk.peer.resume_send(later, if conflict { 6 } else { 4 })?
+    }
+}
+
+priv fn check_parked(mut desk: TestDesk, conflict: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let now = desk_time(desk)
+    if !conflict {
+        let id = desk.peer.accept_send(now, true)?
+        assert desk.store.load_drafts("east").send_text("t", id) == .Some("AB")
+        assert desk.peer.send_attempts == 1 && desk.peer.accepted_messages == 1
+    }
+    no_request(mut desk)?
+    turn(mut desk)
+    turn(mut desk)
+    assert desk.link.waiting.is_empty() && desk.app.editor.early().is_none()
+    let notices = desk.app.settings.notices()
+    let disk = raktar_device.DeviceStore { directory: desk.store.directory.clone() }
+    if conflict {
+        assert desk.app.editor.text() == "AB" && desk.app.editor.face.selected == .AskFirst
+        assert notices.len() == 1 && notices[0].message.contains("permission mode changed")
+        assert disk.load_drafts("east").unsent.len() == 1 && disk.load_drafts("east").composer_text("t") == .Some("AB")
+        let next = wire_thread(disk, "")?
+        assert next.app.editor.text() == "AB" && next.app.unsent.is_empty() && next.app.settings.notices().is_empty()
+        no_request(mut next)?
+    } else {
+        assert notices.is_empty() && desk.app.editor.text().is_empty() && disk.load_drafts("east").unsent.is_empty()
+    }
+    no_request(mut desk)?
+}
+
+test "a parked first send cannot cross a live permission conflict during socket reconnect" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for conflict in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-send-reconnect")?
+            defer home.close_quiet()
+            let desk = approved_desk(.{ directory: home.path().clone() })?
+            park_before_http(mut desk, false, conflict)?
+            check_parked(mut desk, conflict)?
+        }
+    }
+}
+
+test "a parked first send cannot cross a live permission conflict during session renewal" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for conflict in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-send-renew")?
+            defer home.close_quiet()
+            let desk = renewing_desk(.{ directory: home.path().clone() })?
+            park_before_http(mut desk, true, conflict)?
+            check_parked(mut desk, conflict)?
+        }
+    }
+}
+
+priv fn receive_once(mut desk: TestDesk, id: str) needs { FixtureHost }
+    fails { raktar_client.Failure, std.json.Bad, raktar_shell.ShellError } {
+    traffic_turn(mut desk)?
+    assert desk.app.editor.early().is_none() && desk.app.editor.text().is_empty()
+    assert desk.link.waiting.is_empty() && desk.app.settings.notices().is_empty()
+    turn(mut desk)
+    assert desk.store.load_drafts("east").unsent.is_empty()
+    no_request(mut desk)?
+    let next = wire_thread(desk.store, user_row(id, "AB", 1))?
+    let scene = test_scene()
+    defer scene.close()
+    paint(mut scene, mut next.app)
+    let count = 0u64
+    for row in next.app.timeline.rows {
+        if row.record.kind is .Message(message) && message.text == "AB" { count += 1 }
+    }
+    assert count == 1 && next.app.editor.text().is_empty() && next.app.settings.notices().is_empty()
+    assert next.app.unsent.is_empty()
+    no_request(mut next)?
+}
+
+priv fn lose_receipts(mut desk: TestDesk, lost: u64, drain: bool) -> str needs { FixtureHost }
+    fails { raktar_client.Failure, raktar_shell.ShellError } {
+    submit_approved(mut desk)?
+    let id = desk.store.load_drafts("east").unsent[0].message_id ?? fail raktar_client.Failure.InvalidRequest
+    let changes = permission_updates(desk, false)?
+    for attempt in 0..lost {
+        let now = desk_time(desk)
+        assert desk.peer.accept_send(now, false)? == id
+        after_ms(mut desk.app, 700)
+        if attempt == 0 {
+            // Let delayed device writes finish while the peer still holds the first answer.
+            turn(mut desk)
+            assert desk.link.waiting.len() == 1 && desk.app.outgoing.is_empty()
+            no_request(mut desk)?
+        }
+        let later = desk_time(desk)
+        desk.peer.lose_send_reply(std.mem.take(mut changes), later)?
+        if drain && attempt == 0 { traffic_turn(mut desk)? }
+        assert desk.store.load_drafts("east").send_text("t", id) == .Some("AB")
+    }
+    assert desk.peer.send_attempts == lost && desk.peer.accepted_messages == 1
+    id.clone()
+}
+
+test "a lost receipt and a conflicting mode still retry the same approved command exactly once per break" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for lost in [1u64, 2u64] {
+            for drain in [false, true] {
+                let home = std.test.TempDir.with_prefix("desktop-stored-receipt")?
+                defer home.close_quiet()
+                let desk = approved_desk(.{ directory: home.path().clone() })?
+                let id = lose_receipts(mut desk, lost, drain)?
+                let now = desk_time(desk)
+                assert desk.peer.accept_send(now, true)? == id
+                assert desk.peer.send_attempts == lost + 1 && desk.peer.accepted_messages == 1
+                receive_once(mut desk, id)?
+            }
+        }
+    }
+}
+
+test "three lost answers to the same message stop at the retry limit" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-send-limit")?
+        defer home.close_quiet()
+        let desk = approved_desk(.{ directory: home.path().clone() })?
+        let _ = lose_receipts(mut desk, 3, false)?
+        no_request(mut desk)?
+        traffic_turn(mut desk)?
+        assert desk.link.waiting.is_empty() && desk.app.editor.early().is_none()
+        assert desk.app.settings.notices().len() == 1
+        assert desk.app.settings.notices()[0].message.contains("did not confirm")
+        assert desk.peer.send_attempts == 3 && desk.peer.accepted_messages == 1
+        no_request(mut desk)?
+    }
+}

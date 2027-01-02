@@ -1,0 +1,75 @@
+namespace raktar_app
+
+priv fn choose_clock(mut scene: ui.Scene<Message>, mut app: Desktop, control: str, expected: raktar_view.ClockFormat)
+    needs { raktar_ui_access.Crypto } {
+    click_action(mut scene, mut app, desktop_panel().child("footer").child("settings"))
+    click_action(mut scene, mut app, provider_row(control))
+    assert app.settings.preferences.clock == expected
+    input(mut scene, mut app, .Key { key: .Escape })
+    assert !app.settings.modal.open
+}
+
+priv fn check_clock(scene: ui.Scene<Message>, app: Desktop, sent: str, reply: str) {
+    assert app.timeline.rows.any({ row => row.heading == "You" && row.time == sent })
+    assert app.timeline.rows.any({ row => row.heading == "Raktar Code" && row.time == reply })
+    assert has_label(scene, requests_root().child("message-reply").child("actions"), reply)
+}
+
+test "changing clock format in Settings updates existing message times without changing the sidebar" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        add_conversation(mut app)?
+        let scene = test_scene(1440.0, 960.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        let button = action_row(app, "t").child("open")
+        let speech = scene.a11y.speak(button)
+        choose_clock(mut scene, mut app, "time-24", .TwentyFourHour)
+        check_clock(scene, app, "13:05 UTC", "13:06 UTC")
+        choose_clock(mut scene, mut app, "time-12", .TwelveHour)
+        check_clock(scene, app, "1:05 PM UTC", "1:06 PM UTC")
+        assert scene.a11y.speak(button) == speech
+    }
+}
+
+test "system clock changes refresh midnight and noon on the same timeline" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        app.settings.preferences.clock = .System
+        app.settings.system_clock = .TwelveHour
+        add_conversation(mut app, 0)?
+        paint(mut scene, mut app)
+        check_clock(scene, app, "12:00 AM UTC", "12:01 AM UTC")
+        add_conversation(mut app, 43_200_000)?
+        paint(mut scene, mut app)
+        check_clock(scene, app, "12:00 PM UTC", "12:01 PM UTC")
+        app.settings.system_clock = .TwentyFourHour
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        check_clock(scene, app, "12:00 UTC", "12:01 UTC")
+    }
+}
+
+test "the hint over the message time uses the selected clock format" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        app.settings.preferences.clock = .TwelveHour
+        add_conversation(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let actions = requests_root().child("message-reply").child("actions")
+        let time = scene.rect_of(actions.child("time")) ?? ui.Rect.zero()
+        assert time.w > 0.0 && time.h > 0.0
+        input(mut scene, mut app, .Move { x: time.x + time.w / 2.0, y: time.y + time.h / 2.0 })
+        let hint = timeline_root().child("surface").child("hint")
+        assert has_label(scene, hint, "1:06 PM UTC")
+        input(mut scene, mut app, .Move { x: 1.0, y: 1.0 })
+        assert scene.rect_of(hint).is_none()
+    }
+}

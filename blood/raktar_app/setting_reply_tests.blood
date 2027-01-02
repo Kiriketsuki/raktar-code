@@ -1,0 +1,219 @@
+namespace raktar_app
+
+priv fn take_setting(mut app: Desktop) -> Work {
+    let pulse = work_pulse(mut app)
+    app.outgoing = []
+    assert pulse.jobs.len() == 1 && pulse.jobs[0].intent is .Environment { .. }
+    pulse.jobs[0].clone()
+}
+
+priv fn loaded_settings(mut pool: Clients, mut app: Desktop) needs { ActionHost } {
+    let batch = Batch {}
+    process_pulse(mut pool, Pulse { thread: .None, access: "" }, mut batch)
+    assert batch.errors.is_empty() && batch.results.is_empty()
+    let generation = app.connection
+    apply_batch(mut app, move batch, generation)
+    assert app.access_data.entries.len() == 1 && app.access_data.entries[0].machine.connection == .Off
+}
+
+priv fn confirmed_setting(mut scene: ui.Scene<Message>, mut app: Desktop, reorder: bool) -> Work
+    needs { raktar_ui_access.Crypto } {
+    if reorder {
+        setting_actions(mut scene, mut app, [.Routes("away"), .Move { id: "away", address: "http://127.0.0.1:1", up: false }])
+    } else { setting_actions(mut scene, mut app, [.Switch("away")]) }
+    let work = take_setting(mut app)
+    if reorder { assert work.intent is .Environment { action: .MoveRoute { position: 1, .. }, .. } }
+    else { assert work.intent is .Environment { action: .Switch(true), .. } }
+    work
+}
+
+priv fn change_without_list(reorder: bool)
+    needs { ActionHost, std.sys.Env }
+    fails { std.sys.IoError, std.json.Bad, raktar_device.DeviceError, raktar_client.Failure } {
+    let home = std.test.TempDir.with_prefix("setting-read")?
+    defer home.close_quiet()
+    let store = raktar_device.DeviceStore { directory: home.path().clone() }
+    let entry = ordered_loopbacks(saved_machine("previous"))?
+    let _ = store.load_environments()?.put_entry(entry)?
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
+        started: true, entries_loaded: true }
+    defer close_pool(move pool)
+    assert add_remote(mut pool, entry) == .Some(true)
+    let app = fixture()
+    let _ = panel_machine(mut app)?
+    loaded_settings(mut pool, mut app)
+    let scene = test_scene(1840.0, 1240.0)
+    defer scene.close()
+    let work = confirmed_setting(mut scene, mut app, reorder)
+    let queued = Batch {}
+    assert local_job(mut pool, work, mut queued).is_none()
+    // The worker keeps its original backend through the commit.
+    let fault = if reorder { RemovalRead.OtherRoute } else { RemovalRead.Forget }
+    let batch = collect_without_list(mut pool, work, fault)?
+    let saved = store.load_environments()?.entries
+    assert saved.len() == 1 && saved[0].enabled == !reorder && saved[0].routes.len() == 2
+    assert (saved[0].routes[0].route_id == "next") == reorder
+    assert batch.results.len() == 1 && batch.results[0].result is .Done
+    let generation = app.connection
+    apply_batch(mut app, move batch, generation)
+    paint(mut scene, mut app)
+    let row = app.access_data.entries[0]
+    assert (row.machine.connection == .Off) == reorder && row.routes[0].address == saved[0].routes[0].address
+    assert app.settings.notices().is_empty() && app.pending.is_empty()
+}
+
+test "a saved Connect succeeds even when the bridge cannot open the list" {
+    provide { ActionFixture } { change_without_list(false)? }
+}
+
+test "a saved route order succeeds even when the bridge cannot read the list" {
+    provide { ActionFixture } { change_without_list(true)? }
+}
+
+priv fn await_partial_save(store: raktar_device.DeviceStore) needs { ActionHost } fails { raktar_client.Failure } {
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        if (try store.load_environments()) is .Ok(saved) && saved.entries.len() == 1 &&
+            saved.entries[0].routes.len() == 1 && saved.entries[0].routes[0].route_id == "next" {
+            assert !saved.entries[0].pinned
+            return
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    fail .Timeout
+}
+
+priv fn pin_after_removal(mut pool: Clients, mut app: Desktop, mut scene: ui.Scene<Message>)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    setting_actions(mut scene, mut app, [.Routes("away"),
+        .RemoveRoute { id: "away", address: "http://127.0.0.1:1" }, .Submit])
+    let remove = take_setting(mut app)
+    assert confirmed_removal(remove.intent)
+    let queued = Batch {}
+    assert local_job(mut pool, remove, mut queued).is_none()
+    // Keep the reply in the client mailbox while the person pins the same environment.
+    await_partial_save(pool.store)?
+    assert pool.peers[0].change.is_some()
+    let id = app.access.id(access_root(), .Pin("away"))
+    click_action(mut scene, mut app, id)
+    let pin = take_setting(mut app)
+    assert pin.intent is .Environment { action: .Pin(true), .. }
+    let pulse = Pulse { thread: .None, access: "", jobs: [pin.clone()] }
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    let replies = 0u64
+    while std.sys.Clock.now() < deadline {
+        let batch = Batch {}
+        process_pulse(mut pool, pulse, mut batch)
+        pulse.jobs = []
+        assert batch.errors.is_empty() && batch.removed.is_empty()
+        for reply in batch.results {
+            assert (reply.key == remove.key || reply.key == pin.key) && reply.result is .Done
+            replies += 1
+        }
+        let generation = app.connection
+        apply_batch(mut app, move batch, generation)
+        if replies == 2 && app.pending.is_empty() && app.access_data.entries[0].routes.len() == 1 { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    fail .Timeout
+}
+
+test "a delayed route removal cannot undo a newer Pin in the window" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("pin-after-route")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let entry = ordered_loopbacks(saved_machine("previous"))?
+        let _ = store.load_environments()?.put_entry(entry)?
+        let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
+            started: true, entries_loaded: true }
+        defer close_pool(move pool)
+        assert add_remote(mut pool, entry) == .Some(true)
+        let app = fixture()
+        let _ = panel_machine(mut app)?
+        loaded_settings(mut pool, mut app)
+        let scene = test_scene(1840.0, 1240.0)
+        defer scene.close()
+        pin_after_removal(mut pool, mut app, mut scene)?
+        let saved = store.load_environments()?.entries
+        assert saved.len() == 1 && saved[0].pinned && saved[0].routes.len() == 1
+        assert saved[0].routes[0].route_id == "next" && pool.peers[0].link.pinned
+        paint(mut scene, mut app)
+        assert app.access_data.entries[0].machine.pinned && has_label(scene, access_root(), "Unpin")
+    }
+}
+
+priv fn late_setting_error(store: raktar_device.DeviceStore, pin: bool, first_identity: bool)
+    needs { ActionHost } fails { raktar_client.Failure, std.json.Bad } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
+        started: true, entries_loaded: true }
+    defer close_pool(move pool)
+    assert add_remote(mut pool, saved_machine("previous")) == .Some(true)
+    let app = fixture()
+    if first_identity { app.page.catalogs[0].environment.environment_id = "" }
+    else { let _ = panel_machine(mut app)? }
+    loaded_settings(mut pool, mut app)
+    let scene = test_scene(1680.0, 960.0)
+    defer scene.close()
+    let action = if pin { raktar_ui_access.Action.Pin("away") } else { raktar_ui_access.Action.Switch("away") }
+    setting_actions(mut scene, mut app, [action.clone()])
+    let work = take_setting(mut app)
+    if pin { assert work.intent is .Environment { action: .Pin(true), .. } }
+    else { assert work.intent is .Environment { action: .Switch(true), .. } }
+    let batch = Batch {}
+    process_pulse(mut pool, Pulse { thread: .None, access: "", jobs: [work.clone()] }, mut batch)
+    let leave = !first_identity || !pin
+    if leave { leave_removal_settings(mut scene, mut app) }
+    if batch.results.is_empty() { batch = await_removal(mut pool, work)? }
+    assert batch.results.len() == 1 && batch.results[0].result is .AccessError(.Save)
+    if first_identity {
+        assert app.access_data.local.environment_id.is_empty()
+        batch.catalog.push(.{ machine: .{ environment_id: "local", local: true,
+            display_name: "Local", connection: .Connected }, live: true })
+    }
+    let generation = app.connection
+    apply_batch(mut app, move batch, generation)
+    paint(mut scene, mut app)
+    let message = "This device could not save the change."
+    assert app.settings.modal.open == !leave && has_label(scene, notices_root(), message)
+    assert app.settings.notices().len() == 1 && app.settings.notices()[0].message == message
+    assert app.access_data.local.environment_id == "local" && !complete(mut app, work.key, .Done)
+    let row = app.access_data.entries[0]
+    assert !row.machine.pinned && row.machine.connection == .Off
+    dispatch(mut app, .OpenSettings { page: .Environments })
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    assert app.access.enabled_stops(access_root()).contains(app.access.id(access_root(), action))
+    assert app.settings.notices().len() == 1
+}
+
+priv fn refused_setting(pin: bool, first_identity: bool = false)
+    needs { ActionHost, std.sys.Env }
+    fails { std.sys.IoError, std.json.Bad, raktar_device.DeviceError, raktar_client.Failure } {
+    let home = std.test.TempDir.with_prefix("refuse-setting")?
+    defer home.close_quiet()
+    let store = raktar_device.DeviceStore { directory: home.path().clone() }
+    let entry = saved_machine("previous")
+    let _ = store.load_environments()?.put_entry(entry)?
+    // Both the bridge and the client worker need the same refusal.
+    provide { RefuseEntryWrites } {
+        provide { raktar_device.SecureBackend.Worker } { late_setting_error(store, pin, first_identity)? }
+    }
+    assert store.load_environments()?.entries == [entry.clone()]
+}
+
+test "a refused Pin shows one notice after leaving Settings and keeps the saved state" {
+    provide { ActionFixture } { refused_setting(true)? }
+}
+
+test "a refused switch shows one notice after leaving Settings and keeps the saved state" {
+    provide { ActionFixture } { refused_setting(false)? }
+}
+
+test "the first local identity keeps the refusal of a remote Pin in Environments" {
+    provide { ActionFixture } { refused_setting(true, true)? }
+}
+
+test "the first local identity keeps the refusal of a remote Connect after leaving Settings" {
+    provide { ActionFixture } { refused_setting(false, true)? }
+}

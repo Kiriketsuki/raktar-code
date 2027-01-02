@@ -1,0 +1,167 @@
+namespace raktar_app
+
+priv struct ProviderWork {
+    thread: str,
+    provider: Option<str> = .None,
+    started_at: Option<i64> = .None,
+    cursor: u64 = 0,
+    position: raktar_client.WorkPosition = raktar_client.WorkPosition {},
+    phase: raktar_client.StreamPhase = .Live,
+    updated_at: i64 = 0,
+}
+
+@derive(Eq)
+priv struct ProviderMark { thread: str, feed: FeedMark }
+
+// Settings tracks its own calls by profile revision. The desktop reports checks from other views.
+priv fn external_check(job: Job) -> bool {
+    !(job.owner is .Settings(_)) && job.intent is .Dispatch(cmd) && cmd.body is .RequestProviderCheck { .. }
+}
+
+priv fn refresh_checks(mut app: Desktop) {
+    let servers = app.servers.clone()
+    for server in mut servers {
+        if checking_provider(app, server.catalog.environment.environment_id, server.agent.provider_id, false) {
+            server.agent.checking = true
+        }
+    }
+    app.settings.observe(servers)
+}
+
+priv fn observe_servers(mut app: Desktop) {
+    refresh_checks(mut app)
+    let requests = app.settings.resume_provider_saves()
+    settings_requests(mut app, requests)
+}
+
+priv fn provider_target(app: Desktop) -> str {
+    let modal = app.settings.modal
+    if !modal.open || modal.page != .Providers { return "" }
+    let target = modal.target(.Providers, app.access_data.local.environment_id)
+    if target is .One(id) { return id.clone() }
+    ""
+}
+
+// A queued row may hide one active run. Only this case needs an extra reader on the provider page.
+priv fn queued_rows(link: Link, streams: raktar_client.Streams, target: str) -> Vec<str> {
+    if target.is_empty() || target != link.id { return [] }
+    let .Some(catalog) = streams.catalog else { return [] }
+    let ids: Vec<str> = []
+    collect_queued(mut ids, catalog.threads, link.thread)
+    collect_queued(mut ids, catalog.retired_threads, link.thread)
+    ids
+}
+
+priv fn collect_queued(mut ids: Vec<str>, rows: Vec<raktar_client.CatalogThread>, selected: str) {
+    for item in rows {
+        if item.thread.thread_id == selected || item.thread.deleted_at.is_some() { continue }
+        if item.thread.status == .Queued { ids.push(item.thread.thread_id.clone()) }
+    }
+}
+
+priv fn sync_provider(mut link: Link, mut streams: raktar_client.Streams, target: str, now: u64)
+    fails { raktar_client.Failure } {
+    let requested = queued_rows(link, streams, target)
+    sync_readers(mut link.queued_threads, mut streams, requested, now)?
+}
+
+// The selected conversation, provider counts and pending drafts share one feed per thread.
+priv fn sync_readers(mut readers: Vec<str>, mut streams: raktar_client.Streams, requested: Vec<str>, now: u64)
+    fails { raktar_client.Failure } {
+    let current = readers.clone()
+    for id in current {
+        if requested.contains(id) { continue }
+        streams.release(.Thread(id.clone()), now)?
+        readers = [item.clone() for item in readers if item != id]
+    }
+    for id in requested {
+        if readers.contains(id) { continue }
+        streams.watch(.Thread(id.clone()), now)?
+        readers.push(id.clone())
+    }
+}
+
+priv fn reader_marks(readers: Vec<str>, streams: raktar_client.Streams) -> Vec<ProviderMark> {
+    let marks: Vec<ProviderMark> = []
+    for id in readers {
+        marks.push(.{ thread: id.clone(), feed: feed(streams.status(.Thread(id.clone()))) })
+    }
+    marks
+}
+
+priv fn provider_work(machine: raktar_view.Environment, data: raktar_client.Projection,
+    cursor: u64 = 0, position: raktar_client.WorkPosition = raktar_client.WorkPosition {}) -> ProviderWork {
+    let catalog = raktar_view.Catalog { environment: machine.clone(), threads: [.{ record: data.thread.clone() }] }
+    let active = catalog.with_in_flight(data.runs)
+    ProviderWork { thread: data.thread.thread_id.clone(), provider: active.threads[0].in_flight_provider.clone(),
+        started_at: active.threads[0].work_started, cursor, position, updated_at: data.thread.updated_at }
+}
+
+priv fn page_work(machine: raktar_view.Environment, page: PageView) -> ProviderWork {
+    provider_work(machine, page.projection, page.cursor, page.position)
+}
+
+priv fn current_work(row: raktar_view.CatalogThread, work: ProviderWork) -> bool {
+    work.updated_at >= row.record.updated_at && matches_work_position(row, work)
+}
+
+priv fn matches_work_position(row: raktar_view.CatalogThread, work: ProviderWork) -> bool {
+    if work.phase != .Live || work.cursor < work.position.minimum || work.position.superseded { return false }
+    if work.position.cleared_start.is_some() && work.position.cleared_start == work.started_at { return false }
+    if work.position.snapshot == 0 || work.cursor > work.position.snapshot { return true }
+    // An equal cursor does not prove that the page saw the replacement start.
+    if work.position.status != row.record.status { return false }
+    let start = if row.record.status == .Queued { row.work_started } else { row.run_started }
+    start.is_none() || start == work.started_at
+}
+
+priv fn apply_provider_work(mut catalog: raktar_view.Catalog, work: ProviderWork) {
+    for row in mut catalog.threads {
+        if row.record.thread_id != work.thread || row.record.status != .Queued { continue }
+        if !current_work(row, work) { return }
+        row.in_flight_provider = work.provider.clone()
+        row.work_started = work.started_at
+        return
+    }
+}
+
+priv fn queued_result(machine: raktar_view.Environment, streams: raktar_client.Streams, watch: ProviderMark) -> ProviderWork {
+    if watch.feed.phase != .Live { return ProviderWork { thread: watch.thread.clone(), phase: watch.feed.phase } }
+    if streams.thread(watch.thread) is .Some(page) && page.projection.thread.thread_id == watch.thread {
+        return provider_work(machine, page.projection, page.cursor.sequence, streams.work_position(page))
+    }
+    ProviderWork { thread: watch.thread.clone(), phase: .Failed }
+}
+
+priv fn queued_phase(data: Snapshot, row: raktar_view.CatalogThread) -> raktar_client.StreamPhase {
+    let id = row.record.thread_id
+    if data.thread == id {
+        if data.phase != .Live { return data.phase }
+        let .Some(page) = data.page else { return .Failed }
+        if page.projection.thread.thread_id != id { return .Failed }
+        if !current_work(row, page_work(data.machine, page)) { return .WaitingForSnapshot }
+        return .Live
+    }
+    for work in data.queued_work {
+        if work.thread != id { continue }
+        if work.phase == .Live && !current_work(row, work) { return .WaitingForSnapshot }
+        return work.phase
+    }
+    .WaitingForSnapshot
+}
+
+// An outstanding read cannot rule out an earlier active run for a different provider.
+priv fn provider_count(data: Snapshot, catalog: raktar_view.Catalog) -> raktar_ui_settings.RunCount {
+    if data.catalog_failed { return .Failed }
+    if !data.live || data.catalog.is_none() { return .Checking }
+    let state = raktar_ui_settings.RunCount.Ready
+    for row in catalog.threads {
+        if !row.available() || row.record.status != .Queued { continue }
+        match queued_phase(data, row) {
+            .Failed | .Deleted => return .Failed,
+            .Live => (),
+            _ => { state = .Checking },
+        }
+    }
+    state
+}

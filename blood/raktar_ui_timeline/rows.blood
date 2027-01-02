@@ -16,10 +16,17 @@ priv fn duration(ms: i64) -> str {
 
 priv fn two(value: i64) -> str { if value < 10 { "0$value" } else { "$value" } }
 
-priv fn timestamp(ms: i64) -> str {
+priv fn timestamp(ms: i64, clock: raktar_view.ClockFormat) -> str {
     let minutes = std.num.max(0i64, ms) / MILLIS_PER_SECOND / SECONDS_PER_MINUTE
     let hours = (minutes / MINUTES_PER_HOUR) % HOURS_PER_DAY
-    "${two(hours)}:${two(minutes % MINUTES_PER_HOUR)} UTC"
+    let minute = two(minutes % MINUTES_PER_HOUR)
+    if clock == .TwelveHour {
+        let half = HOURS_PER_DAY / 2
+        let period = if hours < half { "AM" } else { "PM" }
+        let hour = if hours % half == 0 { half } else { hours % half }
+        return "$hour:$minute $period UTC"
+    }
+    "${two(hours)}:$minute UTC"
 }
 
 priv fn fold_id(key: raktar_view.FoldKey) -> str {
@@ -49,19 +56,24 @@ priv struct ProjectContext {
     parses: u64 = 0,
 }
 
-priv fn catalog_titles(catalogs: Vec<raktar_view.Catalog>) -> Vec<CatalogTitle> {
-    let entries: Vec<CatalogTitle> = []
+// Both the Markdown cache and the stream guard must see changes to the open title.
+priv fn visit_titles(catalogs: Vec<raktar_view.Catalog>, visit: |str, raktar_view.CatalogThread| -> bool) -> bool {
     for catalog in catalogs {
         let env = catalog.environment.environment_id
         for row in catalog.threads {
-            if !row.available() { continue }
-            entries.push(CatalogTitle {
-                environment_id: env.clone(),
-                thread_id: row.record.thread_id.clone(),
-                title: row.record.title.clone(),
-            })
+            if row.available() && !visit(env, row) { return false }
         }
+        if catalog.opened is .Some(row) && row.available() && !visit(env, row) { return false }
     }
+    true
+}
+
+priv fn catalog_titles(catalogs: Vec<raktar_view.Catalog>) -> Vec<CatalogTitle> {
+    let entries: Vec<CatalogTitle> = []
+    let _ = visit_titles(catalogs, |env, row| {
+        entries.push(.{ environment_id: env.clone(), thread_id: row.record.thread_id.clone(), title: row.record.title.clone() })
+        true
+    })
     entries
 }
 
@@ -89,7 +101,7 @@ priv fn message_row(mut row: Row, message: raktar_view.MessageRow, state: Timeli
     row.mark = match row.record.status {
         .Failed => "Failed", .Cancelled => "Cancelled", .Interrupted => "Interrupted", _ => "",
     }
-    if user { row.time = timestamp(row.record.at) }
+    if user { row.time = timestamp(row.record.at, src.clock) }
     if message.agent is .Some(agent) {
         row.icon = "↗"
         row.heading = agent.sender.clone()
@@ -106,7 +118,7 @@ priv fn message_row(mut row: Row, message: raktar_view.MessageRow, state: Timeli
     }
     if !user && final && !message.streaming && row.record.status is .Completed {
         let time = if index is .Some(i) { src.timeline.items[i].updated_at } else { row.record.at }
-        row.time = timestamp(time)
+        row.time = timestamp(time, src.clock)
     }
 }
 

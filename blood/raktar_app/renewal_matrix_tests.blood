@@ -1,0 +1,108 @@
+namespace raktar_app
+
+// Local rows here use the update time when the earlier server supplied no other activity.
+priv fn matrix_reader(store: raktar_device.DeviceStore, running: bool, remote: bool) -> TestDesk
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
+    let app = fixture()
+    let peer = if remote { raktar_client.renewal_fixture(store)? } else { raktar_client.desktop_fixture(store)? }
+    let link = Link { id: if remote { "east" } else { "" }, local: !remote, watch_catalog: true }
+    if remote { app.page.catalogs = [] }
+    let desk = TestDesk { app, peer: move peer, store: store.clone(), link }
+    turn(mut desk)
+    let now = desk_time(desk)
+    let rows = quiet_rows(8, false, running)?
+    if !remote { rows.threads[0].latest_activity_at = rows.threads[0].thread.updated_at }
+    desk.peer.catalog(rows, now)?
+    turn(mut desk)
+    assert desk.app.page.catalogs.len() == 1 && desk.app.page.catalogs[0].environment.can_operate()
+    desk.app.now = 62_000
+    if running { dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push }) }
+    dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    let page = work_page_at(7)?
+    if running {
+        page.projection.thread.status = .Running
+        page.projection.runs.truncate(1)
+    }
+    desk.peer.thread(page, now)?
+    turn(mut desk)
+    check_positions(desk, 8)
+    desk
+}
+
+priv fn grant_gap(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    let now = desk_time(desk)
+    desk.peer.await_grants(now)?
+    turn(mut desk)
+    let catalog = desk.app.page.catalogs[0]
+    assert catalog.live && catalog.environment.connection == .Connected && !catalog.environment.local
+    assert catalog.environment.scopes.is_none() && !catalog.environment.can_operate()
+    assert desk.link.previous is .Some(mark) && mark.session.is_empty()
+}
+
+priv fn renewed_clock(store: raktar_device.DeviceStore, running: bool, gap: bool, mixed: bool)
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
+    let desk = matrix_reader(store, running, true)?
+    leave_work(mut desk, running)?
+    check_closed_clock(desk, running)
+    let .Some(before) = desk.link.previous.clone() else { fail raktar_client.Failure.NotConnected }
+    assert !before.session.is_empty() && before.connection_id.is_some()
+    let now = desk_time(desk)
+    if gap {
+        grant_gap(mut desk)?
+        check_closed_clock(desk, running)
+        if mixed {
+            edit_closed_row(mut desk, .Together, running, running)?
+            assert !desk.app.page.catalogs[0].environment.can_operate()
+        }
+    } else { desk.peer.await_grants(now)? }
+    desk.peer.finish_renewal(now)?
+    turn(mut desk)
+    assert desk.link.previous is .Some(after) && after.session == before.session &&
+        after.connection_id == before.connection_id
+    assert desk.app.page.catalogs[0].environment.can_operate()
+    check_closed_clock(desk, running)
+    stopped_between_turns(mut desk, running)?
+}
+
+test "a frame between renewal and the new grants keeps the closed clock without restoring access early" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for running in [false, true] {
+            let home = std.test.TempDir.with_prefix("renewal-gap")?
+            defer home.close_quiet()
+            renewed_clock(.{ directory: home.path().clone() }, running, true, false)?
+        }
+    }
+}
+
+test "a rename and visit during renewal keep the same work time across both grant changes" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for running in [true, false] {
+            let home = std.test.TempDir.with_prefix("renewal-edit")?
+            defer home.close_quiet()
+            renewed_clock(.{ directory: home.path().clone() }, running, true, true)?
+        }
+    }
+}
+
+test "renewal in one turn keeps display time and a stop during the grant gap cannot restore it" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for running in [false, true] {
+            let home = std.test.TempDir.with_prefix("renewal-together")?
+            defer home.close_quiet()
+            renewed_clock(.{ directory: home.path().clone() }, running, false, false)?
+            let next = std.test.TempDir.with_prefix("renewal-stop")?
+            defer next.close_quiet()
+            let desk = matrix_reader(.{ directory: next.path().clone() }, running, true)?
+            leave_work(mut desk, running)?
+            grant_gap(mut desk)?
+            stopped_between_turns(mut desk, running)?
+            let now = desk_time(desk)
+            desk.peer.finish_renewal(now)?
+            turn(mut desk)
+            assert desk.app.page.catalogs[0].environment.can_operate()
+            assert !queue_clock(desk.app.page.catalogs[0])
+        }
+    }
+}

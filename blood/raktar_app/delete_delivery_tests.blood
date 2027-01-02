@@ -1,0 +1,139 @@
+namespace raktar_app
+
+priv fn confirm_action_delete(mut scene: ui.Scene<Message>, mut app: Desktop) -> u64
+    needs { raktar_ui_access.Crypto } {
+    let button = action_row(app, "target").child("open")
+    input(mut scene, mut app, .Focus { id: button })
+    input(mut scene, mut app, .Key { key: .F { n: 10 }, mods: .{ shift: true } })
+    let delete = side_root().child("menu").child("actions").child("delete")
+    click_action(mut scene, mut app, delete)
+    let confirm = raktar_ui_base.dialog_panel(side_root().child("confirm")).child("buttons").child("accept")
+    assert !app.outgoing.any({ job => job.intent is .Dispatch(_) })
+    click_action(mut scene, mut app, confirm)
+    for job in app.outgoing {
+        if job.intent is .Dispatch(cmd) && cmd.body is .DeleteThread("target") { return job.key.request }
+    }
+    assert false
+    0
+}
+
+priv fn removed_target(batch: Batch) -> bool {
+    for snapshot in batch.catalog {
+        for observed in snapshot.observations {
+            if observed.changes.any({ change => change is .Removed("target") }) { return true }
+        }
+    }
+    false
+}
+
+// Hold real server results at the inbox boundary. Change only when the desktop receives them.
+priv fn hold_delete(mut desk: LiveDesk, request: u64) -> Batch needs { ActionHost } {
+    let held = Batch {}
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        let next = action_pulse(mut desk)
+        held.ready = next.ready
+        held.secure = next.secure
+        for item in next.results {
+            assert answer_error(item.result).is_none()
+            held.results.push(item.clone())
+        }
+        for row in next.catalog { held.catalog.push(row.clone()) }
+        if held.results.any({ item => item.key.request == request && item.result is .Committed(_) }) &&
+            held.catalog.any({ row => row.thread == "target" && row.phase == .Deleted }) && removed_target(held) {
+            assert desk.app.pending.any({ job => job.key.request == request })
+            return held
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    assert false
+    held
+}
+
+priv fn deliver_delete(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: ActionCase) needs { ActionHost } {
+    let request = confirm_action_delete(mut scene, mut desk.app)
+    let batch = hold_delete(mut desk, request)
+    if mode == .NavigateAway { choose_row(mut scene, mut desk.app, "later") }
+    if mode is .ReplyFirst | .StreamFirst {
+        let reply = Batch { ready: batch.ready, secure: batch.secure, results: std.mem.take(mut batch.results) }
+        let second = if mode == .ReplyFirst { std.mem.replace(mut batch, move reply) } else { move reply }
+        deliver_action(mut desk, move batch)
+        paint(mut scene, mut desk.app)
+        deliver_action(mut desk, move second)
+    } else {
+        deliver_action(mut desk, move batch)
+    }
+    assert !desk.app.pending.any({ job => job.key.request == request })
+    assert !desk.app.page.catalogs[0].threads.any({ row => row.record.thread_id == "target" })
+}
+
+priv fn recent_action_message(mut desk: LiveDesk, mut scene: ui.Scene<Message>) needs { ActionHost } {
+    open_action(mut scene, mut desk, "early")
+    type_message(mut scene, mut desk.app, "Continue this conversation")
+    input(mut scene, mut desk.app, .Key { key: .Enter })
+    assert wait_live(mut desk, |a| a.pending.is_empty() && a.page.catalogs[0].threads.any({ row =>
+        row.record.thread_id == "early" && row.latest_person_message.is_some() && row.record.status == .Completed
+    }))
+}
+
+priv fn delete_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: ActionCase, guest: str, port: u16)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    create_idle(mut desk, "target")
+    if mode != .LastDelete { recent_action_message(mut desk, mut scene) }
+    open_action(mut scene, mut desk, "target")
+    if mode == .RemoteDelete {
+        let observer = join_live(mut desk, guest, port, "observer")?
+        defer release_live(move observer)
+        let other = test_scene(1480.0, 960.0)
+        defer other.close()
+        open_action(mut other, mut observer, "target")
+        deliver_delete(mut desk, mut scene, mode)
+        assert wait_live(mut observer, |a| selected_thread(a).is_none())
+        paint(mut other, mut observer.app)
+        assert observer.app.page.history.current() is .Home | .Draft(_)
+        assert other.control(action_row(observer.app, "target").child("open")).is_none()
+        return
+    }
+    let previous = desk.app.page.history.snapshot().entries.len()
+    deliver_delete(mut desk, mut scene, mode)
+    if mode == .LastDelete {
+        assert desk.app.page.history.current() is .Home | .Draft(_)
+        return
+    }
+    let expected = if mode == .NavigateAway { "later" } else { "early" }
+    assert selected_thread(desk.app) is .Some(key) && key.thread_id == expected
+    if mode != .NavigateAway { assert desk.app.page.history.snapshot().entries.len() == previous }
+    assert wait_live(mut desk, |a| thread_ready(a, expected))
+    check_action_page(mut scene, mut desk.app, expected)
+    assert scene.control(action_row(desk.app, "target").child("open")).is_none()
+}
+
+@timeout(secs: 100)
+test "a confirmed sidebar delete opens the most recent conversation when both streams and the reply arrive together" {
+    provide { ActionFixture } { run_action(.Together)? }
+}
+
+@timeout(secs: 100)
+test "a confirmed sidebar delete still opens the most recent conversation after both streams arrive first" {
+    provide { ActionFixture } { run_action(.StreamFirst)? }
+}
+
+@timeout(secs: 100)
+test "a confirmed sidebar delete keeps the replacement conversation when the reply arrives first" {
+    provide { ActionFixture } { run_action(.ReplyFirst)? }
+}
+
+@timeout(secs: 100)
+test "a later sidebar choice wins while the confirmed delete is in flight" {
+    provide { ActionFixture } { run_action(.NavigateAway)? }
+}
+
+@timeout(secs: 100)
+test "another desktop returns home when the first desktop deletes its open thread" {
+    provide { ActionFixture } { run_action(.RemoteDelete)? }
+}
+
+@timeout(secs: 100)
+test "deleting the last conversation from its sidebar menu returns home" {
+    provide { ActionFixture } { run_action(.LastDelete)? }
+}

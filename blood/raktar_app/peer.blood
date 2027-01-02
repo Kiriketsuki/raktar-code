@@ -1,0 +1,186 @@
+namespace raktar_app
+
+priv linear struct Peer {
+    client: raktar_client.Client,
+    link: Link,
+    change: Option<Work> = .None,
+    queued_changes: Vec<QueuedChange> = [],
+}
+
+priv struct Link {
+    id: str,
+    local: bool,
+    pinned: bool = false,
+    name: str = "Local",
+    routes: Vec<raktar_device.StoredRoute> = [],
+    previous: Option<Stamp> = .None,
+    force_snapshot: bool = false,
+    visit: u64 = 0,
+    principal: str = "",
+    epoch: u64 = 0,
+    next_row: u64 = 0,
+    revision: Option<u64> = .None,
+    handles: Vec<SessionHandle> = [],
+    profile: Option<raktar_client.Environment> = .None,
+    repaired: bool = false,
+    thread: str = "",
+    access: bool = false,
+    watch_catalog: bool = false,
+    queued_threads: Vec<str> = [],
+    recovery_threads: Vec<str> = [],
+    queued: Vec<Work> = [],
+    waiting: Vec<CallTicket> = [],
+    refreshing: bool = false,
+    login: Option<raktar_shell.LocalSession> = .None,
+    renewal: bool = false,
+    ended: bool = false,
+    refresh: bool = false,
+    resume: bool = false,
+}
+
+priv fn remote_link(entry: raktar_device.EnvironmentEntry) -> Link {
+    Link { id: entry.environment_id.clone(), local: false, pinned: entry.pinned,
+        name: entry.display_name.clone(), routes: entry.routes.clone() }
+}
+
+priv fn new_peer(move supervisor: raktar_client.Supervisor, move link: Link) -> Peer
+    needs { WorkerHost, raktar_device.WorkerStorage } fails { raktar_client.Failure } {
+    supervisor.streams.watch(.Catalog, raktar_client.current_time().ms)?
+    let client = raktar_client.Client.new(move supervisor)?
+    Peer { client: move client, link: move link }
+}
+
+priv fn process_peer(mut peer: Peer, store: raktar_device.DeviceStore, pulse: Pulse, mut batch: Batch)
+    needs { WorkerHost, raktar_device.SecureBackend } {
+    collect_change(mut peer, store, mut batch)
+    if batch.removed.contains(peer.link.id) { return }
+    remember_activity(mut peer.link, pulse)
+    if !peer.queued_changes.is_empty() || (peer.change is .Some(work) && saved_change(work.intent)) { return }
+    let now = raktar_client.current_time()
+    let wall = wall_ms()
+    let consumed = peer.client.access().try_with_mutex { mut driver =>
+        step_link(mut peer.link, mut driver.supervisor, pulse, mut batch, now, wall)
+    }
+    // Drain the current observations before asking the client to read another batch.
+    if consumed.is_some() && (try peer.client.pump()).is_err() { batch.errors.push("The environment client stopped.") }
+}
+
+// A busy keyring on one environment must not block other clients or lose a shell event.
+priv fn remember_activity(mut link: Link, pulse: Pulse) {
+    if pulse.resume { link.resume = true }
+}
+
+priv fn step_link(mut link: Link, mut client: raktar_client.Supervisor, pulse: Pulse,
+    mut batch: Batch, now: raktar_client.Time, wall: i64) {
+    if link.resume {
+        client.network_changed()
+        link.resume = false
+    }
+    if link.ended {
+        client.process_ended()
+        link.ended = false
+    }
+    let pending = std.mem.replace(mut link.login, .None)
+    let renewal = std.mem.replace(mut link.renewal, false)
+    if pending is .Some(session) && !session.handoff(|port, value| handoff_local(mut client, port, value, renewal)) {
+        batch.errors.push("The local server did not accept the session.")
+    }
+    if client.environment_id() is .Some(id) { adopt_identity(mut link, id, mut batch) }
+    if client.state != .Reconnecting { link.refresh = false }
+    if request_session(mut link, client.state, pending.is_some()) { link.refresh = true }
+    // A new visit needs a delivery even when every subscription stayed the same.
+    let previous_visit = link.visit
+    let view = try subscribe(mut link, mut client.streams, pulse, now.ms)
+    let reads = [key.thread_id.clone() for key in pulse.recovery_targets if key.environment_id == link.id]
+    let recovery = try sync_recovery(mut link, mut client.streams, reads, now.ms)
+    if view.is_err() || recovery.is_err() {
+        batch.errors.push("Could not subscribe to this view.")
+    }
+    let mark = stamp(link, client, reads)
+    sync_handles(mut link, mark.session, mark.sessions.phase, client.streams.access)
+    if link.repaired && !same_rejection(link.profile, client.streams.environment) { link.repaired = false }
+    collect_calls(mut link, mut client, mut batch, now)
+    collect_receipts(mut batch, link, mut client.streams)
+    let observations = client.streams.take_catalog_observations()
+    // Even a refused route change needs a reply with the current view. Keep the prior stamp for work timing.
+    let forced = std.mem.replace(mut link.force_snapshot, false)
+    if !forced && previous_visit == link.visit && observations.is_empty() && link.previous == .Some(mark.clone()) &&
+        same_profile(link.profile, client.streams.environment) { return }
+    if !link.local { link.routes = client.current_routes() }
+    link.profile = client.streams.environment.clone()
+    let data = snapshot(link, client, mark, now.ms, wall)
+    data.observations = move observations
+    batch.catalog.push(move data)
+    link.previous = .Some(move mark)
+}
+
+priv fn handoff_local(mut client: raktar_client.Supervisor, port: u16, value: str, renewal: bool) -> bool {
+    if renewal { return (try client.refresh_startup(port, value)).is_ok() }
+    (try client.ready(port, value)).is_ok()
+}
+
+priv fn retire_calls(link: Link, mut batch: Batch) {
+    for request in link.waiting { batch.results.push(.{ key: request.key, result: .Lost }) }
+    for work in link.queued { batch.results.push(.{ key: work.key, result: .Lost }) }
+    batch.removed.push(link.id.clone())
+}
+
+priv fn adopt_identity(mut link: Link, id: str, mut batch: Batch) {
+    if !link.local || id.is_empty() || link.id == id { return }
+    if link.id.is_empty() {
+        link.id = id.clone()
+        link.previous = .None
+        return
+    }
+    // The client already discarded its streams when the local card changed.
+    retire_calls(link, mut batch)
+    let pinned = link.pinned
+    link = Link { id: id.clone(), local: true, pinned, watch_catalog: true }
+}
+
+priv fn request_session(mut link: Link, state: raktar_client.State, delivered: bool) -> bool {
+    if !link.local { return false }
+    if state == .Connected { link.refreshing = false }
+    if state != .Reconnecting { return false }
+    // A new token can leave the client reconnecting until the next pump.
+    if delivered { link.refreshing = true }
+    if link.refreshing { return false }
+    link.refreshing = true
+    true
+}
+
+priv fn subscribe(mut link: Link, mut streams: raktar_client.Streams, pulse: Pulse, now: u64)
+    fails { raktar_client.Failure } {
+    if link.watch_catalog {
+        streams.watch(.Catalog, now)?
+        link.watch_catalog = false
+    }
+    let desired = if pulse.thread is .Some(key) && key.environment_id == link.id { key.thread_id.clone() } else { "" }
+    if !desired.is_empty() { link.visit = pulse.visit }
+    if desired != link.thread {
+        if !link.thread.is_empty() {
+            streams.release(.Thread(link.thread.clone()), now)?
+            link.thread = ""
+        }
+        if !desired.is_empty() {
+            streams.watch(.Thread(desired.clone()), now)?
+            link.thread = desired
+        }
+    }
+    let target = if pulse.pending_counts.contains(link.id) { link.id.clone() } else { pulse.provider.clone() }
+    sync_provider(mut link, mut streams, target, now)?
+    let access = !pulse.access.is_empty() && pulse.access == link.id
+    if access != link.access {
+        if access { streams.watch(.Access, now)? } else { streams.release(.Access, now)? }
+        link.access = access
+    }
+}
+
+priv fn resubscribe(mut link: Link, mut streams: raktar_client.Streams, id: str, now: u64) -> bool {
+    if id != link.thread || id.is_empty() { return false }
+    if (try streams.release(.Thread(id.clone()), now)).is_err() { return false }
+    link.thread = ""
+    if (try streams.watch(.Thread(id.clone()), now)).is_err() { return false }
+    link.thread = id.clone()
+    true
+}

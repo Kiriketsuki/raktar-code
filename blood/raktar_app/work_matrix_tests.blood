@@ -1,0 +1,132 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum WorkBreak { Stop, Status, Start, Clear, Provider, Replacement, Activity, Message, Finish }
+
+priv fn report_matrix_start(mut row: raktar_client.CatalogThread, running: bool, at: i64) {
+    if running { row.presented_run_started_at = .Some(at) }
+    else { row.work_started_at = .Some(at) }
+}
+
+priv fn break_work(mut row: raktar_client.CatalogThread, event: WorkBreak, running: bool) {
+    // A simultaneous title change must not hide a change in work.
+    edit_active_row(mut row, .SameTime)
+    match event {
+        .Stop => row.thread.status = .Interrupted,
+        .Status => {
+            if running { row.thread.status = .Queued } else { row.thread.status = .Running }
+        },
+        .Start => report_matrix_start(mut row, running, 61_000),
+        .Clear => { assert row.work_started_at.is_none() && row.presented_run_started_at.is_none() },
+        .Provider => row.thread.provider_id = "other",
+        .Replacement => row.thread.created_at = 0,
+        .Activity => row.latest_activity_at = 61_000,
+        .Message => row.latest_person_message_at = .Some(61_000),
+        .Finish => row.presented_run_finished_at = .Some(61_000),
+    }
+}
+
+priv fn changed_clock(store: raktar_device.DeviceStore, event: WorkBreak, full: bool, running: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = quiet_desk(store, running, false, running)?
+    leave_work(mut desk, running)?
+    if event is .Start | .Clear {
+        let earlier = quiet_rows(9, false, running)?
+        report_matrix_start(mut earlier.threads[0], running, 1_000)
+        submit_active_row(mut desk, earlier, full)?
+        turn(mut desk)
+    }
+    check_closed_clock(desk, running)
+    let rows = quiet_rows(10, false, running)?
+    break_work(mut rows.threads[0], event, running)
+    submit_active_row(mut desk, rows, full)?
+    turn(mut desk)
+    assert !queue_clock(desk.app.page.catalogs[0])
+    let expected: Option<i64> = if event == .Start { .Some(61_000) } else { .None }
+    let run: Option<i64> = if running { expected } else { .None }
+    let work: Option<i64> = if running { .None } else { expected }
+    assert desk.app.page.catalogs[0].threads.any({ row =>
+        row.record.thread_id == "t" && row.record.title == "New name" && row.run_started == run && row.work_started == work
+    })
+    rows.cursor.sequence = 11
+    rows.threads[0].thread.last_visit_at = .Some(61_500)
+    submit_active_row(mut desk, rows, !full)?
+    turn(mut desk)
+    assert !queue_clock(desk.app.page.catalogs[0])
+    no_request(mut desk)?
+}
+
+@timeout(secs: 90)
+test "stop and status or start changes override a simultaneous rename on both catalog paths" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for event in [WorkBreak.Stop, WorkBreak.Status, WorkBreak.Start, WorkBreak.Clear] {
+            for running in [false, true] {
+                for full in [true, false] {
+                    let home = std.test.TempDir.with_prefix("work-changes")?
+                    defer home.close_quiet()
+                    changed_clock(.{ directory: home.path().clone() }, event, full, running)?
+                }
+            }
+        }
+    }
+}
+
+@timeout(secs: 90)
+test "new work evidence or a replacement thread cannot inherit elapsed time through a rename" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for event in [WorkBreak.Provider, WorkBreak.Replacement, WorkBreak.Activity, WorkBreak.Message, WorkBreak.Finish] {
+            for running in [true, false] {
+                for full in [true, false] {
+                    let home = std.test.TempDir.with_prefix("work-replacement")?
+                    defer home.close_quiet()
+                    changed_clock(.{ directory: home.path().clone() }, event, full, running)?
+                }
+            }
+        }
+    }
+}
+
+priv fn late_count(store: raktar_device.DeviceStore, full: bool, clear: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = quiet_desk(store, false, false)?
+    leave_work(mut desk, false)?
+    let prior = quiet_rows(9, clear)?
+    if !clear { prior.threads[0].thread.status = .Interrupted }
+    submit_active_row(mut desk, prior, !full)?
+    let next = quiet_rows(10, false)?
+    submit_active_row(mut desk, next, full)?
+    next.cursor.sequence = 12
+    edit_active_row(mut next.threads[0], .Title)
+    submit_active_row(mut desk, next, !full)?
+    turn(mut desk)
+    assert !queue_clock(desk.app.page.catalogs[0])
+    reopen_count(mut desk)?
+    assert !queue_clock(desk.app.page.catalogs[0])
+    let now = desk_time(desk)
+    let delayed = work_page_at(if clear { 10u64 } else { 8u64 })?
+    delayed.projection.thread = next.threads[0].thread.clone()
+    desk.peer.replace_page(delayed, now)?
+    turn(mut desk)
+    assert !queue_clock(desk.app.page.catalogs[0])
+    check_waiting_reader(mut desk)
+    let fresh = visit_page(13, 61_000)?
+    fresh.projection.thread = next.threads[0].thread.clone()
+    fresh.projection.runs[1].requested_at = 61_500
+    desk.peer.replace_page(fresh, now)?
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].threads.any({ row => row.record.thread_id == "t" && row.work_started == .Some(61_000) })
+    assert !queue_clock(desk.app.page.catalogs[0])
+    warned_edit(mut desk)
+}
+
+test "a delayed page cannot restore a stopped or cleared clock after a title change or authorize an edit" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for clear in [false, true] {
+            for full in [true, false] {
+                let home = std.test.TempDir.with_prefix("new-count")?
+                defer home.close_quiet()
+                late_count(.{ directory: home.path().clone() }, full, clear)?
+            }
+        }
+    }
+}

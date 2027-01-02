@@ -1,0 +1,61 @@
+namespace raktar_app
+
+priv fn confirmed_without_row() -> Desktop fails { std.json.Bad } {
+    let app = fixture()
+    start_first(mut app)?
+    second_project(mut app)?
+    app.page.catalogs[1].projects[0].title = "Elsewhere"
+    app.order = [.{ environment_id: "away", project_id: "p" }]
+    let key = app.outgoing[0].key
+    app.outgoing = []
+    assert complete(mut app, key, .Committed(11))
+    assert current_screen(app) is .Thread && app.awaiting_catalog == .Some(thread_key())
+    assert app.page.catalogs[0].readable("t").is_none()
+    app
+}
+
+test "a page before its catalog keeps the original environment for New thread after the draft retires" {
+    provide { raktar_ui_access.Crypto } {
+        let app = confirmed_without_row()?
+        show_run(mut app)?
+        assert app.editor.book.drafts.is_empty() && app.page.catalogs[0].readable("t").is_none()
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        check_retirement_bar(scene, "Repair gate")
+        assert window_title(app) == "Harbor / Repair gate"
+        let next = new_from_header(mut scene, mut app)?
+        assert app.editor.book.drafts.any({ row => row.draft_id == next &&
+            row.project.environment_id == "local" && row.project.project_id == "p" })
+        check_retirement_bar(scene, raktar_ui_composer.DRAFT_TITLE)
+        assert app.awaiting_catalog.is_none() && window_title(app) == APP_NAME
+    }
+}
+
+test "a first message receipt cannot clear the title before the catalog replaces it" {
+    provide { raktar_ui_access.Crypto } {
+        let app = confirmed_without_row()?
+        let read = raktar_ui_composer.TargetRead { key: thread_key(), state: .Present }
+        let _ = read.accepted.insert("user")
+        confirm_receipts(mut app, [read])
+        reconcile(mut app)
+        assert app.editor.book.drafts.is_empty() && app.awaiting_catalog == .Some(thread_key())
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        check_retirement_bar(scene, "Begin")
+        assert window_title(app) == "Harbor / Begin"
+        let live = restarted_catalog(app, true)?
+        observe(mut app, live)
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert app.awaiting_catalog.is_none()
+        check_retirement_bar(scene, "Repair gate")
+        assert window_title(app) == "Harbor / Repair gate"
+        app.page.catalogs[0].threads[0].archived = true
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert selected_thread(app).is_none() && window_title(app) == APP_NAME
+        assert !has_label(scene, retirement_bar(), "Begin") && !has_label(scene, retirement_bar(), "Repair gate")
+    }
+}

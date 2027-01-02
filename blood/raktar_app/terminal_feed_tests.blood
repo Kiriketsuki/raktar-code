@@ -1,0 +1,120 @@
+namespace raktar_app
+
+priv fn missing_first(store: raktar_device.DeviceStore) -> TestDesk
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
+    store.save_unsent(.{ environment_id: "west", thread_id: "t", message_id: .None, text: "Keep" })?
+    store.save_first_copy(.{ environment_id: "east", thread_id: "t", message_id: .Some("first"), text: "AB" })?
+    let desk = restart_capped(store)?
+    await_saved_read(mut desk)
+    resolve_home_read(mut desk, .Missing)?
+    let feed = desk.peer.client.streams.status(.Thread("t"))
+    assert feed.phase == .Deleted && feed.unknown_thread && feed.id.is_none()
+    assert has_copy(desk.app) && desk.app.settings.notices().len() == 1
+    check_record_files(store, .First)
+    desk
+}
+
+priv fn repeat_capped(mut desk: TestDesk, reconnect: bool, advance: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError } {
+    let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+    if reconnect { drop_and_resume(mut desk, rows.cursor.sequence, true)? }
+    if advance { rows.cursor.sequence += 1 }
+    let now = desk_time(desk)
+    if reconnect { desk.peer.finish_snapshot(rows, now)? }
+    else { desk.peer.catalog_frame(std.json.encode(rows), now, true)? }
+    turn(mut desk)
+    after_ms(mut desk.app, 1_100)
+    assert desk.app.page.catalogs[0].live && desk.app.page.catalogs[0].threads.len() == 25
+}
+
+priv fn first_still_offered(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    for _ in 0..4 {
+        turn(mut desk)
+        assert desk.app.settings.notices().len() == 1 && has_copy(desk.app)
+        assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+        assert desk.peer.client.streams.status(.Thread("t")).phase == .Deleted
+    }
+    assert desk.link.recovery_threads.is_empty() && work_pulse(mut desk.app).recovery_targets.is_empty()
+    check_record_files(desk.store, .First)
+    no_request(mut desk)?
+}
+
+test "a cached missing creation keeps one Copy offer across repeated capped lists without subscription warnings" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for reconnect in [false, true] {
+            let home = std.test.TempDir.with_prefix("first-cached")?
+            defer home.close_quiet()
+            let desk = missing_first(.{ directory: home.path().clone() })?
+            for advance in [false, true, false] {
+                repeat_capped(mut desk, reconnect, advance)?
+                first_still_offered(mut desk)?
+            }
+        }
+    }
+}
+
+test "a new Access read can begin on the pulse that rechecks a missing first message" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for reconnect in [true, false] {
+            let home = std.test.TempDir.with_prefix("first-access")?
+            defer home.close_quiet()
+            let desk = missing_first(.{ directory: home.path().clone() })?
+            repeat_capped(mut desk, reconnect, true)?
+            dispatch(mut desk.app, .OpenSettings { page: .Access })
+            reconcile(mut desk.app)
+            let _ = prepare_access(mut desk.app)
+            assert make_pulse(desk.app).access == "east"
+            turn(mut desk)
+            assert desk.link.access && desk.peer.client.streams.status(.Access).phase == .WaitingForSnapshot
+            let now = desk_time(desk)
+            desk.peer.answer_access(now)?
+            turn(mut desk)
+            assert desk.app.access_data.stream.loaded && desk.app.access_data.stream.revision == 3
+            first_still_offered(mut desk)?
+        }
+    }
+}
+
+test "a later visible creation supersedes an unknown reply during the five minute cache interval" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("first-created")?
+        defer home.close_quiet()
+        let desk = missing_first(.{ directory: home.path().clone() })?
+        let rows = later_catalog(10)?
+        rows.threads[0].thread.status = .Idle
+        submit_active_row(mut desk, rows, false)?
+        turn(mut desk)
+        turn(mut desk)
+        assert !has_copy(desk.app) && desk.store.load_drafts("east").first_copies is .Some(copies) && copies.is_empty()
+        dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push })
+        reconcile(mut desk.app)
+        turn(mut desk)
+        assert desk.link.thread == "t" && desk.peer.client.streams.status(.Thread("t")).phase == .WaitingForSnapshot
+        let now = desk_time(desk)
+        desk.peer.thread(wire_page(user_row("first", "AB", 1))?, now)?
+        turn(mut desk)
+        assert received_text(desk.app, "AB") && desk.app.settings.notices().is_empty()
+        check_ordinary_disk(desk.store, false, false)
+    }
+}
+
+test "an expired missing reply allows a new lookup and a retired creation ends the offer" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("first-expired")?
+        defer home.close_quiet()
+        let desk = missing_first(.{ directory: home.path().clone() })?
+        after_ms(mut desk.app, 240_000)
+        repeat_capped(mut desk, false, false)?
+        first_still_offered(mut desk)?
+        after_ms(mut desk.app, 60_001)
+        let now = desk_time(desk)
+        desk.peer.client.streams.watch(.Catalog, now.ms)?
+        desk.peer.client.streams.release(.Catalog, now.ms)?
+        assert desk.peer.client.streams.status(.Thread("t")).phase == .Closed
+        repeat_capped(mut desk, false, true)?
+        turn(mut desk)
+        check_home_read(desk)
+        resolve_home_read(mut desk, .Present)?
+        verify_record_restart(desk, .First, false)?
+    }
+}

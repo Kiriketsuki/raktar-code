@@ -1,0 +1,76 @@
+namespace raktar_app
+
+// Let the reconnect deliver recent revivals before requesting more pages. Startup reads remain immediate.
+priv const RECHECK_DELAY_NS: u64 = 1_000 * NS_PER_MS
+
+priv fn observed_key(id: str, thread: str) -> raktar_view.ThreadKey {
+    raktar_view.ThreadKey { environment_id: id.clone(), thread_id: thread.clone() }
+}
+
+// These rows were live when the client accepted them. The current subscription can already be waiting.
+priv fn observed_catalog(source: raktar_ui_composer.ComposerSource, index: u64,
+    rows: raktar_client.Catalog) -> raktar_view.Catalog {
+    let machine = source.catalogs[index].environment.clone()
+    machine.connection = .Connected
+    view_catalog(Snapshot { machine, live: true, catalog: .Some(rows.clone()) })
+}
+
+// A worker turn can contain a snapshot and a revival. Only the snapshot sets the retired list limit.
+priv fn observe_replacement(mut app: Desktop, mut source: raktar_ui_composer.ComposerSource,
+    index: u64, rows: raktar_client.Catalog) {
+    let original = observed_catalog(source, index, rows)
+    let current = std.mem.replace(mut source.catalogs[index], move original)
+    let id = current.environment.environment_id
+    app.editor.refresh(source, .Environment(id.clone()))
+    app.editor.recheck_saved(source, id, app.unsent, app.ticks.saturating_add(RECHECK_DELAY_NS))
+    source.catalogs[index] = move current
+}
+
+// A conflict can be followed by a matching row before the UI drains the inbox.
+priv fn observe_row(mut app: Desktop, mut source: raktar_ui_composer.ComposerSource,
+    index: u64, row: raktar_client.CatalogThread) {
+    let key = observed_key(source.catalogs[index].environment.environment_id, row.thread.thread_id)
+    for i in 0..source.catalogs[index].threads.len() {
+        if source.catalogs[index].threads[i].record.thread_id != key.thread_id { continue }
+        let current = std.mem.replace(mut source.catalogs[index].threads[i], sidebar_row(row))
+        app.editor.refresh(source, .Thread(key))
+        source.catalogs[index].threads[i] = move current
+        return
+    }
+}
+
+priv fn observe_changes(mut app: Desktop, mut source: raktar_ui_composer.ComposerSource,
+    index: u64, changes: [raktar_client.CatalogObservation]) {
+    for event in changes {
+        match event {
+            .Snapshot(rows) => observe_replacement(mut app, mut source, index, rows),
+            .Thread(row) => observe_row(mut app, mut source, index, row),
+            .Removed(thread) => {
+                let key = observed_key(source.catalogs[index].environment.environment_id, thread)
+                app.editor.refresh(source, .Removed(key))
+            },
+        }
+    }
+}
+
+priv fn observe_composer(mut app: Desktop, data: Snapshot, index: u64) {
+    let source = composer_source(app)
+    for batch in data.observations {
+        if batch.prior is .Some(rows) {
+            let prior = observed_catalog(source, index, rows)
+            let current = std.mem.replace(mut source.catalogs[index], move prior)
+            observe_changes(mut app, mut source, index, batch.changes)
+            // This batch reached its live marker. A later retry must not defer cleanup until the next connection.
+            reconcile_pending_threads(mut app, source, source.catalogs[index])
+            source.catalogs[index] = move current
+        } else if data.live {
+            observe_changes(mut app, mut source, index, batch.changes)
+        }
+    }
+    // A cursor, connection, provider or timeline update alone is not a new permission record.
+    app.editor.refresh(source, .None)
+    let effects = if data.live { app.editor.recover_drafts(source, data.targets) } else { app.editor.take_cleanup() }
+    compose(mut app, move effects)
+    // A background reply can confirm a send or a deletion without changing the catalog.
+    if data.live && data.catalog.is_some() { reconcile_pending_threads(mut app, source, source.catalogs[index], data.targets) }
+}

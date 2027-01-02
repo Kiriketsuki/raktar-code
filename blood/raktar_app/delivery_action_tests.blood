@@ -1,0 +1,148 @@
+namespace raktar_app
+
+priv fn running_id(app: Desktop) -> Option<str> {
+    let .Some(thread) = app.thread else { return .None }
+    for run in thread.timeline.runs {
+        if run.status == .Running { return .Some(run.run_id.clone()) }
+    }
+    .None
+}
+
+// Pause only the completion. The worker writes to the device and the server accepts the mode.
+priv fn hold_editor_reply(mut desk: LiveDesk, key: raktar_shell.EventKey, permission: bool)
+    -> Completion needs { ActionHost } fails { raktar_client.Failure } {
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        let batch = action_pulse(mut desk)
+        for i in 0..batch.results.len() {
+            if batch.results[i].key != key { continue }
+            let .Ok(item) = try batch.results.swap_remove(i) else { fail .InvalidReply }
+            assert (permission && item.result is .Committed(_)) || (!permission && item.result is .Done)
+            deliver_action(mut desk, move batch)
+            return move item
+        }
+        deliver_action(mut desk, move batch)
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    fail .Timeout
+}
+
+priv fn send_before_switch(mut desk: LiveDesk, mut scene: ui.Scene<Message>, steer: bool, permission: bool)
+    -> Completion needs { ActionHost } fails { raktar_client.Failure } {
+    if steer { assert wait_live(mut desk, |a| running_id(a).is_some()) }
+    paint(mut scene, mut desk.app)
+    if permission { pick_control(mut scene, mut desk.app, .Mode(.Unrestricted)) }
+    type_message(mut scene, mut desk.app, "Guide the work")
+    assert desk.app.approvals.waiting().is_none()
+    assert desk.app.editor.face.action == if steer { .Steer } else { .Send }
+    let button = editor_tools(desk.app).child("primary")
+    click_action(mut scene, mut desk.app, button)
+    let save = for job in desk.app.outgoing {
+        if job.owner is .Composer(_) && job.intent is .Persist(.SavePendingText { composer, .. }) &&
+            composer.key.thread_id == "early" && composer.text == "Guide the work" { break job.key }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    if !permission {
+        choose_row(mut scene, mut desk.app, "later")
+        return hold_editor_reply(mut desk, save, false)?
+    }
+    assert wait_live(mut desk, |a| a.outgoing.any({ job => job.intent is .Dispatch(cmd) &&
+        cmd.body is .SetThreadPermissionMode { thread_id: "early", permission_mode: .Unrestricted } }))
+    let key = for job in desk.app.outgoing {
+        if job.intent is .Dispatch(cmd) && cmd.body is .SetThreadPermissionMode { .. } { break job.key }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    let reply = hold_editor_reply(mut desk, key, true)?
+    choose_row(mut scene, mut desk.app, "later")
+    move reply
+}
+
+priv fn observed_steer(app: Desktop, run: str, message: str) -> bool {
+    let .Some(thread) = app.thread else { return false }
+    let data = thread.timeline
+    data.runs.len() == 1 && data.runs[0].run_id == run &&
+        data.attempts.any({ a => a.run_id == run && a.status == .Superseded }) &&
+        data.attempts.any({ a => a.run_id == run && a.reason == .SteerRestart }) &&
+        data.items.any({ item => item.run_id == .Some(run.clone()) &&
+            item.body.message_id == .Some(message.clone()) && item.body.text == .Some("Guide the work") })
+}
+
+priv fn observed_queue(app: Desktop, message: str) -> bool {
+    app.thread is .Some(thread) && thread.timeline.runs.any({ row =>
+        row.status == .Queued && row.user_message_id == message
+    }) && app.operations.rows.any({ item => item.row.text == "Guide the work" })
+}
+
+priv fn delivery_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: EditorCase, guest: str, port: u16)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let steer = mode is .SteerSave | .SteerMode
+    let permission = mode is .SteerMode | .AutoMode
+    let observer = join_live(mut desk, guest, port, "reader")?
+    defer release_live(move observer)
+    view_live(mut observer, "early")
+    if steer { assert wait_live(mut observer, |a| running_id(a).is_some()) }
+    let reply = send_before_switch(mut desk, mut scene, steer, permission)?
+    assert wait_live(mut desk, |a| thread_ready(a, "later"))
+    check_action_page(mut scene, mut desk.app, "later")
+    type_message(mut scene, mut desk.app, "Keep this here")
+    let env = desk.app.access_data.local.environment_id.clone()
+    if !steer {
+        let started = live_call(mut observer, .Command(.{ command_id: "start-overlap", body: .SendMessage {
+            thread_id: "early", message_id: "overlap", text: "Start another turn", delivery: .Automatic,
+        } }))?
+        assert started is .Command(_)
+        assert wait_live(mut observer, |a| running_id(a).is_some())
+    }
+    let .Some(run) = running_id(observer.app) else { fail .InvalidReply }
+    deliver_action(mut desk, Batch { ready: true, secure: true, results: [move reply] })
+    let (id, chosen) = for job in desk.app.outgoing {
+        if job.intent is .Dispatch(cmd) && cmd.body is .SendMessage {
+            thread_id: "early", text: "Guide the work", message_id, delivery
+        } { break (message_id.clone(), (steer && delivery is .Steer) || (!steer && delivery is .Automatic)) }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    assert wait_live(mut desk, |a| a.pending.is_empty())
+    assert wait_live(mut observer, |a| observed_queue(a, id) || observed_steer(a, run, id))
+    let joined = observed_steer(observer.app, run, id)
+    let queued = observed_queue(observer.app, id)
+    if permission {
+        assert wait_live(mut observer, |a| a.page.catalogs[0].threads.any({ row =>
+            row.record.thread_id == "early" && row.record.permission_mode == .Unrestricted
+        }))
+    }
+    check_action_page(mut scene, mut desk.app, "later")
+    assert desk.app.editor.text() == "Keep this here" && desk.app.editor.face.action == .Send
+    assert desk.app.editor.face.mode == .AskFirst && !received_text(desk.app, "Guide the work")
+    send_live(mut desk, .{ environment_id: env, body: .EmergencyStop { thread_id: "early", run_id: .None } })
+    assert joined == steer && queued != steer
+    assert chosen
+    send_after_switch(mut desk, mut scene)
+}
+
+priv fn send_after_switch(mut desk: LiveDesk, mut scene: ui.Scene<Message>) needs { ActionHost } {
+    paint(mut scene, mut desk.app)
+    assert scene.focused() == editor_id(desk.app)
+    press_enter(mut scene, mut desk.app)
+    assert wait_live(mut desk, |a| thread_ready(a, "later") && running_id(a).is_some() &&
+        received_text(a, "Keep this here"))
+    assert received_count(desk.app, "Keep this here") == 1 && !received_text(desk.app, "Guide the work")
+    let env = desk.app.access_data.local.environment_id.clone()
+    send_live(mut desk, .{ environment_id: env, body: .EmergencyStop { thread_id: "later", run_id: .None } })
+}
+
+@timeout(secs: 100)
+test "Steer stays in the same run when a click changes threads before the save" {
+    provide { ActionFixture } { run_editor_action(.SteerSave)? }
+}
+
+@timeout(secs: 100)
+test "Steer joins the run after a thread switch before the permission reply" {
+    provide { ActionFixture } { run_editor_action(.SteerMode)? }
+}
+
+@timeout(secs: 100)
+test "Send still queues behind a new turn when navigation precedes the save" {
+    provide { ActionFixture } { run_editor_action(.AutoSave)? }
+}
+
+@timeout(secs: 100)
+test "Send still queues behind a new turn when navigation precedes the permission reply" {
+    provide { ActionFixture } { run_editor_action(.AutoMode)? }
+}

@@ -1,0 +1,139 @@
+namespace raktar_app
+
+priv fn activity_record(id: str, project: str, status: str, person: i64, finished: i64,
+    changed: i64, visited: i64) -> str {
+    let record = TEST_THREAD.replace(r#""thread_id":"t""#, "\"thread_id\":\"$id\"")
+    record = record.replace(r#""project_id":"p""#, "\"project_id\":\"$project\"")
+    record = record.replace(r#""status":"idle""#, "\"status\":\"$status\"")
+    record = record.replace(r#""updated_at":1"#, "\"updated_at\":$changed,\"last_visit_at\":$visited")
+    let facts = "\"latest_person_message_at\":$person,\"presented_run_finished_at\":$finished"
+    "{\"thread\":$record,\"latest_activity_at\":$finished,$facts}"
+}
+
+priv fn activity_change(record: str, cursor: u64) -> str {
+    "{\"cursor\":$cursor,\"change\":{\"type\":\"thread-changed\",\"location\":\"active\",\"record\":$record}}"
+}
+
+priv fn activity_snapshot(records: str, cursor: u64) -> str {
+    let second = TEST_PROJECT.replace(r#""project_id":"p""#, r#""project_id":"q""#).replace("Harbor", "Dock")
+    let projects = "[$TEST_PROJECT,$second]"
+    "{\"cursor\":$cursor,\"projects\":$projects,\"threads\":[$records],\"retired_threads\":[]}"
+}
+
+priv fn check_background(app: Desktop) {
+    let rows = raktar_view.thread_rows(app.page.catalogs, .None, [], app.now)
+    assert app.thread.is_none() && rows.len() == 3
+    assert rows[0].key.thread_id == "covered" && rows[0].order_time == 1 && rows[0].label.is_empty()
+    assert rows[1].key.thread_id == "failed" && rows[1].label == "Failed"
+    assert rows[2].key.thread_id == "t" && rows[2].label == "Done"
+}
+
+test "a replacement catalog marks completed and failed background threads until the finish is covered" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-results")?
+        defer home.close_quiet()
+        let desk = wire_catalog(.{ directory: home.path().clone() })?
+        let done = activity_record("t", "p", "completed", 10, 40, 55, 15)
+        let failed = activity_record("failed", "p", "failed", 20, 45, 51, 41)
+        let covered = activity_record("covered", "q", "completed", 30, 52, 97, 52)
+        let now = desk_time(desk)
+        desk.peer.catalog_frame(activity_snapshot("$done,$failed,$covered", 4), now, true)?
+        traffic_turn(mut desk)?
+        check_background(desk.app)
+    }
+}
+
+test "a resumed catalog restores background unread labels without opening thread pages" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-resumed-results")?
+        defer home.close_quiet()
+        let desk = wire_catalog(.{ directory: home.path().clone() })?
+        drop_and_resume(mut desk, 3, false)?
+        let now = desk_time(desk)
+        desk.peer.replay_catalog(activity_change(activity_record("t", "p", "completed", 10, 40, 55, 15), 4), now)?
+        desk.peer.replay_catalog(activity_change(activity_record("failed", "p", "failed", 20, 45, 51, 41), 5), now)?
+        desk.peer.replay_catalog(activity_change(activity_record("covered", "p", "completed", 30, 52, 97, 52), 6), now)?
+        desk.peer.finish_replay(6, now)?
+        turn(mut desk)
+        check_background(desk.app)
+        desk.peer.catalog_frame(activity_change(activity_record("t", "p", "completed", 10, 40, 55, 40), 7), now)?
+        turn(mut desk)
+        let rows = raktar_view.thread_rows(desk.app.page.catalogs, .None, [], desk.app.now)
+        assert rows[2].label.is_empty()
+    }
+}
+
+priv fn ranking_records(mut desk: TestDesk, replay: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError } {
+    let a = activity_record("a", "p", "completed", 20, 25, 60, 25)
+    let b = activity_record("b", "p", "completed", 10, 40, 80, 40)
+    let c = activity_record("c", "q", "completed", 15, 55, 90, 55)
+    let t = activity_record("t", "p", "completed", 2, 5, 9, 5)
+    let first = desk_time(desk)
+    if replay {
+        desk.peer.catalog_frame(activity_snapshot(t, 4), first, true)?
+        traffic_turn(mut desk)?
+        drop_and_resume(mut desk, 4, false)?
+        let now = desk_time(desk)
+        desk.peer.replay_catalog(activity_change(a, 5), now)?
+        desk.peer.replay_catalog(activity_change(b, 6), now)?
+        desk.peer.replay_catalog(activity_change(c, 7), now)?
+        desk.peer.finish_replay(7, now)?
+    } else {
+        desk.peer.catalog_frame(activity_snapshot("$a,$b,$c,$t", 7), first, true)?
+    }
+    turn(mut desk)
+    let rows = raktar_view.thread_rows(desk.app.page.catalogs, .None, [], desk.app.now)
+    assert rows[0].key.thread_id == "a" && rows[1].key.thread_id == "b"
+    assert desk.app.page.catalogs[0].threads.any({ row => row.record.thread_id == "c" &&
+        raktar_view.latest_activity(row) == 55 })
+}
+
+test "deleting the selected thread chooses the last person message even after a later run ends" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for replay in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-next-thread")?
+            defer home.close_quiet()
+            let desk = wire_catalog(.{ directory: home.path().clone() })?
+            ranking_records(mut desk, replay)?
+            let key = thread_key("east")
+            dispatch(mut desk.app, .Navigate { route: key.route(), change: .Push })
+            let intent = sidebar_source(desk.app).deleted(key, "p")
+            assert intent is .Some(.Navigate { route: .Thread { thread_id: "a", .. }, change: .Replace })
+        }
+    }
+}
+
+test "Home uses the last person message while the sidebar still shows run activity" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for replay in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-home-order")?
+            defer home.close_quiet()
+            let desk = wire_catalog(.{ directory: home.path().clone() })?
+            ranking_records(mut desk, replay)?
+            let route = raktar_view.home_view(desk.app.page.catalogs, 1000)
+            assert route is .OpenDraft(project) && project.project_id == "p" && project.environment_id == "east"
+        }
+    }
+}
+
+test "a focused visit after a rename uses the changed record even when the run was seen" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-rename-visit")?
+        defer home.close_quiet()
+        let desk = wire_thread(.{ directory: home.path().clone() }, "")?
+        let now = desk_time(desk)
+        let changed = activity_record("t", "p", "completed", 10, 40, 75, 40).replace("Repair gate", "Review gate")
+        desk.peer.catalog_frame(activity_change(changed, 12), now)?
+        traffic_turn(mut desk)?
+        desk.app.active = false
+        visit(mut desk.app)
+        assert desk.app.outgoing.is_empty()
+        desk.app.active = true
+        visit(mut desk.app)
+        visit(mut desk.app)
+        assert desk.app.outgoing.len() == 1
+        assert desk.app.outgoing[0].intent is .Dispatch(cmd) &&
+            cmd.body is .RecordThreadVisit { thread_id: "t", visited_at: 75 }
+    }
+}

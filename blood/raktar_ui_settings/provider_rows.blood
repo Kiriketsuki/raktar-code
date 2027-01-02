@@ -52,10 +52,14 @@ priv fn provider_rows(s: Settings, mut rows: Vec<Row>, server: Server) {
             rows.push(button("reset-file", "Reset settings file", .Reset, can_reset(server)))
         }
     }
-    if !edit { rows.push(note("read-only", "This connection cannot change the local agent.", .Warning)) }
+    if !controls.edit { rows.push(note("read-only", "This connection cannot change the local agent.", .Warning)) }
     record_rows(mut rows, server.agent)
     let count = controls.affected_runs
-    if count > 0 {
+    if server.run_count == .Checking {
+        rows.push(note("runs", "Checking active runs. Wait before you change the local agent.", .Warning))
+    } else if server.run_count == .Failed {
+        rows.push(note("runs", "Could not check active runs. Changes to the local agent are unavailable.", .Warning))
+    } else if count > 0 {
         let runs = if count == 1 { "1 run" } else { "$count runs" }
         rows.push(note("runs", "Changes here end $runs. A display name change does not end a run.", .Warning))
     }

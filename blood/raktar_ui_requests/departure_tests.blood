@@ -1,0 +1,89 @@
+namespace raktar_ui_requests
+
+priv fn other_environment() -> RequestSource fails { std.json.Bad } {
+    let src = source()?
+    src.machine.environment_id = "remote"
+    src.machine.local = false
+    src.timeline.key.environment_id = "remote"
+    src
+}
+
+priv fn remote_decline(mut state: Requests, src: RequestSource) -> u64 {
+    let .Some(.Answer { ticket, command }) = state.send(src) else {
+        assert false
+        return 0
+    }
+    assert command.environment_id == "remote"
+    assert command.body is .AnswerRequest { thread_id: "t", request_id: "one", decision: .Decline }
+    ticket
+}
+
+priv fn remote_sent(effect: Option<RequestEffect>, src: RequestSource) {
+    assert effect is .Some(.Send { thread: key, text }) && key == src.timeline.key && text == src.draft
+}
+
+test "leaving without a new page cancels only the message and keeps the live answer" {
+    let src = two_cards()?
+    let state = Requests.new()
+    paint_cards(mut state, src)
+    let first = answer_id(state.send(src), "one")
+    assert state.declining(first)
+    state.leave(src.timeline.key)
+    assert !state.declining(first)
+    state.refresh(src)
+    assert state.rows[0].actions == .Disabled
+    assert state.reply(src, first, .None).is_none()
+    assert state.rows[0].state == .Cancelled && state.rows[1].actions == .Enabled
+    assert src.draft == "Change direction" && state.flights.is_empty()
+}
+
+test "forgetting an unselected environment removes its pending decline and allows another send" {
+    let remote = other_environment()?
+    let local = source()?
+    let state = Requests.new()
+    paint_cards(mut state, remote)
+    let old = remote_decline(mut state, remote)
+    paint_cards(mut state, local)
+    state.remove_environment("remote")
+    assert !state.declining(old) && state.flights.is_empty()
+    let current = answer_id(state.send(local), "one")
+    assert current != old && state.reply(local, old, .None).is_none()
+    assert state.declining(current)
+    sent(state.reply(local, current, .None))
+}
+
+test "forgetting a visible environment keeps other answers and their ticket order" {
+    let local = source()?
+    let remote = other_environment()?
+    let state = Requests.new()
+    paint_cards(mut state, local)
+    let local_ticket = answer_id(state.send(local), "one")
+    state.leave(local.timeline.key)
+    paint_cards(mut state, remote)
+    let remote_ticket = remote_decline(mut state, remote)
+    state.remove_environment("remote")
+    assert state.rows.is_empty() && state.waiting().is_none() && !state.declining(remote_ticket)
+    assert state.reply(local, local_ticket, .None).is_none()
+    assert state.rows[0].state == .Cancelled
+    paint_cards(mut state, remote)
+    let again = remote_decline(mut state, remote)
+    assert again > remote_ticket
+    assert state.reply(remote, remote_ticket, .None).is_none()
+    remote_sent(state.reply(remote, again, .None), remote)
+}
+
+test "removal discards old receipts without disturbing a decline for the same request on another server" {
+    let local = source()?
+    let remote = other_environment()?
+    let state = Requests.new()
+    paint_cards(mut state, remote)
+    let old = remote_decline(mut state, remote)
+    remote_sent(state.reply(remote, old, .None), remote)
+    paint_cards(mut state, local)
+    let current = answer_id(state.send(local), "one")
+    state.remove_environment("remote")
+    assert state.declining(current) && state.accepted.is_empty()
+    sent(state.reply(local, current, .None))
+    paint_cards(mut state, remote)
+    assert state.rows[0].actions == .Enabled
+}

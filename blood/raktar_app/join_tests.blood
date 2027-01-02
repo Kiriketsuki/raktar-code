@@ -1,0 +1,79 @@
+namespace raktar_app
+
+// The peer never receives a card, so a test must not need the operating system keyring.
+priv layer TestStorage: raktar_device.WorkerStorage {
+    fn probe(_directory: str) {}
+
+    fn protect(_directory: str, _purpose: raktar_device.ProtectedRecord, _plain: [u8])
+        -> std.bytes.Bytes fails { raktar_device.DeviceError } { fail .ProtectionFailed }
+
+    fn unprotect(_directory: str, _purpose: raktar_device.ProtectedRecord, _sealed: [u8])
+        -> std.bytes.Bytes fails { raktar_device.DeviceError } { fail .ProtectionFailed }
+}
+
+priv fn enrollment_work(port: u16, card: bool) -> Work {
+    let origin = "http://127.0.0.1:$port"
+    let intent: raktar_view.ViewIntent = if card { .ReadEnvironmentCard(origin.clone()) }
+    else { .Environment { environment_id: "away", action: .Join {
+        origin: origin.clone(), code: "abcd-2345-wxyz", kind: .AddEnvironment,
+    } } }
+    Work {
+        key: .{ environment: 0, generation: 0, request: 1 }, environment: "away", command_id: "id", intent,
+    }
+}
+
+priv fn stalled_enrollment(mut pool: Clients, card: bool)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll)?
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let work = enrollment_work(std.sys.Net.local_port(listener)?, card)
+    let pulse = Pulse { thread: .None, access: "", jobs: [work] }
+    let batch = Batch {}
+    process_pulse(mut pool, pulse, mut batch)
+    assert batch.results.is_empty() && pool.joins.len() == 1
+    assert std.sys.Poll.wait(mut poll, mut events, .Some(TEST_TIMEOUT_NS))? > 0
+    let socket = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move socket)
+    pulse.thread = .Some(thread_key())
+    pulse.jobs = [Work {
+        key: .{ environment: 0, generation: 0, request: 2 }, environment: "", command_id: "",
+        intent: .Persist(.SidebarOpen(false)),
+    }]
+    process_pulse(mut pool, pulse, mut batch)
+    assert batch.results.len() == 1 && batch.results[0].key.request == 2 && batch.results[0].result is .Done
+    assert !pool.store.load_sidebar().is_open()
+    pulse.jobs = []
+    let until = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while pool.peers[0].link.thread != "t" && std.sys.Clock.now() < until {
+        process_pulse(mut pool, pulse, mut batch)
+        let _ = pool.peers[0].client.access().with_mutex({ mut driver => driver.supervisor.state })
+    }
+    assert pool.peers[0].link.thread == "t" && pool.joins.len() == 1
+    assert batch.results.len() == 1
+}
+
+test "a stalled card and join each leave the other peer and device live" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("desktop-slow-join")?
+        defer home.close_quiet()
+        for card in [true, false] {
+            let store = raktar_device.DeviceStore { directory: home.path().clone() }
+            let pool = Clients { store, peers: Vec.new(), remotes: true, secure: true }
+            defer close_pool(move pool)
+            let first = Batch {}
+            assert start_pool(mut pool, mut first)
+            pool.peers[0].link.id = "local"
+            stalled_enrollment(mut pool, card)?
+            let batch = Batch {}
+            let waiting = std.mem.take(mut pool.joins)
+            waiting.drain_with({ move worker => pool.arrivals.push(worker.join()) })
+            collect_joins(mut pool, mut batch)
+            assert batch.results.len() == 1 && batch.results[0].key.request == 1
+            assert batch.results[0].result is .AccessError(_) && pool.joins.is_empty()
+        }
+    }
+}

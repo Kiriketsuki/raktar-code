@@ -1,0 +1,128 @@
+namespace raktar_app
+
+priv fn quick_return(mut desk: LiveDesk, mut scene: ui.Scene<Message>) needs { ActionHost } {
+    open_action(mut scene, mut desk, "early")
+    live_step(mut desk)
+    let before = desk.pool.peers[0].link.previous.clone()
+    let cursor = desk.app.cursor
+    let socket = action_socket(mut desk)
+    choose_row(mut scene, mut desk.app, "later")
+    choose_row(mut scene, mut desk.app, "early")
+    assert desk.pool.peers[0].link.thread == "early"
+    let deadline = std.sys.Clock.now() + REFRESH_NS
+    while std.sys.Clock.now() < deadline && !thread_ready(desk.app, "early") { live_step(mut desk) }
+    assert desk.pool.peers[0].link.previous == before
+    assert action_socket(mut desk) == socket
+    check_action_page(mut scene, mut desk.app, "early")
+    assert desk.app.cursor == cursor && desk.app.thread is .Some(view) && view.title == "early"
+}
+
+priv fn visit_request(app: Desktop, at: i64) -> Option<Job> {
+    for job in app.outgoing {
+        if job.intent is .Dispatch(cmd) &&
+            cmd.body is .RecordThreadVisit { thread_id: "early", visited_at } && visited_at == at {
+            return .Some(job.clone())
+        }
+    }
+    .None
+}
+
+priv fn wait_refusal(mut desk: LiveDesk, key: raktar_shell.EventKey) needs { ActionHost } {
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while std.sys.Clock.now() < deadline {
+        let batch = action_pulse(mut desk)
+        let refused = false
+        for item in batch.results {
+            if item.key == key {
+                assert item.result is .Failed(_)
+                refused = true
+            } else { assert answer_error(item.result).is_none() }
+        }
+        deliver_action(mut desk, move batch)
+        if refused {
+            assert !desk.app.pending.any({ job => job.key == key }) && desk.app.last_visit.is_none()
+            return
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS })
+    }
+    assert false
+}
+
+// Commit a different command under the outgoing identifier so the server refuses the visit.
+priv fn refuse_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, at: i64)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    clock_tick(mut scene, mut desk.app)
+    let .Some(job) = visit_request(desk.app, at) else { fail .InvalidRequest }
+    let held = std.mem.take(mut desk.app.outgoing)
+    let reserved = live_call(mut desk, .Command(.{ command_id: job.command_id.clone(),
+        body: .RenameThread { thread_id: "later", title: "Other conversation" },
+    }))?
+    assert reserved is .Command(_) && desk.app.outgoing.is_empty()
+    desk.app.outgoing = move held
+    wait_refusal(mut desk, job.key)
+}
+
+priv fn wait_retry_delay(mut scene: ui.Scene<Message>, mut desk: LiveDesk, tried: i64, at: i64)
+    needs { ActionHost } {
+    let retry = tried + raktar_view.VISIT_RETRY_MS
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while desk.app.now < retry && std.sys.Clock.now() < deadline {
+        if desk.app.ticks >= desk.app.refresh_at {
+            clock_tick(mut scene, mut desk.app)
+            assert visit_request(desk.app, at).is_none()
+        }
+        live_step(mut desk)
+    }
+    assert desk.app.now >= retry
+}
+
+priv fn visit_action(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: ActionCase)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    open_action(mut scene, mut desk, "early")
+    let at = desk.app.changed_at
+    let tried = desk.app.now
+    let socket = action_socket(mut desk)
+    let .Some(before) = desk.pool.peers[0].link.previous.clone() else { fail .InvalidRequest }
+    assert socket > 0 && at > 0 && before.page.phase == .Live
+    refuse_action(mut desk, mut scene, at)?
+    if mode == .ReopenVisit {
+        open_action(mut scene, mut desk, "later")
+        open_action(mut scene, mut desk, "early")
+        assert action_socket(mut desk) == socket
+    } else {
+        let replace = mode == .ReplaceVisit
+        if replace { cycle_action(mut desk, .Some(.Thread("early")))? }
+        else { cycle_action(mut desk, .None)? }
+        check_cycle(mut desk, socket, before.page, true, replace)
+        wait_retry_delay(mut scene, mut desk, tried, at)
+    }
+    assert wait_live(mut desk, |a| a.ticks >= a.refresh_at)
+    check_action_page(mut scene, mut desk.app, "early")
+    clock_tick(mut scene, mut desk.app)
+    if mode == .ReplaceVisit {
+        assert visit_request(desk.app, at).is_none() && desk.app.last_visit.is_none()
+        return
+    }
+    assert visit_request(desk.app, at).is_some()
+    assert wait_live(mut desk, |a| a.pending.is_empty() && a.last_visit == .Some(at))
+}
+
+@timeout(secs: 100)
+test "clicking an idle thread again before the worker sees the intervening click restores its full conversation" {
+    provide { ActionFixture } { run_action(.QuickReturn)? }
+}
+
+@timeout(secs: 100)
+test "a refused visit retries when the same thread cursor resumes on a new socket" {
+    provide { ActionFixture } { run_action(.ResumeVisit)? }
+}
+
+@timeout(secs: 100)
+test "a fresh thread snapshot on the same socket keeps the refused visit paused" {
+    provide { ActionFixture } { run_action(.ReplaceVisit)? }
+}
+
+@timeout(secs: 100)
+test "a deliberate reopen can record a refused visit on the same socket" {
+    provide { ActionFixture } { run_action(.ReopenVisit)? }
+}

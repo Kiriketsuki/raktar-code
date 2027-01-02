@@ -5,19 +5,47 @@ priv const HEADER_HEIGHT: f32 = 48.0
 priv const MIN_TAB: f32 = 124.0
 priv const BUTTON: f32 = raktar_ui_base.CONTROL_HEIGHT
 
-priv fn keys<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, overlay: bool, send: fn(FileEvent) -> Msg) {
-    let .Some(src) = files.source else { return }
+priv struct PanelKeys {
+    toggle: Vec<raktar_ui_base.Shortcut> = [],
+    close: Vec<raktar_ui_base.Shortcut> = [],
+    dismiss: bool = false,
+}
+
+priv fn chords(primary: str, others: Vec<str>, platform: raktar_view.Platform) -> Vec<raktar_ui_base.Shortcut> {
+    let result: Vec<raktar_ui_base.Shortcut> = []
+    if raktar_ui_base.native_shortcut(primary, platform) is .Some(chord) { result.push(chord) }
+    for text in others {
+        let .Some(chord) = raktar_ui_base.native_shortcut(text, platform) else { continue }
+        if !result.contains(chord) { result.push(chord) }
+    }
+    result
+}
+
+priv fn active_keys(files: WorkPanel, overlay: bool) -> PanelKeys {
+    let enabled = PanelKeys {}
+    let .Some(src) = files.source else { return enabled }
     let input = src.shortcuts
-    if !ready(files) || blocked(input) || input.repeat || input.composing { return }
-    if raktar_ui_base.native_shortcut(src.bindings.toggle, input.platform) is .Some(chord) {
-        v.key(chord.key, chord.mods, send(make_event(files, .Toggle)))
+    if !ready(files) || blocked(input) || input.repeat || input.composing { return enabled }
+    enabled.toggle = chords(src.bindings.toggle, src.bindings.other_toggles, input.platform)
+    if !visible(files) { return enabled }
+    enabled.dismiss = overlay
+    if !input.terminal && files.threads[files.index].state.active_tab.is_some() {
+        enabled.close = chords(src.bindings.close, src.bindings.other_closes, input.platform)
     }
-    if !visible(files) { return }
-    if overlay { v.key(.Escape, ui.Mods {}, send(make_event(files, .Dismiss))) }
-    if input.terminal || files.threads[files.index].state.active_tab is .None { return }
-    if raktar_ui_base.native_shortcut(src.bindings.close, input.platform) is .Some(chord) {
-        v.key(chord.key, chord.mods, send(make_event(files, .CloseActive)))
-    }
+    enabled
+}
+
+pub fn WorkPanel.has_shortcut(files: WorkPanel, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let enabled = active_keys(files, false)
+    let chord = raktar_ui_base.Shortcut { key, mods }
+    enabled.toggle.contains(chord) || enabled.close.contains(chord)
+}
+
+priv fn keys<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, overlay: bool, send: fn(FileEvent) -> Msg) {
+    let enabled = active_keys(files, overlay)
+    for chord in enabled.toggle { v.key(chord.key, chord.mods, send(make_event(files, .Toggle))) }
+    if enabled.dismiss { v.key(.Escape, ui.Mods {}, send(make_event(files, .Dismiss))) }
+    for chord in enabled.close { v.key(chord.key, chord.mods, send(make_event(files, .CloseActive))) }
 }
 
 priv fn toggle_hint(files: WorkPanel) -> str {
@@ -76,9 +104,11 @@ priv fn conversation<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, i
     }
 }
 
-priv fn outside<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, width: f32,
-    top: f32, send: fn(FileEvent) -> Msg) {
-    v.col("outside", ui.Box { pad: ui.Insets { right: width, top }, h: .Fill }) { mut v =>
+// The parent can cover the sidebar and title bar with the same dismissal event as the chat.
+pub fn panel_shade<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, files: WorkPanel, bounds: ui.Box,
+    send: fn(FileEvent) -> Msg) {
+    if !visible(files) { return }
+    v.col(key, bounds) { mut v =>
         let style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, SHADE)) })
         v.rect("shade", ui.Box { style, h: .Fill })
         v.on_click(send(make_event(files, .Dismiss)))
@@ -90,9 +120,9 @@ priv fn outside<Msg: std.Storable>(mut v: ui.View<Msg>, files: WorkPanel, width:
     }
 }
 
-priv fn desktop_layout(files: WorkPanel, frame: PanelFrame, window: f32) -> (f32, bool, f32) {
+priv fn desktop_layout(files: WorkPanel, frame: PanelFrame, window: f32, room: f32) -> (f32, bool, f32) {
     if !visible(files) { return (0.0, false, frame.top_bar) }
-    let available = ui.nonneg_f32(window - frame.sidebar)
+    let available = ui.nonneg_f32(room - frame.sidebar)
     match raktar_view.panel_layout(window.to_u64(), available.to_u64()) {
         .Beside(width) => (width.to_f32(), false, frame.top_bar),
         .Overlay(width) => {
@@ -106,13 +136,17 @@ pub fn work_panel<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, files: WorkP
     p: raktar_ui_base.Palette, send: fn(FileEvent) -> Msg,
     header: |mut ui.View<Msg>| -> (), chat: |mut ui.View<Msg>| -> ()) {
     let window = v.width()
-    let (width, overlay, top) = desktop_layout(files, frame, window)
-    let left = ui.nonneg_f32(window - width)
+    let room = ui.nonneg_f32(window - frame.parent_inset)
+    let (width, overlay, top) = desktop_layout(files, frame, window, room)
+    let left = ui.nonneg_f32(room - width)
     let inset = ui.Insets { left: frame.sidebar, top: frame.top_bar, right: if overlay { 0.0 } else { width } }
     v.stack(key, ui.Box.fill()) { mut v =>
         keys(mut v, files, overlay, send)
         conversation(mut v, files, inset, overlay, p, send, header, chat)
-        if overlay { outside(mut v, files, width, top, send) }
+        if overlay {
+            let bounds = ui.Box { pad: ui.Insets { right: width, top }, h: .Fill }
+            panel_shade(mut v, "outside", files, bounds, send)
+        }
         if width > 0.0 {
             let advance = v.measure_text("M", raktar_ui_base.font(.Code))
             v.spacer("advance", .Fixed(advance), .Fixed(1.0))

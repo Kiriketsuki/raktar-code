@@ -69,3 +69,60 @@ test "the retirement limit spans projects and a recent rename cannot displace a 
     let earlier = show_threads(view, caller(), ThreadFilter { every_project: true, retired: .Some(true) })?
     assert earlier.value.total == 27
 }
+
+test "a rename and an agent message cannot replace the last person message or presented finish" {
+    let view = sample()
+    let first = run_row(1)
+    first.completed_at = .Some(40)
+    let held = run_row(2)
+    held.requested_at = 45
+    held.started_at = .None
+    held.completed_at = .None
+    held.on_hold = true
+    held.status = .Queued
+    view.runs = [move held, move first]
+    let other = topic("other")
+    view.threads.push(move other)
+    let agent = message(3, 1)
+    agent.body.maker = .Agent
+    agent.body.created_at = .Some(72)
+    let person = message(1, 1)
+    person.body.created_at = .Some(10)
+    let reply = message(2, 1)
+    reply.body.role = .Some(.Assistant)
+    reply.body.created_at = .Some(99)
+    view.items = [move agent, move reply, move person]
+    let rows = read_catalog(view).threads
+    assert rows[0].thread.thread_id == "other" && rows[0].latest_activity_at == 100
+    assert rows[0].latest_person_message_at.is_none() && rows[0].presented_run_finished_at.is_none()
+    assert rows[1].latest_person_message_at == .Some(10)
+    assert rows[1].presented_run_finished_at == .Some(40)
+    assert rows[1].latest_activity_at == 72
+}
+
+test "an unheld queued turn hides the previous result and only a person contributes message time" {
+    let view = sample()
+    let waiting = run_row(2)
+    waiting.status = .Queued
+    waiting.started_at = .None
+    waiting.completed_at = .None
+    waiting.requested_at = 15
+    waiting.queued_message = .Some(.{ message_id: "m2", text: "Try again", created_at: 15 })
+    view.runs = [run_row(1), move waiting]
+    let row = read_catalog(view).threads[0]
+    assert row.presented_run_finished_at.is_none() && row.latest_person_message_at == .Some(15)
+    view.runs[1].queued_message = .Some(.{ message_id: "m2", text: "Try again", created_at: 15, maker: .Agent })
+    assert read_catalog(view).threads[0].latest_person_message_at.is_none()
+}
+
+test "a cancelled queue entry cannot displace the result of a run which outlived it" {
+    let view = sample()
+    let cancelled = run_row(2)
+    cancelled.started_at = .None
+    cancelled.status = .Cancelled
+    cancelled.completed_at = .Some(20)
+    let first = run_row(1)
+    first.completed_at = .Some(45)
+    view.runs = [move cancelled, move first]
+    assert read_catalog(view).threads[0].presented_run_finished_at == .Some(45)
+}

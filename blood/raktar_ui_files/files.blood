@@ -4,6 +4,19 @@ namespace raktar_ui_files
 pub struct FileBindings {
     pub toggle: str = "Primary+Alt+B",
     pub close: str = "Primary+W",
+    pub other_toggles: Vec<str> = [],
+    pub other_closes: Vec<str> = [],
+}
+
+// The latest binding supplies the hint. Earlier keys still work.
+pub fn FileBindings.add_toggle(mut bindings: FileBindings, chord: str) {
+    if !bindings.toggle.is_empty() { bindings.other_toggles.push(bindings.toggle.clone()) }
+    bindings.toggle = chord.clone()
+}
+
+pub fn FileBindings.add_close(mut bindings: FileBindings, chord: str) {
+    if !bindings.close.is_empty() { bindings.other_closes.push(bindings.close.clone()) }
+    bindings.close = chord.clone()
 }
 
 @derive(Eq)
@@ -18,6 +31,8 @@ pub struct FileSource {
 
 @derive(Copy)
 pub struct PanelFrame {
+    // The parent can already place the whole view beside an inline sidebar.
+    pub parent_inset: f32 = 0.0,
     pub sidebar: f32 = 0.0,
     pub top_bar: f32 = 48.0,
 }
@@ -172,6 +187,18 @@ priv fn revoke(mut files: WorkPanel, machine: raktar_view.Environment) {
         book.record_path = ""
         for place in mut book.places { place = Place { target: place.target, center: true } }
     }
+}
+
+// The next session may reuse tab locations, but it must read the contents with its own permissions.
+pub fn WorkPanel.remove_environment(mut files: WorkPanel, id: str) {
+    revoke(mut files, raktar_view.Environment { environment_id: id.clone(), display_name: "", connection: .Off })
+    let .Some(src) = files.source else { return }
+    if src.machine.environment_id != id { return }
+    files.source = .None
+    files.focus = PanelInput {}
+    files.anchor = ui.Rect.zero()
+    files.metrics = raktar_ui_base.ScrollMetrics {}
+    replace_body(mut files)
 }
 
 pub fn WorkPanel.refresh(mut files: WorkPanel, src: FileSource) -> Option<raktar_view.ViewIntent> {

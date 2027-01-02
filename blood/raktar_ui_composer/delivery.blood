@@ -11,18 +11,21 @@ priv const CHANGED: str = "The text or the permission mode changed. Check it bef
 @derive(Copy, Eq)
 priv enum Phase { Approvals, Saving, Permission, Sent, Reconnect }
 
-pub enum Reply { Released, Saved, Accepted, Cancelled, Lost, Failed(str) }
+pub enum Reply { Released, Saved, Accepted, Cancelled, CreateInterrupted, Lost, Failed(str) }
 
 priv struct Delivery {
     priv ticket: u64,
     priv pending: raktar_view.PendingText,
     priv command_id: str,
     priv first: Option<raktar_view.Promotion> = .None,
+    priv opened: Option<raktar_view.CatalogThread> = .None,
     priv mode: Mode,
     priv server_mode: Option<Mode> = .None,
+    priv steer_visit: Option<u64> = .None,
     priv permission_id: str = "",
     priv command: Option<raktar_view.ServerCommand> = .None,
     priv phase: Phase,
+    priv confirmed: bool = false,
     priv invalid: Option<str> = .None,
     priv attempts: u64 = 0,
     priv since: i64 = 0,
@@ -31,6 +34,9 @@ priv struct Delivery {
 priv struct CopyNotice {
     priv id: str,
     priv pending: raktar_view.PendingText,
+    priv first: bool = false,
+    priv offered: bool = true,
+    priv confirmed: bool = false,
 }
 
 priv fn valid_id(id: str) -> bool {
@@ -52,6 +58,27 @@ priv fn interrupt_send(mut state: Composer, key: raktar_view.ThreadKey) {
     }
 }
 
+// The page can confirm a new thread before the catalog lists it. A visit ends independently of its send.
+priv fn remember_page(mut item: Delivery, src: ComposerSource) {
+    if item.first.is_some() { return }
+    let key = item.pending.key
+    for catalog in src.catalogs {
+        if catalog.environment.environment_id != key.environment_id { continue }
+        if catalog.opened is .Some(row) && row.record.thread_id == key.thread_id {
+            item.opened = if row.available() { .Some(row.clone()) } else { .None }
+        }
+        if item.opened.is_some() && catalog.threads.any({ row => row.record.thread_id == key.thread_id }) {
+            item.opened = .None
+        }
+        return
+    }
+}
+
+priv fn delivery_row(item: Delivery, src: ComposerSource) -> Option<raktar_view.CatalogThread> {
+    if item.opened.is_some() { return item.opened.clone() }
+    thread_for(src, item.pending.key)
+}
+
 priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
     let pending: Vec<raktar_view.StopState> = []
     for stop in state.stopping {
@@ -64,6 +91,7 @@ priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
     for item in mut state.deliveries {
         if item.phase is .Sent | .Reconnect { continue }
         if item.invalid is .Some(_) { continue }
+        remember_page(mut item, src)
         let machine = machine_for(src, item.pending.key.environment_id)
         if machine.connection != .Connected { item.invalid = .Some("The environment is offline. The message was not sent.") }
         else if !machine.can_operate() { item.invalid = .Some(NO_ACCESS) }
@@ -72,10 +100,15 @@ priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
 }
 
 pub fn Composer.early(state: Composer) -> Option<raktar_view.PendingText> {
+    // The saved draft outlives the HTTP ticket when the environment pauses.
+    if state.route is .Draft(id) {
+        let i = draft_index(state.book, id)?
+        let draft = state.book.drafts[i]
+        let .Promoting { message_id, .. } = draft.phase else { return .None }
+        let key = promoting_key(draft)?
+        return .Some(.{ key, message_id: message_id.clone(), text: draft.text.clone() })
+    }
     for item in state.deliveries {
-        if item.first is .Some(start) && state.route == .Draft(start.draft.draft_id.clone()) {
-            return .Some(item.pending.clone())
-        }
         if item.phase is .Sent | .Reconnect && item.pending.key.route() == state.route {
             return .Some(item.pending.clone())
         }
@@ -115,6 +148,7 @@ priv fn start_message(mut state: Composer, key: raktar_view.ThreadKey, ids: rakt
     state.deliveries.push(Delivery {
         ticket, pending: move pending, command_id: ids.command_id.clone(), mode: state.face.selected,
         phase: .Approvals, permission_id: permission_id.clone(), server_mode: state.face.server_mode,
+        steer_visit: if state.face.action == .Steer { .Some(state.visit) } else { .None },
     })
     [.Approvals { ticket, thread: key.clone(), text }]
 }
@@ -171,6 +205,7 @@ priv fn transmit(mut state: Composer, src: ComposerSource, move item: Delivery,
     item.since = src.now
     item.attempts += 1
     item.phase = .Sent
+    item.opened = .None
     let call = ComposerEffect.Command { ticket, command_id: item.command_id.clone(), intent: move request }
     let effects: Vec<ComposerEffect> = [move call]
     if item.first is .None && item.attempts == 1 {
@@ -191,8 +226,10 @@ priv fn pending_command(state: Composer, src: ComposerSource, item: Delivery,
     let pick = raktar_view.ModelChoice { provider_id: row.record.provider_id.clone(), model_id: row.record.model.clone() }
     let chooser = raktar_view.choose_model(providers_for(src, key.environment_id), .Some(pick), .Started)
     let .Active(model) = chooser else { return .None }
+    // Only the original visit can show that a run ended. A different timeline has no evidence about it.
+    let working = item.steer_visit is .Some(visit) && (visit != state.visit || run_for(src, key).is_some())
     let input = raktar_view.ComposerInput {
-        machine, working: run_for(src, key) is .Some(_), provider_available: model.provider.status != .Disabled,
+        machine, working, provider_available: model.provider.status != .Disabled,
     }
     let message = raktar_view.ThreadMessage {
         key: key.clone(), message_id: item.pending.message_id.clone(), text: item.pending.text.clone(),
@@ -220,7 +257,7 @@ priv fn message_ready(mut state: Composer, src: ComposerSource, move item: Deliv
     if saved_text(state.book, item.pending.key) != item.pending.text {
         return abort_send(mut state, item, CHANGED)
     }
-    let .Some(row) = thread_for(src, item.pending.key) else {
+    let .Some(row) = delivery_row(item, src) else {
         return abort_send(mut state, item, "The thread is unavailable. The message was not sent.")
     }
     let .Some(command) = pending_command(state, src, item, row) else {

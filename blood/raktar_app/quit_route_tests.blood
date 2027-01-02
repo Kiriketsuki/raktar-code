@@ -1,0 +1,106 @@
+namespace raktar_app
+
+priv fn choose_before_quit(mut scene: ui.Scene<Message>, mut app: Desktop, connect: bool, remove: bool)
+    -> Vec<u64> needs { raktar_ui_access.Crypto } {
+    dispatch(mut app, .OpenSettings { page: .Environments })
+    reconcile(mut app)
+    paint(mut scene, mut app)
+    let actions: Vec<raktar_ui_access.Action> = [.Switch("away")]
+    if remove {
+        actions.push(.Routes("away"))
+        actions.push(.RemoveRoute { id: "away", address: "http://127.0.0.1:1" })
+        actions.push(.Submit)
+    }
+    for action in actions {
+        let id = app.access.id(access_root(), action)
+        click_action(mut scene, mut app, id)
+    }
+    let tickets: Vec<u64> = []
+    for job in app.outgoing {
+        if job.owner is .Access(ticket) {
+            if tickets.is_empty() {
+                assert job.intent is .Environment { environment_id: "away", action: .Switch(value) } && value == connect
+            } else {
+                assert job.intent is .Environment { environment_id: "away",
+                    action: .RemoveRoute { address: "http://127.0.0.1:1" } }
+            }
+            tickets.push(ticket)
+        }
+    }
+    if remove { assert tickets.len() == 2 && tickets[0] != tickets[1] }
+    else { assert tickets.len() == 1 }
+    tickets
+}
+
+priv fn check_switch_restart(store: raktar_device.DeviceStore, connect: bool, remove: bool)
+    needs { raktar_shell.ShellHost, ActionHost } fails { raktar_shell.ShellError, raktar_device.DeviceError } {
+    let expected = if remove { 1u64 } else { 2u64 }
+    let entries = store.load_environments()?.entries
+    assert entries.any({ entry => entry.environment_id == "away" && entry.routes.len() == expected &&
+        entry.routes.any({ route => route.route_id == "next" }) })
+    assert entries.any({ entry => entry.environment_id == "away" && entry.enabled == connect })
+    let app = fixture()
+    app.entries_ready = false
+    let bridge = start_bridge(store, true)?
+    let ready = await_home(mut bridge, mut app, |a| a.entries_ready && a.access_data.entries.any({ entry =>
+        entry.machine.environment_id == "away" && entry.routes.len() == expected &&
+        (entry.machine.connection != .Off) == connect
+    }))
+    let saved = flush_device(move bridge, mut app)
+    assert ready && saved && store.load_drafts("away").composer_text("t") == .Some("Kept on exit")
+}
+
+priv fn quit_before_submission(connect: bool, remove: bool)
+    needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, raktar_device.DeviceError, raktar_shell.ShellError } {
+    let home = std.test.TempDir.with_prefix("exit-switch")?
+    defer home.close_quiet()
+    let store = raktar_device.DeviceStore { directory: home.path().clone() }
+    let owner = seed_exit_removal(store)?
+    let current = store.load_environments()?
+    let entry = raktar_client.second_loopback(current.entries[0])?
+    entry.enabled = !connect
+    let _ = current.put_entry(entry)?
+    let bridge = start_bridge(store, true)?
+    let app = fixture()
+    app.entries_ready = false
+    let ready = await_home(mut bridge, mut app, |a| a.entries_ready && a.access_data.entries.any({ row =>
+        row.machine.environment_id == "away" && row.routes.len() == 2
+    }))
+    assert ready && bridge.waiting.is_some()
+    let scene = test_scene(1840.0, 1240.0)
+    defer scene.close()
+    let tickets = choose_before_quit(mut scene, mut app, connect, remove)
+    edit_message(mut app, "Kept on exit", "away")
+    edit_message(mut app, "Keep on exit", "other")
+    // The previous turn still owns the mailbox when Quit begins.
+    assert submit_work(mut bridge, mut app)
+    assert app.outgoing.any({ job => job.intent is .Environment { action: .Switch(_), .. } })
+    assert app.outgoing.any({ job => confirmed_removal(job.intent) }) == remove
+    let flushed = flush_device(move bridge, mut app)
+    check_switch_restart(store, connect, remove)?
+    assert flushed && app.pending.is_empty() && app.outgoing.is_empty() && app.edits.is_empty()
+    for id in tickets {
+        let count = 0u64
+        for task in app.access_tasks {
+            if task is .Reply { ticket, reply: .Done } && ticket == id { count += 1 }
+        }
+        assert count == 1
+    }
+    check_unrelated_exit_data(store, owner)?
+}
+
+@timeout(secs: 120)
+test "Quit before submission keeps Pause and the remaining route after restart" {
+    provide { ActionFixture } { quit_before_submission(false, true)? }
+}
+
+@timeout(secs: 120)
+test "Quit before submission keeps Connect and the remaining route after restart" {
+    provide { ActionFixture } { quit_before_submission(true, true)? }
+}
+
+@timeout(secs: 120)
+test "Quit before submission saves a pending Pause even without a route change" {
+    provide { ActionFixture } { quit_before_submission(false, false)? }
+}

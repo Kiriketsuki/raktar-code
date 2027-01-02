@@ -110,8 +110,13 @@ priv fn put_entry(saved: raktar_device.EnvironmentStore, move entry: raktar_devi
     entry
 }
 
-priv fn save_join(store: raktar_device.DeviceStore, offer: Redemption, payload: str, now: i64)
-    -> raktar_device.EnvironmentEntry
+pub struct SavedJoin {
+    pub entry: raktar_device.EnvironmentEntry
+    pub revision: raktar_device.EnvironmentRevision
+}
+
+priv fn commit_join(store: raktar_device.DeviceStore, offer: Redemption, payload: str, now: i64)
+    -> SavedJoin
     needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
     let grant = decode_token(payload, true, now)?
     let saved = load_store(store)?
@@ -125,7 +130,15 @@ priv fn save_join(store: raktar_device.DeviceStore, offer: Redemption, payload: 
         origin: raktar_device.TokenOrigin { route_class: kind, is_https: offer.address.starts_with("https://") },
     }
     let .Ok(next) = try entry.add_route("route-$id", offer.address, token) else { fail .InvalidRequest }
-    put_entry(saved, move next)?
+    let .Ok(committed) = try saved.put_entry(next) else { fail .Storage }
+    SavedJoin { entry: move next, revision: committed.saved_revision() }
+}
+
+priv fn save_join(store: raktar_device.DeviceStore, offer: Redemption, payload: str, now: i64)
+    -> raktar_device.EnvironmentEntry
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let saved = commit_join(store, offer, payload, now)?
+    move saved.entry
 }
 
 priv struct Binding {

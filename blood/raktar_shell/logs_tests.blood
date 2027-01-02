@@ -275,3 +275,35 @@ test "process exit keeps the requested status with a pending disk writer" {
         }
     }
 }
+
+// Hold the real file worker until the desktop has made its exit decision.
+priv linear struct GatedLog { gate: std.sync.Channel<()>, task: LogTask }
+
+priv fn gated_writer(move input: GatedLog) -> LogTotals needs { std.sys.Fs, std.sys.Clock } {
+    let GatedLog { gate, task } = move input
+    let _ = gate.recv_timeout(5_000_000_000)
+    gate.release()
+    log_entry(move task)
+}
+
+pub fn gated_test_log(home: str, version: str, move gate: std.sync.Channel<()>) -> ShellLog
+    needs { std.sys.Threads, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let input = std.sync.Channel.new<LogRecord>(LOG_QUEUE_SIZE)
+    let replies = std.sync.Channel.new<Receipt>(LOG_QUEUE_SIZE)
+    errdefer replies.release()
+    let writer = log_writer(input)
+    errdefer writer.release()
+    let task = LogTask { home: home.clone(), version: version.clone(), input: move input, replies: replies.sink() }
+    let gated = GatedLog { gate: move gate, task: move task }
+    match std.sys.Thread.spawn(move gated, std.sys.Thread.Options {}, gated_writer) {
+        .Ok(worker) => ShellLog { writer: move writer, replies: move replies, worker: move worker },
+        .Err(std.sys.Thread.SpawnError { arg, error }) => {
+            let GatedLog { gate: blocked, task: unused } = move arg
+            blocked.release()
+            release_task(move unused)
+            fail error
+        },
+    }
+}
+
+pub fn log_test_server() -> Supervisor { begin() }

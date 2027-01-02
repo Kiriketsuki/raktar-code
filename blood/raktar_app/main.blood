@@ -1,0 +1,178 @@
+namespace raktar_app
+
+priv const PRIVATE_HOME: u32 = 0o700
+priv const SEED_BYTES: u64 = 16
+priv const LAUNCH_FAILURE: u8 = 1
+priv const FLUSH_POLL_NS: i64 = 1_000_000
+priv const NETWORK_SLICE: str = "--slice-2"
+
+priv struct ExitPlan {
+    failure: Option<raktar_shell.StartupReason> = .None,
+    restart: bool = false,
+}
+
+pub fn main() -> u8 {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost } {
+        let .Ok(config) = try configuration() else {
+            return report_error("Could not open the state home.")
+        }
+        match try raktar_shell.acquire_desktop(config.home) {
+            .Ok(.None) => 0,
+            .Ok(.Some(primary)) => {
+                if std.os.target() is .Windows {
+                    provide { raktar_device.WindowsWorkerStorage } { return run_primary(config, move primary) }
+                }
+                provide { raktar_device.LinuxWorkerStorage } { run_primary(config, move primary) }
+            },
+            .Err(error) => startup_failure(raktar_shell.startup_error(error, config.home), config.home),
+        }
+    }
+}
+
+priv fn configuration() -> raktar_shell.ServerConfig
+    needs { raktar_shell.ShellHost } fails { raktar_shell.ShellError } {
+    let build: raktar_shell.ServerBuild = if std.sys.Env.var_non_empty("RAKTAR_SERVER_BIN").is_some() {
+        .Development { output: "" }
+    } else { .Packaged }
+    let command = raktar_shell.server_command(build)?
+    let home = std.path.join_in(std.path.host_flavor(), command.working_folder, ".raktar")
+    if (try std.sys.Fs.create_dir_mode(home, PRIVATE_HOME)) is .Err(error) && !(error.kind is .Exists) {
+        fail .InvalidPath
+    }
+    let config = raktar_shell.ServerConfig { home, command }
+    choose_policy(mut config, std.sys.Env.arg(0))
+    config
+}
+
+priv fn choose_policy(mut config: raktar_shell.ServerConfig, option: Option<str>) {
+    config.policy = if option == .Some(NETWORK_SLICE) { .Slice2 } else { .Slice1 }
+}
+
+priv fn restart_arguments(restart: bool) -> Option<Vec<str>> {
+    if restart { .Some([NETWORK_SLICE]) } else { .None }
+}
+
+priv linear struct PrimaryExit {
+    code: u8,
+    arguments: Option<Vec<str>>,
+    pending: Option<raktar_shell.PendingLog>,
+}
+
+// Log writes are best effort. Only a failed launch or lock release prevents the restart.
+priv fn finish_primary(code: u8, restart: bool, move totals: Result<raktar_shell.LogTotals, raktar_shell.PendingLog>)
+    -> PrimaryExit {
+    let pending: Option<raktar_shell.PendingLog> = match move totals {
+        .Ok(_) => .None,
+        .Err(worker) => .Some(move worker),
+    }
+    PrimaryExit { code, arguments: restart_arguments(code == 0 && restart), pending: move pending }
+}
+
+priv fn leave_primary(move action: PrimaryExit) -> u8 needs { raktar_shell.ShellHost } {
+    let PrimaryExit { code, arguments, pending } = move action
+    let status = if arguments is .Some(args) && (try raktar_shell.relaunch(args)).is_err() {
+        report_error("Could not restart the desktop.")
+    } else { code }
+    let .Some(worker) = move pending else { return status }
+    worker.exit(status)
+    status
+}
+
+priv fn report_error(text: str) -> u8 needs { raktar_shell.ShellHost } {
+    let reason = raktar_shell.StartupReason.text(text)
+    startup_failure(reason, "")
+}
+
+priv fn startup_failure(reason: raktar_shell.StartupReason, home: str) -> u8 needs { raktar_shell.ShellHost } {
+    if (try raktar_shell.show_startup_error(reason, home)).is_err() { return LAUNCH_FAILURE }
+    LAUNCH_FAILURE
+}
+
+priv fn run_primary(config: raktar_shell.ServerConfig, move primary: raktar_shell.Primary) -> u8
+    needs { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.WorkerStorage } {
+    let .Ok(log) = try raktar_shell.start_log(config.home, APP_VERSION) else {
+        if (try primary.close()).is_err() { return report_error("Could not release the desktop lock.") }
+        return report_error("Could not start the desktop log.")
+    }
+    let code: u8 = 0
+    let plan = launch(config, mut primary, log.writer)
+    if plan.failure is .Some(reason) {
+        let _ = log.fatal("The desktop could not start.")
+        code = startup_failure(reason, config.home)
+    }
+    let totals = log.close()
+    if (try primary.close()).is_err() { code = LAUNCH_FAILURE }
+    leave_primary(finish_primary(code, plan.restart, move totals))
+}
+
+priv fn launch(config: raktar_shell.ServerConfig, mut primary: raktar_shell.Primary,
+    log: raktar_shell.LogSink) -> ExitPlan
+    needs { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.WorkerStorage } {
+    let .Ok(seed) = try std.sys.Random.bytes(SEED_BYTES) else {
+        return ExitPlan { failure: .Some(raktar_shell.StartupReason.text("Could not create a desktop session.")) }
+    }
+    let app = new_desktop(std.text.to_hex(seed), wall_ms(), config.policy is .Slice2)
+    let store = raktar_device.DeviceStore { directory: config.home.clone() }
+    let bridge = match try start_desktop(store, config, log) {
+        .Ok(background) => move background,
+        .Err(error) => return ExitPlan { failure: .Some(raktar_shell.startup_error(error, config.home)) },
+    }
+    let result = try show(mut primary, mut bridge, mut app)
+    let saved = flush_device(move bridge, mut app)
+    if app.fatal.is_some() { return ExitPlan { failure: app.fatal.clone() } }
+    if result is .Err(error) { return ExitPlan { failure: .Some(raktar_shell.startup_error(error, config.home)) } }
+    if !saved { return ExitPlan { failure: .Some(raktar_shell.StartupReason.text("Could not close the desktop.")) } }
+    ExitPlan { restart: app.restart }
+}
+
+priv fn show(mut primary: raktar_shell.Primary, mut bridge: Bridge, mut app: Desktop)
+    needs { raktar_shell.ShellHost } fails { raktar_shell.ShellError } {
+    if !submit_work(mut bridge, mut app) { fail .Launch }
+    while !app.launched || !app.device_ready {
+        poll_startup(mut bridge, mut app)?
+        if app.closing { return }
+    }
+    let .Ok(window) = try raktar_shell.open_main(app.boot, app.saved, app.chrome.dark, APP_NAME) else { fail .Display }
+    app.chrome = window.chrome
+    let result = try window_loop(mut window, mut primary, mut bridge, mut app)
+    app.placement = window.close()
+    if result is .Err(error) { fail error }
+}
+
+// The startup loop has no window event pump yet.
+priv fn poll_startup(mut bridge: Bridge, mut app: Desktop)
+    needs { std.sys.Clock } fails { raktar_shell.ShellError } {
+    receive_work(mut bridge, mut app)
+    if app.closing { return }
+    if bridge.worker.is_finished() || !submit_work(mut bridge, mut app) { fail .Transport }
+    if bridge.waiting.is_some() && !app.page.input.local_live {
+        std.sys.Clock.sleep(std.time.Duration { ns: (raktar_shell.UI_POLL_MS * NS_PER_MS).to_i64() })
+    }
+}
+
+priv fn final_work(app: Desktop) -> bool {
+    !app.final_sent || !app.outgoing.is_empty() || !app.edits.is_empty() ||
+        app.pending.any({ job => saved_change(job.intent) })
+}
+
+priv fn flush_device(move bridge: Bridge, mut app: Desktop) -> bool needs { std.sys.Clock } {
+    app.closing = true
+    app.draining = true
+    while bridge.waiting.is_some() || final_work(app) {
+        receive_work(mut bridge, mut app)
+        let effects = app.editor.take_cleanup()
+        compose(mut app, move effects)
+        if bridge.worker.is_finished() {
+            app.flushed = false
+            break
+        }
+        // A later change to the same entry must see every earlier accepted choice.
+        app.outgoing = [item.clone() for item in app.outgoing if item.intent is .Persist(_) || saved_change(item.intent)]
+        if final_work(app) && !submit_work(mut bridge, mut app) {
+            app.flushed = false
+            break
+        }
+        if bridge.waiting.is_some() { std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS }) }
+    }
+    close_bridge(move bridge) && app.flushed
+}

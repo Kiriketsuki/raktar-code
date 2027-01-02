@@ -1,0 +1,158 @@
+namespace raktar_app
+
+priv fn confirmed_removal(intent: raktar_view.ViewIntent) -> bool {
+    let .Environment { action, .. } = intent else { return false }
+    action is .Remove | .RemoveRoute { .. }
+}
+
+priv fn saved_change(intent: raktar_view.ViewIntent) -> bool {
+    let .Environment { action, .. } = intent else { return false }
+    confirmed_removal(intent) || action is .Switch(_) | .Pin(_) | .MoveRoute { .. }
+}
+
+priv struct QueuedChange {
+    work: Work,
+    change: raktar_client.Management,
+}
+
+priv fn local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Option<Answer>
+    needs { WorkerHost, raktar_device.WorkerStorage } {
+    match work.intent {
+        .Persist(change) => match try save_change(mut pool, work, change) {
+            .Ok(result) => .Some(move result),
+            .Err(_) => {
+                if change is .DefaultLinkAddress(_) { .Some(.AccessError(.Save)) }
+                else { .Some(.Failed("Could not save the change on this device.")) }
+            },
+        },
+        .ReloadSettings | .ReloadStartup => {
+            batch.device = .Some(read_device(pool.store))
+            if work.intent is .ReloadStartup { return manage(mut pool, work, .Retry) }
+            .Some(.Done)
+        },
+        .ReadEnvironmentCard(_) | .Environment { action: .Join { .. }, .. } => begin_join(mut pool, work),
+        .Environment { action, .. } => manage(mut pool, work, action),
+        _ => .Some(.Failed("This action is not available.")),
+    }
+}
+
+priv fn manage(mut pool: Clients, work: Work, action: raktar_view.EnvironmentIntent) -> Option<Answer>
+    needs { std.sys.Fs } {
+    for i in 0..pool.peers.len() {
+        if targets(pool.peers[i], work.environment) {
+            return manage_peer(mut pool.peers[i], pool.store, work, action)
+        }
+    }
+    .Some(.AccessError(.Offline))
+}
+
+priv fn manage_peer(mut peer: Peer, store: raktar_device.DeviceStore, work: Work,
+    action: raktar_view.EnvironmentIntent) -> Option<Answer> needs { std.sys.Fs } {
+    let ordered = saved_change(work.intent)
+    if !ordered && !peer.queued_changes.is_empty() { return .Some(.AccessError(.Rejected)) }
+    if peer.link.local && action is .Pin(pinned) { return .Some(pin_entry(mut peer, store, pinned)) }
+    let .Some(change) = management(peer.link, action) else { return .Some(.AccessError(.Rejected)) }
+    if ordered {
+        // Resolve the route now. An earlier change can reorder the list before its reply arrives.
+        peer.queued_changes.push(.{ work: work.clone(), change: change.clone() })
+        if peer.change.is_some() || peer.queued_changes.len() > 1 { return .None }
+        return start_change(mut peer)
+    }
+    match try peer.client.manage(change.clone()) {
+        .Ok(()) => peer.change = .Some(work.clone()),
+        .Err(reason) => return .Some(refusal(reason, true)),
+    }
+    .None
+}
+
+priv fn start_change(mut peer: Peer) -> Option<Answer> {
+    let next = peer.queued_changes[0].clone()
+    let result = try peer.client.manage(next.change.clone())
+    if result is .Err(.WindowFull) { return .None }
+    peer.queued_changes = peer.queued_changes.slice(1, peer.queued_changes.len())
+    if result is .Err(reason) { return .Some(refusal(reason, true)) }
+    peer.change = .Some(next.work.clone())
+    .None
+}
+
+priv fn pin_entry(mut peer: Peer, store: raktar_device.DeviceStore, pinned: bool) -> Answer
+    needs { std.sys.Fs } {
+    if (try store.save_local_pin(.{ pinned })).is_err() { return .AccessError(.Save) }
+    peer.link.pinned = pinned
+    .Done
+}
+
+priv fn management(link: Link, action: raktar_view.EnvironmentIntent) -> Option<raktar_client.Management> {
+    match action {
+        .Retry => .Some(.Retry),
+        .Switch(enabled) => .Some(.SetEnabled(enabled)),
+        .Pin(pinned) => .Some(.SetPinned(pinned)),
+        .Remove => .Some(.Forget),
+        .RemoveRoute { address } | .MoveRoute { address, .. } => {
+            if link.local { return .None }
+            let order = [route.route_id.clone() for route in link.routes]
+            for i in 0..link.routes.len() {
+                if link.routes[i].address != address { continue }
+                let .MoveRoute { position, .. } = action else { return .Some(.RemoveRoute(order[i].clone())) }
+                if position >= order.len() { return .None }
+                let old = order[i].clone()
+                order[i] = order[position].clone()
+                order[position] = old
+                return .Some(.Reorder(order))
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn collect_change(mut peer: Peer, store: raktar_device.DeviceStore, mut batch: Batch)
+    needs { WorkerHost, raktar_device.SecureBackend } {
+    if peer.change is .Some(work) {
+        let key = work.key
+        let .Some(result) = peer.client.take_management() else { return }
+        peer.change = .None
+        peer.link.force_snapshot = true
+        let answer: Answer = match result {
+            .Err(reason) => refusal(reason, true),
+            .Ok(.Forgotten) => {
+                retire_calls(peer.link, mut batch)
+                .Done
+            },
+            .Ok(.Saved { name, pinned }) => {
+                peer.link.name = name.clone()
+                peer.link.pinned = pinned
+                .Done
+            },
+            .Ok(.Applied) => if peer.link.local { .Done } else { reload(mut peer.link, store, mut batch) },
+        }
+        batch.results.push(.{ key, result: move answer })
+    }
+    if peer.queued_changes.is_empty() { return }
+    // Removing the last route can also settle a later confirmation for the same entry.
+    if batch.removed.contains(peer.link.id) {
+        for queued in peer.queued_changes {
+            let result: Answer = if confirmed_removal(queued.work.intent) { .Done } else { .AccessError(.Offline) }
+            batch.results.push(.{ key: queued.work.key, result })
+        }
+        peer.queued_changes = []
+        return
+    }
+    let key = peer.queued_changes[0].work.key
+    if start_change(mut peer) is .Some(answer) { batch.results.push(.{ key, result: answer.clone() }) }
+}
+
+priv fn reload(mut link: Link, store: raktar_device.DeviceStore, mut batch: Batch) -> Answer
+    needs { WorkerHost, raktar_device.SecureBackend } {
+    let .Ok(saved) = try store.load_environments() else { return .AccessError(.Save) }
+    if saved.status() is .Issue(_) { return .AccessError(.Save) }
+    for entry in saved.entries {
+        if entry.environment_id == link.id {
+            link.pinned = entry.pinned
+            link.name = entry.display_name.clone()
+            return .Done
+        }
+    }
+    retire_calls(link, mut batch)
+    .Done
+}

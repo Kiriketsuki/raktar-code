@@ -1,0 +1,84 @@
+namespace raktar_app
+
+priv fn wait_for_history(mut app: Desktop) fails { std.json.Bad } {
+    open_thread(mut app)?
+    app.unsent = [waiting_text()]
+    let data = test_page()?
+    data.projection.runs = []
+    data.older_page_token = .Some("before")
+    data.has_older_items = true
+    let snapshot = Snapshot { machine: app.page.catalogs[0].environment.clone(), generation: 6,
+        thread: "t", phase: .Live, page: .Some(data), live: true }
+    observe_thread(mut app, snapshot)
+    reconcile(mut app)
+    assert app.unsent.len() == 1 && app.editor.text().is_empty()
+}
+
+priv fn submit_history(mut app: Desktop) -> raktar_shell.EventKey {
+    if app.thread is .Some(src) && app.timeline.load(src, .Button) is .Some(request) {
+        dispatch(mut app, request)
+    }
+    assert app.outgoing.len() == 1 && app.outgoing[0].intent is .LoadHistory { .. }
+    let key = app.outgoing[0].key
+    app.outgoing = []
+    key
+}
+
+priv fn history_message(id: str, next: Option<str>) -> raktar_client.HistoryPage fails { std.json.Bad } {
+    let row = HELD_ITEM.replace("\"user\",\"text\"", "\"$id\",\"text\"")
+    let cursor = std.json.encode(next)
+    let older = if next.is_some() { "true" } else { "false" }
+    std.json.decode("{\"items\":[$row],\"next_cursor\":$cursor,\"has_older_items\":$older}")?
+}
+
+test "an older user message settles recovery without waiting for the last history page" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        wait_for_history(mut app)?
+        let id = submit_history(mut app)
+        let page = history_message("pending", .Some("more"))?
+        assert complete(mut app, id, .History(page))
+        assert app.unsent.is_empty() && app.editor.text().is_empty()
+        assert app.outgoing.len() == 1 && app.outgoing[0].intent == waiting_text().remove()
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        assert app.timeline.rows.any({ row => row.record.kind is .Message(message) && message.text == "Held message" })
+        assert app.settings.notices().is_empty()
+    }
+}
+
+test "a missing message returns only after the last accepted page and survives a failed read" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        wait_for_history(mut app)?
+        let first = submit_history(mut app)
+        assert complete(mut app, first, .Failed("Try again."))
+        assert app.unsent.len() == 1 && app.editor.text().is_empty()
+        let second = submit_history(mut app)
+        let middle = history_message("another", .Some("last"))?
+        assert complete(mut app, second, .History(middle))
+        assert app.unsent.len() == 1 && app.outgoing.is_empty()
+        let last = submit_history(mut app)
+        let end: raktar_client.HistoryPage = std.json.decode(r#"{"items":[],"next_cursor":null,"has_older_items":false}"#)?
+        assert complete(mut app, last, .History(end))
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        assert app.unsent.is_empty() && app.editor.text() == "Recover this"
+        assert app.outgoing.len() == 1 && app.outgoing[0].intent is .Persist(.SaveThreadText(_))
+        reply_to_write(mut app, .Done)
+        assert app.outgoing[0].intent == waiting_text().remove()
+    }
+}
+
+test "a stale older page cannot decide recovery for a replacement snapshot" {
+    let app = fixture()
+    wait_for_history(mut app)?
+    let id = submit_history(mut app)
+    if app.thread is .Some(src) { app.thread = .Some(.{ generation: 7, ..src.clone() }) }
+    reconcile(mut app)
+    let page = history_message("pending", .None)?
+    assert complete(mut app, id, .History(page))
+    assert app.unsent.len() == 1 && app.editor.text().is_empty() && app.outgoing.is_empty()
+}

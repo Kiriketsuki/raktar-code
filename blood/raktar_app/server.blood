@@ -1,0 +1,200 @@
+namespace raktar_app
+
+priv linear struct Hosted {
+    worker: raktar_shell.ServerWorker,
+    log: raktar_shell.LogSink,
+    control: Control,
+}
+
+priv struct Control {
+    serial: u64 = 0,
+    pending: Option<raktar_shell.EventKey> = .None,
+    request: raktar_shell.ServerRequest = .Launch,
+    ready: bool = false,
+    network: bool = false,
+    discover: bool = false,
+    visiting: bool = false,
+    selected: u64 = 0,
+    selection: Option<Selection> = .None,
+    placement: Option<raktar_device.WindowPlacement> = .None,
+}
+
+// The first request happens after the worker and its reply queue have moved to the background thread.
+priv fn start_desktop(store: raktar_device.DeviceStore, config: raktar_shell.ServerConfig,
+    log: raktar_shell.LogSink) -> Bridge
+    needs { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.WorkerStorage }
+    fails { raktar_shell.ShellError } {
+    let worker = raktar_shell.supervise(config, log)?
+    let hosted = Hosted { worker: move worker, log: log.share(), control: .{ network: config.policy is .Slice2 } }
+    start_bridge(store, config.policy is .Slice2, config.command.working_folder, .Some(move hosted))?
+}
+
+priv fn stop_service(move service: Option<Hosted>) -> bool {
+    let .Some(hosted) = move service else { return true }
+    let Hosted { worker, log, control } = move hosted
+    defer log.release()
+    let pending: Option<raktar_shell.EventKey> = if control.request is .Select { .. } { control.pending } else { .None }
+    let accepted = true
+    if control.selection is .Some(change) {
+        let request = selection_request(change)
+        if pending.is_some() {
+            // Confirmation from another visit can repeat the same selection.
+            accepted = control.request == request
+        } else {
+            let key = raktar_shell.EventKey { environment: 0, generation: 1, request: control.serial + 1 }
+            accepted = control.ready && control.network && (try worker.submit(key, request)).is_ok()
+            if accepted { pending = .Some(key) }
+        }
+    }
+    // The reserved final slot follows any placement write already in flight.
+    (try worker.close(control.placement, pending)).is_ok() && accepted
+}
+
+priv fn serve(mut task: Background, mut link: Link, pulse: Pulse, mut batch: Batch)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, raktar_shell.PreferenceHost } {
+    let .Some(hosted) = std.mem.replace(mut task.service, .None) else { return }
+    receive_commands(mut hosted.control, pulse)
+    if !pulse.draining {
+        // The first frame needs both system defaults before the window opens.
+        if hosted.control.serial == 0 { batch.system = .Some(task.preferences.read_preferences(mut hosted.log)) }
+        let frame: Option<ServerFrame> = match try poll_server(mut hosted.control, mut hosted.worker, mut link) {
+            .Ok(update) => update,
+            .Err(error) => .Some(ServerFrame { error: .Some(error) }),
+        }
+        if frame is .Some(update) && update.error is .Some(error) {
+            batch.server = .Some(.{ notice: .Quit(raktar_shell.startup_error(error, task.store.directory)) })
+        } else { batch.server = move frame }
+    }
+    let old = std.mem.replace(mut task.service, .Some(move hosted))
+    if !stop_service(move old) {
+        batch.server = .Some(.{ notice: .Quit(raktar_shell.startup_error(.Transport, task.store.directory)) })
+    }
+}
+
+priv fn receive_commands(mut control: Control, pulse: Pulse) {
+    if pulse.placement.is_some() { control.placement = pulse.placement }
+    if pulse.selection.is_some() { control.selection = pulse.selection }
+    let visiting = !pulse.access.is_empty()
+    if control.network && control.ready && visiting && (!control.visiting || pulse.resume) { control.discover = true }
+    control.visiting = visiting
+}
+
+priv fn selection_request(change: Selection) -> raktar_shell.ServerRequest {
+    if change.mode == .Network { .Select { mode: .Network, request: .LocalConfirmed } }
+    else { .Select { mode: .Loopback, request: .LocalConfirmed } }
+}
+
+priv fn next_request(mut control: Control, mut link: Link) -> raktar_shell.ServerRequest {
+    if control.serial == 0 { return .Launch }
+    if control.ready && control.network && control.selection is .Some(change) {
+        control.selected = change.ticket
+        control.selection = .None
+        return selection_request(change)
+    }
+    if control.ready && link.refresh {
+        link.refresh = false
+        return .Session
+    }
+    if control.ready && control.discover {
+        control.discover = false
+        return .Discover
+    }
+    if control.placement is .Some(bounds) && !(control.request is .Save(_)) { return .Save(bounds) }
+    .Advance
+}
+
+priv fn poll_server(mut control: Control, mut worker: raktar_shell.ServerWorker, mut link: Link)
+    -> Option<ServerFrame> needs { std.sys.Clock } fails { raktar_shell.ShellError } {
+    let wanted = control.pending
+    let frame: Option<ServerFrame> = .None
+    let replies = worker.drain(|key| wanted == .Some(key), 1)
+    for reply in move replies {
+        control.pending = .None
+        frame = .Some(match move reply.value {
+            .Ok(result) => server_frame(mut control, mut link, move result),
+            .Err(error) => server_failure(control, error),
+        })
+    }
+    if control.pending.is_some() { return frame }
+    if frame is .Some(last) && (last.error.is_some() || last.notice is .Quit(_) ||
+        last.event is .Stopped | .Relaunch) { return frame }
+    let request = next_request(mut control, mut link)
+    control.serial += 1
+    let key = raktar_shell.EventKey { environment: 0, generation: 1, request: control.serial }
+    let _ = worker.submit(key, request)?
+    control.pending = .Some(key)
+    control.request = request
+    frame
+}
+
+priv fn server_failure(control: Control, error: raktar_shell.ShellError) -> ServerFrame {
+    if control.request is .Save(_) { return ServerFrame { warning: .Some("Could not save the window position.") } }
+    if control.request is .Discover {
+        return ServerFrame { addresses: .Some([]), warning: .Some("Could not load the network addresses.") }
+    }
+    if control.request is .Select { .. } {
+        let reason: raktar_ui_access.AccessFailure = match error {
+            .NoUsableAddress(_) => .NoAddress, .Preference => .Save,
+            .NotLocal | .ExposureUnavailable => .Denied, _ => .Rejected,
+        }
+        return ServerFrame { selected: .Some((control.selected, .Some(reason))) }
+    }
+    ServerFrame { error: .Some(error) }
+}
+
+priv fn shell_status(mut control: Control, mut link: Link, event: raktar_shell.ShellEvent,
+    running: raktar_view.ExposureMode) -> ServerFrame {
+    let frame = ServerFrame { event }
+    if control.request is .Save(bounds) {
+        frame.written = .Some(bounds)
+        if control.placement == .Some(bounds) { control.placement = .None }
+    }
+    if control.request is .Select { .. } { frame.selected = .Some((control.selected, .None)) }
+    if event is .Ended { .. } | .SendStop | .Stopped | .Relaunch {
+        control.ready = false
+        link.ended = true
+        link.login = .None
+        link.renewal = false
+        link.refresh = false
+        link.refreshing = false
+    }
+    if event is .Ready { .. } {
+        control.ready = true
+        frame.network = control.network
+        frame.running = .Some(running)
+        control.discover = control.network && running == .Network
+    }
+    frame
+}
+
+priv fn add_address(mut visible: Vec<raktar_view.ReachableAddress>, input: str, kind: raktar_view.AddressKind) {
+    if (try raktar_device.normalize_address(input)) is .Ok(address) { visible.push(.{ address: address.clone(), kind }) }
+}
+
+priv fn server_frame(mut control: Control, mut link: Link, move result: raktar_shell.ServerUpdate)
+    -> ServerFrame needs { std.sys.Clock } {
+    let running: raktar_view.ExposureMode = if result.binding.running is .Network { .Network } else { .Loopback }
+    let frame = shell_status(mut control, mut link, result.event, running)
+    frame.notice = result.notice.clone()
+    let progress = result.progress
+    if progress.active {
+        frame.progress = .Some(.{ step: progress.number, total: progress.total, long_step: progress.long_step,
+            elapsed_ms: progress.elapsed_ms(std.sys.Clock.now()) })
+    }
+    if result.session.is_some() {
+        link.login = std.mem.replace(mut result.session, .None)
+        link.renewal = control.request is .Session
+        link.refresh = false
+    }
+    if control.request is .Discover {
+        let visible: Vec<raktar_view.ReachableAddress> = []
+        for row in result.addresses {
+            let kind: raktar_view.AddressKind = match row.class {
+                .Loopback => .Loopback, .LocalNetwork => .LocalNetwork, .Tailnet => .Tailnet,
+            }
+            add_address(mut visible, row.address, kind)
+        }
+        frame.addresses = .Some(move visible)
+    }
+    frame
+}

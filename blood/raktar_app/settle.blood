@@ -1,0 +1,139 @@
+namespace raktar_app
+
+priv fn settle(mut scene: ui.Scene<Message>, mut app: Desktop) -> bool {
+    if !app.deferred.is_empty() {
+        let messages = std.mem.replace(mut app.deferred, [])
+        for message in move messages { ui.dispatch_with(mut scene, mut app, move message, draw, update) }
+        return true
+    }
+    if measure(scene, mut app) {
+        reconcile(mut app)
+        scene.invalidate()
+        return true
+    }
+    if sync_controls(mut scene, mut app) {
+        scene.invalidate()
+        return true
+    }
+    if next_input(scene, mut app) is .Some(input) {
+        scene.input_with(mut app, input, draw, update)
+        return true
+    }
+    if !app.deferred.is_empty() { return true }
+    false
+}
+
+priv fn measure(scene: ui.Scene<Message>, mut app: Desktop) -> bool {
+    let size = scene.vp()
+    let panel = scene.rect_of(panel_root().child("dock").child("panel")) ?? ui.Rect.zero()
+    let overlay = scene.rect_of(panel_root().child("outside")).is_some()
+    let focus = scene.focused()
+    let field: Option<ui.authority.FieldKind> = if scene.field_route(focus) is .Some(route) {
+        .Some(route.kind)
+    } else { .None }
+    let control = scene.rect_of(focus) ?? ui.Rect.zero()
+    let inside = panel.w > 0.0 && control.w > 0.0 && panel.contains(control.x, control.y)
+    let popup = scene.rect_of(side_root().child("menu")).is_some() || scene.rect_of(side_root().child("confirm")).is_some()
+    let modal = settings_root().child("screen").child("frame").child("panel").child("body")
+    let page = scene.rect_of(modal.child("page")) ?? ui.Rect.zero()
+    let tools = editor_root(app).child("body").child("form").child("tools")
+    let action = scene.rect_of(tools.child("primary")) ?? ui.Rect.zero()
+    let changed = app.width != size.w.to_u64() || app.height != size.h.to_u64() || app.focus != focus ||
+        app.field != field || app.panel_focus != inside || app.side_popup != popup || app.panel_overlay != overlay ||
+        app.panel_width != panel.w.to_u64() || app.page_rect != page || app.action_rect != action
+    app.width = size.w.to_u64()
+    app.height = size.h.to_u64()
+    app.focus = focus
+    app.field = field
+    app.panel_focus = inside
+    app.side_popup = popup
+    app.panel_overlay = overlay
+    app.panel_width = panel.w.to_u64()
+    app.page_rect = page
+    app.action_rect = action
+    changed
+}
+
+priv fn sync_controls(mut scene: ui.Scene<Message>, mut app: Desktop) -> bool {
+    let bottom = app.page.refusal_bottom(scene, landing_root())
+    let changed = app.settings.reserve_notice(bottom)
+    if app.settings.sync_scroll(mut scene, settings_root()) { changed = true }
+    if app.settings.slot().is_some() && app.access.sync_scroll(mut scene, access_root()) { changed = true }
+    if app.settings.blocks_background() || current_screen(app) is .Startup { return changed }
+    if app.side.sync_scroll(mut scene, side_root()) { changed = true }
+    if current_screen(app) is .Landing || app.page.project_active(landing_root()) {
+        if app.page.sync_scroll(mut scene, landing_root()) { changed = true }
+    }
+    if current_screen(app) is .Thread | .Draft {
+        let editor = editor_root(app)
+        if app.editor.sync_scroll(mut scene, editor) { changed = true }
+        if current_screen(app) is .Draft && app.editor.early().is_some() &&
+            app.timeline.sync_scroll(mut scene, draft_history(app)) { changed = true }
+    }
+    if current_screen(app) is .Thread {
+        let areas = operation_areas(app)
+        if app.files.sync_layout(mut scene, panel_root()) { changed = true }
+        if app.timeline.sync_scroll(mut scene, timeline_root()) { changed = true }
+        if app.approvals.sync_scroll(mut scene, requests_root()) { changed = true }
+        if app.operations.sync_scene(mut scene, areas) { changed = true }
+    }
+    changed
+}
+
+priv fn next_input(scene: ui.Scene<Message>, mut app: Desktop) -> Option<ui.Input> {
+    if app.settings.slot().is_some() && !app.settings.confirming() {
+        if app.access.next_input(scene, access_root()) is .Some(input) { return .Some(input) }
+        if app.access.modal() { return .None }
+    }
+    if app.settings.scroll_input(scene) is .Some(input) { return .Some(input) }
+    let stops = if app.settings.slot().is_some() { app.access.enabled_stops(access_root()) } else { [] }
+    if app.settings.focus_input(scene, settings_root(), stops) is .Some(input) { return .Some(input) }
+    if app.settings.blocks_background() || current_screen(app) is .Startup { return .None }
+    if app.side.next_step(scene, side_root()) is .Some(step) {
+        match move step {
+            .Input(input) => return .Some(move input),
+            .Event(event) => app.deferred.push(.Sidebar(move event)),
+        }
+        return .None
+    }
+    if app.side_popup || app.side.frame.overlay_open { return .None }
+    if !(current_screen(app) is .Thread) {
+        if app.page.scroll_input(scene) is .Some(input) { return .Some(input) }
+        if app.page.focus_input(scene, landing_root()) is .Some(input) { return .Some(input) }
+        if app.page.project_active(landing_root()) { return .None }
+    }
+    if current_screen(app) is .Thread {
+        if thread_input(scene, mut app) is .Some(input) { return .Some(input) }
+        if app.panel_overlay || !app.deferred.is_empty() { return .None }
+    } else if current_screen(app) is .Draft && app.editor.menu.kind == .Closed && app.editor.early().is_some() {
+        let root = draft_history(app)
+        if timeline_input(scene, mut app, root) is .Some(input) { return .Some(input) }
+        if !app.deferred.is_empty() { return .None }
+    }
+    if current_screen(app) is .Thread | .Draft {
+        let editor = editor_root(app)
+        return app.editor.next_input(scene, editor)
+    }
+    .None
+}
+
+priv fn thread_input(scene: ui.Scene<Message>, mut app: Desktop) -> Option<ui.Input> {
+    let composer = editor_id(app)
+    if app.files.next_input(scene, panel_root(), composer) is .Some(input) { return .Some(input) }
+    if app.panel_overlay || app.editor.menu.kind != .Closed { return .None }
+    let areas = operation_areas(app)
+    if app.operations.next_input(scene, areas) is .Some(input) { return .Some(input) }
+    if app.approvals.next_input(scene, requests_root(), composer) is .Some(input) { return .Some(input) }
+    timeline_input(scene, mut app, timeline_root())
+}
+
+priv fn timeline_input(scene: ui.Scene<Message>, mut app: Desktop, root: ui.Id) -> Option<ui.Input> {
+    let composer = editor_id(app)
+    if app.timeline.next_step(scene, root, composer) is .Some(step) {
+        match move step {
+            .Input(input) => return .Some(move input),
+            .Event(event) => app.deferred.push(.Timeline(move event)),
+        }
+    }
+    .None
+}

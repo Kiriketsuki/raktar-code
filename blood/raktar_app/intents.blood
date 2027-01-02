@@ -1,0 +1,235 @@
+namespace raktar_app
+
+priv struct DraftTarget {
+    project: raktar_view.ProjectKey,
+    change: raktar_view.HistoryChange,
+    visit: u64,
+}
+
+priv struct ApprovalSend { ticket: u64, thread: raktar_view.ThreadKey, text: str }
+
+priv enum Clipboard {
+    Write { target: raktar_view.CopyTarget, text: str, owner: Owner },
+    Edit { visit: u64, action: raktar_ui_base.TextAction },
+    Queue { id: u64, action: raktar_ui_base.TextAction },
+}
+
+priv enum Owner {
+    Window, Welcome, Project(raktar_view.ProjectKey), Folder(u64), Rename(u64),
+    Composer(u64), Settings(u64), Access(u64),
+    Disconnect { key: raktar_view.ThreadKey, visit: u64 },
+    Delete { key: raktar_view.ThreadKey, project: str, visit: u64 }, SidebarRename,
+    Operation { ticket: u64 },
+    Approval { ticket: u64, source: raktar_ui_requests.RequestSource, sending: bool },
+}
+
+priv struct Job {
+    key: raktar_shell.EventKey,
+    // A retry gets a new delivery key but keeps the order of the original edit.
+    edit_order: u64,
+    environment: str,
+    command_id: str,
+    intent: raktar_view.ViewIntent,
+    owner: Owner,
+    retry: raktar_device.SaveRetryTracker = raktar_device.SaveRetryTracker {},
+    superseded: bool = false,
+    removals: Vec<str> = [],
+}
+
+priv fn notice(mut app: Desktop, notice: raktar_view.Notice) {
+    app.settings.post_window_notice(notice.clone())
+    app.dirty = true
+}
+
+priv fn dismiss_notice(mut app: Desktop, id: str) {
+    app.settings.dismiss_notice(id)
+    let effects = app.editor.close_notice(id)
+    for effect in app.editor.take_cleanup() { effects.push(effect.clone()) }
+    compose(mut app, move effects)
+}
+
+priv fn warn(mut app: Desktop, reason: str) {
+    let id = fresh(mut app)
+    notice(mut app, .{ id, message: reason.clone(), copy: .Reason(reason.clone()) })
+}
+
+priv fn open_settings(mut app: Desktop, page: raktar_view.SettingsPage, target: Option<raktar_view.SettingsTarget>) {
+    let provider: Option<str> = if page == .Providers && target is .Some(.One(id)) { .Some(id.clone()) } else { .None }
+    let fallback = editor_id(app)
+    app.side.frame = app.side.frame.close_overlay()
+    app.settings.open(app.focus, fallback, provider)
+    app.settings.modal.page = page
+    app.settings.modal.selected = target.clone()
+    observe_servers(mut app)
+    refresh_access(mut app)
+}
+
+// Home and New thread can point at a blank draft. Let the composer apply the current model in both cases.
+priv fn draft_action(drafts: Vec<raktar_view.Draft>, intent: raktar_view.ViewIntent) -> raktar_view.ViewIntent {
+    if intent is .Navigate { route: .Draft(id), change } {
+        for draft in drafts {
+            if draft.draft_id == id { return .NewDraft { project: draft.project.clone(), change } }
+        }
+    }
+    intent.clone()
+}
+
+priv fn try_draft(mut app: Desktop) {
+    let .Some(want) = app.waiting_draft.clone() else { return }
+    if app.page.history.visit() != want.visit {
+        app.waiting_draft = .None
+        return
+    }
+    // The create reply may arrive before the project row.
+    if !raktar_view.project_entries(app.page.catalogs).any({ item => item.key == want.project }) { return }
+    app.waiting_draft = .None
+    let id = fresh(mut app)
+    let source = composer_source(app)
+    let effects = app.editor.create(source, want.project, id, want.change)
+    for effect in effects {
+        if effect is .Intent(.Notify(notice)) {
+            app.page.draft_failed(want.project, notice.message, .Some(want.visit))
+            if app.page.home is .DraftFailure { .. } { return }
+        }
+    }
+    compose(mut app, move effects)
+}
+
+priv fn dispatch(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner = .Window, command_id: str = "") {
+    if app.closing && !(app.draining && intent is .Persist(_)) { return }
+    app.dirty = true
+    match intent {
+        .Navigate { .. } => navigate(mut app, intent),
+        .NewDraft { project, change } => {
+            app.waiting_draft = .Some(.{ project: project.clone(), change, visit: app.page.history.visit() })
+            try_draft(mut app)
+        },
+        .OpenSettings { page, target } => open_settings(mut app, page, target),
+        .CloseSettings => {
+            if app.settings.modal.open { settings_event(mut app, .Close) }
+            refresh_access(mut app)
+        },
+        .Notify(item) => notice(mut app, item),
+        .CloseNotice(id) => dismiss_notice(mut app, id),
+        .Copy { target, text } => {
+            app.clipboard.push(.Write { target: target.clone(), text: text.clone(), owner: owner.clone() })
+        },
+        .OpenPreview { .. } | .OpenDiff { .. } => {
+            if app.files.open(intent) is .Some(read) { dispatch(mut app, read) }
+        },
+        .ChangeExposure(mode) => change_exposure(mut app, owner, mode),
+        .Environment { environment_id, action: .Switch(false) } => {
+            if owner is .Window && selected_thread(app) is .Some(key) && key.environment_id == environment_id {
+                let ticket = Owner.Disconnect { key: key.clone(), visit: app.page.history.visit() }
+                enqueue(mut app, intent, ticket, command_id)
+            } else { enqueue(mut app, intent, owner, command_id) }
+        },
+        .Persist(.FinishWelcome) => {
+            if !app.page.remember { return }
+            if std.mem.replace(mut app.setup_notice, .None) is .Some(id) { app.settings.dismiss_notice(id) }
+            enqueue(mut app, intent, .Welcome, command_id)
+        },
+        .FolderDialog { .. } => enqueue(mut app, intent, .Folder(app.page.project.ticket), command_id),
+        .Dispatch(cmd) => {
+            if cmd.body is .CreateProject { project_id, .. } {
+                let target = raktar_view.ProjectKey { environment_id: cmd.environment_id.clone(), project_id: project_id.clone() }
+                enqueue(mut app, intent, .Project(move target), command_id)
+            } else { enqueue(mut app, intent, owner, command_id) }
+        },
+        _ => enqueue(mut app, intent, owner, command_id),
+    }
+}
+
+priv fn enqueue(mut app: Desktop, intent: raktar_view.ViewIntent, owner: Owner, id: str, removals: Vec<str> = []) {
+    let environment = destination(app, intent)
+    let command_id = if id.is_empty() { fresh(mut app) } else { id.clone() }
+    app.serial += 1
+    let slot = for i in 0..app.page.catalogs.len() {
+        if app.page.catalogs[i].environment.environment_id == environment { break i + 1 }
+    } else { 0u64 }
+    // Restarting the local server does not invalidate an independent remote client.
+    let local = slot > 0 && app.page.catalogs[slot - 1].environment.local
+    let generation = if local && client_job(intent) { app.connection } else { 0u64 }
+    let key = raktar_shell.EventKey { environment: slot, generation, request: app.serial }
+    let job = Job {
+        key, edit_order: app.serial, environment, command_id,
+        intent: intent.clone(), owner: owner.clone(), removals: removals.clone(),
+    }
+    if queue_edit(mut app, mut job) { return }
+    if !app.draining && app.pending.len() >= RESPONSE_LIMIT {
+        resolve(mut app, job, .Failed("Too many pending actions. Try again."))
+        return
+    }
+    app.pending.push(job.clone())
+    if external_check(job) { refresh_checks(mut app) }
+    if intent is .OpenWeb(_) | .FolderDialog { .. } { app.host_jobs.push(move job) }
+    else { app.outgoing.push(move job) }
+}
+
+priv fn client_job(intent: raktar_view.ViewIntent) -> bool {
+    intent is .Dispatch(_) | .Promote { .. } | .Access { .. } | .LoadHistory { .. } | .ReadPanel(_) | .RefreshThread(_)
+}
+
+priv fn destination(app: Desktop, intent: raktar_view.ViewIntent) -> str {
+    match intent {
+        .Dispatch(cmd) => cmd.environment_id.clone(),
+        .Promote { environment_id, .. } | .Environment { environment_id, .. } |
+        .Access { environment_id, .. } | .FolderDialog { environment_id, .. } => environment_id.clone(),
+        .LoadHistory { key, .. } | .RefreshThread(key) => key.environment_id.clone(),
+        .ReadPanel(.Preview { key, .. }) | .ReadPanel(.Diff { key, .. }) => key.environment_id.clone(),
+        .Persist(.SaveDraft(draft)) => draft.project.environment_id.clone(),
+        .Persist(.SaveThreadText(item)) | .Persist(.SavePendingText { composer: item, .. }) => item.key.environment_id.clone(),
+        .Persist(.SaveFirstCopy { pending, .. }) => pending.key.environment_id.clone(),
+        .Persist(.RemoveFirstCopy { key, .. }) | .Persist(.RemovePendingText { key, .. }) => key.environment_id.clone(),
+        .Persist(.RemoveDraft(id)) => {
+            for draft in app.page.drafts {
+                if draft.draft_id == id { return draft.project.environment_id.clone() }
+            }
+            ""
+        },
+        _ => "",
+    }
+}
+
+priv fn compose(mut app: Desktop, move effects: Vec<raktar_ui_composer.ComposerEffect>) {
+    let restores = restored_messages(effects)
+    for effect in move effects {
+        match move effect {
+            .Intent(intent) => {
+                if intent is .Persist(.RemovePendingText { key, message_id } | .RemoveFirstCopy { key, message_id }) {
+                    let target = raktar_ui_composer.message_notice_id(key, message_id)
+                    // Acceptance removes the saved text while the notice can still own a queued Copy action.
+                    if !app.editor.offers_copy(target) { withdraw_copies(mut app, |id| id == target) }
+                }
+                if !save_restored(mut app, intent, restores) { dispatch(mut app, intent) }
+            },
+            .AddProject(_) => app.deferred.push(.AddProject),
+            .Check { environment_id, provider_id } => {
+                dispatch(mut app, .Dispatch(.{ environment_id, body: .RequestProviderCheck { provider_id: .Some(provider_id) } }))
+            },
+            .Clipboard { visit, action } => app.clipboard.push(.Edit { visit, action: move action }),
+            .Send(revision) => {
+                let ids = raktar_view.PromotionIds {
+                    thread_id: fresh(mut app), command_id: fresh(mut app), message_id: fresh(mut app),
+                }
+                let permission = fresh(mut app)
+                let src = composer_source(app)
+                let next = app.editor.begin(src, revision, ids, permission)
+                compose(mut app, move next)
+            },
+            .Store { ticket, write } => dispatch(mut app, write, .Composer(ticket)),
+            .Command { ticket, command_id, intent } => {
+                app.sent_at = app.now
+                dispatch(mut app, intent, .Composer(ticket), command_id)
+            },
+            .Approvals { ticket, thread, text } => before_send(mut app, ticket, thread, text),
+            .Stop { command, pending } => {
+                if app.thread is .Some(src) {
+                    let source = operation_source(app, src)
+                    app.operations.observe_stop(source, pending)
+                }
+                dispatch(mut app, .Dispatch(command.clone()))
+            },
+        }
+    }
+}

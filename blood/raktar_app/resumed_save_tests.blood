@@ -1,0 +1,107 @@
+namespace raktar_app
+
+priv fn close_during_count(mut desk: TestDesk, mut scene: ui.Scene<Message>, reopen: bool)
+    needs { FixtureHost } fails { raktar_client.Failure } {
+    wait_for_count(mut desk, mut scene)?
+    input(mut scene, mut desk.app, .Key { key: .Escape })
+    turn(mut desk)
+    assert !desk.app.settings.modal.open && desk.link.queued_threads == ["t"]
+    assert desk.app.settings.pending_counts() == ["east"] && desk.app.outgoing.is_empty()
+    if reopen {
+        dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+        reconcile(mut desk.app)
+        paint(mut scene, mut desk.app)
+        turn(mut desk)
+        assert desk.app.settings.modal.open && desk.app.servers[0].run_count == .Checking
+        assert scene.a11y.speak(provider_row("enabled").child("action")).contains("dimmed")
+    }
+}
+
+priv fn reject_after_count(mut desk: TestDesk, mut scene: ui.Scene<Message>, reason: str)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let now = desk_time(desk)
+    let page = wire_page("")?
+    page.projection.thread.status = .Queued
+    desk.peer.thread(page, now)?
+    turn(mut desk)
+    assert desk.app.servers[0].run_count == .Ready && desk.app.outgoing.len() == 1
+    turn(mut desk)
+    assert desk.peer.read_save(now)? == "new-agent"
+    assert desk.link.waiting.len() == 1 && desk.app.settings.pending_counts().is_empty()
+    turn(mut desk)
+    no_request(mut desk)?
+    desk.peer.refused_save(reason, now)?
+    turn(mut desk)
+    paint(mut scene, mut desk.app)
+    assert desk.app.settings.notices().len() == 1
+    let note = desk.app.settings.notices()[0]
+    assert !note.message.contains("new-agent") && !note.message.contains("Private input")
+    assert !note.message.is_empty() && note.copy == .Reason(note.message.clone())
+    let known = reason == "settings-file-rejected"
+    assert note.message.contains("settings-file-rejected") == known
+    if !known { assert note.message.contains("could not complete") }
+    if desk.app.settings.modal.open {
+        let field = provider_row("executable").child("field")
+        assert !scene.a11y.speak(field).contains("new-agent")
+        input(mut scene, mut desk.app, .Key { key: .Escape })
+        turn(mut desk)
+        desk.peer.end_count(now)?
+    }
+    turn(mut desk)
+    assert desk.link.queued_threads.is_empty() && desk.link.waiting.is_empty() && desk.app.outgoing.is_empty()
+    no_request(mut desk)?
+}
+
+test "a resumed provider save reports the rejected file once on the view or reopened page" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for reopen in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-provider-rejection")?
+            defer home.close_quiet()
+            let desk = wire_catalog(.{ directory: home.path().clone() })?
+            let scene = test_scene(1440.0, 950.0)
+            defer scene.close()
+            close_during_count(mut desk, mut scene, reopen)?
+            reject_after_count(mut desk, mut scene, "settings-file-rejected")?
+        }
+    }
+}
+
+test "an unrelated refusal cannot disclose the value or close a resumed save as a reset" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for reason in ["settings-file-rejected new-agent", "settings-file-not-rejected"] {
+            let home = std.test.TempDir.with_prefix("desktop-provider-other")?
+            defer home.close_quiet()
+            let desk = wire_catalog(.{ directory: home.path().clone() })?
+            let scene = test_scene(1440.0, 950.0)
+            defer scene.close()
+            close_during_count(mut desk, mut scene, false)?
+            reject_after_count(mut desk, mut scene, reason)?
+        }
+    }
+}
+
+test "permission loss releases the closed count and returning permission cannot revive the provider save" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-provider-permission")?
+        defer home.close_quiet()
+        let desk = wire_catalog(.{ directory: home.path().clone() })?
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        close_during_count(mut desk, mut scene, false)?
+        let now = desk_time(desk)
+        desk.peer.start_count(now)?
+        desk.peer.provider_scope(false, now)?
+        turn(mut desk)
+        assert desk.app.servers[0].run_count == .Checking && desk.app.settings.pending_counts().is_empty()
+        assert desk.app.settings.notices().len() == 1 && !desk.app.settings.notices()[0].message.contains("new-agent")
+        turn(mut desk)
+        desk.peer.end_count(now)?
+        assert desk.link.queued_threads.is_empty()
+        desk.peer.provider_scope(true, now)?
+        desk.peer.idle_thread(now)?
+        turn(mut desk)
+        turn(mut desk)
+        assert desk.app.servers[0].run_count == .Ready && desk.app.outgoing.is_empty() && desk.link.waiting.is_empty()
+        no_request(mut desk)?
+    }
+}

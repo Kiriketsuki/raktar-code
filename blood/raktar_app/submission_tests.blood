@@ -1,0 +1,162 @@
+namespace raktar_app
+
+// Hold the next worker turn after the permission reply has released the message on the UI.
+priv fn approved_desk(store: raktar_device.DeviceStore) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad, raktar_shell.ShellError } {
+    let desk = waiting_desk(store)?
+    let now = desk_time(desk)
+    desk.peer.saved(now)?
+    traffic_turn(mut desk)?
+    assert desk.app.editor.text().is_empty() && desk.app.settings.notices().is_empty()
+    assert desk.app.outgoing.len() == 1 && desk.app.outgoing[0].intent is .Dispatch(command) &&
+        command.body is .SendMessage { thread_id: "t", text: "AB", .. }
+    assert desk.link.waiting.is_empty()
+    no_request(mut desk)?
+    desk
+}
+
+// Queue exactly the work produced by the UI. The next worker owns submission and completion.
+priv fn submit_approved(mut desk: TestDesk) needs { FixtureHost } fails { raktar_shell.ShellError } {
+    let pulse = work_pulse(mut desk.app)
+    assert pulse.jobs.len() == 1 && pulse.jobs[0].environment == "east"
+    let batch = Batch {}
+    queue_call(mut desk.link, desk.store, pulse.jobs[0], mut batch)
+    assert batch.results.is_empty() && desk.link.queued.len() == 1
+    desk.app.outgoing = []
+    traffic_turn(mut desk)?
+}
+
+priv fn before_http(mut desk: TestDesk, updates: Vec<str>)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError } {
+    submit_approved(mut desk)?
+    assert desk.link.waiting.len() == 1 && desk.app.settings.notices().is_empty()
+    let now = desk_time(desk)
+    for change in updates { desk.peer.catalog_frame(change, now)? }
+    desk.peer.pause_catalog(now, true)?
+}
+
+priv fn blocked_at_submission(mut desk: TestDesk)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    assert desk.link.waiting.is_empty() && desk.link.queued.is_empty()
+    assert !desk.app.page.catalogs[0].live && desk.app.page.catalogs[0].environment.connection == .Connected
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    assert desk.app.editor.early().is_none() && desk.app.editor.text() == "AB"
+    assert desk.app.editor.face.selected == .AskFirst
+    let notices = desk.app.settings.notices()
+    assert notices.len() == 1 && notices[0].message.contains("permission mode changed")
+    assert notices[0].copy is .Reason(_)
+    turn(mut desk)
+    turn(mut desk)
+    assert desk.app.pending.is_empty() && desk.app.outgoing.is_empty()
+    no_request(mut desk)?
+    let disk = raktar_device.DeviceStore { directory: desk.store.directory.clone() }
+    let saved = disk.load_drafts("east")
+    assert saved.unsent.len() == 1 && saved.composer_text("t") == .Some("AB")
+    let next = wire_thread(disk, "")?
+    turn(mut next)
+    assert next.app.editor.text() == "AB" && next.app.unsent.is_empty()
+    assert next.app.settings.notices().is_empty()
+    no_request(mut next)?
+}
+
+test "a conflicting row in the next client pump blocks a message before the worker submits it" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for match_last in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-pump-before-submit")?
+            defer home.close_quiet()
+            let desk = approved_desk(.{ directory: home.path().clone() })?
+            let updates = permission_updates(desk, match_last)?
+            desk.peer.pump_retry(updates, match_last)?
+            submit_approved(mut desk)?
+            no_request(mut desk)?
+            blocked_at_submission(mut desk)?
+        }
+    }
+}
+
+test "a conflict after the worker queues the message stops the first HTTP attempt" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for match_last in [false, true] {
+            for collect_first in [false, true] {
+                let home = std.test.TempDir.with_prefix("desktop-queued-before-http")?
+                defer home.close_quiet()
+                let desk = approved_desk(.{ directory: home.path().clone() })?
+                let updates = permission_updates(desk, match_last)?
+                before_http(mut desk, updates)?
+                if collect_first { traffic_turn(mut desk)? }
+                no_request(mut desk)?
+                if !collect_first { traffic_turn(mut desk)? }
+                blocked_at_submission(mut desk)?
+            }
+        }
+    }
+}
+
+test "a cursor or an unrelated row during a retry lets one approved message reach the peer" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for queued in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-allowed-before-http")?
+            defer home.close_quiet()
+            let desk = approved_desk(.{ directory: home.path().clone() })?
+            let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+            let target = rows.threads[0].clone()
+            target.thread.permission_mode = .AskFirst
+            let other = rows.threads[0].clone()
+            other.thread.thread_id = "someone-else"
+            let updates: Vec<str> = [active_change(other, 4), r#"{"cursor":5}"#]
+            if queued {
+                updates.push(active_change(target, 6))
+                before_http(mut desk, updates)?
+            } else {
+                desk.peer.pump_retry(updates, false)?
+                submit_approved(mut desk)?
+            }
+            let now = desk_time(desk)
+            let (id, text) = desk.peer.receive_message(now)?
+            assert text == "AB" && desk.app.editor.text().is_empty() && desk.app.settings.notices().is_empty()
+            no_request(mut desk)?
+            let next = wire_thread(desk.store, user_row(id, "AB", 1))?
+            turn(mut next)
+            assert next.app.editor.text().is_empty() && next.app.settings.notices().is_empty()
+            assert desk.store.load_drafts("east").unsent.is_empty()
+            no_request(mut next)?
+        }
+    }
+}
+
+test "a conflicting replacement before HTTP preserves the newer edit and offers the earlier message" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-replace-before-http")?
+        defer home.close_quiet()
+        let desk = approved_desk(.{ directory: home.path().clone() })?
+        let id = desk.store.load_drafts("east").unsent[0].message_id ?? fail raktar_client.Failure.InvalidRequest
+        submit_approved(mut desk)?
+        let scene = test_scene()
+        defer scene.close()
+        type_message(mut scene, mut desk.app, "Later")
+        let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+        let now = desk_time(desk)
+        rows.cursor.sequence = 4
+        desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+        rows.threads[0].thread.permission_mode = .AskFirst
+        rows.cursor.sequence = 5
+        desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+        no_request(mut desk)?
+        traffic_turn(mut desk)?
+        assert desk.app.editor.text() == "Later" && desk.app.editor.early().is_none()
+        let notices = desk.app.settings.notices()
+        assert notices.len() == 1 && notices[0].copy == .UnsentText("AB")
+        assert notices[0].message.contains("permission mode changed")
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        no_request(mut desk)?
+        let saved = desk.store.load_drafts("east")
+        assert saved.composer_text("t") == .Some("Later") && saved.send_text("t", id) == .Some("AB")
+        let next = wire_thread(desk.store, "")?
+        assert next.app.editor.text() == "Later" && next.app.settings.notices().len() == 1
+        assert next.app.settings.notices()[0].copy == .UnsentText("AB")
+        no_request(mut next)?
+    }
+}

@@ -1,0 +1,146 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum ReceiptOrder { Before, Together, After }
+
+priv fn delivery_home(store: raktar_device.DeviceStore, later: bool) -> (TestDesk, str)
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
+    store.save_unsent(.{ environment_id: "west", thread_id: "t", message_id: .None, text: "Keep" })?
+    let desk = wire_thread(store, "")?
+    let scene = test_scene()
+    defer scene.close()
+    send_before_delay(mut desk, mut scene)
+    turn(mut desk)
+    assert desk.app.editor.text().is_empty()
+    turn(mut desk)
+    let sent = desk_time(desk)
+    let (id, text) = desk.peer.receive_message(sent)?
+    assert text == "AB"
+    if later { type_message(mut scene, mut desk.app, "Later") }
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    let now = desk_time(desk)
+    desk.peer.left_thread(now)?
+    settle_home(mut desk)?
+    assert desk.link.waiting.len() == 1 && desk.app.unsent.is_empty()
+    check_ordinary_disk(store, true, later)
+    (move desk, id)
+}
+
+// Lose the connection after dispatch. Hold the answer to the same command across the catalog marker.
+priv fn delivery_order(mut desk: TestDesk, id: str, gap: bool, order: ReceiptOrder, accepted: bool, later: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError } {
+    drop_and_resume(mut desk, 3, gap)?
+    let now = desk_time(desk)
+    assert desk.peer.hold_message(now)? == id
+    if order == .Before {
+        desk.peer.settle_message(now, accepted)?
+        turn(mut desk)
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        assert desk.link.waiting.is_empty()
+    }
+    replace_saved_rows(mut desk)?
+    if order == .Together { desk.peer.settle_message(now, accepted)? }
+    traffic_turn(mut desk)?
+    if order == .After {
+        after_ms(mut desk.app, 2_000)
+        turn(mut desk)
+        assert desk.link.waiting.len() == 1 && desk.link.recovery_threads.is_empty()
+        assert desk.store.load_drafts("east").send_text("t", id) == .Some("AB")
+        check_ordinary_disk(desk.store, true, later)
+        no_request(mut desk)?
+        let reply_at = desk_time(desk)
+        desk.peer.settle_message(reply_at, accepted)?
+        turn(mut desk)
+    }
+    assert desk.link.waiting.is_empty() && desk.app.page.catalogs[0].live
+    if order == .Before { after_ms(mut desk.app, 2_000) }
+    // A settled delivery releases a deferred read on the next pulse, without another change or visit.
+    turn(mut desk)
+}
+
+priv fn receipt_cases(order: ReceiptOrder, accepted: bool)
+    needs { FixtureHost, std.sys.Env }
+    fails { raktar_client.Failure, raktar_device.DeviceError, raktar_shell.ShellError, std.json.Bad, std.sys.IoError } {
+    for gap in [true, false] {
+        for result in [ReadResult.Missing, ReadResult.Present, ReadResult.Deleted] {
+            let home = std.test.TempDir.with_prefix("receipt-matrix")?
+            defer home.close_quiet()
+            let store = raktar_device.DeviceStore { directory: home.path().clone() }
+            let (desk, id) = delivery_home(store, true)?
+            delivery_order(mut desk, id, gap, order, accepted, true)?
+            check_home_read(desk)
+            assert has_copy(desk.app) != accepted
+            retry_home_read(mut desk)?
+            check_ordinary_disk(store, !accepted, true)
+            resolve_home_read(mut desk, result)?
+            let kind = if accepted { StoredKind.Edit } else { StoredKind.CopyAndEdit }
+            verify_record_restart(desk, kind, result == .Present)?
+        }
+    }
+}
+
+test "a later edit still gets a deletion check when the retry succeeds after the replacement" {
+    provide { FixtureHost, std.sys.SystemEnv } { receipt_cases(.After, true)? }
+}
+
+test "a failed retry after the replacement releases one check for the Copy notice and later edit" {
+    provide { FixtureHost, std.sys.SystemEnv } { receipt_cases(.After, false)? }
+}
+
+@timeout(secs: 90)
+test "a receipt in the same turn as the replacement immediately releases the remaining text for a check" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for accepted in [true, false] { receipt_cases(.Together, accepted)? }
+    }
+}
+
+@timeout(secs: 90)
+test "a receipt before the replacement leaves the remaining text eligible for a check on reconnect" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for accepted in [false, true] { receipt_cases(.Before, accepted)? }
+    }
+}
+
+test "an accepted retry with no later edit retires its deferred check" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for order in [ReceiptOrder.After, ReceiptOrder.Together, ReceiptOrder.Before] {
+            let home = std.test.TempDir.with_prefix("receipt-alone")?
+            defer home.close_quiet()
+            let store = raktar_device.DeviceStore { directory: home.path().clone() }
+            let (desk, id) = delivery_home(store, false)?
+            delivery_order(mut desk, id, true, order, true, false)?
+            assert desk.link.recovery_threads.is_empty()
+            after_ms(mut desk.app, 2_000)
+            turn(mut desk)
+            assert desk.link.recovery_threads.is_empty() && desk.app.settings.notices().is_empty()
+            no_request(mut desk)?
+            verify_record_restart(desk, .Pending, false)?
+        }
+    }
+}
+
+test "a refused retry without a later edit checks the restored editor before clearing it on confirmed absence" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for order in [ReceiptOrder.Together, ReceiptOrder.After, ReceiptOrder.Before] {
+            let home = std.test.TempDir.with_prefix("receipt-restored")?
+            defer home.close_quiet()
+            let store = raktar_device.DeviceStore { directory: home.path().clone() }
+            let (desk, id) = delivery_home(store, false)?
+            delivery_order(mut desk, id, false, order, false, false)?
+            check_home_read(desk)
+            assert !has_copy(desk.app)
+            after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+            turn(mut desk)
+            turn(mut desk)
+            let saved = store.load_drafts("east")
+            assert saved.composer_text("t") == .Some("AB") && saved.unsent.len() == 1
+            resolve_home_read(mut desk, .Missing)?
+            verify_record_restart(desk, .Edit, false)?
+        }
+    }
+}

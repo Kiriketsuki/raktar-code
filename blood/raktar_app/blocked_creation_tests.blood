@@ -1,0 +1,216 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum ReplayBlock { Scope, Preparation, Renewal, Worker, Denied }
+
+priv fn rejoin_for_creation(mut desk: TestDesk, block: ReplayBlock)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError } {
+    assert desk.peer.client.active_route() == .Some("loop")
+    let now = desk_time(desk)
+    desk.peer.queue_creation_retry(now, false)?
+    let saved = desk.store.load_environments()?
+    let next = raktar_client.second_loopback(saved.entries[0])?
+    let _ = saved.put_entry(next)?
+    desk.peer.client.refresh(next)?
+    desk.peer.rejoin_before_catalog(now, block == .Scope)?
+    assert desk.peer.client.active_route() == .Some("next")
+    assert desk.peer.client.streams.status(.Catalog).phase == .WaitingForMarker
+    if block == .Preparation { desk.peer.block_creation_locally(now)? }
+    if block == .Renewal {
+        desk.peer.hold_creation(now)?
+        desk.peer.fail_creation_renewal(now)?
+    }
+    if block is .Worker | .Denied {
+        desk.peer.hold_creation(now)?
+        desk.peer.block_creation_request(now, block == .Denied)?
+    }
+    no_request(mut desk)?
+}
+
+priv fn blocked_first(store: raktar_device.DeviceStore, edit: str, block: ReplayBlock, same_turn: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    let desk = held_first(store, edit)?
+    dispatch(mut desk.app, .Navigate { route: .Draft("moving"), change: .Push })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    let visit = desk.app.page.history.visit()
+    rejoin_for_creation(mut desk, block)?
+    if !same_turn {
+        turn(mut desk)
+        assert !desk.app.page.catalogs[0].live && desk.link.waiting.is_empty()
+        assert unresolved_first(desk, edit)
+    }
+    let now = desk_time(desk)
+    desk.peer.finish_snapshot(later_catalog(5)?, now)?
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].live && desk.app.page.catalogs[0].environment.can_operate() == (block != .Scope)
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    turn(mut desk)
+    no_request(mut desk)?
+    assert desk.app.page.history.visit() == visit && desk.link.waiting.is_empty()
+    assert desk.app.pending.is_empty() && desk.app.edits.is_empty() && desk.app.outgoing.is_empty()
+    assert first_retired(desk.app, store, edit)
+    let next = first_catalog_desk(.{ directory: store.directory.clone() }, true)?
+    assert first_records(next.app).is_empty() && next.app.settings.notices().is_empty()
+    assert next.app.editor.book.texts.any({ row => row.key == thread_key("east") && row.text == edit }) == !edit.is_empty()
+}
+
+test "read permission on a second route cannot undo a first send before the live marker" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("read-only-replay")?
+        defer home.close_quiet()
+        blocked_first(.{ directory: home.path().clone() }, "Earlier message", .Scope, false)?
+    }
+}
+
+test "a read-only replay and its live catalog in one turn cannot leave a second draft" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("read-only-one-turn")?
+        defer home.close_quiet()
+        blocked_first(.{ directory: home.path().clone() }, "", .Scope, true)?
+    }
+}
+
+test "local preparation of a repeat cannot move a later edit off the accepted thread" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("prepare-replay")?
+        defer home.close_quiet()
+        blocked_first(.{ directory: home.path().clone() }, "Later edit", .Preparation, false)?
+    }
+}
+
+test "a repeat blocked after a live snapshot can finish without a second catalog change" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("prepared-after-marker")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let desk = held_first(store, "Later edit")?
+        dispatch(mut desk.app, .Navigate { route: .Draft("moving"), change: .Push })
+        reconcile(mut desk.app)
+        let now = desk_time(desk)
+        desk.peer.queue_creation_retry(now, true)?
+        desk.peer.catalog_frame(std.json.encode(later_catalog(5)?), now, true)?
+        turn(mut desk)
+        first_waiting(desk)
+        assert desk.app.page.catalogs[0].live
+        desk.peer.block_creation_locally(now)?
+        turn(mut desk)
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        turn(mut desk)
+        assert first_retired(desk.app, store, "Later edit")
+        no_request(mut desk)?
+    }
+}
+
+test "failed session renewal during a repeat cannot undo the first dispatch" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("renew-replay")?
+        defer home.close_quiet()
+        blocked_first(.{ directory: home.path().clone() }, "Later edit", .Renewal, false)?
+    }
+}
+
+test "failure to start the HTTP worker for a repeat leaves the first dispatch unresolved" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("worker-replay")?
+        defer home.close_quiet()
+        blocked_first(.{ directory: home.path().clone() }, "Later edit", .Worker, false)?
+    }
+}
+
+test "a scope denial for a repeat says nothing about the first dispatch on another route" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("denied-replay")?
+        defer home.close_quiet()
+        blocked_first(.{ directory: home.path().clone() }, "Earlier message", .Denied, false)?
+    }
+}
+
+test "a restart before the read-only catalog preserves the equal later edit until confirmation" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("read-only-restart")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let desk = held_first(store, "Earlier message")?
+        rejoin_for_creation(mut desk, .Scope)?
+        turn(mut desk)
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        turn(mut desk)
+        assert desk.app.pending.is_empty() && desk.app.edits.is_empty() && !desk.app.page.catalogs[0].live
+        let next = first_catalog_desk(.{ directory: home.path().clone() }, true)?
+        turn(mut next)
+        assert first_records(next.app).is_empty() && next.app.settings.notices().is_empty()
+        assert store.load_drafts("east").composer_text("t") == .Some("Earlier message")
+        assert store.load_drafts("east").find("first").is_none()
+    }
+}
+
+test "absence on a complete read-only catalog restores the draft and keeps Copy after a blocked repeat" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("read-only-absence")?
+        defer home.close_quiet()
+        let desk = held_first(.{ directory: home.path().clone() }, "Later edit")?
+        rejoin_for_creation(mut desk, .Scope)?
+        turn(mut desk)
+        assert unresolved_first(desk, "Later edit")
+        let now = desk_time(desk)
+        desk.peer.finish_replay(3, now)?
+        turn(mut desk)
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        turn(mut desk)
+        assert desk.app.editor.text() == "Later edit" && earlier_offered(desk.app)
+        let saved = desk.store.load_drafts("east")
+        assert saved.find("first") is .Some(row) && row.state == .Saved && row.text == "Later edit"
+        assert saved.first_copies is .Some(copies) && copies.len() == 1 && saved.composer_text("t").is_none()
+        no_request(mut desk)?
+    }
+}
+
+test "a first preparation failure or a rejected first session with no earlier dispatch restores Saved and Copy" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for renewal in [false, true] {
+            let home = std.test.TempDir.with_prefix("first-no-ownership")?
+            defer home.close_quiet()
+            let desk = held_first(.{ directory: home.path().clone() }, "Later edit", renewal)?
+            let now = desk_time(desk)
+            if renewal { desk.peer.fail_creation_renewal(now)? }
+            else { desk.peer.block_creation_locally(now)? }
+            turn(mut desk)
+            after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+            turn(mut desk)
+            turn(mut desk)
+            assert desk.app.editor.text() == "Later edit" && earlier_offered(desk.app)
+            let saved = desk.store.load_drafts("east")
+            assert saved.find("first") is .Some(row) && row.state == .Saved && row.text == "Later edit"
+            assert saved.first_copies is .Some(copies) && copies.len() == 1 && saved.composer_text("t").is_none()
+            no_request(mut desk)?
+        }
+    }
+}
+
+test "a read-only route refuses a queued Create with no prior dispatch without waiting for a catalog" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("unsent-read-only")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let desk = held_first(store, "", false)?
+        let saved = store.load_environments()?
+        let other = raktar_client.second_loopback(saved.entries[0])?
+        let _ = saved.put_entry(other)?
+        desk.peer.client.refresh(other)?
+        let now = desk_time(desk)
+        desk.peer.rejoin_before_catalog(now, true)?
+        turn(mut desk)
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        turn(mut desk)
+        assert !desk.app.page.catalogs[0].live && desk.link.waiting.is_empty()
+        assert desk.app.editor.early().is_none() && desk.app.editor.text() == "Earlier message"
+        assert store.load_drafts("east").find("first") is .Some(draft) && draft.state == .Saved
+        no_request(mut desk)?
+    }
+}

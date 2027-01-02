@@ -1,0 +1,154 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum JoinRead { Add, Route, Rejoin, Remove, Refuse }
+
+priv fn saved_invitation(mut host: LiveDesk, store: raktar_device.DeviceStore, port: u16, route: bool, serial: u64)
+    -> Joined needs { ActionHost } fails { raktar_client.Failure } {
+    let id = host.app.access_data.local.environment_id.clone()
+    let .Some(call) = raktar_client.invitation_call("device-$serial", ["state-read", "state-operate"]) else {
+        fail .InvalidRequest
+    }
+    let .Invitation(invite) = live_call(mut host, call)? else { fail .InvalidReply }
+    let request = raktar_client.Join {
+        local_id: "guest", address: "http://127.0.0.1:$port", code: invite.invitation_code.clone(),
+        operating_system: if std.os.target() is .Windows { "Windows" } else { "Linux" },
+        add_to: if route { .Some(id.clone()) } else { .None },
+    }
+    let task = JoinTask { key: .{ environment: 1, generation: 0, request: serial }, store: store.clone(),
+        exchange: .Join { request, expected: id.clone() } }
+    let .Ok(worker) = std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_join) else { fail .InvalidRequest }
+    worker.join()
+}
+
+priv fn deliver_without_list(mut pool: Clients, move arrived: Joined, damaged: bool) -> Batch needs { ActionHost } {
+    let key = arrived.key
+    pool.arrivals.push(move arrived)
+    let batch = Batch {}
+    if damaged {
+        provide { raktar_device.SecureBackend.Failing } {
+            assert (try pool.store.load_environments()) is .Ok(saved) && saved.status() is .Issue(.Unreadable)
+            collect_joins(mut pool, mut batch)
+        }
+    } else {
+        provide { raktar_device.SecureBackend.Unavailable } {
+            assert (try pool.store.load_environments()).is_err()
+            collect_joins(mut pool, mut batch)
+        }
+    }
+    assert batch.errors.is_empty() && batch.results.len() <= 1
+    for result in batch.results { assert result.key == key && result.result is .Done }
+    move batch
+}
+
+priv fn check_enrollment(mut pool: Clients, store: raktar_device.DeviceStore, id: str, move arrived: Joined, route: bool)
+    needs { ActionHost } fails { raktar_device.DeviceError } {
+    let saved = store.load_environments()?.entries
+    assert saved.len() == 1 && saved[0].environment_id == id && saved[0].routes.len() == if route { 2 } else { 1 }
+    assert arrived.outcome is .Saved(entry) && entry == saved[0]
+    let batch = deliver_without_list(mut pool, move arrived, route)
+    assert batch.results.len() == 1 && pool.peers.len() == 1 && pool.arrivals.is_empty()
+    assert pool.peers[0].link.id == id
+    let routes = pool.peers[0].client.access().with_mutex { mut driver => driver.supervisor.current_routes() }
+    assert routes == saved[0].routes
+    let again = Batch {}
+    process_pulse(mut pool, Pulse { thread: .None, access: "" }, mut again)
+    assert again.errors.is_empty() && again.results.is_empty() && pool.peers.len() == 1
+    let app = fixture()
+    let generation = app.connection
+    apply_batch(mut app, move again, generation)
+    assert app.access_data.entries.any({ row => row.machine.environment_id == id && row.routes.len() == routes.len() })
+}
+
+priv fn check_removed_join(mut pool: Clients, move old: Joined) needs { ActionHost } {
+    let key = old.key
+    let first = deliver_without_list(mut pool, move old, true)
+    assert pool.peers.is_empty()
+    let restored = Batch {}
+    collect_joins(mut pool, mut restored)
+    assert first.results.len() + restored.results.len() == 1
+    for result in restored.results { assert result.key == key && result.result is .Done }
+    assert pool.peers.is_empty() && pool.arrivals.is_empty()
+}
+
+priv fn enrollment_outcome(mut host: LiveDesk, store: raktar_device.DeviceStore, port: u16, mode: JoinRead)
+    needs { ActionHost } fails { raktar_client.Failure, raktar_device.DeviceError } {
+    let id = host.app.access_data.local.environment_id.clone()
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, secure: true,
+        started: true, entries_loaded: true }
+    defer close_pool(move pool)
+    if mode == .Route {
+        let entry = saved_machine("previous")
+        entry.environment_id = id.clone()
+        let _ = store.load_environments()?.put_entry(entry)?
+        assert add_remote(mut pool, entry) == .Some(true)
+    }
+    if mode == .Refuse {
+        let refused = provide { RefuseEntryWrites } { saved_invitation(mut host, store, port, false, 1)? }
+        pool.arrivals.push(move refused)
+        let batch = Batch {}
+        collect_joins(mut pool, mut batch)
+        assert batch.results.len() == 1 && batch.results[0].result is .AccessError(.Save)
+        assert pool.arrivals.is_empty() && pool.peers.is_empty() && store.load_environments()?.entries.is_empty()
+        return
+    }
+    let first = saved_invitation(mut host, store, port, mode == .Route, 1)?
+    assert first.outcome is .Saved(_)
+    if mode == .Remove || mode == .Rejoin {
+        let _ = store.load_environments()?.remove_environment(id)?
+        assert store.load_environments()?.entries.is_empty()
+        if mode == .Remove { return check_removed_join(mut pool, move first) }
+        let fresh = saved_invitation(mut host, store, port, false, 2)?
+        check_enrollment(mut pool, store, id, move fresh, false)?
+        let routes = pool.peers[0].link.routes.clone()
+        let delayed = deliver_without_list(mut pool, move first, true)
+        assert pool.peers.len() == 1 && pool.peers[0].link.routes == routes
+        let restored = Batch {}
+        collect_joins(mut pool, mut restored)
+        assert delayed.results.len() + restored.results.len() == 1 && pool.arrivals.is_empty()
+        let current = pool.peers[0].client.access().with_mutex { mut driver => driver.supervisor.current_routes() }
+        assert current == routes
+    } else { check_enrollment(mut pool, store, id, move first, mode == .Route)? }
+}
+
+priv fn enrollment_read(mode: JoinRead) needs { raktar_shell.ShellHost, ActionHost }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure, raktar_device.DeviceError } {
+    let home = std.test.TempDir.with_prefix("join-host")?
+    defer home.close_quiet()
+    let guest = std.test.TempDir.with_prefix("join-guest")?
+    defer guest.close_quiet()
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let host = connect_live(home.path(), session, "host")
+    defer release_live(move host)
+    enrollment_outcome(mut host, .{ directory: guest.path().clone() }, session.port, mode)?
+    assert server.shutdown(mut log.writer)? is .Stopped
+}
+
+@timeout(secs: 120)
+test "a committed Add opens the saved peer when the list cannot be opened" {
+    provide { ActionFixture } { enrollment_read(.Add)? }
+}
+
+@timeout(secs: 120)
+test "a committed Add route updates the peer when the list becomes unreadable" {
+    provide { ActionFixture } { enrollment_read(.Route)? }
+}
+
+@timeout(secs: 120)
+test "a new join after removal opens the peer even if its next list read fails" {
+    provide { ActionFixture } { enrollment_read(.Rejoin)? }
+}
+
+@timeout(secs: 120)
+test "a delayed join cannot reopen a removed peer while the list is unreadable" {
+    provide { ActionFixture } { enrollment_read(.Remove)? }
+}
+
+@timeout(secs: 120)
+test "a refused enrollment write reports failure and never opens the peer" {
+    provide { ActionFixture } { enrollment_read(.Refuse)? }
+}

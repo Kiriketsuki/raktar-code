@@ -82,15 +82,20 @@ priv fn remember_deletion(mut state: Composer, key: raktar_view.ThreadKey, prese
     if state.route == key.route() { detach_editor(mut state) }
 }
 
-priv fn tracked_threads(state: Composer) -> Vec<raktar_view.ThreadKey> {
-    let keys: Vec<raktar_view.ThreadKey> = []
-    if current_thread(state.route) is .Some(key) { keys.push(key.clone()) }
-    for text in state.book.texts { keys.push(text.key.clone()) }
+priv fn saved_threads(state: Composer, pending: [raktar_view.PendingText]) -> Vec<raktar_view.ThreadKey> {
+    let keys = [text.key.clone() for text in state.book.texts]
+    for item in pending { keys.push(item.key.clone()) }
     for draft in state.book.drafts {
         if promoting_key(draft) is .Some(key) { keys.push(key.clone()) }
     }
     for item in state.deliveries { keys.push(item.pending.key.clone()) }
     for copy in state.copies { keys.push(copy.pending.key.clone()) }
+    keys
+}
+
+priv fn tracked_threads(state: Composer) -> Vec<raktar_view.ThreadKey> {
+    let keys = saved_threads(state, [])
+    if current_thread(state.route) is .Some(key) { keys.push(key.clone()) }
     keys
 }
 

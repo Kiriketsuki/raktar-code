@@ -1,0 +1,117 @@
+namespace raktar_app
+
+test "Escape cancels the visible queue edit when the original message is empty" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let local = app.page.catalogs[0].clone()
+        show_queue(mut app, local)?
+        let scene = test_scene()
+        defer scene.close()
+        edit_held(mut scene, mut app, "New queue text")
+        assert app.editor.text().is_empty() && app.operations.can_stop()
+        assert app.focus == editor_id(app)
+        input(mut scene, mut app, .Key { key: .Escape, mods: .{} }, true)
+        assert app.operations.edit.is_some() && app.outgoing.is_empty()
+        key(mut scene, mut app, "Escape")
+        assert app.operations.edit.is_none() && app.queue_area.value().is_empty()
+        assert app.editor.text().is_empty() && app.operations.line.is_none()
+        assert app.outgoing.is_empty() && app.operations.can_stop()
+        queue_click(mut scene, mut app, "edit")
+        assert app.queue_area.value() == "Next step"
+    }
+}
+
+priv fn leave_fold(mut app: Desktop, row: str, offset: i64) {
+    app.timeline.memory = .{ follow: .Released(false), offset, open_folds: [.Item(row.clone())] }
+}
+
+priv fn forget_timeline(store: raktar_device.DeviceStore, selected: bool)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend }
+    fails { raktar_device.DeviceError, std.json.Bad } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true,
+        secure: true, entries_loaded: true }
+    defer close_pool(move pool)
+    let app = fixture()
+    let remote = panel_machine(mut app)?
+    let local = app.page.catalogs[0].clone()
+    let _ = save_machine_data(mut pool, mut app, false)?
+    let scene = test_scene(1680.0, 960.0)
+    defer scene.close()
+    leave_fold(mut app, "local-row", 37)
+    display_thread(mut app, remote)
+    leave_fold(mut app, "remote-row", 81)
+    if !selected { display_thread(mut app, local) }
+    forget_machine(mut scene, mut app, mut pool)
+    if selected { display_thread(mut app, local) }
+    assert app.timeline.key == .Some(thread_key())
+    assert app.timeline.memory.open_folds == [.Item("local-row")]
+    if selected { assert app.timeline.memory.offset == 37 && app.timeline.memory.follow == .Released(false) }
+    rejoin_machine(mut pool, mut app, remote)?
+    display_thread(mut app, remote)
+    assert app.timeline.memory == raktar_view.TimelineMemory {}
+    display_thread(mut app, local)
+    assert app.timeline.memory.open_folds == [.Item("local-row")]
+}
+
+test "removing the visible environment preserves the other timeline position and opened rows" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("timeline-selected")?
+        defer home.close_quiet()
+        forget_timeline(.{ directory: home.path().clone() }, true)?
+    }
+}
+
+test "removing a background environment forgets only its saved timeline" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("timeline-closed")?
+        defer home.close_quiet()
+        forget_timeline(.{ directory: home.path().clone() }, false)?
+    }
+}
+
+priv fn resume_page(mut app: Desktop, local: raktar_view.Catalog, generation: u64) fails { std.json.Bad } {
+    dispatch(mut app, .Navigate { route: thread_key().route(), change: .Push })
+    let page = test_page()?
+    page.projection.items = [std.json.decode(HELD_ITEM)?]
+    page.older_page_token = .Some("before")
+    page.has_older_items = true
+    observe_thread(mut app, Snapshot { machine: local.environment.clone(), thread: "t",
+        phase: .Live, generation, page: .Some(page), live: true })
+    reconcile(mut app)
+}
+
+test "an older page failure on another thread allows a manual retry after cursor resume" {
+    let app = fixture()
+    let remote = panel_machine(mut app)?
+    let local = app.page.catalogs[0].clone()
+    resume_page(mut app, local, 6)?
+    let request = submit_history(mut app)
+    assert app.timeline.history is .Loading { token: "before", generation: 6 }
+    display_thread(mut app, remote)
+    assert complete(mut app, request, .Failed("Try again."))
+    assert app.timeline.history is .Hidden
+    resume_page(mut app, local, 6)?
+    assert app.timeline.history is .Failed { token: "before", generation: 6, reason } && !reason.is_empty()
+    assert !app.timeline.rows.is_empty()
+    if app.thread is .Some(thread) { assert app.timeline.load(thread, .NearTop).is_none() }
+    let retry = submit_history(mut app)
+    let page: raktar_client.HistoryPage = std.json.decode(r#"{"items":[],"next_cursor":null,"has_older_items":false}"#)?
+    assert complete(mut app, retry, .History(page))
+    assert app.timeline.history is .Hidden && !app.timeline.rows.is_empty()
+}
+
+test "a delayed failure from an older generation cannot fail a replacement page" {
+    let app = fixture()
+    let remote = panel_machine(mut app)?
+    let local = app.page.catalogs[0].clone()
+    resume_page(mut app, local, 6)?
+    let old = submit_history(mut app)
+    display_thread(mut app, remote)
+    resume_page(mut app, local, 7)?
+    let next = submit_history(mut app)
+    assert complete(mut app, old, .TimedOut)
+    assert app.timeline.history is .Loading { token: "before", generation: 7 }
+    assert complete(mut app, next, .TimedOut)
+    assert app.timeline.history is .Failed { token: "before", generation: 7, .. }
+}

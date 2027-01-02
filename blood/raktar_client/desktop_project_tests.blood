@@ -1,0 +1,14 @@
+namespace raktar_client
+
+pub fn DesktopFixture.refuse_folder(mut peer: DesktopFixture, name: str, message: str, reason: str,
+    conflict: bool, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    assert job.name == name
+    let error = raktar_wire.ErrorPayload {
+        tag: if conflict { .Conflict } else { .InvalidRequest },
+        message: message.clone(), details: .{ reason: .Some(reason.clone()) },
+    }
+    let frame = response(job.name, error.encode(), job.command_id, true) ?? fail Failure.InvalidReply
+    respond(mut peer.client, job.id, if conflict { 409 } else { 400 }, frame, now)
+}

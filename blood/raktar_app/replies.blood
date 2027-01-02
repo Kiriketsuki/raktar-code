@@ -1,0 +1,211 @@
+namespace raktar_app
+
+priv enum Answer {
+    Done, NoLongerRejected, PermissionChanged, Failed(str), Lost, TimedOut, Card(str), AccessError(raktar_ui_access.AccessFailure),
+    Committed(u64), CreateInterrupted, Released, Releasing, ScopeDenied, RestoredText,
+    History(raktar_client.HistoryPage), Content(raktar_client.Content), Diff(raktar_client.Diff),
+    Invitation(raktar_client.CreatedInvitation), Ended(u64), Folder(raktar_ui_welcome.FolderResult),
+    PanelFailure { reason: str, resolved: Option<str> },
+}
+
+priv fn answer_error(answer: Answer) -> Option<str> {
+    match answer {
+        .Failed(reason) | .PanelFailure { reason, .. } => .Some(reason.clone()),
+        .Lost | .CreateInterrupted => .Some("The connection ended before the reply."),
+        .TimedOut => .Some("The request timed out."),
+        .ScopeDenied => .Some("This session does not have permission for the action."),
+        .AccessError(.SettingsRejected) => .Some(raktar_ui_access.SETTINGS_REJECTION),
+        .AccessError(_) => .Some("The environment could not complete this action."),
+        _ => .None,
+    }
+}
+
+// Supervisor.take preserves the original ticket across a replay. A new identity retires it before delivery.
+priv fn local_replay_result(app: Desktop, job: Job, result: Answer) -> bool {
+    if !(job.owner is .Composer(_)) || !(result is .Committed(_) | .CreateInterrupted) { return false }
+    if !app.page.catalogs.any({ row => row.environment.local && row.environment.environment_id == job.environment }) {
+        return false
+    }
+    if job.intent is .Promote { environment_id, command } {
+        return environment_id == job.environment && command.command_id == job.command_id && command.body is .CreateThread { .. }
+    }
+    result is .Committed(_) && job.intent is .Dispatch(command) && command.body is .SendMessage { .. }
+}
+
+priv fn complete(mut app: Desktop, key: raktar_shell.EventKey, result: Answer) -> bool {
+    for i in 0..app.pending.len() {
+        if app.pending[i].key != key { continue }
+        let .Ok(job) = try app.pending.swap_remove(i) else { return false }
+        if finish_edit(mut app, job, result) { return true }
+        if external_check(job) { refresh_checks(mut app) }
+        if app.draining && (job.intent is .Persist(_) || saved_change(job.intent)) &&
+            answer_error(result).is_some() { app.flushed = false }
+        let stale = key.generation != 0 && key.generation != app.connection
+        // A reconnect cannot change the reason an accepted Access request failed.
+        let access_failure = job.owner is .Access(_) && answer_error(result).is_some()
+        if stale && !access_failure && !local_replay_result(app, job, result) { resolve(mut app, job, .Lost) }
+        else { resolve(mut app, job, result) }
+        reconcile(mut app)
+        return true
+    }
+    false
+}
+
+priv fn resolve(mut app: Desktop, job: Job, result: Answer) {
+    let error = answer_error(result)
+    match job.owner {
+        .Window => window_reply(mut app, job.intent, result),
+        .Disconnect { key, visit } => disconnect_result(mut app, key, visit, error),
+        .Welcome => {
+            app.page.welcome_saved(error.is_none())
+            if app.page.take_setup_notice() is .Some(row) {
+                app.setup_notice = .Some(row.id.clone())
+                app.settings.post_window_notice(move row, .Danger)
+            }
+        },
+        .Folder(ticket) => {
+            let choice: raktar_ui_welcome.FolderResult = if result is .Folder(value) { value.clone() }
+            else { .Failed("Could not choose a folder.") }
+            app.deferred.push(.Landing(.Folder { ticket, result: choice }))
+        },
+        .Project(key) => {
+            let event: raktar_ui_welcome.LandingEvent = if error is .Some(reason) {
+                .Rejected { project: key.clone(), reason: reason.clone() }
+            } else { .Created(key.clone()) }
+            app.deferred.push(.Landing(event))
+        },
+        .Delete { key, project, visit } => delete_reply(mut app, key, project, visit, error),
+        .SidebarRename => {
+            if error is .Some(reason) { dispatch(mut app, raktar_ui_sidebar.SidebarFailure.Rename.notice(reason)) }
+        },
+        .Rename(ticket) => {
+            if app.timeline.rename_reply(ticket, error) is .Some(intent) { dispatch(mut app, intent) }
+        },
+        .Settings(ticket) => settings_reply(mut app, job, ticket, result),
+        .Composer(ticket) => {
+            let reply = delivery_result(mut app, job, result)
+            composer_reply(mut app, ticket, reply)
+        },
+        .Approval { ticket, source, sending } => approval_reply(mut app, source, ticket, error, sending),
+        .Operation { ticket } => operation_reply(mut app, ticket, result),
+        .Access(ticket) => {
+            if result is .Done && job.intent is .Persist(.DefaultLinkAddress(kind)) {
+                app.access_data.exposure.preferred = .Some(kind)
+            }
+            access_reply(mut app, ticket, access_result(job.intent, result, app.now))
+        },
+    }
+}
+
+priv fn settings_reply(mut app: Desktop, job: Job, ticket: u64, result: Answer) {
+    let outcome: raktar_ui_settings.Outcome = if result is .NoLongerRejected {
+        for server in mut app.servers {
+            if server.catalog.environment.environment_id == job.environment { server.rejected = false }
+        }
+        .NoLongerRejected
+    } else if answer_error(result) is .Some(reason) { .Failed(reason.clone()) } else { .Saved }
+    let next = app.settings.complete(ticket, move outcome)
+    settings_requests(mut app, next)
+}
+
+priv fn window_reply(mut app: Desktop, intent: raktar_view.ViewIntent, result: Answer) {
+    if intent is .ReadPanel(read) {
+        let _ = app.files.receive(read, file_result(result))
+        return
+    }
+    if intent is .LoadHistory { key, token, generation } {
+        let .History(history) = result else {
+            app.timeline.failed_load(key, token, generation, "Could not load older messages.")
+            return
+        }
+        let .Some(thread) = std.mem.replace(mut app.thread, .None) else { return }
+        if thread.timeline.key == key {
+            let page = raktar_view.TimelineInput { key: key.clone(), items: history.items.clone(), now: app.now }
+            if app.timeline.prepend(mut thread, page, token, generation, history.next_cursor) {
+                app.thread = .Some(move thread)
+                recover_messages(mut app, key, history.has_older_items)
+                return
+            }
+        }
+        app.thread = .Some(move thread)
+        return
+    }
+    if answer_error(result) is .Some(reason) { warn(mut app, reason) }
+}
+
+priv fn approval_reply(mut app: Desktop, previous: raktar_ui_requests.RequestSource,
+    ticket: u64, error: Option<str>, sending: bool) {
+    let source = if app.thread is .Some(thread) { request_source(app, thread) } else { previous.clone() }
+    let cancelled = sending && !app.approvals.declining(ticket)
+    let reason: Option<str> = if app.thread.is_none() && sending && !cancelled { .Some("The conversation closed.") }
+    else { error.clone() }
+    let effect = app.approvals.reply(source, ticket, reason)
+    // A late answer can update its card without ending a newer send.
+    if !cancelled { request_effect(mut app, source, move effect, sending) }
+}
+
+priv fn operation_reply(mut app: Desktop, ticket: u64, result: Answer) {
+    let reply: raktar_ui_operations.OperationReply = match result {
+        .Committed(sequence) => .Committed(sequence),
+        .Failed(reason) => .Failed(reason.clone()),
+        .Lost => .Failed("The connection ended before the reply."),
+        .TimedOut => .Failed("The request timed out."),
+        .Released => .Released,
+        .Releasing => .Releasing,
+        .ScopeDenied | .AccessError(_) => .ScopeDenied,
+        _ => .Accepted,
+    }
+    let result_intent = if app.thread is .Some(thread) {
+        let source = operation_source(app, thread)
+        app.operations.reply(source, ticket, reply)
+    } else { app.operations.closed_reply(app.now, ticket, reply) }
+    if result_intent is .Some(intent) { dispatch(mut app, intent) }
+}
+
+priv fn access_result(intent: raktar_view.ViewIntent, result: Answer, now: i64) -> raktar_ui_access.AccessReply {
+    match result {
+        .Invitation(invite) => {
+            let granted: Vec<str> = if intent is .Access { action: .CreateInvitation { scopes, .. }, .. } {
+                scopes.clone()
+            } else { [] }
+            let record = raktar_view.InvitationRecord {
+                id: invite.invitation_id.clone(), label: invite.label.clone() ?? "", scopes: granted,
+                created_at: now, expires_at: access_ms(invite.expires_at),
+            }
+            .Created { record, code: invite.invitation_code.clone() }
+        },
+        .Card(id) => .Card(id.clone()),
+        .Ended(count) => .Ended(count),
+        .AccessError(reason) => .Failed(reason),
+        .ScopeDenied => .Failed(.Denied),
+        .Lost => .Failed(.Offline),
+        .TimedOut => .Failed(.Timeout),
+        .Done | .Committed(_) => .Done,
+        _ => .Failed(.Rejected),
+    }
+}
+
+priv fn access_reply(mut app: Desktop, ticket: u64, reply: raktar_ui_access.AccessReply) {
+    app.access_tasks.push(.Reply { ticket, reply: reply.clone() })
+}
+
+priv fn file_result(result: Answer) -> raktar_ui_files.FileReply {
+    if result is .PanelFailure { reason, resolved } {
+        return .Failed { reason: reason.clone(), resolved: resolved.clone() }
+    }
+    if result is .Content(file) {
+        return .Text { contents: file.contents.clone(), truncated: file.is_truncated }
+    }
+    if result is .Diff(diff) {
+        let change: Option<raktar_ui_files.FileChange> = .None
+        if diff.file_change is .Some(row) {
+            let kind: raktar_ui_files.ChangeKind = match row.change_kind {
+                .Added => .Added, .Deleted => .Deleted, .Changed => .Changed, .Renamed => .Renamed,
+            }
+            change = .Some(.{ path: row.path.clone(), previous_path: row.previous_path.clone(), kind,
+                added: row.added_lines, removed: row.removed_lines })
+        }
+        return .Diff(.{ file_change: change, patch: diff.patch.clone(), is_truncated: diff.is_truncated })
+    }
+    .Failed { reason: answer_error(result) ?? "Could not load the file." }
+}

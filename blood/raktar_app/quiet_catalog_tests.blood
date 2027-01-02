@@ -1,0 +1,176 @@
+namespace raktar_app
+
+priv fn quiet_rows(sequence: u64, reported: bool, running: bool = false)
+    -> raktar_client.Catalog fails { std.json.Bad } {
+    let rows = later_catalog(sequence)?
+    if reported { rows.threads[0].work_started_at = .Some(1_000) }
+    if running {
+        rows.threads[0].thread.status = .Running
+        rows.threads[0].latest_activity_at = 1_000
+        assert rows.threads[0].presented_run_started_at.is_none()
+    }
+    rows
+}
+
+priv fn quiet_desk(store: raktar_device.DeviceStore, selected: bool, reported: bool, running: bool = false)
+    -> TestDesk needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = TestDesk {
+        app: fixture(), peer: raktar_client.desktop_fixture(store)?, store: store.clone(),
+        link: Link { id: "", local: true, watch_catalog: true },
+    }
+    turn(mut desk)
+    let now = desk_time(desk)
+    desk.peer.catalog(quiet_rows(8, reported, running)?, now)?
+    turn(mut desk)
+    desk.app.now = 62_000
+    if selected { dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push }) }
+    dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    if selected { assert desk.link.thread == "t" && desk.link.queued_threads.is_empty() }
+    else { assert desk.link.thread.is_empty() && desk.link.queued_threads == ["t"] }
+    let page = work_page_at(7)?
+    if running {
+        page.projection.thread.status = .Running
+        page.projection.runs.truncate(1)
+    }
+    desk.peer.thread(page, now)?
+    turn(mut desk)
+    check_positions(desk, 8)
+    desk
+}
+
+priv fn check_active_reader(desk: TestDesk) {
+    let server = desk.app.servers[0]
+    assert queue_clock(desk.app.page.catalogs[0])
+    assert server.run_count == .Ready
+    assert raktar_view.provider_controls(server.catalog, "local", false).affected_runs == 1
+}
+
+priv fn warned_edit(mut desk: TestDesk) needs { raktar_ui_access.Crypto } {
+    let scene = test_scene(1460.0, 1000.0)
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    let switch = provider_row("enabled").child("action")
+    assert scene.a11y.speak(run_note()).contains("Changes here end 1 run.")
+    assert !scene.a11y.speak(switch).contains("dimmed") && !saves_agent(desk.app)
+    input(mut scene, mut desk.app, .Activate { id: switch })
+    assert saves_agent(desk.app)
+}
+
+priv fn replace_other(mut desk: TestDesk, sequence: u64, reported: bool, running: bool = false)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let before = desk.peer.client.streams.status(.Thread("t"))
+    let rows = quiet_rows(sequence, reported, running)?
+    rows.threads[1].thread.title = "Updated conversation"
+    rows.threads[1].latest_activity_at = 61_000
+    rows.threads.swap(0, 1)
+    let now = desk_time(desk)
+    desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].threads[0].record.title == "Updated conversation"
+    let after = desk.peer.client.streams.status(.Thread("t"))
+    assert after.id == before.id && after.cursor == before.cursor && after.generation == before.generation
+}
+
+priv fn quiet_replacement(store: raktar_device.DeviceStore, selected: bool, reported: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = quiet_desk(store, selected, reported)?
+    check_active_reader(desk)
+    replace_other(mut desk, 9, reported)?
+    check_positions(desk, 9)
+    check_active_reader(desk)
+    replace_other(mut desk, 15, reported)?
+    check_positions(desk, 15)
+    check_active_reader(desk)
+    warned_edit(mut desk)
+}
+
+test "a quiet selected thread keeps its work clock and warning without another page" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("quiet-selected")?
+        defer home.close_quiet()
+        quiet_replacement(.{ directory: home.path().clone() }, true, false)?
+    }
+}
+
+test "a quiet background thread keeps its work clock and warning without another page" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("quiet-background")?
+        defer home.close_quiet()
+        quiet_replacement(.{ directory: home.path().clone() }, false, false)?
+    }
+}
+
+test "an explicit start on a replacement keeps the selected provider count ready" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("reported-selected")?
+        defer home.close_quiet()
+        quiet_replacement(.{ directory: home.path().clone() }, true, true)?
+    }
+}
+
+test "an explicit start on a replacement keeps the background provider count ready" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("reported-background")?
+        defer home.close_quiet()
+        quiet_replacement(.{ directory: home.path().clone() }, false, true)?
+    }
+}
+
+test "a full catalog can confirm the same start that the live page already supplied" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("quiet-confirm")?
+        defer home.close_quiet()
+        for selected in [true, false] {
+            let desk = quiet_desk(.{ directory: home.path().clone() }, selected, false)?
+            check_active_reader(desk)
+            replace_other(mut desk, 9, true)?
+            check_positions(desk, 9)
+            check_active_reader(desk)
+            warned_edit(mut desk)
+        }
+    }
+}
+
+test "first open at an earlier thread cursor shows work for queued and running rows" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("quiet-first")?
+        defer home.close_quiet()
+        for running in [true, false] {
+            let desk = quiet_desk(.{ directory: home.path().clone() }, true, false, running)?
+            check_active_reader(desk)
+            if running { assert desk.app.page.catalogs[0].threads[0].run_started == .Some(1_000) }
+            else { assert desk.app.page.catalogs[0].threads[0].work_started == .Some(1_000) }
+            replace_other(mut desk, 9, false, running)?
+            check_active_reader(desk)
+        }
+    }
+}
+
+test "a resume marker alone restores a quiet provider reader after a full catalog replacement" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("quiet-resume")?
+        defer home.close_quiet()
+        let desk = quiet_desk(.{ directory: home.path().clone() }, false, false)?
+        check_active_reader(desk)
+        let scene = test_scene(1460.0, 1000.0)
+        defer scene.close()
+        paint(mut scene, mut desk.app)
+        input(mut scene, mut desk.app, .Key { key: .Escape })
+        turn(mut desk)
+        let now = desk_time(desk)
+        assert !desk.app.settings.modal.open && desk.link.queued_threads.is_empty()
+        desk.peer.end_count(now)?
+        replace_other(mut desk, 9, false)?
+        dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+        reconcile(mut desk.app)
+        turn(mut desk)
+        assert desk.link.queued_threads == ["t"] && desk.app.servers[0].run_count == .Checking
+        desk.peer.resume_quiet_thread(now)?
+        turn(mut desk)
+        check_positions(desk, 9)
+        check_active_reader(desk)
+        warned_edit(mut desk)
+    }
+}

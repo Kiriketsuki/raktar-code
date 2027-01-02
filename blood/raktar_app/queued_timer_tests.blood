@@ -1,0 +1,112 @@
+namespace raktar_app
+
+priv fn live_queue_row(app: Desktop) -> bool {
+    app.page.catalogs[0].threads.any({ row => row.record.thread_id == "working" &&
+        row.record.status == .Queued && row.record.pending_request.is_none() })
+}
+
+priv fn queue_behind_work(mut desk: LiveDesk, mut scene: ui.Scene<Message>) -> i64
+    needs { ActionHost } fails { raktar_client.Failure } {
+    create_live(mut desk, "working")
+    open_action(mut scene, mut desk, "working")
+    assert wait_live(mut desk, |a| a.operations.header.status == "running")
+    let .Some(thread) = desk.app.thread else { fail .InvalidReply }
+    let started = thread.timeline.runs[0].started_at ?? fail raktar_client.Failure.InvalidReply
+    let first = thread.timeline.runs[0].run_id.clone()
+    assert wait_live(mut desk, |a| a.now >= started + raktar_view.SECOND_MS)
+    let queued = live_call(mut desk, .Command(.{ command_id: "queue-next", body: .SendMessage {
+        thread_id: "working", message_id: "next", text: "Queue this step", delivery: .Queue,
+    } }))?
+    assert queued is .Command(_)
+    assert wait_live(mut desk, |a| live_queue_row(a) && a.operations.header.status == "queued" &&
+        a.operations.rows.len() == 1)
+    let head = desk.app.operations.header
+    assert !head.pending && head.presented is .Some(newer) && newer.run_id != first
+    assert desk.app.thread is .Some(page) && page.timeline.runs.any({ run =>
+        run.run_id == first && run.status == .Running && run.started_at == .Some(started)
+    })
+    started
+}
+
+priv fn check_queue_clock(mut desk: LiveDesk, mut scene: ui.Scene<Message>, guest: str, port: u16)
+    -> (bool, bool, bool) needs { ActionHost } fails { raktar_client.Failure } {
+    let started = queue_behind_work(mut desk, mut scene)?
+    check_action_page(mut scene, mut desk.app, "working")
+    let selected = timed_badge(scene, desk.app, started)
+    open_action(mut scene, mut desk, "later")
+    let background = timed_badge(scene, desk.app, started)
+    // This client has never subscribed to the running thread.
+    let other = join_live(mut desk, guest, port, "clock")?
+    defer release_live(move other)
+    open_action(mut scene, mut other, "later")
+    assert live_queue_row(other.app) && other.pool.peers[0].link.queued_threads.is_empty()
+    let joined = timed_badge(scene, other.app, started)
+    let env = desk.app.access_data.local.environment_id.clone()
+    send_live(mut desk, .{ environment_id: env, body: .EmergencyStop { thread_id: "working", run_id: .None } })
+    assert wait_live(mut other, |a| a.page.catalogs[0].threads.any({ row =>
+        row.record.thread_id == "working" && row.record.status == .Interrupted && row.run_finished.is_some()
+    }))
+    check_action_page(mut scene, mut other.app, "later")
+    assert !timed_badge(scene, other.app, started)
+    assert other.app.page.catalogs[0].threads.any({ row => row.record.thread_id == "working" && row.work_started.is_none() })
+    (selected, background, joined)
+}
+
+@timeout(secs: 100)
+test "a real queued message leaves the earlier work clock on the selected and background rows until stop" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("queue-clock-host")?
+        defer home.close_quiet()
+        let project = std.test.TempDir.with_prefix("queue-clock-project")?
+        defer project.close_quiet()
+        let guest = std.test.TempDir.with_prefix("queue-clock-reader")?
+        defer guest.close_quiet()
+        let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let server = action_server(home.path())?
+        defer server.dispose()?
+        let session = launch_action(mut server, mut log.writer)?
+        let desk = connect_live(home.path(), session, "clock-host")
+        defer release_live(move desk)
+        let env = desk.app.access_data.local.environment_id.clone()
+        send_live(mut desk, .{ environment_id: env, body: .CreateProject {
+            project_id: "project", title: "Timer project", workspace_root: project.path().clone(),
+        } })
+        prepare_live(mut desk, peer, "ignore-cancel")
+        create_idle(mut desk, "later")
+        let scene = test_scene(1480.0, 960.0)
+        defer scene.close()
+        let (selected, background, joined) = check_queue_clock(mut desk, mut scene, guest.path(), session.port)?
+        assert server.shutdown(mut log.writer)? is .Stopped
+        assert selected && background && joined
+    }
+}
+
+test "a live thread page supplies the work time for an older catalog and an approval hides the clock" {
+    let app = fixture()
+    let data = provider_data(app)?
+    let page = test_page()?
+    page.projection.thread.status = .Queued
+    page.projection.runs[0].started_at = .Some(1_000)
+    page.projection.runs.push(std.json.decode(QUEUED)?)
+    page.projection.runs[1].requested_at = 42_000
+    page.cursor = 7
+    data.page = .Some(page.clone())
+    let catalog = view_catalog(data)
+    let row = catalog.threads[0]
+    assert row.record.thread_id == "t" && row.record.status == .Queued && row.run_started.is_none()
+    assert row.run_requested == .Some(42_000) && row.work_started == .Some(1_000)
+    let shown = raktar_view.thread_rows([catalog.clone()], .Some(thread_key()), [], 62_000)
+    assert shown.any({ item => item.key == thread_key() && item.label == "Working" && item.time == "1m" })
+    catalog.threads[0].record.pending_request = .Some(.{ request_id: "ask", kind: .Command, created_at: 52_000 })
+    let hidden = raktar_view.thread_rows([catalog], .None, [], 62_000)
+    assert hidden.any({ item => item.key == thread_key() && item.pending && item.label.is_empty() && item.time.is_empty() })
+    page.projection.runs[0].status = .Completed
+    page.projection.runs[0].completed_at = .Some(62_000)
+    data.page = .Some(move page)
+    let finished = view_catalog(data)
+    assert finished.threads[0].record.status == .Queued && finished.threads[0].work_started.is_none()
+    let next = raktar_view.thread_rows([finished], .None, [], 65_000)
+    assert next.any({ item => item.key == thread_key() && item.label == "Working" && item.time.is_empty() })
+}

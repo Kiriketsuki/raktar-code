@@ -1,0 +1,155 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum RouteAction { Reorder, Remove, Retry, Refresh }
+
+priv fn two_routes(store: raktar_device.DeviceStore, running: bool) -> TestDesk
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
+    let desk = matrix_reader(store, running, true)?
+    leave_work(mut desk, running)?
+    check_closed_clock(desk, running)
+    let saved = store.load_environments()?
+    let entry = raktar_client.second_loopback(saved.entries[0])?
+    let _ = saved.put_entry(entry)?
+    desk.peer.client.refresh(entry)?
+    let now = desk_time(desk)
+    desk.peer.rejoin_routes(now, true)?
+    turn(mut desk)
+    assert desk.link.routes.len() == 2 && desk.link.routes[0].route_id == "next"
+    assert desk.app.page.catalogs[0].live && selected_thread(desk.app).is_none()
+    check_closed_clock(desk, running)
+    desk
+}
+
+priv fn change_saved_route(mut peer: Peer, store: raktar_device.DeviceStore, action: RouteAction, refused: bool)
+    needs { FixtureHost } {
+    let address = peer.link.routes[0].address.clone()
+    let intent: raktar_view.EnvironmentIntent = match action {
+        .Reorder => .MoveRoute { address, position: 1 },
+        .Remove => .RemoveRoute { address },
+        _ => .Retry,
+    }
+    let work = Work {
+        key: .{ environment: 0, generation: 0, request: 1 }, environment: "east", command_id: "",
+        intent: .Environment { environment_id: "east", action: intent.clone() },
+    }
+    assert manage_peer(mut peer, store, work, intent).is_none()
+    let batch = Batch {}
+    let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+    while batch.results.is_empty() && std.sys.Clock.now() < deadline {
+        collect_change(mut peer, store, mut batch)
+        if batch.results.is_empty() { std.sys.Clock.sleep(std.time.Duration { ns: FLUSH_POLL_NS }) }
+    }
+    assert batch.results.len() == 1 && batch.results[0].key == work.key && batch.removed.is_empty()
+    if refused { assert batch.results[0].result is .AccessError(_) }
+    else { assert batch.results[0].result is .Done }
+}
+
+// The storage worker uses the real route order. Only the socket and its replies stay under test control.
+priv fn apply_route_action(mut desk: TestDesk, action: RouteAction, refused: bool)
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure } {
+    let stored = desk.store.load_environments()?
+    if refused {
+        // Another writer removed the route between opening the menu and submitting the change.
+        let _ = stored.remove_route("east", "next")?
+    }
+    let worker = raktar_client.Client.new(desk.peer.client.clone())?
+    let peer = Peer { client: move worker, link: desk.link.clone() }
+    if action == .Refresh {
+        assert update_remote(mut peer, stored.entries[0]) == .Some(true)
+    } else { change_saved_route(mut peer, desk.store, action, refused) }
+    desk.peer.client = peer.client.access().with_mutex { mut driver => driver.supervisor.clone() }
+    let Peer { client, link, .. } = move peer
+    client.close()
+    desk.link = move link
+    let after = desk.store.load_environments()?
+    let order = [route.route_id.clone() for route in after.entries[0].routes]
+    if refused || action == .Remove { assert order == ["loop"] }
+    else if action == .Reorder { assert order == ["loop", "next"] }
+    else { assert order == ["next", "loop"] }
+}
+
+priv fn forced_frame(mut desk: TestDesk, reconnect: bool, running: bool) needs { FixtureHost } {
+    let batch = Batch {}
+    let pulse = work_pulse(mut desk.app)
+    let now = desk_time(desk)
+    step_link(mut desk.link, mut desk.peer.client, pulse, mut batch, now, desk.app.now)
+    assert batch.catalog.len() == 1 && batch.errors.is_empty()
+    let generation = desk.app.connection
+    apply_batch(mut desk.app, move batch, generation)
+    let catalog = desk.app.page.catalogs[0]
+    assert catalog.live != reconnect && catalog.environment.can_operate() != reconnect
+    if reconnect {
+        assert catalog.environment.connection == .Reconnecting && desk.app.servers[0].run_count == .Checking
+        assert !queue_clock(catalog)
+    } else { check_closed_clock(desk, running) }
+}
+
+priv fn route_clock(store: raktar_device.DeviceStore, action: RouteAction, refused: bool, running: bool, gap: bool)
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
+    let desk = two_routes(store, running)?
+    let before = desk.peer.client.connection_id()
+    apply_route_action(mut desk, action, refused)?
+    let reconnect = !refused && action != .Refresh
+    if !reconnect || gap { forced_frame(mut desk, reconnect, running) }
+    if reconnect {
+        let now = desk_time(desk)
+        desk.peer.rejoin_routes(now, gap)?
+        turn(mut desk)
+    }
+    assert (desk.peer.client.connection_id() != before) == reconnect
+    assert desk.app.page.catalogs[0].live && desk.app.page.catalogs[0].environment.can_operate()
+    assert desk.link.thread.is_empty() && desk.link.queued_threads.is_empty()
+    check_closed_clock(desk, running)
+    visit_work(mut desk, running)?
+    check_closed_clock(desk, running)
+    stopped_between_turns(mut desk, running)?
+}
+
+test "a saved route reorder preserves the closed clock through a reconnect and a replay or replacement" {
+    provide { ActionFixture } {
+        for running in [true, false] {
+            for gap in [true, false] {
+                let home = std.test.TempDir.with_prefix("clock-routes")?
+                defer home.close_quiet()
+                route_clock(.{ directory: home.path().clone() }, .Reorder, false, running, gap)?
+            }
+        }
+    }
+}
+
+test "a refused reorder or removal delivers a fresh view without resetting elapsed time" {
+    provide { ActionFixture } {
+        for action in [RouteAction.Reorder, RouteAction.Remove] {
+            for running in [false, true] {
+                let home = std.test.TempDir.with_prefix("clock-refusal")?
+                defer home.close_quiet()
+                route_clock(.{ directory: home.path().clone() }, action, true, running, false)?
+            }
+        }
+    }
+}
+
+test "a saved entry refresh with an unchanged connection delivers the view and preserves work time" {
+    provide { ActionFixture } {
+        for running in [false, true] {
+            let home = std.test.TempDir.with_prefix("clock-refresh")?
+            defer home.close_quiet()
+            route_clock(.{ directory: home.path().clone() }, .Refresh, false, running, false)?
+        }
+    }
+}
+
+test "route removal and manual retry preserve only the display time across both reconnect orders" {
+    provide { ActionFixture } {
+        for action in [RouteAction.Remove, RouteAction.Retry] {
+            for running in [false, true] {
+                for gap in [false, true] {
+                    let home = std.test.TempDir.with_prefix("clock-retry")?
+                    defer home.close_quiet()
+                    route_clock(.{ directory: home.path().clone() }, action, false, running, gap)?
+                }
+            }
+        }
+    }
+}

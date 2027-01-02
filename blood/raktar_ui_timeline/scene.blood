@@ -91,7 +91,7 @@ priv fn rows<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, paint: Pai
         }
     }
     if window.below > 0.0 { v.spacer("below", .Fill, .Fixed(window.below)) }
-    if state.sync_visible.is_some() { label(mut v, "sync", "Syncing this thread", paint.p.muted) }
+    if state.history_note() is .Some(text) { label(mut v, "sync", text, paint.p.muted) }
 }
 
 priv fn link_hint<Msg: std.Storable>(mut v: ui.View<Msg>, hint: LinkHint, above: bool, p: raktar_ui_base.Palette) {
@@ -123,7 +123,8 @@ priv fn top_wheel<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, send:
 }
 
 priv fn surface<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, left: f32, paint: Paint,
-    send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> (), mut stats: DrawLayoutStats) {
+    send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> (),
+    tail: |mut ui.View<Msg>, f32| -> (), mut stats: DrawLayoutStats) {
     let p = paint.p
     v.stack("surface", ui.Box.fill()) { mut v =>
         let hint = LinkHint { target: state.view.hint_target }
@@ -133,6 +134,7 @@ priv fn surface<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, left: f
                 v.col("margin", ui.Box { pad }) { mut v =>
                     v.col("column", ui.Box { w: .Fixed(paint.width), gap: PAD }) { mut v =>
                         rows(mut v, state, paint, send, request, mut hint, mut stats)
+                        tail(mut v, paint.width)
                     }
                 }
             })
@@ -141,11 +143,10 @@ priv fn surface<Msg: std.Storable>(mut v: ui.View<Msg>, state: Timeline, left: f
     }
 }
 
-priv fn draw_timeline<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Timeline, width: f32,
-    p: raktar_ui_base.Palette, send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> (),
-    mut stats: DrawLayoutStats) {
+priv fn draw_with_tail<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Timeline,
+    layout: raktar_view.TimelineLayout, p: raktar_ui_base.Palette, send: fn(TimelineEvent) -> Msg,
+    request: |mut ui.View<Msg>, str, f32| -> (), tail: |mut ui.View<Msg>, f32| -> (), mut stats: DrawLayoutStats) {
     if state.key is .None { return }
-    let layout = raktar_view.timeline_layout(ui.nonneg_f32(v.width()).to_u64(), ui.nonneg_f32(width).to_u64())
     let area = scroll_area(v.scope_id().child(key))
     let sig = if state.rows.any({ row => !row.document.blocks.is_empty() }) { font_signature(mut v) } else { 0 }
     let paint = Paint {
@@ -154,11 +155,36 @@ priv fn draw_timeline<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: T
     }
     v.col(key, ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         header(mut v, state, p, send)
-        surface(mut v, state, layout.left.to_f32(), paint, send, request, mut stats)
+        surface(mut v, state, layout.left.to_f32(), paint, send, request, tail, mut stats)
         if state.memory.follow.show_end_control() {
             button(mut v, "end", "Scroll to end", paint, .End(state.epoch), send)
         }
     }
+}
+
+priv fn draw_timeline<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Timeline, width: f32,
+    p: raktar_ui_base.Palette, send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> (),
+    mut stats: DrawLayoutStats) {
+    let layout = raktar_view.timeline_layout(ui.nonneg_f32(v.width()).to_u64(), ui.nonneg_f32(width).to_u64())
+    draw_with_tail(mut v, key, state, layout, p, send, request, |mut _v, _room| {}, mut stats)
+}
+
+/// Draw inside the column already centered by the composer.
+pub fn timeline_column<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Timeline,
+    column: raktar_view.TimelineLayout, p: raktar_ui_base.Palette, send: fn(TimelineEvent) -> Msg,
+    request: |mut ui.View<Msg>, str, f32| -> (), tail: |mut ui.View<Msg>, f32| -> ()) {
+    let stats = DrawLayoutStats {}
+    let layout = raktar_view.TimelineLayout { left: 0, ..column }
+    draw_with_tail(mut v, key, state, layout, p, send, request, tail, mut stats)
+}
+
+/// Draw the caller's controls after the activity rows in the same scroll area.
+pub fn timeline_with_tail<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Timeline, width: f32,
+    p: raktar_ui_base.Palette, send: fn(TimelineEvent) -> Msg, request: |mut ui.View<Msg>, str, f32| -> (),
+    tail: |mut ui.View<Msg>, f32| -> ()) {
+    let stats = DrawLayoutStats {}
+    let layout = raktar_view.timeline_layout(ui.nonneg_f32(v.width()).to_u64(), ui.nonneg_f32(width).to_u64())
+    draw_with_tail(mut v, key, state, layout, p, send, request, tail, mut stats)
 }
 
 pub fn timeline_with_requests<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, state: Timeline, width: f32,

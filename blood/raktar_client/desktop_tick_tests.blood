@@ -1,0 +1,15 @@
+namespace raktar_client
+
+// A desktop test can hold the driver while a real pump fills the worker queue.
+pub fn desktop_release_tick_lock(move lock: std.sync.Shared<std.sync.Mutex<Driver>>) {
+    lock.release_mutex_with(close_driver)
+}
+
+// The normal pump treats a full slot as success. A queue test needs to distinguish the two.
+pub fn Client.desktop_queue_tick(client: Client) fails { Failure } {
+    match client.requests.try_send(.Tick) {
+        .Ok(()) => (),
+        .Err(.Full { .. }) => fail .WindowFull,
+        .Err(.Closed { .. }) => fail .Cancelled,
+    }
+}

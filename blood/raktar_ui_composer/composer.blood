@@ -39,6 +39,7 @@ priv fn full_snapshot(observation: CatalogObservation, id: str) -> bool {
 }
 
 pub struct ComposerSource {
+    pub can_add_project: bool = true,
     pub catalogs: Vec<raktar_view.Catalog> = [],
     pub profiles: Vec<Profile> = [],
     pub runs: Vec<raktar_view.RunKey> = [],
@@ -149,6 +150,7 @@ pub struct Composer {
     priv next: u64 = 0,
     priv permissions: Vec<PermissionOrder> = [],
     priv startup: Vec<StartupPromotion> = [],
+    priv saved_targets: Vec<SavedTarget> = [],
     priv removed_environments: Vec<str> = [],
     priv withdrawn: Vec<str> = [],
     priv known: Vec<raktar_view.ThreadKey> = [],
@@ -164,22 +166,67 @@ pub struct Composer {
 
 pub fn Composer.new(book: Book = Book {}) -> Composer {
     let state = Composer { book: book.clone() }
-    for item in book.drafts {
-        if item.phase is .Promoting { .. } {
-            state.startup.push(StartupPromotion {
-                id: item.draft_id.clone(), project: item.project.clone(), phase: item.phase.clone(),
-            })
-        }
-    }
-    for saved in book.texts {
-        if !book.drafts.any({ item => promoting_key(item) == .Some(saved.key.clone()) }) {
-            state.known.push(saved.key.clone())
-        }
-    }
+    register_saved(mut state, book)
     state
 }
 
+// Loading a second environment must leave the open editor and active deliveries intact.
+pub fn Composer.restore_book(mut state: Composer, saved: Book, newer: Vec<str> = [],
+    pending: Vec<raktar_view.ThreadKey> = []) {
+    let added = Book {}
+    for item in saved.drafts {
+        if draft_index(state.book, item.draft_id) is .Some(i) {
+            if !newer.contains(item.draft_id) { continue }
+            if state.deliveries.any({ send => send.first is .Some(first) && first.draft.draft_id == item.draft_id }) { continue }
+            retire_startup(mut state, item.draft_id)
+            state.book.drafts[i] = item.clone()
+        } else { state.book.drafts.push(item.clone()) }
+        added.drafts.push(item.clone())
+    }
+    for row in saved.texts {
+        if state.book.texts.any({ text => text.key == row.key }) { continue }
+        if state.deliveries.any({ call => call.pending.key == row.key }) { continue }
+        state.book.texts.push(row.clone())
+        added.texts.push(row.clone())
+    }
+    register_saved(mut state, added)
+    for key in pending { register_thread(mut state, key) }
+    if state.route is .Draft(id) && newer.contains(id) && added.drafts.any({ item => item.draft_id == id }) {
+        let text = route_text(state.book, state.route)
+        reset_area(mut state, text)
+    }
+}
+
+// A cancelled Create and a restart both leave a saved promotion without a live delivery.
+priv fn register_promotion(mut state: Composer, item: raktar_view.Draft) {
+    let .Some(key) = promoting_key(item) else { return }
+    schedule_read(mut state, key, 0, true)
+    state.startup.push(StartupPromotion {
+        id: item.draft_id.clone(), project: item.project.clone(), phase: item.phase.clone(),
+    })
+}
+
+priv fn register_saved(mut state: Composer, book: Book) {
+    for item in book.drafts { register_promotion(mut state, item) }
+    for saved in book.texts { register_thread(mut state, saved.key) }
+}
+
+priv fn register_thread(mut state: Composer, key: raktar_view.ThreadKey) {
+    if state.copies.any({ copy => copy.first && copy.pending.key == key }) { return }
+    if state.book.drafts.any({ item => promoting_key(item) == .Some(key.clone()) }) { return }
+    if !state.known.contains(key) { state.known.push(key.clone()) }
+    schedule_read(mut state, key)
+}
+
 pub fn Composer.text(state: Composer) -> str { state.area.value() }
+
+// A later edit or route change can select another mode while the worker waits.
+pub fn Composer.send_mode(state: Composer, ticket: u64) -> Option<Mode> {
+    for item in state.deliveries {
+        if item.ticket == ticket && item.phase == .Sent && item.first.is_none() { return .Some(item.mode) }
+    }
+    .None
+}
 
 pub fn Composer.event(state: Composer, control: Control) -> ComposerEvent {
     .Activate { revision: state.revision, control: control.clone() }
@@ -207,4 +254,10 @@ priv fn intent(value: raktar_view.ViewIntent) -> Vec<ComposerEffect> {
 
 priv fn problem(id: str, message: str) -> Vec<ComposerEffect> {
     intent(.Notify(raktar_view.Notice { id: id.clone(), message: message.clone() }))
+}
+
+// A command reply or a deletion event can arrive before the catalog removes the row.
+pub fn Composer.confirm_deletion(mut state: Composer, key: raktar_view.ThreadKey) -> Vec<ComposerEffect> {
+    remember_deletion(mut state, key, .Deleted)
+    collect_cleanup(mut state)
 }

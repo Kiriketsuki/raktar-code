@@ -1,0 +1,94 @@
+namespace raktar_app
+
+priv fn accepted_on_home(store: raktar_device.DeviceStore, run: bool, retry: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    let desk = omitted_ordinary(store, true, true)?
+    let id = desk.app.unsent[0].message_id.clone()
+    if retry {
+        let first = desk_time(desk)
+        desk.peer.window_full(first, true)?
+        turn(mut desk)
+        check_ordinary_disk(store, true, true)
+        assert desk.app.unsent.len() == 1 && desk.app.settings.notices().is_empty()
+        after_ms(mut desk.app, 250)
+    }
+    let now = desk_time(desk)
+    let row = if run { "" } else { user_row(id, "AB", 1) }
+    let page = wire_page(row, .Some("older"))?
+    page.projection.thread.retired = true
+    if run {
+        page.projection.runs = [std.json.decode(RUNNING)?]
+        page.projection.runs[0].user_message_id = id.clone()
+    }
+    desk.peer.thread(page, now)?
+    assert desk.peer.client.streams.status(.Thread("t")).phase == .Live
+    turn(mut desk)
+    assert desk.app.unsent.is_empty()
+    assert desk.app.thread.is_none() && selected_thread(desk.app).is_none() && desk.app.settings.notices().is_empty()
+    turn(mut desk)
+    desk.peer.left_thread(now)?
+    assert desk.link.recovery_threads.is_empty() && desk.app.editor.book.texts[0].text == "Later"
+    no_request(mut desk)?
+    check_ordinary_disk(store, false, true)
+    let next = restart_capped(.{ directory: store.directory.clone() })?
+    assert next.app.unsent.is_empty() && next.app.editor.book.texts.len() == 1
+    assert next.app.editor.book.texts[0].text == "Later" && next.app.settings.notices().is_empty()
+    check_ordinary_disk(next.store, false, true)
+}
+
+test "a background read on Home retires the accepted user message even with earlier pages" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("home-message")?
+        defer home.close_quiet()
+        accepted_on_home(.{ directory: home.path().clone() }, false, false)?
+    }
+}
+
+test "a run on the retired page confirms a saved send while the user message is outside the page" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("home-run")?
+        defer home.close_quiet()
+        accepted_on_home(.{ directory: home.path().clone() }, true, false)?
+    }
+}
+
+test "Home keeps both records through an uncertain read and removes only the confirmed send on retry" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("home-retry")?
+        defer home.close_quiet()
+        accepted_on_home(.{ directory: home.path().clone() }, false, true)?
+    }
+}
+
+test "Home keeps an equal later edit and a second send whose identifier appears only on an assistant message" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("home-equal")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let id = send_then_edit(store, "AB")?
+        store.save_unsent(.{ environment_id: "east", thread_id: "t", message_id: .Some("other"), text: "AB" })?
+        let desk = restart_capped(store)?
+        assert desk.app.unsent.len() == 2
+        await_saved_read(mut desk)
+        let first = user_row(id, "AB", 1)
+        let other = user_row("other", "AB", 2)
+        let page = wire_page("$first,$other")?
+        page.projection.thread.retired = true
+        page.projection.items[1].body.role = .Some(.Assistant)
+        page.projection.runs = [std.json.decode(RUNNING)?]
+        let now = desk_time(desk)
+        desk.peer.thread(page, now)?
+        turn(mut desk)
+        assert desk.app.unsent.len() == 1 && desk.app.unsent[0].message_id == "other"
+        turn(mut desk)
+        desk.peer.left_thread(now)?
+        no_request(mut desk)?
+        assert desk.app.settings.notices().is_empty() && selected_thread(desk.app).is_none()
+        let saved = store.load_drafts("east")
+        assert saved.unsent.len() == 2 && saved.composer_text("t") == .Some("AB")
+        assert saved.send_text("t", id).is_none() && saved.send_text("t", "other") == .Some("AB")
+        let next = restart_capped(.{ directory: store.directory.clone() })?
+        assert next.app.unsent.len() == 1 && next.app.unsent[0].message_id == "other"
+        assert next.app.editor.book.texts.len() == 1 && next.app.editor.book.texts[0].text == "AB"
+    }
+}

@@ -1,0 +1,119 @@
+namespace raktar_app
+
+priv fn access_enabled(app: Desktop, action: raktar_ui_access.Action) -> bool {
+    app.access.enabled_stops(access_root()).contains(app.access.id(access_root(), action))
+}
+
+priv fn press_access(mut scene: ui.Scene<Message>, mut app: Desktop, action: raktar_ui_access.Action)
+    needs { raktar_ui_access.Crypto } {
+    let id = app.access.id(access_root(), action)
+    assert scene.control(id).is_some() && access_enabled(app, action)
+    input(mut scene, mut app, .Activate { id })
+}
+
+priv fn check_access_notice(scene: ui.Scene<Message>, app: Desktop, message: str) {
+    let notices = app.settings.notices()
+    assert notices.len() == 1 && notices[0].message == message
+    assert notices[0].copy == .Reason(message.clone()) && has_label(scene, notices_root(), message)
+}
+
+priv fn replace_access_session(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+    let prior = app.access_data.generation
+    let generation = app.connection
+    let profile = Snapshot { machine: app.access_data.local.clone(), live: true, epoch: app.access_epoch + 1,
+        access: .Some(.{ loaded: true, environment_id: "local" }) }
+    apply_batch(mut app, Batch { catalog: [profile], secure: true }, generation)
+    paint(mut scene, mut app)
+    assert app.access_data.generation == prior + 1 && app.access.selected() == "local"
+}
+
+priv fn pending_network(mut scene: ui.Scene<Message>, mut app: Desktop) -> Control needs { raktar_ui_access.Crypto } {
+    apply_server(mut app, ServerFrame { network: true, running: .Some(.Loopback) })
+    request_network(mut scene, mut app)
+    let control = Control { network: true, ready: true, serial: 1 }
+    let link = Link { id: "local", local: true }
+    receive_commands(mut control, make_pulse(app))
+    app.exposure = .None
+    let request = next_request(mut control, mut link)
+    assert request is .Select { mode: .Network, request: .LocalConfirmed }
+    control.request = request
+    replace_access_session(mut scene, mut app)
+    control
+}
+
+test "a session change cannot enable a second exposure request before the shell answers" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        let control = pending_network(mut scene, mut app)
+        assert !access_enabled(app, .Exposure) && !access_enabled(app, .Submit) && !access_enabled(app, .Cancel)
+        apply_server(mut app, ServerFrame { selected: .Some((control.selected + 1, .Some(.Save))) })
+        paint(mut scene, mut app)
+        assert !access_enabled(app, .Exposure) && app.settings.notices().is_empty() && make_pulse(app).selection.is_none()
+        let link = Link { id: "local", local: true }
+        apply_server(mut app, shell_status(mut control, mut link, .SendStop, .Loopback))
+        paint(mut scene, mut app)
+        assert current_screen(app) is .Startup && !app.restart
+        replace_access_session(mut scene, mut app)
+        assert current_screen(app) is .Startup && !app.restart
+        apply_server(mut app, ServerFrame { event: .Relaunch })
+        assert app.restart && app.closing
+    }
+}
+
+test "a refused Network retry after session replacement shows the cause and keeps the running fallback" {
+    provide { raktar_ui_access.Crypto, std.sys.MemFs } {
+        let store = raktar_device.DeviceStore { directory: "/app" }
+        store.save_exposure(.Network)?
+        let binding = raktar_shell.load_binding(store, [], false, .Slice2)?
+        assert binding.saved is .Network && binding.running is .Loopback
+        let app = fixture()
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        let control = pending_network(mut scene, mut app)
+        let .Select { mode, request: consent } = control.request else {
+            assert false
+            return
+        }
+        let .Err(reason) = try raktar_shell.change_exposure(store, binding, mode, 28173, [], consent, .Slice2) else {
+            assert false
+            return
+        }
+        assert reason is .NoUsableAddress(28173)
+        apply_server(mut app, server_failure(control, reason))
+        paint(mut scene, mut app)
+        let message = "This machine has no usable network address."
+        check_access_notice(scene, app, message)
+        assert !app.access.modal() && has_label(scene, access_root(), message)
+        assert store.load_exposure()? is .Network && app.access_data.exposure.running == .Some(.Loopback)
+        assert !app.access.restarting() && access_enabled(app, .Exposure)
+        press_access(mut scene, mut app, .Exposure)
+        press_access(mut scene, mut app, .Submit)
+        assert app.exposure is .Some(next) && next.ticket != control.selected
+        apply_server(mut app, ServerFrame { selected: .Some((control.selected, .None)) })
+        paint(mut scene, mut app)
+        assert app.access.modal() && !access_enabled(app, .Submit) && !app.access.restarting()
+    }
+}
+
+test "an exposure save refusal after leaving Access reaches the window once" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene(1440.0, 950.0)
+        defer scene.close()
+        let control = pending_network(mut scene, mut app)
+        leave_removal_settings(mut scene, mut app)
+        open_access_page(mut scene, mut app, .Access)
+        let blocked = !access_enabled(app, .Exposure) && !app.access.modal()
+        leave_removal_settings(mut scene, mut app)
+        apply_server(mut app, server_failure(control, .Preference))
+        apply_server(mut app, server_failure(control, .Preference))
+        paint(mut scene, mut app)
+        let message = "This device could not save the change."
+        check_access_notice(scene, app, message)
+        assert blocked && !app.settings.modal.open && !app.access.restarting()
+        open_access_page(mut scene, mut app, .Access)
+        assert access_enabled(app, .Exposure) && !has_label(scene, access_root(), message)
+    }
+}

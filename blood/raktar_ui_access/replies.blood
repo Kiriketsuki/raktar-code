@@ -1,5 +1,7 @@
 namespace raktar_ui_access
 
+pub const SETTINGS_REJECTION: str = "The server rejected the settings file (settings-file-rejected)."
+
 priv fn problem(reason: AccessFailure) -> str {
     match reason {
         .NoAnswer => "No environment answered at this address.",
@@ -11,6 +13,7 @@ priv fn problem(reason: AccessFailure) -> str {
         .Save => "This device could not save the change.",
         .Clipboard => "Could not copy the value.",
         .OwnSession => "You cannot revoke your own session.",
+        .SettingsRejected => SETTINGS_REJECTION,
         .Rejected => "The environment refused the change.",
     }
 }
@@ -125,6 +128,11 @@ priv fn created(mut state: AccessPages, src: AccessSource, call: Pending,
     .None
 }
 
+priv fn needs_failure_notice(action: Action) -> bool {
+    action is .Remove(_) | .RemoveRoute { .. } | .Switch(_) | .Pin(_) | .Move { .. } | .Default(_) |
+        .Rename(_) | .RevokeInvite(_) | .RevokeSession(_) | .Others | .Exposure
+}
+
 priv fn failed_request(mut state: AccessPages, call: Pending, reason: AccessFailure) -> Option<AccessEffect> {
     let message = problem(reason)
     if call.action == .Exposure {
@@ -142,7 +150,16 @@ priv fn finish_request(mut state: AccessPages, src: AccessSource, call: Pending,
     needs { Crypto } {
     if call.action is .Add | .AddRoute(_) { return joined(mut state, src, call, reply) }
     if call.action == .Create && reply is .Created { code, .. } { remember_code(mut state, code) }
-    if call.visit != state.visit { return .None }
+    if call.action == .Exposure && reply is .Done {
+        if state.form.serial == call.form { close_form(mut state) }
+        state.restart = true
+        return .None
+    }
+    if call.visit != state.visit {
+        // A late failure belongs to the window. The next visit owns its own form and list.
+        if reply is .Failed(reason) && needs_failure_notice(call.action) { return notice(mut state, problem(reason)) }
+        return .None
+    }
     if call.action is .CopyCode(_) | .CopyLink(_) | .CopyDetails(_) {
         return copy_reply(mut state, src, call, reply)
     }
@@ -161,10 +178,6 @@ priv fn finish_request(mut state: AccessPages, src: AccessSource, call: Pending,
     }
     if !(reply is .Done) || call.action is .Create | .Others { return failed_request(mut state, call, .Rejected) }
     match call.action {
-        .Exposure => {
-            if state.form.serial == call.form { close_form(mut state) }
-            state.restart = true
-        },
         .Rename(_) => {
             if state.form.serial == call.form { close_form(mut state) }
         },

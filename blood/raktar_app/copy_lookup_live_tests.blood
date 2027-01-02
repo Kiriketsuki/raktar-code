@@ -1,0 +1,84 @@
+namespace raktar_app
+
+priv fn live_copy_offered(app: Desktop) -> bool {
+    app.settings.notices().any({ note => note.persistent && note.copy == .UnsentText("Send") })
+}
+
+priv fn leave_live_copy(mut desk: LiveDesk, store: raktar_device.DeviceStore, env: str) needs { ActionHost } {
+    view_live(mut desk, "gone")
+    assert wait_live(mut desk, |a| a.unsent.is_empty() && live_copy_offered(a) && a.editor.text() == "Edit")
+    let src = composer_source(desk.app)
+    let effects = desk.app.editor.replace_text(src, "")
+    compose(mut desk.app, move effects)
+    assert desk.app.editor.text().is_empty()
+    dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+    reconcile(mut desk.app)
+    assert wait_live(mut desk, |a| a.thread.is_none() && a.pending.is_empty() && a.edits.is_empty() &&
+        a.editor.book.texts.len() == 1 && a.editor.book.texts[0].key.thread_id == "earlier")
+    let saved = store.load_drafts(env)
+    assert live_copy_offered(desk.app) && desk.app.unsent.is_empty()
+    assert saved.send_text("gone", "pending") == .Some("Send") && saved.composer_text("gone").is_none()
+    assert saved.unsent.len() == 2 && saved.composer_text("earlier") == .Some("Keep")
+}
+
+priv fn replace_live_copy(mut host: LiveDesk, store: raktar_device.DeviceStore, env: str)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true }
+    let app = fixture()
+    app.seed = "copy-reader"
+    app.page.catalogs = []
+    let desk = LiveDesk { pool: move pool, app }
+    defer release_live(move desk)
+    open_live_entry(mut desk, env)
+    leave_live_copy(mut desk, store, env)
+    let socket = action_socket(mut desk)
+    dispatch(mut desk.app, .Environment { environment_id: env.clone(), action: .Switch(false) })
+    assert wait_live(mut desk, |a| a.pending.is_empty() && a.page.catalogs[0].environment.connection == .Off)
+    assert action_socket(mut desk) == 0
+    cycle_action(mut desk, .Some(.Catalog))?
+    fill_retired(mut host, env)
+    assert live_copy_offered(desk.app) && store.load_drafts(env).send_text("gone", "pending") == .Some("Send")
+    dispatch(mut desk.app, .Environment { environment_id: env.clone(), action: .Switch(true) })
+    assert wait_live(mut desk, |a| a.page.catalogs[0].live && a.page.catalogs[0].threads.len() == 25)
+    assert action_socket(mut desk) != socket
+    assert !desk.app.page.catalogs[0].threads.any({ row => !row.record.thread_id.starts_with("recent-") })
+    assert wait_live(mut desk, |a| !live_copy_offered(a) && a.pending.is_empty() && a.edits.is_empty())
+    assert desk.app.thread.is_none() && selected_thread(desk.app).is_none()
+    let saved = store.load_drafts(env)
+    assert saved.send_text("gone", "pending").is_none() && saved.composer_text("gone").is_none()
+    assert saved.unsent.len() == 1 && saved.composer_text("earlier") == .Some("Keep")
+}
+
+@timeout(secs: 160)
+test "a loopback reconnect clears the deleted Copy notice after the later edit was cleared and preserves the other edit" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("copy-host")?
+        defer home.close_quiet()
+        let project = std.test.TempDir.with_prefix("copy-project")?
+        defer project.close_quiet()
+        let guest = std.test.TempDir.with_prefix("copy-guest")?
+        defer guest.close_quiet()
+        let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let server = action_server(home.path())?
+        defer server.dispose()?
+        let session = launch_action(mut server, mut log.writer)?
+        let host = connect_live(home.path(), session, "copy-owner")
+        defer release_live(move host)
+        flow_project(mut host, project.path(), peer, "basic")
+        let env = host.app.access_data.local.environment_id.clone()
+        create_idle(mut host, "gone")
+        create_idle(mut host, "earlier")
+        let store = raktar_device.DeviceStore { directory: guest.path().clone() }
+        enroll_live(mut host, store, session.port, "copy-reader")?
+        save_offline_records(store, env)?
+        replace_live_copy(mut host, store, env)?
+        let next = reopen_lookup(store, env, "copy-restart")
+        defer release_live(move next)
+        assert next.app.unsent.is_empty() && next.app.settings.notices().is_empty()
+        assert next.app.editor.book.texts.len() == 1 && next.app.editor.book.texts[0].text == "Keep"
+        assert store.load_drafts(env).unsent.len() == 1
+        assert server.shutdown(mut log.writer)? is .Stopped
+    }
+}

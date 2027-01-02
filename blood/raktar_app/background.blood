@@ -1,0 +1,166 @@
+namespace raktar_app
+
+priv bundle WorkerHost = {
+    raktar_ui_access.Crypto, std.sys.Threads.Live, std.sys.Net.Live, std.sys.Clock.Live,
+    std.sys.Random.Live, std.sys.SystemFs, std.sys.SystemProcess, raktar_client.ClientHost,
+}
+
+priv fn run_bridge(move task: Background) -> bool
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_shell.PreferenceHost } {
+    provide { raktar_device.SecureBackend.Worker } {
+        let ok = drive_clients(mut task)
+        release_background(move task) && ok
+    }
+}
+
+priv linear struct Clients {
+    store: raktar_device.DeviceStore,
+    peers: Vec<Peer>,
+    remotes: bool,
+    secure: bool = false,
+    started: bool = false,
+    entries_loaded: bool = false,
+    loaded: Set<str> = Set.new<str>(),
+    owners: Vec<DraftOwner> = [],
+    cleanup_failed: bool = false,
+    joins: Vec<std.sys.Thread<Joined>> = Vec.new(),
+    arrivals: Vec<Joined> = [],
+}
+
+priv fn close_pool(move clients: Clients) {
+    let Clients { peers, joins, .. } = move clients
+    let stopping: Vec<std.sys.Thread<()>> = Vec.new()
+    peers.drain_with({ move peer =>
+        let Peer { client, .. } = move peer
+        stopping.push(client.stop())
+    })
+    joins.drain_with({ move thread =>
+        let _ = thread.join()
+    })
+    stopping.drain_with({ move worker => worker.join() })
+}
+
+priv fn drive_clients(mut task: Background) -> bool
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend, raktar_shell.PreferenceHost } {
+    let reads: Vec<std.sys.Thread<AppearanceReply>> = Vec.new()
+    defer finish_appearance(move reads)
+    let pool = Clients { store: task.store.clone(), peers: Vec.new(), remotes: task.remotes }
+    defer close_pool(move pool)
+    let ok = true
+    loop {
+        let .Ok(turn) = try task.input.recv() else { break }
+        let Turn { pulse, reply } = move turn
+        let batch = Batch {}
+        if pool.started && pool.remotes && !pool.entries_loaded && pulse.launched && !pulse.draining {
+            load_entries(mut pool, mut batch)
+        }
+        if !pool.started && !start_pool(mut pool, mut batch) {
+            batch.errors.push("Could not start the environment client.")
+            let _ = reply.post(move batch)
+            return false
+        }
+        serve(mut task, mut pool.peers[0].link, pulse, mut batch)
+        poll_appearance(mut reads, task.preferences, pulse.appearance, mut batch)
+        if pulse.folder is .Some(query) { batch.folder = .Some(check_folder(query, task.home)) }
+        process_pulse(mut pool, pulse, mut batch)
+        if !batch.errors.is_empty() && task.input.is_closed() { ok = false }
+        if task.input.is_closed() && batch.results.any({ item => answer_error(item.result).is_some() }) { ok = false }
+        if !reply.post(move batch) { return false }
+    }
+    ok
+}
+
+priv fn start_pool(mut pool: Clients, mut batch: Batch) -> bool
+    needs { WorkerHost, raktar_device.WorkerStorage } {
+    batch.device = .Some(read_device(pool.store))
+    let local = raktar_client.Supervisor.local(pool.store)
+    let .Ok(peer) = try new_peer(move local, Link { id: "", local: true }) else { return false }
+    match try pool.store.load_local_pin() {
+        .Ok(pin) => peer.link.pinned = pin.pinned,
+        .Err(_) => batch.errors.push("Could not read the local pin."),
+    }
+    pool.peers.push(move peer)
+    pool.started = true
+    true
+}
+
+// Deliver the first frame preferences before any keyring access.
+priv fn load_entries(mut pool: Clients, mut batch: Batch)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
+    pool.entries_loaded = true
+    match try pool.store.load_environments() {
+        .Ok(saved) => {
+            pool.secure = true
+            if saved.status() is .Issue(_) { batch.errors.push("Could not read the saved environments.") }
+            for entry in saved.entries {
+                if add_remote(mut pool, entry) != .Some(true) { batch.errors.push("Could not open a saved environment.") }
+            }
+        },
+        .Err(_) => pool.secure = false,
+    }
+}
+
+priv fn add_remote(mut pool: Clients, entry: raktar_device.EnvironmentEntry) -> Option<bool>
+    needs { WorkerHost, raktar_device.WorkerStorage } {
+    for i in 0..pool.peers.len() {
+        if pool.peers[i].link.id == entry.environment_id { return update_remote(mut pool.peers[i], entry) }
+    }
+    let .Ok(supervisor) = try raktar_client.Supervisor.remote(pool.store, entry) else { return .Some(false) }
+    let .Ok(peer) = try new_peer(move supervisor, remote_link(entry)) else { return .Some(false) }
+    pool.peers.push(move peer)
+    .Some(true)
+}
+
+priv fn update_remote(mut peer: Peer, entry: raktar_device.EnvironmentEntry) -> Option<bool> {
+    if peer.link.local { return .Some(false) }
+    let updated = peer.client.access().try_with_mutex({ mut d => try d.supervisor.refresh(entry) })?
+    if updated.is_err() { return .Some(false) }
+    peer.link.pinned = entry.pinned
+    peer.link.name = entry.display_name.clone()
+    peer.link.force_snapshot = true
+    .Some(true)
+}
+
+priv fn process_pulse(mut pool: Clients, pulse: Pulse, mut batch: Batch)
+    needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
+    batch.secure = pool.secure
+    batch.ready = pool.started && (!pool.remotes || pool.entries_loaded)
+    collect_joins(mut pool, mut batch)
+    for work in pulse.jobs {
+        if work.intent is .Persist(_) | .ReloadSettings | .ReloadStartup |
+            .ReadEnvironmentCard(_) | .Environment { .. } {
+            if local_job(mut pool, work, mut batch) is .Some(answer) { batch.results.push(.{ key: work.key, result: move answer }) }
+        } else { queue_work(mut pool, work, mut batch) }
+    }
+    for i in 0..pool.peers.len() { advance_peer(mut pool, i, pulse, mut batch) }
+    for id in batch.removed {
+        let _ = pool.loaded.remove(id)
+        pool.owners = [row.clone() for row in pool.owners if row.environment != id]
+        // A device edit can race the client clearing an old identity during this pulse.
+        if (try pool.store.remove_environment_drafts(id)).is_err() { batch.errors.push("Could not remove the old drafts.") }
+    }
+    if !batch.removed.is_empty() { retire_peers(mut pool, batch.removed) }
+}
+
+// A client is linear. Borrow the whole peer in its slot for this turn.
+priv fn advance_peer(mut pool: Clients, index: u64, pulse: Pulse, mut batch: Batch)
+    needs { WorkerHost, raktar_device.SecureBackend } {
+    process_peer(mut pool.peers[index], pool.store, pulse, mut batch)
+    let id = pool.peers[index].link.id.clone()
+    if id.is_empty() || batch.removed.contains(id) { return }
+    if !pool.loaded.contains(id) {
+        let _ = pool.loaded.insert(id.clone())
+        batch.books.push(open_book(mut pool, id))
+        if std.mem.replace(mut pool.cleanup_failed, false) { batch.errors.push("Could not remove an older draft copy.") }
+    }
+}
+
+priv fn retire_peers(mut pool: Clients, removed: Vec<str>) {
+    let peers = std.mem.take(mut pool.peers)
+    peers.drain_with({ move peer =>
+        if removed.contains(peer.link.id) && !peer.link.local {
+            let Peer { client, .. } = move peer
+            client.close()
+        } else { pool.peers.push(move peer) }
+    })
+}

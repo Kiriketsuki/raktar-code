@@ -1,0 +1,97 @@
+namespace raktar_app
+
+priv fn omit_on_reconnect(mut desk: TestDesk, gap: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError } {
+    assert desk.app.page.catalogs[0].threads[0].record.thread_id == "t"
+    assert desk.link.recovery_threads.is_empty()
+    drop_and_resume(mut desk, 3, gap)?
+    let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+    for i in 0..25u64 {
+        let recent = rows.threads[0].clone()
+        recent.thread.thread_id = "recent-$i"
+        recent.thread.retired = true
+        rows.retired_threads.push(move recent)
+    }
+    rows.threads = []
+    rows.cursor.sequence = 55
+    let now = desk_time(desk)
+    desk.peer.finish_snapshot(rows, now)?
+    traffic_turn(mut desk)?
+    assert desk.app.page.catalogs[0].live && desk.app.page.catalogs[0].threads.len() == 25
+    assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+}
+
+priv fn await_saved_read(mut desk: TestDesk) needs { FixtureHost } {
+    after_ms(mut desk.app, 2_000)
+    turn(mut desk)
+    assert desk.link.recovery_threads == ["t"]
+    assert desk.peer.client.streams.status(.Thread("t")).phase == .WaitingForSnapshot
+    assert desk.link.thread.is_empty() && selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+}
+
+priv fn reconnect_ordinary(store: raktar_device.DeviceStore, gap: bool, pending: bool, edit: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError, raktar_shell.ShellError, std.json.Bad } {
+    if pending && edit { let _ = send_then_edit(store, "Later")? }
+    else if pending { pause_after_write(store, false)? }
+    else { store.save_unsent(.{ environment_id: "east", thread_id: "t", message_id: .None, text: "Later" })? }
+    store.save_unsent(.{ environment_id: "west", thread_id: "t", message_id: .None, text: "Keep" })?
+    let desk = wire_catalog(store)?
+    settle_home(mut desk)?
+    check_ordinary_disk(store, pending, edit)
+    omit_on_reconnect(mut desk, gap)?
+    check_ordinary_disk(store, pending, edit)
+    await_saved_read(mut desk)
+    let now = desk_time(desk)
+    desk.peer.window_full(now, true)?
+    turn(mut desk)
+    assert desk.app.unsent.is_empty() != pending && desk.app.editor.book.texts.is_empty() != edit
+    assert desk.app.settings.notices().is_empty()
+    check_ordinary_disk(store, pending, edit)
+    after_ms(mut desk.app, 250)
+    confirm_ordinary_absence(mut desk)?
+}
+
+test "Home checks both saved copies again after a disconnect and a new capped list" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("recheck-visible")?
+        defer home.close_quiet()
+        reconnect_ordinary(.{ directory: home.path().clone() }, true, true, true)?
+    }
+}
+
+test "Home checks the saved send when the disconnect and replacement arrive in one turn" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("recheck-send")?
+        defer home.close_quiet()
+        reconnect_ordinary(.{ directory: home.path().clone() }, false, true, false)?
+    }
+}
+
+test "Home checks a saved edit without a pending send when a reconnect hides its thread" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("recheck-edit")?
+        defer home.close_quiet()
+        reconnect_ordinary(.{ directory: home.path().clone() }, true, false, true)?
+    }
+}
+
+test "a capped replacement and a revival still check the older retired thread and keep its unconfirmed text" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("recheck-retired")?
+        defer home.close_quiet()
+        let (desk, id) = retired_desk(.{ directory: home.path().clone() })?
+        drop_and_resume(mut desk, 5, true)?
+        replace_retired(mut desk, true, true)?
+        traffic_turn(mut desk)?
+        await_saved_read(mut desk)
+        let now = desk_time(desk)
+        let page = wire_page("")?
+        page.projection.thread.retired = true
+        desk.peer.thread(page, now)?
+        turn(mut desk)
+        turn(mut desk)
+        desk.peer.left_thread(now)?
+        assert desk.link.recovery_threads.is_empty()
+        verify_retained(mut desk, id)?
+    }
+}

@@ -1,0 +1,7 @@
+namespace raktar_client
+
+// A live subscription can receive a replacement without a new request or marker.
+pub fn DesktopFixture.replace_page(mut peer: DesktopFixture, page: ThreadPage, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    send_thread_page(mut peer.client, page, now.ms)?
+}

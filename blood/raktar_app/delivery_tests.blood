@@ -1,0 +1,141 @@
+namespace raktar_app
+
+test "a local restart retires local replies and preserves replies from a saved environment" {
+    let app = fixture()
+    let remote = app.page.catalogs[0].clone()
+    remote.environment.environment_id = "remote"
+    remote.environment.local = false
+    app.page.catalogs.push(move remote)
+    dispatch(mut app, .Dispatch(.{ environment_id: "remote", body: .StopThread { thread_id: "t" } }))
+    dispatch(mut app, .Dispatch(.{ environment_id: "local", body: .StopThread { thread_id: "t" } }))
+    let away = app.outgoing[0].key
+    let here = app.outgoing[1].key
+    shell_event(mut app, .Ended { retry_ms: 500, notify: false })
+    shell_event(mut app, .Ready { version: 1 })
+    assert complete(mut app, away, .Done)
+    assert app.settings.notices().is_empty()
+    assert complete(mut app, here, .Done)
+    assert app.settings.notices().len() == 1
+}
+
+test "the UI thread keeps folder and link requests out of the client worker" {
+    let app = fixture()
+    dispatch(mut app, .FolderDialog { environment_id: "local", start: .None })
+    dispatch(mut app, .OpenWeb("https://example.org"))
+    assert app.outgoing.is_empty() && app.host_jobs.len() == 2
+    assert app.host_jobs[0].owner is .Folder(_)
+    assert app.host_jobs[1].intent is .OpenWeb(_)
+    let id = app.host_jobs[0].key
+    assert complete(mut app, id, .Folder(.Cancelled))
+    assert !complete(mut app, id, .Folder(.Chosen("/other")))
+    assert app.deferred.len() == 1 && app.deferred[0] is .Landing(.Folder { result: .Cancelled, .. })
+}
+
+test "a welcome write receives exactly one completion" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture(false)
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        ui.dispatch_with(mut scene, mut app, .Landing(.WithoutAgent), draw, update)
+        assert app.outgoing.len() == 1
+        let id = app.outgoing[0].key
+        assert app.outgoing[0].intent == .Persist(.FinishWelcome)
+        assert complete(mut app, id, .Done)
+        assert app.page.input.done && app.page.gate() == .App
+        assert !complete(mut app, id, .Failed("Duplicate"))
+        assert app.page.input.done
+    }
+}
+
+test "a failed welcome write preserves the gate for another attempt" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture(false)
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        ui.dispatch_with(mut scene, mut app, .Landing(.WithoutAgent), draw, update)
+        assert app.outgoing.len() == 1
+        assert complete(mut app, app.outgoing[0].key, .Failed("Could not save."))
+        assert !app.page.input.done && app.page.gate() == .Welcome
+    }
+}
+
+test "the request key rejects mismatched environments, obsolete generations and unknown requests" {
+    let app = fixture()
+    dispatch(mut app, .Persist(.SidebarOpen(false)))
+    app.ticks = 500 * NS_PER_MS
+    stage_edits(mut app)
+    let id = app.outgoing[0].key
+    let other = id
+    other.environment += 1
+    assert !complete(mut app, other, .Done)
+    other = id
+    other.generation += 1
+    assert !complete(mut app, other, .Done)
+    other = id
+    other.request += 1
+    assert !complete(mut app, other, .Done)
+    assert complete(mut app, id, .Done)
+    assert !complete(mut app, id, .Done)
+}
+
+test "two local writes may complete in reverse order" {
+    let app = fixture()
+    dispatch(mut app, .Persist(.SidebarOpen(false)))
+    app.ticks = 500 * NS_PER_MS
+    stage_edits(mut app)
+    dispatch(mut app, .Persist(.SidebarOpen(true)))
+    app.ticks += 500 * NS_PER_MS
+    stage_edits(mut app)
+    assert app.outgoing.len() == 2
+    let first = app.outgoing[0].key
+    let last = app.outgoing[1].key
+    assert first != last && complete(mut app, last, .Done)
+    assert complete(mut app, first, .Failed("Could not save the sidebar."))
+    assert !complete(mut app, last, .Done) && app.settings.notices().is_empty()
+    assert app.edits.is_empty()
+}
+
+test "an ended server retains navigation and a final stop rejects more work" {
+    let app = fixture()
+    open_thread(mut app)?
+    shell_event(mut app, .Ended { retry_ms: 500, notify: false })
+    assert !app.boot.ready && !app.closing
+    assert app.page.history.current() == thread_key().route()
+    shell_event(mut app, .Stopped)
+    assert app.closing
+    let before = app.outgoing.len()
+    dispatch(mut app, .Persist(.SidebarOpen(false)))
+    assert app.outgoing.len() == before && app.edits.is_empty()
+}
+
+test "the inbox releases a stale delivery without applying it to a newer window" {
+    let inbox = raktar_shell.new_inbox<Batch>(2)?
+    defer inbox.close()
+    let old = raktar_shell.EventKey { environment: 0, generation: 1, request: 1 }
+    let current = raktar_shell.EventKey { environment: 0, generation: 2, request: 2 }
+    let first = inbox.reserve(old)?
+    assert first.post(Batch {})
+    let next = inbox.reserve(current)?
+    assert next.post(Batch {})
+    let delivered = inbox.drain(|k| k == current, 2)
+    assert delivered.len() == 1 && delivered[0].key == current
+    assert inbox.active() == 0
+}
+
+test "a local device write survives a worker shutdown" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.LinuxWorkerStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-write")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let app = fixture()
+        dispatch(mut app, .Persist(.SidebarOpen(false)))
+        let bridge = start_bridge(store)?
+        app.ticks = 500 * NS_PER_MS
+        let submitted = submit_work(mut bridge, mut app)
+        let flushed = close_bridge(move bridge)
+        assert submitted && flushed
+        assert !store.load_sidebar().is_open()
+    }
+}

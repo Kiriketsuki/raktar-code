@@ -1,0 +1,110 @@
+namespace raktar_app
+
+priv fn check_ordinary_disk(store: raktar_device.DeviceStore, pending: bool, edit: bool) needs { FixtureHost } {
+    let disk = raktar_device.DeviceStore { directory: store.directory.clone() }
+    let saved = disk.load_drafts("east")
+    assert saved.unsent.any({ item => item.thread_id == "t" && item.message_id.is_some() && item.text == "AB" }) == pending
+    if edit { assert saved.composer_text("t") == .Some("Later") }
+    else { assert saved.composer_text("t").is_none() }
+    let expected = if pending && edit { 2u64 } else if pending || edit { 1u64 } else { 0u64 }
+    assert saved.unsent.len() == expected
+    assert disk.load_drafts("west").composer_text("t") == .Some("Keep")
+}
+
+priv fn omitted_ordinary(store: raktar_device.DeviceStore, pending: bool, edit: bool) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    if pending && edit { let _ = send_then_edit(store, "Later")? }
+    else if pending { pause_after_write(store, false)? }
+    else { store.save_unsent(.{ environment_id: "east", thread_id: "t", message_id: .None, text: "Later" })? }
+    store.save_unsent(.{ environment_id: "west", thread_id: "t", message_id: .None, text: "Keep" })?
+    let desk = restart_capped(store)?
+    check_ordinary_disk(store, pending, edit)
+    assert desk.app.unsent.is_empty() != pending
+    assert desk.app.editor.book.texts.is_empty() != edit
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    assert selected_thread(desk.app).is_none() && desk.app.thread.is_none() && desk.link.thread.is_empty()
+    assert desk.link.recovery_threads == ["t"]
+    assert desk.peer.client.streams.status(.Thread("t")).phase == .WaitingForSnapshot
+    check_ordinary_disk(store, pending, edit)
+    desk
+}
+
+priv fn confirm_ordinary_absence(mut desk: TestDesk)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let now = desk_time(desk)
+    desk.peer.missing_target(now)?
+    turn(mut desk)
+    assert desk.app.unsent.is_empty() && desk.app.editor.book.texts.is_empty()
+    assert desk.app.settings.notices().is_empty() && selected_thread(desk.app).is_none()
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    turn(mut desk)
+    assert desk.link.recovery_threads.is_empty()
+    no_request(mut desk)?
+    check_ordinary_disk(desk.store, false, false)
+    let next = restart_capped(.{ directory: desk.store.directory.clone() })?
+    after_ms(mut next.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut next)
+    assert next.app.unsent.is_empty() && next.app.editor.book.texts.is_empty()
+    assert next.app.settings.notices().is_empty() && next.link.recovery_threads.is_empty()
+    check_ordinary_disk(next.store, false, false)
+    no_request(mut next)?
+}
+
+test "a pending send on an omitted thread clears from disk only after the individual read confirms absence" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("saved-target-send")?
+        defer home.close_quiet()
+        let desk = omitted_ordinary(.{ directory: home.path().clone() }, true, false)?
+        confirm_ordinary_absence(mut desk)?
+    }
+}
+
+test "an ordinary saved edit on an omitted thread clears without opening it and stays gone on restart" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("saved-target-edit")?
+        defer home.close_quiet()
+        let desk = omitted_ordinary(.{ directory: home.path().clone() }, false, true)?
+        confirm_ordinary_absence(mut desk)?
+    }
+}
+
+test "a full subscription window preserves both records until a single retry confirms absence" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("saved-target-window")?
+        defer home.close_quiet()
+        let desk = omitted_ordinary(.{ directory: home.path().clone() }, true, true)?
+        let now = desk_time(desk)
+        desk.peer.window_full(now, true)?
+        turn(mut desk)
+        assert desk.link.recovery_threads == ["t"] && desk.app.unsent.len() == 1
+        assert desk.app.editor.book.texts.len() == 1 && desk.app.settings.notices().is_empty()
+        check_ordinary_disk(desk.store, true, true)
+        after_ms(mut desk.app, 250)
+        confirm_ordinary_absence(mut desk)?
+    }
+}
+
+test "a retired thread outside the newest 25 keeps its pending send and edit after a successful read" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("saved-target-present")?
+        defer home.close_quiet()
+        let desk = omitted_ordinary(.{ directory: home.path().clone() }, true, true)?
+        let now = desk_time(desk)
+        let page = wire_page("")?
+        page.projection.thread.retired = true
+        desk.peer.thread(page, now)?
+        turn(mut desk)
+        turn(mut desk)
+        desk.peer.left_thread(now)?
+        assert desk.link.recovery_threads.is_empty() && selected_thread(desk.app).is_none()
+        assert desk.app.unsent.len() == 1 && desk.app.editor.book.texts.len() == 1
+        assert desk.app.settings.notices().is_empty()
+        check_ordinary_disk(desk.store, true, true)
+        no_request(mut desk)?
+        let opened = wire_thread(desk.store, "")?
+        assert opened.app.editor.text() == "Later"
+        assert opened.app.settings.notices().any({ note => note.copy == .UnsentText("AB") })
+    }
+}

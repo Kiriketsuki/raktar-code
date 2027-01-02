@@ -1,0 +1,52 @@
+namespace raktar_app
+
+// The stream can remove the row before the reply chooses its replacement.
+priv fn deleting_here(app: Desktop, key: raktar_view.ThreadKey) -> bool {
+    let current = app.page.history.visit()
+    app.pending.any({ job => job.owner is .Delete { key: target, visit, .. } && target == key && visit == current })
+}
+
+priv fn delete_reply(mut app: Desktop, key: raktar_view.ThreadKey, project: str, visit: u64, error: Option<str>) {
+    if error is .Some(reason) {
+        dispatch(mut app, raktar_ui_sidebar.SidebarFailure.Delete.notice(reason))
+        return
+    }
+    confirmed_deletion(mut app, key)
+    if visit != app.page.history.visit() { return }
+    if sidebar_source(app).deleted(key, project) is .Some(intent) { dispatch(mut app, intent) }
+}
+
+// Startup copies have no open editor or live delivery until someone visits the thread.
+priv fn confirmed_deletion(mut app: Desktop, key: raktar_view.ThreadKey) {
+    let effects = app.editor.confirm_deletion(key)
+    compose(mut app, move effects)
+    let pending = std.mem.take(mut app.unsent)
+    for item in move pending {
+        if item.key == key { dispatch(mut app, item.remove()) }
+        else { app.unsent.push(move item) }
+    }
+}
+
+priv fn reconcile_pending_threads(mut app: Desktop, src: raktar_ui_composer.ComposerSource,
+    catalog: raktar_view.Catalog, reads: Vec<raktar_ui_composer.TargetRead> = []) {
+    if app.unsent.is_empty() { return }
+    let pending = std.mem.take(mut app.unsent)
+    for item in move pending {
+        if item.key.environment_id != catalog.environment.environment_id {
+            app.unsent.push(move item)
+            continue
+        }
+        let accepted = reads.any({ read => read.confirms(item) })
+        if !accepted && catalog.threads.any({ row =>
+            row.record.thread_id == item.key.thread_id && row.record.deleted_at.is_none()
+        }) {
+            app.unsent.push(move item)
+            continue
+        }
+        // The composer distinguishes deletion from omission in a capped retired list.
+        let evidence: raktar_view.MessageEvidence = if accepted { .Accepted } else { .Missing }
+        let effects = app.editor.recover_message(src, item, item.key, evidence)
+        if effects.is_empty() { app.unsent.push(move item) }
+        else { compose(mut app, move effects) }
+    }
+}

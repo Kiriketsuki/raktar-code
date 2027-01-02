@@ -55,6 +55,7 @@ pub struct CatalogThread {
     pub record: raktar_messages.ThreadRecord,
     pub archived: bool = false,
     pub revived_at: Option<i64> = .None,
+    pub latest_activity_at: Option<i64> = .None,
     pub latest_person_message: Option<i64> = .None,
     pub latest_user_message: Option<i64> = .None,
     pub run_requested: Option<i64> = .None,
@@ -83,17 +84,34 @@ pub struct Catalog {
     pub live: bool = false,
     pub projects: Vec<raktar_messages.ProjectRecord> = [],
     pub threads: Vec<CatalogThread> = [],
+    // A listed thread or its detail can outlive its place in a capped snapshot.
+    pub opened: Option<CatalogThread> = .None,
+}
+
+pub fn Catalog.readable(catalog: Catalog, id: str) -> Option<view CatalogThread> from { catalog } {
+    for row in catalog.threads {
+        if row.record.thread_id != id { continue }
+        if !row.available() { return .None }
+        return .Some(row)
+    }
+    if catalog.opened is .Some(row) && row.record.thread_id == id && row.available() { return .Some(row) }
+    .None
 }
 
 pub fn Catalog.with_in_flight(catalog: Catalog, runs: Vec<raktar_messages.RunRecord>) -> Catalog {
     // Each thread can have one run in flight, even when it presents a newer queued run.
-    let providers = Map.new<str, str>()
-    for run in runs {
-        if active_run(run) { providers.insert(run.thread_id.clone(), run.provider_id.clone()) }
+    let active = Map.new<str, u64>()
+    for i in 0..runs.len() {
+        if active_run(runs[i]) { active.insert(runs[i].thread_id.clone(), i) }
     }
     let next = catalog.clone()
     for row in mut next.threads {
-        row.in_flight_provider = providers.lookup(row.record.thread_id)
+        row.in_flight_provider = .None
+        row.work_started = .None
+        if active.lookup(row.record.thread_id) is .Some(i) {
+            row.in_flight_provider = .Some(runs[i].provider_id.clone())
+            if runs[i].completed_at.is_none() { row.work_started = runs[i].started_at }
+        }
     }
     next
 }

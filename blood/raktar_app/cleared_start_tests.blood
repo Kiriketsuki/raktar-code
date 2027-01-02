@@ -1,0 +1,92 @@
+namespace raktar_app
+
+priv fn visit_page(sequence: u64, start: i64, running: bool = false)
+    -> raktar_client.ThreadPage fails { std.json.Bad } {
+    let page = work_page_at(sequence)?
+    page.projection.thread.last_visit_at = .Some(60_000)
+    page.projection.runs[0].started_at = .Some(start)
+    if running {
+        page.projection.thread.status = .Running
+        page.projection.runs.truncate(1)
+    }
+    page
+}
+
+// The visit advances only the thread cursor. It does not distinguish old work by update time.
+priv fn visit_after_clear(store: raktar_device.DeviceStore, selected: bool, visit_first: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = quiet_desk(store, selected, true)?
+    check_active_reader(desk)
+    let now = desk_time(desk)
+    let visit = visit_page(9, 1_000)?
+    let rows = later_catalog(12)?
+    assert visit.projection.thread.updated_at == rows.threads[0].thread.updated_at
+    if visit_first { desk.peer.replace_page(visit, now)? }
+    desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+    if !visit_first { desk.peer.replace_page(visit, now)? }
+    turn(mut desk)
+    assert desk.peer.client.streams.thread("t") is .Some(page) && page.cursor.sequence == 9
+    assert desk.app.page.catalogs[0].threads[0].work_started.is_none() && !queue_clock(desk.app.page.catalogs[0])
+    check_waiting_reader(mut desk)
+    replace_other(mut desk, 15, false)?
+    assert !queue_clock(desk.app.page.catalogs[0])
+    check_waiting_reader(mut desk)
+    let fresh = visit_page(11, 61_500)?
+    fresh.projection.runs[1].requested_at = 61_750
+    desk.peer.replace_page(fresh, now)?
+    turn(mut desk)
+    let server = desk.app.servers[0]
+    assert server.run_count == .Ready
+    assert raktar_view.provider_controls(server.catalog, "local", false).affected_runs == 1
+    assert desk.app.page.catalogs[0].threads.any({ row =>
+        row.record.thread_id == "t" && row.work_started == .Some(61_500)
+    })
+    warned_edit(mut desk)
+}
+
+test "a delayed visit cannot restore a cleared start on the selected thread" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("visit-selected")?
+        defer home.close_quiet()
+        visit_after_clear(.{ directory: home.path().clone() }, true, false)?
+    }
+}
+
+test "a delayed visit cannot restore a cleared start on the background provider reader" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("visit-provider")?
+        defer home.close_quiet()
+        visit_after_clear(.{ directory: home.path().clone() }, false, false)?
+    }
+}
+
+test "a visit received before the replacement also loses the cleared start on both readers" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for selected in [false, true] {
+            let home = std.test.TempDir.with_prefix("visit-before")?
+            defer home.close_quiet()
+            visit_after_clear(.{ directory: home.path().clone() }, selected, true)?
+        }
+    }
+}
+
+test "a running thread rejects a cleared start but accepts a new one before the catalog cursor" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("visit-running")?
+        defer home.close_quiet()
+        let desk = quiet_desk(.{ directory: home.path().clone() }, true, false, true)?
+        let now = desk_time(desk)
+        let reported = quiet_rows(8, false, true)?
+        reported.threads[0].presented_run_started_at = .Some(1_000)
+        desk.peer.catalog_frame(std.json.encode(reported), now, true)?
+        turn(mut desk)
+        check_active_reader(desk)
+        desk.peer.catalog_frame(std.json.encode(quiet_rows(12, false, true)?), now, true)?
+        desk.peer.replace_page(visit_page(9, 1_000, true)?, now)?
+        turn(mut desk)
+        assert desk.app.page.catalogs[0].threads[0].run_started.is_none() && !queue_clock(desk.app.page.catalogs[0])
+        desk.peer.replace_page(visit_page(11, 61_500, true)?, now)?
+        turn(mut desk)
+        assert desk.app.page.catalogs[0].threads[0].run_started == .Some(61_500)
+    }
+}

@@ -1,0 +1,178 @@
+namespace raktar_app
+
+priv fn sidebar_row(item: raktar_client.CatalogThread) -> raktar_view.CatalogThread {
+    let row = raktar_view.CatalogThread {
+        record: item.thread.clone(), latest_activity_at: .Some(item.latest_activity_at),
+        latest_person_message: item.latest_person_message_at, revived_at: item.revived_at,
+        run_started: item.presented_run_started_at, run_finished: item.presented_run_finished_at,
+    }
+    if item.thread.status == .Queued { row.work_started = item.work_started_at }
+    if raktar_view.at_work(item.thread.status) && item.thread.status != .Queued {
+        row.in_flight_provider = .Some(item.thread.provider_id.clone())
+    }
+    row
+}
+
+priv fn view_catalog(data: Snapshot) -> raktar_view.Catalog {
+    let catalog = raktar_view.Catalog {
+        environment: data.machine.clone(), first_catalog: data.catalog.is_some(), live: data.live,
+    }
+    if data.catalog is .Some(input) {
+        catalog.projects = input.projects.clone()
+        for item in input.threads { catalog.threads.push(sidebar_row(item)) }
+        for item in input.retired_threads { catalog.threads.push(sidebar_row(item)) }
+    }
+    if data.page is .Some(page) {
+        let work = page_work(data.machine, page)
+        for row in mut catalog.threads {
+            if row.record.thread_id != data.thread { continue }
+            // The previous page can still present the stopped task until it sees the queued message.
+            if raktar_view.at_work(row.record.status) && (data.phase != .Live || !current_work(row, work)) { continue }
+            if raktar_view.presented_run(data.thread, page.projection.runs, []) is .Some(run) {
+                row.run_requested = .Some(run.requested_at)
+                let newer = page_is_newer(data, page)
+                if newer || row.run_started.is_none() { row.run_started = run.started_at }
+                if newer || row.run_finished.is_none() { row.run_finished = run.completed_at }
+            }
+        }
+        if data.phase == .Live { apply_provider_work(mut catalog, work) }
+    }
+    for work in data.queued_work { apply_provider_work(mut catalog, work) }
+    catalog
+}
+
+priv fn settings_server(data: Snapshot, catalog: raktar_view.Catalog) -> raktar_ui_settings.Server {
+    let server = raktar_ui_settings.Server { catalog: catalog.clone(), agent: .{ provider_id: "local" } }
+    server.run_count = provider_count(data, catalog)
+    let .Some(profile) = data.profile else { return server }
+    server.rejected = profile.rejected
+    server.agent = profile.agent.clone()
+    server.bindings = profile.bindings.clone()
+    server.binding_problems = profile.binding_problems.clone()
+    server
+}
+
+priv fn observe(mut app: Desktop, data: Snapshot) {
+    let id = data.machine.environment_id
+    observe_connection(mut app, data)
+    let catalog = held_catalog(app, data)
+    if selected_thread(app) is .Some(key) && key.environment_id == id {
+        for row in catalog.threads {
+            if row.record.thread_id == key.thread_id {
+                app.changed_at = row.record.updated_at
+                app.last_visit = row.record.last_visit_at
+            }
+        }
+    }
+    let server = settings_server(data, catalog)
+    let index = for i in 0..app.page.catalogs.len() {
+        let current = app.page.catalogs[i].environment
+        if current.environment_id == id || (current.local && data.machine.local) { break i }
+    } else { app.page.catalogs.len() }
+    let held = held_selection(app, index)
+    if index < app.page.catalogs.len() {
+        retain_clocks(app.page.catalogs[index], data, mut catalog)
+        app.page.catalogs[index] = catalog.clone()
+    } else { app.page.catalogs.push(catalog.clone()) }
+    if index < app.servers.len() {
+        // A connection change alone says nothing about the settings file.
+        if data.profile.is_none() && app.servers[index].catalog.environment.environment_id == id {
+            server.rejected = app.servers[index].rejected
+        }
+        app.servers[index] = server.clone()
+    }
+    else { app.servers.push(server.clone()) }
+    observe_servers(mut app)
+    if data.machine.local {
+        app.page.input.local_live = data.live
+        app.access_data.local = data.machine.clone()
+    } else { observe_entry(mut app, data) }
+    if data.profile is .Some(profile) { observe_profile(mut app, data.machine, profile) }
+    if data.access is .Some(stream) && app.access.selected() == id {
+        if app.access_epoch != data.epoch || app.access_data.stream.environment_id != id {
+            app.access_data.generation += 1
+            app.access_epoch = data.epoch
+        }
+        app.access_data.stream = stream.clone()
+    }
+    observe_composer(mut app, data, index)
+    let opened = selected_page(app, data, index, held)
+    app.page.catalogs[index].opened = move opened
+    observe_thread(mut app, data)
+}
+
+priv fn observe_profile(mut app: Desktop, machine: raktar_view.Environment, profile: DisplayProfile) {
+    app.profiles = [entry.clone() for entry in app.profiles if entry.environment_id != machine.environment_id]
+    app.profiles.push(profile.choices.clone())
+    if !machine.local { return }
+    app.page.provider = profile.provider.clone()
+    if profile.startup.is_some() { app.page.input.startup = profile.startup.clone() }
+}
+
+priv fn observe_entry(mut app: Desktop, data: Snapshot) {
+    let entry = raktar_view.EnvironmentEntry {
+        machine: data.machine.clone(), routes: data.routes.clone(), failure: data.failure.clone(),
+    }
+    for i in 0..app.access_data.entries.len() {
+        if app.access_data.entries[i].machine.environment_id != data.machine.environment_id { continue }
+        app.access_data.entries[i] = move entry
+        return
+    }
+    app.access_data.entries.push(move entry)
+}
+
+// Keep the route for the connection view. The old session must supply no content after a new join.
+priv fn discard_session(mut app: Desktop, id: str) {
+    if app.access_data.stream.environment_id == id {
+        app.access_data.stream = raktar_ui_access.AccessStream {}
+        app.access_data.generation += 1
+        app.access_epoch = 0
+    }
+    if app.waiting_draft is .Some(target) && target.project.environment_id == id { app.waiting_draft = .None }
+    if app.approval_send is .Some(plan) && plan.thread.environment_id == id { app.approval_send = .None }
+    if app.recovery is .Some(read) && read.key.environment_id == id { app.recovery = .None }
+    app.files.remove_environment(id)
+    app.operations.remove_environment(id)
+    app.approvals.remove_environment(id)
+    app.timeline.remove_environment(id)
+    let .Some(key) = selected_thread(app) else { return }
+    if key.environment_id != id { return }
+    clear_opening(mut app)
+    app.echo = .None
+    app.thread = .None
+    app.thread_failure = .None
+    app.cursor = 0
+    app.changed_at = 0
+    app.last_visit = .None
+    app.thread_connection = .None
+    clear_queue_field(mut app)
+}
+
+priv fn retired_job(item: Job, id: str) -> bool {
+    // The management request that forgot the entry still needs its completion.
+    item.environment == id && (item.intent is .Persist(_) || client_job(item.intent))
+}
+
+priv fn remove_environment(mut app: Desktop, id: str) {
+    withdraw_copies(mut app, |notice| raktar_ui_composer.message_notice_for(notice, id))
+    discard_session(mut app, id)
+    if app.page.catalogs.any({ row => row.environment.local && row.environment.environment_id == id }) {
+        app.page.provider = raktar_ui_welcome.AgentStatus {}
+        app.page.input.startup = .None
+        app.page.input.local_live = false
+    }
+    app.outages = [row.clone() for row in app.outages if row.id != id]
+    app.access_data.entries = [e.clone() for e in app.access_data.entries if e.machine.environment_id != id]
+    app.servers = [s.clone() for s in app.servers if s.catalog.environment.environment_id != id]
+    app.profiles = [p.clone() for p in app.profiles if p.environment_id != id]
+    app.page.catalogs = [c.clone() for c in app.page.catalogs if c.environment.environment_id != id]
+    app.unsent = [p.clone() for p in app.unsent if p.key.environment_id != id]
+    app.loaded_drafts = [row.clone() for row in app.loaded_drafts if row.environment != id]
+    observe_servers(mut app)
+    let src = composer_source(app)
+    let effects = app.editor.removed(src, id)
+    compose(mut app, move effects)
+    app.edits = [edit.clone() for edit in app.edits if edit.job.environment != id]
+    app.outgoing = [item.clone() for item in app.outgoing if !retired_job(item, id)]
+    app.pending = [item.clone() for item in app.pending if !retired_job(item, id)]
+}

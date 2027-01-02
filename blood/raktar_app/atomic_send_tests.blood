@@ -1,0 +1,173 @@
+namespace raktar_app
+
+priv fn send_before_delay(mut desk: TestDesk, mut scene: ui.Scene<Message>) needs { FixtureHost } {
+    type_message(mut scene, mut desk.app, "A")
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    assert desk.store.load_drafts("east").composer_text("t") == .Some("A")
+    input(mut scene, mut desk.app, .Commit { text: "B" })
+    input(mut scene, mut desk.app, .Key { key: .Enter })
+    assert desk.app.editor.text() == "AB" && desk.app.outgoing.len() == 1
+    assert desk.app.outgoing[0].intent is .Persist(.SavePendingText { composer, .. }) && composer.text == "AB"
+    let before = desk.store.load_drafts("east")
+    assert before.composer_text("t") == .Some("A") && before.unsent.len() == 1
+}
+
+priv fn pause_after_write(store: raktar_device.DeviceStore, delayed: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = wire_thread(store, "")?
+    let scene = test_scene()
+    defer scene.close()
+    send_before_delay(mut desk, mut scene)
+    // The worker can take the turn after the original typing deadline has passed.
+    if delayed { after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS) }
+    turn(mut desk)
+    let saved = store.load_drafts("east")
+    assert saved.composer_text("t").is_none() && saved.unsent.len() == 1
+    let .Some(id) = saved.unsent[0].message_id else {
+        assert false
+        return
+    }
+    assert saved.send_text("t", id) == .Some("AB")
+    assert desk.app.outgoing.len() == 1 && desk.app.outgoing[0].intent is .Dispatch(command) &&
+        command.body is .SendMessage { message_id, .. } && message_id == id
+    no_request(mut desk)?
+}
+
+test "an interrupted send restores the whole edit even before the command reaches the peer" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for delayed in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-send-boundary")?
+            defer home.close_quiet()
+            let store = raktar_device.DeviceStore { directory: home.path().clone() }
+            pause_after_write(store, delayed)?
+            let next = wire_thread(store, "")?
+            let scene = test_scene()
+            defer scene.close()
+            paint(mut scene, mut next.app)
+            assert next.app.editor.text() == "AB" && next.app.unsent.is_empty()
+            assert !next.app.settings.notices().any({ row => row.copy is .UnsentText(_) })
+            turn(mut next)
+            turn(mut next)
+            let restored = store.load_drafts("east")
+            assert restored.unsent.len() == 1 && restored.composer_text("t") == .Some("AB")
+            no_request(mut next)?
+        }
+    }
+}
+
+priv fn send_then_edit(store: raktar_device.DeviceStore, fresh: str) -> str
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = wire_thread(store, "")?
+    let scene = test_scene()
+    defer scene.close()
+    send_before_delay(mut desk, mut scene)
+    turn(mut desk)
+    assert desk.app.editor.text().is_empty()
+    turn(mut desk)
+    let now = desk_time(desk)
+    let (id, sent) = desk.peer.receive_message(now)?
+    assert sent == "AB"
+    type_message(mut scene, mut desk.app, fresh)
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    let saved = store.load_drafts("east")
+    assert saved.composer_text("t") == .Some(fresh.clone()) && saved.send_text("t", id) == .Some("AB")
+    id
+}
+
+test "accepted text sent before the delay cannot erase a later equal or different edit" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for fresh in ["AB", "C"] {
+            let home = std.test.TempDir.with_prefix("desktop-send-later")?
+            defer home.close_quiet()
+            let store = raktar_device.DeviceStore { directory: home.path().clone() }
+            let id = send_then_edit(store, fresh)?
+            let next = wire_thread(store, user_row(id, "AB", 1))?
+            turn(mut next)
+            let saved = store.load_drafts("east")
+            assert saved.send_text("t", id).is_none() && saved.composer_text("t") == .Some(fresh.clone())
+            assert next.app.editor.text() == fresh && next.app.settings.notices().is_empty()
+            no_request(mut next)?
+        }
+    }
+}
+
+test "a missing send after a later edit offers only the sent text and preserves the new draft" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-send-copy")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let id = send_then_edit(store, "C")?
+        let next = wire_thread(store, "")?
+        turn(mut next)
+        assert next.app.editor.text() == "C" && next.app.settings.notices().len() == 1
+        assert next.app.settings.notices()[0].copy == .UnsentText("AB")
+        let saved = store.load_drafts("east")
+        assert saved.send_text("t", id) == .Some("AB") && saved.composer_text("t") == .Some("C")
+        no_request(mut next)?
+
+        let same = std.test.TempDir.with_prefix("desktop-send-same")?
+        defer same.close_quiet()
+        let separate = raktar_device.DeviceStore { directory: same.path().clone() }
+        let repeated = send_then_edit(separate, "AB")?
+        let reopened = wire_thread(separate, "")?
+        turn(mut reopened)
+        let kept = separate.load_drafts("east")
+        assert kept.composer_text("t") == .Some("AB") && kept.send_text("t", repeated).is_none()
+        assert reopened.app.editor.text() == "AB" && reopened.app.settings.notices().is_empty()
+        no_request(mut reopened)?
+    }
+}
+
+test "a failed pending write blocks the command and saves the full edit after storage returns" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-send-io")?
+        defer home.close_quiet()
+        let path = home.join("state")?
+        let parked = home.join("saved")?
+        let desk = wire_thread(.{ directory: path.clone() }, "")?
+        let scene = test_scene()
+        defer scene.close()
+        send_before_delay(mut desk, mut scene)
+        std.sys.Fs.rename(path, parked)?
+        std.sys.write_text(path, "occupied")?
+        turn(mut desk)
+        assert desk.app.editor.text() == "AB" && desk.link.waiting.is_empty()
+        assert desk.app.settings.notices().len() == 1
+        no_request(mut desk)?
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.rename(parked, path)?
+        assert desk.store.load_drafts("east").composer_text("t") == .Some("A")
+        after_ms(mut desk.app, 1_000)
+        turn(mut desk)
+        turn(mut desk)
+        let saved = desk.store.load_drafts("east")
+        assert saved.unsent.len() == 1 && saved.composer_text("t") == .Some("AB")
+        assert desk.app.editor.text() == "AB" && desk.link.waiting.is_empty()
+        no_request(mut desk)?
+    }
+}
+
+test "typing before the pending write completes keeps the new text durable before removing the pending copy" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-send-revised")?
+        defer home.close_quiet()
+        let desk = wire_thread(.{ directory: home.path().clone() }, "")?
+        let scene = test_scene()
+        defer scene.close()
+        send_before_delay(mut desk, mut scene)
+        input(mut scene, mut desk.app, .Commit { text: "C" })
+        assert desk.app.editor.text() == "ABC"
+        turn(mut desk)
+        no_request(mut desk)?
+        turn(mut desk)
+        let restored = desk.store.load_drafts("east")
+        assert restored.composer_text("t") == .Some("ABC")
+        turn(mut desk)
+        let final_book = desk.store.load_drafts("east")
+        assert final_book.unsent.len() == 1 && final_book.composer_text("t") == .Some("ABC")
+        assert desk.app.editor.text() == "ABC"
+        no_request(mut desk)?
+    }
+}

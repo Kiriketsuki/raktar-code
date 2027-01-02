@@ -1,0 +1,62 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv struct Selection { ticket: u64, mode: raktar_view.ExposureMode }
+
+priv struct ServerFrame {
+    event: raktar_shell.ShellEvent = .None,
+    progress: Option<raktar_ui_welcome.Migration> = .None,
+    notice: raktar_shell.StartupNotice = .None,
+    error: Option<raktar_shell.ShellError> = .None,
+    written: Option<raktar_device.WindowPlacement> = .None,
+    warning: Option<str> = .None,
+    network: bool = false,
+    running: Option<raktar_view.ExposureMode> = .None,
+    addresses: Option<Vec<raktar_view.ReachableAddress>> = .None,
+    selected: Option<(u64, Option<raktar_ui_access.AccessFailure>)> = .None,
+}
+
+priv fn apply_server(mut app: Desktop, frame: ServerFrame) {
+    if frame.event is .Ended { .. } {
+        app.access_data.host = false
+        app.access_data.exposure.running = .None
+        app.access_data.exposure.addresses = []
+    }
+    shell_event(mut app, frame.event)
+    if frame.written.is_some() { app.written = frame.written }
+    if frame.warning is .Some(message) { warn(mut app, message) }
+    if frame.running.is_some() {
+        app.access_data.host = frame.network
+        app.access_data.exposure.running = frame.running
+        app.access_data.exposure.addresses = []
+    }
+    if frame.addresses is .Some(items) { app.access_data.exposure.addresses = items.clone() }
+    if frame.selected is .Some((ticket, failure)) {
+        if failure is .Some(reason) {
+            if app.draining { app.flushed = false }
+            access_reply(mut app, ticket, .Failed(reason))
+        } else { access_reply(mut app, ticket, .Done) }
+    }
+    app.progress = frame.progress
+    match frame.notice {
+        .None => (),
+        .KeepWaiting(message) => notice(mut app, .{ id: "startup", message: message.clone(), persistent: true }),
+        .Quit(reason) => {
+            app.fatal = .Some(reason.clone())
+            app.closing = true
+        },
+    }
+    if !(frame.event is .None) || frame.addresses.is_some() || frame.running.is_some() { reconcile(mut app) }
+}
+
+priv fn change_exposure(mut app: Desktop, owner: Owner, mode: raktar_view.ExposureMode) {
+    let .Access(ticket) = owner else { return }
+    if !app.access_data.host || app.access.selected() != app.access_data.local.environment_id ||
+        app.exposure.is_some() || app.access_data.exposure.confirm(mode).is_none() {
+        access_reply(mut app, ticket, .Failed(.Denied))
+        return
+    }
+    app.exposure = .Some(.{ ticket, mode })
+}
+
+priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / NS_PER_MS.to_i64() }

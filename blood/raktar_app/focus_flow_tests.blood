@@ -1,0 +1,57 @@
+namespace raktar_app
+
+priv fn tab_to_row(mut scene: ui.Scene<Message>, mut app: Desktop, id: str)
+    needs { raktar_ui_access.Crypto } {
+    let button = action_row(app, id).child("open")
+    for _ in 0..64 {
+        if scene.focused() == button { return }
+        input(mut scene, mut app, .Key { key: .Tab })
+    }
+    assert scene.focused() == button
+}
+
+priv fn focus_flow(mut desk: LiveDesk, mut scene: ui.Scene<Message>, mode: FlowCase)
+    needs { raktar_shell.ShellHost, ActionHost } {
+    create_idle(mut desk, "early")
+    create_idle(mut desk, "later")
+    open_action(mut scene, mut desk, "early")
+    assert scene.focused() == editor_id(desk.app)
+    type_message(mut scene, mut desk.app, "Keep this draft")
+    let button = action_row(desk.app, "later").child("open")
+    if mode == .Row { tab_to_row(mut scene, mut desk.app, "later") }
+    let target = if mode == .Row { button } else { editor_id(desk.app) }
+    assert scene.focused() == target && !desk.app.side.frame.overlay_open
+    window_activity(mut desk.app, .{ kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 })
+    paint(mut scene, mut desk.app)
+    assert !desk.app.active && scene.focused() == target
+    window_activity(mut desk.app, .{ kind: ui.engine.EV_FOCUS, mods: 0, a: 0, b: 0, t_ns: 0 })
+    paint(mut scene, mut desk.app)
+    let kept = desk.app.active && scene.focused() == target
+    press_enter(mut scene, mut desk.app)
+    assert wait_live(mut desk, |a| a.pending.is_empty() && a.outgoing.is_empty())
+    if mode == .Editor {
+        assert kept && wait_live(mut desk, |a| received_text(a, "Keep this draft"))
+        assert desk.app.editor.text().is_empty()
+        return
+    }
+    assert kept
+    assert selected_thread(desk.app) is .Some(key) && key.thread_id == "later"
+    assert wait_live(mut desk, |a| thread_ready(a, "later"))
+    check_action_page(mut scene, mut desk.app, "later")
+    tab_to_row(mut scene, mut desk.app, "early")
+    press_enter(mut scene, mut desk.app)
+    assert wait_live(mut desk, |a| thread_ready(a, "early"))
+    check_action_page(mut scene, mut desk.app, "early")
+    assert desk.app.thread is .Some(page) && page.timeline.runs.is_empty()
+    assert !received_text(desk.app, "Keep this draft") && desk.app.editor.text() == "Keep this draft"
+}
+
+@timeout(secs: 100)
+test "pressing Enter after switching windows opens the inline sidebar row selected with Tab" {
+    provide { ActionFixture } { run_flow(.Row)? }
+}
+
+@timeout(secs: 100)
+test "pressing Enter after switching windows sends from a focused composer" {
+    provide { ActionFixture } { run_flow(.Editor)? }
+}

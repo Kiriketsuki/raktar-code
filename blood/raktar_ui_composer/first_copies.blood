@@ -1,0 +1,95 @@
+namespace raktar_ui_composer
+
+priv fn remove_first_copy(pending: raktar_view.PendingText) -> ComposerEffect {
+    .Intent(.Persist(.RemoveFirstCopy { key: pending.key.clone(), message_id: pending.message_id.clone() }))
+}
+
+// Saved failures belong to a draft whose target can be absent. A missing thread alone cannot remove them.
+pub fn Composer.restore_first_copy(mut state: Composer, pending: raktar_view.PendingText) {
+    let id = message_notice_id(pending.key, pending.message_id)
+    if state.copies.any({ copy => copy.id == id }) { return }
+    schedule_read(mut state, pending.key, 0, true)
+    state.copies.push(CopyNotice { id, pending: pending.clone(), first: true, offered: false })
+}
+
+priv fn save_first_copy(mut state: Composer, draft_id: str, pending: raktar_view.PendingText,
+    mut effects: Vec<ComposerEffect>) {
+    // A restart can find the copy before the replacement. The same write verifies it on retry.
+    effects.push(.Intent(.Persist(.SaveFirstCopy { draft_id: draft_id.clone(), pending: pending.clone() })))
+    let id = message_notice_id(pending.key, pending.message_id)
+    for copy in mut state.copies {
+        if copy.id == id {
+            copy.offered = true
+            return
+        }
+    }
+    state.copies.push(CopyNotice { id, pending: pending.clone(), first: true })
+}
+
+// An older save could leave the later edit in both the saved draft and its temporary editor.
+priv fn clear_duplicate(mut book: Book, key: raktar_view.ThreadKey, mut effects: Vec<ComposerEffect>) {
+    let text = saved_text(book, key)
+    if text.is_empty() { return }
+    if book.drafts.any({ draft => draft.phase is .Saved && draft.project.environment_id == key.environment_id &&
+        draft.text == text }) {
+        effects.push(save_text(mut book, key, ""))
+    }
+}
+
+priv fn awaiting_receipt(item: Delivery) -> bool {
+    item.first.is_none() && !item.confirmed && (item.phase is .Sent | .Reconnect)
+}
+
+pub fn Composer.awaits_message(state: Composer, key: raktar_view.ThreadKey) -> bool {
+    state.copies.any({ copy => !copy.first && !copy.confirmed && copy.pending.key == key }) ||
+        state.deliveries.any({ item => awaiting_receipt(item) && item.pending.key == key })
+}
+
+pub fn Composer.offers_copy(state: Composer, id: str) -> bool {
+    state.copies.any({ copy => copy.offered && copy.id == id })
+}
+
+// The live page, older history and a background read can all confirm the same send.
+pub fn Composer.confirm_messages(mut state: Composer, reads: Vec<TargetRead>) -> Vec<ComposerEffect> {
+    let effects: Vec<ComposerEffect> = []
+    if reads.is_empty() { return effects }
+    for item in mut state.deliveries {
+        if awaiting_receipt(item) && reads.any({ read => read.confirms(item.pending) }) {
+            // The reply can still time out. Only the saved copy ends at acceptance.
+            item.confirmed = true
+            effects.push(.Intent(item.pending.remove()))
+        }
+    }
+    for copy in mut state.copies {
+        if !copy.first && !copy.confirmed && reads.any({ read => read.confirms(copy.pending) }) {
+            copy.confirmed = true
+            effects.push(.Intent(copy.pending.remove()))
+        }
+    }
+    effects
+}
+
+priv fn recover_copies(mut state: Composer, src: ComposerSource, reads: Vec<TargetRead>,
+    mut effects: Vec<ComposerEffect>) {
+    let confirmed = state.confirm_messages(reads)
+    for effect in move confirmed { effects.push(move effect) }
+    let keep: Vec<CopyNotice> = []
+    let copies = std.mem.take(mut state.copies)
+    for copy in move copies {
+        if copy.first {
+            let presence = target_presence(src, copy.pending.key, state.retired_lists, reads)
+            if presence is .Present | .Deleted {
+                effects.push(remove_first_copy(copy.pending))
+                continue
+            }
+            if presence == .Missing && !copy.offered {
+                clear_duplicate(mut state.book, copy.pending.key, mut effects)
+                let reason = "The draft was not sent. Copy the earlier text."
+                effects.push(reason_notice(copy.id, reason, .Some(copy.pending.text.clone())))
+                copy.offered = true
+            }
+        }
+        keep.push(move copy)
+    }
+    state.copies = move keep
+}

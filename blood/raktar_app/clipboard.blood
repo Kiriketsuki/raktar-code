@@ -1,0 +1,74 @@
+namespace raktar_app
+
+// A click can already be waiting for the window when its saved text is removed.
+priv fn withdraw_copies(mut app: Desktop, matches: |str| -> bool) {
+    for id in app.settings.unsent_notice_ids() {
+        if matches(id) { app.settings.dismiss_notice(id) }
+    }
+    let requests = std.mem.take(mut app.clipboard)
+    for request in move requests {
+        if request is .Write { target: .Notice(id), .. } && matches(id) { continue }
+        app.clipboard.push(move request)
+    }
+}
+
+priv fn copy_failure(mut app: Desktop, error: raktar_shell.DesktopError) {
+    let reason = match error {
+        .InvalidTarget => "The text contains a null character.",
+        .Clipboard => "The system refused the clipboard write.",
+        .Unsupported => "This system does not support clipboard writes.",
+        .Open => "The system could not open the clipboard.",
+        .Dialog => "The system could not open the dialog.",
+    }
+    let id = fresh(mut app)
+    app.settings.post_window_notice(.{ id, message: "Could not copy. $reason", copy: .Reason(reason) }, .Danger)
+    app.dirty = true
+}
+
+priv fn copy_actions(mut app: Desktop, window: ui.Window) needs { ui.WindowHost } {
+    let actions = std.mem.take(mut app.clipboard)
+    for request in move actions {
+        match move request {
+            .Write { target, text, owner } => {
+                let result = try raktar_shell.copy_text(window, text)
+                if result.is_ok() { copied(mut app, target) }
+                if owner is .Access(ticket) {
+                    access_reply(mut app, ticket, if result.is_ok() { .Done } else { .Failed(.Clipboard) })
+                } else if result is .Err(error) { copy_failure(mut app, error) }
+            },
+            .Edit { visit, action } => {
+                if replacement(mut app, window, action) is .Some((target, text)) {
+                    let source = composer_source(app)
+                    let effects = app.editor.clipboard(source, visit, target, text)
+                    compose(mut app, move effects)
+                    reconcile(mut app)
+                }
+            },
+            .Queue { id, action } => {
+                if app.operations.edit_id() != id { continue }
+                if replacement(mut app, window, action) is .Some((target, text)) && app.queue_area.replace(target, text) {
+                    change_queue(mut app, id)
+                    reconcile(mut app)
+                }
+            },
+        }
+    }
+}
+
+priv fn replacement(mut app: Desktop, window: ui.Window, action: raktar_ui_base.TextAction)
+    -> Option<(raktar_ui_base.EditTarget, str)> needs { ui.WindowHost } {
+    match action {
+        .Copy(text) | .Cut { text, .. } => {
+            if (try raktar_shell.copy_text(window, text)) is .Err(error) {
+                copy_failure(mut app, error)
+                return .None
+            }
+            if action is .Cut { target, .. } { return .Some((target, "")) }
+        },
+        .Paste(target) => {
+            if raktar_shell.paste_text(window) is .Some(text) { return .Some((target, text.clone())) }
+        },
+        _ => (),
+    }
+    .None
+}

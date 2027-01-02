@@ -1,0 +1,84 @@
+namespace raktar_client
+
+@derive(Copy)
+pub enum DesktopStop { Person, Agent, ReplayAgent, Unanswered, Emergency }
+
+priv fn other_stop(kind: DesktopStop, seq: u64, when: i64, run: str) -> str fails { Failure } {
+    let agent = kind is .Agent | .ReplayAgent
+    let notice = raktar_messages.StopNotice {
+        thread_id: "t", run_id: .Some(run.clone()), stopped_by: if agent { .Agent } else { .Person },
+    }
+    let event = raktar_messages.EventEnvelope {
+        event_id: "event-$seq", stream: "t", event_sequence: seq, stream_position: seq,
+        occurred_at: when, run_id: .Some(run.clone()),
+        payload: match kind {
+            .Person | .Agent | .ReplayAgent => .StopRequested(notice),
+            .Unanswered => .StopUnanswered(notice),
+            .Emergency => .EmergencyStopped(notice),
+        },
+    }
+    let body = raktar_messages.encode_event(event) ?? fail Failure.InvalidReply
+    "{\"cursor\":$seq,\"event\":$body}"
+}
+
+pub fn DesktopFixture.remote_stop(mut peer: DesktopFixture, kind: DesktopStop, seq: u64, when: i64,
+    now: Time, run: str = "run")
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    if kind is .ReplayAgent {
+        let _ = next_subscription(mut peer, "thread", now)?
+        assert peer.client.streams.status(.Thread("t")).phase == .WaitingForMarker
+    }
+    let id = thread_stream(peer.client)?
+    let payload = other_stop(kind, seq, when, run)?
+    send_thread_frame(mut peer.client, id, .Update, payload, now.ms)?
+    if kind is .ReplayAgent { send_thread_frame(mut peer.client, id, .Marker, "{}", now.ms)? }
+    assert peer.client.streams.status(.Thread("t")).phase == .Live
+}
+
+pub fn DesktopFixture.stop_snapshot(mut peer: DesktopFixture, page: ThreadPage, when: i64, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = next_subscription(mut peer, "thread", now)?
+    let stop = "{\"run_id\":\"run\",\"requested_at\":$when}"
+    let payload = std.json.encode(page).replace("\"projection\":{", "\"projection\":{\"pending_stop\":$stop,")
+    send_thread_frame(mut peer.client, id, .Snapshot, payload, now.ms)?
+    send_thread_frame(mut peer.client, id, .Marker, "{}", now.ms)?
+    assert peer.client.streams.status(.Thread("t")).phase == .Live
+}
+
+test "an old thread snapshot and catalog still decode without any optional activity report" {
+    let thread = std.json.encode(sample_thread())
+    let page = read_thread("t", "{\"cursor\":9,\"projection\":{\"thread\":$thread,\"items\":[]}}")?
+    assert page.cursor.sequence == 9 && page.projection.thread.thread_id == "t"
+    let row = "{\"thread\":$thread,\"latest_activity_at\":31}"
+    let catalog = read_catalog("{\"cursor\":3,\"projects\":[],\"threads\":[$row],\"retired_threads\":[]}")?
+    assert catalog.threads.len() == 1 && catalog.threads[0].latest_activity_at == 31
+}
+
+test "a snapshot cannot attach the stop time of a different run to this thread" {
+    let thread = std.json.encode(sample_thread())
+    let report = r#"{"run_id":"other","requested_at":45}"#
+    let raw = "{\"cursor\":5,\"projection\":{\"thread\":$thread,\"items\":[],\"pending_stop\":$report}}"
+    assert (try read_thread("t", raw)).is_err()
+}
+
+test "a repeated stop replaces its start time and a terminal run removes it" {
+    let page = sample_page()
+    let run = raktar_messages.RunRecord {
+        run_id: "active", thread_id: "t", ordinal: 1, user_message_id: "input", status: .Running,
+        provider_id: "acp", model: "standard", requested_at: 2, started_at: .Some(3),
+    }
+    page.projection.runs.push(run.clone())
+    assert thread_change(mut page, other_stop(.Agent, 10, 20, "active")?)? == .Applied
+    assert thread_change(mut page, other_stop(.Person, 11, 35, "active")?)? == .Applied
+    assert thread_change(mut page, other_stop(.Agent, 10, 15, "active")?)? == .Ignored
+    assert thread_change(mut page, other_stop(.Unanswered, 12, 10_035, "active")?)? == .Applied
+    assert page.projection.pending_stop is .Some(report) && report.requested_at == 35
+    let copy = read_thread("t", std.json.encode(page))?
+    assert copy.projection.pending_stop is .Some(report) && report.run_id == "active" && report.requested_at == 35
+    run.status = .Interrupted
+    run.completed_at = .Some(10_100)
+    assert thread_change(mut page, event_text(13, .RunStatusChanged(run))?)? == .Applied
+    assert page.projection.pending_stop.is_none() && page.stop_event.is_none()
+    let _ = thread_change(mut page, other_stop(.Agent, 14, 10_150, "active")?)?
+    assert page.projection.pending_stop.is_none() && page.stop_event.is_none()
+}

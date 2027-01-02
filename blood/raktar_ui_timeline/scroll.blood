@@ -17,6 +17,7 @@ priv struct Viewport {
     focused: ui.Id = ui.Id.none(),
     focus_row: str = "",
     focus_value: u64 = 0,
+    hover_message: ui.Id = ui.Id.none(),
     hint_target: ui.Id = ui.Id.none(),
     hint_top: bool = false,
     pointer_x: f32 = 0.0,

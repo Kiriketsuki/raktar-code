@@ -1,0 +1,56 @@
+namespace raktar_client
+
+pub fn DesktopFixture.answer_access(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = next_subscription(mut peer, "access", now)?
+    let body = r#"{"revision":3,"invitations":[],"sessions":[]}"#
+    let page = wire_frame(id, "access", .Snapshot, body) ?? fail Failure.InvalidReply
+    received(mut peer.client, peer.socket, page, now)
+    assert peer.client.streams.status(.Access).phase == .Live
+}
+
+pub fn DesktopFixture.send_timeout(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    assert job.name == SEND_NAME && job.request.timeout_ms == 60_000
+    failed_job(mut peer.client, job.id, .Timeout, now)
+    assert peer.client.results.any({ row => row.result is .Failed(reason) && reason.reason == .Timeout })
+}
+
+pub fn second_loopback(entry: raktar_device.EnvironmentEntry)
+    -> raktar_device.EnvironmentEntry fails { raktar_device.DeviceError } {
+    saved(entry, "next", "https://127.0.0.1:8124")?
+}
+
+// Use the same supervisor after the worker saved a route change. Only the network replies are scripted.
+pub fn DesktopFixture.rejoin_before_catalog(mut peer: DesktopFixture, now: Time, read_only: bool)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    assert peer.client.state == .Reconnecting
+    assert next_action(mut peer.client, now)? is .Some(.Close(id)) && id == peer.socket
+    let cards: Vec<HttpJob> = []
+    let routes = peer.client.current_routes()
+    for route in routes {
+        let card = http_job(mut peer.client, now)?
+        assert card.name == "environment-card-request" && card.request.url.starts_with(route.address)
+        cards.push(move card)
+    }
+    assert !cards.is_empty()
+    reply(mut peer.client, cards[0], PROFILE, now)?
+    peer.socket = dial(mut peer.client, now)?
+    verify_socket(mut peer.client, peer.socket, fixture_environment(false), now)?
+    let own = http_job(mut peer.client, now)?
+    assert own.name == "own-session-read"
+    let reading = r#"{"authenticated":true,"access_session_id":"reader","scopes":["state-read"],"token_expires_at":3600}"#
+    reply(mut peer.client, own, if read_only { reading } else { OWN }, now)?
+    assert peer.client.state == .Connected && peer.client.session.is_some()
+    let _ = next_subscription(mut peer, "catalog", now)?
+    assert peer.client.streams.status(.Catalog).phase == .WaitingForMarker
+}
+
+pub fn DesktopFixture.rejoin_routes(mut peer: DesktopFixture, now: Time, replace: bool)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    peer.rejoin_before_catalog(now, false)?
+    let rows = peer.client.streams.catalog.clone() ?? fail Failure.NotConnected
+    if replace { peer.finish_snapshot(rows, now)? }
+    else { peer.finish_replay(rows.cursor.sequence, now)? }
+}

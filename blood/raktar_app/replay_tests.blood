@@ -1,0 +1,72 @@
+namespace raktar_app
+
+priv fn restart_events(mut app: Desktop) {
+    shell_event(mut app, .Ended { retry_ms: 500, notify: false })
+    shell_event(mut app, .Ready { version: 1 })
+}
+
+test "a confirmed create replay keeps the thread after local readiness changes" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        start_first(mut app)?
+        let sent = app.outgoing[0].clone()
+        assert sent.command_id == "send"
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        app.outgoing = []
+        restart_events(mut app)
+        let generation = app.connection
+        let batch = Batch { results: [.{ key: sent.key, result: .Committed(11) }] }
+        apply_batch(mut app, move batch, generation)
+        paint(mut scene, mut app)
+        assert app.page.history.current() == thread_key().route() && optimistic(app)
+        assert app.settings.notices().is_empty() && app.editor.text().is_empty()
+        assert !complete(mut app, sent.key, .Lost)
+        show_run(mut app)?
+        assert app.editor.book.drafts.is_empty() && !optimistic(app)
+    }
+}
+
+test "a confirmed message replay clears its pending record only once after a port change" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        enable_sending(mut app)?
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let id = editor_id(app)
+        input(mut scene, mut app, .Focus { id })
+        input(mut scene, mut app, .Commit { text: "Begin" })
+        app.outgoing = []
+        app.pending = []
+        begin_test_send(mut app)
+        let sent = app.outgoing[0].clone()
+        assert sent.intent is .Dispatch(request) && request.body is .SendMessage { .. }
+        app.outgoing = []
+        restart_events(mut app)
+        let wrong = sent.key
+        wrong.generation = app.connection
+        assert !complete(mut app, wrong, .Committed(7))
+        assert complete(mut app, sent.key, .Committed(7))
+        paint(mut scene, mut app)
+        assert app.settings.notices().is_empty() && app.editor.text().is_empty()
+        assert app.outgoing.len() == 1
+        assert app.outgoing[0].intent is .Persist(.RemovePendingText { message_id: "user", .. })
+        assert !complete(mut app, sent.key, .Committed(7))
+    }
+}
+
+test "a late create confirmation cannot cross a change of local identity" {
+    let app = fixture()
+    start_first(mut app)?
+    let key = app.outgoing[0].key
+    restart_events(mut app)
+    let replacement = Snapshot { machine: .{ environment_id: "next", display_name: "Local", local: true } }
+    let generation = app.connection
+    apply_batch(mut app, Batch { removed: ["local"], catalog: [replacement],
+        results: [.{ key, result: .Committed(11) }] }, generation)
+    assert app.editor.book.drafts.is_empty() && app.awaiting_catalog.is_none()
+    assert selected_thread(app).is_none() && !complete(mut app, key, .Committed(11))
+}

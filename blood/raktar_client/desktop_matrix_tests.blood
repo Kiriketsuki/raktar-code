@@ -1,0 +1,35 @@
+namespace raktar_client
+
+// Leave the scope read pending so the desktop can render between the two replies.
+pub fn DesktopFixture.await_grants(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    peer.begin_renewal(now)?
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    reply(mut peer.client, job, TOKEN.replace("3600", "7100"), now)?
+    assert peer.client.session.is_none() && peer.client.state == .Connected
+    let own = http_job(mut peer.client, now)?
+    assert own.name == "own-session-read"
+    peer.saving = .Some(move own)
+}
+
+// The server can receive a retry before a fresh catalog reaches its marker.
+pub fn DesktopFixture.hold_message(mut peer: DesktopFixture, now: Time) -> str
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    assert job.name == SEND_NAME && peer.saving.is_none()
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    let command = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    assert frame.id == job.command_id && frame.id == .Some(command.command_id.clone())
+    let .SendMessage { thread_id, message_id, text, .. } = command.body else { fail Failure.InvalidRequest }
+    assert thread_id == "t" && text == "AB"
+    peer.saving = .Some(move job)
+    message_id.clone()
+}
+
+pub fn DesktopFixture.settle_message(mut peer: DesktopFixture, now: Time, accepted: bool)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    assert job.name == SEND_NAME
+    if accepted { reply(mut peer.client, job, r#"{"cursor":11}"#, now)? }
+    else { refuse(mut peer.client, job, .Conflict, "not accepted", now)? }
+}

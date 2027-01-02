@@ -25,13 +25,15 @@ pub struct SavedDraft {
     pub state: DraftState,
     pub pending_command_id: Option<str>,
     pub first_message_id: Option<str>,
+    pub revision: Option<u64> = .None,
 }
 
-@derive(Eq, std.Json)
-@std.Json(deny_unknown_fields)
+@derive(Eq)
 pub struct DraftBook {
     pub drafts: Vec<SavedDraft>,
     pub unsent: Vec<UnsentThreadText>,
+    // This part travels to the desktop but has its own file. Older readers reject extra fields.
+    pub first_copies: Option<Vec<UnsentThreadText>> = .Some([]),
 }
 
 priv fn empty_book() -> DraftBook { DraftBook { drafts: [], unsent: [] } }
@@ -93,7 +95,12 @@ priv fn write_book(store: DeviceStore, environment_id: str, book: DraftBook)
 
 pub fn DeviceStore.load_drafts(store: DeviceStore, environment_id: str) -> DraftBook
     needs { raktar_crypto.Crypto, std.sys.Fs } {
-    read_book(store, environment_id) ?? empty_book()
+    let book = read_book(store, environment_id) ?? empty_book()
+    book.first_copies = match try read_first_copies(store, environment_id) {
+        .Ok(rows) => .Some(rows),
+        .Err(_) => .None,
+    }
+    book
 }
 
 pub fn DeviceStore.remove_environment_drafts(store: DeviceStore, environment_id: str)
@@ -101,6 +108,7 @@ pub fn DeviceStore.remove_environment_drafts(store: DeviceStore, environment_id:
     let lock = environment_lock(store.directory, environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
     remove_record(store.directory, environment_file("drafts", environment_id)?)?
+    remove_record(store.directory, environment_file(FIRST_COPIES, environment_id)?)?
 }
 
 pub fn DraftBook.find(book: DraftBook, draft_id: str) -> Option<SavedDraft> {
@@ -123,7 +131,14 @@ pub fn DeviceStore.save_draft(store: DeviceStore, item: SavedDraft)
     if !valid_draft(item) { fail .InvalidRecord }
     let lock = environment_lock(store.directory, item.environment_id)?
     defer std.sys.Fs.Lock.release(move lock)
-    let book = without_draft(read_book(store, item.environment_id)?, item.draft_id)
+    let previous = read_book(store, item.environment_id)?
+    let old = previous.find(item.draft_id)
+    let book = without_draft(move previous, item.draft_id)
+    // Replacing a failed promotion moves the later edit out of its temporary editor in this same write.
+    if old is .Some(draft) && draft.state == .Promoting && draft.promotion_target is .Some(target) &&
+        draft.promotion_target != item.promotion_target && text_index(book, target.thread_id, .None) is .Some(index) {
+        let .Ok(_) = try book.unsent.swap_remove(index) else { fail .InvalidRecord }
+    }
     if keep_draft(item) { book.drafts.push(item.clone()) }
     write_book(store, item.environment_id, book)?
 }

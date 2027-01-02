@@ -1,0 +1,799 @@
+namespace raktar_client
+
+test "the desktop reads consecutive failures and current routes from the supervisor" {
+    let entry = routes()?
+    let client = Supervisor.remote(device(), entry)?
+    assert client.current_routes() == entry.routes && client.failed_attempts() == 0
+    for i in 1..4u64 {
+        stop_attempt(mut client, .Timeout, Time { ms: i * 10_000, seconds: 0 })
+        assert client.failed_attempts() == i
+    }
+    let changed = saved(entry, "extra", "http://another.lan")?
+    client.refresh(changed)?
+    assert client.current_routes() == changed.routes && client.failed_attempts() == 0
+    let local = Supervisor.local(device())
+    assert local.current_routes().is_empty() && local.failed_attempts() == 0
+}
+
+test "the desktop checks secure storage before validating a card address" {
+    provide {
+        raktar_crypto.Crypto, ClientHost, std.sys.Random.Live, std.sys.Net.Live, std.sys.Clock.Live,
+        std.sys.Fs.Empty, raktar_device.SecureBackend.Unavailable,
+    } {
+        let result = try read_environment_card(device(), "")
+        assert result is .Err(reason) && reason.reason == .Storage
+    }
+}
+
+test "desktop invitation scopes keep the selected order and reject unknown or repeated names" {
+    let names: Vec<str> = ["files-read", "state-read"]
+    let .Some(.CreateInvitation { label, scopes: .Some(items) }) = invitation_call("Desk", names) else {
+        assert false
+        return
+    }
+    assert label == .Some("Desk") && scope_names(items) == names
+    assert invitation_call("", ["state-read"]) is .Some(.CreateInvitation { label: .None, .. })
+    assert invitation_call("", ["state-read", "other"]).is_none()
+    assert invitation_call("", ["state-read", "state-read"]).is_none()
+    assert invitation_call("", []).is_none()
+}
+
+priv fn desktop_join(move origin: str) -> bool
+    needs { raktar_crypto.Crypto, ClientHost, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+        let input = Join { address: origin, code: "abcd-2345-wxyz", ..join_input() }
+        let result = try join_environment(device(), input, .Some("west"))
+        result is .Err(reason) && reason.reason == .Mismatch
+    }
+}
+
+test "a changed identity on the second card stops the join before the invitation call" {
+    provide {
+        raktar_crypto.Crypto, ClientHost, std.sys.Random.Live, std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames,
+        std.sys.Clock.Live, std.sys.Threads.Live,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        let launched = std.sys.Thread.spawn("http://127.0.0.1:$port", std.sys.Thread.Options {}, desktop_join)
+        let .Ok(handle) = move launched else { fail Failure.Network }
+        let reply = try serve_call(listener, CARD_PATH, "environment-card-request", PROFILE, false)
+        let rejected = handle.join()
+        assert reply.is_ok() && rejected
+    }
+}
+
+priv fn desktop_identity(move origin: str) -> Result<str, Refusal>
+    needs { raktar_crypto.Crypto, ClientHost, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    provide { std.sys.MemFs, raktar_device.SecureBackend.Memory } {
+        try read_environment_card(device(), origin)
+    }
+}
+
+test "the desktop reads only the identity and sends no credentials before a join" {
+    provide {
+        raktar_crypto.Crypto, ClientHost, std.sys.Random.Live, std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames,
+        std.sys.Clock.Live, std.sys.Threads.Live,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let port = listener.local.port()
+        let launched = std.sys.Thread.spawn("http://127.0.0.1:$port", std.sys.Thread.Options {}, desktop_identity)
+        let .Ok(handle) = move launched else { fail Failure.Network }
+        let reply = try serve_call(listener, CARD_PATH, "environment-card-request", PROFILE, false)
+        let result = handle.join()
+        assert reply.is_ok() && result is .Ok("east")
+    }
+}
+
+test "the desktop transport bundle reads a public card on loopback and stops during the reply" {
+    provide {
+        ClientHost, raktar_crypto.Crypto, std.sys.Clock.Live, std.sys.Threads.Live,
+        std.sys.Process.Test, raktar_device.LinuxWorkerStorage, std.sys.Fs.Empty,
+        std.sys.Random.Live, std.sys.Net.Live, std.os.Libc, raktar_transport.SocketNames,
+    } {
+        let listener = raktar_transport.listen(.One, "127.0.0.1", 0)?
+        defer listener.close()
+        let local = Supervisor.local(device())
+        local.ready(listener.local.port(), "launch")?
+        let client = Client.new(move local)?
+        defer client.close()
+        client.pump()?
+        let peer = accept_peer(listener)?
+        defer peer.close()
+        let request = peer.read_request(peer_deadline())?
+        assert request.target() == CARD_PATH
+        assert request.header("Authorization").is_none()
+        assert request.header("DPoP").is_none()
+    }
+}
+
+test "a confirmed command after a restart returns through its original desktop ticket" {
+    provide { TestDevice } {
+        for call in [promotion(), send_input()] {
+            let client = live_local()?
+            let ticket = client.submit(call, at(10))?
+            let first = http_job(mut client, at(10))?
+            restart_local(mut client, 8124, at(100))?
+            let replay = http_job(mut client, at(100))?
+            assert replay.command_id == first.command_id && replay.request.body == first.request.body
+            reply(mut client, replay, r#"{"cursor":7}"#, at(101))?
+            assert client.take(ticket) is .Some(.Done(.Command(commit))) && commit.cursor.sequence == 7
+            assert client.take(ticket).is_none()
+        }
+    }
+}
+
+test "a fresh local session keeps the card attempt count and the pending backoff deadline" {
+    provide { TestDevice } {
+        let client = local_ready()?
+        let now = 0u64
+        let count = 0u64
+        for delay in [1_000u64, 2_000u64, 4_000u64] {
+            let card = http_job(mut client, at(now))?
+            failed_job(mut client, card.id, .Network, at(now + 1))
+            count += 1
+            assert client.failed_attempts() == count
+            client.refresh_startup(8123, "refreshed")?
+            assert client.failed_attempts() == count && client.reason == .Some(.Network)
+            now += delay + 1
+            assert next_action(mut client, at(now - 1))?.is_none()
+        }
+        let _ = http_job(mut client, at(now))?
+        client.retry()?
+        assert client.failed_attempts() == 0
+        let _ = http_job(mut client, at(now + 1))?
+    }
+}
+
+test "a session refresh cannot replace readiness after the local server ends" {
+    provide { TestDevice } {
+        let client = local_ready()?
+        assert (try client.refresh_startup(8124, "other")).is_err()
+        client.process_ended()
+        assert (try client.refresh_startup(8123, "old")).is_err()
+        assert next_action(mut client, at(10))?.is_none()
+        client.ready(8124, "next")?
+        let first = http_job(mut client, at(10))?
+        assert first.request.url.starts_with("http://127.0.0.1:8124/")
+    }
+}
+
+test "desktop retry time uses only the unexpired monotonic delay" {
+    let client = Supervisor.remote(device(), routes()?)?
+    assert client.retry_after_ms(10) == 0
+    stop_attempt(mut client, .Timeout, Time { ms: 200, seconds: 1_750_000_000 })
+    assert client.retry_after_ms(200) == 1_000
+    assert client.retry_after_ms(201) == 999
+    assert client.retry_after_ms(1_200) == 0
+    assert client.retry_after_ms(1_201) == 0
+    client.network_changed()
+    assert client.retry_after_ms(500) == 0
+}
+
+// Keep the scripted peer in the client tests so the desktop uses the real transport codecs.
+pub struct DesktopFixture {
+    pub client: Supervisor,
+    priv socket: u64,
+    priv saving: Option<HttpJob> = .None,
+    priv receipt: Option<(HttpJob, str)> = .None,
+    pub send_attempts: u64 = 0,
+    pub accepted_messages: u64 = 0,
+}
+
+priv fn fixture_environment(rejected: bool) -> str {
+    let data = EnvironmentSnapshot {
+        environment_profile: PROFILE, server_settings: .{ display_name: "On site" },
+        keyboard_bindings: .{ rules: [], problems: [] },
+        provider_records: [.{ provider_id: "local", status: .Ready, found: true, sign_in_status: .Unknown,
+            checked_at: 1, models: [.{ id: "one", name: "One", is_default: true }] }],
+        local_agent_settings: .{ provider_id: "local", driver: "acp" },
+    }
+    if rejected { data.server_settings.problem = .Some(.{ message: "Invalid file" }) }
+    std.json.encode(data)
+}
+
+pub fn desktop_fixture(store: raktar_device.DeviceStore, rejected: bool = false) -> DesktopFixture
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let client = Supervisor.local(store)
+    client.ready(8123, "launch")?
+    local_start(mut client, at(0))?
+    let socket = dial(mut client, at(1))?
+    verify_socket(mut client, socket, fixture_environment(rejected), at(2))?
+    let own = http_job(mut client, at(2))?
+    let scopes = OWN.replace("state-operate", r#"state-operate","settings-update","providers-configure"#)
+    reply(mut client, own, scopes, at(2))?
+    assert client.state == .Connected && client.session.is_some()
+    DesktopFixture { client: move client, socket }
+}
+
+priv fn next_subscription(mut peer: DesktopFixture, name: str, now: Time) -> str
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let .Some(.Send(text)) = next_action(mut peer.client, now)? else { fail .NotConnected }
+    let frame = raktar_wire.decode_client_frame(text) ?? fail Failure.InvalidRequest
+    assert frame.kind == .Subscribe && frame.name == name
+    frame.id ?? fail Failure.InvalidRequest
+}
+
+pub fn DesktopFixture.catalog(mut peer: DesktopFixture, rows: Catalog, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = next_subscription(mut peer, "catalog", now)?
+    let page = wire_frame(id, "catalog", .Snapshot, std.json.encode(rows)) ?? fail Failure.InvalidReply
+    let end = wire_frame(id, "catalog", .Marker, "{}") ?? fail Failure.InvalidReply
+    received(mut peer.client, peer.socket, page, now)
+    received(mut peer.client, peer.socket, end, now)
+    assert peer.client.streams.status(.Catalog).phase == .Live
+}
+
+pub fn DesktopFixture.thread(mut peer: DesktopFixture, page: ThreadPage, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = next_subscription(mut peer, "thread", now)?
+    assert id == thread_stream(peer.client)?
+    send_thread_page(mut peer.client, page, now.ms)?
+}
+
+pub fn DesktopFixture.window_full(mut peer: DesktopFixture, now: Time, retry: bool)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    if retry { let _ = next_subscription(mut peer, "thread", now)? }
+    let id = thread_stream(peer.client)?
+    send_thread_frame(mut peer.client, id, .Error, stream_error(raktar_wire.WINDOW_FULL), now.ms)?
+    let state = peer.client.streams.status(.Thread("t"))
+    assert state.phase == .Retrying && state.reason == .Some(.WindowFull)
+}
+
+pub fn DesktopFixture.history(mut peer: DesktopFixture, token: str, payload: str, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    assert job.request.url.ends_with("/history?cursor=$token")
+    if payload.is_empty() { refuse(mut peer.client, job, .InternalError, "unavailable", now)? }
+    else { reply(mut peer.client, job, payload, now)? }
+}
+
+pub fn DesktopFixture.reset_conflict(mut peer: DesktopFixture, reason: str, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    assert job.name == "server-settings-reset"
+    refuse(mut peer.client, job, .Conflict, reason, now)?
+}
+
+// Record the command which reached the peer. The response never reaches the sending process.
+pub fn DesktopFixture.receive_message(mut peer: DesktopFixture, now: Time) -> (str, str)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    assert job.name == SEND_NAME && frame.id == job.command_id
+    let request = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    let .SendMessage { thread_id, message_id, text, .. } = request.body else { fail .InvalidRequest }
+    assert thread_id == "t"
+    (message_id.clone(), text.clone())
+}
+
+pub fn DesktopFixture.idle(mut peer: DesktopFixture, now: Time) -> bool
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    next_action(mut peer.client, now)?.is_none()
+}
+
+pub fn DesktopFixture.queue_thread(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    let rows = peer.client.streams.catalog.clone() ?? fail Failure.NotConnected
+    rows.cursor.sequence += 1
+    rows.threads[0].thread.status = .Queued
+    let frame = wire_frame(id, "catalog", .Snapshot, std.json.encode(rows)) ?? fail Failure.InvalidReply
+    received(mut peer.client, peer.socket, frame, now)
+    assert peer.client.streams.status(.Catalog).phase == .Live
+}
+
+pub fn DesktopFixture.read_save(mut peer: DesktopFixture, now: Time) -> str
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    assert peer.saving.is_none()
+    // A closed provider page releases its last count subscription before the queued HTTP request.
+    if !peer.client.streams.outbox.is_empty() {
+        let .Some(.Send(text)) = next_action(mut peer.client, now)? else { fail .InvalidRequest }
+        let frame = raktar_wire.decode_client_frame(text) ?? fail Failure.InvalidRequest
+        assert frame.kind == .Unsubscribe && frame.name == "thread"
+    }
+    let job = http_job(mut peer.client, now)?
+    assert job.name == "local-agent-settings-update"
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    let command = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    let .SaveProviderConfig { config } = command.body else { fail .InvalidRequest }
+    peer.saving = .Some(move job)
+    config.executable.clone()
+}
+
+pub fn DesktopFixture.saved(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    reply(mut peer.client, job, r#"{"cursor":10}"#, now)?
+}
+
+pub fn DesktopFixture.deleted(mut peer: DesktopFixture, now: Time, accepted: bool)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    let command = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    assert job.name == "delete-thread" && command.body is .DeleteThread("t")
+    if accepted { reply(mut peer.client, job, r#"{"cursor":4}"#, now)? }
+    else { refuse(mut peer.client, job, .Conflict, "blocked", now)? }
+}
+
+@derive(Copy, Eq)
+pub enum DesktopRemoval { Update, Snapshot, Capped }
+
+pub fn DesktopFixture.drop_thread(mut peer: DesktopFixture, now: Time, kind: DesktopRemoval)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    let rows = peer.client.streams.catalog.clone() ?? fail Failure.NotConnected
+    let next = rows.cursor.sequence + 1
+    let frame = if kind != .Update {
+        if kind == .Capped {
+            for i in 0..25u64 {
+                let other = rows.threads[0].clone()
+                other.thread.thread_id = "retired-$i"
+                other.thread.retired = true
+                rows.retired_threads.push(move other)
+            }
+        }
+        rows.threads = []
+        rows.cursor.sequence = next
+        wire_frame(id, "catalog", .Snapshot, std.json.encode(rows)) ?? fail Failure.InvalidReply
+    } else {
+        let change = r#"{"type":"thread-removed","location":"active","id":"t"}"#
+        wire_frame(id, "catalog", .Update, "{\"cursor\":$next,\"change\":$change}") ?? fail Failure.InvalidReply
+    }
+    received(mut peer.client, peer.socket, frame, now)
+    assert peer.client.streams.status(.Catalog).phase == .Live
+    assert peer.client.streams.catalog is .Some(current) && current.threads.is_empty() && current.cursor.sequence == next
+}
+
+pub fn DesktopFixture.refused_save(mut peer: DesktopFixture, reason: str, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    let problem = raktar_wire.ErrorPayload {
+        tag: .Conflict, message: "Private input new-agent", details: .{ reason: .Some(reason.clone()) },
+    }
+    let frame = response(job.name, problem.encode(), job.command_id, true) ?? fail Failure.InvalidReply
+    respond(mut peer.client, job.id, 409, frame, now)
+}
+
+pub fn DesktopFixture.start_count(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = next_subscription(mut peer, "thread", now)?
+    assert id == thread_stream(peer.client)?
+}
+
+pub fn DesktopFixture.end_count(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let .Some(.Send(text)) = next_action(mut peer.client, now)? else { fail Failure.InvalidRequest }
+    let frame = raktar_wire.decode_client_frame(text) ?? fail Failure.InvalidRequest
+    assert frame.kind == .Unsubscribe && frame.name == "thread"
+}
+
+pub fn DesktopFixture.provider_scope(mut peer: DesktopFixture, allowed: bool, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    request_own(mut peer.client, now)?
+    let job = http_job(mut peer.client, now)?
+    assert job.name == "own-session-read"
+    let scopes = if allowed { OWN.replace("state-operate", r#"state-operate","providers-configure"#) } else { OWN.clone() }
+    reply(mut peer.client, job, scopes, now)?
+    assert peer.client.state == .Connected
+}
+
+pub fn DesktopFixture.idle_thread(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    let rows = peer.client.streams.catalog.clone() ?? fail Failure.NotConnected
+    rows.cursor.sequence += 1
+    rows.threads[0].thread.status = .Idle
+    let frame = wire_frame(id, "catalog", .Snapshot, std.json.encode(rows)) ?? fail Failure.InvalidReply
+    received(mut peer.client, peer.socket, frame, now)
+    assert peer.client.streams.status(.Catalog).phase == .Live
+}
+
+test "the desktop reads only public settings conflict reasons from a matching response" {
+    let request = build_call(.Command(.{ command_id: "save-config",
+        body: .SaveProviderConfig { config: .{ provider_id: "local", executable: "new-agent" } } }), [.ProvidersConfigure])?
+    for reason in ["settings-file-rejected", "settings-file-not-rejected", "settings-file-rejected new-agent"] {
+        let error = raktar_wire.ErrorPayload {
+            tag: .Conflict, message: "Private input new-agent", details: .{ reason: .Some(reason.clone()) },
+        }
+        let frame = response(request.name, error.encode(), request.id, true)?
+        let .Err(refused) = try read_reply(request, 409, frame) else {
+            assert false
+            return
+        }
+        assert refused.settings_rejected() == (reason == "settings-file-rejected")
+        assert refused.settings_repaired() == (reason == "settings-file-not-rejected")
+        if reason.contains("new-agent") { assert refused.details.reason.is_none() }
+        else { assert refused.details.reason == .Some(reason.clone()) }
+        assert (try read_reply(request, 400, frame)) is .Err(wrong) && !wrong.settings_rejected() && !wrong.settings_repaired()
+    }
+}
+
+pub fn DesktopFixture.catalog_frame(mut peer: DesktopFixture, text: str, now: Time, snapshot: bool = false)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    let kind: raktar_wire.EnvelopeKind = if snapshot { .Snapshot } else { .Update }
+    let frame = wire_frame(id, "catalog", kind, text) ?? fail Failure.InvalidReply
+    received(mut peer.client, peer.socket, frame, now)
+    assert peer.client.streams.status(.Catalog).phase == .Live
+}
+
+pub fn DesktopFixture.read_permission(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    assert peer.saving.is_none()
+    let job = http_job(mut peer.client, now)?
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    let cmd = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    assert job.name == "set-thread-permission-mode" && frame.id == job.command_id
+    assert cmd.body is .SetThreadPermissionMode { thread_id: "t", permission_mode: .AskFirst }
+    peer.saving = .Some(move job)
+}
+
+priv fn current_changes(mut book: Streams) -> Vec<CatalogObservation> {
+    let batches = book.take_catalog_observations()
+    assert batches.len() == 1 && batches[0].prior.is_none()
+    batches[0].changes.clone()
+}
+
+test "the catalog reports accepted rows in order even when a repeated row has identical fields" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Marker, "{}")?
+    let row = std.json.encode(CatalogThread { thread: sample_thread(), latest_activity_at: 1 })
+    let add = "{\"cursor\":4,\"change\":{\"type\":\"thread-changed\",\"location\":\"active\",\"record\":$row}}"
+    let _ = incoming(mut book, .Catalog, .Update, add)?
+    let _ = incoming(mut book, .Catalog, .Update, add.replace("cursor\":4", "cursor\":5"))?
+    let _ = incoming(mut book, .Catalog, .Update, r#"{"cursor":6,"change":{"type":"thread-removed","location":"active","id":"t"}}"#)?
+    let _ = incoming(mut book, .Catalog, .Update, r#"{"cursor":7}"#)?
+    let changes = current_changes(mut book)
+    assert changes.len() == 4
+    assert changes[0] is .Snapshot(original) && original.cursor.sequence == 3 && original.threads.is_empty()
+    assert changes[1] is .Thread(first) && first.thread.thread_id == "t"
+    assert changes[2] is .Thread(next) && next.thread == sample_thread()
+    assert changes[3] is .Removed("t")
+    assert book.catalog is .Some(final) && final.cursor.sequence == 7 && final.threads.is_empty()
+    assert book.take_catalog_observations().is_empty()
+}
+
+test "a cursor advance or a stale removal cannot report a thread observation" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST)?
+    let _ = incoming(mut book, .Catalog, .Marker, "{}")?
+    assert current_changes(mut book).len() == 1
+    let _ = incoming(mut book, .Catalog, .Update, r#"{"cursor":6}"#)?
+    let _ = incoming(mut book, .Catalog, .Update, r#"{"cursor":7,"change":null}"#)?
+    let stale = r#"{"cursor":6,"change":{"type":"thread-removed","location":"retired","id":"t"}}"#
+    assert incoming(mut book, .Catalog, .Update, stale)? is .Ignored
+    let _ = incoming(mut book, .Catalog, .Update, r#"{"cursor":8,"change":{"type":"project-removed","id":"p"}}"#)?
+    assert book.catalog is .Some(rows) && rows.cursor.sequence == 8
+    assert book.take_catalog_observations().is_empty()
+}
+
+pub fn DesktopFixture.drop_catalog_connection(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    dropped(mut peer.client, peer.socket, .Break, now)
+    assert peer.client.state == .Reconnecting
+    assert next_action(mut peer.client, now)? is .Some(.Close(id)) && id == peer.socket
+}
+
+pub fn DesktopFixture.resume_catalog(mut peer: DesktopFixture, now: Time, cursor: u64)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let previous = peer.socket
+    peer.socket = resume_local(mut peer.client, now)?
+    assert previous != peer.socket && peer.client.state == .Connected
+    let .Some(.Send(text)) = next_action(mut peer.client, now)? else { fail .NotConnected }
+    let frame = raktar_wire.decode_client_frame(text) ?? fail Failure.InvalidRequest
+    assert frame.name == "catalog" && frame.kind == .Subscribe
+    let stream = raktar_wire.StreamName.parse(frame.name) ?? fail Failure.InvalidRequest
+    let sub = raktar_wire.SubscribePayload.decode(stream, frame.payload) ?? fail Failure.InvalidRequest
+    assert sub.wait_for_marker && sub.cursor is .Some(c) && c.sequence == cursor
+    assert frame.id == peer.client.streams.status(.Catalog).id
+    assert peer.client.streams.status(.Catalog).phase == .WaitingForMarker
+}
+
+priv fn resume_frame(mut peer: DesktopFixture, kind: raktar_wire.EnvelopeKind, payload: str, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    let frame = wire_frame(id, "catalog", kind, payload) ?? fail Failure.InvalidReply
+    received(mut peer.client, peer.socket, frame, now)
+    let status = peer.client.streams.status(.Catalog)
+    assert status.id == .Some(id) && peer.client.state == .Connected
+    assert status.phase == if kind == .Marker { .Live } else { .WaitingForMarker }
+}
+
+pub fn DesktopFixture.finish_snapshot(mut peer: DesktopFixture, rows: Catalog, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    resume_frame(mut peer, .Snapshot, std.json.encode(rows), now)?
+    resume_frame(mut peer, .Marker, "{}", now)?
+}
+
+pub fn DesktopFixture.replay_catalog(mut peer: DesktopFixture, text: str, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    resume_frame(mut peer, .Update, text, now)?
+}
+
+pub fn DesktopFixture.finish_replay(mut peer: DesktopFixture, cursor: u64, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    resume_frame(mut peer, .Marker, "{\"cursor\":$cursor}", now)?
+}
+
+pub fn DesktopFixture.pause_catalog(mut peer: DesktopFixture, now: Time, socket_full: bool = false)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    let reason = if socket_full { raktar_wire.SOCKET_WINDOW_FULL } else { raktar_wire.WINDOW_FULL }
+    let error = wire_frame(id, "catalog", .Error, stream_error(reason)) ?? fail Failure.InvalidReply
+    received(mut peer.client, peer.socket, error, now)
+    let feed = peer.client.streams.status(.Catalog)
+    assert peer.client.state == .Connected && feed.phase == .Retrying && feed.reason == .Some(.WindowFull)
+}
+
+priv fn retry_notices(peer: DesktopFixture, mut driver: Driver, updates: Vec<str>, socket_full: bool)
+    fails { Failure } {
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    for update in updates {
+        let text = wire_frame(id, "catalog", .Update, update) ?? fail Failure.InvalidReply
+        assert driver.sender.try_send(.Text { id: peer.socket, text }) is .Ok(_)
+    }
+    let reason = if socket_full { raktar_wire.SOCKET_WINDOW_FULL } else { raktar_wire.WINDOW_FULL }
+    let error = wire_frame(id, "catalog", .Error, stream_error(reason)) ?? fail Failure.InvalidReply
+    assert driver.sender.try_send(.Text { id: peer.socket, text: error }) is .Ok(_)
+}
+
+pub fn DesktopFixture.pump_retry(mut peer: DesktopFixture, updates: Vec<str>, socket_full: bool)
+    needs { raktar_crypto.Crypto, std.sys.Threads, std.sys.Net, ClientHost, std.sys.Clock, std.sys.Random, std.sys.Fs,
+        raktar_device.SecureBackend } fails { Failure } {
+    assert peer.client.jobs.is_empty() && peer.saving.is_none()
+    let driver = new_driver(peer.client.clone())
+    defer close_driver(move driver)
+    retry_notices(peer, mut driver, updates, socket_full)?
+    driver_step(mut driver)?
+    assert driver.workers.is_empty()
+    peer.client = driver.supervisor.clone()
+    let feed = peer.client.streams.status(.Catalog)
+    assert peer.client.state == .Connected && feed.phase == .Retrying && feed.reason == .Some(.WindowFull)
+}
+
+// The socket updates, the subscription error and the HTTP reply share one driver drain.
+pub fn DesktopFixture.accept_during_retry(mut peer: DesktopFixture, updates: Vec<str>, socket_full: bool)
+    needs { raktar_crypto.Crypto, std.sys.Threads, std.sys.Net, ClientHost, std.sys.Clock, std.sys.Random, std.sys.Fs,
+        raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    assert job.name == "set-thread-permission-mode"
+    let driver = new_driver(peer.client.clone())
+    defer close_driver(move driver)
+    retry_notices(peer, mut driver, updates, socket_full)?
+    let reply = response(job.name, r#"{"cursor":10}"#, job.command_id) ?? fail Failure.InvalidReply
+    let bytes: [u8] = reply
+    assert driver.sender.try_send(.Reply { id: job.id, status: 200, body: [byte for byte in bytes] }) is .Ok(_)
+    driver_step(mut driver)?
+    assert driver.workers.is_empty()
+    peer.client = driver.supervisor.clone()
+    let feed = peer.client.streams.status(.Catalog)
+    assert peer.client.state == .Connected && feed.phase == .Retrying && feed.reason == .Some(.WindowFull)
+    assert peer.client.results.any({ result => result.result is .Done(.Command(_)) })
+}
+
+test "a live catalog row stays available through a window error while replay waits for its marker" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST)?
+    let _ = incoming(mut book, .Catalog, .Marker, "{}")?
+    assert current_changes(mut book).len() == 1
+    let row = std.json.encode(CatalogThread { thread: sample_thread(), latest_activity_at: 1 })
+    let change = "{\"cursor\":4,\"change\":{\"type\":\"thread-changed\",\"location\":\"active\",\"record\":$row}}"
+    let _ = incoming(mut book, .Catalog, .Update, change)?
+    let _ = incoming(mut book, .Catalog, .Error, stream_error("window-full"), 10)?
+    assert book.status(.Catalog).phase == .Retrying
+    let batches = book.take_catalog_observations()
+    assert batches.len() == 1 && batches[0].prior is .Some(rows) && rows.cursor.sequence == 4
+    let live = batches[0].changes
+    assert live.len() == 1 && live[0] is .Thread(t) && t.thread.thread_id == "t"
+    stream_tick(mut book, 260)?
+    let _ = incoming(mut book, .Catalog, .Update, change.replace("cursor\":4", "cursor\":5"), 261)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Marker, r#"{"cursor":5}"#, 262)?
+    let resumed = current_changes(mut book)
+    assert resumed.len() == 1 && resumed[0] is .Thread(t) && t.thread.thread_id == "t"
+    assert book.take_catalog_observations().is_empty()
+}
+
+test "a fresh catalog snapshot supersedes an incomplete replay after an interruption" {
+    let book = online()?
+    book.watch(.Catalog, 0)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST)?
+    let _ = incoming(mut book, .Catalog, .Marker, "{}")?
+    assert current_changes(mut book).len() == 1
+    let _ = incoming(mut book, .Catalog, .Error, stream_error("window-full"), 10)?
+    stream_tick(mut book, 260)?
+    let removed = r#"{"cursor":4,"change":{"type":"thread-removed","location":"retired","id":"t"}}"#
+    let _ = incoming(mut book, .Catalog, .Update, removed, 261)?
+    let _ = incoming(mut book, .Catalog, .Error, stream_error("socket-window-full"), 262)?
+    assert book.take_catalog_observations().is_empty()
+    stream_tick(mut book, 800)?
+    let _ = incoming(mut book, .Catalog, .Snapshot, LIST.replace(":3", ":7"), 801)?
+    assert book.take_catalog_observations().is_empty()
+    let _ = incoming(mut book, .Catalog, .Marker, "{}", 802)?
+    let changes = current_changes(mut book)
+    assert changes.len() == 1 && changes[0] is .Snapshot(rows) && rows.cursor.sequence == 7
+}
+
+test "a newer removal uses the thread ID even when replay names its other list" {
+    for retired in [false, true] {
+        let book = online()?
+        book.watch(.Catalog, 0)?
+        let rows = read_catalog(LIST)?
+        let target = CatalogThread { thread: sample_thread(), latest_activity_at: 1 }
+        target.thread.retired = retired
+        if retired { rows.retired_threads.push(move target) } else { rows.threads.push(move target) }
+        rows.threads.push(.{ thread: sample_thread("keep"), latest_activity_at: 2 })
+        let _ = incoming(mut book, .Catalog, .Snapshot, std.json.encode(rows))?
+        let _ = incoming(mut book, .Catalog, .Marker, "{}")?
+        let list = if retired { "active" } else { "retired" }
+        let change = "{\"type\":\"thread-removed\",\"location\":\"$list\",\"id\":\"t\"}"
+        for sequence in [4u64, 5u64] {
+            let _ = incoming(mut book, .Catalog, .Update, "{\"cursor\":$sequence,\"change\":$change}")?
+        }
+        assert book.catalog is .Some(final) && final.retired_threads.is_empty() &&
+            final.threads.len() == 1 && final.threads[0].thread.thread_id == "keep" && final.cursor.sequence == 5
+    }
+}
+
+// Keep the session exchange on the scripted peer. Only the device records use the test directory.
+pub fn renewal_fixture(store: raktar_device.DeviceStore) -> DesktopFixture
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
+    fails { Failure, raktar_device.DeviceError } {
+    let entry = saved(machine(), "loop", "https://127.0.0.1:8123")?
+    let _ = store.load_environments()?.put_entry(entry)?
+    let client = Supervisor.remote(store, entry)?
+    let card = http_job(mut client, at(0))?
+    reply(mut client, card, PROFILE, at(1))?
+    let socket = dial(mut client, at(2))?
+    verify_socket(mut client, socket, fixture_environment(false), at(3))?
+    let own = http_job(mut client, at(3))?
+    reply(mut client, own, OWN, at(4))?
+    assert client.state == .Connected && client.session.is_some()
+    DesktopFixture { client: move client, socket }
+}
+
+pub fn DesktopFixture.begin_renewal(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    assert peer.saving.is_none() && peer.client.jobs.is_empty()
+    request_renewal(mut peer.client, now)?
+    let job = http_job(mut peer.client, now)?
+    assert job.name == "session-renewal"
+    peer.saving = .Some(move job)
+}
+
+pub fn DesktopFixture.renew_before_send(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    reply(mut peer.client, job, TOKEN.replace("3600", "7100"), now)?
+    assert peer.client.waiting.len() == 1 && !peer.client.waiting[0].sent
+    assert peer.client.waiting[0].request.name == SEND_NAME && peer.client.session.is_none()
+    let own = http_job(mut peer.client, now)?
+    assert own.name == "own-session-read"
+    peer.saving = .Some(move own)
+}
+
+pub fn DesktopFixture.finish_renewal(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let own = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    reply(mut peer.client, own, OWN.replace("3600", "7100"), now)?
+    assert peer.client.session.is_some() && peer.client.waiting.is_empty()
+}
+
+pub fn DesktopFixture.park_send(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    peer.drop_catalog_connection(now)?
+    assert peer.client.resend.len() == 1 && !peer.client.resend[0].sent
+    assert peer.client.resend[0].request.name == SEND_NAME && peer.client.resend[0].retries == 0
+}
+
+pub fn DesktopFixture.resume_send(mut peer: DesktopFixture, now: Time, cursor: u64)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    peer.resume_catalog(now, cursor)?
+    let _ = next_subscription(mut peer, "thread", now)?
+    assert peer.client.resend.is_empty() && peer.client.streams.status(.Catalog).phase == .WaitingForMarker
+}
+
+// Only a repeat of the original command can obtain the stored receipt without adding a message.
+pub fn DesktopFixture.accept_send(mut peer: DesktopFixture, now: Time, answer: bool) -> str
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let job = http_job(mut peer.client, now)?
+    assert job.name == SEND_NAME && job.request.timeout_ms == 60_000 && peer.saving.is_none()
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    let command = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    assert frame.id == job.command_id && frame.id == .Some(command.command_id.clone())
+    let .SendMessage { thread_id, message_id, text, .. } = command.body else { fail .InvalidRequest }
+    assert thread_id == "t" && text == "AB"
+    peer.send_attempts += 1
+    if peer.receipt is .Some(pair) {
+        let (original, _) = pair
+        assert original.id != job.id && original.command_id == job.command_id
+        assert original.request.body == job.request.body
+    } else {
+        let result = response(job.name, r#"{"cursor":11}"#, job.command_id) ?? fail Failure.InvalidReply
+        peer.receipt = .Some((job.clone(), result))
+        peer.accepted_messages += 1
+    }
+    if answer {
+        let .Some((_, receipt)) = peer.receipt else { fail .InvalidReply }
+        respond(mut peer.client, job.id, 200, receipt, now)
+        assert peer.client.results.any({ row => row.result is .Done(.Command(out)) && out.cursor.sequence == 11 })
+    } else { peer.saving = .Some(move job) }
+    message_id.clone()
+}
+
+pub fn DesktopFixture.lose_send_reply(mut peer: DesktopFixture, updates: Vec<str>, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let job = std.mem.replace(mut peer.saving, .None) ?? fail Failure.InvalidRequest
+    let id = peer.client.streams.status(.Catalog).id ?? fail Failure.NotConnected
+    let driver = new_driver(peer.client.clone())
+    defer close_driver(move driver)
+    deliver(mut driver, .Failed { id: job.id, reason: .Break }, now)
+    for update in updates {
+        let text = wire_frame(id, "catalog", .Update, update) ?? fail Failure.InvalidReply
+        deliver(mut driver, .Text { id: peer.socket, text }, now)
+    }
+    peer.client = driver.supervisor.clone()
+    assert peer.client.state == .Connected && peer.client.streams.status(.Catalog).phase == .Live
+}
+
+pub fn DesktopFixture.left_thread(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let .Some(.Send(text)) = next_action(mut peer.client, now)? else { fail .NotConnected }
+    let frame = raktar_wire.decode_client_frame(text) ?? fail Failure.InvalidRequest
+    assert frame.kind == .Unsubscribe && frame.name == "thread"
+}
+
+pub fn DesktopFixture.retry_catalog(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    let id = next_subscription(mut peer, "catalog", now)?
+    let status = peer.client.streams.status(.Catalog)
+    assert status.id == .Some(id) && status.phase == .WaitingForMarker
+}
+
+pub fn DesktopFixture.read_only(mut peer: DesktopFixture, now: Time)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    request_own(mut peer.client, now)?
+    let job = http_job(mut peer.client, now)?
+    assert job.name == "own-session-read"
+    reply(mut peer.client, job, OWN.replace(r#","state-operate""#, ""), now)?
+    assert peer.client.session is .Some(session) && !raktar_wire.has_scope(session.scopes, .StateOperate)
+}
+
+pub fn DesktopFixture.operation(mut peer: DesktopFixture, name: str, now: Time, releasing: Option<bool> = .None)
+    needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend } fails { Failure } {
+    if name == "emergency-stop" {
+        assert next_action(mut peer.client, now)? is .Some(.Ping)
+        heard(mut peer.client, peer.socket, now)
+    }
+    let job = http_job(mut peer.client, now)?
+    let frame = raktar_wire.decode_envelope(job.request.body, .HttpRequest) ?? fail Failure.InvalidRequest
+    let cmd = raktar_messages.decode_command(frame.payload) ?? fail Failure.InvalidRequest
+    assert job.name == name && frame.name == name && frame.id == .Some(cmd.command_id.clone())
+    if cmd.body is .RemoveQueuedMessage { .. } | .EditQueuedMessage { .. } {
+        let error = raktar_wire.ErrorPayload {
+            tag: .ScopeDenied, message: "Denied", details: .{ required_scope: .Some(.StateOperate) },
+        }
+        let data = response(name, error.encode(), job.command_id, true) ?? fail Failure.InvalidReply
+        respond(mut peer.client, job.id, 403, data, now)
+        return
+    }
+    if releasing is .Some(wait) {
+        assert cmd.body is .EmergencyStop { thread_id: "t", run_id: .Some("run") }
+        let result = std.json.encode(raktar_messages.CommandReply.EmergencyStop {
+            outcome: if wait { .Releasing } else { .Released }, shared_thread_ids: [],
+        })
+        reply(mut peer.client, job, "{\"cursor\":11,\"repeated\":false,\"result\":$result}", now)?
+    } else { reply(mut peer.client, job, r#"{"cursor":10}"#, now)? }
+}

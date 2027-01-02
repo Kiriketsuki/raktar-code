@@ -43,7 +43,8 @@ priv fn replay_catalog<S: ?Discard + StateSource>(mut sub: Subscription, cut: Cu
     while cursor < cut.head {
         cursor += 1
         let change = catalog_step(cut.view, mut index, batch, mut next, cursor)
-        if !append_first(mut sub, catalog_update_payload(cursor, change))? { return false }
+        let payload = catalog_update_payload(cursor, change, sub.revivals)
+        if !append_first(mut sub, move payload)? { return false }
     }
     true
 }
@@ -72,6 +73,8 @@ priv fn first_frames<S: ?Discard + StateSource>(mut sub: Subscription, cut: Cut,
     fails { raktar_wire.ErrorPayload } {
     sub.cursor = cut.head
     sub.position = cut.position
+    // A resume at the head has no rows. The next live change still needs the committed revival.
+    if sub.stream == .Catalog { seed_revivals(mut sub, cut, mut source)? }
     if cut.batch is .Some(batch) && sub.input.cursor is .Some(cursor) {
         let complete = if sub.stream == .Catalog {
             replay_catalog(mut sub, cut, batch, cursor.sequence, mut source)?
@@ -89,7 +92,8 @@ priv fn first_frames<S: ?Discard + StateSource>(mut sub: Subscription, cut: Cut,
         sub.first = First {}
         sub.texts.clear()
     }
-    let payload = if sub.stream == .Catalog { catalog_payload(cut.view) } else { thread_payload(mut sub, cut.view)? }
+    let payload = if sub.stream == .Catalog { catalog_payload(cut.view, sub.revivals) }
+        else { thread_payload(mut sub, cut.view, mut source)? }
     snapshot(mut sub, move payload, snapshot_id)?
     marker(mut sub, .None)?
 }

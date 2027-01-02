@@ -1,0 +1,61 @@
+namespace raktar_app
+
+priv fn collect_quiet_work(mut ids: Set<str>, streams: raktar_client.Streams,
+    rows: [raktar_client.CatalogThread], previous: FeedMark) {
+    for row in rows {
+        if row.thread.deleted_at.is_some() || !raktar_view.at_work(row.thread.status) { continue }
+        let id = row.thread.thread_id
+        if streams.work_unchanged(id, previous.cursor, previous.generation) { let _ = ids.insert(id.clone()) }
+    }
+}
+
+// A stop and a new queue can arrive between frames and leave identical rows on the screen.
+priv fn quiet_work(link: Link, streams: raktar_client.Streams, mark: Stamp) -> Set<str> {
+    let ids = Set.new<str>()
+    let .Some(previous) = link.previous else { return ids }
+    let .Some(rows) = streams.catalog else { return ids }
+    // Session grants can disappear during renewal. Only the catalog describes a change in work.
+    if previous.catalog.cursor > mark.catalog.cursor { return ids }
+    collect_quiet_work(mut ids, streams, rows.threads, previous.catalog)
+    collect_quiet_work(mut ids, streams, rows.retired_threads, previous.catalog)
+    ids
+}
+
+// A page from before a rename can agree with the displayed start without authorizing a provider edit.
+priv fn keeps_clock(row: raktar_view.CatalogThread, work: ProviderWork, at: i64) -> bool {
+    if work.phase != .Live { return work.phase != .Deleted }
+    work.updated_at < row.record.updated_at && work.position.status == row.record.status &&
+        work.started_at == .Some(at) && matches_work_position(row, work)
+}
+
+priv fn reader_agrees(row: raktar_view.CatalogThread, at: i64, data: Snapshot, readers: Map<str, u64>) -> bool {
+    let id = row.record.thread_id
+    if id == data.thread {
+        if data.phase != .Live { return data.phase != .Deleted }
+        let .Some(page) = data.page else { return false }
+        return page.projection.thread.thread_id == id && keeps_clock(row, page_work(data.machine, page), at)
+    }
+    if readers.lookup(id) is .Some(i) { return keeps_clock(row, data.queued_work[i], at) }
+    true
+}
+
+// Only the sidebar can reuse a start. Settings requires current evidence about the provider.
+priv fn retain_clocks(previous: raktar_view.Catalog, data: Snapshot, mut catalog: raktar_view.Catalog) {
+    if data.quiet_work.is_empty() || previous.environment.environment_id != catalog.environment.environment_id { return }
+    let starts = Map.new<str, i64>()
+    for row in previous.threads {
+        let id = row.record.thread_id
+        if !data.quiet_work.contains(id) || !raktar_view.at_work(row.record.status) { continue }
+        let start = if row.record.status == .Queued { row.work_started } else { row.run_started }
+        if start is .Some(at) { starts.insert(id.clone(), at) }
+    }
+    let readers = Map.new<str, u64>()
+    for i in 0..data.queued_work.len() { readers.insert(data.queued_work[i].thread.clone(), i) }
+    for row in mut catalog.threads {
+        let .Some(at) = starts.lookup(row.record.thread_id) else { continue }
+        let queued = row.record.status == .Queued
+        if (queued && row.work_started.is_some()) || (!queued && row.run_started.is_some()) { continue }
+        if !reader_agrees(row, at, data, readers) { continue }
+        if queued { row.work_started = .Some(at) } else { row.run_started = .Some(at) }
+    }
+}

@@ -4,6 +4,7 @@ priv struct ProjectionGuard {
     timeline: raktar_view.TimelineInput,
     windows: bool = false,
     reads: Vec<ThreadRead> = [],
+    clock: raktar_view.ClockFormat,
     open_folds: Vec<raktar_view.FoldKey> = [],
     senders_rev: u64 = 0,
     catalog_titles: Option<Vec<CatalogTitle>> = .None,
@@ -20,18 +21,13 @@ priv struct StreamRowUpdate {
 priv fn catalog_titles_match(expected: Option<Vec<CatalogTitle>>, catalogs: Vec<raktar_view.Catalog>) -> bool {
     let .Some(titles) = expected else { return false }
     let at: u64 = 0
-    for catalog in catalogs {
-        let env = catalog.environment.environment_id
-        for row in catalog.threads {
-            if !row.available() { continue }
-            if at >= titles.len() { return false }
-            let want = titles[at]
-            if want.environment_id != env || want.thread_id != row.record.thread_id ||
-                want.title != row.record.title { return false }
-            at += 1
-        }
-    }
-    at == titles.len()
+    let matched = visit_titles(catalogs, |env, row| {
+        if at >= titles.len() { return false }
+        let want = titles[at]
+        at += 1
+        want.environment_id == env && want.thread_id == row.record.thread_id && want.title == row.record.title
+    })
+    matched && at == titles.len()
 }
 
 priv fn guard_matches(state: Timeline, src: TimelineSource) -> bool {
@@ -42,7 +38,7 @@ priv fn guard_matches(state: Timeline, src: TimelineSource) -> bool {
         guard.windows != src.machine.windows || saved.turn_ended != live.turn_ended ||
         saved.agent_running != live.agent_running || saved.key != live.key ||
         guard.open_folds != state.memory.open_folds || saved.optimistic != live.optimistic ||
-        guard.reads != src.reads || saved.hidden_runs != live.hidden_runs ||
+        guard.clock != src.clock || guard.reads != src.reads || saved.hidden_runs != live.hidden_runs ||
         saved.declined != live.declined { return false }
     if saved.runs != live.runs || saved.attempts != live.attempts ||
         saved.requests != live.requests || saved.items != live.items { return false }
@@ -161,6 +157,7 @@ priv fn save_projection_guard(mut state: Timeline, src: TimelineSource,
         timeline: move saved,
         windows: src.machine.windows,
         reads: src.reads.clone(),
+        clock: src.clock,
         open_folds: state.memory.open_folds.clone(),
         senders_rev: state.senders_rev,
         catalog_titles: move titles,

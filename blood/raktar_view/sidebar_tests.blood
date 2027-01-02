@@ -117,3 +117,16 @@ test "new_thread_uses_an_open_project_then_the_saved_order_and_accepts_away_proj
     assert sidebar_empty([], []) == "No projects yet"
     assert sidebar_empty([], entries) == "No threads yet"
 }
+
+test "the catalog display time cannot imply a message or a run completion" {
+    let row = test_thread("a", "one", 10)
+    row.record.updated_at = 90
+    row.latest_activity_at = .Some(40)
+    assert latest_activity(row) == 40 && row.person_activity() == 10
+    assert row.latest_user_message.is_none() && row.run_finished.is_none()
+    row.latest_person_message = .Some(20)
+    row.run_finished = .Some(35)
+    assert latest_activity(row) == 40 && row.person_activity() == 20
+    row.run_started = .Some(45)
+    assert latest_activity(row) == 45 && row.person_activity() == 20
+}

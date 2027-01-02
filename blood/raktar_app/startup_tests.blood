@@ -1,0 +1,71 @@
+namespace raktar_app
+
+priv fn initial_status(attempts: u64) -> Snapshot {
+    let link = Link { id: "", local: true }
+    let client = raktar_client.Supervisor.local(.{ directory: "fixture" })
+    let mark = stamp(link, client)
+    if attempts > 0 {
+        mark.state = .Reconnecting
+        mark.reason = .Some(.Timeout)
+        mark.failed_attempts = attempts
+    }
+    snapshot(link, client, mark, 0, 100)
+}
+
+test "the worker reports the local connection before the first successful card" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("desktop-no-card")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let pool = Clients { store, peers: Vec.new(), remotes: true }
+        defer close_pool(move pool)
+        let batch = Batch {}
+        assert start_pool(mut pool, mut batch)
+        let pulse = Pulse { thread: .None, access: "" }
+        process_pulse(mut pool, pulse, mut batch)
+        assert !batch.ready
+        pool.entries_loaded = true
+        process_pulse(mut pool, pulse, mut batch)
+        assert batch.ready && batch.catalog.any({ data => data.machine.local && data.machine.environment_id.is_empty() })
+    }
+}
+
+test "home can open a remote draft after the local wait even without a local identity" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        second_project(mut app)?
+        app.page.catalogs[0] = view_catalog(initial_status(0))
+        app.page.input.local_live = false
+        app.entries_ready = false
+        let generation = app.connection
+        apply_batch(mut app, Batch { ready: true }, generation)
+        after_ms(mut app, 4999)
+        assert app.page.history.current() == .Home && app.page.home is .Waiting
+        after_ms(mut app, 1)
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        assert app.page.history.current() is .Draft(_) && scene.rect_of(editor_id(app)).is_some()
+        assert app.editor.book.drafts[0].project.environment_id == "away"
+    }
+}
+
+test "a third failed card lets empty home settle and the first identity replaces its placeholder" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        app.page.catalogs = []
+        app.entries_ready = false
+        let generation = app.connection
+        apply_batch(mut app, Batch { ready: true, catalog: [initial_status(2)] }, generation)
+        assert app.page.home is .Waiting
+        apply_batch(mut app, Batch { ready: true, catalog: [initial_status(3)] }, generation)
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        assert app.page.home is .Empty && app.page.gate() == .App
+        let actual = Snapshot { machine: .{ environment_id: "real", display_name: "Local", local: true } }
+        apply_batch(mut app, Batch { ready: true, catalog: [actual] }, generation)
+        assert app.page.catalogs.len() == 1 && app.servers.len() == 1
+        assert app.page.catalogs[0].environment.environment_id == "real"
+    }
+}

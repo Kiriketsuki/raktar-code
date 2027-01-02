@@ -18,6 +18,7 @@ pub struct StreamState {
     pub id: Option<str> = .None
     pub cursor: Option<raktar_wire.Cursor> = .None
     pub reason: Option<Failure> = .None
+    pub unknown_thread: bool = false
     pub generation: u64 = 0
 }
 
@@ -44,6 +45,14 @@ priv struct Feed {
 
 pub struct Streams {
     priv feeds: Vec<Feed> = []
+    priv catalog_base: u64 = 0
+    priv row_cursors: Map<str, RowCursor> = Map.new<str, RowCursor>()
+    priv observe_catalog: bool = false
+    priv observations: Vec<CatalogObservation> = []
+    priv pending_catalog: Vec<CatalogObservation> = []
+    priv catalog_batches: Vec<CatalogBatch> = []
+    priv observe_receipts: bool = false
+    priv receipts: Vec<ThreadReceipts> = []
     priv pages: Vec<ThreadPage> = []
     priv outbox: Vec<str> = []
     priv serial: u64 = 0
@@ -54,6 +63,56 @@ pub struct Streams {
     pub environment: Option<Environment> = .None
     pub catalog: Option<Catalog> = .None
     pub access: Option<Access> = .None
+}
+
+// A quiet page can precede the shared snapshot cursor but cannot precede a known change to its row.
+@derive(Copy)
+pub struct WorkPosition {
+    pub minimum: u64 = 0
+    pub snapshot: u64 = 0
+    pub superseded: bool = false
+    pub status: raktar_messages.ThreadStatus = .Idle
+    pub cleared_start: Option<i64> = .None
+}
+
+pub fn Streams.work_position(book: Streams, page: ThreadPage) -> WorkPosition {
+    let thread = page.projection.thread
+    let bound = book.row_cursors.lookup(thread.thread_id) ?? RowCursor {}
+    // A resume marker can reuse a page from before a stop and restart at this cursor.
+    let superseded = bound.replaced_after != 0 && page.cursor.sequence == bound.minimum &&
+        book.status(.Thread(thread.thread_id.clone())).generation <= bound.replaced_after
+    WorkPosition {
+        minimum: bound.minimum, snapshot: book.catalog_base, superseded, status: thread.status,
+        cleared_start: if page.cursor.sequence <= bound.cleared_at { bound.cleared_start } else { .None },
+    }
+}
+
+pub fn Streams.work_unchanged(book: Streams, id: str, since: u64, generation: u64) -> bool {
+    if book.row_cursors.lookup(id) is .Some(bound) {
+        return bound.minimum <= since && (bound.replaced_after == 0 || bound.replaced_after < generation)
+    }
+    true
+}
+
+// Keep live changes with their own rows before the next subscription or snapshot can replace them.
+priv fn finish_catalog_batch(mut book: Streams, keep_rows: bool) {
+    if book.observations.is_empty() { return }
+    let prior: Option<Catalog> = if keep_rows { book.catalog.clone() } else { .None }
+    let changes = std.mem.take(mut book.observations)
+    book.catalog_batches.push(.{ prior, changes })
+}
+
+priv fn record_catalog(mut book: Streams, i: u64, move event: CatalogObservation) {
+    if book.feeds[i].state.phase == .Live { book.observations.push(move event) }
+    else { book.pending_catalog.push(move event) }
+}
+
+// A retry cannot hide an earlier live change. Only the replay waits for its marker.
+pub fn Streams.take_catalog_observations(mut book: Streams) -> Vec<CatalogBatch> {
+    book.observe_catalog = true
+    let interrupted = book.status(.Catalog).phase != .Live
+    finish_catalog_batch(mut book, interrupted)
+    std.mem.take(mut book.catalog_batches)
 }
 
 priv fn topic_name(topic: Topic) -> str {
@@ -130,6 +189,7 @@ priv fn subscribe(mut book: Streams, i: u64, now: u64) fails { Failure } {
             return
         }
     }
+    if topic is .Catalog { finish_catalog_batch(mut book, true) }
     let cursor = resume_cursor(book, book.feeds[i], now)
     let sub = raktar_wire.SubscribePayload {
         cursor, wait_for_marker: stream.supports_marker(),
@@ -208,13 +268,34 @@ priv fn take_frames(mut book: Streams) -> Vec<str> {
     frames
 }
 
+pub fn Streams.cached_terminal(book: Streams, id: str, now: u64) -> bool {
+    let .Some(i) = feed_index(book, .Thread(id.clone())) else { return false }
+    let feed = book.feeds[i]
+    if feed.idle_until is .Some(until) && now >= until { return false }
+    feed.state.phase == .Deleted
+}
+
+// An unknown thread can become visible when its creation reaches the live catalog.
+priv fn creation_arrived(book: Streams, topic: Topic) -> bool {
+    let .Thread(id) = topic else { return false }
+    if book.status(.Catalog).phase != .Live { return false }
+    let .Some(rows) = book.catalog else { return false }
+    rows.threads.any({ row => row.thread.thread_id == id && row.thread.deleted_at.is_none() }) ||
+        rows.retired_threads.any({ row => row.thread.thread_id == id && row.thread.deleted_at.is_none() })
+}
+
 pub fn Streams.watch(mut book: Streams, topic: Topic, now: u64) fails { Failure } {
     if topic is .Environment { fail .InvalidRequest }
     if topic is .Thread(id) && require_id(id)? != id { fail .InvalidRequest }
     stream_tick(mut book, now)?
     let i = ensure_feed(mut book, topic)
-    if book.feeds[i].state.phase == .Deleted { fail .InvalidRequest }
-    if book.feeds[i].readers == 0 { subscribe(mut book, i, now)? }
+    let terminal = book.feeds[i].state.phase == .Deleted
+    if terminal {
+        if !book.feeds[i].state.unknown_thread || !creation_arrived(book, topic) { fail .InvalidRequest }
+        book.feeds[i].state = StreamState {}
+        book.feeds[i].history_checks.clear()
+    }
+    if terminal || book.feeds[i].readers == 0 { subscribe(mut book, i, now)? }
     book.feeds[i].readers += 1
     book.feeds[i].idle_until = .None
 }

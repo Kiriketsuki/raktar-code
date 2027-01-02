@@ -58,6 +58,16 @@ priv fn ordered_stops(state: AccessPages, root: ui.Id) -> Vec<Stop> {
     result
 }
 
+pub fn AccessPages.enabled_stops(state: AccessPages, root: ui.Id) -> Vec<ui.Id> {
+    let stops = ordered_stops(state, root)
+    [item.id for item in stops]
+}
+
+pub fn AccessPages.menu_escape(state: AccessPages) -> Option<AccessEvent> {
+    if state.modal() || state.menu.is_empty() { return .None }
+    .Some(.Escape(state.revision))
+}
+
 pub fn AccessPages.id(state: AccessPages, root: ui.Id, action: Action) -> ui.Id {
     let from = content(root, state)
     for panel in state.panels {
@@ -116,6 +126,7 @@ priv fn remember_focus<Msg>(mut focus: Focus, scene: ui.Scene<Msg>, stops: Vec<S
             let restored = find_stop(stops, prior)
             if !restored.is_none() { focus.next = restored }
         }
+        if current != focus.previous && scene.focus_visible() { focus.next = current }
         focus.previous_action = stops[i].action.clone()
         focus.index = i
         focus.previous = current

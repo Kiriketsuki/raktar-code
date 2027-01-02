@@ -1,0 +1,88 @@
+namespace raktar_app
+
+priv fn stop_after_gap(mut desk: TestDesk) needs { FixtureHost } fails { raktar_client.Failure } {
+    let at = desk_time(desk)
+    desk.peer.window_full(at, false)?
+    turn(mut desk)
+    after_ms(mut desk.app, 250)
+}
+
+priv fn assert_waiting(app: Desktop, since: i64) {
+    assert !app.operations.can_stop() && app.operations.main_action() == .Stopping
+    assert app.operations.line is .Some(line) && !line.emergency && !line.unanswered &&
+        line.elapsed_ms == app.now - since
+    assert app.outgoing.is_empty()
+}
+
+priv fn check_stop_controls(mut desk: TestDesk, since: i64)
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_shell.ShellError } {
+    assert_waiting(desk.app, since)
+    let remaining = raktar_view.STOP_TIMEOUT_MS - (desk.app.now - since)
+    after_ms(mut desk.app, remaining.to_u64() - 1)
+    assert_waiting(desk.app, since)
+    after_ms(mut desk.app, 1)
+    let scene = test_scene(1480.0, 960.0)
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    let id = operation_areas(desk.app).tail.child("stop").child(desk.app.operations.emergency_key())
+    assert scene.control(id).is_some() && desk.app.operations.line is .Some(line) && line.emergency
+    // Advancing the clock also releases delayed device writes.
+    for job in desk.app.outgoing { assert job.intent is .Persist(_) }
+    turn(mut desk)
+    assert desk.link.waiting.is_empty() && desk.app.outgoing.is_empty()
+    let now = desk_time(desk)
+    desk.peer.remote_stop(.Unanswered, 12, desk.app.now, now)?
+    traffic_turn(mut desk)?
+    assert desk.app.operations.line is .Some(line) && line.elapsed_ms == raktar_view.STOP_TIMEOUT_MS
+    desk.peer.remote_stop(.Emergency, 13, desk.app.now, now)?
+    traffic_turn(mut desk)?
+    paint(mut scene, mut desk.app)
+    assert desk.app.operations.line.is_none() && scene.control(id).is_none()
+    assert !desk.app.operations.can_stop() && desk.app.outgoing.is_empty()
+}
+
+test "another client and an agent start the same timer and emergency control on a live thread" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for origin in [raktar_client.DesktopStop.Person, raktar_client.DesktopStop.Agent] {
+            let home = std.test.TempDir.with_prefix("desktop-stop-live")?
+            defer home.close_quiet()
+            let desk = operation_desk(.{ directory: home.path().clone() })?
+            let now = desk_time(desk)
+            desk.peer.remote_stop(origin, 10, 25, now, "old")?
+            traffic_turn(mut desk)?
+            assert desk.app.operations.line.is_none() && desk.app.operations.can_stop()
+            desk.peer.remote_stop(origin, 11, 50, now)?
+            traffic_turn(mut desk)?
+            check_stop_controls(mut desk, 50)?
+        }
+    }
+}
+
+test "replay after a stream interruption keeps the server stop time through the marker" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-stop-replay")?
+        defer home.close_quiet()
+        let desk = operation_desk(.{ directory: home.path().clone() })?
+        stop_after_gap(mut desk)?
+        let now = desk_time(desk)
+        desk.peer.remote_stop(.ReplayAgent, 11, 45, now)?
+        traffic_turn(mut desk)?
+        check_stop_controls(mut desk, 45)?
+    }
+}
+
+test "a fresh snapshot on reconnect restores the elapsed time of a stop made elsewhere" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-stop-snapshot")?
+        defer home.close_quiet()
+        let desk = operation_desk(.{ directory: home.path().clone() })?
+        stop_after_gap(mut desk)?
+        let page = wire_page("")?
+        page.cursor.sequence = 11
+        page.projection.runs = [std.json.decode(RUNNING)?]
+        let now = desk_time(desk)
+        desk.peer.stop_snapshot(page, 60, now)?
+        traffic_turn(mut desk)?
+        check_stop_controls(mut desk, 60)?
+    }
+}

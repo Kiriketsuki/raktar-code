@@ -7,24 +7,37 @@ priv const MENU_HEIGHT: f32 = 84.0
 priv const LIST_MINIMUM: f32 = 80.0
 priv const SHADE: f32 = 0.42
 
-priv fn sidebar_keys<Msg: std.Storable>(mut v: ui.View<Msg>, side: Sidebar, width: u64,
-    send: fn(SidebarEvent) -> Msg) {
+priv struct SidebarKey {
+    chord: raktar_ui_base.Shortcut,
+    action: SidebarEvent,
+}
+
+priv fn sidebar_keys(side: Sidebar, width: u64) -> Vec<SidebarKey> {
+    let bindings: Vec<SidebarKey> = []
     let context = side.shortcuts
-    if !side.available || context.popup || context.composing || context.repeat { return }
+    if !side.available || context.popup || context.composing || context.repeat { return bindings }
     let keys = active_bindings(side)
     for key in keys.toggle {
         let .Some(chord) = raktar_ui_base.native_shortcut(key, context.platform) else { continue }
-        v.key(chord.key, chord.mods, send(.Toggle(width)))
+        bindings.push(.{ chord, action: .Toggle(width) })
     }
     if side.can_create {
         for key in keys.create {
             let .Some(chord) = raktar_ui_base.native_shortcut(key, context.platform) else { continue }
-            v.key(chord.key, chord.mods, send(.NewThread))
+            bindings.push(.{ chord, action: .NewThread })
         }
     }
     if !context.settings && side.frame.overlay_open && width < raktar_view.SIDEBAR_INLINE_MIN_WIDTH {
-        v.key(.Escape, ui.Mods {}, send(.Dismiss))
+        bindings.push(.{ chord: .{ key: .Escape, mods: ui.Mods {} }, action: .Dismiss })
     }
+    bindings
+}
+
+pub fn Sidebar.shortcut(side: Sidebar, width: u64, key: ui.KeyIn, mods: ui.Mods) -> Option<SidebarEvent> {
+    for binding in sidebar_keys(side, width) {
+        if binding.chord.key == key && binding.chord.mods == mods { return .Some(binding.action.clone()) }
+    }
+    .None
 }
 
 priv fn toggle_button<Msg: std.Storable>(mut v: ui.View<Msg>, open: bool, width: u64, p: raktar_ui_base.Palette,
@@ -111,7 +124,9 @@ priv fn layout<Msg: std.Storable>(mut v: ui.View<Msg>, side: Sidebar, p: raktar_
     let offset = if mode is .Inline { open: true, width: size } { size.to_f32() } else { 0.0 }
     let control = side.frame.show_control(width, side.available)
     v.stack("layout", ui.Box.fill()) { mut v =>
-        sidebar_keys(mut v, side, width, send)
+        for binding in sidebar_keys(side, width) {
+            v.key(binding.chord.key, binding.chord.mods, send(binding.action.clone()))
+        }
         if control { toggle_button(mut v, offset > 0.0, width, p, send) }
         v.col("work", ui.Box { h: .Fill, pad: ui.Insets { left: offset } }) { mut v =>
             if overlay { v.describe(ui.DISABLED, "") }

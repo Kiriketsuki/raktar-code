@@ -1,0 +1,101 @@
+namespace raktar_app
+
+priv fn saved_home(store: raktar_device.DeviceStore, copy: bool) -> TestDesk needs { FixtureHost }
+    fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    store.save_unsent(.{ environment_id: "west", thread_id: "t", message_id: .None, text: "Keep" })?
+    if copy { let _ = send_then_edit(store, "Later")? }
+    let desk = wire_thread(store, "")?
+    let scene = test_scene(1420.0, 900.0)
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    if copy {
+        assert desk.app.settings.notices().len() == 1
+        let row = desk.app.settings.notices()[0]
+        assert row.copy == .UnsentText("AB") && row.persistent
+        assert scene.control(notices_root().child(row.id).child("actions").child("copy")).is_some()
+    } else {
+        type_message(mut scene, mut desk.app, "Later")
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+    }
+    assert desk.app.editor.text() == "Later" && desk.app.unsent.is_empty()
+    dispatch(mut desk.app, .Navigate { route: .Home, change: .Push })
+    reconcile(mut desk.app)
+    turn(mut desk)
+    let now = desk_time(desk)
+    desk.peer.left_thread(now)?
+    settle_home(mut desk)?
+    let book = store.load_drafts("east")
+    assert book.composer_text("t") == .Some("Later") && book.unsent.len() == if copy { 2 } else { 1 }
+    assert desk.app.settings.notices().any({ row => row.copy == .UnsentText("AB") }) == copy
+    desk
+}
+
+priv fn check_saved_restart(store: raktar_device.DeviceStore, marked: bool, copy: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let disk = raktar_device.DeviceStore { directory: store.directory.clone() }
+    let expected = if marked { 0u64 } else if copy { 2u64 } else { 1u64 }
+    let book = disk.load_drafts("east")
+    assert book.unsent.len() == expected && book.drafts.is_empty()
+    if !marked { assert book.composer_text("t") == .Some("Later") }
+    assert disk.load_drafts("west").composer_text("t") == .Some("Keep")
+    let next = restart_capped(disk)?
+    assert next.app.unsent.is_empty() == (marked || !copy)
+    assert next.app.editor.book.texts.is_empty() == marked
+    assert !next.app.settings.notices().any({ row => row.copy is .UnsentText(_) })
+    assert disk.load_drafts("east").unsent.len() == expected
+    no_request(mut next)?
+}
+
+priv fn quit_from_home(store: raktar_device.DeviceStore, copy: bool, marked: bool, retry: Option<bool>)
+    needs { FixtureHost, raktar_shell.ShellHost }
+    fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad, raktar_shell.ShellError } {
+    let desk = saved_home(store, copy)?
+    drop_and_resume(mut desk, 3, true)?
+    let now = desk_time(desk)
+    let removal = r#"{"cursor":4,"change":{"type":"thread-removed","location":"active","id":"t"}}"#
+    desk.peer.replay_catalog(removal, now)?
+    if marked { desk.peer.finish_replay(4, now)? }
+    if retry is .Some(socket_full) { desk.peer.pause_catalog(now, socket_full)? }
+    traffic_turn(mut desk)?
+    assert selected_thread(desk.app).is_none() && desk.app.unsent.is_empty()
+    assert desk.app.page.catalogs[0].live == retry.is_none()
+    no_request(mut desk)?
+    // No clock advance or second worker turn can publish the removals before the final flush.
+    let bridge = start_bridge(store)?
+    assert flush_device(move bridge, mut desk.app)
+    check_saved_restart(store, marked, copy)?
+    assert desk.app.settings.notices().any({ row => row.copy == .UnsentText("AB") }) == (copy && !marked)
+}
+
+test "quitting from Home clears the newer edit and the offered copy after a marked deletion" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        let retries: Vec<Option<bool>> = [.Some(false), .Some(true), .None]
+        for retry in retries {
+            let home = std.test.TempDir.with_prefix("desktop-immediate-copy")?
+            defer home.close_quiet()
+            quit_from_home(.{ directory: home.path().clone() }, true, true, retry)?
+        }
+    }
+}
+
+test "quitting before the next tick clears a deleted thread edit with no pending message" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        let retries: Vec<Option<bool>> = [.Some(true), .Some(false), .None]
+        for retry in retries {
+            let home = std.test.TempDir.with_prefix("desktop-immediate-edit")?
+            defer home.close_quiet()
+            quit_from_home(.{ directory: home.path().clone() }, false, true, retry)?
+        }
+    }
+}
+
+test "an unmarked deletion cannot clear an offered copy or a saved edit at quit" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, TestStorage, raktar_device.SecureBackend.Memory } {
+        for copy in [true, false] {
+            let home = std.test.TempDir.with_prefix("desktop-quit-unmarked")?
+            defer home.close_quiet()
+            quit_from_home(.{ directory: home.path().clone() }, copy, false, .Some(true))?
+        }
+    }
+}

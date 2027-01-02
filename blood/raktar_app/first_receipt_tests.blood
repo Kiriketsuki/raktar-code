@@ -1,0 +1,369 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum CreationReply { Pause, Refusal, Success, EarlySuccess }
+
+priv fn first_catalog_desk(store: raktar_device.DeviceStore, created: bool) -> TestDesk
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
+    let app = fixture()
+    app.page.catalogs = []
+    let desk = TestDesk { app, store: store.clone(), peer: raktar_client.renewal_fixture(store)?,
+        link: Link { id: "east", local: false, watch_catalog: true } }
+    load_book(mut desk.app, store.load_drafts("east"))
+    turn(mut desk)
+    let rows = later_catalog(3)?
+    if !created {
+        rows.threads.swap(0, 1)
+        rows.threads.truncate(1)
+    }
+    let now = desk_time(desk)
+    desk.peer.catalog(rows, now)?
+    turn(mut desk)
+    assert desk.app.page.catalogs.len() == 1 && desk.app.page.catalogs[0].live
+    assert !desk.app.page.catalogs[0].environment.local && desk.link.recovery_threads.is_empty()
+    settle_home(mut desk)?
+    desk
+}
+
+priv fn first_waiting(desk: TestDesk) needs { FixtureHost } {
+    assert desk.link.waiting.len() == 1 && desk.app.pending.any({ job => job.intent is .Promote { .. } })
+    assert first_records(desk.app).len() == 1 && first_records(desk.app)[0].phase is .Promoting { .. }
+    assert desk.store.load_drafts("east").find("first") is .Some(saved) && saved.state == .Promoting &&
+        saved.first_message_id == .Some("original") && saved.text == "Earlier message"
+}
+
+priv fn held_first(store: raktar_device.DeviceStore, edit: str, dispatch_create: bool = true) -> TestDesk
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
+    let desk = first_catalog_desk(store, false)?
+    first_draft(mut desk.app, "Earlier message")?
+    let other = move_fixture()
+    other.project.environment_id = "east"
+    store.save_draft(device_draft(other))?
+    store.save_unsent(.{ environment_id: "west", thread_id: "t", message_id: .Some("original"), text: "West" })?
+    store.save_unsent(.{ environment_id: "east", thread_id: "other", message_id: .Some("original"), text: "Keep" })?
+    load_book(mut desk.app, store.load_drafts("east"))
+    let src = composer_source(desk.app)
+    let version = desk.app.editor.revision
+    let ids = raktar_view.PromotionIds { thread_id: "t", command_id: "create-first", message_id: "original" }
+    let effects = desk.app.editor.begin(src, version, ids, "permission")
+    compose(mut desk.app, move effects)
+    turn(mut desk)
+    assert desk.app.outgoing.any({ job => job.intent is .Promote { .. } })
+    turn(mut desk)
+    let sent = desk_time(desk)
+    if dispatch_create { desk.peer.hold_creation(sent)? }
+    if !edit.is_empty() {
+        let scene = test_scene()
+        defer scene.close()
+        type_message(mut scene, mut desk.app, edit)
+    }
+    after_ms(mut desk.app, 70_000)
+    tick_editor(mut desk.app)
+    let now = desk_time(desk)
+    if dispatch_create { desk.peer.creation_waits(now)? }
+    turn(mut desk)
+    first_waiting(desk)
+    assert desk.app.editor.early().is_some() && desk.app.settings.notices().is_empty()
+    if !edit.is_empty() { assert store.load_drafts("east").composer_text("t") == .Some(edit.clone()) }
+    desk
+}
+
+priv fn publish_first(mut desk: TestDesk, providers: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let rows = later_catalog(5)?
+    if !providers { rows.threads[0].thread.status = .Idle }
+    let now = desk_time(desk)
+    desk.peer.catalog_frame(std.json.encode(rows), now, true)?
+    turn(mut desk)
+    first_waiting(desk)
+    assert desk.link.thread.is_empty() && desk.link.recovery_threads.is_empty()
+    if providers {
+        dispatch(mut desk.app, .Navigate { route: .Draft("moving"), change: .Push })
+        dispatch(mut desk.app, .OpenSettings { page: .Providers, target: .Some(.One("east")) })
+    } else { dispatch(mut desk.app, .Navigate { route: thread_key("east").route(), change: .Push }) }
+    reconcile(mut desk.app)
+    turn(mut desk)
+}
+
+priv fn first_provider_page(mut desk: TestDesk)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    assert desk.link.thread.is_empty() && desk.link.queued_threads == ["t"]
+    let page = work_page_at(10)?
+    page.projection.runs[0].user_message_id = "original"
+    let now = desk_time(desk)
+    desk.peer.hold_thread_page(page, now)?
+    turn(mut desk)
+    assert desk.app.servers[0].run_count == .Checking
+    assert desk.store.load_drafts("east").find("first") is .Some(saved) && saved.state == .Promoting
+    desk.peer.mark_thread_page(now)?
+    turn(mut desk)
+    assert desk.app.servers[0].run_count == .Ready && provider_target(desk.app) == "east"
+}
+
+priv fn first_after_navigation(mut desk: TestDesk)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    assert desk.link.thread == "t" && desk.link.queued_threads.is_empty()
+    let now = desk_time(desk)
+    desk.peer.thread(wire_page(user_row("original", "Earlier message", 1))?, now)?
+    let pulse = work_pulse(mut desk.app)
+    assert pulse.jobs.is_empty()
+    let batch = Batch { ready: true }
+    step_link(mut desk.link, mut desk.peer.client, pulse, mut batch, now, desk.app.now)
+    assert batch.catalog.len() == 1 && batch.catalog[0].phase == .Live && batch.catalog[0].thread == "t"
+    assert batch.receipts.any({ group => group.reads.any({ read => read.accepted.contains("original") }) })
+    let generation = desk.app.connection
+    dispatch(mut desk.app, .Navigate { route: .Draft("moving"), change: .Push })
+    reconcile(mut desk.app)
+    apply_batch(mut desk.app, move batch, generation)
+}
+
+priv fn first_retired(app: Desktop, store: raktar_device.DeviceStore, edit: str) -> bool needs { FixtureHost } {
+    let book = store.load_drafts("east")
+    assert book.find("moving") is .Some(other) && other.text == "Continue here" && other.state == .Saved
+    assert book.send_text("other", "original") == .Some("Keep")
+    assert store.load_drafts("west").send_text("t", "original") == .Some("West")
+    assert app.page.history.current() == .Draft("moving") && app.editor.text() == "Continue here"
+    assert selected_thread(app).is_none() && app.thread.is_none() && app.cursor == 0
+    // Inspect the delivery without giving the desktop another visit or a second page.
+    let editor = app.editor.clone()
+    let _ = editor.open(composer_source(app), thread_key("east").route())
+    let expected: Option<str> = if edit.is_empty() { .None } else { .Some(edit.clone()) }
+    first_records(app).is_empty() && editor.early().is_none() && editor.text() == edit &&
+        book.find("first").is_none() && book.composer_text("t") == expected &&
+        book.first_copies is .Some(copies) && copies.is_empty() && app.settings.notices().is_empty()
+}
+
+priv fn finish_creation(mut desk: TestDesk, reply: CreationReply) needs { FixtureHost }
+    fails { raktar_client.Failure, raktar_device.DeviceError } {
+    let now = desk_time(desk)
+    if reply == .Pause {
+        desk.peer.pause_creation()?
+        turn(mut desk)
+        assert !desk.store.load_environments()?.entries[0].enabled && desk.link.waiting.is_empty()
+        desk.peer.client.set_enabled(true)?
+        desk.peer.rejoin_routes(now, true)?
+        assert desk.store.load_environments()?.entries[0].enabled
+    } else if reply != .EarlySuccess { desk.peer.answer_creation(now, reply == .Success)? }
+    turn(mut desk)
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].live && desk.link.waiting.is_empty()
+    assert desk.app.pending.is_empty() && desk.app.edits.is_empty() && desk.app.outgoing.is_empty()
+    no_request(mut desk)?
+}
+
+priv fn check_first_receipt(store: raktar_device.DeviceStore, providers: bool, reply: CreationReply, edit: str)
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
+    let type_in_thread = !providers && reply == .Pause
+    let desk = held_first(store, if type_in_thread { "" } else { edit.clone() })?
+    publish_first(mut desk, providers)?
+    if type_in_thread {
+        let scene = test_scene()
+        defer scene.close()
+        type_message(mut scene, mut desk.app, edit)
+        assert store.load_drafts("east").composer_text("t").is_none()
+    }
+    let other = raktar_device.UnsentThreadText {
+        environment_id: "east", thread_id: "t", message_id: .Some("different"), text: "Another message",
+    }
+    store.save_unsent(other)?
+    load_book(mut desk.app, .{ drafts: [], unsent: [other] })
+    let now = desk_time(desk)
+    if reply == .EarlySuccess {
+        desk.peer.answer_creation(now, true)?
+        turn(mut desk)
+        assert desk.link.waiting.is_empty() && first_records(desk.app).len() == 1
+    }
+    if providers { first_provider_page(mut desk)? } else { first_after_navigation(mut desk)? }
+    if providers { dispatch(mut desk.app, .CloseSettings) }
+    reconcile(mut desk.app)
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    desk.peer.left_thread(now)?
+    assert desk.link.thread.is_empty() && desk.link.queued_threads.is_empty() && desk.link.recovery_threads.is_empty()
+    if reply != .EarlySuccess { assert desk.link.waiting.len() == 1 }
+    let before = first_retired(desk.app, store, edit)
+    finish_creation(mut desk, reply)?
+    let after = first_retired(desk.app, store, edit)
+    let saved = store.load_drafts("east")
+    let next = first_catalog_desk(.{ directory: store.directory.clone() }, true)?
+    assert saved.find("first").is_none()
+    assert before && after
+    assert first_records(next.app).is_empty() && next.app.settings.notices().is_empty()
+    assert next.app.unsent.len() == 2 && next.app.unsent.any({ item => item.key == observed_key("east", "other") })
+    assert next.store.load_drafts("east").send_text("t", "different") == .Some("Another message")
+    assert next.app.editor.book.texts.any({ row => row.key == thread_key("east") && row.text == edit }) == !edit.is_empty()
+    assert next.store.load_drafts("east").find("first").is_none() && selected_thread(next.app).is_none()
+}
+
+test "a Providers run retires the first send before Pause and keeps the later edit through reconnect and restart" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("first-pause-provider")?
+        defer home.close_quiet()
+        check_first_receipt(.{ directory: home.path().clone() }, true, .Pause, "Later edit")?
+    }
+}
+
+test "a page after navigation retires the first send before Pause and keeps an equal edit through reconnect and restart" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("first-pause-away")?
+        defer home.close_quiet()
+        check_first_receipt(.{ directory: home.path().clone() }, false, .Pause, "Earlier message")?
+    }
+}
+
+test "a late Create success leaves no saved draft after a Providers run or a page after navigation" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for providers in [true, false] {
+            let home = std.test.TempDir.with_prefix("first-late-success")?
+            defer home.close_quiet()
+            check_first_receipt(.{ directory: home.path().clone() }, providers, .Success, "Later edit")?
+        }
+    }
+}
+
+test "a late refusal cannot restore the original draft after either background reader confirms the first send" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for providers in [false, true] {
+            let home = std.test.TempDir.with_prefix("first-late-refusal")?
+            defer home.close_quiet()
+            check_first_receipt(.{ directory: home.path().clone() }, providers, .Refusal, "")?
+        }
+    }
+}
+
+test "a background page can also retire a first draft when Create succeeds before the page" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for providers in [true, false] {
+            let home = std.test.TempDir.with_prefix("first-early-success")?
+            defer home.close_quiet()
+            check_first_receipt(.{ directory: home.path().clone() }, providers, .EarlySuccess, "Later edit")?
+        }
+    }
+}
+
+test "a live Providers receipt still wins when Pause cancels Create in the same worker turn" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("first-same-turn")?
+        defer home.close_quiet()
+        let desk = held_first(.{ directory: home.path().clone() }, "Later edit")?
+        publish_first(mut desk, true)?
+        let page = work_page_at(10)?
+        page.projection.runs[0].user_message_id = "original"
+        let now = desk_time(desk)
+        desk.peer.thread(page, now)?
+        desk.peer.pause_creation()?
+        turn(mut desk)
+        after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+        turn(mut desk)
+        turn(mut desk)
+        assert provider_target(desk.app) == "east" && desk.link.waiting.is_empty()
+        assert first_retired(desk.app, desk.store, "Later edit")
+    }
+}
+
+test "an assistant item and a different run on the selected thread cannot confirm a first message" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("first-other-run")?
+        defer home.close_quiet()
+        let desk = held_first(.{ directory: home.path().clone() }, "Later edit")?
+        publish_first(mut desk, false)?
+        let now = desk_time(desk)
+        let page = wire_page(user_row("original", "Earlier message", 1), .Some("older"))?
+        page.projection.items[0].body.role = .Some(.Assistant)
+        page.projection.runs = [std.json.decode(RUNNING)?]
+        desk.peer.thread(page, now)?
+        turn(mut desk)
+        turn(mut desk)
+        first_waiting(desk)
+        selected_message(mut desk, "original", true)?
+        turn(mut desk)
+        turn(mut desk)
+        assert first_records(desk.app).is_empty() && desk.app.editor.early().is_none()
+        assert desk.store.load_drafts("east").find("first").is_none() && desk.app.editor.text() == "Later edit"
+        finish_creation(mut desk, .Refusal)?
+        assert desk.app.settings.notices().is_empty() && desk.app.editor.text() == "Later edit"
+    }
+}
+
+priv fn unrelated_first_reads(mut desk: TestDesk) needs { FixtureHost } {
+    let ids = Set.new<str>()
+    let _ = ids.insert("original")
+    confirm_receipts(mut desk.app, [
+        .{ key: thread_key("east"), state: .Missing, accepted: ids.clone() },
+        .{ key: thread_key("east"), state: .Deleted, accepted: ids.clone() },
+        .{ key: thread_key("east"), state: .Present },
+        .{ key: observed_key("east", "different"), state: .Present, accepted: ids.clone() },
+        .{ key: thread_key("west"), state: .Present, accepted: ids },
+    ])
+    turn(mut desk)
+    first_waiting(desk)
+    assert desk.app.editor.early().is_some() && desk.app.settings.notices().is_empty()
+}
+
+@derive(Copy, Eq)
+priv enum FirstFailure { Refusal, BeforeDispatch, MissingAfterPause }
+
+priv fn refused_first(store: raktar_device.DeviceStore, later: bool, failure: FirstFailure)
+    needs { FixtureHost } fails { raktar_device.DeviceError, raktar_client.Failure, std.json.Bad } {
+    let edit = if later { "Later edit" } else { "" }
+    let desk = held_first(store, edit, failure != .BeforeDispatch)?
+    unrelated_first_reads(mut desk)
+    let now = desk_time(desk)
+    match failure {
+        .Refusal => desk.peer.answer_creation(now, false)?,
+        .BeforeDispatch => desk.peer.client.set_enabled(false)?,
+        .MissingAfterPause => {
+            desk.peer.pause_creation()?
+            flush_paused_first(mut desk)?
+            assert unresolved_first(desk, edit)
+            assert desk.app.editor.early() is .Some(row) && row.message_id == "original" && desk.app.editor.text() == edit
+            desk.peer.client.set_enabled(true)?
+            // A held list without the thread cannot prove absence before the live marker.
+            desk.peer.rejoin_routes(now, false)?
+        },
+    }
+    turn(mut desk)
+    after_ms(mut desk.app, raktar_device.DRAFT_SAVE_DELAY_MS)
+    turn(mut desk)
+    turn(mut desk)
+    let expected = if later { "Later edit" } else { "Earlier message" }
+    assert desk.app.editor.text() == expected && desk.app.editor.early().is_none()
+    assert desk.app.settings.notices().any({ note => note.copy == .UnsentText("Earlier message") }) == later
+    let before = store.load_drafts("east")
+    assert before.find("first") is .Some(draft) && draft.state == .Saved && draft.text == expected &&
+        draft.model == .Some("one") && draft.pending_command_id.is_none()
+    assert before.composer_text("t").is_none() && before.first_copies is .Some(copies) && copies.is_empty() != later
+    let next = first_catalog_desk(.{ directory: store.directory.clone() }, false)?
+    dispatch(mut next.app, .Navigate { route: .Draft("first"), change: .Push })
+    reconcile(mut next.app)
+    assert next.app.editor.text() == expected && earlier_offered(next.app) == later
+    if later {
+        let id = raktar_ui_composer.message_notice_id(thread_key("east"), "original")
+        settings_event(mut next.app, .Notice(.Copy(id.clone())))
+        assert queued_copy(next.app, id, "Earlier message")
+    }
+}
+
+test "a Create refusal or Pause before dispatch restores the draft or offers Copy after unrelated reads" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for later in [true, false] {
+            for failure in [FirstFailure.Refusal, FirstFailure.BeforeDispatch] {
+                let home = std.test.TempDir.with_prefix("first-before-acceptance")?
+                defer home.close_quiet()
+                refused_first(.{ directory: home.path().clone() }, later, failure)?
+            }
+        }
+    }
+}
+
+test "Pause after dispatch waits for a live negative catalog before restoring the draft or offering Copy" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for later in [true, false] {
+            let home = std.test.TempDir.with_prefix("first-negative-replay")?
+            defer home.close_quiet()
+            refused_first(.{ directory: home.path().clone() }, later, .MissingAfterPause)?
+        }
+    }
+}

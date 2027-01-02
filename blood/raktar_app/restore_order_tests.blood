@@ -1,0 +1,106 @@
+namespace raktar_app
+
+priv fn waiting_text() -> raktar_view.PendingText {
+    raktar_view.PendingText { key: thread_key(), message_id: "pending", text: "Recover this" }
+}
+
+priv fn missing_message(mut app: Desktop) fails { std.json.Bad } {
+    let page = test_page()?
+    page.projection.runs = []
+    let data = Snapshot { machine: app.page.catalogs[0].environment.clone(),
+        thread: "t", phase: .Live, page: .Some(page), live: true }
+    observe_thread(mut app, data)
+    reconcile(mut app)
+}
+
+test "recovery saves immediately and keeps the pending record through a failed replacement" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        app.unsent = [waiting_text()]
+        missing_message(mut app)?
+        paint(mut scene, mut app)
+        assert app.editor.text() == "Recover this"
+        assert app.outgoing.len() == 1 && app.edits.is_empty()
+        assert app.outgoing[0].intent is .Persist(.SaveThreadText(row)) && row.text == "Recover this"
+        reply_to_write(mut app, .Failed("Could not save the replacement."))
+        assert app.outgoing.is_empty() && app.edits.len() == 1
+        app.ticks += 1_000 * NS_PER_MS
+        stage_edits(mut app)
+        assert app.outgoing[0].intent is .Persist(.SaveThreadText(row)) && row.text == "Recover this"
+        reply_to_write(mut app, .Done)
+        assert app.outgoing.len() == 1 && app.outgoing[0].intent == waiting_text().remove()
+        reply_to_write(mut app, .Done)
+        assert app.edits.is_empty() && app.pending.is_empty()
+    }
+}
+
+test "a crash between the replacement and the removal preserves one copy in the editor" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, raktar_device.LinuxWorkerStorage } {
+        let home = std.test.TempDir.with_prefix("desktop-replace-text")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: false }
+        defer close_pool(move pool)
+        let saved = waiting_text()
+        let .Persist(initial) = saved.persist() else {
+            assert false
+            return
+        }
+        save_device(mut pool, "local", initial)?
+        let app = fixture()
+        load_book(mut app, store.load_drafts("local"))
+        open_thread(mut app)?
+        missing_message(mut app)?
+        assert app.outgoing.len() == 1
+        let .Persist(change) = app.outgoing[0].intent else {
+            assert false
+            return
+        }
+        save_device(mut pool, "local", change)?
+        let interrupted = store.load_drafts("local")
+        assert interrupted.send_text("t", "pending") == .Some("Recover this")
+        assert interrupted.composer_text("t") == .Some("Recover this")
+        let next = fixture()
+        load_book(mut next, interrupted)
+        open_thread(mut next)?
+        missing_message(mut next)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut next)
+        assert next.editor.text() == "Recover this" && next.editor.book.texts.len() == 1
+        assert next.settings.notices().is_empty()
+        assert next.outgoing.len() == 1 && next.outgoing[0].intent == saved.remove()
+        let .Persist(removal) = next.outgoing[0].intent else {
+            assert false
+            return
+        }
+        save_device(mut pool, "local", removal)?
+        let after = store.load_drafts("local")
+        assert after.send_text("t", "pending").is_none() && after.composer_text("t") == .Some("Recover this")
+    }
+}
+
+test "an older completion cannot remove a pending copy before the current text is durable" {
+    let app = fixture()
+    open_thread(mut app)?
+    edit_message(mut app, "")
+    app.ticks = 300 * NS_PER_MS
+    stage_edits(mut app)
+    let earlier = app.outgoing[0].key
+    app.outgoing = []
+    app.unsent = [waiting_text()]
+    missing_message(mut app)?
+    assert complete(mut app, earlier, .Done)
+    assert app.outgoing.len() == 1 && app.outgoing[0].intent is .Persist(.SaveThreadText(_))
+    edit_message(mut app, "Recovered and edited")
+    reply_to_write(mut app, .Failed("Retry later."))
+    assert app.outgoing.is_empty()
+    app.ticks += 300 * NS_PER_MS
+    stage_edits(mut app)
+    assert app.outgoing[0].intent is .Persist(.SaveThreadText(item)) && item.text == "Recovered and edited"
+    reply_to_write(mut app, .Done)
+    assert app.outgoing.len() == 1 && app.outgoing[0].intent == waiting_text().remove()
+}

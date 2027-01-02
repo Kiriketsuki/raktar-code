@@ -70,7 +70,7 @@ priv fn add_stops(mut stops: Vec<Stop>, area: ui.Id, rows: Vec<Row>) {
     }
 }
 
-priv fn Settings.stops<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> Vec<Stop> {
+priv fn Settings.stops<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id, extra: Vec<ui.Id>) -> Vec<Stop> {
     let stops: Vec<Stop> = []
     if s.confirming() {
         if s.question.busy { stops.push(Stop { key: "busy", id: dialog_id(root) }) }
@@ -81,6 +81,11 @@ priv fn Settings.stops<Msg>(s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> V
     stops.push(Stop { key: "close", id: close_id(root) })
     add_stops(mut stops, nav_area(root), s.rows.nav)
     add_stops(mut stops, page_area(root), s.rows.page)
+    if s.slot().is_some() {
+        for i in 0..extra.len() {
+            if scene.control(extra[i]).is_some() { stops.push(Stop { key: "page-control-$i", id: extra[i] }) }
+        }
+    }
     for row in s.notices() {
         let name = row.id
         let card = notice_area(root).child(name)
@@ -176,7 +181,8 @@ priv fn Focus.choose<Msg>(mut f: Focus, scene: ui.Scene<Msg>, stops: Vec<Stop>) 
     .Some(stops[0].clone())
 }
 
-pub fn Settings.focus_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id) -> Option<ui.Input> {
+pub fn Settings.focus_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui.Id,
+    extra: Vec<ui.Id> = []) -> Option<ui.Input> {
     // A press in the same field can cancel composition without moving focus.
     let canceled = s.masked_preedit is .None && scene.eph.preedit is .None
     if !s.composing.is_none() && (s.composing != scene.focused() || canceled) {
@@ -203,7 +209,7 @@ pub fn Settings.focus_input<Msg>(mut s: Settings, scene: ui.Scene<Msg>, root: ui
         if scene.control(id) is .Some(_) { return .Some(.Focus { id }) }
         return .None
     }
-    let stops = s.stops(scene, root)
+    let stops = s.stops(scene, root, extra)
     let target = s.focus.choose(scene, stops)
     s.focus.current = scene.focused()
     s.focus.stops = move stops

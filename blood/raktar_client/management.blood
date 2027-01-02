@@ -42,6 +42,14 @@ pub fn Supervisor.set_enabled(mut client: Supervisor, enabled: bool)
     refresh_from(mut client, saved)?
 }
 
+priv fn pin_remote(mut client: Supervisor, pinned: bool)
+    needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
+    let id = remote_id(client)?
+    let current = load_store(client.store)?
+    let .Ok(saved) = try current.set_pinned(id, pinned) else { fail .Storage }
+    refresh_from(mut client, saved)?
+}
+
 pub fn Supervisor.reorder(mut client: Supervisor, order: [str])
     needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let id = remote_id(client)?

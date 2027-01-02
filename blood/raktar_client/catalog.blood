@@ -1,9 +1,19 @@
 namespace raktar_client
 
-@derive(std.Json)
+@derive(Eq, std.Json)
 pub struct CatalogThread {
     pub thread: raktar_messages.ThreadRecord
     pub latest_activity_at: i64
+    @std.Json(omit_empty)
+    pub latest_person_message_at: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub presented_run_finished_at: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub presented_run_started_at: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub work_started_at: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub revived_at: Option<i64> = .None
 }
 
 @derive(std.Json)
@@ -54,6 +64,125 @@ priv fn read_catalog(text: str) -> Catalog fails { Failure } {
     state
 }
 
+// The server uses the thread update time when it has no separate activity time.
+// An update time alone does not tell us what changed.
+priv fn same_activity(before: CatalogThread, after: CatalogThread) -> bool {
+    if before.latest_activity_at != after.latest_activity_at &&
+        (before.latest_activity_at != before.thread.updated_at || after.latest_activity_at != after.thread.updated_at) {
+        return false
+    }
+    if before.thread.updated_at == after.thread.updated_at { return true }
+    let prior = before.thread.clone()
+    prior.updated_at = after.thread.updated_at
+    prior != after.thread
+}
+
+priv fn same_work(before: CatalogThread, after: CatalogThread) -> bool {
+    let a = before.thread
+    let b = after.thread
+    a.thread_id == b.thread_id && a.project_id == b.project_id && a.created_at == b.created_at &&
+        a.maker == b.maker && a.provider_id == b.provider_id && a.status == b.status &&
+        a.deleted_at == b.deleted_at && a.retired == b.retired && a.retired_at == b.retired_at &&
+        before.revived_at == after.revived_at && before.latest_person_message_at == after.latest_person_message_at &&
+        before.presented_run_finished_at == after.presented_run_finished_at && same_activity(before, after)
+}
+
+@derive(Copy)
+priv struct RowCursor {
+    minimum: u64 = 0
+    replaced_after: u64 = 0
+    cleared_start: Option<i64> = .None
+    cleared_at: u64 = 0
+}
+
+priv fn reported_start(row: CatalogThread) -> Option<i64> {
+    if row.thread.status == .Queued { row.work_started_at } else { row.presented_run_started_at }
+}
+
+// A full list can confirm an earlier page by adding a start. An explicit repeat can mean new work.
+priv fn work_change(before: CatalogThread, after: CatalogThread, base: RowCursor, sequence: u64,
+    full: bool) -> Option<RowCursor> {
+    let run = before.presented_run_started_at
+    let work = before.work_started_at
+    if (full || before != after) && same_work(before, after) &&
+        (run == after.presented_run_started_at || (full && run.is_none())) &&
+        (work == after.work_started_at || (full && work.is_none())) {
+        return .None
+    }
+    let bound = base
+    if reported_start(after).is_none() {
+        bound.cleared_start = reported_start(before)
+        bound.cleared_at = sequence
+    }
+    .Some(bound)
+}
+
+// An older server can report the active start only on the thread page.
+priv fn page_start(book: Streams, before: CatalogThread, sequence: u64) -> Option<i64> {
+    let id = before.thread.thread_id
+    let i = page_index(book, id)?
+    let page = book.pages[i]
+    if page.cursor.sequence != sequence || page.projection.thread.status != before.thread.status ||
+        book.work_position(page).superseded { return .None }
+    for run in page.projection.runs {
+        if run.thread_id == id && run.completed_at.is_none() && (run.status is .Preparing | .Starting | .Running) {
+            return run.started_at
+        }
+    }
+    .None
+}
+
+// A stop followed by a requeue can clear the same start twice before the desktop reads either list.
+priv fn replacement_bound(book: Streams, before: CatalogThread, after: CatalogThread, base: RowCursor,
+    sequence: u64) -> Option<RowCursor> {
+    let prior = book.row_cursors.lookup(after.thread.thread_id)
+    let .Some(change) = work_change(before, after, base, sequence, true) else {
+        // A full list can confirm a start again without changing the work.
+        if prior is .Some(old) && old.cleared_start.is_some() && reported_start(after) == old.cleared_start {
+            return .Some(RowCursor { minimum: old.minimum, replaced_after: old.replaced_after })
+        }
+        return prior
+    }
+    let bound = change
+    if base.replaced_after != 0 && reported_start(after).is_none() && bound.cleared_start.is_none() {
+        bound.cleared_start = page_start(book, before, sequence)
+        if bound.cleared_start.is_none() && prior is .Some(old) && old.cleared_at == sequence {
+            bound.cleared_start = old.cleared_start
+        }
+    }
+    .Some(bound)
+}
+
+// The replacement may reorder every row. Keep only the bounds for threads still in the catalog.
+priv fn collect_row_cursors(mut result: Map<str, RowCursor>, book: Streams, before: [CatalogThread],
+    after: [CatalogThread], base: RowCursor, sequence: u64) {
+    let positions = Map.new<str, u64>()
+    for i in 0..before.len() { positions.insert(before[i].thread.thread_id.clone(), i) }
+    for row in after {
+        let id = row.thread.thread_id
+        if positions.lookup(id) is .Some(i) {
+            let change = replacement_bound(book, before[i], row, base, sequence)
+            if change is .Some(bound) { result.insert(id.clone(), bound) }
+        } else { result.insert(id.clone(), base) }
+    }
+}
+
+priv fn replacement_cursors(book: Streams, next: Catalog) -> Map<str, RowCursor> {
+    let result = Map.new<str, RowCursor>()
+    let .Some(previous) = book.catalog else { return result }
+    let sequence = previous.cursor.sequence
+    if sequence > next.cursor.sequence { return result }
+    // A changed row needs an event after the prior catalog. The last event can belong to another thread.
+    let minimum = if sequence < next.cursor.sequence { sequence + 1 } else { sequence }
+    // At the same cursor, remember the last snapshot of any feed before the replacement.
+    let replaced_after = if sequence == next.cursor.sequence { book.generation } else { 0u64 }
+    let base = RowCursor { minimum, replaced_after }
+    collect_row_cursors(mut result, book, previous.threads, next.threads, base, next.cursor.sequence)
+    collect_row_cursors(mut result, book, previous.retired_threads, next.retired_threads,
+        base, next.cursor.sequence)
+    result
+}
+
 priv fn remove_project(mut state: Catalog, id: str) {
     for i in 0..state.projects.len() {
         if state.projects[i].project_id == id {
@@ -72,6 +201,12 @@ priv fn remove_catalog_thread(mut rows: Vec<CatalogThread>, id: str) {
     }
 }
 
+// Replay reports the current location even when a move never reached this client.
+priv fn remove_thread_rows(mut state: Catalog, id: str) {
+    remove_catalog_thread(mut state.threads, id)
+    remove_catalog_thread(mut state.retired_threads, id)
+}
+
 priv fn apply_row(mut state: Catalog, change: RowChange) fails { Failure } {
     match change {
         .ProjectChanged { record } => {
@@ -88,24 +223,81 @@ priv fn apply_row(mut state: Catalog, change: RowChange) fails { Failure } {
         .ThreadChanged { record, location } => {
             let id = record.thread.thread_id
             if id.is_empty() { fail .InvalidReply }
-            remove_catalog_thread(mut state.threads, id)
-            remove_catalog_thread(mut state.retired_threads, id)
+            remove_thread_rows(mut state, id)
             if location == .Active { state.threads.push(record.clone()) }
             if location == .Retired { state.retired_threads.push(record.clone()) }
         },
         .ThreadRemoved { id, location } => {
-            if location == .Active { remove_catalog_thread(mut state.threads, id) }
-            if location == .Retired { remove_catalog_thread(mut state.retired_threads, id) }
+            if location != .Archived { remove_thread_rows(mut state, id) }
         },
     }
 }
 
-priv fn catalog_change(mut state: Catalog, text: str) -> bool fails { Failure } {
+// The final catalog cannot distinguish a repeated row from a cursor advance.
+pub enum CatalogObservation { Snapshot(Catalog), Thread(CatalogThread), Removed(str) }
+
+// A batch uses the displayed rows unless a replacement or interruption ended its live interval.
+pub struct CatalogBatch {
+    pub prior: Option<Catalog>
+    pub changes: Vec<CatalogObservation>
+}
+
+priv struct AppliedRow {
+    change: RowChange
+    bound: Option<RowCursor>
+}
+
+priv fn row_bound(rows: [CatalogThread], next: CatalogThread, sequence: u64) -> Option<RowCursor> {
+    for row in rows {
+        if row.thread.thread_id == next.thread.thread_id {
+            return work_change(row, next, RowCursor { minimum: sequence }, sequence, false)
+        }
+    }
+    .Some(RowCursor { minimum: sequence })
+}
+
+priv fn change_bound(state: Catalog, change: RowChange, sequence: u64) -> Option<RowCursor> {
+    let .ThreadChanged { record, location } = change else { return .None }
+    if location == .Active { return row_bound(state.threads, record, sequence) }
+    if location == .Retired { return row_bound(state.retired_threads, record, sequence) }
+    .None
+}
+
+priv fn record_row(mut book: Streams, i: u64, move update: AppliedRow) {
+    let AppliedRow { change, bound } = move update
+    let event: CatalogObservation = match move change {
+        .ThreadChanged { record, location } => {
+            if location == .Archived {
+                let _ = book.row_cursors.remove(record.thread.thread_id)
+                return
+            }
+            if bound is .Some(cursor) { book.row_cursors.insert(record.thread.thread_id.clone(), cursor) }
+            .Thread(move record)
+        },
+        .ThreadRemoved { id, location } if location != .Archived => {
+            let _ = book.row_cursors.remove(id)
+            .Removed(move id)
+        },
+        _ => return,
+    }
+    if book.observe_catalog { record_catalog(mut book, i, move event) }
+}
+
+priv fn advance_catalog(mut state: Catalog, text: str) -> (bool, Option<AppliedRow>) fails { Failure } {
     let next = record<RawCatalogUpdate>(text)?
-    if next.cursor.sequence <= state.cursor.sequence { return false }
+    if next.cursor.sequence <= state.cursor.sequence { return (false, .None) }
+    let event: Option<AppliedRow> = .None
     if !next.change.is_empty() && next.change != "null" {
-        apply_row(mut state, record<RowChange>(next.change)?)?
+        let change = record<RowChange>(next.change)?
+        let bound = change_bound(state, change, next.cursor.sequence)
+        apply_row(mut state, change)?
+        event = .Some(AppliedRow { change: move change, bound })
     }
     state.cursor = next.cursor
-    true
+    (true, move event)
+}
+
+priv fn catalog_change(mut state: Catalog, text: str) -> bool fails { Failure } {
+    let (applied, _) = advance_catalog(mut state, text)?
+    applied
 }

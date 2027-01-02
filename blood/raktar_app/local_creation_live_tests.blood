@@ -1,0 +1,251 @@
+namespace raktar_app
+
+@derive(Copy, Eq)
+priv enum CreationStage { Any, Starting, Running, Completed }
+
+priv fn creation_stage(app: Desktop, stage: CreationStage) -> bool {
+    if stage == .Any { return true }
+    let .Some(thread) = app.thread else { return false }
+    if thread.timeline.runs.len() != 1 { return false }
+    let run = thread.timeline.runs[0]
+    if stage == .Starting { return run.status == .Starting && run.model == "large" }
+    if stage == .Completed { return run.status == .Completed }
+    run.status == .Running
+}
+
+priv fn end_local_creation(mut desk: LiveDesk, key: raktar_shell.EventKey)
+    -> u64 needs { ActionHost } fails { raktar_client.Failure } {
+    assert key.generation != 0 && key.generation == desk.app.connection
+    let ticket = for item in desk.pool.peers[0].link.waiting {
+        if item.key == key { break item.ticket }
+    } else { fail raktar_client.Failure.InvalidRequest }
+    desk.pool.peers[0].link.ended = true
+    shell_event(mut desk.app, .Ended { retry_ms: 500, notify: false })
+    live_step(mut desk)
+    drain_before_creation(mut desk.pool.peers[0].client, true)?
+    let parked = desk.pool.peers[0].client.access().with_mutex { mut driver =>
+        driver.supervisor.desktop_creation_parked(ticket)
+    }
+    assert parked && !desk.app.page.catalogs[0].live
+    ticket
+}
+
+priv fn block_local_replay(mut desk: LiveDesk, session: raktar_shell.LocalSession, ticket: u64,
+    key: raktar_shell.EventKey, first: raktar_view.PendingText) needs { ActionHost } fails { raktar_client.Failure } {
+    assert session.host == "127.0.0.1"
+    desk.pool.peers[0].link.login = .Some(session.clone())
+    shell_event(mut desk.app, .Ready { version: 1 })
+    live_step(mut desk)
+    assert key.generation != desk.app.connection
+    let result = desk.pool.peers[0].client.access().with_mutex { mut driver =>
+        try driver.desktop_block_replay(ticket, first.key.environment_id)
+    }
+    if result is .Err(error) { fail error }
+    let batch = action_pulse(mut desk)
+    assert batch.receipts.is_empty() && !batch.catalog.any({ row => row.live })
+    assert batch.results.any({ row => row.key == key && row.result is .CreateInterrupted })
+    deliver_action(mut desk, move batch)
+    assert !desk.app.page.catalogs[0].live && desk.pool.peers[0].link.waiting.is_empty()
+    assert promotion(desk.app, first.key) == .Some(first.clone()) && desk.app.settings.notices().is_empty()
+}
+
+priv fn held_first_message(app: Desktop, first: raktar_view.PendingText) -> bool {
+    let .Some(thread) = app.thread else { return false }
+    if thread.timeline.key != first.key || thread.timeline.runs.len() != 1 || app.operations.rows.len() != 1 {
+        return false
+    }
+    let run = thread.timeline.runs[0]
+    let .Some(message) = run.queued_message else { return false }
+    let row = app.operations.rows[0].row
+    run.status == .Queued && run.on_hold && run.started_at.is_none() && run.user_message_id == first.message_id &&
+        message.message_id == first.message_id && message.text == first.text && message.maker == .User &&
+        row.target.thread == first.key && row.target.run_id == run.run_id &&
+        row.message_id == first.message_id && row.text == first.text
+}
+
+// The reader can see the message before a provider turn starts. Recovery then holds it outside the timeline.
+priv fn recovered_first(app: Desktop, first: raktar_view.PendingText, stage: CreationStage) -> bool {
+    let .Some(thread) = app.thread else { return false }
+    if thread.timeline.runs.len() != 1 { return false }
+    let run = thread.timeline.runs[0]
+    if stage == .Starting || (stage == .Any && run.status == .Queued) {
+        return held_first_message(app, first) && received_count(app, first.text) == 0
+    }
+    received_count(app, first.text) == 1
+}
+
+priv fn check_creation_copy(scene: ui.Scene<Message>, app: Desktop, first: raktar_view.PendingText,
+    run_id: str, stage: CreationStage) {
+    let .Some(thread) = app.thread else {
+        assert false
+        return
+    }
+    assert thread.timeline.key == first.key && thread.timeline.runs.len() == 1
+    assert thread.timeline.optimistic.is_none() && app.editor.early().is_none()
+    let run = thread.timeline.runs[0]
+    assert run.run_id == run_id && run.user_message_id == first.message_id
+    let matches = [item.body.message_id.clone() for item in thread.timeline.items if item.body.role == .Some(.User)]
+    if run.status == .Queued {
+        assert stage is .Starting | .Any
+        assert held_first_message(app, first) && matches.is_empty()
+        assert !thread.timeline.items.any({ row => row.item_type == .Notice })
+        let tail = operation_areas(app).tail
+        assert has_label(scene, tail, "Queued (1)") && has_label(scene, tail.child(app.operations.rows[0].key()), first.text)
+        return
+    }
+    assert stage != .Starting && run.started_at.is_some()
+    assert run.status is .Completed | .Cancelled
+    assert matches == [.Some(first.message_id.clone())] && received_count(app, first.text) == 1
+    assert run.queued_message.is_none() && app.operations.rows.is_empty()
+    if stage == .Running { assert run.status == .Cancelled }
+    if stage == .Completed { assert run.status == .Completed }
+    if run.status == .Cancelled {
+        assert thread.timeline.items.any({ row => row.item_type == .Notice && row.run_id == .Some(run_id.clone()) })
+    }
+}
+
+priv fn confirm_local_creation(mut desk: LiveDesk, draft: str, first: raktar_view.PendingText,
+    run_id: str, stage: CreationStage)
+    needs { ActionHost, std.sys.Stdio } {
+    let scene = test_scene(1440.0, 950.0)
+    defer scene.close()
+    paint(mut scene, mut desk.app)
+    assert desk.app.page.history.current() == .Draft(draft.clone()) && desk.app.editor.text().is_empty()
+    assert desk.app.editor.book.drafts.any({ row => row.draft_id == draft && row.phase is .Promoting { .. } })
+    assert paused_record(desk.pool.store, draft, first, "")
+    let settled = wait_live(mut desk, |a| a.page.catalogs[0].live && thread_ready(a, first.key.thread_id) &&
+        a.pending.is_empty() && a.edits.is_empty() && recovered_first(a, first, stage))
+    if !settled { creation_deadline(desk.app, desk.pool.peers[0].link, first) }
+    assert settled
+    paint(mut scene, mut desk.app)
+    assert selected_thread(desk.app) == .Some(first.key.clone()) && current_screen(desk.app) is .Thread
+    check_creation_copy(scene, desk.app, first, run_id, stage)
+    assert desk.app.unsent.is_empty() && desk.app.outgoing.is_empty()
+    assert desk.app.pending.is_empty() && desk.app.edits.is_empty()
+    assert !desk.app.editor.book.drafts.any({ row => row.draft_id == draft })
+    assert desk.app.editor.text().is_empty() && desk.app.settings.notices().is_empty()
+    let saved = desk.pool.store.load_drafts(first.key.environment_id)
+    assert saved.find(draft).is_none() && saved.composer_text(first.key.thread_id).is_none()
+    assert saved.unsent.is_empty() && saved.first_copies is .Some(copies) && copies.is_empty()
+}
+
+priv fn creation_phase(phase: raktar_client.StreamPhase) -> str {
+    match phase {
+        .Closed => "closed", .WaitingForSnapshot => "snapshot", .WaitingForMarker => "marker",
+        .Live => "live", .Retrying => "retrying", .Failed => "failed", .Deleted => "deleted",
+    }
+}
+
+// Report only counts and phases. The local session and the user's message stay out of the log.
+priv fn creation_deadline(app: Desktop, link: Link, first: raktar_view.PendingText) needs { std.sys.Stdio } {
+    let catalog = app.page.catalogs[0]
+    let live = if catalog.live { "yes" } else { "no" }
+    let listed = if catalog.threads.any({ row => row.record.thread_id == first.key.thread_id }) { "yes" } else { "no" }
+    let selected = if selected_thread(app) == .Some(first.key.clone()) { "yes" } else { "no" }
+    let watching = if link.thread == first.key.thread_id { "yes" } else { "no" }
+    let rows = received_count(app, "First message")
+    let drafts = app.editor.book.drafts.len()
+    let pending = app.pending.len()
+    let edits = app.edits.len()
+    let notices = app.settings.notices().len()
+    let held = if held_first_message(app, first) { "yes" } else { "no" }
+    let queued = app.operations.rows.len()
+    let .Some(mark) = link.previous else {
+        assert false
+        return
+    }
+    let feed = creation_phase(mark.catalog.phase)
+    let page = creation_phase(mark.page.phase)
+    let cursor = mark.catalog.cursor
+    let index = mark.page.cursor
+    let message = "Creation deadline live=$live listed=$listed selected=$selected watching=$watching "
+    message.push("catalog=$feed cursor=$cursor page=$page index=$index rows=$rows drafts=$drafts ")
+    message.push("pending=$pending edits=$edits notices=$notices held=$held queued=$queued\n")
+    assert (try std.sys.Stdio.write_err_bytes(message)).is_ok()
+    assert catalog.live
+    assert catalog.threads.any({ row => row.record.thread_id == first.key.thread_id })
+    assert selected_thread(app) == .Some(first.key.clone())
+    assert link.thread == first.key.thread_id
+    if held_first_message(app, first) { assert rows == 0 }
+    else { assert rows == 1 }
+    assert app.pending.is_empty()
+    assert app.edits.is_empty()
+    assert thread_ready(app, first.key.thread_id)
+}
+
+// Keep discovery available. Only the selected model change waits before the first provider turn.
+priv fn creation_project(mut desk: LiveDesk, root: str, peer: str, stage: CreationStage)
+    needs { ActionHost } fails { std.sys.IoError } {
+    if stage != .Starting {
+        flow_project(mut desk, root, peer, if stage == .Running { "wait" } else { "basic" })
+        return
+    }
+    let env = desk.app.access_data.local.environment_id.clone()
+    let path = std.path.join(root, "before-turn.json")
+    std.sys.write_text(path, r#"{"calls":{"session/set_config_option:model":{"silent":true}}}"#)?
+    send_live(mut desk, .{ environment_id: env.clone(), body: .CreateProject {
+        project_id: "project", title: "Test project", workspace_root: root.clone(),
+    } })
+    send_live(mut desk, .{ environment_id: env.clone(), body: .SaveProviderConfig { config: .{
+        provider_id: "local", executable: peer.clone(), arguments: ["--script", path],
+    } } })
+    send_live(mut desk, .{ environment_id: env, body: .RequestProviderCheck { provider_id: .Some("local") } })
+}
+
+priv fn restart_local_creation(stage: CreationStage) needs { raktar_shell.ShellHost, ActionHost, std.sys.Stdio }
+    fails { std.sys.IoError, std.NotFound, raktar_shell.ShellError, raktar_client.Failure } {
+    let home = std.test.TempDir.with_prefix("local-create-home")?
+    defer home.close_quiet()
+    let project = std.test.TempDir.with_prefix("local-create-project")?
+    defer project.close_quiet()
+    let guest = std.test.TempDir.with_prefix("local-create-observer")?
+    defer guest.close_quiet()
+    let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+    let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+    defer finish_test_log(move log)
+    let server = action_server(home.path())?
+    defer server.dispose()?
+    let session = launch_action(mut server, mut log.writer)?
+    let desk = connect_live(home.path(), session, "local-sender")
+    defer release_live(move desk)
+    creation_project(mut desk, project.path(), peer, stage)?
+    create_idle(mut desk, "earlier")
+    let reader = join_live(mut desk, guest.path(), session.port, "local-observer")?
+    defer release_live(move reader)
+    let env = desk.app.access_data.local.environment_id.clone()
+    let (draft, first, key) = dispatch_live_first(mut desk, env, "", stage == .Starting)?
+    verify_remote_commit(mut reader, mut desk, first, key, stage)?
+    let .Some(view) = reader.app.thread else { fail raktar_client.Failure.InvalidReply }
+    assert view.timeline.runs.len() == 1 && view.timeline.runs[0].user_message_id == first.message_id
+    let run_id = view.timeline.runs[0].run_id.clone()
+    let before_turn = view.timeline.runs[0].status is .Preparing | .Starting
+    assert server.shutdown(mut log.writer)? is .Stopped
+    let ticket = end_local_creation(mut desk, key)?
+    let next = action_server(home.path())?
+    defer next.dispose()?
+    let restarted = launch_action(mut next, mut log.writer)?
+    block_local_replay(mut desk, restarted, ticket, key, first)?
+    confirm_local_creation(mut desk, draft, first, run_id, stage)
+    if !before_turn { assert received_count(desk.app, first.text) == 1 }
+    assert next.shutdown(mut log.writer)? is .Stopped
+}
+
+@timeout(secs: 160)
+test "an independent desktop sees one local send before restart and a controlled replay startup failure" {
+    provide { ActionFixture, std.sys.SystemStdio } { restart_local_creation(.Any)? }
+}
+
+@timeout(secs: 160)
+test "restart before the first provider turn shows the original message once in the held queue after replay fails" {
+    provide { ActionFixture, std.sys.SystemStdio } { restart_local_creation(.Starting)? }
+}
+
+@timeout(secs: 160)
+test "restart during the first provider turn shows the original message once and a cancellation after replay fails" {
+    provide { ActionFixture, std.sys.SystemStdio } { restart_local_creation(.Running)? }
+}
+
+@timeout(secs: 160)
+test "restart after the first provider turn keeps one completed run and one original message after replay fails" {
+    provide { ActionFixture, std.sys.SystemStdio } { restart_local_creation(.Completed)? }
+}

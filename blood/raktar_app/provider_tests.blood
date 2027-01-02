@@ -1,0 +1,84 @@
+namespace raktar_app
+
+priv fn provider_data(app: Desktop) -> Snapshot fails { std.json.Bad } {
+    let catalog = raktar_client.Catalog {
+        cursor: .{ sequence: 7 }, projects: [std.json.decode(TEST_PROJECT)?], threads: [], retired_threads: [],
+    }
+    for id in ["t", "two", "three", "other", "queued", "finished"] {
+        let row = raktar_client.CatalogThread { thread: std.json.decode(TEST_THREAD)?, latest_activity_at: 4 }
+        row.thread.thread_id = id.clone()
+        row.thread.status = match id {
+            "two" => .Preparing, "three" => .Starting, "queued" | "t" => .Queued,
+            "finished" => .Completed, _ => .Running,
+        }
+        if id == "other" { row.thread.provider_id = "elsewhere" }
+        catalog.threads.push(move row)
+    }
+    let page = test_page()?
+    page.projection.runs.push(std.json.decode(QUEUED)?)
+    Snapshot {
+        machine: app.page.catalogs[0].environment.clone(), live: true, catalog: .Some(catalog),
+        page: .Some(page), thread: "t", phase: .Live,
+    }
+}
+
+priv fn run_note() -> ui.Id {
+    settings_root().child("screen").child("frame").child("panel").child("body").child("page")
+        .child("list").child("viewport").child("content").child("items").child("runs")
+}
+
+test "provider settings count work on selected and unselected threads only for this agent" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let data = provider_data(app)?
+        observe(mut app, data)
+        reconcile(mut app)
+        let catalog = app.servers[0].catalog
+        assert raktar_view.provider_controls(catalog, "local", false).affected_runs == 3
+        assert raktar_view.provider_controls(catalog, "elsewhere", false).affected_runs == 1
+        dispatch(mut app, .OpenSettings { page: .Providers, target: .Some(.One("local")) })
+        let scene = test_scene(1460.0, 1000.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        assert scene.a11y.speak(run_note()).contains("Checking active runs")
+        data.queued_work = [.{ thread: "queued", provider: .None, updated_at: 1 }]
+        observe(mut app, data)
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert scene.a11y.speak(run_note()).contains("3 runs")
+        data.page = .None
+        data.thread = ""
+        observe(mut app, data)
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert scene.a11y.speak(run_note()).contains("Checking active runs")
+        data.queued_work.push(.{ thread: "t", provider: .None, updated_at: 1 })
+        observe(mut app, data)
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert scene.a11y.speak(run_note()).contains("2 runs")
+    }
+}
+
+test "provider settings share the stream for a queued row and release it when the page closes" {
+    let app = fixture()
+    let data = provider_data(app)?
+    let client = raktar_client.Supervisor.local(.{ directory: "fixture" })
+    client.streams.catalog = data.catalog.clone()
+    let link = Link { id: "local", local: true, thread: "t" }
+    client.streams.watch(.Thread("t"), 0)?
+    sync_provider(mut link, mut client.streams, "local", 1)?
+    sync_provider(mut link, mut client.streams, "local", 2)?
+    assert link.queued_threads == ["queued"]
+    sync_provider(mut link, mut client.streams, "", 3)?
+    assert link.queued_threads.is_empty()
+    assert (try client.streams.release(.Thread("queued"), 4)) is .Err(.InvalidRequest)
+    client.streams.release(.Thread("t"), 5)?
+    let queued = test_page()?
+    queued.projection.thread.thread_id = "queued"
+    queued.projection.runs[0].thread_id = "queued"
+    let entry = provider_work(data.machine, queued.projection)
+    data.queued_work = [entry]
+    assert raktar_view.provider_controls(view_catalog(data), "local", false).affected_runs == 4
+}

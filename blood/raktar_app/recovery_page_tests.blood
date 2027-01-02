@@ -1,0 +1,88 @@
+namespace raktar_app
+
+priv fn recovery_desk(store: raktar_device.DeviceStore) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, raktar_device.DeviceError, std.json.Bad } {
+    store.save_unsent(.{ environment_id: "east", thread_id: "t", message_id: .Some("pending"), text: "Earlier" })?
+    let desk = wire_thread(store, user_row("latest", "Latest", 3), .Some("before"))?
+    assert desk.app.unsent.len() == 1 && desk.app.editor.text().is_empty()
+    desk
+}
+
+priv fn more_rows(id: str, text: str, ordinal: u64, next: str) -> str {
+    let item = user_row(id, text, ordinal)
+    "{\"items\":[$item],\"next_cursor\":\"$next\",\"has_older_items\":true}"
+}
+
+priv fn read_older(mut desk: TestDesk, token: str, payload: str)
+    needs { FixtureHost } fails { raktar_client.Failure } {
+    turn(mut desk)
+    assert desk.link.waiting.len() == 1
+    turn(mut desk)
+    assert desk.link.waiting.len() == 1
+    let now = desk_time(desk)
+    desk.peer.history(token, payload, now)?
+    turn(mut desk)
+    assert desk.link.waiting.is_empty()
+}
+
+test "pending recovery reads older pages automatically and stops at the accepted message" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-older-send")?
+        defer home.close_quiet()
+        let desk = recovery_desk(.{ directory: home.path().clone() })?
+        read_older(mut desk, "before", more_rows("other", "Middle", 2, "second"))?
+        assert desk.app.unsent.len() == 1 && desk.app.editor.text().is_empty()
+        read_older(mut desk, "second", more_rows("pending", "Earlier", 1, "unused"))?
+        turn(mut desk)
+        no_request(mut desk)?
+        assert desk.app.editor.text().is_empty() && desk.app.unsent.is_empty()
+        assert desk.store.load_drafts("east").unsent.is_empty()
+        assert desk.app.timeline.rows.any({ row => row.record.kind is .Message(m) && m.text == "Earlier" })
+    }
+}
+
+test "automatic recovery restores the missing send only after the final empty page reaches the client" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-older-end")?
+        defer home.close_quiet()
+        let desk = recovery_desk(.{ directory: home.path().clone() })?
+        read_older(mut desk, "before", more_rows("other", "Middle", 2, "last"))?
+        assert desk.app.unsent.len() == 1 && desk.app.editor.text().is_empty()
+        read_older(mut desk, "last", r#"{"items":[],"next_cursor":null,"has_older_items":false}"#)?
+        turn(mut desk)
+        turn(mut desk)
+        no_request(mut desk)?
+        let book = desk.store.load_drafts("east")
+        assert book.send_text("t", "pending").is_none() && book.composer_text("t") == .Some("Earlier")
+        assert desk.app.editor.text() == "Earlier"
+    }
+}
+
+test "a failed automatic read holds the pending record without polling or guessing delivery" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-older-error")?
+        defer home.close_quiet()
+        let desk = recovery_desk(.{ directory: home.path().clone() })?
+        read_older(mut desk, "before", "")?
+        after_ms(mut desk.app, 1_000)
+        turn(mut desk)
+        no_request(mut desk)?
+        assert desk.app.unsent.len() == 1 && desk.app.editor.text().is_empty()
+        assert desk.store.load_drafts("east").send_text("t", "pending") == .Some("Earlier")
+    }
+}
+
+test "a cycle of older cursors stops automatic recovery and keeps the send on disk" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-older-cycle")?
+        defer home.close_quiet()
+        let desk = recovery_desk(.{ directory: home.path().clone() })?
+        read_older(mut desk, "before", more_rows("other", "Middle", 2, "second"))?
+        read_older(mut desk, "second", more_rows("third", "Third", 1, "before"))?
+        turn(mut desk)
+        turn(mut desk)
+        no_request(mut desk)?
+        assert desk.app.unsent.len() == 1 && desk.app.editor.text().is_empty()
+        assert desk.store.load_drafts("east").send_text("t", "pending") == .Some("Earlier")
+    }
+}

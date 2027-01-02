@@ -3,14 +3,43 @@ namespace raktar_ui_timeline
 priv const SYNC_DELAY_MS: i64 = 400
 priv const SYNC_MINIMUM_MS: i64 = 400
 
-priv fn update_sync_note(mut state: Timeline) {
-    if state.syncing {
-        if state.sync_visible is .None && state.now.saturating_sub(state.sync_start) >= SYNC_DELAY_MS {
-            state.sync_visible = .Some(state.now)
-        }
-    } else if state.sync_visible is .Some(shown) && state.now.saturating_sub(shown) >= SYNC_MINIMUM_MS {
+priv fn update_sync_note(mut state: Timeline, subscription: SubscriptionNote, initial: str = "") {
+    if state.subscription == .Ready && subscription != .Ready && !state.syncing { state.sync_start = state.now }
+    state.subscription = subscription
+    if state.sync_visible is .Some(shown) && state.now.saturating_sub(shown) < SYNC_MINIMUM_MS { return }
+    if !state.syncing && subscription == .Ready {
         state.sync_visible = .None
+        state.sync_text = ""
+        return
     }
+    if state.sync_visible.is_none() && state.now.saturating_sub(state.sync_start) < SYNC_DELAY_MS { return }
+    let text = if !initial.is_empty() { initial.clone() }
+        else if subscription == .Failed { "Could not sync this thread." } else { "Syncing this thread" }
+    if state.sync_visible.is_none() || state.sync_text != text {
+        state.sync_text = text
+        state.sync_visible = .Some(state.now)
+    }
+}
+
+// A first page can arrive during the minimum display time. Keep one clock across that transition.
+pub fn Timeline.await_history(mut state: Timeline, key: raktar_view.ThreadKey, now: i64, cause: Option<str>) {
+    if state.key != .Some(key.clone()) { enter(mut state, key) }
+    state.now = now
+    let subscription: SubscriptionNote = if cause.is_some() { .Failed } else { .Syncing }
+    update_sync_note(mut state, subscription, cause.clone() ?? "Loading conversation")
+}
+
+pub fn Timeline.history_note(state: Timeline) -> Option<str> {
+    if state.sync_visible.is_none() { return .None }
+    .Some(state.sync_text.clone())
+}
+
+pub fn Timeline.history_note_due(state: Timeline, now: i64) -> bool {
+    if state.sync_visible is .Some(shown) {
+        let end = shown.saturating_add(SYNC_MINIMUM_MS)
+        return state.now < end && now >= end
+    }
+    (state.syncing || state.subscription != .Ready) && now.saturating_sub(state.sync_start) >= SYNC_DELAY_MS
 }
 
 priv fn history_cursor(history: raktar_view.HistoryState) -> Option<str> {
@@ -21,15 +50,17 @@ priv fn history_cursor(history: raktar_view.HistoryState) -> Option<str> {
 }
 
 pub fn Timeline.load(mut state: Timeline, src: TimelineSource,
-    trigger: raktar_view.PageTrigger) -> Option<raktar_view.ViewIntent> {
+    trigger: raktar_view.PageTrigger, recovery: bool = false) -> Option<raktar_view.ViewIntent> {
     if !current(state, src) || state.older != src.older || state.history is .Loading { .. } { return .None }
     let next = state.history.request(trigger)
     let .Loading { token, generation } = next else { return .None }
     let request = raktar_view.ViewIntent.LoadHistory { key: src.timeline.key.clone(), token: token.clone(), generation }
     state.history = move next
-    // Remember the reading position unless a later End command resumes follow.
-    state.release(at_end(state.metrics))
-    state.view.auto_load = false
+    // A background search must not move the reader away from the live end.
+    if !recovery {
+        state.release(at_end(state.metrics))
+        state.view.auto_load = false
+    }
     .Some(request)
 }
 
@@ -38,24 +69,39 @@ priv fn accepts(state: Timeline, src: TimelineSource, token: str, generation: u6
         src.older is .Some(expected) && expected == token
 }
 
+priv fn load_matches(src: TimelineSource, token: str, generation: u64) -> bool {
+    src.available && src.machine.environment_id == src.timeline.key.environment_id &&
+        src.generation == generation && src.older is .Some(cursor) && cursor == token
+}
+
 priv fn pending_visit(state: Timeline, src: TimelineSource, token: str, generation: u64) -> Option<u64> {
-    if !src.available || src.machine.environment_id != src.timeline.key.environment_id ||
-        src.generation != generation || !(src.older is .Some(cursor) && cursor == token) { return .None }
-    if state.key is .Some(key) && key == src.timeline.key { return .None }
+    if !load_matches(src, token, generation) { return .None }
+    saved_load(state, src.timeline.key, token, generation)
+}
+
+priv fn saved_load(state: Timeline, key: raktar_view.ThreadKey, token: str, generation: u64) -> Option<u64> {
+    if state.key == .Some(key.clone()) { return .None }
     for i in 0..state.visits.len() {
         let visit = state.visits[i]
-        if visit.key == src.timeline.key && visit.history.accepts(token, generation) { return .Some(i) }
+        if visit.key == key && visit.history.accepts(token, generation) { return .Some(i) }
     }
     .None
 }
 
-pub fn Timeline.failed(mut state: Timeline, src: TimelineSource, token: str, generation: u64, reason: str) {
-    if accepts(state, src, token, generation) {
+// A reply can arrive after navigation has released the source of the original request.
+pub fn Timeline.failed_load(mut state: Timeline, key: raktar_view.ThreadKey, token: str, generation: u64, reason: str) {
+    if state.key == .Some(key.clone()) {
+        if state.generation != generation || !state.history.accepts(token, generation) { return }
         state.history = state.history.fail_page(token, generation, reason)
         state.view.home = false
-    } else if pending_visit(state, src, token, generation) is .Some(i) {
+    } else if saved_load(state, key, token, generation) is .Some(i) {
         state.visits[i].history = state.visits[i].history.fail_page(token, generation, reason)
     }
+}
+
+pub fn Timeline.failed(mut state: Timeline, src: TimelineSource, token: str, generation: u64, reason: str) {
+    if !load_matches(src, token, generation) { return }
+    state.failed_load(src.timeline.key, token, generation, reason)
 }
 
 priv fn merge_page(mut data: raktar_view.TimelineInput, page: raktar_view.TimelineInput) {

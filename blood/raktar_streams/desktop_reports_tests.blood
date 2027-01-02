@@ -1,0 +1,145 @@
+namespace raktar_streams
+
+@derive(std.Json)
+priv struct PriorCatalogRow {
+    thread: raktar_messages.ThreadRecord,
+    latest_activity_at: i64,
+}
+
+@derive(std.Json)
+priv struct PriorCatalog {
+    cursor: u64,
+    threads: Vec<PriorCatalogRow>,
+    retired_threads: Vec<PriorCatalogRow>,
+    projects: Vec<raktar_messages.ProjectRecord>,
+}
+
+@derive(std.Json)
+priv struct PriorProjection {
+    thread: raktar_messages.ThreadRecord,
+    items: Vec<raktar_messages.ActivityItemRecord>,
+    runs: Vec<raktar_messages.RunRecord>,
+    attempts: Vec<raktar_messages.AttemptRecord>,
+    requests: Vec<raktar_messages.RequestRecord>,
+    plans: Vec<raktar_messages.ActivityItemRecord>,
+}
+
+@derive(std.Json)
+priv struct PriorThread {
+    cursor: u64,
+    projection: PriorProjection,
+    older_page_token: Option<str> = .None,
+    has_older_items: bool,
+}
+
+priv fn reported_run() -> raktar_messages.RunRecord {
+    raktar_messages.RunRecord {
+        thread_id: "t", run_id: "run", status: .Running, user_message_id: "posted", ordinal: 1,
+        provider_id: "local", model: "default", requested_at: 10, started_at: .Some(12),
+    }
+}
+
+priv fn finished_catalog() -> Feed {
+    let source = feed(1)
+    let finished = reported_run()
+    finished.status = .Completed
+    finished.completed_at = .Some(40)
+    let held = reported_run()
+    held.run_id = "held"
+    held.ordinal = 2
+    held.requested_at = 50
+    held.started_at = .None
+    held.status = .Queued
+    held.on_hold = true
+    source.rows.runs = [move held, move finished]
+    source.rows.threads[0].status = .Completed
+    source.rows.threads[0].updated_at = 75
+    let person = message("Review")
+    person.body.role = .Some(.User)
+    person.body.created_at = .Some(10)
+    let agent = person.clone()
+    agent.body.maker = .Agent
+    agent.body.created_at = .Some(45)
+    agent.item_id = "agent"
+    source.rows.items = [move agent, move person]
+    source
+}
+
+priv fn check_activity_fields(payload: str) {
+    assert payload.contains("\"latest_activity_at\":50")
+    assert payload.contains("\"latest_person_message_at\":10")
+    assert payload.contains("\"presented_run_finished_at\":40")
+}
+
+test "the catalog separates the last person message from the presented result and keeps v1 activity" {
+    let source = finished_catalog()
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("a", "catalog", "{}"), READ, "first", mut source)?
+    let text = next_frame(mut socket)?.payload
+    let prior: PriorCatalog = std.json.decode(text)?
+    assert prior.cursor == 1 && prior.threads[0].latest_activity_at == 50 && prior.threads[0].thread.updated_at == 75
+    check_activity_fields(text)
+    let current = raktar_queries.read_catalog(source.rows)
+    socket.catalog_update("a", 2, .Thread(current.threads[0].clone()))?
+    check_activity_fields(expect_update(mut socket, "a", 2)?)
+}
+
+test "catalog replay includes both times for retired threads beyond the snapshot limit" {
+    let source = finished_catalog()
+    source.rows.threads[0].retired = true
+    source.rows.threads[0].retired_at = .Some(1)
+    for i in 2..=27 {
+        let newer = topic("t$i")
+        newer.retired = true
+        newer.retired_at = .Some(i.to_i64())
+        source.rows.threads.push(move newer)
+    }
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("c", "catalog", RESUME), READ, "again", mut source)?
+    check_activity_fields(expect_update(mut socket, "c", 1)?)
+    expect_marker(mut socket, "c", .Some(1))?
+}
+
+priv fn requested(seq: u64, run: str, at: i64) -> raktar_messages.EventEnvelope {
+    let notice = raktar_messages.StopNotice { thread_id: "t", run_id: .Some(run.clone()), stopped_by: .Agent }
+    let record = event(seq, .StopRequested(notice))
+    record.occurred_at = at
+    record.run_id = .Some(run.clone())
+    record
+}
+
+test "a replacement snapshot uses the last stop of the running turn and still decodes as v1" {
+    for input in [THREAD, THREAD_RESUME] {
+        let source = feed(5)
+        source.force_snapshot = true
+        source.rows.runs = [reported_run()]
+        source.log[0] = requested(1, "run", 20)
+        source.log[1] = requested(2, "run", 35)
+        source.log[2] = requested(3, "other", 45)
+        source.log[3] = event(4, .StopUnanswered(.{ thread_id: "t", run_id: .Some("run") }))
+        let socket = SocketStreams.new()
+        socket.subscribe_state(subscribe("s", "thread", input), READ, "thread-view", mut source)?
+        let first = next_frame(mut socket)?
+        assert first.kind == .Snapshot
+        let prior: PriorThread = std.json.decode(first.payload)?
+        assert prior.cursor == 5 && prior.projection.runs[0].run_id == "run"
+        assert first.payload.contains("\"pending_stop\":{") && first.payload.contains("\"requested_at\":35")
+        expect_marker(mut socket, "s", .None)?
+    }
+}
+
+test "a completed run and a different running turn cannot inherit a stop from the log" {
+    let source = feed(1)
+    source.log[0] = requested(1, "run", 45)
+    let previous = reported_run()
+    previous.status = .Interrupted
+    previous.completed_at = .Some(60)
+    let current = reported_run()
+    current.run_id = "next"
+    current.ordinal = 2
+    source.rows.runs = [move previous, move current]
+    let socket = SocketStreams.new()
+    socket.subscribe_state(subscribe("s", "thread", THREAD), READ, "fresh", mut source)?
+    let first = next_frame(mut socket)?
+    assert first.kind == .Snapshot && !first.payload.contains("\"pending_stop\":{")
+}

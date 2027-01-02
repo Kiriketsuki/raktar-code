@@ -1,0 +1,115 @@
+namespace raktar_app
+
+priv fn unopened(store: raktar_device.DeviceStore) -> TestDesk
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad, raktar_device.DeviceError } {
+    pause_after_write(store, false)?
+    store.save_unsent(.{ environment_id: "west", thread_id: "t", message_id: .Some("other"), text: "Keep" })?
+    let desk = wire_catalog(store)?
+    assert selected_thread(desk.app).is_none() && desk.link.thread.is_empty()
+    assert desk.app.unsent.len() == 1 && desk.app.unsent[0].text == "AB"
+    assert store.load_drafts("east").unsent.len() == 1 && desk.app.outgoing.is_empty()
+    desk
+}
+
+priv fn check_removed(mut desk: TestDesk, deleted: bool) needs { FixtureHost } fails { raktar_client.Failure } {
+    turn(mut desk)
+    turn(mut desk)
+    assert selected_thread(desk.app).is_none() && desk.link.thread.is_empty()
+    let disk = raktar_device.DeviceStore { directory: desk.store.directory.clone() }
+    assert disk.load_drafts("east").unsent.is_empty() == deleted
+    assert desk.app.unsent.is_empty() == deleted
+    assert disk.load_drafts("west").send_text("t", "other") == .Some("Keep")
+    if !deleted {
+        let id = desk.app.unsent[0].message_id
+        assert disk.load_drafts("east").send_text("t", id) == .Some("AB")
+    }
+    no_request(mut desk)?
+}
+
+priv fn confirm_unopened(mut desk: TestDesk, mut scene: ui.Scene<Message>) needs { FixtureHost } {
+    paint(mut scene, mut desk.app)
+    let list = side_root().child("body").child("layout").child("panel").child("list")
+    let row = list.child("viewport").child("content").child(raktar_ui_sidebar.thread_key(thread_key("east")))
+    let button = row.child("open")
+    assert scene.control(button).is_some()
+    input(mut scene, mut desk.app, .Focus { id: button })
+    input(mut scene, mut desk.app, .Key { key: .F { n: 10 }, mods: .{ shift: true } })
+    let delete = side_root().child("menu").child("actions").child("delete")
+    assert scene.control(delete).is_some()
+    input(mut scene, mut desk.app, .Activate { id: delete })
+    let confirm = raktar_ui_base.dialog_panel(side_root().child("confirm")).child("buttons").child("accept")
+    assert scene.control(confirm).is_some() && desk.app.outgoing.is_empty()
+    input(mut scene, mut desk.app, .Activate { id: confirm })
+    assert desk.app.outgoing.len() == 1 && selected_thread(desk.app).is_none()
+    turn(mut desk)
+    assert desk.link.waiting.len() == 1 && desk.store.load_drafts("east").unsent.len() == 1
+}
+
+test "only a confirmed sidebar deletion clears the unopened send before a catalog refresh" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for accepted in [false, true] {
+            let home = std.test.TempDir.with_prefix("desktop-unopened-delete")?
+            defer home.close_quiet()
+            let desk = unopened(.{ directory: home.path().clone() })?
+            let scene = test_scene(1440.0, 950.0)
+            defer scene.close()
+            confirm_unopened(mut desk, mut scene)
+            let now = desk_time(desk)
+            desk.peer.deleted(now, accepted)?
+            turn(mut desk)
+            assert desk.app.settings.notices().is_empty() == accepted
+            check_removed(mut desk, accepted)?
+        }
+    }
+}
+
+test "a replacement catalog or a removal event clears pending text before the thread opens" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for kind in [raktar_client.DesktopRemoval.Update, raktar_client.DesktopRemoval.Snapshot] {
+            let home = std.test.TempDir.with_prefix("desktop-unopened-remote")?
+            defer home.close_quiet()
+            let desk = unopened(.{ directory: home.path().clone() })?
+            let now = desk_time(desk)
+            desk.peer.drop_thread(now, kind)?
+            turn(mut desk)
+            check_removed(mut desk, true)?
+        }
+    }
+}
+
+test "an incomplete retired list cannot prove deletion of a pending message" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-retired-pending")?
+        defer home.close_quiet()
+        let desk = unopened(.{ directory: home.path().clone() })?
+        let now = desk_time(desk)
+        desk.peer.drop_thread(now, .Capped)?
+        turn(mut desk)
+        check_removed(mut desk, false)?
+    }
+}
+
+test "a first complete catalog after restart removes a thread deleted while the desktop was closed" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("desktop-deleted-offline")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        pause_after_write(store, false)?
+        let desk = TestDesk {
+            app: fixture(), peer: raktar_client.desktop_fixture(store)?, store: store.clone(),
+            link: Link { id: "", local: true, watch_catalog: true },
+        }
+        turn(mut desk)
+        assert desk.app.unsent.len() == 1 && desk.app.outgoing.is_empty()
+        let rows = raktar_client.Catalog {
+            cursor: .{ sequence: 5 }, projects: [std.json.decode(TEST_PROJECT)?], threads: [], retired_threads: [],
+        }
+        let now = desk_time(desk)
+        desk.peer.catalog(rows, now)?
+        turn(mut desk)
+        turn(mut desk)
+        assert desk.link.thread.is_empty() && desk.app.unsent.is_empty()
+        assert store.load_drafts("east").unsent.is_empty()
+        no_request(mut desk)?
+    }
+}

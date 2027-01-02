@@ -1,0 +1,195 @@
+namespace raktar_app
+
+test "a held Enter cannot send or add more line breaks in the focused composer" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let editor = editor_id(app)
+        input(mut scene, mut app, .Focus { id: editor })
+        input(mut scene, mut app, .Commit { text: "Next" })
+        assert app.focus == editor && app.editor.text() == "Next"
+        let before = app.outgoing.len()
+        input(mut scene, mut app, .Key { key: .Enter }, true)
+        input(mut scene, mut app, .Key { key: .Enter, mods: .{ shift: true } }, true)
+        assert app.editor.text() == "Next" && app.outgoing.len() == before
+        input(mut scene, mut app, .Key { key: .Enter, mods: .{ shift: true } })
+        input(mut scene, mut app, .Key { key: .Enter, mods: .{ opt: true } })
+        assert app.editor.text() == "Next\n\n"
+        input(mut scene, mut app, .Preedit { text: "a" })
+        input(mut scene, mut app, .Key { key: .Enter })
+        assert app.editor.text() == "Next\n\n" && app.composing
+    }
+}
+
+test "the wide sidebar saves the choice once and close tab never quits" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        assert app.side.frame.inline_open
+        key(mut scene, mut app, "Primary+B")
+        assert !app.side.frame.inline_open
+        assert app.edits.len() == 1 && app.edits[0].job.intent == .Persist(.SidebarOpen(false))
+        key(mut scene, mut app, "Primary+W")
+        assert !app.closing && app.edits.len() == 1
+    }
+}
+
+test "the small sidebar closes on Escape without overwriting the wide preference" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene(600.0, 480.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        key(mut scene, mut app, "Primary+B")
+        assert app.side.frame.overlay_open && app.outgoing.is_empty()
+        let .Some(panel) = scene.rect_of(side_root().child("body").child("layout").child("panel")) else {
+            assert false
+            return
+        }
+        assert panel.w == 588.0
+        input(mut scene, mut app, .Key { key: .Escape })
+        assert !app.side.frame.overlay_open && app.side.frame.inline_open
+        assert app.outgoing.is_empty()
+    }
+}
+
+test "composition and key repeats cannot dismiss a drawer" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene(480.0, 400.0)
+        defer scene.close()
+        paint(mut scene, mut app)
+        key(mut scene, mut app, "Primary+B")
+        input(mut scene, mut app, .Key { key: .Escape }, true)
+        assert app.side.frame.overlay_open
+        app.composing = true
+        input(mut scene, mut app, .Key { key: .Escape })
+        assert app.side.frame.overlay_open
+        app.composing = false
+        input(mut scene, mut app, .Key { key: .Escape })
+        assert !app.side.frame.overlay_open
+    }
+}
+
+test "the settings modal consumes Escape and blocks actions on covered controls" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        dispatch(mut app, .OpenSettings { page: .Basic })
+        paint(mut scene, mut app)
+        let add = landing_root().child("main").child("home").child("add")
+        input(mut scene, mut app, .Activate { id: add })
+        assert !app.page.project_active(landing_root())
+        input(mut scene, mut app, .Key { key: .Escape })
+        assert !app.settings.blocks_background() && app.outgoing.is_empty()
+    }
+}
+
+test "access shares settings navigation without adding history" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        let scene = test_scene()
+        defer scene.close()
+        dispatch(mut app, .OpenSettings { page: .Access })
+        reconcile(mut app)
+        paint(mut scene, mut app)
+        assert app.settings.slot() == .Some(.Access)
+        assert scene.rect_of(access_root()).is_some()
+        input(mut scene, mut app, .Key { key: .Escape })
+        assert app.settings.slot().is_none() && app.page.history.visit() == 0
+        assert scene.rect_of(access_root()).is_none()
+    }
+}
+
+test "a new thread shortcut leaves settings and composition alone" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        open_thread(mut app)?
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        dispatch(mut app, .OpenSettings { page: .Basic })
+        paint(mut scene, mut app)
+        key(mut scene, mut app, "Primary+N")
+        assert app.editor.book.drafts.is_empty()
+        input(mut scene, mut app, .Key { key: .Escape })
+        app.composing = true
+        key(mut scene, mut app, "Primary+N")
+        assert app.editor.book.drafts.is_empty()
+        app.composing = false
+        key(mut scene, mut app, "Primary+N")
+        assert app.editor.book.drafts.len() == 1
+        assert app.page.history.current() is .Draft(_)
+    }
+}
+
+test "a copy action waits for clipboard success and then marks only its own notice" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        post(mut app, "save")
+        post(mut app, "fetch")
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let id = notices_root().child("save").child("actions").child("copy")
+        input(mut scene, mut app, .Activate { id })
+        assert app.clipboard.len() == 1 && app.settings.notices()[1].copied_ms == 0
+        copied(mut app, .Notice("save"))
+        assert app.settings.notices()[1].copied_ms == raktar_view.COPIED_MS
+        assert app.settings.notices()[0].copied_ms == 0
+    }
+}
+
+test "three notices take turns and hidden time does not count" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        for id in ["one", "two", "three", "four"] { post(mut app, id) }
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        assert app.settings.notices().len() == 3 && app.settings.notices()[0].id == "four"
+        assert scene.rect_of(notices_root().child("one")).is_none()
+        let _ = app.settings.announcements()
+        app.announcements = []
+        app.active = false
+        tick_notices(mut app, scene, 6000)
+        assert app.settings.notices().len() == 3
+        app.active = true
+        tick_notices(mut app, scene, 5000)
+        assert app.settings.notices().len() == 1 && app.settings.notices()[0].id == "one"
+        assert app.settings.notices()[0].remaining_ms == raktar_view.NOTICE_TIMEOUT_MS
+        assert app.announcements.len() == 1 && app.announcements[0] == "Failed one"
+    }
+}
+
+test "focus and hover pause notice expiry and dismissal retires the card" {
+    provide { raktar_ui_access.Crypto } {
+        let app = fixture()
+        post(mut app, "copy")
+        let scene = test_scene()
+        defer scene.close()
+        paint(mut scene, mut app)
+        let card = notices_root().child("copy")
+        let .Some(rect) = scene.rect_of(card) else {
+            assert false
+            return
+        }
+        app.pointer = .Some((rect.x + 2.0, rect.y + 2.0))
+        tick_notices(mut app, scene, 6000)
+        assert app.settings.notices().len() == 1
+        app.pointer = .None
+        let id = card.child("actions").child("dismiss")
+        input(mut scene, mut app, .Focus { id })
+        tick_notices(mut app, scene, 6000)
+        assert app.settings.notices().len() == 1
+        input(mut scene, mut app, .Activate { id })
+        assert app.settings.notices().is_empty()
+    }
+}

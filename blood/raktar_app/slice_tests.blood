@@ -1,0 +1,65 @@
+namespace raktar_app
+
+// Use the device test backend so an enabled entry is readable without a desktop keyring.
+priv layer SavedPeers: raktar_device.WorkerStorage needs { raktar_ui_access.Crypto } {
+    fn probe(directory: str) fails { raktar_device.DeviceError } {
+        provide { raktar_device.SecureBackend.Memory } { raktar_device.SecureBackend.probe(directory)? }
+    }
+
+    fn protect(directory: str, purpose: raktar_device.ProtectedRecord, plain: [u8])
+        -> std.bytes.Bytes fails { raktar_device.DeviceError } {
+        provide { raktar_device.SecureBackend.Memory } { raktar_device.SecureBackend.protect(directory, purpose, plain)? }
+    }
+
+    fn unprotect(directory: str, purpose: raktar_device.ProtectedRecord, sealed: [u8])
+        -> std.bytes.Bytes fails { raktar_device.DeviceError } {
+        provide { raktar_device.SecureBackend.Memory } { raktar_device.SecureBackend.unprotect(directory, purpose, sealed)? }
+    }
+}
+
+priv fn save_enabled_entry(store: raktar_device.DeviceStore)
+    needs { raktar_ui_access.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { raktar_device.DeviceError } {
+    let entry = raktar_device.EnvironmentEntry {
+        environment_id: "away", display_name: "Saved", enabled: true, pinned: false, order: 0,
+        routes: [.{ route_id: "one", address: "http://127.0.0.1:1", route_class: .Loopback,
+            reported: false, token_entry_id: .None }], last_used_route: .None, token_entries: [],
+    }
+    let _ = store.load_environments()?.put_entry(entry)?
+    let saved = store.load_environments()?
+    assert saved.entries.len() == 1 && saved.entries[0].enabled
+}
+
+test "default desktop startup ignores an enabled saved peer and opens only the loopback catalog" {
+    provide { raktar_shell.ShellHost, raktar_client.ClientHost, SavedPeers, raktar_device.SecureBackend.Worker } {
+        let home = std.test.TempDir.with_prefix("desktop-default-slice")?
+        defer home.close_quiet()
+        let store = raktar_device.DeviceStore { directory: home.path().clone() }
+        save_enabled_entry(store)?
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let command = raktar_shell.server_command(.Development { output: "" })?
+        let config = raktar_shell.ServerConfig { home: home.path().clone(), command }
+        let bridge = start_desktop(store, config, log.writer)?
+        let app = new_desktop("default", wall_ms())
+        let deadline = std.sys.Clock.now() + TEST_TIMEOUT_NS
+        while !app.closing && !app.page.input.local_live && std.sys.Clock.now() < deadline {
+            if (try poll_startup(mut bridge, mut app)).is_err() { break }
+        }
+        let ready = app.page.input.local_live && app.entries_ready
+        let ok = flush_device(move bridge, mut app)
+        assert ready && ok && !app.access_data.secure_storage
+        assert app.page.catalogs.len() == 1 && app.page.catalogs[0].environment.local
+        assert app.access_data.entries.is_empty() && app.access_data.exposure.running == .Some(.Loopback)
+        assert store.load_environments()?.entries.len() == 1
+    }
+}
+
+test "the same slice choice controls remote settings and saved clients" {
+    let first = new_desktop("one", 0)
+    open_settings(mut first, .Access, .None)
+    assert first.settings.slot().is_none()
+    let config = test_policy(.Some(NETWORK_SLICE))
+    let next = new_desktop("two", 0, config.policy is .Slice2)
+    open_settings(mut next, .Access, .None)
+    assert next.settings.slot() == .Some(.Access)
+}

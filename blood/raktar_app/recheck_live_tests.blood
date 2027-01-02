@@ -1,0 +1,75 @@
+namespace raktar_app
+
+priv fn recheck_live(mut host: LiveDesk, store: raktar_device.DeviceStore, env: str)
+    needs { ActionHost } fails { raktar_client.Failure } {
+    let pool = Clients { store: store.clone(), peers: Vec.new(), remotes: true, started: true }
+    let app = fixture()
+    app.seed = "reconnect-reader"
+    app.page.catalogs = []
+    let desk = LiveDesk { pool: move pool, app }
+    defer release_live(move desk)
+    open_live_entry(mut desk, env)
+    assert desk.app.page.catalogs[0].threads.len() == 2
+    assert desk.app.unsent.len() == 2 && desk.app.editor.book.texts.len() == 2
+    assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+    let socket = action_socket(mut desk)
+    let .Some(before) = desk.pool.peers[0].link.previous.clone() else { fail .InvalidReply }
+    dispatch(mut desk.app, .Environment { environment_id: env.clone(), action: .Switch(false) })
+    assert wait_live(mut desk, |a| a.pending.is_empty() && a.page.catalogs[0].environment.connection == .Off)
+    assert action_socket(mut desk) == 0
+    // Request a fresh list on the next connection instead of replaying individual removals.
+    cycle_action(mut desk, .Some(.Catalog))?
+    fill_retired(mut host, env)
+    assert store.load_drafts(env).unsent.len() == 4
+    dispatch(mut desk.app, .Environment { environment_id: env.clone(), action: .Switch(true) })
+    assert wait_live(mut desk, |a| a.page.catalogs[0].live && a.page.catalogs[0].threads.len() == 25)
+    assert action_socket(mut desk) != socket
+    assert desk.pool.peers[0].link.previous is .Some(mark) && mark.catalog.generation > before.catalog.generation
+    assert !desk.app.page.catalogs[0].threads.any({ row => !row.record.thread_id.starts_with("recent-") })
+    assert wait_live(mut desk, |a| a.unsent.is_empty() && a.editor.book.texts.len() == 1 &&
+        a.pending.is_empty() && a.edits.is_empty())
+    assert selected_thread(desk.app).is_none() && desk.app.thread.is_none()
+    let saved = store.load_drafts(env)
+    assert saved.send_text("gone", "pending").is_none() && saved.composer_text("gone").is_none()
+    assert saved.send_text("earlier", "message-earlier").is_none()
+    assert saved.unsent.len() == 1 && saved.composer_text("earlier") == .Some("Keep")
+}
+
+@timeout(secs: 160)
+test "a loopback reconnect on Home clears deleted text and the accepted send but keeps the later edit across restart" {
+    provide { ActionFixture } {
+        let home = std.test.TempDir.with_prefix("recheck-host")?
+        defer home.close_quiet()
+        let project = std.test.TempDir.with_prefix("recheck-project")?
+        defer project.close_quiet()
+        let guest = std.test.TempDir.with_prefix("recheck-guest")?
+        defer guest.close_quiet()
+        let peer = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") ?? fail std.NotFound {}
+        let log = raktar_shell.start_log(home.path(), APP_VERSION)?
+        defer finish_test_log(move log)
+        let server = action_server(home.path())?
+        defer server.dispose()?
+        let session = launch_action(mut server, mut log.writer)?
+        let host = connect_live(home.path(), session, "recheck-owner")
+        defer release_live(move host)
+        flow_project(mut host, project.path(), peer, "basic")
+        let env = host.app.access_data.local.environment_id.clone()
+        create_idle(mut host, "gone")
+        create_live(mut host, "earlier")
+        assert wait_live(mut host, |a| a.page.catalogs[0].threads.any({ row =>
+            row.record.thread_id == "earlier" && row.record.status == .Completed
+        }))
+        let store = raktar_device.DeviceStore { directory: guest.path().clone() }
+        enroll_live(mut host, store, session.port, "reconnect-reader")?
+        save_offline_records(store, env)?
+        store.save_unsent(.{ environment_id: env.clone(), thread_id: "earlier",
+            message_id: .Some("message-earlier"), text: "Review earlier" })?
+        recheck_live(mut host, store, env)?
+        let next = reopen_lookup(store, env, "after-reconnect")
+        defer release_live(move next)
+        assert next.app.unsent.is_empty() && next.app.editor.book.texts.len() == 1
+        assert next.app.editor.book.texts[0].text == "Keep" && next.app.settings.notices().is_empty()
+        assert store.load_drafts(env).unsent.len() == 1
+        assert server.shutdown(mut log.writer)? is .Stopped
+    }
+}

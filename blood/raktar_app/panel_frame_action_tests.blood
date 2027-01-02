@@ -1,0 +1,69 @@
+namespace raktar_app
+
+priv fn frame_files(mut scene: ui.Scene<Message>, mut app: Desktop, sidebar: bool)
+    needs { raktar_ui_access.Crypto } fails { std.json.Bad } {
+    app.page.catalogs[0].environment.scopes = .Some(["state-read", "state-operate", "files-read"])
+    open_thread(mut app)?
+    paint(mut scene, mut app)
+    if !sidebar { key(mut scene, mut app, "Primary+B") }
+    assert app.side.frame.inline_open == sidebar
+    for path in ["one.txt", "two.txt"] {
+        dispatch(mut app, .OpenPreview { key: thread_key(), target: .{ path: path.clone(), line: .Some(1) } })
+        let job = requested_file(mut app, "local", path)
+        panel_reply(mut app, job, "File contents")
+        paint(mut scene, mut app)
+    }
+}
+
+priv fn check_frame(scene: ui.Scene<Message>, app: Desktop, left: f32, width: f32, overlay: bool) {
+    let window = scene.vp().w
+    let work = scene.rect_of(work_root()) ?? ui.Rect.zero()
+    let chat = scene.rect_of(chat_root()) ?? ui.Rect.zero()
+    let panel = scene.rect_of(panel_root().child("dock").child("panel")) ?? ui.Rect.zero()
+    assert scene.control(panel_tab(0)).is_some() && scene.control(panel_tab(1)).is_some()
+    assert work.x == left && work.w == window - left
+    assert chat.x == left && chat.y == work.y && chat.h == work.h
+    assert panel.y == work.y && panel.h == work.h
+    assert app.panel_overlay == overlay && scene.rect_of(panel_root().child("outside")).is_some() == overlay
+    if overlay { assert chat.w == work.w }
+    else { assert chat.w == work.w - width && chat.w >= 360.0 && chat.x + chat.w == panel.x }
+    assert panel.w == width && panel.x + panel.w == window
+    assert app.panel_width == width.to_u64()
+}
+
+priv fn resize_files(window: f32, shown: f32, hidden: f32, overlay: bool)
+    needs { raktar_ui_access.Crypto } fails { std.json.Bad } {
+    for sidebar in [false, true] {
+        let app = fixture()
+        let scene = test_scene(1600.0, 900.0)
+        defer scene.close()
+        frame_files(mut scene, mut app, sidebar)?
+        input(mut scene, mut app, .Resize { width: window, height: 900.0 })
+        let left = if sidebar && window >= 768.0 { 256.0 } else { 0.0 }
+        check_frame(scene, app, left, if sidebar { shown } else { hidden }, overlay)
+        if overlay {
+            input(mut scene, mut app, .Key { key: .Escape })
+            assert app.panel_width == 0 && !app.panel_overlay
+            key(mut scene, mut app, "Primary+Alt+B")
+            check_frame(scene, app, left, shown, true)
+        }
+        input(mut scene, mut app, .Resize { width: 1600.0, height: 900.0 })
+        check_frame(scene, app, if sidebar { 256.0 } else { 0.0 }, 540.0, false)
+    }
+}
+
+test "the 1600 pixel window keeps a 540 pixel work panel beside chat with either sidebar state" {
+    provide { raktar_ui_access.Crypto } { resize_files(1600.0, 540.0, 540.0, false)? }
+}
+
+test "the 1000 pixel window leaves 360 pixels for chat between the open sidebar and work panel" {
+    provide { raktar_ui_access.Crypto } { resize_files(1000.0, 384.0, 540.0, false)? }
+}
+
+test "the 950 pixel window overlays a 399 pixel work panel without shrinking chat" {
+    provide { raktar_ui_access.Crypto } { resize_files(950.0, 399.0, 399.0, true)? }
+}
+
+test "the 759 pixel window preserves both work panel tabs and the wide sidebar preference" {
+    provide { raktar_ui_access.Crypto } { resize_files(759.0, 384.0, 384.0, true)? }
+}

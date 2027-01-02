@@ -1,0 +1,303 @@
+namespace raktar_app
+
+priv fn same_cursor(mut desk: TestDesk, rows: raktar_client.Catalog)
+    needs { FixtureHost } fails { raktar_client.Failure } {
+    let prior = desk.peer.client.streams.status(.Catalog)
+    assert prior.cursor.is_some() && rows.cursor.sequence == 8
+    submit_active_row(mut desk, rows, true)?
+    let current = desk.peer.client.streams.status(.Catalog)
+    assert current.cursor == prior.cursor && current.generation > prior.generation
+}
+
+priv fn check_replaced_work(desk: TestDesk, running: bool, expected: Option<i64>) {
+    let catalog = desk.app.page.catalogs[0]
+    assert catalog.threads.any({ row => row.record.thread_id == "t" &&
+        (if running { row.run_started } else { row.work_started }) == expected
+    })
+    assert !queue_clock(catalog)
+    if !running {
+        let server = desk.app.servers[0]
+        assert server.run_count == .Checking
+        assert raktar_view.provider_controls(server.catalog, "local", false).affected_runs == 0
+    }
+}
+
+priv fn replace_closed_work(store: raktar_device.DeviceStore, running: bool, event: WorkBreak, combined: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = quiet_desk(store, running, false, running)?
+    leave_work(mut desk, running)?
+    check_closed_clock(desk, running)
+    let rows = quiet_rows(8, false, running)?
+    if event is .Start | .Clear {
+        let before = rows.clone()
+        report_matrix_start(mut before.threads[0], running, 1_000)
+        same_cursor(mut desk, before)?
+        if !combined {
+            turn(mut desk)
+            check_closed_clock(desk, running)
+        }
+    }
+    if event == .Stop {
+        let stopped = rows.clone()
+        stopped.threads[0].thread.status = .Interrupted
+        same_cursor(mut desk, stopped)?
+        if !combined {
+            turn(mut desk)
+            assert !queue_clock(desk.app.page.catalogs[0])
+        }
+    } else if event != .Clear || combined { break_work(mut rows.threads[0], event, running) }
+    rows.threads.swap(0, 1)
+    same_cursor(mut desk, rows)?
+    turn(mut desk)
+    let expected: Option<i64> = if event == .Start { .Some(61_000) } else { .None }
+    check_replaced_work(desk, running, expected)
+    rows.threads[1].thread.last_visit_at = .Some(61_500)
+    same_cursor(mut desk, rows)?
+    turn(mut desk)
+    check_replaced_work(desk, running, expected)
+    no_request(mut desk)?
+}
+
+test "a full list at the previous cursor clears an explicit start after the last reader closes" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for running in [false, true] {
+            for combined in [false, true] {
+                let home = std.test.TempDir.with_prefix("same-clear")?
+                defer home.close_quiet()
+                replace_closed_work(.{ directory: home.path().clone() }, running, .Clear, combined)?
+            }
+        }
+    }
+}
+
+test "a stop between two full lists at the same cursor cannot give its clock to another active run" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for running in [true, false] {
+            for combined in [true, false] {
+                let home = std.test.TempDir.with_prefix("same-stop")?
+                defer home.close_quiet()
+                replace_closed_work(.{ directory: home.path().clone() }, running, .Stop, combined)?
+            }
+        }
+    }
+}
+
+@timeout(secs: 90)
+test "a different active row at the same cursor never inherits the previous work time" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for event in [WorkBreak.Provider, WorkBreak.Replacement, WorkBreak.Activity, WorkBreak.Message, WorkBreak.Finish] {
+            for running in [true, false] {
+                let home = std.test.TempDir.with_prefix("same-work")?
+                defer home.close_quiet()
+                replace_closed_work(.{ directory: home.path().clone() }, running, event, false)?
+            }
+        }
+    }
+}
+
+test "a same cursor status change cannot turn running time into queued time or the reverse" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for running in [false, true] {
+            let home = std.test.TempDir.with_prefix("same-status")?
+            defer home.close_quiet()
+            let desk = quiet_desk(.{ directory: home.path().clone() }, running, false, running)?
+            leave_work(mut desk, running)?
+            same_cursor(mut desk, quiet_rows(8, false, !running)?)?
+            turn(mut desk)
+            check_replaced_work(desk, !running, .None)
+        }
+    }
+}
+
+test "a new start replaces the old clock even when neither snapshot advances the cursor" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for running in [true, false] {
+            for combined in [true, false] {
+                let home = std.test.TempDir.with_prefix("same-new")?
+                defer home.close_quiet()
+                replace_closed_work(.{ directory: home.path().clone() }, running, .Start, combined)?
+            }
+        }
+    }
+}
+
+test "the same cursor can reorder rows or change metadata without changing the work" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for running in [false, true] {
+            let home = std.test.TempDir.with_prefix("same-quiet")?
+            defer home.close_quiet()
+            let desk = quiet_desk(.{ directory: home.path().clone() }, running, false, running)?
+            leave_work(mut desk, running)?
+            replace_other(mut desk, 8, false, running)?
+            check_closed_clock(desk, running)
+            let rows = quiet_rows(8, false, running)?
+            edit_active_row(mut rows.threads[0], .Together)
+            same_cursor(mut desk, rows)?
+            turn(mut desk)
+            check_closed_clock(desk, running)
+            stopped_between_turns(mut desk, running)?
+        }
+    }
+}
+
+priv fn replace_open_start(store: raktar_device.DeviceStore, selected: bool, clear: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let desk = quiet_desk(store, selected, true)?
+    let now = desk_time(desk)
+    desk.peer.replace_page(work_page_at(8)?, now)?
+    turn(mut desk)
+    check_active_reader(desk)
+    let rows = quiet_rows(8, false)?
+    if !clear { report_matrix_start(mut rows.threads[0], false, 61_000) }
+    same_cursor(mut desk, rows)?
+    turn(mut desk)
+    let expected: Option<i64> = if clear { .None } else { .Some(61_000) }
+    check_replaced_work(desk, false, expected)
+    check_waiting_reader(mut desk)
+    desk.peer.replace_page(work_page_at(8)?, now)?
+    turn(mut desk)
+    check_replaced_work(desk, false, expected)
+    check_waiting_reader(mut desk)
+    let fresh = visit_page(8, 61_000)?
+    fresh.projection.runs[1].requested_at = 61_500
+    desk.peer.replace_page(fresh, now)?
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].threads[0].work_started == .Some(61_000)
+    warned_edit(mut desk)
+}
+
+test "a live page at the same cursor must agree with the replacement start before a provider edit" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for selected in [true, false] {
+            for clear in [false, true] {
+                let home = std.test.TempDir.with_prefix("same-reader")?
+                defer home.close_quiet()
+                replace_open_start(.{ directory: home.path().clone() }, selected, clear)?
+            }
+        }
+    }
+}
+
+priv fn replace_between_pages(mut desk: TestDesk, extra: bool)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let now = desk_time(desk)
+    let old = work_page_at(8)?
+    desk.peer.replace_page(old, now)?
+    turn(mut desk)
+    check_active_reader(desk)
+    let reader = desk.peer.client.streams.status(.Thread("t"))
+    let rows = quiet_rows(8, false)?
+    assert rows.threads[0].thread.updated_at == old.projection.thread.updated_at
+    let stopped = rows.clone()
+    stopped.threads[0].thread.status = .Interrupted
+    same_cursor(mut desk, stopped)?
+    if extra {
+        for event in [WorkBreak.Status, WorkBreak.Activity, WorkBreak.Message, WorkBreak.Finish] {
+            let changed = rows.clone()
+            break_work(mut changed.threads[0], event, false)
+            changed.threads.swap(0, 1)
+            same_cursor(mut desk, changed)?
+        }
+    }
+    same_cursor(mut desk, rows)?
+    // The old page arrives last. Only its arrival generation changes.
+    desk.peer.replace_page(old, now)?
+    let after = desk.peer.client.streams.status(.Thread("t"))
+    assert after.phase == .Live && after.id == reader.id && after.cursor == reader.cursor
+    assert after.generation > desk.peer.client.streams.status(.Catalog).generation
+    turn(mut desk)
+}
+
+priv fn fresh_after_requeue(mut desk: TestDesk)
+    needs { FixtureHost } fails { raktar_client.Failure, std.json.Bad } {
+    let now = desk_time(desk)
+    let fresh = visit_page(8, 61_000)?
+    fresh.projection.runs[1].requested_at = 61_500
+    desk.peer.replace_page(fresh, now)?
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].threads[0].work_started == .Some(61_000)
+    assert desk.app.servers[0].run_count == .Ready
+    let rows = desk.peer.client.streams.catalog.clone() ?? fail raktar_client.Failure.NotConnected
+    rows.threads[0].thread.last_visit_at = .Some(60_000)
+    same_cursor(mut desk, rows)?
+    turn(mut desk)
+    assert desk.app.page.catalogs[0].threads[0].work_started == .Some(61_000)
+    assert desk.app.servers[0].run_count == .Ready
+    warned_edit(mut desk)
+}
+
+test "a delayed selected page cannot restart the clock after a stop and requeue at the same cursor" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for reported in [true, false] {
+            let home = std.test.TempDir.with_prefix("requeue-selected")?
+            defer home.close_quiet()
+            let desk = quiet_desk(.{ directory: home.path().clone() }, true, reported)?
+            replace_between_pages(mut desk, false)?
+            check_replaced_work(desk, false, .None)
+            check_waiting_reader(mut desk)
+            fresh_after_requeue(mut desk)?
+        }
+    }
+}
+
+test "a delayed provider page cannot enable edits after a stop and requeue at the same cursor" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for reported in [true, false] {
+            let home = std.test.TempDir.with_prefix("requeue-provider")?
+            defer home.close_quiet()
+            let desk = quiet_desk(.{ directory: home.path().clone() }, false, reported)?
+            replace_between_pages(mut desk, false)?
+            check_waiting_reader(mut desk)
+            check_replaced_work(desk, false, .None)
+            fresh_after_requeue(mut desk)?
+        }
+    }
+}
+
+test "successive work changes at one cursor keep the old page out of both readers" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        for selected in [true, false] {
+            let home = std.test.TempDir.with_prefix("requeue-changes")?
+            defer home.close_quiet()
+            let desk = quiet_desk(.{ directory: home.path().clone() }, selected, true)?
+            replace_between_pages(mut desk, true)?
+            check_replaced_work(desk, false, .None)
+            check_waiting_reader(mut desk)
+            let current = quiet_rows(8, false)?
+            report_matrix_start(mut current.threads[0], false, 61_000)
+            same_cursor(mut desk, current)?
+            turn(mut desk)
+            check_replaced_work(desk, false, .Some(61_000))
+            check_waiting_reader(mut desk)
+            fresh_after_requeue(mut desk)?
+        }
+    }
+}
+
+test "a running row rejects the delayed start after two replacements at the same cursor" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("restart-running")?
+        defer home.close_quiet()
+        let desk = quiet_desk(.{ directory: home.path().clone() }, true, false, true)?
+        let now = desk_time(desk)
+        let rows = quiet_rows(8, false, true)?
+        let prior = rows.clone()
+        report_matrix_start(mut prior.threads[0], true, 1_000)
+        same_cursor(mut desk, prior)?
+        let old = visit_page(8, 1_000, true)?
+        assert old.projection.thread.updated_at == rows.threads[0].thread.updated_at
+        desk.peer.replace_page(old, now)?
+        turn(mut desk)
+        check_active_reader(desk)
+        let stopped = rows.clone()
+        stopped.threads[0].thread.status = .Interrupted
+        same_cursor(mut desk, stopped)?
+        same_cursor(mut desk, rows)?
+        desk.peer.replace_page(old, now)?
+        turn(mut desk)
+        check_replaced_work(desk, true, .None)
+        desk.peer.replace_page(visit_page(8, 61_500, true)?, now)?
+        turn(mut desk)
+        check_replaced_work(desk, true, .Some(61_500))
+    }
+}

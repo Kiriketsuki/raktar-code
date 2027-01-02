@@ -6,6 +6,10 @@ pub struct TabLinks {
     pub after: ui.Id = ui.Id.none(),
 }
 
+pub fn work_panel_toggle_id(root: ui.Id) -> ui.Id {
+    root.child("frame").child("conversation").child("header").child("toggle")
+}
+
 // Blood 0.0.23 binds keys to the closed stack. Its first child owns focus for switches and icons.
 priv fn bind_action<Msg>(mut v: ui.View<Msg>, first: u64) {
     let end = v.decl.keys.len()

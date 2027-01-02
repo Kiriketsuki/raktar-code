@@ -34,7 +34,7 @@ priv fn toggle_hint(files: WorkPanel) -> str {
 }
 
 priv fn hint_title(files: WorkPanel, root: ui.Id, id: ui.Id) -> str {
-    if id == toggle_id(root) { return toggle_hint(files) }
+    if id == raktar_ui_base.work_panel_toggle_id(root) { return toggle_hint(files) }
     if !visible(files) { return "" }
     let strip = dock_id(root).child("tabs")
     if id == strip.child("previous").child("action") { return "Previous tab" }

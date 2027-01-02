@@ -96,3 +96,40 @@ test "an orderly stop forwards the final snapshot and reply before the writer cl
         check_released(files)?
     }
 }
+
+priv layer StalledWrite: Server needs { Server, std.sys.Clock } {
+    let stopping: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn stop(cause: StopCause, limits: raktar_host.Shutdown) fails { Failure } {
+        Server.stop(cause, limits)?
+        stopping.store(true, .Release)
+    }
+
+    fn request() -> Option<StoreRequest> {
+        if stopping.load(.Acquire) { return .None }
+        Server.request()
+    }
+
+    fn finishing_writes() -> bool { stopping.load(.Acquire) }
+
+    fn drain(limits: raktar_host.Shutdown) fails { Failure } {
+        assert limits.force.is_expired() && !limits.end.is_expired()
+        Server.drain(limits)?
+    }
+    ..
+}
+
+@timeout(secs: 30)
+test "the force deadline stops waiting for the last reply and reports the failed stop" {
+    provide { BootTests } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let files = state_home(dir.path())?
+        let frame = local_frame(files.home, "127.0.0.1", 30001)?
+        provide { Scripted(frame, .Stop, files.clone()), StalledWrite } {
+            assert (try run(options_for(files.home), KnownActions {})) is .Err(.Shutdown)
+            assert Evidence.trace().events.contains("drain")
+        }
+        check_released(files)?
+    }
+}

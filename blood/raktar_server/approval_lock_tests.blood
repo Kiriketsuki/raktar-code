@@ -1,0 +1,79 @@
+namespace raktar_server
+
+priv const CHECK_EXIT_NS: u64 = 1_000_000_000
+priv const PARENT_WAIT_NS: u64 = 6_000_000_000
+priv const EXIT_MARGIN_NS: u64 = 100_000_000
+
+// Linux reports a child under the thread that started it. Connection threads can exit during the scan.
+priv fn server_children(pid: u64) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let tasks = "/proc/$pid/task"
+    let children: Vec<u64> = []
+    for task in std.sys.Fs.list(tasks)? {
+        let path = "$tasks/${task.name}/children"
+        let text = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue,
+            error => fail error,
+        }
+        for name in std.text.split(text.trim(), " ") {
+            if !name.is_empty() { children.push(std.num.parse_u64(name)?) }
+        }
+    }
+    children
+}
+
+priv fn wait_for_exit(pid: u64, end: raktar_host.Deadline) -> bool
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    while !end.is_expired() {
+        if !raktar_host.owner_alive(pid)? { return true }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+    !raktar_host.owner_alive(pid)?
+}
+
+priv fn saw_store_failure(mut child: raktar_host.Child) -> bool
+    needs { raktar_host.ProcessHost, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let _ = child.drain_stderr()?
+    for line in child.take_stderr() {
+        if line.bytes.to_str()?.contains("could not finish its last store request") { return true }
+    }
+    false
+}
+
+@target(os: "linux")
+@timeout(secs: 120)
+test "03 E6 and 05 B214 B215 a blocked writer reports failure after stopping the check and agent" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let c = approval_case(dir.path())?
+        let child = launch_server(c.home, c.port)?
+        defer child.dispose()?
+        let (token, before) = open_pair(c)?
+        let active = server_children(child.pid())?
+        assert active.len() == 1 && raktar_host.owner_alive(active[0])?
+        start_slow_check(c, token)?
+        let probes = [pid for pid in server_children(child.pid())? if pid != active[0]]
+        assert probes.len() == 1 && raktar_host.owner_alive(probes[0])?
+        let files = raktar_runtime.state_home(c.home)?
+        let fd = std.sys.Fs.open(files.shm, .ReadWriteNoFollow)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.lock(fd, .RangeExclusive { start: WAL_WRITE_SLOT, len: 1 })?
+        let start = raktar_host.now_ns()
+        let limits = raktar_host.Shutdown.at(start)
+        send_line(mut child, r#"{"kind":"stop_request"}"#)?
+        let checked = wait_for_exit(probes[0], raktar_host.Deadline.from_start(start, CHECK_EXIT_NS))?
+        let stopped = wait_for_exit(active[0], .{ end_ns: limits.end.end_ns - EXIT_MARGIN_NS })?
+        let status = child.wait_until(raktar_host.Deadline.from_start(start, PARENT_WAIT_NS))?
+        let reported = saw_store_failure(mut child)?
+        std.sys.Fs.lock(fd, .RangeUnlock { start: WAL_WRITE_SLOT, len: 1 })?
+        assert checked && stopped
+        assert status is .Code(1) && reported
+        let next = test_port()?
+        let restarted = launch_server(c.home, next, false)?
+        defer restarted.dispose()?
+        let after = approval_snapshot(next, token)?
+        check_approval_rows(before.projection, after.projection, .Expired)
+        check_recovered_work(before.projection, after.projection)
+        stop_child(mut restarted, c.home)?
+    }
+}

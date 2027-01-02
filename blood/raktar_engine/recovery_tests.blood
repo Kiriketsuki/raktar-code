@@ -9,6 +9,31 @@ priv fn approval() -> Observation {
     .RequestRaised("run-3", request, body)
 }
 
+test "shutdown reads only committed choices for the matching live callback" {
+    provide { TestHost } {
+        for answer in [raktar_messages.ApprovalDecision.Approve, .Decline] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let log = Trace {}
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            running(mut writer, mut log)?
+            let .RequestRaised(_, request, _) = approval() else { fail EngineError.InvalidRecord }
+            assert !writer.has_pending_approvals() && writer.saved_answer(request)?.is_none()
+            let _ = writer.observe(approval(), facts(6), mut log)?
+            assert writer.has_pending_approvals() && writer.saved_answer(request)?.is_none()
+            let cmd = command("choice", .AnswerRequest { thread_id: "t", request_id: "q", decision: answer })
+            let _ = writer.command(cmd, facts(7), mut log)?
+            assert !writer.has_pending_approvals()
+            assert writer.saved_answer(request)? == .Some(answer)
+            request.thread_id = "other"
+            assert (try writer.saved_answer(request)) is .Err(.InvalidRecord)
+            assert writer.claim("t", "worker", facts(8))? is .Some(job) && job.request is .AnswerRequest(chosen) &&
+                chosen.decision == answer
+        }
+    }
+}
+
 test "the shutdown commit saves approvals and their rows once before recovery" {
     provide { TestHost } {
         let dir = std.test.TempDir.new()?

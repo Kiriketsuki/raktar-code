@@ -1,0 +1,151 @@
+namespace raktar_ui_welcome
+
+priv const FOLDER_WIDTH: f32 = 400.0
+priv const FOLDER_HEIGHT: f32 = 360.0
+priv const ENTERED_PATH: str = "/work/keep"
+priv const POINT_UNITS: f32 = 16.0
+priv const OPAQUE: u8 = 255
+
+priv fn folder_rect(data: simd<f32, 4>) -> ui.Rect {
+    let v = std.simd.f32x4.to_array(data)
+    ui.Rect.new(v[0], v[1], v[2], v[3])
+}
+
+priv fn folder_clip(frame: ui.engine.FrameBuffers, run: ui.engine.TextRun) -> ui.Rect {
+    if (run.align & ui.engine.RUN_CLIP_INDEX) == 0 { return folder_rect(run.clip) }
+    let slot = std.simd.f32x4.to_array(run.clip)[0].to_bits()
+    if slot == ui.engine.NO_CLIP { return ui.Rect.zero() }
+    assert slot.to_u64() < frame.clips.len()
+    folder_rect(frame.clips[slot.to_u64()].rect)
+}
+
+priv fn folder_text_run(scene: ui.Scene<LandingEvent>, frame: ui.engine.FrameBuffers,
+    i: u64, ink: u32) -> ui.Rect {
+    let decl = scene.slab.v.decl
+    let box = on_screen(scene, decl.id[i], FOLDER_WIDTH, FOLDER_HEIGHT)
+    for run in frame.runs {
+        if run.byte_off != decl.text_at[i] || run.byte_len != decl.text_len[i] { continue }
+        let shift = std.simd.f32x2.to_array(run.shift)
+        let at = folder_rect(run.rect).offset(shift[0], shift[1])
+        assert ui.engine.clip_to(box, at) == at && ui.engine.clip_to(folder_clip(frame, run), at) == at
+        assert scene.slab.laid.line[i] > 0.0 && scene.slab.laid.line[i] <= at.w
+        assert at.h >= ui.OutlineText {}.line * decl.font[i].effective_scale()
+        assert run.size_milli.to_f32() / POINT_UNITS >= raktar_ui_base.font(.Caption).effective_pt()
+        let rgb = (run.rgba[0].to_u32() << 16) | (run.rgba[1].to_u32() << 8) | run.rgba[2].to_u32()
+        assert run.rgba[3] == OPAQUE && rgb == ink
+        return at
+    }
+    assert false
+    ui.Rect.zero()
+}
+
+// The selectable notice field is transparent. Read the painted lines in order, apart from the form hint.
+priv fn folder_text(scene: ui.Scene<LandingEvent>, frame: ui.engine.FrameBuffers,
+    parent: ui.Id, area: ui.Rect, ink: u32) -> str {
+    let decl = scene.slab.v.decl
+    let first = decl.find(parent).unwrap_or(ui.NO_NODE).to_u64()
+    assert first < decl.len()
+    let text = ""
+    let bottom = area.y
+    for i in first..decl.end[first].to_u64() {
+        if decl.text_len[i] == 0 { continue }
+        let at = folder_text_run(scene, frame, i, ink)
+        assert at.y >= bottom && ui.engine.clip_to(area, at) == at
+        bottom = at.bottom()
+        let start = decl.text_at[i].to_u64()
+        let end = start + decl.text_len[i].to_u64()
+        if !text.is_empty() { text.push(" ") }
+        text.push(std.text.from_utf8_lossy(decl.bytes.view_of()[start..end]))
+    }
+    text
+}
+
+priv fn check_folder_scene(scene: ui.Scene<LandingEvent>, app: Fixture, reason: str) {
+    let card = refusal_card()
+    let message = card.child("message")
+    let notice = on_screen(scene, card, FOLDER_WIDTH, FOLDER_HEIGHT)
+    let body = on_screen(scene, message, FOLDER_WIDTH, FOLDER_HEIGHT)
+    let form = on_screen(scene, panel(), FOLDER_WIDTH, FOLDER_HEIGHT)
+    let path = on_screen(scene, path_field(), FOLDER_WIDTH, FOLDER_HEIGHT)
+    assert ui.engine.clip_to(notice, body) == body && notice.bottom() <= form.y
+    assert ui.engine.clip_to(form, path) == path && scene.control(path_field()) is .Some(_)
+    assert scene.slab.shown.find(card) is .Some(node) &&
+        scene.slab.shown.style[node].border == .Some(raktar_ui_base.color(app.palette.danger))
+    let frame = ui.engine.FrameBuffers.empty()
+    frame.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, app.palette.theme(), mut frame)
+    let lines = message.child("editor").child("lines")
+    let expected = "No project was added. $reason"
+    assert folder_text(scene, frame, lines, body, app.palette.text) == expected
+    assert scene.a11y.speak(raktar_ui_base.area_field(message)).contains(expected)
+    assert folder_text(scene, frame, path_field(), path, app.palette.text) == ENTERED_PATH
+}
+
+priv fn start_browse(mut scene: ui.Scene<LandingEvent>, mut app: Fixture) -> u64 {
+    let count = app.sent.len()
+    let previous = app.page.project.ticket
+    click(mut scene, mut app, browse())
+    assert app.sent.len() == count + 1 && app.page.project.step.dialog_open
+    assert app.sent[count] == .FolderDialog { environment_id: "local", start: .None }
+    assert app.page.project.ticket != previous
+    app.page.project.ticket
+}
+
+priv fn refused_choice(mut scene: ui.Scene<LandingEvent>, mut app: Fixture,
+    ticket: u64, chosen: str, reason: str) {
+    let before = app.page.catalogs.clone()
+    let requests = app.sent.len()
+    assert app.page.project.step.dialog_open && app.page.project.step.path == ENTERED_PATH
+    reply(mut scene, mut app, .Folder { ticket, result: .Chosen(chosen.clone()) })
+    assert app.page.project_active(root()) && app.page.project.step.open && !busy(app.page.project)
+    assert app.page.project.step.path == ENTERED_PATH && app.page.project.step.selected == .Some("local")
+    assert app.sent.len() == requests && app.page.next_intent() is .None
+    assert app.page.catalogs == before
+    check_folder_scene(scene, app, reason)
+}
+
+test "07 A4 A20 B46 E2 E4 Browse explains a Windows path and then a final space on the same form" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, FOLDER_WIDTH, FOLDER_HEIGHT)
+    defer scene.close()
+    let app = fixture(true)
+    assert !app.page.catalogs[0].environment.windows
+    open_form(mut scene, mut app)
+    replace_path(mut scene, mut app, ENTERED_PATH)
+    let first = start_browse(mut scene, mut app)
+    refused_choice(mut scene, mut app, first, "C:\\dock", "Choose a folder for this platform.")
+    let second = start_browse(mut scene, mut app)
+    refused_choice(mut scene, mut app, second, "/work/dock ", "The folder name ends in a space.")
+    assert app.sent.len() == 2 && app.page.catalogs[0].projects.is_empty()
+}
+
+test "07 A20 B46 E16 Browse explains a lost connection with the local project list still present" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, FOLDER_WIDTH, FOLDER_HEIGHT)
+    defer scene.close()
+    let app = fixture(true)
+    append_project(mut app.page.catalogs[0].projects,
+        r#"{"project_id":"a","title":"A","workspace_root":"/a","created_at":1,"updated_at":1,"deleted_at":null}"#)?
+    open_picker_project(mut scene, mut app)
+    replace_path(mut scene, mut app, ENTERED_PATH)
+    let ticket = start_browse(mut scene, mut app)
+    // Browse needs a connection to open. The answer can arrive after that connection goes away.
+    app.page.catalogs[0].environment.connection = .Reconnecting
+    app.page.catalogs[0].live = false
+    app.page.input.local_live = false
+    app.page.refresh_home(0)
+    redraw(mut scene, mut app)
+    assert app.page.catalogs[0].first_catalog && app.page.catalogs[0].projects.len() == 1
+    refused_choice(mut scene, mut app, ticket, "/work/dock", "Reconnect the environment.")
+    assert app.sent.len() == 1 && app.page.catalogs[0].projects[0].workspace_root == "/a"
+}
+
+test "07 A20 B46 Browse explains why a session without state-operate cannot add a new folder" {
+    let scene = ui.Scene.open<LandingEvent>(CAPACITY, FOLDER_WIDTH, FOLDER_HEIGHT)
+    defer scene.close()
+    let app = fixture(true)
+    app.page.catalogs[0].environment.scopes = .Some(["state-read"])
+    open_form(mut scene, mut app)
+    replace_path(mut scene, mut app, ENTERED_PATH)
+    let ticket = start_browse(mut scene, mut app)
+    refused_choice(mut scene, mut app, ticket, "/work/dock", "This connection cannot add projects.")
+    assert app.sent.len() == 1 && app.page.catalogs[0].projects.is_empty()
+}

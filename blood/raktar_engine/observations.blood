@@ -4,6 +4,7 @@ pub enum Observation {
     WorkspaceReady(str),
     TurnStarted(str, raktar_messages.TurnState),
     TurnEnded(str, raktar_messages.TurnState),
+    TurnDisconnected(str, raktar_messages.TurnState),
     StartFailed(str, str, str),
     WorkerFailed(str, str),
     ConversationReplaced(str, str, str),
@@ -19,6 +20,7 @@ priv fn decide_observation(state: raktar_core.CoreState, item: Observation, inpu
         .WorkspaceReady(id) => raktar_core.workspace_ready(state, id, input)?,
         .TurnStarted(id, turn) => raktar_core.turn_started(state, id, turn, input)?,
         .TurnEnded(id, turn) => raktar_core.turn_ended(state, id, turn, input)?,
+        .TurnDisconnected(id, turn) => raktar_core.turn_ended(state, id, turn, input, .ConnectionFailed)?,
         .StartFailed(id, attempt, reason) => raktar_core.turn_start_failed(state, id, attempt, reason, input)?,
         .WorkerFailed(id, attempt) => raktar_core.worker_connection_failed(state, id, attempt, input)?,
         .ConversationReplaced(id, attempt, conversation) =>
@@ -42,7 +44,7 @@ priv fn observed_target(engine: Engine, item: Observation) -> (str, str) fails {
         .TurnStarted(id, _) => (id.clone(), "turn_started"),
         .TurnEnded(id, _) => (id.clone(), "turn_ended"),
         .StartFailed(id, _, _) => (id.clone(), "turn_start_failed"),
-        .WorkerFailed(id, _) => (id.clone(), "worker_connection_failed"),
+        .WorkerFailed(id, _) | .TurnDisconnected(id, _) => (id.clone(), "worker_connection_failed"),
         .ConversationReplaced(id, _, _) => (id.clone(), "conversation_replaced"),
         .Activity(row) => return (row.thread_id.clone(), "record_activity"),
         .Append(delta) => return (row_thread(engine, "activity_item", delta.item_id)?, "append_activity"),
@@ -67,7 +69,8 @@ pub fn Engine.observe<O: ?Discard + Observer>(
     // A provider can report a turn before the worker reports its start result.
     match item {
         .StartFailed(_, attempt, _) | .WorkerFailed(_, attempt) => decision.cancellations.push(.StartAttempt(attempt.clone())),
-        .TurnStarted(_, turn) | .TurnEnded(_, turn) => decision.cancellations.push(.StartAttempt(turn.attempt_id.clone())),
+        .TurnStarted(_, turn) | .TurnEnded(_, turn) | .TurnDisconnected(_, turn) =>
+            decision.cancellations.push(.StartAttempt(turn.attempt_id.clone())),
         _ => (),
     }
     let batch = prepare_batch(engine, cmd, decision)?

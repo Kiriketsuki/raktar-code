@@ -258,7 +258,7 @@ jobs:
           run_exact 16 raktar_interfaces
           run_exact 129 raktar_onboarding
           export RAKTAR_PROVIDER_REPORT="$RUNNER_TEMP/provider-cases.txt"
-          run_exact 150 raktar_provider
+          run_exact 151 raktar_provider
           cat "$RAKTAR_PROVIDER_REPORT"
           grep -Fx "Passed 480 of 480 approval cases." "$RAKTAR_PROVIDER_REPORT"
       - name: Check the tool helper over pipes and loopback HTTP on Linux
@@ -321,8 +321,8 @@ jobs:
           trap 'cat "$RUNNER_TEMP"/stop-*.txt' EXIT
           blood test raktar_server 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ -z "$executed" ] || [ "$executed" -lt 120 ]; then
-            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 120." >&2
+          if [ -z "$executed" ] || [ "$executed" -lt 135 ]; then
+            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 135." >&2
             exit 1
           fi
       - name: Prepare the Linux native UI toolchain
@@ -693,7 +693,7 @@ jobs:
           Test-BloodPackage raktar_interfaces 16 $true
           Test-BloodPackage raktar_onboarding 129 $true
           $env:RAKTAR_PROVIDER_REPORT = Join-Path $env:RUNNER_TEMP 'provider-cases.txt'
-          Test-BloodPackage raktar_provider 149 $true
+          Test-BloodPackage raktar_provider 150 $true
           $report = Get-Content -LiteralPath $env:RAKTAR_PROVIDER_REPORT
           $report
           if ($report -cne 'Passed 496 of 496 approval cases.') { throw 'Incomplete approval suite' }
@@ -762,8 +762,8 @@ jobs:
             Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Filter 'stop-*.txt' | Get-Content
           }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 99) {
-            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 99."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 110) {
+            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 110."
           }
       - name: Run native UI tests on Windows
         if: matrix.shard == 'ui'

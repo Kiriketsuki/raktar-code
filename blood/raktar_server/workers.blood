@@ -20,7 +20,8 @@ priv fn save_turn_result(mut service: Service, move item: raktar_engine.Observat
     if !closed_switch(service.wait.flag) { flush(mut service) }
 }
 
-priv fn worker_event(mut service: Service, thread: str, mut current: Attempt, turn: raktar_provider.Turn, terminal: bool)
+priv fn worker_event(mut service: Service, thread: str, mut current: Attempt, turn: raktar_provider.Turn,
+    terminal: bool, expired_turn: Option<str>)
     needs { Workers } fails { raktar_wire.ErrorPayload } {
     let state = raktar_messages.TurnState {
         turn_id: turn.id.clone(), conversation_id: turn.conversation_id.clone(),
@@ -31,10 +32,12 @@ priv fn worker_event(mut service: Service, thread: str, mut current: Attempt, tu
         current.started = true
         return
     }
-    if terminal {
-        save_turn_result(mut service, .TurnEnded(current.run.clone(), move state))?
-    } else if current.started {
-        observe(mut service, .TurnEnded(current.run.clone(), move state))?
+    if current.started {
+        let result: raktar_engine.Observation = if turn.status == .Failed && expired_turn is .Some(id) && id == turn.id {
+            .TurnDisconnected(current.run.clone(), move state)
+        } else { .TurnEnded(current.run.clone(), move state) }
+        if terminal { save_turn_result(mut service, move result)? }
+        else { observe(mut service, move result)? }
     } else {
         let message = current.start_error.take() ?? "The agent did not start a turn."
         let reason = start_problem(current.folder, message)
@@ -74,8 +77,11 @@ priv fn save_conversation(mut service: Service, current: Attempt, row: raktar_pr
 priv fn apply_observations(mut service: Service, mut current: Attempt, thread: str,
     messages: [raktar_provider.Observation], index: u64, terminal: bool)
     needs { Workers } fails { raktar_wire.ErrorPayload } {
+    // The provider reports expiry before the failed turn. An exit also fails the turn but cancels its requests.
+    let expired_turn: Option<str> = .None
     for message in messages {
         if service.replacements.lookup_str(thread).is_some() { return }
+        if message is .Request(row) && row.status == .Expired { expired_turn = row.provider_turn_id.clone() }
         if closed_switch(service.wait.flag) {
             if !terminal || current.ended { return }
             if !(message is .Turn(_) | .Activity(_)) { continue }
@@ -88,7 +94,7 @@ priv fn apply_observations(mut service: Service, mut current: Attempt, thread: s
                     row.run_id.clone(), row.attempt_id.clone(), row.conversation_id.clone(),
                 ))?
             },
-            .Turn(turn) => worker_event(mut service, thread, mut current, turn, terminal)?,
+            .Turn(turn) => worker_event(mut service, thread, mut current, turn, terminal, expired_turn)?,
             .Activity(item) => {
                 if !current.started && item.item_type == .Error && item.attempt_id == .Some(current.id.clone()) {
                     current.start_error = item.body.text.clone()

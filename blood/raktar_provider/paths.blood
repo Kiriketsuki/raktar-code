@@ -5,26 +5,28 @@ priv const MARK_LIMIT: u64 = 4_096
 
 priv struct Paths {
     named: Vec<str> = [],
+    seen: Set<str> = Set.new<str>(),
     changed: Vec<str> = [],
     checked: Vec<str> = [],
     count: u64 = 0,
     unknown: bool = false,
 }
 
-priv fn remember_path(mut names: Vec<str>, name: str) {
+priv fn remember_policy_path(mut names: Vec<str>, name: str) {
     if names.len() < PATH_LIMIT && !names.contains(name) { names.push(name.clone()) }
 }
 
 priv fn paths_add(mut paths: Paths, name: str, changed: bool) {
     paths.count += 1
     if paths.count > PATH_LIMIT { paths.unknown = true }
-    remember_path(mut paths.named, name)
+    // The view needs the end of the approval text even after the file list fills.
+    if !name.is_empty() && paths.seen.insert(name.clone()) { paths.named.push(name.clone()) }
     if !known_path(name, std.os.target() is .Windows) {
         paths.unknown = true
         return
     }
-    if changed { remember_path(mut paths.changed, name) }
-    else { remember_path(mut paths.checked, name) }
+    if changed { remember_policy_path(mut paths.changed, name) }
+    else { remember_policy_path(mut paths.checked, name) }
 }
 
 priv fn Paths.inspect(mut paths: Paths, node: std.json.DocNode, top: bool) {

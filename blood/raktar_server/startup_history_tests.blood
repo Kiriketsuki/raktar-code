@@ -17,9 +17,16 @@ priv fn queue_start(mut service: Service, home: str, config: raktar_messages.Pro
     assert service.agents.len() == 1 && service.agents[0].worker.phase == .Launch
 }
 
+priv const SILENT_STARTS: u64 = 64
+priv struct EarlyChildReapTimeout {}
+
+priv fn live_time_ns() -> u64 {
+    provide { std.sys.Clock.Live } { raktar_host.now_ns() }
+}
+
 priv fn expire_handshake(mut service: Service, log: str)
     needs { Workers, std.sys.Env, std.r#test.Asserts }
-    fails { std.sys.IoError, std.Malformed, raktar_provider.ProviderError, raktar_wire.ErrorPayload }
+    fails { std.sys.IoError, std.Malformed, raktar_provider.ProviderError, raktar_wire.ErrorPayload, EarlyChildReapTimeout }
 {
     let limit = raktar_host.Deadline.after(START_NS)
     loop {
@@ -35,7 +42,20 @@ priv fn expire_handshake(mut service: Service, log: str)
         std.sys.Clock.Test.reset()
         std.sys.Clock.Test.advance(std.time.Duration { ns: received.to_i64() })
         std.sys.Clock.Test.advance(std.time.seconds(90))
-        service.agents[0].poll(0, mut service.keys)?
+        let before = std.sys.Clock.Test.reading()
+        service.agents[0].poll(0, mut service.keys) catch {
+            std.sys.IoError { kind, path } => {
+                let simulated = std.sys.Clock.Test.reading() - before
+                let elapsed = live_time_ns() - received
+                std.sys.Stdio.eprintln("Silent handshake poll at $path failed with $kind.")
+                std.sys.Stdio.eprintln("The poll took $simulated test ns and $elapsed live ns.")
+                if kind is .TimedOut && path == "reap child" && elapsed < simulated {
+                    fail EarlyChildReapTimeout {}
+                }
+                fail std.sys.io(kind, path)
+            },
+            error => fail error,
+        }
     }
     assert service.agents[0].worker.outcome() == .Some(.Failed)
 }
@@ -64,6 +84,28 @@ priv fn check_start_history(mut service: Service, detail: str)
     assert error.attempt_id == .Some(thread.attempts[0].attempt_id.clone())
     let reason = "Could not open the conversation. $detail Check the installation and sign-in, then try again."
     assert error.body.text == .Some(reason)
+}
+
+@timeout(secs: 120)
+test "server spec05_a3_e3 repeatedly reap the silent agent after its handshake expires" {
+    provide { ServerHost, AddressLookup.Empty } {
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        for _ in 0..SILENT_STARTS {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let service = test_service(dir.path())?
+            defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+            let log = dir.join("handshake")?
+            let config = raktar_messages.ProviderConfigInput {
+                provider_id: LOCAL, executable: peer.clone(),
+                arguments: ["--scenario", "silent-initialize", "--log", log.clone()],
+            }
+            queue_start(mut service, dir.path(), config)?
+            expire_handshake(mut service, log)?
+            assert service.agents[0].pid().is_none()
+            check_start_history(mut service, "The agent did not answer in 90 seconds.")?
+        }
+    }
 }
 
 @timeout(secs: 120)

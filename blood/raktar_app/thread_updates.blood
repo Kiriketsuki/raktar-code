@@ -114,6 +114,7 @@ priv fn install_page(mut app: Desktop, data: Snapshot, key: raktar_view.ThreadKe
     }
     app.thread = .Some(.{
         timeline, machine: data.machine.clone(), title: projection.thread.title.clone(),
+        project_id: projection.thread.project_id.clone(),
         generation: data.generation, older: page.older_page_token.clone(), available: true, subscription,
     })
 }

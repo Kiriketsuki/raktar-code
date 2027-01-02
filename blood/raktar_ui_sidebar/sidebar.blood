@@ -85,12 +85,11 @@ pub fn Sidebar.new() -> Sidebar { Sidebar {} }
 priv fn update_bar(mut side: Sidebar, source: SidebarSource) {
     side.project = ""
     side.title = ""
-    let .Some(current) = current_project(source) else { return }
+    let .Some((current, title)) = current_heading(source) else { return }
     for catalog in source.catalogs {
         if catalog.environment.environment_id != current.environment_id { continue }
         side.project = catalog.project_title(current.project_id)
-        let .Some(key) = open_thread(side.route) else { return }
-        if catalog.readable(key.thread_id) is .Some(row) { side.title = row.record.title.clone() }
+        side.title = title.clone()
         return
     }
 }

@@ -1,11 +1,18 @@
 namespace raktar_ui_sidebar
 
+pub struct ThreadHeading {
+    pub key: raktar_view.ThreadKey,
+    pub project_id: str,
+    pub title: str,
+}
+
 pub struct SidebarSource {
     pub catalogs: Vec<raktar_view.Catalog> = [],
     pub drafts: Vec<raktar_view.Draft> = [],
     pub texts: Vec<raktar_view.ThreadText> = [],
     pub history: raktar_view.RouteHistory = raktar_view.RouteHistory.new(),
     pub saved_order: Vec<raktar_view.ProjectKey> = [],
+    pub opening: Option<ThreadHeading> = .None,
     pub now: i64 = 0,
 }
 
@@ -14,26 +21,44 @@ priv fn open_thread(route: raktar_view.Route) -> Option<raktar_view.ThreadKey> {
     .Some(raktar_view.ThreadKey { environment_id: environment_id.clone(), thread_id: thread_id.clone() })
 }
 
-priv fn current_project(source: SidebarSource) -> Option<raktar_view.ProjectKey> {
+// Only a missing row can use the opening title. An archive or deletion takes effect immediately.
+pub fn thread_heading(catalog: raktar_view.Catalog, key: raktar_view.ThreadKey, opening: Option<ThreadHeading>)
+    -> Option<ThreadHeading> {
+    if catalog.environment.environment_id != key.environment_id { return .None }
+    if catalog.readable(key.thread_id) is .Some(row) {
+        return .Some(.{ key: key.clone(), project_id: row.record.project_id.clone(), title: row.record.title.clone() })
+    }
+    if catalog.opened is .Some(held) && held.record.thread_id == key.thread_id { return .None }
+    if opening is .Some(header) && header.key == key &&
+        !catalog.threads.any({ row => row.record.thread_id == key.thread_id }) {
+        return .Some(header.clone())
+    }
+    .None
+}
+
+priv fn current_heading(source: SidebarSource) -> Option<(raktar_view.ProjectKey, str)> {
     let route = source.history.current()
     if route is .Draft(id) {
         for draft in source.drafts {
-            if draft.draft_id == id { return .Some(draft.project.clone()) }
+            if draft.draft_id == id { return .Some((draft.project.clone(), "")) }
         }
     }
     let .Some(key) = open_thread(route) else { return .None }
     for catalog in source.catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
-        let row = catalog.readable(key.thread_id)?
-        return .Some(raktar_view.ProjectKey {
-            environment_id: key.environment_id.clone(), project_id: row.record.project_id.clone(),
-        })
+        let row = thread_heading(catalog, key, source.opening)?
+        let project = raktar_view.ProjectKey {
+            environment_id: key.environment_id.clone(), project_id: row.project_id.clone(),
+        }
+        return .Some((project, row.title.clone()))
     }
     .None
 }
 
 priv fn new_target(source: SidebarSource, projects: Vec<raktar_view.ProjectEntry>) -> Option<raktar_view.ProjectKey> {
-    raktar_view.new_thread_target(projects, current_project(source), source.saved_order)
+    let current: Option<raktar_view.ProjectKey> = .None
+    if current_heading(source) is .Some((project, _)) { current = .Some(project.clone()) }
+    raktar_view.new_thread_target(projects, current, source.saved_order)
 }
 
 priv fn next_draft(source: SidebarSource) -> Option<raktar_view.ViewIntent> {

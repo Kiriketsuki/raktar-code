@@ -1,28 +1,42 @@
 namespace raktar_app
 
 // The reply, the thread stream and the catalog use independent channels.
-priv fn promotion(app: Desktop, key: raktar_view.ThreadKey) -> Option<raktar_view.PendingText> {
+priv fn promoting_draft(app: Desktop, key: raktar_view.ThreadKey) -> Option<view raktar_view.Draft> from { app } {
     for draft in app.editor.book.drafts {
         if draft.project.environment_id != key.environment_id { continue }
-        if draft.phase is .Promoting { thread_id, message_id, .. } && thread_id == key.thread_id {
-            return .Some(.{ key: key.clone(), message_id: message_id.clone(), text: draft.text.clone() })
-        }
+        if draft.phase is .Promoting { thread_id, .. } && thread_id == key.thread_id { return .Some(draft) }
     }
     .None
 }
 
+priv fn promotion(app: Desktop, key: raktar_view.ThreadKey) -> Option<raktar_view.PendingText> {
+    let draft = promoting_draft(app, key)?
+    let .Promoting { message_id, .. } = draft.phase else { return .None }
+    .Some(.{ key: key.clone(), message_id: message_id.clone(), text: draft.text.clone() })
+}
+
 priv fn show_created(mut app: Desktop) {
     let .Some(key) = selected_thread(app) else { return }
-    let .Some(row) = promotion(app, key) else { return }
+    let .Some(draft) = promoting_draft(app, key) else { return }
+    let title = raktar_view.first_title(draft.text)
+    let project_id = draft.project.project_id.clone()
     for catalog in app.page.catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
         app.awaiting_catalog = .Some(key.clone())
         app.thread = .Some(.{
             timeline: .{ key: key.clone(), now: app.now }, machine: catalog.environment.clone(),
-            title: raktar_view.first_title(row.text),
+            title, project_id,
         })
         return
     }
+}
+
+// The message receipt can retire the draft while the catalog still lacks the new row.
+priv fn opening_thread(app: Desktop) -> Option<raktar_ui_sidebar.ThreadHeading> {
+    let .Some(key) = app.awaiting_catalog else { return .None }
+    let .Some(source) = app.thread else { return .None }
+    if source.timeline.key != key || selected_thread(app) != .Some(key.clone()) { return .None }
+    .Some(.{ key: key.clone(), project_id: source.project_id.clone(), title: source.title.clone() })
 }
 
 priv fn waiting_for_catalog(app: Desktop, key: raktar_view.ThreadKey) -> bool {

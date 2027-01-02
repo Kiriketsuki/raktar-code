@@ -187,11 +187,9 @@ priv fn window_title(app: Desktop) -> str {
     let .Some(key) = selected_thread(app) else { return APP_NAME }
     for catalog in app.page.catalogs {
         if catalog.environment.environment_id != key.environment_id { continue }
-        let .Some(row) = catalog.readable(key.thread_id) else { continue }
-        let project = for item in catalog.projects {
-            if item.project_id == row.record.project_id { break item.title.clone() }
-        } else { "" }
-        return raktar_shell.window_title(APP_NAME, .Some(project), .Some(row.record.title.clone()))
+        let .Some(row) = raktar_ui_sidebar.thread_heading(catalog, key, opening_thread(app)) else { continue }
+        let project = catalog.project_title(row.project_id)
+        return raktar_shell.window_title(APP_NAME, .Some(project), .Some(row.title.clone()))
     }
     APP_NAME
 }
@@ -278,7 +276,7 @@ priv fn sidebar_source(app: Desktop) -> raktar_ui_sidebar.SidebarSource {
     raktar_ui_sidebar.SidebarSource {
         catalogs: app.page.catalogs.clone(), history: app.page.history.snapshot(),
         drafts: app.editor.book.drafts.clone(), texts: app.editor.book.texts.clone(),
-        saved_order: app.order.clone(), now: app.now,
+        saved_order: app.order.clone(), opening: opening_thread(app), now: app.now,
     }
 }
 

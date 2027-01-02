@@ -13,6 +13,7 @@ pub struct TimelineSource {
     pub timeline: raktar_view.TimelineInput,
     pub machine: raktar_view.Environment,
     pub title: str,
+    pub project_id: str = "",
     pub older: Option<str> = .None,
     pub subscription: SubscriptionNote = .Ready,
     pub generation: u64 = 0,
@@ -100,6 +101,7 @@ pub struct Timeline {
     priv focus_editor: bool = false,
     priv blur: bool = false,
     priv cache: raktar_view.TimelineCache = raktar_view.TimelineCache {},
+    priv has_page: bool = false,
     priv presented: Option<str> = .None,
     priv visits: Vec<Visit> = [],
     priv senders: Set<str> = Set.new<str>(),
@@ -152,6 +154,8 @@ priv fn current(state: Timeline, src: TimelineSource) -> bool {
 
 priv fn remember(mut state: Timeline) {
     let .Some(key) = state.key else { return }
+    // A cancelled first load has no page to resume. Keep any earlier page and its sync state.
+    if !state.has_page { return }
     if state.memory.follow is .Following { state.memory.follow = .Released(at_end(state.metrics)) }
     state.cache = state.cache.leave(key, state.memory)
     let visits: Vec<Visit> = [Visit {
@@ -258,6 +262,7 @@ pub fn Timeline.refresh(mut state: Timeline, src: TimelineSource) {
         return
     }
     if state.key is .None || state.key is .Some(key) && key != src.timeline.key { enter(mut state, src.timeline.key) }
+    state.has_page = true
     let snapshot_reset = state.generation != src.generation
     apply_header_and_clock(mut state, src, snapshot_reset)
     update_run(mut state, src.timeline)

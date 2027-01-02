@@ -117,3 +117,33 @@ test "a first page that arrives before the delay never shows a loading note" {
         assert !has_label(scene, work_root(), "Loading conversation")
     }
 }
+
+test "the desktop clock shows and clears the first note between editor refreshes" {
+    provide { FixtureHost, std.sys.SystemEnv } {
+        let home = std.test.TempDir.with_prefix("idle-history")?
+        defer home.close_quiet()
+        let scene = test_scene()
+        defer scene.close()
+        let desk = opening_history(.{ directory: home.path().clone() }, mut scene)?
+        // Hold the editor deadline so that only the window clock can advance the note.
+        let next = std.sys.Clock.now().saturating_add(TEST_TIMEOUT_NS)
+        desk.app.refresh_at = next
+        desk.app.now += 399
+        clock_tick(mut scene, mut desk.app)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(first_history_note()).is_none()
+        desk.app.now += 1
+        clock_tick(mut scene, mut desk.app)
+        paint(mut scene, mut desk.app)
+        expect_end_note(scene, "Loading conversation")
+        show_run(mut desk.app)?
+        desk.app.now += 399
+        clock_tick(mut scene, mut desk.app)
+        paint(mut scene, mut desk.app)
+        assert scene.a11y.speak(sync_label()).contains("Loading conversation")
+        desk.app.now += 1
+        clock_tick(mut scene, mut desk.app)
+        paint(mut scene, mut desk.app)
+        assert scene.rect_of(sync_label()).is_none() && desk.app.refresh_at == next
+    }
+}

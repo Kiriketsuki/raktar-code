@@ -7,8 +7,10 @@ priv fn error_script() -> str {
     let message = "Could\u{0001}not\u{007f}read\tat "
     message.push("https://omitProbeUser:omitProbePass@example.invalid:8443/a/b?q=omitProbeQuery#omitProbeFragment\r\n")
     message.push("Bad link https://?omitProbeLink\nBearer omitProbeBearer Basic omitProbeBasic sk-omitProbeKey\n")
-    message.push("access_token=omitProbeAccess api_key=omitProbeApi authorization=omitProbeAuth ")
-    message.push("credential=omitProbeCredential password=omitProbePassword secret=omitProbeSecret token=omitProbeToken")
+    // A field name can include spaces. Keep the previous value outside it and use neutral suffixes.
+    message.push("Fields | access_token=omitProbe01 | api_key=omitProbe02 | authorization=omitProbe03")
+    message.push(" | credential=omitProbe04 | password=omitProbe05 | secret=omitProbe06 | token=omitProbe07")
+    message.push(" | stage=showProbe08")
     let text = std.json.encode(message)
     let data = r#"{"omitProbeDetail":"omitProbeData"}"#
     "{\"turns\":[{\"error\":{\"code\":-32073,\"message\":$text,\"data\":$data}}]}"
@@ -17,8 +19,9 @@ priv fn error_script() -> str {
 priv fn check_error_item(item: raktar_messages.ActivityItemRecord) {
     let expected = "Could not read\tat https://example.invalid:8443/a/b\r\n"
     expected.push("Bad link [redacted]\nBearer [redacted] Basic [redacted] [redacted]\n")
-    expected.push("access_token=[redacted] api_key=[redacted] authorization=[redacted] ")
-    expected.push("credential=[redacted] password=[redacted] secret=[redacted] token=[redacted]")
+    expected.push("Fields | access_token=[redacted] | api_key=[redacted] | authorization=[redacted]")
+    expected.push(" | credential=[redacted] | password=[redacted] | secret=[redacted] | token=[redacted]")
+    expected.push(" | stage=showProbe08")
     assert item.item_type == .Error && item.status == .Failed && item.thread_id == "thread"
     assert item.run_id.is_some() && item.attempt_id.is_some()
     assert item.body.text == .Some(expected) && item.body.error_code == .Some("-32073")

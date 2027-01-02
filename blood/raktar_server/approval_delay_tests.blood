@@ -35,15 +35,27 @@ priv fn approval_case(home: str) -> ApprovalCase needs { std.sys.Net, std.sys.En
     ApprovalCase { home: home.clone(), port: test_port()?, peer, log: std.path.join(home, "peer.jsonl") }
 }
 
-priv fn open_pair(c: ApprovalCase) -> (str, ApprovalSnapshot) needs { ClientHost, raktar_crypto.Crypto, std.sys.Fs }
+priv fn open_pair(c: ApprovalCase, busy: bool = false) -> (str, ApprovalSnapshot) needs { ClientHost, raktar_crypto.Crypto, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_crypto.StartupError, raktar_messages.CodecError,
         http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let token = desktop(c.port)?
     let script = std.path.join(c.home, "pair.json")
-    std.sys.write_text(script, approval_script())?
+    let waiting = r#"{"turns":[{"messages":[{"waitForCancel":true}]}]}"#
+    std.sys.write_text(script, if busy { waiting } else { approval_script() })?
     register_project(c.port, token, c.home)?
     configure_peer(c.port, token, c.peer, ["--script", script.clone(), "--log", c.log.clone()])?
     create_dialog(c.port, token)?
+    if busy {
+        prompt(c.port, token)?
+        let limit = raktar_host.Deadline.after(START_NS)
+        while !limit.is_expired() && !peer_results(c.log)?.prompted { raktar_host.sleep_ns(POLL_NS) }
+        assert peer_results(c.log)?.prompted
+        let queue = r#"{"thread_id":"thread","message_id":"next","text":"Later","delivery":"queue"}"#
+        let _ = command(c.port, token, "send-message", queue, "queue")?
+        let before = approval_snapshot(c.port, token)?
+        assert before.projection.requests.is_empty() && before.projection.runs[0].status == .Running
+        return (token, before)
+    }
     wait_for_approvals(c.port, token)?
     let before = approval_snapshot(c.port, token)?
     assert before.projection.requests.len() == APPROVAL_COUNT
@@ -53,8 +65,10 @@ priv fn open_pair(c: ApprovalCase) -> (str, ApprovalSnapshot) needs { ClientHost
 
 @derive(Copy)
 priv struct PeerResults {
+    prompted: bool = false,
     selected: u64 = 0,
     declined: u64 = 0,
+    first_replies: u64 = 0,
     cancelled: u64 = 0,
     replies: u64 = 0,
     closed: bool = false,
@@ -66,14 +80,14 @@ priv fn peer_results(path: str) -> PeerResults needs { std.sys.Fs } fails { std.
     let raw = std.sys.Fs.read_text(path)?
     defer std.text.zeroize(mut raw)
     let result = PeerResults {}
-    let prompted = false
     for line in raw.lines() {
-        if line.contains("session/prompt") { prompted = true }
-        if !prompted { continue }
+        if line.contains("session/prompt") { result.prompted = true }
+        if !result.prompted { continue }
         if line.starts_with(r#"{"cwd":"#) { result.checking = true }
         if result.checking && line.contains(r#""method":"initialize""#) { result.late_check = true }
         if line.contains("session/close") { result.closed = true }
         if line.contains(r#""id":"permission-"#) { result.replies += 1 }
+        if line.contains(r#""id":"permission-1""#) { result.first_replies += 1 }
         if line.contains(r#""id":"permission-1""#) && line.contains(r#""outcome":"selected""#) {
             if line.contains(r#""optionId":"allow""#) { result.selected += 1 }
             if line.contains(r#""optionId":"deny""#) { result.declined += 1 }

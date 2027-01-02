@@ -1,7 +1,15 @@
 namespace raktar_provider
 
 @derive(Copy, Eq)
-priv enum ChoiceChange { BeforeStart, Queued, Started, Foreign, Restored, Reoffered, Default, Auto }
+priv enum ChoiceChange {
+    BeforeStart, Queued, Started, Foreign, Restored, Reoffered, NewOffer, Default, Auto, ListedDefault, ListedAuto,
+}
+
+priv fn sole_model(id: str) -> str {
+    """
+    [{"id":"model","category":"model","type":"select","currentValue":"$id","options":[{"value":"$id"}]}]
+    """
+}
 
 priv fn choice_notice(session: str, choices: str) -> str {
     """
@@ -10,14 +18,37 @@ priv fn choice_notice(session: str, choices: str) -> str {
     """
 }
 
+priv fn choice_opening(change: ChoiceChange, missing: str, foreign: str) -> str {
+    if change == .Foreign {
+        let matched = choice_notice("s", sole_model("small"))
+        let other = sole_model("large")
+        return """
+            "session/new":{"messages":[$missing,$matched,$foreign],"result":{"sessionId":"s","configOptions":$other}},
+            """
+    }
+    // The load reply on a live worker takes precedence over the earlier update.
+    if change == .Started { return "\"session/load\":{\"messages\":[$missing]}," }
+    if change is .ListedDefault | .ListedAuto {
+        return """
+            "session/new":{"result":{"sessionId":"s","configOptions":[
+              {"id":"model","category":"model","type":"select","currentValue":"small",
+               "options":[{"value":"small"},{"value":"default"},{"value":"auto"}]}]}},
+            """
+    }
+    ""
+}
+
 priv fn choice_script(change: ChoiceChange) -> str {
     // The native list still includes small. Only the exact model option can rule it out.
     let missing = choice_notice("s", model_choices("small "))
     let offered = choice_notice("s", model_choices("small"))
+    let foreign = choice_notice("other", model_choices("elsewhere"))
+    let opening = choice_opening(change, missing, foreign)
     let first = if change == .Reoffered { missing.clone() } else { "" }
     let release = match change {
-        .Foreign => choice_notice("other", model_choices("elsewhere")),
+        .Foreign => foreign.clone(),
         .Reoffered => offered.clone(),
+        .NewOffer => choice_notice("s", sole_model("fresh")),
         .Restored => """
             $missing,{"method":"n","params":{},"times":$DISPATCH_NOTICES},$offered
             """,
@@ -28,7 +59,7 @@ priv fn choice_script(change: ChoiceChange) -> str {
         _ => missing.clone(),
     }
     """
-    {"calls":{"test/release":{"silent":true,"messages":[$release,{"stderr":"$LATE_MARK"}]}},
+    {"calls":{$opening "test/release":{"silent":true,"messages":[$release,{"stderr":"$LATE_MARK"}]}},
      "turns":[{"messages":[$first]}, {"messages":[{"text":"second answer"}]}]}
     """
 }
@@ -65,13 +96,14 @@ priv fn check_choice_error(worker: Worker, input: raktar_messages.StartTurn)
 priv struct ChoiceReceipt {
     prompts: u64,
     errors: u64,
+    selections: u64,
 }
 
 priv fn choice_receipt(wire: str, failed: bool) -> ChoiceReceipt needs { std.r#test.Asserts } {
     let prompts = count_lines(wire, "message number 2")
     assert prompts <= 1 && count_lines(wire, "message number 1") == 1
     assert count_lines(wire, "session/prompt") == 1 + prompts + count_lines(wire, "message number 3")
-    ChoiceReceipt { prompts, errors: if failed { 1 } else { 0 } }
+    ChoiceReceipt { prompts, errors: if failed { 1 } else { 0 }, selections: count_lines(wire, "session/set_") }
 }
 
 priv fn check_choice_log(wire: str, change: ChoiceChange, failed: bool, restart: bool)
@@ -80,11 +112,27 @@ priv fn check_choice_log(wire: str, change: ChoiceChange, failed: bool, restart:
     assert count_lines(wire, "test/release") == 1 && count_lines(wire, "session/new") == 1
     assert count_lines(wire, "initialize") == (if restart { 2 } else { 1 })
     assert count_lines(wire, "session/load") == (if restart { 1 } else { 0 })
-    assert !wire.contains("session/set_") && count_lines(wire, "message number 3") == (if failed { 1 } else { 0 })
+    assert count_lines(wire, "message number 3") == (if failed { 1 } else { 0 })
+    if !(change is .ListedDefault | .ListedAuto) { assert !wire.contains("session/set_") }
     if change == .Queued {
         check_close_log(wire, 1)?
         assert count_lines(wire.split("cancelled")[0], "session/prompt") == 1
     }
+}
+
+priv fn queue_choice(mut agent: Agent, provider: Provider, input: raktar_messages.StartTurn,
+    change: ChoiceChange, mut ports: TestPorts)
+    needs { ProviderHost, std.r#test.Asserts } fails { ProviderError, std.sys.IoError, Malformed }
+{
+    let before = change is .BeforeStart | .Reoffered | .NewOffer
+    if before { release_peer_input(mut agent)? }
+    agent.start(provider, "thread", input, mut ports)?
+    if before { return }
+    assert worker_session_call_queued(agent.worker)
+    if change is .ListedDefault | .ListedAuto { assert agent.worker.phase == .SetModel }
+    release_peer_input(mut agent)?
+    // The peer has written the update. The worker has not read it when the prefix leaves.
+    if change == .Started { start_prompt_line(mut agent)? }
 }
 
 priv fn live_choice(change: ChoiceChange) -> ChoiceReceipt needs { ProviderHost, std.r#test.Asserts }
@@ -100,16 +148,14 @@ priv fn live_choice(change: ChoiceChange) -> ChoiceReceipt needs { ProviderHost,
     let model = match change { .Default => "default", .Auto => "auto", _ => "small" }
     first_choice(mut agent, provider, dir.path(), model, mut ports)?
     let pid = agent.pid()
-    let input = choice_turn(dir.path(), 2, model)
-    let before = change is .BeforeStart | .Reoffered
-    if before { release_peer_input(mut agent)? }
-    agent.start(provider, "thread", input, mut ports)?
-    if !before {
-        assert worker_session_call_queued(agent.worker)
-        release_peer_input(mut agent)?
+    let next = match change {
+        .NewOffer => "fresh",
+        .ListedDefault => "default",
+        .ListedAuto => "auto",
+        _ => model.clone(),
     }
-    // The peer has written the update. The worker has not read it when the prefix leaves.
-    if change == .Started { start_prompt_line(mut agent)? }
+    let input = choice_turn(dir.path(), 2, next)
+    queue_choice(mut agent, provider, input, change, mut ports)?
     finish_turn(mut agent, mut ports)?
     let failed = agent.worker.outcome() == .Some(.Failed)
     if failed { check_choice_error(agent.worker, input)? }
@@ -120,7 +166,8 @@ priv fn live_choice(change: ChoiceChange) -> ChoiceReceipt needs { ProviderHost,
     let restart = failed && change == .Started
     if restart { assert agent.pid().is_none() } else { assert agent.pid() == pid }
     if failed {
-        agent.start(provider, "thread", choice_turn(dir.path(), 3, "default"), mut ports)?
+        let retry = if restart { "small" } else { "default" }
+        agent.start(provider, "thread", choice_turn(dir.path(), 3, retry), mut ports)?
         finish_turn(mut agent, mut ports)?
         assert agent.worker.outcome() == .Some(.Completed) && agent.worker.record.last_error.is_none()
     }
@@ -135,9 +182,7 @@ priv enum SetupChoices { Answer, During, After, Mode, UpdateWins }
 
 priv fn setup_choices_script(change: SetupChoices) -> str {
     let offered = model_choices("other")
-    let missing = """
-        [{"id":"model","category":"model","type":"select","currentValue":"small","options":[{"value":"small"}]}]
-        """
+    let missing = sole_model("small")
     let reply = if change is .Answer | .UpdateWins { missing.clone() } else { offered.clone() }
     let during = match change {
         .During => choice_notice("s", missing),
@@ -191,12 +236,15 @@ priv fn check_valid_choices() needs { ProviderHost, std.r#test.Asserts }
     let updated = setup_choice(.UpdateWins)?
     let count = updated.prompts
     let errors = updated.errors
-    for change in [ChoiceChange.Foreign, .Default, .Auto, .Restored, .Reoffered] {
+    let selections: u64 = 0
+    for change in [ChoiceChange.Foreign, .Default, .Auto, .Restored, .Reoffered, .NewOffer, .ListedDefault, .ListedAuto] {
         let receipt = live_choice(change)?
         count += receipt.prompts
         errors += receipt.errors
+        selections += receipt.selections
     }
-    std.r#test.assert_msg(count == 6 && errors == 0, "The peers received $count of 6 valid second prompts. The workers reported $errors model errors.")
+    let detail = "The peers received $count of 9 valid second prompts and $selections unnecessary model calls."
+    std.r#test.assert_msg(count == 9 && errors == 0 && selections == 0, "$detail The workers reported $errors model errors.")
 }
 
 priv fn check_withdrawn_choices() needs { ProviderHost, std.r#test.Asserts }

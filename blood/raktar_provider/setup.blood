@@ -18,7 +18,9 @@ priv fn Worker.set_option(mut worker: Worker, phase: Phase, key: str, value: str
 
 priv fn worker_setup(mut worker: Worker, now: Time) fails { ProviderError } {
     let setup = worker.requested()?
-    if worker.last_setup is .Some(old) && old == setup { return worker.prompt()? }
+    if worker.last_setup is .Some(old) {
+        if old == setup { return worker.prompt()? }
+    }
     worker.last_setup = .None
     let resend = raktar_provider_acp.is_copilot(provider_program(worker.provider))
     match session_model(worker.session, setup.model, resend) {

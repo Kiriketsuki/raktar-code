@@ -147,5 +147,6 @@ test "server shutdown cancels pending and late approvals within the shared budge
         assert worker.observations.any({ event => event is .Request(r) && r.status == .Cancelled })
         check_close_log(std.sys.Fs.read_text(log)?, 2)?
         check_shutdown_backlog()?
+        check_active_input()?
     }
 }

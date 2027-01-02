@@ -36,6 +36,7 @@ priv fn update(raw: str) -> raktar_provider_acp.SessionUpdate {
     })
 }
 
+@timeout(secs: 60)
 test "a permission request during close gets a cancellation and no card" {
     provide { ProviderHost } {
         let worker = mock_worker()
@@ -68,6 +69,7 @@ test "a permission request during close gets a cancellation and no card" {
         assert !worker.connected
 
         check_permission_during_close()?
+        check_turn_handoff()?
     }
 }
 

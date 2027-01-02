@@ -4,7 +4,7 @@ priv const CLOSE_PERMISSION: str = """
     {"sessionId":"s","toolCall":{"toolCallId":"run","kind":"execute","title":"Run"},"options":[]}
     """
 
-priv fn check_close_log(wire: str, expected: u64, selected: bool = false) needs { std.r#test.Asserts }
+priv fn check_close_log(wire: str, expected: u64, selected: bool = false, option: str = "once") needs { std.r#test.Asserts }
     fails { std.json.Bad, NotFound }
 {
     let replies: u64 = 0
@@ -18,7 +18,7 @@ priv fn check_close_log(wire: str, expected: u64, selected: bool = false) needs 
         assert root.get("error").is_none()
         let outcome = case_field(case_field(root, "result")?, "outcome")?
         if selected && replies == 1 {
-            assert case_text(outcome, "outcome")? == "selected" && case_text(outcome, "optionId")? == "once"
+            assert case_text(outcome, "outcome")? == "selected" && case_text(outcome, "optionId")? == option
         } else {
             assert case_text(outcome, "outcome")? == "cancelled"
         }
@@ -63,6 +63,7 @@ priv fn check_pending_close(advertised: bool, queued: bool) needs { ProviderHost
     if eligible { assert count_lines(wire.split("session/close")[0], "cancelled") == 2 }
 }
 
+@timeout(secs: 45)
 test "an orderly close waits ten seconds only on an eligible live connection" {
     let ports = TestPorts {}
     for missing in ["none", "closed", "unavailable", "answer", "setup"] {
@@ -93,6 +94,7 @@ test "an orderly close waits ten seconds only on an eligible live connection" {
         check_pending_close(false, false)?
         check_pending_close(true, true)?
         check_close_order()?
+        check_close_progress()?
     }
 }
 
@@ -148,5 +150,6 @@ test "server shutdown cancels pending and late approvals within the shared budge
         check_close_log(std.sys.Fs.read_text(log)?, 2)?
         check_shutdown_backlog()?
         check_active_input()?
+        check_large_selection()?
     }
 }

@@ -1,0 +1,109 @@
+namespace raktar_provider
+
+priv const LATE_MARK: str = "late-ready"
+
+priv fn handoff_peer(folder: str, log: str) -> Provider needs { ProviderHost } fails { std.sys.IoError, NotFound } {
+    let notices = READ_BATCH_LIMIT + 1
+    let script = """
+        {"calls":$NO_CLOSE_CALLS,"turns":[
+          {"messages":[{"method":"session/request_permission","params":{
+            "sessionId":"s","toolCall":{"toolCallId":"first","kind":"execute","title":"Run"},
+            "options":[{"kind":"allow_once","optionId":"once","name":"Allow once"}]}}],
+           "after":[{"method":"n","params":{},"times":$notices},
+                    {"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false},
+                    {"stderr":"$LATE_MARK"}]},
+          {"messages":[{"text":"second"}]}]}
+        """
+    scripted_peer(script, folder, log)?
+}
+
+priv fn queue_next_turn(mut agent: Agent, provider: Provider, folder: str, phase: Phase, mut ports: TestPorts)
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, Malformed, ProviderError }
+{
+    agent.start(provider, "thread", turn_input(folder, 1), mut ports)?
+    drive(mut agent, mut ports, { worker => !worker.pending.is_empty() })?
+    let id = agent.worker.pending[0].record.request_id.clone()
+    agent.worker.answer(raktar_messages.AnswerRequest { request_id: id, decision: .Approve }, Time.now())?
+    send_setup(mut agent)?
+    // Wait on the other pipe until the peer has sent both the result and the late permission.
+    let marker = std.bytes.Bytes.new()
+    let limit = raktar_host.Deadline.after(EXCHANGE_NS)
+    while marker.len() < LATE_MARK.len() {
+        let n = agent.children[0].read_chunk_within(.Stderr, mut marker, limit.remaining_ns())?
+        if n is .None | .Some(0) { fail ProviderError.Timeout }
+    }
+    assert std.text.from_utf8_slice(marker.view_of())? == LATE_MARK
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.outcome() == .Some(.Completed) && agent.worker.request_count == 1
+    let next = turn_input(folder, 2)
+    if phase == .SetModel { next.model = "large" }
+    if phase == .SetMode { next.work_style = .PlanOnly }
+    agent.start(provider, "thread", next, mut ports)?
+    assert agent.worker.phase == phase && !agent.worker.caps.session.close
+}
+
+priv struct HandoffCounts {
+    selected: u64 = 0,
+    shutdown: u64 = 0,
+    direct: u64 = 0,
+    settings: u64 = 0,
+    ordered: u64 = 0,
+    stale: u64 = 0,
+}
+
+priv fn check_handoff_path(phase: Phase, path: str, mut counts: HandoffCounts)
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("handoff")?
+    let provider = handoff_peer(dir.path(), log)?
+    let ports = TestPorts {}
+    let group: Vec<Agent> = Vec.new()
+    defer dispose_group(move group, mut ports)?
+    group.push(Agent.new(path, "thread", .None))
+    queue_next_turn(mut group[0], provider, dir.path(), phase, mut ports)?
+    if path == "shutdown" {
+        let limit = raktar_host.Shutdown.start()
+        shutdown_all(mut group, mut ports, limit)?
+        assert !limit.end.is_expired()
+    } else if path == "settings" {
+        provider.config.enabled = false
+        group[0].settings(provider, mut ports)?
+    } else {
+        if path == "poll" {
+            finish_turn(mut group[0], mut ports)?
+            assert group[0].worker.outcome() == .Some(.Completed)
+        }
+        group[0].close(mut ports)?
+    }
+    assert group[0].pid().is_none() && group[0].worker.pending.is_empty()
+    counts.stale += group[0].worker.request_count - 1
+    let wire = std.sys.Fs.read_text(log)?
+    assert !wire.contains("session/close")
+    assert count_lines(wire, "session/prompt") == (if path == "poll" { 2 } else { 1 })
+    assert count_lines(wire, "session/set_") == (if path == "poll" && phase != .Prompt { 1 } else { 0 })
+    let cancelled = count_lines(wire, "cancelled")
+    check_close_log(wire, 1 + cancelled, true)?
+    counts.selected += count_lines(wire, "selected")
+    if path == "shutdown" { counts.shutdown += cancelled }
+    if path == "direct" { counts.direct += cancelled }
+    if path == "settings" { counts.settings += cancelled }
+    let first = wire.split("cancelled")[0]
+    if path == "poll" && cancelled == 1 && count_lines(first, "session/prompt") == 1 && !first.contains("session/set_") {
+        counts.ordered += 1
+    }
+}
+
+priv fn check_turn_handoff() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let counts = HandoffCounts {}
+    for phase in [Phase.Prompt, .SetModel, .SetMode] {
+        for path in ["shutdown", "direct", "settings", "poll"] { check_handoff_path(phase, path, mut counts)? }
+    }
+    let closed = counts.shutdown == 3 && counts.direct == 3 && counts.settings == 3
+    let receipt = "Turn handoff got ${counts.selected}/12 selected, ${counts.shutdown}/3 shutdown, ${counts.direct}/3 direct and ${counts.settings}/3 settings."
+    std.r#test.assert_msg(closed && counts.selected == 12 && counts.ordered == 3 && counts.stale == 0,
+        "$receipt Poll got ${counts.ordered}/3 cancellations before the next call and ${counts.stale} stale cards.")
+}

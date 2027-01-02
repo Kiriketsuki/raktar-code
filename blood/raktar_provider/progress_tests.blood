@@ -1,0 +1,112 @@
+namespace raktar_provider
+
+priv const BUSY_NOTICES: u64 = 20_000
+priv const LONG_ANSWER_SPENT_NS: u64 = 4_550_000_000
+
+priv fn close_with_notices(folder: str) -> u64 needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError }
+{
+    let log = std.path.join(folder, "notices")
+    // The peer reads stdin during each delay, so it can log a close while it still has notices to send.
+    let script = """
+        {"turns":[{"messages":[{"method":"ready","params":{}},
+          {"method":"notice","params":{},"times":$BUSY_NOTICES,"delayMs":1}]}]}
+        """
+    let ports = TestPorts {}
+    let agent = Agent.new("notices", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(scripted_peer(script, folder, log)?, "thread", turn_input(folder, 1), mut ports)?
+    drive(mut agent, mut ports, { worker => worker.phase == .Prompt })?
+    send_setup(mut agent)?
+    assert agent_read(mut agent, EXCHANGE_NS, mut ports)?
+    assert agent.worker.caps.session.close && agent.worker.pending.is_empty()
+    let start = agent.received
+    let limit = raktar_host.Deadline.after(EXCHANGE_NS)
+    agent_begin_close(mut agent)?
+    while agent.worker.connected {
+        if limit.is_expired() { fail ProviderError.Timeout }
+        // Control the poll schedule. A real notice is ready on every turn before the first close write.
+        if worker_has_outbound(agent.worker) && agent.closing.first == agent.closing.bytes.len() {
+            let n = close_read(mut agent, READ_NS)?
+            if n.is_none() { continue }
+            assert n != .Some(0)
+        }
+        let _ = agent_close_step(mut agent, READ_NS, mut ports)?
+    }
+    agent.close(mut ports)?
+    assert agent.pid().is_none() && agent.worker.record.status == .Stopped
+    assert agent.received > start && agent.received - start < BUSY_NOTICES
+    count_lines(std.sys.Fs.read_text(log)?, "session/close")
+}
+
+priv fn close_after_prefix(folder: str) -> u64 needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError }
+{
+    let log = std.path.join(folder, "prefix")
+    let ports = TestPorts {}
+    let agent = Agent.new("prefix", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(scripted_peer("{}", folder, log)?, "thread", turn_input(folder, 1), mut ports)?
+    finish_turn(mut agent, mut ports)?
+    let prefix = "{\"jsonrpc\":\"2.0\","
+    let line = "$prefix\"method\":\"custom/notice\",\"params\":{}}\n"
+    let sent = agent.children[0].write(prefix)?
+    assert sent > 0 && sent < line.len()
+    agent.worker.outbound.push(Outbound { line, sent })
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    assert count_lines(wire.split("session/close")[0], "custom/notice") == 1
+    count_lines(wire, "session/close")
+}
+
+priv fn check_close_progress() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let notices = close_with_notices(dir.path())?
+    let prefix = close_after_prefix(dir.path())?
+    std.r#test.assert_msg(notices == 1 && prefix == 1,
+        "The peers logged $notices/1 close calls with a notice ready and $prefix/1 after a partial notification.")
+}
+
+priv fn check_large_selection() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("selection")?
+    let option = std.text.repeat("s", INPUT_BYTES)
+    let script = """
+        {"turns":[{"messages":[{"method":"session/request_permission","params":{
+          "sessionId":"s","toolCall":{"toolCallId":"long","kind":"execute","title":"Run"},
+          "options":[{"kind":"allow_once","optionId":"$option","name":"Allow once"}]}}]}]}
+        """
+    let ports = TestPorts {}
+    let group: Vec<Agent> = Vec.new()
+    defer dispose_group(move group, mut ports)?
+    group.push(Agent.new("long", "thread", .None))
+    let provider = scripted_peer(script, dir.path(), log)?
+    group[0].start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+    drive(mut group[0], mut ports, { worker => !worker.pending.is_empty() })?
+    let id = group[0].worker.pending[0].record.request_id.clone()
+    group[0].worker.answer(raktar_messages.AnswerRequest { request_id: id, decision: .Approve }, Time.now())?
+    let full = raktar_host.Shutdown.start()
+    let limit = raktar_host.Shutdown {
+        force: raktar_host.Deadline { end_ns: full.force.end_ns - LONG_ANSWER_SPENT_NS },
+        end: raktar_host.Deadline { end_ns: full.end.end_ns - LONG_ANSWER_SPENT_NS },
+    }
+    agent_begin_close(mut group[0])?
+    let step = agent_close_step(mut group[0], 0, mut ports)?
+    let sent = group[0].worker.outbound[0].sent
+    let progress = step == .Progress
+    assert sent > 0 && sent < option.len()
+    shutdown_all(mut group, mut ports, limit)?
+    assert !limit.end.is_expired() && group[0].pid().is_none() && group[0].worker.record.status == .Stopped
+    let wire = std.sys.Fs.read_text(log)?
+    let selected = count_lines(wire, "selected")
+    std.r#test.assert_msg(progress && selected == 1 && wire.len() > option.len(),
+        "The first write sent $sent bytes and reported progress $progress. The peer logged $selected/1 selections with 450 ms left.")
+    assert !wire.contains("session/close")
+    check_close_log(wire, 1, true, option)?
+}

@@ -102,6 +102,10 @@ test "an orderly close waits ten seconds only on an eligible live connection" {
         check_close_progress()?
         check_split_close()?
         check_dispatch_permission(.Closing)?
+        let answered = growing_receipt(.Answer)?
+        let closed = growing_receipt(.Close)?
+        std.r#test.assert_msg(answered == 1 && closed == 1,
+            "Before the notice suffix the peers logged $answered/1 cancellations and $closed/1 eligible closes.")
     }
 }
 

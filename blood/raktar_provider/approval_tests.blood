@@ -73,6 +73,10 @@ test "a permission request during close gets a cancellation and no card" {
         check_steady_sends()?
         check_cached_permissions()?
         check_dispatch_permission(.Prompt)?
+        let queued = growing_receipt(.Prompt)?
+        let started = growing_receipt(.Started)?
+        std.r#test.assert_msg(queued == 1 && started == 1,
+            "Before the notice suffix the peers logged $queued/1 queued prompts and $started/1 started prompts.")
     }
 }
 

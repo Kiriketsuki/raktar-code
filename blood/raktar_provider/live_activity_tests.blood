@@ -1,18 +1,21 @@
 namespace raktar_provider
 
-priv fn active_prompt() -> Worker fails { ProviderError } {
+priv fn active_prompt() -> Worker needs { std.r#test.Asserts } fails { ProviderError } {
     let worker = mock_worker()
     worker.connected = true
     worker.opened = true
     worker.session.id = "s"
-    worker.prompt(at(0))?
+    worker_setup(mut worker, at(0))?
+    assert worker.phase == .Prompt && worker.waiting == .Some(jsonrpc.Id.int(1))
     worker_clear_outbound(mut worker)
     worker
 }
 
-priv fn session_update(mut worker: Worker, raw: str, ms: u64) {
+priv fn session_update(mut worker: Worker, raw: str, ms: u64) needs { ProviderHost } fails { ProviderError } {
+    let ports = TestPorts {}
     let params = "{\"sessionId\":\"s\",\"update\":$raw}"
-    worker.notice(jsonrpc.Notification { method: "session/update", params: .Some(move params) }, at(ms))
+    let line = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":$params}"
+    worker_line(mut worker, move line, at(ms), mut ports)?
 }
 
 priv fn take_activity(mut worker: Worker, kind: raktar_messages.ActivityItemType) -> raktar_messages.ActivityItemRecord
@@ -29,9 +32,11 @@ priv fn take_activity(mut worker: Worker, kind: raktar_messages.ActivityItemType
     fail NotFound {}
 }
 
-priv fn open_command(mut worker: Worker) -> str needs { std.r#test.Asserts } fails { NotFound, raktar_messages.CodecError } {
+priv fn open_command(mut worker: Worker) -> str
+    needs { ProviderHost, std.r#test.Asserts } fails { ProviderError, NotFound, raktar_messages.CodecError }
+{
     let call = r#"{"sessionUpdate":"tool_call","toolCallId":"c","kind":"execute","status":"in_progress","title":"List"}"#
-    session_update(mut worker, call, 10)
+    session_update(mut worker, call, 10)?
     let item = take_activity(mut worker, .Command)?
     assert worker.outcome() == .Some(.Running)
     assert item.status == .Running && item.body.label == "List"
@@ -67,42 +72,44 @@ test "provider spec05_a8_b29 a confirmed stop interrupts the running tool item" 
     }
 }
 
-priv fn check_held_text(mut worker: Worker) needs { std.r#test.Asserts } fails { NotFound, raktar_messages.CodecError } {
+priv fn check_held_text(mut worker: Worker)
+    needs { ProviderHost, std.r#test.Asserts } fails { ProviderError, NotFound, raktar_messages.CodecError }
+{
     let first = r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Shown\n\nHeld"}}"#
-    session_update(mut worker, first, 20)
+    session_update(mut worker, first, 20)?
     let message = take_activity(mut worker, .Message)?
     assert message.status == .Running && message.body.streaming == .Some(true)
     assert message.body.text == .Some("Shown\n\n")
     let more = r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" back\n\nTail"}}"#
-    session_update(mut worker, more, 30)
+    session_update(mut worker, more, 30)?
     assert worker.outcome() == .Some(.Running)
     assert worker.take_observations().is_empty()
     assert worker.items.any({ item => item == message })
 }
 
 test "provider spec05_a42_b133 plan text and tool output skip the message delay" {
-    // Each update can end its preceding message and release the held text under B138.
-    let writer = active_prompt()?
-    session_update(mut writer, r#"{"sessionUpdate":"plan","planId":"p","markdown":"Draft"}"#, 10)
-    let draft = take_activity(mut writer, .Plan)?
-    assert draft.body.text == .Some("Draft")
-    check_held_text(mut writer)?
-    let revision = """
-    {"sessionUpdate":"plan","planId":"p","markdown":"Revised plan",
-     "entries":[{"content":"Check paths","priority":"normal","status":"in_progress"}]}
-    """
-    session_update(mut writer, revision, 40)
-    let plan = take_activity(mut writer, .Plan)?
-    assert writer.outcome() == .Some(.Running)
-    assert plan.item_id == draft.item_id && plan.status == .Running && plan.body.text == .Some("Revised plan")
-    assert plan.body.steps.len() == 1 && plan.body.steps[0].text == "Check paths"
+    provide { ProviderHost } {
+        // Each update can end its preceding message and release the held text under B138.
+        let writer = active_prompt()?
+        session_update(mut writer, r#"{"sessionUpdate":"plan","planId":"p","markdown":"Draft"}"#, 10)?
+        let draft = take_activity(mut writer, .Plan)?
+        assert draft.body.text == .Some("Draft")
+        check_held_text(mut writer)?
+        let steps = r#"[{"content":"Check paths","priority":"normal","status":"in_progress"}]"#
+        let revision = "{\"sessionUpdate\":\"plan\",\"planId\":\"p\",\"markdown\":\"Revised plan\",\"entries\":$steps}"
+        session_update(mut writer, revision, 40)?
+        let plan = take_activity(mut writer, .Plan)?
+        assert writer.outcome() == .Some(.Running)
+        assert plan.item_id == draft.item_id && plan.status == .Running && plan.body.text == .Some("Revised plan")
+        assert plan.body.steps.len() == 1 && plan.body.steps[0].text == "Check paths"
 
-    let runner = active_prompt()?
-    let id = open_command(mut runner)?
-    check_held_text(mut runner)?
-    let output = r#"{"sessionUpdate":"tool_call_update","toolCallId":"c","rawOutput":"First line"}"#
-    session_update(mut runner, output, 40)
-    let command = take_activity(mut runner, .Command)?
-    assert runner.outcome() == .Some(.Running)
-    assert command.item_id == id && command.status == .Running && command.body.output is .Str("First line")
+        let runner = active_prompt()?
+        let id = open_command(mut runner)?
+        check_held_text(mut runner)?
+        let output = r#"{"sessionUpdate":"tool_call_update","toolCallId":"c","rawOutput":"First line"}"#
+        session_update(mut runner, output, 40)?
+        let command = take_activity(mut runner, .Command)?
+        assert runner.outcome() == .Some(.Running)
+        assert command.item_id == id && command.status == .Running && command.body.output is .Str("First line")
+    }
 }

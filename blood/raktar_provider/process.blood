@@ -67,12 +67,12 @@ priv fn Agent.drain_exit<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, st
         if stopping() { fail .Closed }
         let _ = agent_read(mut agent, IO_QUANTUM_NS, mut ports) catch { _ => fail ProviderError.Cleanup }
     }
-    let reaped = agent.reap_interruptible(stopping) catch { _ => fail ProviderError.Cleanup }
+    let reaped = agent_reap_interruptible(mut agent, stopping) catch { _ => fail ProviderError.Cleanup }
     if !reaped { fail .Closed }
 }
 
 // An exit can start the ordinary group wait in poll or before a restart. Keep ownership until shutdown takes over.
-priv fn Agent.reap_interruptible(mut agent: Agent, stopping: () -> bool) -> bool
+priv fn agent_reap_interruptible(mut agent: Agent, stopping: () -> bool) -> bool
     needs { ProviderHost } fails { std.sys.IoError } {
     if stopping() { return false }
     if !agent.children.is_empty() && !finish_group(mut agent.children[0], stopping)? { return false }
@@ -94,7 +94,7 @@ priv fn agent_reap(mut agent: Agent) needs { ProviderHost } fails { std.sys.IoEr
 priv fn Agent.launch<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, stopping: () -> bool)
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
-    if !agent.reap_interruptible(stopping)? { return }
+    if !agent_reap_interruptible(mut agent, stopping)? { return }
     agent.worker.starts += 1
     let .Ok(command) = try provider_command(agent.worker.provider, agent.worker.record.folder) else {
         return worker_lost(mut agent.worker, .Launch, Time.now(), mut ports)?
@@ -269,5 +269,5 @@ pub fn Agent.poll_interruptible<P: ?Discard + Ports>(mut agent: Agent, wait_ns: 
     if !agent.worker.busy() && !agent.worker.attached && agent.worker.lease.is_some() {
         worker_release(mut agent.worker, .Abandoned, mut ports)
     }
-    if !agent.worker.connected && !agent.children.is_empty() { let _ = agent.reap_interruptible(stopping)? }
+    if !agent.worker.connected && !agent.children.is_empty() { let _ = agent_reap_interruptible(mut agent, stopping)? }
 }

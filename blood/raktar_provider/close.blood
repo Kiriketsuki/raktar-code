@@ -139,7 +139,7 @@ priv fn Agent.finish_close<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, 
     }
     if stopping() { return false }
     worker_closed(mut agent.worker, Time.now(), mut ports, reason)
-    agent.reap_interruptible(stopping)?
+    agent_reap_interruptible(mut agent, stopping)?
 }
 
 pub fn Agent.dispose<P: ?Discard + Ports>(move agent: Agent, mut ports: P)

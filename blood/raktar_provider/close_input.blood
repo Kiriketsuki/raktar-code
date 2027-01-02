@@ -40,10 +40,8 @@ priv fn capture_ready(mut agent: Agent) needs { ProviderHost } fails { std.sys.I
         if n is .Some(0) { return }
         if n.is_none() { break }
     }
-    let first = agent.closing.first
-    let size = agent.closing.bytes.len()
-    // Keep reading a growing line. A paused prefix stays in the decoder across the write.
-    agent.closing.captured = first == size || std.bytes.find_byte(agent.closing.bytes.view_of(), first, size, '\n') < size
+    // An idle pipe or the read limit ends the sample. The decoder can finish a growing line after the write.
+    agent.closing.captured = true
 }
 
 priv fn close_fragment<P: ?Discard + Ports>(mut input: CloseInput, mut worker: Worker, mut ports: P) -> bool

@@ -1,0 +1,125 @@
+namespace raktar_engine
+
+priv const ID_LIMIT: u64 = 256
+
+priv fn text_at_limit(label: str, units: u64) -> str {
+    // A supplementary character distinguishes UTF-16 units from both bytes and code points.
+    let value = label.clone()
+    let padding = units - label.len() - 2
+    for _ in 0..padding { value.push("x") }
+    value.push("𐐀")
+    assert raktar_messages.utf16_length(value) == units
+    value
+}
+
+priv fn limit_thread(mut writer: Engine, mut log: Trace)
+    -> str needs { raktar_values.Storage } fails { EngineError } {
+    let _ = writer.command(project(), facts(1), mut log)?
+    let id = text_at_limit("thread", ID_LIMIT)
+    let create = thread(id)
+    create.command_id = "create"
+    let _ = writer.command(create, facts(2), mut log)?
+    id
+}
+
+priv fn check_ids(
+    mut writer: Engine, body: raktar_messages.CommandBody, oversized: Vec<raktar_messages.CommandBody>,
+    now: i64, mut log: Trace,
+) needs { raktar_values.Storage } fails { EngineError } {
+    let id = text_at_limit("command-$now", ID_LIMIT)
+    let invalid = [command("${id}x", body)]
+    for bad in oversized {
+        let index = invalid.len()
+        invalid.push(command("bad-$now-$index", bad))
+    }
+    let before = saved_work(mut writer, log)?
+    for cmd in invalid {
+        let .Err(error) = try raktar_core.decide(writer.state, cmd, facts(now)) else { fail EngineError.InvalidRecord }
+        assert error.error.tag == .InvalidRequest && error.error.details.field == .Some("id")
+        // The writer checks command and target IDs before it looks up the work.
+        match try writer.command(cmd, facts(now), mut log) {
+            .Err(.Codec(.InvalidField("id"))) => (),
+            .Err(.Decision(reason)) => { assert reason == error },
+            _ => fail EngineError.InvalidRecord,
+        }
+        assert saved_work(mut writer, log)? == before
+    }
+    let accepted = writer.command(command(" $id ", body), facts(now), mut log)?
+    assert !accepted.repeated && !accepted.events.is_empty() && accepted.events[0].command_id == .Some(id)
+}
+
+priv fn send_to(id: str, message: str) -> raktar_messages.CommandBody {
+    .SendMessage { thread_id: id.clone(), message_id: message.clone(), text: "Keep this", delivery: .Automatic }
+}
+
+test "spec04_a27_b112_b113 spec02_b189 Send and Stop check each ID before they change work" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let id = limit_thread(mut writer, mut log)?
+        let message = text_at_limit("message", ID_LIMIT)
+        check_ids(mut writer, send_to(" $id ", " $message "), [
+            send_to("${id}x", message), send_to(id, "${message}x"),
+        ], 3, mut log)?
+        let row = stored_row(writer.current, "activity_item", "message:$message")?
+        assert row is .ActivityItem(item) && item.thread_id == id && item.body.message_id == .Some(message)
+        let _ = writer.observe(.TurnStarted("run-3", turn(.Running)), facts(4), mut log)?
+        check_ids(mut writer, .StopThread(" $id "), [.StopThread("${id}x")], 5, mut log)?
+        let jobs = pending(writer.db, .None)?
+        assert jobs.len() == 1 && jobs[0].thread_id == id
+        assert decode_action(jobs[0])?.request is .StopTurn(stop) && stop.run_id == "run-3"
+    }
+}
+
+test "spec04_a27_b112_b113 spec02_b189 Rename, Retire and Delete check the command and thread IDs" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let id = limit_thread(mut writer, mut log)?
+        let rename = raktar_messages.CommandBody.RenameThread { thread_id: " $id ", title: "Later" }
+        check_ids(mut writer, rename, [.RenameThread { thread_id: "${id}x", title: "Later" }], 3, mut log)?
+        assert stored_row(writer.current, "thread", id)? is .Thread(t) && t.title == "Later"
+        check_ids(mut writer, .RetireThread(" $id "), [.RetireThread("${id}x")], 4, mut log)?
+        assert stored_row(writer.current, "thread", id)? is .Thread(t) && t.retired && t.retired_at == .Some(4)
+        check_ids(mut writer, .DeleteThread(" $id "), [.DeleteThread("${id}x")], 5, mut log)?
+        assert stored_row(writer.current, "thread", id)? is .Thread(t) && t.deleted_at == .Some(5)
+    }
+}
+
+test "spec04_a27_b112_b113 spec13_b28_b31 queue edits and removals check the command, thread and run IDs" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let writer = open(boot(dir.path()), mut log)?
+        defer writer.close(mut log)?
+        let id = limit_thread(mut writer, mut log)?
+        let _ = writer.command(command("first", send_to(id, "one")), facts(3), mut log)?
+        let run = text_at_limit("queued", ID_LIMIT)
+        let input = facts(4)
+        input.run_id = run.clone()
+        let _ = writer.command(command("queue", send_to(id, "two")), input, mut log)?
+        let original = stored_row(writer.current, "run", run)?
+        assert original is .Run(r) && r.queued_message is .Some(m) && m.text == "Keep this"
+        let edit = raktar_messages.CommandBody.EditQueuedMessage { thread_id: " $id ", run_id: " $run ", text: "Edited" }
+        check_ids(mut writer, edit, [
+            .EditQueuedMessage { thread_id: "${id}x", run_id: run.clone(), text: "Edited" },
+            .EditQueuedMessage { thread_id: id.clone(), run_id: "${run}x", text: "Edited" },
+        ], 5, mut log)?
+        let edited = stored_row(writer.current, "run", run)?
+        assert edited is .Run(r) && r.queued_message is .Some(m) && m.message_id == "two" && m.text == "Edited"
+        let remove = raktar_messages.CommandBody.RemoveQueuedMessage { thread_id: " $id ", run_id: " $run " }
+        check_ids(mut writer, remove, [
+            .RemoveQueuedMessage { thread_id: "${id}x", run_id: run.clone() },
+            .RemoveQueuedMessage { thread_id: id.clone(), run_id: "${run}x" },
+        ], 6, mut log)?
+        assert stored_row(writer.current, "run", run)? is .Run(r) && r.status == .Cancelled && r.queued_message.is_none()
+        assert stored_row(writer.current, "run", "run-3")? is .Run(r) && r.status == .Starting
+    }
+}

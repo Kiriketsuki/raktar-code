@@ -1,0 +1,70 @@
+namespace raktar_engine
+
+priv const TITLE_LIMIT: u64 = 1_000
+priv const MODEL_LIMIT: u64 = 128
+priv const PROVIDER_AT_LIMIT: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+
+priv fn creation(title: str, model: str, provider: str) -> raktar_messages.CommandBody {
+    .CreateThread {
+        thread_id: .Some("candidate"), project_id: "p", title: " $title ", model: " $model ",
+        provider_id: " $provider ", permission_mode: .RoutineActions, work_style: .NormalWork,
+        first_message: .Some(raktar_messages.FirstMessage { message_id: .Some("first"), text: "Begin" }),
+    }
+}
+
+priv fn check_creation(
+    root: str, field: str, over: raktar_messages.CommandBody, title: str, model: str, provider: str,
+) needs { std.sys.Clock, std.sys.Threads, raktar_values.Storage } fails { EngineError } {
+    let log = Trace {}
+    let writer = open(boot(root), mut log)?
+    defer writer.close(mut log)?
+    let _ = writer.command(project(), facts(1), mut log)?
+    let _ = writer.command(thread(), facts(2), mut log)?
+    let input = facts(3)
+    input.providers[0].provider_id = provider.clone()
+    input.providers[0].models = [model.clone()]
+    let before = saved_work(mut writer, log)?
+    let denied = try writer.command(command("over", over), input, mut log)
+    let .Err(.Decision(d)) = denied else { fail EngineError.InvalidRecord }
+    assert d.error.tag == .InvalidRequest && d.error.details.field == .Some(field.clone())
+    assert saved_work(mut writer, log)? == before
+    assert writer.current.lookup("thread", "candidate").is_none() && writer.current.records("run").is_empty()
+    // The failed creation must leave both IDs available for the corrected command.
+    let valid = command("valid", creation(title, model, provider))
+    let result = writer.command(valid, input, mut log)?
+    let .Thread(row) = stored_row(writer.current, "thread", "candidate")? else { fail EngineError.InvalidRecord }
+    assert result.reply == .Some(.Thread(row.clone()))
+    assert row.title == title && row.model == model && row.provider_id == provider
+    assert writer.current.records("thread").len() == 2 && writer.current.records("run").len() == 1
+    assert stored_row(writer.current, "run", "run-3")? is .Run(run) && run.user_message_id == "first"
+}
+
+test "spec04_a27_b113 spec04_a29_b115 a title of 1000 units fits and 1001 creates no thread" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let title = text_at_limit("title", TITLE_LIMIT)
+        let over = creation("${title}x", "plain", "local")
+        check_creation(dir.path(), "title", over, title, "plain", "local")?
+    }
+}
+
+test "spec04_a27_b113 spec04_a29_b115 a model of 128 units fits and 129 creates no thread" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let model = text_at_limit("model", MODEL_LIMIT)
+        let over = creation("Thread", "${model}x", "local")
+        check_creation(dir.path(), "model", over, "Thread", model, "local")?
+    }
+}
+
+test "spec04_a27_b112_b113 a provider ID accepts all 64 permitted characters and rejects a 65th" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        assert PROVIDER_AT_LIMIT.len() == 64
+        let over = creation("Thread", "plain", "${PROVIDER_AT_LIMIT}x")
+        check_creation(dir.path(), "provider_id", over, "Thread", "plain", PROVIDER_AT_LIMIT)?
+    }
+}

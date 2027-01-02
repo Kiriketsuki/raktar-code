@@ -1,0 +1,111 @@
+namespace raktar_engine
+
+// A refusal can save its own command record. It must leave the work untouched.
+@derive(Eq)
+priv struct SavedWork {
+    state: raktar_core.CoreState,
+    cursor: raktar_store.Cursor,
+    rows: Vec<raktar_store.ReadModel>,
+    events: Vec<raktar_store.Event>,
+    actions: Vec<raktar_store.Action>,
+    publications: u64,
+}
+
+priv fn saved_work(mut writer: Engine, log: Trace) -> SavedWork fails { EngineError } {
+    let events = writer.events(raktar_store.EventRange {})?.events
+    SavedWork {
+        state: writer.state.clone(), cursor: writer.current.cursor, rows: writer.current.all_records(),
+        events, actions: pending(writer.db, .None)?, publications: log.generations.len(),
+    }
+}
+
+priv fn check_retry(
+    mut writer: Engine, cmd: raktar_messages.Command, first: Outcome, now: i64, mut log: Trace,
+) needs { raktar_values.Storage } fails { EngineError } {
+    let .Some(saved) = writer.record(cmd.command_id)? else { fail EngineError.InvalidRecord }
+    let range = raktar_store.EventRange { command_id: .Some(cmd.command_id.clone()) }
+    let events = decode_events(writer.events(move range)?.events)?
+    assert saved.status == "accepted" && !first.repeated && !events.is_empty()
+    assert events[events.len() - 1].event_sequence == first.outcome_sequence && first.outcome_sequence > 0
+    assert saved.outcome_sequence.to_u64() == first.outcome_sequence && first.events == events
+    let before = saved_work(mut writer, log)?
+    let again = writer.command(cmd, facts(now), mut log)?
+    assert again.repeated && again.outcome_sequence == first.outcome_sequence
+    assert again.events == events && again.reply == first.reply
+    assert writer.record(cmd.command_id)? == .Some(saved)
+    assert saved_work(mut writer, log)? == before
+}
+
+test "spec04_a10_e17 spec04_a36_b126 Send starts once and keeps the original text after the run ends" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let original = send("one")
+        let sent = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            let _ = writer.command(project(), facts(1), mut log)?
+            let _ = writer.command(thread(), facts(2), mut log)?
+            let first = writer.command(original, facts(3), mut log)?
+            assert pending(writer.db, .None)?.len() == 1
+            check_retry(mut writer, original, first, 4, mut log)?
+            let .Some(job) = writer.claim("t", "worker", facts(5))? else { fail EngineError.InvalidRecord }
+            assert job.command_id == original.command_id && job.request is .StartTurn(start) && start.run_id == "run-3"
+            writer.resolve(job.action_id, "worker", .Complete, 5)?
+            assert pending(writer.db, .None)?.is_empty()
+            let _ = writer.observe(.TurnStarted("run-3", turn(.Running)), facts(6), mut log)?
+            let _ = writer.observe(.TurnEnded("run-3", turn(.Completed)), facts(7), mut log)?
+            first
+        }
+        let after = Trace {}
+        let next = open(boot(dir.path(), 8), mut after)?
+        defer next.close(mut after)?
+        assert stored_row(next.current, "run", "run-3")? is .Run(run) && run.status == .Completed
+        let before = saved_work(mut next, after)?
+        assert before.cursor.latest_sequence.to_u64() > sent.outcome_sequence && before.actions.is_empty()
+        let changed = command("different", .SendMessage {
+            thread_id: "t", message_id: "one", text: "Replacement", delivery: .Automatic,
+        })
+        let denied = try next.command(changed, facts(9), mut after)
+        let .Err(.Decision(d)) = denied else { fail EngineError.InvalidRecord }
+        assert d.error.tag == .Conflict && d.error.details.reason == .MessageIdInUse
+        assert saved_work(mut next, after)? == before
+        check_retry(mut next, original, sent, 10, mut after)?
+        assert next.current.records("run").len() == 1 && next.current.records("activity_item").len() == 1
+        let row = stored_row(next.current, "activity_item", "message:one")?
+        assert row is .ActivityItem(item) && item.body.message_id == .Some("one") && item.body.text == .Some("Text one")
+    }
+}
+
+test "spec04_a10_e17 spec03_b17 Stop returns the first cursor and queues one stop even across restart" {
+    provide { TestHost } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close(move dir)?
+        let log = Trace {}
+        let stop = command("stop", .StopThread("t"))
+        let stopped = {
+            let writer = open(boot(dir.path()), mut log)?
+            defer writer.close(mut log)?
+            running(mut writer, mut log)?
+            let first = writer.command(stop, facts(5), mut log)?
+            assert first.events[0].payload is .StopRequested(notice) && notice.run_id == .Some("run-3")
+            assert pending(writer.db, .None)?.len() == 1
+            check_retry(mut writer, stop, first, 6, mut log)?
+            let .Some(job) = writer.claim("t", "worker", facts(7))? else { fail EngineError.InvalidRecord }
+            assert job.command_id == "stop" && job.request is .StopTurn(request) && request.run_id == "run-3"
+            writer.resolve(job.action_id, "worker", .Complete, 7)?
+            assert pending(writer.db, .None)?.is_empty()
+            assert stored_row(writer.current, "thread", "t")? is .Thread(t) && t.status == .Running
+            let _ = writer.observe(.TurnEnded("run-3", turn(.Interrupted)), facts(8), mut log)?
+            first
+        }
+        let after = Trace {}
+        let next = open(boot(dir.path(), 9), mut after)?
+        defer next.close(mut after)?
+        assert next.current.cursor.latest_sequence.to_u64() > stopped.outcome_sequence
+        check_retry(mut next, stop, stopped, 10, mut after)?
+        assert pending(next.db, .None)?.is_empty() && after.events.is_empty()
+        assert stored_row(next.current, "thread", "t")? is .Thread(t) && t.status == .Interrupted
+    }
+}

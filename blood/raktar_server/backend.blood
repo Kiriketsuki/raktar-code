@@ -255,6 +255,7 @@ priv fn serve_requests(mut service: Service, requests: std.sync.Channel<Call>, f
     let check = raktar_host.now_ns()
     while !closed_switch(flag) {
         poll_checks(mut service)
+        if service.log.fatal { return false }
         work_tick(mut service)
         if service.log.fatal { return false }
         // Stop closes the bridge to wake a pending writer request. A lost writer during service is a failure.
@@ -345,9 +346,8 @@ priv fn operate(move port: raktar_engine.Attachment, move requests: std.sync.Cha
     }
     let result = closed_switch(flag) || serve_requests(mut service, requests, flag)
     if !result { fail_server_switch(flag) }
-    let state = get_switch(flag)
-    let limits = state.stop ?? raktar_host.Shutdown.start()
-    let saved = !state.finishing_writes || state.failed || finish_approvals(mut service, flag)
+    let limits = get_switch(flag).stop ?? raktar_host.Shutdown.start()
+    let saved = finish_approvals(mut service, flag)
     let stopped = stop_service(move service, limits)
     result && stopped && saved
 }

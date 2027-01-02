@@ -47,7 +47,10 @@ priv fn save_cancellations(mut engine: raktar_engine.Engine, mut log: Journal) -
 }
 
 priv fn finish_approvals(mut service: Service, flag: Switch) -> bool needs { std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    // A failed check can return ownership to the backend after the answer has already committed.
     let selected = service.agents.is_empty() || handoff_group(service.engine.approval_records(), mut service.agents)
+    let state = get_switch(flag)
+    if !state.finishing_writes || state.failed { return selected }
     let paused = service.engine.has_pending_approvals() && pause_workers(mut service)
     let saved = save_cancellations(mut service.engine, mut service.log)
     if paused { resume_workers(mut service) }

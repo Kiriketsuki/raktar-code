@@ -110,11 +110,8 @@ priv fn ask_link_signal(link: Link, move operation: Operation, move signal: Opti
     // The backend still owns the call. Do not start a socket write after it uses the stop budget.
     while !closed_switch(link.flag) {
         let response = result.recv_timeout(POLL_NS)
-        match move response {
-            .Ok(reply) => return move reply,
-            .Err(.Closed) => break,
-            .Err(.Timeout) => continue,
-        }
+        if response is .Err(.Timeout) { continue }
+        return response.ok() ?? Reply { close: true }
     }
     result.close()
     Reply { close: true }

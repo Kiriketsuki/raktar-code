@@ -1,0 +1,65 @@
+namespace raktar_ui_composer
+
+priv fn picker_icon(index: u64) -> ui.Id {
+    list().child("viewport").child("content").child("item-$index").child("icon")
+}
+
+priv fn picker_fill(frame: ui.engine.FrameBuffers, box: ui.Rect, rgb: u32) -> bool {
+    let expected = raktar_ui_base.color(rgb)
+    for quad in frame.quads {
+        if quad.kind != ui.engine.QUAD_RECT || frame_rect(quad.rect) != box { continue }
+        let clip = frame_rect(quad.clip)
+        if (quad.flags & ui.engine.QUAD_CLIP_INDEX) != 0 {
+            let slot = std.simd.f32x4.to_array(quad.clip)[0].to_bits()
+            assert slot == ui.engine.NO_CLIP || slot.to_u64() < frame.clips.len()
+            clip = if slot == ui.engine.NO_CLIP { ui.Rect.zero() } else { frame_rect(frame.clips[slot.to_u64()].rect) }
+        }
+        assert ui.engine.is_no_clip(clip) || fits(clip, box)
+        let fill = std.simd.f16x4.to_array(quad.fill)
+        return fill[3].to_f32() == 1.0 && fill[0] == expected.r.to_f16() &&
+            fill[1] == expected.g.to_f16() && fill[2] == expected.b.to_f16()
+    }
+    false
+}
+
+priv fn expect_picker_tile(scene: ui.Scene<ComposerEvent>, app: Example, index: u64, title: str, signs: str) {
+    let icon = picker_icon(index)
+    let box = bounds(scene, icon)
+    assert box.w == raktar_ui_base.TILE_SIZE && box.h == box.w
+    assert fits(bounds(scene, list().child("viewport")), box)
+    let name = painted(scene, app, option_at(index), title, app.palette.text)
+    assert box.right() < name.x && box.y < name.bottom() && name.y < box.bottom()
+    assert accessible_label(scene, option_at(index), title)
+    let letters = painted(scene, app, icon, signs, app.palette.text)
+    assert fits(box, letters)
+    let decl = scene.slab.v.decl
+    let first = (decl.find(icon) ?? ui.NO_NODE).to_u64()
+    assert first < decl.len()
+    for i in first..decl.end[first].to_u64() { assert scene.a11y.speak(decl.id[i]).is_empty() }
+    let frame = ui.engine.FrameBuffers.empty()
+    frame.ensure_for(decl, scene.slab.shown)
+    ui.engine.encode_gpu(decl, scene.slab.shown, app.palette.theme(), mut frame)
+    assert picker_fill(frame, box, raktar_ui_base.tile_style(title, app.palette).fill)
+}
+
+priv fn open_tile_picker(palette: raktar_ui_base.Palette) fails { std.json.Bad } {
+    let scene = ui.Scene.open<ComposerEvent>(CAPACITY, VIEW_WIDTH, VIEW_HEIGHT)
+    defer scene.close()
+    let app = example()?
+    app.palette = palette
+    app.src.catalogs[1].projects[0].title = "map7 tools"
+    paint(mut scene, mut app)
+    click(mut scene, mut app, body().child("heading"))
+    expect_picker_tile(scene, app, 0, "Harbor", "HR")
+    expect_picker_tile(scene, app, 1, "map7 tools", "M7")
+    assert accessible_label(scene, option_at(2), "Add project")
+    assert scene.rect_of(picker_icon(2)) is .None
+}
+
+test "07 A17 B34 B39 B40 the light picker paints each tile before its named project" {
+    open_tile_picker(raktar_ui_base.light())?
+}
+
+test "07 A17 B34 B39 B40 the dark picker paints each tile before its named project" {
+    open_tile_picker(raktar_ui_base.dark())?
+}

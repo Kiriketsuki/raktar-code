@@ -112,7 +112,8 @@ priv fn check_restart(c: ApprovalCase, choice: Choice, retire: bool)
         check_approval_rows(choice.before.projection, after.projection, .Cancelled)
         check_recovered_work(choice.before.projection, after.projection)
     }
-    check_approval_replay(next, choice.token, choice.before.cursor, after.projection)?
+    let answer: Option<str> = if retire { .Some("decline") } else { .None }
+    check_approval_replay(next, choice.token, choice.before.cursor, after.projection, answer)?
     let quiet = approval_snapshot(next, choice.token, "quiet")?
     assert quiet.projection.thread.retired == retire && quiet.projection.runs.len() == 1
     assert quiet.projection.runs[0].status == .Completed

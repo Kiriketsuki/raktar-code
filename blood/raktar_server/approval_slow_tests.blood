@@ -80,7 +80,7 @@ test "03 E6 and 05 B38 the live agent receives both replies after a delayed answ
         let restarted = launch_server(c.home, next, false)?
         defer restarted.dispose()?
         let after = approval_snapshot(next, token)?
-        check_approval_replay(next, token, before.cursor, after.projection)?
+        check_approval_replay(next, token, before.cursor, after.projection, .Some("locked"))?
         check_choice(Choice { token, before, request_id }, after.projection)
         stop_child(mut restarted, c.home)?
         stop_report("wal-answer", "elapsed_ns=$elapsed exit=0 selected=1 cancelled=1 agent=gone")?

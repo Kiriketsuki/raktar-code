@@ -308,7 +308,7 @@ priv fn delayed_choice(delay_answer: bool) needs { ServerHost, AddressLookup, Cl
     defer child.dispose()?
     let after = approval_snapshot(next, choice.token)?
     check_choice(choice, after.projection)
-    check_approval_replay(next, choice.token, choice.before.cursor, after.projection)?
+    check_approval_replay(next, choice.token, choice.before.cursor, after.projection, .Some(CHOICE_ID))?
     stop_child(mut child, c.home)?
     let .Some(early) = evidence else { fail invalid() }
     std.sys.Stdio.eprintln("Before store release the peer saw ${early.selected} selected and ${early.cancelled} cancelled.")

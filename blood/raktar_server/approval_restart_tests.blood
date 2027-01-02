@@ -106,19 +106,38 @@ priv fn check_recovered_work(before: ApprovalView, after: ApprovalView) {
     assert notices[0].body.text.is_some() && notices[0].item_id == after.items[after.items.len() - 1].item_id
 }
 
-priv fn check_approval_replay(port: u16, token: str, cursor: u64, after: ApprovalView)
+// Only expiry belongs to the same recovery commit as the interrupted turn.
+priv fn check_approval_commands(after: ApprovalView, commands: Map<str, str>, recovery: Option<str>, answer: Option<str>) {
+    assert recovery.is_some()
+    let cancellation: Option<str> = .None
+    for request in after.requests {
+        let command = commands.lookup_str(request.request_id)
+        assert command.is_some()
+        match request.status {
+            .Pending => assert false,
+            .Resolved => assert command == answer && command != recovery,
+            .Expired => assert command == recovery && command != answer,
+            .Cancelled => {
+                assert command != recovery && command != answer
+                if cancellation.is_none() { cancellation = command.clone() }
+                assert command == cancellation
+            },
+        }
+    }
+}
+
+priv fn check_approval_replay(port: u16, token: str, cursor: u64, after: ApprovalView, answer: Option<str> = .None)
     needs { ClientHost } fails { std.Malformed, std.json.Bad, raktar_messages.CodecError, http.WsConnError,
         raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     let socket = open_socket(port, pass_for(port, token)?)?
     defer socket.abort()
     let resume = "{\"thread_id\":\"thread\",\"cursor\":$cursor,\"wait_for_marker\":true}"
     subscribe(mut socket, "thread", "replay", resume)?
-    let ended = Set.new<str>()
-    let commands = Map.new<str, Option<str>>()
+    let commands = Map.new<str, str>()
     let cards = Set.new<str>()
     let ids = Set.new<str>()
     let last = cursor
-    let cancelled_turn = false
+    let recovery: Option<str> = .None
     loop {
         let frame = next_frame(mut socket)?
         assert frame.name == "thread" && frame.id == .Some("replay")
@@ -132,25 +151,29 @@ priv fn check_approval_replay(port: u16, token: str, cursor: u64, after: Approva
         match event.payload {
             .RequestOpened(_) => assert false,
             .RequestResolved(row) | .RequestCancelled(row) | .RequestExpired(row) => {
-                assert after.requests.contains(row) && ended.insert(row.request_id.clone())
+                assert after.requests.contains(row) && commands.lookup_str(row.request_id).is_none()
                 assert row.resolved_at == .Some(event.occurred_at)
-                commands.insert(row.request_id.clone(), event.command_id.clone())
+                assert event.run_id == .Some(after.runs[0].run_id.clone()) && event.turn_step_id == .Some(row.turn_step_id.clone())
+                let .Some(id) = event.command_id else { fail invalid() }
+                assert !id.is_empty()
+                commands.insert(row.request_id.clone(), id.clone())
             },
             .ActivityItemUpdated(row) => {
                 if row.item_type != .Request { continue }
                 let .Some(id) = row.body.request_id else { fail invalid() }
-                assert after.items.contains(row) && ended.contains(id) && cards.insert(id.clone())
+                assert after.items.contains(row) && event.command_id.is_some() && cards.insert(id.clone())
                 assert row.updated_at == event.occurred_at
-                assert commands.lookup_str(id) == .Some(event.command_id.clone())
+                assert event.run_id == row.run_id && commands.lookup_str(id) == event.command_id
             },
             .TurnChanged(turn) => {
-                assert turn.status == .Cancelled && !cancelled_turn
-                cancelled_turn = true
+                assert turn.status == .Cancelled && recovery.is_none() && event.command_id.is_some()
+                recovery = event.command_id.clone()
             },
             _ => (),
         }
     }
-    assert cancelled_turn && ended.len() == APPROVAL_COUNT && cards.len() == APPROVAL_COUNT
+    assert commands.len() == APPROVAL_COUNT && cards.len() == APPROVAL_COUNT
+    check_approval_commands(after, commands, recovery, answer)
 }
 
 priv fn restart_with_approvals(orderly: bool) needs { Integration }
@@ -238,7 +261,7 @@ test "05 B41 and 12 E9 a crash preserves the saved decline and expires only the 
         let after = approval_snapshot(next, token)?
         let choice = Choice { token, before, request_id }
         check_choice(choice, after.projection, .Decline, .Expired)
-        check_approval_replay(next, choice.token, choice.before.cursor, after.projection)?
+        check_approval_replay(next, choice.token, choice.before.cursor, after.projection, .Some("decline"))?
         stop_child(mut restarted, c.home)?
         assert peer_results(c.log)?.replies == 1
         stop_report("crash-decline", "elapsed_ns=$elapsed declined=1 expired=1 replies=${peer.replies} agent=gone")?

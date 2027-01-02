@@ -47,7 +47,7 @@ priv fn manage_environment(mut client: Supervisor, change: Management) -> Manage
             return .Applied
         },
         .SetEnabled(enabled) => client.set_enabled(enabled)?,
-        .SetPinned(pinned) => client.set_pinned(pinned)?,
+        .SetPinned(pinned) => pin_remote(mut client, pinned)?,
         .Reorder(order) => client.reorder(order)?,
         .RemoveRoute(route) => client.remove_route(route, current_time())?,
         .Forget => client.forget(current_time())?,

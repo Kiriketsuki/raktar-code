@@ -42,7 +42,7 @@ pub fn Supervisor.set_enabled(mut client: Supervisor, enabled: bool)
     refresh_from(mut client, saved)?
 }
 
-priv fn Supervisor.set_pinned(mut client: Supervisor, pinned: bool)
+priv fn pin_remote(mut client: Supervisor, pinned: bool)
     needs { raktar_crypto.Crypto, std.sys.Fs, raktar_device.SecureBackend } fails { Failure } {
     let id = remote_id(client)?
     let current = load_store(client.store)?

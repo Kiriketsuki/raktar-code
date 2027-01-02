@@ -33,7 +33,7 @@ priv fn stop_service(move service: Option<Hosted>) -> bool {
     let .Some(hosted) = move service else { return true }
     let Hosted { worker, log, control } = move hosted
     defer log.release()
-    let pending = if control.request is .Select { .. } { control.pending } else { .None }
+    let pending: Option<raktar_shell.EventKey> = if control.request is .Select { .. } { control.pending } else { .None }
     let accepted = true
     if control.selection is .Some(change) {
         let request = selection_request(change)

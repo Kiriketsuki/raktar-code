@@ -1,0 +1,397 @@
+namespace raktar_ui_sidebar
+
+priv const STATUS_WIDTH: f32 = 1100.0
+priv const STATUS_HEIGHT: f32 = 780.0
+priv const STATUS_EPSILON: f32 = 0.01
+priv const STATUS_SIZE_UNITS: f32 = 16.0
+priv const ROW_TEXT_RUNS: u64 = 4
+priv const ASK: str = r#"{"request_id":"q","thread_id":"0","turn_step_id":"step","kind":"command","status":"pending","answer_state":"live","created_at":16000}"#
+priv const SUMMARY: str = r#"{"request_id":"q","kind":"command","created_at":16000}"#
+
+priv fn status_rect(data: simd<f32, 4>) -> ui.Rect {
+    let v = std.simd.f32x4.to_array(data)
+    ui.Rect.new(v[0], v[1], v[2], v[3])
+}
+
+priv fn status_clip(frame: ui.engine.FrameBuffers, run: ui.engine.TextRun) -> ui.Rect {
+    if (run.align & ui.engine.RUN_CLIP_INDEX) == 0 { return status_rect(run.clip) }
+    let slot = std.simd.f32x4.to_array(run.clip)[0].to_bits()
+    if slot == ui.engine.NO_CLIP { return ui.Rect.zero() }
+    assert slot.to_u64() < frame.clips.len()
+    status_rect(frame.clips[slot.to_u64()].rect)
+}
+
+priv fn fits_status(outer: ui.Rect, inner: ui.Rect) -> bool {
+    inner.w > 0.0 && inner.h > 0.0 && inner.x + STATUS_EPSILON >= outer.x &&
+        inner.y + STATUS_EPSILON >= outer.y && inner.right() <= outer.right() + STATUS_EPSILON &&
+        inner.bottom() <= outer.bottom() + STATUS_EPSILON
+}
+
+// The transparent button also has text. Count only the project, title, machine and one visible badge.
+priv fn expect_badge(scene: ui.Scene<Message>, app: Example, text: str, id: str = "0") {
+    let key = key_at(id)
+    let badge = badge_id(key)
+    assert has_text(scene, badge, text)
+    let row = bounds(scene, item(key))
+    let box = bounds(scene, badge)
+    assert fits_status(row, box) && fits_status(bounds(scene, list().child("viewport")), box)
+    let decl = scene.slab.v.decl
+    let i = (decl.find(badge) ?? ui.NO_NODE).to_u64()
+    assert i < decl.len()
+    let frame = ui.engine.FrameBuffers.empty()
+    frame.ensure_for(decl, scene.slab.shown)
+    ui.engine.encode_gpu(decl, scene.slab.shown, app.palette.theme(), mut frame)
+    let labels = 0u64
+    let badges = 0u64
+    for run in frame.runs {
+        if run.rgba[3] == 0 || run.byte_len == 0 { continue }
+        let shift = std.simd.f32x2.to_array(run.shift)
+        let at = status_rect(run.rect).offset(shift[0], shift[1])
+        let clip = status_clip(frame, run)
+        let visible = if ui.engine.is_no_clip(clip) { at } else { ui.engine.clip_to(clip, at) }
+        let inside = ui.engine.clip_to(row, visible)
+        if inside.w <= 0.0 || inside.h <= 0.0 { continue }
+        labels += 1
+        if run.byte_off != decl.text_at[i] || run.byte_len != decl.text_len[i] { continue }
+        badges += 1
+        assert fits_status(box, at) && fits_status(visible, at)
+        assert run.size_milli.to_f32() / STATUS_SIZE_UNITS >= raktar_ui_base.font(.Caption).effective_pt()
+        assert at.h + STATUS_EPSILON >= ui.OutlineText {}.line * decl.font[i].effective_scale()
+        assert scene.slab.laid.line[i] > 0.0 && scene.slab.laid.line[i] <= at.w + STATUS_EPSILON
+    }
+    assert badges == 1 && labels == ROW_TEXT_RUNS
+}
+
+test "09 A6 the approval mark replaces working and its elapsed time until the answer reaches the catalog" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
+    defer scene.close()
+    let app = Example {}
+    let data = catalog()?
+    data.threads[0].record.status = .Running
+    data.threads[0].run_started = .Some(10_000)
+    data.threads[0].record.updated_at = 10_000
+    app.source.catalogs = [data]
+    app.source.now = 15_000
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "Working 5s")
+
+    let approval = raktar_view.ApprovalInput {
+        request: std.json.decode(ASK)?,
+        body: std.json.decode(r#"{"label":"Approval","request_id":"q","request_kind":"command"}"#)?,
+    }
+    app.source.catalogs[0].threads[0].record.pending_request = .Some(std.json.decode(SUMMARY)?)
+    app.source.catalogs[0].threads[0].record.updated_at = approval.request.created_at
+    app.source.now = 17_000
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "Approval")
+    let speech = scene.a11y.speak(thread_button(key_at()))
+    assert speech.contains("Approval pending") && !speech.contains("Working")
+    let record = app.source.catalogs[0].threads[0].record
+    assert record.status == .Running && record.thread_id == approval.request.thread_id
+    assert record.pending_request is .Some(pending) && pending.request_id == approval.request.request_id
+    let server = app.source.catalogs[0].environment
+    let .Some(answer) = raktar_view.answer_request(approval, server, .Approve) else {
+        assert false
+        return
+    }
+    assert answer.intent(server) is .Some(.Dispatch(raktar_view.ServerCommand {
+        environment_id: "local", body: .AnswerRequest { thread_id: "0", request_id: "q", decision: .Approve },
+    }))
+    app.source.now = 69_000
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "Approval")
+    app.source.catalogs[0].threads[0].record.pending_request = .None
+    app.source.catalogs[0].threads[0].record.updated_at = 70_000
+    app.source.now = 71_000
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "Working 1m")
+    assert !scene.a11y.speak(thread_button(key_at())).contains("Approval")
+}
+
+priv fn open_for_visit(mut scene: ui.Scene<Message>, mut app: Example, id: str = "0") -> raktar_view.VisitState {
+    let key = key_at(id)
+    assert app.intents.is_empty()
+    click(mut scene, mut app, thread_button(key))
+    assert app.intents.len() == 1
+    let .Navigate { route, change: .Push } = app.intents[0] else {
+        assert false
+        return raktar_view.VisitState.new(key)
+    }
+    assert route == key.route()
+    app.source.history = app.source.history.push(route)
+    app.intents.clear()
+    refresh(mut scene, mut app)
+    assert scene.a11y.speak(thread_button(key)).contains("selected")
+    raktar_view.VisitState.new(key)
+}
+
+// The window supplies focus. Keyboard focus inside the scene does not say which window is active.
+priv fn schedule_visit(app: Example, state: raktar_view.VisitState, focused: bool, index: u64 = 0)
+    -> raktar_view.VisitUpdate {
+    let data = app.source.catalogs[0]
+    let row = data.threads[index]
+    let key = key_at(row.record.thread_id, data.environment.environment_id)
+    state.schedule(raktar_view.VisitInput {
+        key: key.clone(), visible: app.source.history.current() == key.route(), focused,
+        connected: data.environment.connection == .Connected, connection_id: 1,
+        changed_at: row.record.updated_at, last_visit: row.record.last_visit_at,
+        run_finished: row.run_finished, now: app.source.now,
+    })
+}
+
+// Supply the catalog echo only after checking the command for this row.
+priv fn echo_visit(mut app: Example, visit: raktar_view.VisitUpdate, index: u64 = 0) {
+    let .Some(command) = visit.command else {
+        assert false
+        return
+    }
+    let .RecordThreadVisit { thread_id, visited_at } = command.body else {
+        assert false
+        return
+    }
+    let data = app.source.catalogs[0]
+    assert command.intent(data.environment) == .Some(.Dispatch(command.clone()))
+    assert thread_id == data.threads[index].record.thread_id
+    assert visited_at == data.threads[index].record.updated_at && visited_at != app.source.now
+    app.source.catalogs[0].threads[index].record.last_visit_at = .Some(visited_at)
+}
+
+test "09 A7 a visit clears only the chosen unread result and reveals its own finish time" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
+    defer scene.close()
+    let app = Example {}
+    let data = catalog("local", 2)?
+    data.threads[0].record.status = .Completed
+    data.threads[0].record.last_visit_at = .Some(59_999)
+    data.threads[0].run_finished = .Some(60_000)
+    data.threads[0].record.updated_at = 230_000
+    data.threads[1].record.status = .Failed
+    data.threads[1].run_finished = .Some(120_000)
+    data.threads[1].record.updated_at = 235_000
+    app.source.catalogs = [data]
+    app.source.now = 240_000
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "Done")
+    expect_badge(scene, app, "Failed", "1")
+
+    let first = open_for_visit(mut scene, mut app)
+    let done = schedule_visit(app, first, true)
+    expect_badge(scene, app, "Done")
+    echo_visit(mut app, done)
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "3m")
+    expect_badge(scene, app, "Failed", "1")
+    let second = open_for_visit(mut scene, mut app, "1")
+    let failed = schedule_visit(app, second, true, 1)
+    expect_badge(scene, app, "Failed", "1")
+    echo_visit(mut app, failed, 1)
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "3m")
+    expect_badge(scene, app, "2m", "1")
+}
+
+test "13 A19 a focused finish clears at once and a later unseen finish waits for focus" {
+    for failed in [false, true] {
+        let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
+        defer scene.close()
+        let app = Example {}
+        let data = catalog()?
+        data.threads[0].record.status = .Running
+        data.threads[0].run_started = .Some(10_000)
+        data.threads[0].record.updated_at = 11_000
+        app.source.catalogs = [data]
+        app.source.now = 12_000
+        refresh(mut scene, mut app)
+        let opened = open_for_visit(mut scene, mut app)
+        let first = schedule_visit(app, opened, true)
+        echo_visit(mut app, first)
+        app.source.catalogs[0].threads[0].record.status = .Completed
+        app.source.catalogs[0].threads[0].run_finished = .Some(18_000)
+        app.source.catalogs[0].threads[0].record.updated_at = 19_000
+        app.source.now = 20_000
+        let seen = schedule_visit(app, first.state, true)
+        echo_visit(mut app, seen)
+        refresh(mut scene, mut app)
+        expect_badge(scene, app, "now")
+
+        app.source.catalogs[0].threads[0].record.status = .Running
+        app.source.catalogs[0].threads[0].run_started = .Some(21_000)
+        app.source.catalogs[0].threads[0].run_finished = .None
+        app.source.catalogs[0].threads[0].record.updated_at = 21_000
+        app.source.now = 25_000
+        refresh(mut scene, mut app)
+        expect_badge(scene, app, "Working 4s")
+        let inactive = schedule_visit(app, seen.state, false)
+        assert inactive.command is .None
+        app.source.catalogs[0].threads[0].record.status = if failed { .Failed } else { .Completed }
+        app.source.catalogs[0].threads[0].run_finished = .Some(30_000)
+        app.source.catalogs[0].threads[0].record.updated_at = 31_000
+        app.source.now = 32_000
+        let away = schedule_visit(app, inactive.state, false)
+        assert away.command is .None
+        refresh(mut scene, mut app)
+        expect_badge(scene, app, if failed { "Failed" } else { "Done" })
+        let back = schedule_visit(app, away.state, true)
+        echo_visit(mut app, back)
+        refresh(mut scene, mut app)
+        expect_badge(scene, app, "now")
+        assert schedule_visit(app, back.state, true).command is .None
+    }
+}
+
+test "13 A19 ordinary changes on the open row get one visit per minute" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
+    defer scene.close()
+    let app = Example {}
+    let data = catalog()?
+    data.threads[0].record.status = .Running
+    data.threads[0].run_started = .Some(10_000)
+    data.threads[0].record.updated_at = 11_000
+    app.source.catalogs = [data]
+    app.source.now = 12_000
+    refresh(mut scene, mut app)
+    let opened = open_for_visit(mut scene, mut app)
+    let visit = schedule_visit(app, opened, true)
+    echo_visit(mut app, visit)
+    for elapsed in ["Working 1m", "Working 2m", "Working 3m"] {
+        app.source.now += raktar_view.MINUTE_MS - 1
+        app.source.catalogs[0].threads[0].record.updated_at = app.source.now - 1
+        let early = schedule_visit(app, visit.state, true)
+        assert early.command is .None
+        app.source.now += 1
+        visit = schedule_visit(app, early.state, true)
+        echo_visit(mut app, visit)
+        refresh(mut scene, mut app)
+        expect_badge(scene, app, elapsed)
+    }
+}
+
+test "13 A19 a deliberate unread mark survives a focus change until the thread changes" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
+    defer scene.close()
+    let app = Example {}
+    let data = catalog()?
+    data.threads[0].record.status = .Completed
+    data.threads[0].run_finished = .Some(20_000)
+    data.threads[0].record.updated_at = 21_000
+    data.threads[0].record.last_visit_at = .Some(21_000)
+    app.source.catalogs = [data]
+    app.source.now = 22_000
+    refresh(mut scene, mut app)
+    let opened = open_for_visit(mut scene, mut app)
+    let covered = schedule_visit(app, opened, true)
+    assert covered.command is .None
+    expect_badge(scene, app, "now")
+    app.source.catalogs[0].threads[0].record.last_visit_at = .Some(19_999)
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "Done")
+    let away = schedule_visit(app, covered.state, false)
+    app.source.now += raktar_view.VISIT_INTERVAL_MS
+    let back = schedule_visit(app, away.state, true)
+    assert away.command is .None && back.command is .None
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "Done")
+    start_rename(mut scene, mut app)
+    send(mut scene, mut app, .Commit { text: "Gate fixed" })
+    press(mut scene, mut app, .Enter)
+    assert app.intents.len() == 1 && app.intents[0] is .Dispatch(raktar_view.ServerCommand {
+        environment_id: "local", body: .RenameThread { thread_id: "0", title: "Gate fixed" },
+    })
+    app.source.catalogs[0].threads[0].record.title = "Gate fixed"
+    app.source.catalogs[0].threads[0].record.updated_at = 82_000
+    app.source.now = 83_000
+    let renamed = schedule_visit(app, back.state, true)
+    echo_visit(mut app, renamed)
+    refresh(mut scene, mut app)
+    assert has_text(scene, item(key_at()).child("lines").child("title"), "Gate fixed")
+    expect_badge(scene, app, "1m")
+}
+
+test "09 A8 an interrupted run and a cancelled queue entry return to time without a visit" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
+    defer scene.close()
+    let app = Example {}
+    let data = catalog("local", 2)?
+    data.threads[0].record.status = .Running
+    data.threads[0].run_started = .Some(10_000)
+    data.threads[1].record.status = .Queued
+    data.threads[1].run_requested = .Some(15_000)
+    for row in mut data.threads {
+        row.record.last_visit_at = .Some(5_000)
+        row.record.updated_at = 15_000
+    }
+    app.source.catalogs = [data]
+    app.source.now = 20_000
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "Working 10s")
+    expect_badge(scene, app, "Working", "1")
+    app.source.catalogs[0].threads[0].record.status = .Interrupted
+    app.source.catalogs[0].threads[0].run_finished = .Some(60_000)
+    app.source.catalogs[0].threads[1].record.status = .Cancelled
+    app.source.catalogs[0].threads[1].run_finished = .Some(120_000)
+    app.source.catalogs[0].threads[0].record.updated_at = 170_000
+    app.source.catalogs[0].threads[1].record.updated_at = 171_000
+    app.source.now = 180_000
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "2m")
+    expect_badge(scene, app, "1m", "1")
+    assert app.intents.is_empty()
+}
+
+test "09 A8 each newer activity wins over the other times and a later thread edit" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
+    defer scene.close()
+    let app = Example {}
+    let data = catalog()?
+    let now = raktar_view.DAY_MS * 7
+    data.threads[0].record.status = .Interrupted
+    data.threads[0].record.updated_at = now
+    data.threads[0].latest_person_message = .Some(now - raktar_view.DAY_MS * 6)
+    data.threads[0].run_requested = .Some(now - raktar_view.DAY_MS * 5)
+    data.threads[0].run_started = .Some(now - raktar_view.DAY_MS * 4)
+    data.threads[0].run_finished = .Some(now - raktar_view.DAY_MS * 3)
+    data.threads[0].latest_user_message = .Some(now - raktar_view.DAY_MS * 2)
+    app.source.catalogs = [data]
+    app.source.now = now
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "2d")
+    app.source.catalogs[0].threads[0].run_requested = .Some(now - raktar_view.HOUR_MS * 6)
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "6h")
+    app.source.catalogs[0].threads[0].run_started = .Some(now - raktar_view.MINUTE_MS * 17)
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "17m")
+    app.source.catalogs[0].threads[0].run_finished = .Some(now - raktar_view.MINUTE_MS * 4)
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "4m")
+}
+
+test "09 A8 an idle row uses its update time and changes at the full minute" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, STATUS_WIDTH, STATUS_HEIGHT)
+    defer scene.close()
+    let app = Example {}
+    let changed = raktar_view.DAY_MS + 13_000
+    app.source.catalogs = [catalog()?]
+    app.source.catalogs[0].threads[0].record.updated_at = changed
+    app.source.now = changed + raktar_view.MINUTE_MS - 1
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "now")
+    app.source.now += 1
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "1m")
+    app.source.now = changed + raktar_view.HOUR_MS - 1
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "59m")
+    app.source.now += 1
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "1h")
+    app.source.now = changed + raktar_view.DAY_MS - 1
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "23h")
+    app.source.now += 1
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "1d")
+    app.source.catalogs[0].threads[0].record.updated_at = app.source.now
+    refresh(mut scene, mut app)
+    expect_badge(scene, app, "now")
+}

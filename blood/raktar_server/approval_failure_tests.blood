@@ -2,34 +2,26 @@ namespace raktar_server
 
 priv const CHECK_CONFLICT: str = r#"{"stage":"check_conflict"}"#
 
-priv struct CheckGate {
-    block: bool = false,
-    waiting: bool = false,
-    release: bool = false,
-}
-
 // Keep the listener in its last poll until the backend takes the worker back.
-priv layer HoldListener(move gate: std.sync.Shared<std.sync.Mutex<CheckGate>>): std.sys.Poll
-    needs { std.sys.Poll, std.sys.Clock } {
+priv layer HoldListener: std.sys.Poll needs { std.sys.Poll, std.sys.Clock, std.sys.Fs } {
     fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>)
         -> u64 fails { std.sys.IoError } {
         let count = std.sys.Poll.wait(mut p, mut out, timeout_ns)?
-        if timeout_ns != .Some(POLL_NS) || !gate.with_mutex({ state => state.block }) { return count }
-        gate.with_mutex { state => state.waiting = true }
+        if timeout_ns != .Some(POLL_NS) || !std.sys.Fs.exists("hold-listener")? { return count }
+        std.sys.write_text("poll-waiting", "waiting")?
         let end = raktar_host.Deadline.after(START_NS)
-        while !gate.with_mutex({ state => state.release }) && !end.is_expired() { raktar_host.sleep_ns(POLL_NS) }
+        while !std.sys.Fs.exists("poll-release")? && !end.is_expired() { raktar_host.sleep_ns(POLL_NS) }
         assert !end.is_expired()
         count
     }
     ..
 }
 
-priv fn hold_check_error(gate: std.sync.Shared<std.sync.Mutex<CheckGate>>, transfer: bool)
-    needs { std.sys.Clock, std.sys.Stdio } {
+priv fn hold_check_error(transfer: bool) needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
     if !transfer {
-        gate.with_mutex { state => state.block = true }
+        assert (try std.sys.write_text("hold-listener", "block")).is_ok()
         let end = raktar_host.Deadline.after(START_NS)
-        while !gate.with_mutex({ state => state.waiting }) && !end.is_expired() { raktar_host.sleep_ns(POLL_NS) }
+        while !(std.sys.Fs.exists("poll-waiting") ?? false) && !end.is_expired() { raktar_host.sleep_ns(POLL_NS) }
         assert !end.is_expired()
     }
     signal_stage(CHECK_CONFLICT)
@@ -47,8 +39,8 @@ priv fn await_transfer(home: str) needs { std.sys.Fs, std.sys.Clock } fails { ra
 }
 
 // Make the real store reject a check that reuses the answer ID with a different target.
-priv layer RejectCheck(move home: str, transfer: bool, move gate: std.sync.Shared<std.sync.Mutex<CheckGate>>):
-    raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv layer RejectCheck(move home: str, transfer: bool): raktar_runtime.Server
+    needs { raktar_runtime.Server, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let armed: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let held: std.sync.Mutex<Option<raktar_runtime.StoreReply>> = std.sync.Mutex.new(Option.None)
 
@@ -70,7 +62,7 @@ priv layer RejectCheck(move home: str, transfer: bool, move gate: std.sync.Share
         }
         if armed.load(.Acquire) && response.result is .Err(.Conflict) {
             held.with { slot => slot = .Some(response.clone()) }
-            hold_check_error(gate, transfer)
+            hold_check_error(transfer)
             return
         }
         raktar_runtime.Server.reply(move response)
@@ -84,7 +76,7 @@ priv layer RejectCheck(move home: str, transfer: bool, move gate: std.sync.Share
     }
 
     fn drain(limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
-        gate.with_mutex { state => state.release = true }
+        if !transfer { assert (try std.sys.write_text("poll-release", "release")).is_ok() }
         raktar_runtime.Server.drain(limits)?
     }
     ..
@@ -92,11 +84,9 @@ priv layer RejectCheck(move home: str, transfer: bool, move gate: std.sync.Share
 
 priv fn serve_rejection(home: str, transfer: bool) needs { ServerHost, AddressLookup, raktar_runtime.Control }
     fails { raktar_runtime.Failure } {
-    let gate = std.sync.Shared.new_mutex(CheckGate {})
-    defer gate.release_mutex()
-    let stage = provide { HoldListener(gate.share()) } { starter(host_facts(VERSION))? }
+    let stage = provide { HoldListener } { starter(host_facts(VERSION))? }
     let result = provide { Environment(move stage) } {
-        provide { RejectCheck(home.clone(), transfer, gate.share()), ReportExpiry } {
+        provide { RejectCheck(home.clone(), transfer), ReportExpiry } {
             try raktar_runtime.run(options(home), ActionCheck {})
         }
     }
@@ -234,9 +224,9 @@ test "05 B38 a published answer without a save result sends no reply and survive
         let restarted = launch_server(c.home, next, false)?
         defer restarted.dispose()?
         let after = approval_snapshot(next, token)?
-        let choice = Choice { token, before, request_id: first.request_id.clone() }
-        check_choice(choice, after.projection, .Approve, .Expired)
+        let request_id = first.request_id.clone()
         check_approval_replay(next, token, before.cursor, after.projection, .Some("locked"))?
+        check_choice(Choice { token, before, request_id }, after.projection, .Approve, .Expired)
         stop_child(mut restarted, c.home)?
         let seen = peer_results(c.log)?
         stop_report("lost-confirmation", "elapsed_ns=$elapsed exit=1 replies=${seen.replies} saved=Approve expired=1 agent=gone")?

@@ -13,10 +13,10 @@ priv fn hold_read(home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock 
 }
 
 // Delay the actual file call after inspection and verification of the handle.
-priv layer HoldPreview(home: str): std.sys.Fs needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv layer HoldPreview: std.sys.Fs needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
-        if at == 0 && len == BLOCKED_FILE.len() && std.sys.Fs.exists(std.path.join(home, "pause-preview"))? {
-            hold_read(home)?
+        if at == 0 && len == BLOCKED_FILE.len() && std.sys.Fs.exists("pause-preview")? {
+            hold_read(".")?
         }
         std.sys.Fs.read_at(fd, at, len, mut into)?
     }
@@ -24,12 +24,20 @@ priv layer HoldPreview(home: str): std.sys.Fs needs { std.sys.Fs, std.sys.Proces
 }
 
 // Keep the real Git pipe, process group and wait. Only the program that answers rev-parse changes.
-priv layer HoldQuery(home: str, selector: str, program: str): ReadCommand {
+priv layer HoldQuery: ReadCommand needs { std.sys.Fs, std.sys.Process } {
     fn prepare(move spec: raktar_host.SpawnSpec) -> raktar_host.SpawnSpec {
         assert spec.arguments.contains("rev-parse") && spec.arguments.contains("--show-toplevel")
-        spec.program = program.clone()
-        spec.arguments = [selector.clone()]
-        spec.environment.push(raktar_host.Variable { name: QUERY_HOME, value: home.clone() })
+        let .Ok(selector) = try std.sys.Fs.read_text("query-selector") else {
+            assert false
+            return move spec
+        }
+        let .Ok(program) = try std.sys.Process.self_path() else {
+            assert false
+            return move spec
+        }
+        spec.program = program
+        spec.arguments = [selector]
+        spec.environment.push(raktar_host.Variable { name: QUERY_HOME, value: spec.working_folder.clone() })
         move spec
     }
 }
@@ -38,8 +46,8 @@ priv fn serve_held_read(home: str) needs { ServerHost, AddressLookup, raktar_run
     fails { raktar_runtime.Failure, std.sys.IoError } {
     if std.sys.Env.var(QUERY_HOME) is .Some(path) { return hold_read(path)? }
     let .Some(selector) = std.sys.Env.arg(0) else { fail std.sys.io(.Invalid, "native test selector") }
-    let program = std.sys.Process.self_path()?
-    let report = provide { HoldPreview(home), HoldQuery(home, selector, program), ReportExpiry } { run(options(home))? }
+    std.sys.write_text("query-selector", selector)?
+    let report = provide { HoldPreview, HoldQuery, ReportExpiry } { run(options(home))? }
     assert report.cause == .StopRequest && !report.forced
 }
 

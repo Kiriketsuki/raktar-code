@@ -69,6 +69,46 @@ test "an unknown setting and a superseded bad value do not reject the current se
     }
 }
 
+test "spec05_a48_b159 a provider ID over 64 characters restores defaults and keeps all saved settings" {
+    provide { TestHost } {
+        for id in [PROVIDER_AT_LIMIT, "${PROVIDER_AT_LIMIT}x"] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close(move dir)?
+            let name = r#"{"display_name":"Desk"}"#
+            let other = r#"{"provider_id":"local","driver":"acp","enabled":false}"#
+            let candidate = r#"{"provider_id":"ID","driver":"acp","display_name":"Custom"}"#.replace("ID", id)
+            seed(dir.path(), [
+                stored("name", "settings.server", name),
+                stored("local", "settings.provider_config", other),
+                stored("candidate", "settings.provider_config", candidate),
+            ])?
+            for now in [2i64, 3i64] {
+                let log = Trace {}
+                let writer = open(boot(dir.path(), now), mut log)?
+                defer writer.close(mut log)?
+                let events = writer.events(raktar_store.EventRange {})?.events
+                assert events.len() == 3 && events[0].payload == name
+                assert events[1].payload == other && events[2].payload == candidate
+                let settings = writer.state.settings.clone()
+                assert stored_row(writer.current, "server_settings", "server")? == .ServerSettings(settings.clone())
+                if id == PROVIDER_AT_LIMIT {
+                    assert !writer.state.rejected && log.warnings.is_empty()
+                    assert settings.display_name == "Desk" && settings.problem.is_none()
+                    assert writer.state.configs.len() == 2
+                    assert stored_row(writer.current, "provider_config", id)? is .ProviderConfig(c) && c.provider_id == id
+                    assert stored_row(writer.current, "provider_config", "local")? is .ProviderConfig(c) && !c.enabled
+                } else {
+                    assert writer.state.rejected && log.warnings.len() == 1 && log.warnings[0] is .RejectedSettings
+                    assert settings.display_name.is_empty() && settings.problem.is_some()
+                    assert writer.state.configs.is_empty() && writer.current.records("provider_config").is_empty()
+                    let problem = stored_row(writer.current, "settings_file_problem", "server")?
+                    assert problem is .SettingsFileProblem(p) && p.kind == .SettingsFileRejected
+                }
+            }
+        }
+    }
+}
+
 test "a rejected file skips reads and sweeps until a reset commits and repeats never delete new files" {
     provide { TestHost } {
         let dir = std.test.TempDir.new()?

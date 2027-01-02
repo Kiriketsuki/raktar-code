@@ -11,6 +11,7 @@ pub linear struct Agent {
     priv children: Vec<raktar_host.Child>,
     priv received: u64 = 0,
     priv write_failed: bool = false,
+    priv closing: CloseInput = CloseInput {},
 }
 
 pub fn Agent.new(id: str, thread_id: str, move native_id: Option<str>) -> Agent {
@@ -39,6 +40,7 @@ pub fn Agent.start<P: ?Discard + Ports>(mut agent: Agent, provider: Provider, th
     if !agent.worker.busy() {
         worker_verify_start(agent.worker, thread, input)?
         agent.drain_exit(mut ports)?
+        end_read_window(mut agent.closing)
     }
     if agent.worker.connected && !agent.worker.busy() && agent.worker.provider.changed(provider) {
         agent.settings(provider, mut ports)?
@@ -66,6 +68,7 @@ priv fn agent_reap(mut agent: Agent) needs { ProviderHost } fails { std.sys.IoEr
         if (try child.dispose()) is .Err(error) { failure = .Some(error.clone()) }
     })
     agent.write_failed = false
+    agent.closing = CloseInput {}
     if failure is .Some(error) { fail error }
 }
 
@@ -90,30 +93,52 @@ priv fn send_bytes(mut child: raktar_host.Child, bytes: [u8], start: u64) -> u64
     child.write(bytes[start..bytes.len()])?
 }
 
-priv fn agent_flush(mut agent: Agent) needs { ProviderHost } {
-    if agent.write_failed || agent.children.is_empty() { return }
+priv fn agent_flush(mut agent: Agent, allow_call: bool = true) needs { ProviderHost } {
+    let _ = agent_write(mut agent, allow_call)
+}
+
+priv fn agent_write(mut agent: Agent, allow_call: bool) -> bool needs { ProviderHost } {
+    if agent.write_failed || agent.children.is_empty() { return false }
+    let wrote = false
     let flushed: u64 = 0
     while flushed < WRITE_BATCH_LIMIT && worker_has_outbound(agent.worker) {
         let head = agent.worker.outbound_head
         let sent = agent.worker.outbound[head].sent
+        // The peer can act on the final byte, even if the call started in an earlier poll.
+        if !allow_call && agent.worker.outbound[head].call { break }
         let total = agent.worker.outbound[head].line.len()
         let .Ok(written) = try send_bytes(mut agent.children[0], agent.worker.outbound[head].line, sent) else {
             agent.write_failed = true
             break
         }
+        if written > 0 { wrote = true }
         if written + sent < total {
             agent.worker.outbound[head].sent += written
+            // Give the reader one poll interval to free pipe space before sleeping on backpressure.
+            if written > 0 && worker_draining(agent.worker) {
+                agent.closing.retry_until = .Some(raktar_host.Deadline.after(CLOSE_POLL_NS))
+            }
             break
         }
         let call = agent.worker.outbound[head].call
+        // Without a later call, the peer needs time to read the last answer before process termination.
+        if worker_draining(agent.worker) && agent.worker.outbound[head].answer && head + 1 == agent.worker.outbound.len() {
+            agent.worker.close_idle_until = Time.now().ms.saturating_add(CLOSE_IDLE_MS)
+        }
         agent.worker.outbound_head += 1
         flushed += 1
-        if call { worker_sent(mut agent.worker, Time.now()) }
+        if call {
+            // A paused line still belongs to the time before this call.
+            agent.worker.before_call = agent.closing.partial
+            end_read_window(mut agent.closing)
+            worker_sent(mut agent.worker, Time.now())
+        }
     }
     worker_compact_outbound(mut agent.worker)
+    wrote
 }
 
-priv fn Agent.end_of_pipe<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
+priv fn agent_end_of_pipe<P: ?Discard + Ports>(mut agent: Agent, mut ports: P)
     needs { ProviderHost } fails { ProviderError }
 {
     let exit: Option<raktar_host.ExitStatus> = try agent.children[0].wait_until(raktar_host.Deadline.after(EXIT_RACE_NS))
@@ -146,12 +171,12 @@ priv fn agent_read<P: ?Discard + Ports>(mut agent: Agent, ns: u64, mut ports: P)
             true
         },
         .Closed => {
-            agent.end_of_pipe(mut ports)?
+            agent_end_of_pipe(mut agent, mut ports)?
             false
         },
         .Timeout => {
             if agent.write_failed && agent.children[0].try_wait()?.is_none() {
-                agent.end_of_pipe(mut ports)?
+                agent_end_of_pipe(mut agent, mut ports)?
             }
             false
         },
@@ -170,6 +195,32 @@ priv fn agent_read_batch<P: ?Discard + Ports>(mut agent: Agent, first_ns: u64, m
         read += 1
         // Yield after a turn ends or a new approval request opens so callers observe the transition immediately.
         if (was_busy && !agent.worker.busy()) || agent.worker.pending.len() > pending_before { break }
+        if worker_session_call_queued(agent.worker) { break }
+    }
+}
+
+priv fn agent_exchange<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports: P)
+    needs { ProviderHost } fails { ProviderError, std.sys.IoError }
+{
+    let queued = worker_session_call_queued(agent.worker)
+    if queued || buffered_input(agent.closing) {
+        if queued && agent.closing.drain_until.is_none() {
+            agent.closing.drain_until = .Some(raktar_host.Deadline.after(IO_QUANTUM_NS))
+        }
+        // Consume the previous turn's tail before a new prompt can own its requests.
+        let input = agent_drain_input(mut agent, 0, mut ports)?
+        if agent.worker.connected {
+            agent_flush(mut agent, input is .Idle | .Ready)
+            if agent.write_failed { agent_end_of_pipe(mut agent, mut ports)? }
+        }
+    } else {
+        agent_flush(mut agent)
+        let ns = if worker_has_outbound(agent.worker) { 0u64 } else { wait_ns }
+        agent_read_batch(mut agent, ns, mut ports)?
+        if agent.worker.connected && worker_has_outbound(agent.worker) {
+            let ready = !worker_session_call_queued(agent.worker)
+            agent_flush(mut agent, ready)
+        }
     }
 }
 
@@ -177,13 +228,13 @@ pub fn Agent.poll<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
     if agent.worker.phase == .Launch { agent.launch(mut ports)? }
-    if agent.worker.connected {
-        agent_flush(mut agent)
-        let ns = if !worker_has_outbound(agent.worker) { std.num.min(wait_ns, IO_QUANTUM_NS) } else { 0u64 }
-        agent_read_batch(mut agent, ns, mut ports)?
-        if agent.worker.connected && worker_has_outbound(agent.worker) { agent_flush(mut agent) }
+    let ns = std.num.min(wait_ns, IO_QUANTUM_NS)
+    if agent.worker.restart_pending {
+        let _ = agent_close_step(mut agent, ns, mut ports)?
+    } else {
+        if agent.worker.connected { agent_exchange(mut agent, ns, mut ports)? }
+        worker_tick(mut agent.worker, Time.now(), mut ports)?
     }
-    worker_tick(mut agent.worker, Time.now(), mut ports)?
     if !agent.worker.busy() && !agent.worker.attached && agent.worker.lease.is_some() {
         worker_release(mut agent.worker, .Abandoned, mut ports)
     }

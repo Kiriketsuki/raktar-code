@@ -1,0 +1,174 @@
+namespace raktar_provider
+
+priv const CACHE_MARK: str = "notices-ready"
+
+// This test call releases a separate write only after the worker has read the previous result.
+priv fn release_peer_input(mut agent: Agent) needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, ProviderError }
+{
+    let trigger = "{\"jsonrpc\":\"2.0\",\"method\":\"test/release\",\"id\":\"gate\",\"params\":{}}\n"
+    assert agent.children[0].write(trigger)? == trigger.len()
+    expect_peer_marker(mut agent, LATE_MARK)?
+}
+
+@derive(Copy)
+priv struct CachedReceipt {
+    cards: u64,
+    prompts: u64,
+}
+
+priv fn cached_permission(started: bool) -> CachedReceipt needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("cache")?
+    let notices = READ_BATCH_LIMIT + 1
+    let script = """
+        {"calls":{"test/release":{"silent":true,"messages":[
+          {"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false},{"stderr":"$LATE_MARK"}]}},
+         "turns":[{"after":[{"method":"n","params":{},"times":$notices},{"stderr":"$CACHE_MARK"}]},
+                  {"messages":[{"text":"current"}]}]}
+        """
+    let provider = scripted_peer(script, dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("cache", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+    drive(mut agent, mut ports, { worker => worker.phase == .Prompt })?
+    send_setup(mut agent)?
+    expect_peer_marker(mut agent, CACHE_MARK)?
+    let prior = agent.received
+    finish_turn(mut agent, mut ports)?
+    assert agent.received == prior + 1 && agent.worker.outcome() == .Some(.Completed)
+    release_peer_input(mut agent)?
+    agent.start(provider, "thread", turn_input(dir.path(), 2), mut ports)?
+    if started { start_prompt_line(mut agent)? }
+    agent.poll(0, mut ports)?
+    raktar_host.sleep_ns(IO_QUANTUM_NS)
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.outcome() == .Some(.Completed) && agent.worker.pending.is_empty()
+    assert agent.worker.items.any({ item => item.body.text == .Some("current") })
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    assert agent.pid().is_none() && count_lines(wire, "session/prompt") == 2
+    check_close_log(wire, 1)?
+    let before = count_lines(wire.split("cancelled")[0], "session/prompt")
+    CachedReceipt { cards: agent.worker.request_count, prompts: before }
+}
+
+priv fn check_cached_permissions() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let queued = cached_permission(false)?
+    let started = cached_permission(true)?
+    let seen = queued.prompts
+    let cards = queued.cards + started.cards
+    std.r#test.assert_msg(seen == 1 && cards == 0,
+        "After 65 notices the peer saw $seen prompts before cancellation. The queued and started prompts opened $cards stale cards.")
+}
+
+priv fn paused_peer(folder: str, log: str, split: bool) -> Provider needs { ProviderHost }
+    fails { std.sys.IoError, NotFound }
+{
+    let notice = if split { r#"{"method":"n","params":{}},"# } else { "" }
+    let close = if split { r#"{"after":[{"exit":0}]}"# } else { "{\"messages\":[{\"stderr\":\"$CALL_MARK\"}]}" }
+    let script = """
+        {"calls":{"session/close":$close},"turns":[
+          {"after":[$notice {"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false},
+                    {"stderr":"$LATE_MARK"}]},
+          {"messages":[{"stderr":"$CALL_MARK"},{"method":"session/request_permission","params":$CLOSE_PERMISSION,"wait":false},
+                       {"text":"current"}]}]}
+        """
+    scripted_peer(script, folder, log)?
+}
+
+// The peer sends whole lines. Supply its bytes in two parts to control the read boundary.
+priv fn hold_suffix(mut agent: Agent, provider: Provider, folder: str, mut ports: TestPorts, count: u64) -> std.bytes.Bytes
+    needs { ProviderHost, std.r#test.Asserts } fails { std.sys.IoError, Malformed, ProviderError }
+{
+    agent.start(provider, "thread", turn_input(folder, 1), mut ports)?
+    drive(mut agent, mut ports, { worker => worker.phase == .Prompt })?
+    send_setup(mut agent)?
+    expect_peer_marker(mut agent, LATE_MARK)?
+    finish_turn(mut agent, mut ports)?
+    assert agent.worker.outcome() == .Some(.Completed)
+    let bytes = std.bytes.Bytes.new()
+    let ends = receive_burst(mut agent, mut bytes, count)?
+    assert ends[1] > PREFIX_BYTES && ends[count] == bytes.len()
+    agent.closing.bytes.push_bytes(bytes.view_range(0, PREFIX_BYTES))
+    agent.poll(0, mut ports)?
+    assert agent.closing.partial && !worker_has_outbound(agent.worker)
+    bytes
+}
+
+priv fn check_split_close() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("split")?
+    let provider = paused_peer(dir.path(), log, true)?
+    let ports = TestPorts {}
+    let agent = Agent.new("split", "thread", .None)
+    defer agent.dispose(mut ports)?
+    let bytes = hold_suffix(mut agent, provider, dir.path(), mut ports, 2)?
+    agent_begin_close(mut agent)?
+    raktar_host.sleep_ns(IO_QUANTUM_NS)
+    agent.closing.bytes.push_bytes(bytes.view_range(PREFIX_BYTES, bytes.len()))
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    assert agent.pid().is_none() && agent.worker.request_count == 0
+    assert count_lines(wire, "session/close") == 1
+    let before = count_lines(wire.split("session/close")[0], "cancelled")
+    std.r#test.assert_msg(before == 1, "The peer got $before/1 cancellations before close after a split notice.")
+    check_close_log(wire, 1)?
+}
+
+priv fn send_while_paused(closing: bool) -> u64 needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("paused")?
+    let provider = paused_peer(dir.path(), log, false)?
+    let ports = TestPorts {}
+    let agent = Agent.new("paused", "thread", .None)
+    defer agent.dispose(mut ports)?
+    let bytes = hold_suffix(mut agent, provider, dir.path(), mut ports, 1)?
+    let method = if closing { "session/close" } else { "session/prompt" }
+    let prior = count_lines(std.sys.Fs.read_text(log)?, method)
+    if closing { agent_begin_close(mut agent)? }
+    else { agent.start(provider, "thread", turn_input(dir.path(), 2), mut ports)? }
+    for _ in 0..NOTICE_POLLS {
+        if closing { let _ = agent_close_step(mut agent, 0, mut ports)? }
+        else { agent.poll(0, mut ports)? }
+        if !worker_has_outbound(agent.worker) { break }
+        raktar_host.sleep_ns(IO_QUANTUM_NS)
+    }
+    if !worker_has_outbound(agent.worker) { expect_peer_marker(mut agent, CALL_MARK)? }
+    let seen = count_lines(std.sys.Fs.read_text(log)?, method) - prior
+    assert agent.closing.partial
+    agent.closing.bytes.push_bytes(bytes.view_range(PREFIX_BYTES, bytes.len()))
+    if !closing {
+        finish_turn(mut agent, mut ports)?
+        assert agent.worker.outcome() == .Some(.Completed)
+        assert agent.worker.items.any({ item => item.body.text == .Some("current") })
+    }
+    agent.close(mut ports)?
+    assert agent.pid().is_none() && agent.worker.pending.is_empty()
+    assert agent.worker.request_count == (if closing { 0 } else { 1 })
+    let wire = std.sys.Fs.read_text(log)?
+    assert count_lines(wire, method) == prior + 1
+    check_close_log(wire, if closing { 1 } else { 2 })?
+    seen
+}
+
+priv fn check_paused_input() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let prompt = send_while_paused(false)?
+    let close = send_while_paused(true)?
+    std.r#test.assert_msg(prompt == 1 && close == 1,
+        "With a paused permission the peers logged $prompt/1 prompts and $close/1 closes. They eventually logged both calls once.")
+}

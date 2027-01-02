@@ -97,6 +97,7 @@ test "expired credentials restart only agents that can recover the session" {
             agent.close(mut ports)?
             assert ports.released == ports.acquired && agent.worker.lease.is_none()
         }
+        check_expired_receipts()?
     }
 }
 
@@ -147,7 +148,10 @@ test "a settings edit interrupts live tools and cancels cards while a label edit
     provide { ProviderHost } {
         let dir = peer_dir()?
         defer dir.close()?
+        let log = dir.join("settings")?
         let provider = fixture_provider("approval")?
+        provider.config.arguments.push("--log")
+        provider.config.arguments.push(log.clone())
         let ports = TestPorts {}
         let agent = Agent.new("w", "thread", .None)
         defer agent.dispose(mut ports)?
@@ -163,5 +167,9 @@ test "a settings edit interrupts live tools and cancels cards while a label edit
         assert agent.pid().is_none() && agent.worker.pending.is_empty()
         assert agent.worker.outcome() == .Some(.Failed)
         assert agent.worker.items.any({ i => i.item_type == .Request && i.status == .Cancelled })
+        let wire = std.sys.Fs.read_text(log)?
+        check_close_log(wire, 1)?
+        assert count_lines(wire, "session/close") == 1
+        assert wire.split("session/close")[0].contains("cancelled")
     }
 }

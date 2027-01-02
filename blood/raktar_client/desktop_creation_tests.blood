@@ -64,7 +64,7 @@ pub fn DesktopFixture.answer_creation(mut peer: DesktopFixture, now: Time, succe
 
 pub fn DesktopFixture.block_creation_locally(mut peer: DesktopFixture, now: Time)
     needs { raktar_crypto.Crypto, std.sys.Fs, std.sys.Random, raktar_device.SecureBackend }
-    fails { Failure, raktar_device.DeviceError } {
+    fails { raktar_device.DeviceError } {
     assert peer.client.jobs.any({ job => job.request.name == CREATE_NAME && !job.sent && job.until == 0 })
     // The device changed after Own session and before the final check for a request.
     let store = peer.client.store.load_environments()?

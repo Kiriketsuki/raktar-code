@@ -3,7 +3,7 @@ namespace raktar_ui_operations
 priv const CAPACITY: u64 = 512
 priv const PASSES: u64 = 10
 priv const HEIGHT: f32 = 900.0
-priv enum Message { Action(OperationEvent), Field(ui.InputEvent) }
+priv enum Message { Action(OperationEvent), Field(ui.InputEvent), Notice(raktar_ui_base.NoticeEvent) }
 
 priv struct Example {
     pub src: OperationSource,
@@ -11,6 +11,8 @@ priv struct Example {
     pub area: raktar_ui_base.TextArea = raktar_ui_base.TextArea.new(""),
     pub effects: Vec<OperationEffect> = [],
     pub palette: raktar_ui_base.Palette = raktar_ui_base.light(),
+    pub notices: raktar_view.NoticeQueue = raktar_view.NoticeQueue {},
+    pub selection: raktar_ui_base.NoticeSelection = raktar_ui_base.NoticeSelection.new(),
 }
 
 priv fn root() -> ui.Id { ui.key("window") }
@@ -42,6 +44,8 @@ priv fn draw(app: Example, mut v: ui.View<Message>) {
             raktar_ui_base.FieldState {}, |move ev| .Field(move ev))
         operation_button(mut v, "main", app.state, p, wrap)
         stop_binding(mut v, app.state, wrap)
+        raktar_ui_base.notice_stack(mut v, "notices", app.notices, [], app.selection, p,
+            raktar_ui_base.CONTROL_HEIGHT, |move ev| .Notice(move ev))
     }
 }
 
@@ -62,6 +66,11 @@ priv fn act(mut app: Example, move event: OperationEvent) {
 priv fn update(mut app: Example, move msg: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
     match move msg {
         .Action(event) => act(mut app, move event),
+        .Notice(event) => {
+            if app.selection.handle(app.notices, move event) is .Some(intent) {
+                app.effects.push(.Intent(move intent))
+            }
+        },
         .Field(ev) => {
             let result = app.area.input(ev, field_spec(ev.rect.w))
             if result is .Changed && app.state.edit is .Some(_) {
@@ -122,9 +131,9 @@ priv fn click(mut scene: ui.Scene<Message>, mut app: Example, id: ui.Id) {
     deliver(mut scene, mut app, .Up { x, y })
 }
 
-priv fn shows(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> bool {
+priv fn text_node(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> Option<u64> {
     let decl = scene.slab.v.decl
-    let .Some(node) = decl.find(parent) else { return false }
+    let node = decl.find(parent)?
     for i in node.to_u64()..decl.end[node.to_u64()].to_u64() {
         if decl.text_len[i].to_u64() != text.len() { continue }
         let start = decl.text_at[i].to_u64()
@@ -132,9 +141,13 @@ priv fn shows(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> bool {
         for j in 0..text.len() {
             if text.byte(j) != decl.bytes[start + j] { same = false }
         }
-        if same { return true }
+        if same { return .Some(i) }
     }
-    false
+    .None
+}
+
+priv fn shows(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> bool {
+    text_node(scene, parent, text).is_some()
 }
 
 test "the failed run banner sits below the header and above the timeline until dismissed" {

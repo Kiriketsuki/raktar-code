@@ -1,0 +1,132 @@
+namespace raktar_ui_sidebar
+
+priv const BAR_TEST_WIDTH: f32 = 1100.0
+priv const BAR_TEST_HEIGHT: f32 = 780.0
+// Fixed samples let separate Windows and Linux test processes check the same colours.
+priv const HARBOR_LIGHT: u32 = 0xf1dec3
+priv const HARBOR_DARK: u32 = 0x514132
+
+priv fn project_bar() -> ui.Id { root().child("body").child("layout").child("work").child("bar") }
+
+priv fn bar_frame(scene: ui.Scene<Message>, app: Example) -> ui.engine.FrameBuffers {
+    let frame = ui.engine.FrameBuffers.empty()
+    frame.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, app.palette.theme(), mut frame)
+    frame
+}
+
+priv fn bar_text(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, key: str, text: str) -> ui.Rect {
+    let id = project_bar().child(key)
+    let box = bounds(scene, id)
+    assert fits_status(bounds(scene, project_bar()), box) && has_text(scene, id, text)
+    let decl = scene.slab.v.decl
+    let i = (decl.find(id) ?? ui.NO_NODE).to_u64()
+    assert i < decl.len()
+    for run in frame.runs {
+        if run.byte_off != decl.text_at[i] || run.byte_len != decl.text_len[i] { continue }
+        let shift = std.simd.f32x2.to_array(run.shift)
+        let at = status_rect(run.rect).offset(shift[0], shift[1])
+        let clip = status_clip(frame, run)
+        assert run.rgba[3] > 0 && fits_status(box, at)
+        assert ui.engine.is_no_clip(clip) || fits_status(clip, at)
+        assert scene.slab.laid.line[i] > 0.0 && scene.slab.laid.line[i] <= at.w + STATUS_EPSILON
+        return box
+    }
+    assert false
+    ui.Rect.zero()
+}
+
+priv fn project_fill(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, title: str, signs: str) -> [f16; 4] {
+    let tile = bar_text(scene, frame, "tile", signs)
+    let name = bar_text(scene, frame, "project", title)
+    assert tile.w == raktar_ui_base.TILE_SIZE && tile.h == tile.w
+    assert tile.right() <= name.x && tile.y < name.bottom() && name.y < tile.bottom()
+    assert scene.a11y.speak(project_bar().child("tile")).is_empty()
+    for quad in frame.quads {
+        if quad.kind != ui.engine.QUAD_RECT || status_rect(quad.rect) != tile { continue }
+        let clip = status_rect(quad.clip)
+        assert ui.engine.is_no_clip(clip) || fits_status(clip, tile)
+        let fill = std.simd.f16x4.to_array(quad.fill)
+        assert fill[3].to_f32() == 1.0
+        return fill
+    }
+    assert false
+    [0.0, 0.0, 0.0, 0.0]
+}
+
+test "07 A17 B34 B37 the top bar paints the tile before the project title in a draft and a thread" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, BAR_TEST_WIDTH, BAR_TEST_HEIGHT)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    app.source.catalogs[0].projects[0].title = "project"
+    app.source.drafts = [draft("fresh", "")]
+    app.source.history = app.source.history.push(.Draft("fresh"))
+    refresh(mut scene, mut app)
+    let draft_frame = bar_frame(scene, app)
+    let _ = bar_text(scene, draft_frame, "title", "New thread")
+    let first = project_fill(scene, draft_frame, "project", "PT")
+    app.source.history = app.source.history.push(key_at().route())
+    refresh(mut scene, mut app)
+    let thread_frame = bar_frame(scene, app)
+    let _ = bar_text(scene, thread_frame, "title", "Repair gate")
+    assert project_fill(scene, thread_frame, "project", "PT") == first
+}
+
+priv fn expect_no_tile(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers) {
+    let bar = project_bar()
+    let area = bounds(scene, bar)
+    for key in ["project", "tile", "separator"] {
+        assert scene.rect_of(bar.child(key)) is .None
+        assert scene.slab.v.decl.find(bar.child(key)) is .None
+    }
+    for quad in frame.quads {
+        let box = status_rect(quad.rect)
+        if box.w != raktar_ui_base.TILE_SIZE || box.h != box.w { continue }
+        assert !fits_status(area, box)
+    }
+}
+
+test "07 A17 B34 the top bar omits the tile without a project title even when a thread title remains" {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, BAR_TEST_WIDTH, BAR_TEST_HEIGHT)
+    defer scene.close()
+    let app = Example {}
+    app.source.catalogs = [catalog()?]
+    refresh(mut scene, mut app)
+    expect_no_tile(scene, bar_frame(scene, app))
+    app.source.history = app.source.history.push(key_at().route())
+    refresh(mut scene, mut app)
+    let _ = project_fill(scene, bar_frame(scene, app), "Harbor", "HR")
+    app.source.catalogs[0].projects.clear()
+    refresh(mut scene, mut app)
+    let frame = bar_frame(scene, app)
+    let _ = bar_text(scene, frame, "title", "Repair gate")
+    expect_no_tile(scene, frame)
+}
+
+// Each call closes its scene. Only the encoded fill survives the sidebar restart in this test process.
+priv fn start_sidebar(palette: raktar_ui_base.Palette, title: str, signs: str) -> [f16; 4] fails { std.json.Bad } {
+    let scene = ui.Scene.open<Message>(SCENE_CAPACITY, BAR_TEST_WIDTH, BAR_TEST_HEIGHT)
+    defer scene.close()
+    let app = Example { palette }
+    app.source.catalogs = [catalog()?]
+    app.source.catalogs[0].projects[0].title = title.clone()
+    app.source.history = app.source.history.push(key_at().route())
+    refresh(mut scene, mut app)
+    project_fill(scene, bar_frame(scene, app), title, signs)
+}
+
+test "07 A17 B39 a new sidebar scene paints the same project colour in each theme" {
+    for palette in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        let before = start_sidebar(palette, "Harbor", "HR")?
+        let other = start_sidebar(palette, "map7 tools", "M7")?
+        assert other != before
+        let after = start_sidebar(palette, "Harbor", "HR")?
+        assert after == before
+        assert start_sidebar(palette, "  harbor  ", "HR")? == before
+        assert start_sidebar(palette, "map7 tools", "M7")? == other
+        let rgb = if palette.theme() is .Dark { HARBOR_DARK } else { HARBOR_LIGHT }
+        let expected = raktar_ui_base.color(rgb)
+        assert after[0] == expected.r.to_f16() && after[1] == expected.g.to_f16() && after[2] == expected.b.to_f16()
+    }
+}

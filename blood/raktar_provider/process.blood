@@ -176,7 +176,7 @@ priv fn agent_end_of_pipe<P: ?Discard + Ports>(mut agent: Agent, mut ports: P, l
 }
 
 priv fn agent_read<P: ?Discard + Ports>(mut agent: Agent, ns: u64, mut ports: P) -> bool
-    needs { ProviderHost } fails { ProviderError, std.sys.IoError }
+    needs { ProviderHost } fails { ProviderError }
 {
     let frame = agent.children[0].read_stdout_within(ns) catch {
         raktar_host.HostError.LineTooLong => {

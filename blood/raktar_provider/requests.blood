@@ -138,13 +138,12 @@ priv fn Worker.resolve(mut worker: Worker, move pending: Pending, cause: Request
 // A live prompt can end after the store confirms the decision and before the server claims its action.
 pub fn Worker.confirm_answer(mut worker: Worker, saved: raktar_messages.RequestRecord) {
     if saved.status != .Resolved || saved.decision.is_none() { return }
-    for pending in mut worker.pending {
+    let index = worker.pending.find_index({ pending =>
         let row = pending.record
-        if row.request_id != saved.request_id || row.thread_id != saved.thread_id ||
-            row.turn_step_id != saved.turn_step_id || row.provider_turn_id != saved.provider_turn_id { continue }
-        pending.confirmed = saved.decision
-        return
-    }
+        row.request_id == saved.request_id && row.thread_id == saved.thread_id &&
+            row.turn_step_id == saved.turn_step_id && row.provider_turn_id == saved.provider_turn_id
+    })
+    if index is .Some(i) { worker.pending[i].confirmed = saved.decision }
 }
 
 priv fn Worker.choose(mut worker: Worker, i: u64, decision: raktar_messages.ApprovalDecision, now: Time)

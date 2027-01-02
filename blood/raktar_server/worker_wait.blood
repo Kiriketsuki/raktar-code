@@ -69,9 +69,9 @@ priv fn resume_workers(mut service: Service) {
 // Keep the group with the pending write. The listener can still send replies that the writer already confirmed.
 priv fn flush_earlier_answers(mut group: WaitingWorkers, force: raktar_host.Deadline) -> bool needs { Workers } {
     let ok = true
-    for agent in mut group.agents {
+    for index in 0..group.agents.len() {
         if force.is_expired() { break }
-        if (try agent.flush_confirmed()).is_err() {
+        if (try group.agents[index].flush_confirmed()).is_err() {
             std.sys.Stdio.eprintln("The server could not queue a confirmed approval.")
             ok = false
         }

@@ -127,7 +127,7 @@ priv fn Onboarding.drive(mut monitor: Onboarding, move child: raktar_host.Child)
     let status = try close_peer(mut child)
     if status is .Err(error) {
         cancel_peer(move child)?
-        fail error
+        fail error.clone()
     }
     // Release the monitor between polls so Stop can shorten the grace for a surviving child.
     if !child.stop_complete() {

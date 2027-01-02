@@ -18,6 +18,7 @@ pub layer Expiry.Exit: Expiry needs { std.sys.Process } {
 priv linear struct Alarm {
     arm: std.sync.Sink<raktar_host.Deadline>,
     thread: std.sys.Thread<bool>,
+    cleanup_reserve_ns: u64,
 }
 
 @derive(Copy)
@@ -39,11 +40,11 @@ priv fn watch(move timer: std.sync.Channel<raktar_host.Deadline>) -> bool
     true
 }
 
-priv fn alarm() -> Alarm needs { std.sys.Threads, std.sys.Clock, Expiry } fails { Failure } {
+priv fn alarm(cleanup_reserve_ns: u64 = 0) -> Alarm needs { std.sys.Threads, std.sys.Clock, Expiry } fails { Failure } {
     let timer = std.sync.Channel.new<raktar_host.Deadline>(1)
     let arm = timer.sink()
     match std.sys.Thread.spawn(move timer, std.sys.Thread.Options {}, watch) {
-        .Ok(thread) => Alarm { arm: move arm, thread: move thread },
+        .Ok(thread) => Alarm { arm: move arm, thread: move thread, cleanup_reserve_ns },
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {
             arg.release()
             arm.release()
@@ -53,7 +54,7 @@ priv fn alarm() -> Alarm needs { std.sys.Threads, std.sys.Clock, Expiry } fails 
 }
 
 priv fn disarm(move guard: Alarm) -> bool {
-    let Alarm { arm, thread } = move guard
+    let Alarm { arm, thread, .. } = move guard
     arm.close()
     arm.release()
     thread.join()

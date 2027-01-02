@@ -9,6 +9,7 @@ pub struct Options {
     pub server_version: str,
     pub protocol_version: u64 = 1,
     pub service_manager: Option<bool> = .None,
+    pub cleanup_reserve_ns: u64 = 0,
 }
 
 pub struct Launch {

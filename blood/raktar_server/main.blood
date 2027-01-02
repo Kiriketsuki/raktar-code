@@ -1,6 +1,8 @@
 namespace raktar_server
 
 priv const VERSION: str = "0.2.0"
+// Reaping, closing the database and removing the owner record all have to fit after a stalled write.
+priv const CLEANUP_RESERVE_NS: u64 = 750_000_000
 
 pub bundle Workers = {
     raktar_crypto.Crypto,
@@ -25,7 +27,9 @@ impl raktar_runtime.ActionCheck for ActionCheck {
 }
 
 pub fn options(home: str) -> raktar_runtime.Options {
-    raktar_runtime.Options { default_home: home.clone(), policy: .Slice2, server_version: VERSION }
+    raktar_runtime.Options {
+        default_home: home.clone(), policy: .Slice2, server_version: VERSION, cleanup_reserve_ns: CLEANUP_RESERVE_NS,
+    }
 }
 
 priv fn user_home() -> str needs { std.sys.Env } {

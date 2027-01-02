@@ -37,6 +37,9 @@ priv fn check_stop() -> Option<StopCause> needs { Supervisor } fails { Failure }
 priv fn arm_once(guard: Alarm, mut decision: Decision, cause: StopCause) needs { std.sys.Clock } {
     if decision.stop.is_some() { return }
     let limits = raktar_host.Shutdown.start()
+    // The server reserve can shorten the worker wait. It cannot reduce the host reserve or extend the stop.
+    let cutoff = raktar_host.Deadline { end_ns: limits.end.end_ns.saturating_sub(guard.cleanup_reserve_ns) }
+    limits.force = limits.force.earlier(cutoff)
     decision.stop = .Some(ShutdownReport { cause, limits, forced: false })
     if guard.arm.try_send(limits.end).is_err() { decision.problem = .Some(.Shutdown) }
 }

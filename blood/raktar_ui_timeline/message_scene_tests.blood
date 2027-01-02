@@ -1,0 +1,247 @@
+namespace raktar_ui_timeline
+
+priv const MESSAGE_SCENE_WIDTH: f32 = 840.0
+priv const MESSAGE_SCENE_HEIGHT: f32 = 560.0
+priv const PAINT_EPSILON: f32 = 0.01
+priv const SIZE_UNITS_PER_POINT: f32 = 16.0
+priv const OPAQUE_INK: u8 = 255
+priv const MAX_LINE_THICKNESS: f32 = 2.0
+priv const MARKED_PARAGRAPH: str = "**Bold** *Slanted* ~~Removed~~\n\n---\n\nAfter"
+
+// The scene also declares transparent headings and controls. Check what reaches the renderer.
+priv fn message_frame(scene: ui.Scene<Message>, app: Window) -> ui.engine.FrameBuffers {
+    let frame = ui.engine.FrameBuffers.empty()
+    frame.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, app.palette.theme(), mut frame)
+    frame
+}
+
+priv fn frame_rect(data: simd<f32, 4>) -> ui.Rect {
+    let v = std.simd.f32x4.to_array(data)
+    ui.Rect.new(v[0], v[1], v[2], v[3])
+}
+
+priv fn run_bounds(run: ui.engine.TextRun) -> ui.Rect {
+    let shift = std.simd.f32x2.to_array(run.shift)
+    frame_rect(run.rect).offset(shift[0], shift[1])
+}
+
+priv fn run_clip(frame: ui.engine.FrameBuffers, run: ui.engine.TextRun) -> ui.Rect {
+    if (run.align & ui.engine.RUN_CLIP_INDEX) == 0 { return frame_rect(run.clip) }
+    let slot = std.simd.f32x4.to_array(run.clip)[0].to_bits()
+    if slot == ui.engine.NO_CLIP { return ui.Rect.zero() }
+    assert slot.to_u64() < frame.clips.len()
+    frame_rect(frame.clips[slot.to_u64()].rect)
+}
+
+priv fn fits_paint(outer: ui.Rect, inner: ui.Rect) -> bool {
+    inner.w > 0.0 && inner.h > 0.0 && inner.x + PAINT_EPSILON >= outer.x &&
+        inner.y + PAINT_EPSILON >= outer.y && inner.right() <= outer.right() + PAINT_EPSILON &&
+        inner.bottom() <= outer.bottom() + PAINT_EPSILON
+}
+
+priv fn painted_text(scene: ui.Scene<Message>, frame: ui.engine.FrameBuffers, parent: ui.Id,
+    text: str, ink: u32, face: Option<u8> = .None) -> ui.Rect {
+    let decl = scene.slab.v.decl
+    let id = text_id(scene, parent, text) ?? ui.Id.none()
+    let i = (decl.find(id) ?? ui.NO_NODE).to_u64()
+    assert !id.is_none() && i < decl.len()
+    for run in frame.runs {
+        if run.byte_off != decl.text_at[i] || run.byte_len != decl.text_len[i] { continue }
+        let at = run_bounds(run)
+        let clip = run_clip(frame, run)
+        assert fits_paint(bounds(scene, parent), at) && fits_paint(bounds(scene, id), at)
+        assert fits_paint(bounds(scene, scroll_area(root()).child("viewport")), at)
+        assert ui.engine.is_no_clip(clip) || fits_paint(clip, at)
+        assert scene.slab.laid.line[i] > 0.0 && scene.slab.laid.line[i] <= at.w + PAINT_EPSILON
+        let size = run.size_milli.to_f32() / SIZE_UNITS_PER_POINT
+        assert size >= raktar_ui_base.font(.Caption).effective_pt() && run.rgba[3] == OPAQUE_INK
+        assert at.h + PAINT_EPSILON >= ui.OutlineText {}.line * decl.font[i].effective_scale()
+        let rgb = (run.rgba[0].to_u32() << 16) | (run.rgba[1].to_u32() << 8) | run.rgba[2].to_u32()
+        assert rgb == ink
+        if face is .Some(expected) { assert run.face == expected }
+        return at
+    }
+    assert false
+    ui.Rect.zero()
+}
+
+// An extra visible name could sit outside the transparent heading.
+priv fn painted_count(frame: ui.engine.FrameBuffers, area: ui.Rect) -> u64 {
+    let count: u64 = 0
+    for run in frame.runs {
+        if run.rgba[3] == 0 || run.byte_len == 0 { continue }
+        let visible = ui.engine.clip_to(run_clip(frame, run), run_bounds(run))
+        if ui.engine.clip_to(area, visible).w > 0.0 { count += 1 }
+    }
+    count
+}
+
+priv fn painted_fill(quad: ui.engine.QuadInst, color: u32) -> bool {
+    let at = frame_rect(quad.rect)
+    let clip = frame_rect(quad.clip)
+    if !ui.engine.is_no_clip(clip) && !fits_paint(clip, at) { return false }
+    let fill = std.simd.f16x4.to_array(quad.fill)
+    let expected = raktar_ui_base.color(color)
+    quad.kind == ui.engine.QUAD_RECT && fill[3].to_f32() == 1.0 &&
+        fill[0] == expected.r.to_f16() && fill[1] == expected.g.to_f16() && fill[2] == expected.b.to_f16()
+}
+
+priv fn check_message_mark(mut app: Window, index: u64, text: str, mark: str) {
+    let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, MESSAGE_SCENE_HEIGHT)
+    defer scene.close()
+    refresh(mut scene, mut app)
+    let frame = message_frame(scene, app)
+    let target = row(app, index)
+    let body = painted_text(scene, frame, target.child("body"), text, app.palette.text)
+    let tone = if mark == "Failed" { app.palette.danger } else { app.palette.warning }
+    let badge = painted_text(scene, frame, target.child("status"), mark, tone)
+    let area = bounds(scene, target)
+    assert fits_paint(area, body) && fits_paint(area, badge) && body.bottom() <= badge.y
+    assert painted_count(frame, area) == 2
+}
+
+test "11 A4 B9 B10 a failed message keeps its text with the failure mark" {
+    let app = Window { src: running()? }
+    end_run(mut app.src)
+    app.src.timeline.runs[0].status = .Failed
+    app.src.timeline.items[0].status = .Failed
+    check_message_mark(mut app, 0, "Start", "Failed")
+}
+
+test "11 A4 B9 B10 a cancelled message keeps its text with the cancellation mark" {
+    let app = Window { src: running()? }
+    end_run(mut app.src)
+    app.src.timeline.runs[0].status = .Cancelled
+    app.src.timeline.items[0].status = .Cancelled
+    check_message_mark(mut app, 0, "Start", "Cancelled")
+}
+
+test "11 A5 B12 B13 an empty or blank answer draws the empty response note and time" {
+    for text in ["", " \t\n"] {
+        let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, MESSAGE_SCENE_HEIGHT)
+        defer scene.close()
+        let app = answer(text)?
+        refresh(mut scene, mut app)
+        let frame = message_frame(scene, app)
+        let reply = row(app, 1)
+        let note = painted_text(scene, frame, reply, "The agent returned an empty response.", app.palette.muted)
+        let time = painted_text(scene, frame, reply, "00:00 UTC", app.palette.muted)
+        assert note.bottom() <= time.y && painted_count(frame, bounds(scene, reply)) == 2
+    }
+}
+
+test "11 A5 B11 B13 a failed answer draws its text and failure mark in place of the time" {
+    let app = answer("Partial")?
+    app.src.timeline.runs[0].status = .Failed
+    app.src.timeline.items[1].status = .Failed
+    check_message_mark(mut app, 1, "Partial", "Failed")
+}
+
+test "11 A5 B11 B13 a cancelled answer draws its text and cancellation mark in place of the time" {
+    let app = answer("Partial")?
+    app.src.timeline.runs[0].status = .Cancelled
+    app.src.timeline.items[1].status = .Cancelled
+    check_message_mark(mut app, 1, "Partial", "Cancelled")
+}
+
+test "11 A5 B11 B13 an interrupted answer draws its own mark in place of the time" {
+    let app = answer("Partial")?
+    app.src.timeline.runs[0].status = .Interrupted
+    app.src.timeline.runs[0].stopped_by = .Some(.Person)
+    app.src.timeline.items[1].status = .Interrupted
+    check_message_mark(mut app, 1, "Partial", "Interrupted")
+}
+
+test "11 A13 B9 B11 B47 only the person gets a filled box on the right and neither row paints a name" {
+    for palette in [raktar_ui_base.light(), raktar_ui_base.dark()] {
+        let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, MESSAGE_SCENE_HEIGHT)
+        defer scene.close()
+        let app = answer("Reply")?
+        app.palette = palette
+        refresh(mut scene, mut app)
+        let frame = message_frame(scene, app)
+        let person = row(app, 0)
+        let reply = row(app, 1)
+        let bubble = bounds(scene, person.child("body"))
+        let column_box = bounds(scene, column())
+        assert bubble.right() == column_box.right() && bubble.w <= column_box.w * 0.8
+        assert fits_paint(app.state.metrics.viewport, bubble) && palette.selected != palette.canvas
+        assert frame.quads.any({ q => frame_rect(q.rect) == bubble && painted_fill(q, palette.selected) })
+        let answer_box = bounds(scene, reply)
+        for q in frame.quads { assert ui.engine.clip_to(answer_box, frame_rect(q.rect)).w == 0.0 }
+        let start = painted_text(scene, frame, person, "Start", palette.text)
+        let result = painted_text(scene, frame, reply, "Reply", palette.text)
+        let time = painted_text(scene, frame, reply, "00:00 UTC", palette.muted)
+        assert fits_paint(bubble, start) && bubble.bottom() <= result.y && result.bottom() <= time.y
+        assert scene.a11y.speak(person.child("heading")).contains("You")
+        assert scene.a11y.speak(reply.child("heading")).contains("Raktar Code")
+        assert painted_count(frame, bounds(scene, person)) == 1 && painted_count(frame, answer_box) == 2
+    }
+}
+
+priv fn check_marked_paragraph(scene: ui.Scene<Message>, app: Window, parent: ui.Id) {
+    let frame = message_frame(scene, app)
+    let ink = app.palette.text
+    let bold = painted_text(scene, frame, parent, "Bold", ink, .Some(ui.FACE_BOLD))
+    let italic = painted_text(scene, frame, parent, "Slanted", ink, .Some(ITALIC_FACE))
+    let struck = painted_text(scene, frame, parent, "Removed", ink, .Some(ui.FACE_REGULAR))
+    let after = painted_text(scene, frame, parent, "After", ink, .Some(ui.FACE_REGULAR))
+    assert ITALIC_FACE >= ui.FACE_USER && bold.right() <= italic.x && italic.right() <= struck.x
+    let area = bounds(scene, parent)
+    let middle = struck.y + struck.h * 0.5
+    let strike = false
+    let rule = false
+    for q in frame.quads {
+        let line = frame_rect(q.rect)
+        if !fits_paint(area, line) || !fits_paint(app.state.metrics.viewport, line) { continue }
+        if line.h < 1.0 || line.h > MAX_LINE_THICKNESS { continue }
+        assert ui.engine.clip_to(bold, line).w == 0.0 && ui.engine.clip_to(italic, line).w == 0.0
+        if line.x == struck.x && line.w == struck.w && line.y <= middle && middle <= line.bottom() {
+            strike = painted_fill(q, ink)
+        }
+        if line.x == area.x && line.w == area.w && struck.bottom() < line.y && line.bottom() < after.y {
+            rule = painted_fill(q, app.palette.border)
+        }
+    }
+    assert strike && rule
+}
+
+test "11 A14 B11 B48 an answer draws bold slanted and struck words and a horizontal rule" {
+    let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, MESSAGE_SCENE_HEIGHT)
+    defer scene.close()
+    let app = answer(MARKED_PARAGRAPH)?
+    refresh(mut scene, mut app)
+    check_marked_paragraph(scene, app, row(app, 1).child("body"))
+}
+
+test "11 A5 A14 B14 B48 opening a thought draws bold slanted and struck words and a horizontal rule" {
+    let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, MESSAGE_SCENE_HEIGHT)
+    defer scene.close()
+    let app = Window { src: running()? }
+    add_item(mut app.src, 2, "reasoning", "Consider.\n\n$MARKED_PARAGRAPH")?
+    app.src.timeline.items[1].status = .Running
+    refresh(mut scene, mut app)
+    let thought = row(app, 2)
+    click(mut scene, mut app, thought.child("control").child("toggle"))
+    check_marked_paragraph(scene, app, thought)
+}
+
+test "11 A22 A25 B64 the last row after a person stops a run draws the cause and stop mark" {
+    let scene = ui.Scene.open<Message>(CAPACITY, MESSAGE_SCENE_WIDTH, MESSAGE_SCENE_HEIGHT)
+    defer scene.close()
+    let app = answer("Partial")?
+    app.src.timeline.items[1].status = .Interrupted
+    app.src.timeline.runs[0].status = .Interrupted
+    app.src.timeline.runs[0].stopped_by = .Some(.Person)
+    refresh(mut scene, mut app)
+    let frame = message_frame(scene, app)
+    assert app.state.rows.len() == 3
+    let last = row(app, app.state.rows.len() - 1)
+    let reply = painted_text(scene, frame, row(app, 1), "Partial", app.palette.text)
+    let cause = painted_text(scene, frame, last, "A person stopped the run", app.palette.muted)
+    let mark = painted_text(scene, frame, last.child("status"), "Stopped", app.palette.warning)
+    assert reply.bottom() <= bounds(scene, last).y && bounds(scene, row(app, 1)).bottom() <= cause.y
+    assert cause.bottom() <= mark.y
+    assert fits_paint(bounds(scene, last), mark) && painted_count(frame, bounds(scene, last)) == 2
+}

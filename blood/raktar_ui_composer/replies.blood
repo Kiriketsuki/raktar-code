@@ -146,6 +146,7 @@ priv fn handles(phase: Phase, reply: Reply) -> bool {
     match reply {
         .Saved => phase == .Saving,
         .Released | .Cancelled => phase == .Approvals,
+        .CreateInterrupted => phase == .Sent,
         .Lost => phase is .Sent | .Permission,
         .Accepted => phase is .Sent | .Permission,
         .Failed(_) => phase != .Reconnect,
@@ -160,6 +161,10 @@ priv fn advance(mut state: Composer, src: ComposerSource, move item: Delivery, r
         .Released => store_message(mut state, move item),
         .Saved => saved(mut state, src, move item),
         .Accepted => successful(mut state, src, move item),
+        .CreateInterrupted => {
+            if item.first is .Some(start) { register_promotion(mut state, start.draft) }
+            []
+        },
         .Lost => {
             if item.phase == .Permission {
                 return abort_send(mut state, item, "The server did not confirm the permission change.")
@@ -182,6 +187,7 @@ pub fn Composer.reply(mut state: Composer, src: ComposerSource, ticket: u64, rep
     state.refresh(src, .ChangedRecords)
     for i in 0..state.deliveries.len() {
         if state.deliveries[i].ticket != ticket || !handles(state.deliveries[i].phase, reply) { continue }
+        if reply is .CreateInterrupted && state.deliveries[i].first.is_none() { continue }
         let .Ok(item) = try state.deliveries.swap_remove(i) else {
             return problem("send-reply", "The send request is no longer available.")
         }

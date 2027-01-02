@@ -60,8 +60,10 @@ For a cut, use an empty replacement.
   Reply with `Saved` or `Failed` on the same ticket even after thread or environment removal.
   Apply the cleanup effects from this reply before you close the window.
 - For `Command`, send the intent with its command identifier to its named environment.
-  Reply with `Accepted`, `Failed` or `Lost` for that ticket.
-  Use `Lost` for a connection break before the reply.
+  Reply with `Accepted` or `Failed` for a known outcome.
+  Use `Lost` for a connection break when the composer manages retries.
+  If the client manages retries, use `Failed` when it exhausts them.
+  Use `CreateInterrupted` when the client cancels a dispatched Create before it knows the outcome.
 - For `Stop`, dispatch the command and share the pending state with thread operations.
   For `Check`, request the agent check and publish its progress in the profile.
 - Route `Intent` through the window.
@@ -114,9 +116,10 @@ A connection break permits two more tries with the same command.
 Use `early` for the timeline preview and `observed` for evidence of the first message or a run.
 After the person closes a copy notice, call `close_notice`.
 
-After a restart, call `recover_drafts` with live catalogs.
-Only promotions from the initial book need this recovery.
-Later sends wait for evidence from `observed`.
+After a restart or an interrupted Create, call `recover_drafts` with live catalogs.
+The draft keeps its original message and identifiers until the app can check the target thread.
+The target editor keeps any later text, even if it matches the original message.
+While Create still waits for a reply, use `observed` for evidence from the thread.
 For each pending message, call `recover_message` with its thread and live message evidence.
 Removal of an environment cancels its pending recovery work for this window.
 If a first send failed, the draft keeps any newer text and offers the earlier text for copying.

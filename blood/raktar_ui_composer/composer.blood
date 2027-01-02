@@ -197,15 +197,17 @@ pub fn Composer.restore_book(mut state: Composer, saved: Book, newer: Vec<str> =
     }
 }
 
+// A cancelled Create and a restart both leave a saved promotion without a live delivery.
+priv fn register_promotion(mut state: Composer, item: raktar_view.Draft) {
+    let .Some(key) = promoting_key(item) else { return }
+    schedule_read(mut state, key, 0, true)
+    state.startup.push(StartupPromotion {
+        id: item.draft_id.clone(), project: item.project.clone(), phase: item.phase.clone(),
+    })
+}
+
 priv fn register_saved(mut state: Composer, book: Book) {
-    for item in book.drafts {
-        if promoting_key(item) is .Some(key) {
-            schedule_read(mut state, key, 0, true)
-            state.startup.push(StartupPromotion {
-                id: item.draft_id.clone(), project: item.project.clone(), phase: item.phase.clone(),
-            })
-        }
-    }
+    for item in book.drafts { register_promotion(mut state, item) }
     for saved in book.texts { register_thread(mut state, saved.key) }
 }
 

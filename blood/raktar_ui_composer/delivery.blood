@@ -11,7 +11,7 @@ priv const CHANGED: str = "The text or the permission mode changed. Check it bef
 @derive(Copy, Eq)
 priv enum Phase { Approvals, Saving, Permission, Sent, Reconnect }
 
-pub enum Reply { Released, Saved, Accepted, Cancelled, Lost, Failed(str) }
+pub enum Reply { Released, Saved, Accepted, Cancelled, CreateInterrupted, Lost, Failed(str) }
 
 priv struct Delivery {
     priv ticket: u64,
@@ -77,10 +77,15 @@ priv fn refresh_pending(mut state: Composer, src: ComposerSource) {
 }
 
 pub fn Composer.early(state: Composer) -> Option<raktar_view.PendingText> {
+    // The saved draft outlives the HTTP ticket when the environment pauses.
+    if state.route is .Draft(id) {
+        let i = draft_index(state.book, id)?
+        let draft = state.book.drafts[i]
+        let .Promoting { message_id, .. } = draft.phase else { return .None }
+        let key = promoting_key(draft)?
+        return .Some(.{ key, message_id: message_id.clone(), text: draft.text.clone() })
+    }
     for item in state.deliveries {
-        if item.first is .Some(start) && state.route == .Draft(start.draft.draft_id.clone()) {
-            return .Some(item.pending.clone())
-        }
         if item.phase is .Sent | .Reconnect && item.pending.key.route() == state.route {
             return .Some(item.pending.clone())
         }

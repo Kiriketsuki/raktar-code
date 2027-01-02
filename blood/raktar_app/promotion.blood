@@ -77,6 +77,7 @@ priv fn delivery_result(mut app: Desktop, job: Job, result: Answer) -> raktar_ui
     if result is .PermissionChanged && job.owner is .Composer(ticket) {
         return app.editor.permission_changed(ticket)
     }
+    if create && result is .CreateInterrupted { return .CreateInterrupted }
     // The client has already used its retry budget and its per-attempt deadlines.
     if (send || create) && result is .Lost | .TimedOut {
         return .Failed("The server did not confirm the message.")

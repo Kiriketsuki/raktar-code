@@ -2,7 +2,7 @@ namespace raktar_app
 
 priv enum Answer {
     Done, NoLongerRejected, PermissionChanged, Failed(str), Lost, TimedOut, Card(str), AccessError(raktar_ui_access.AccessFailure),
-    Committed(u64), Released, Releasing, ScopeDenied, RestoredText,
+    Committed(u64), CreateInterrupted, Released, Releasing, ScopeDenied, RestoredText,
     History(raktar_client.HistoryPage), Content(raktar_client.Content), Diff(raktar_client.Diff),
     Invitation(raktar_client.CreatedInvitation), Ended(u64), Folder(raktar_ui_welcome.FolderResult),
     PanelFailure { reason: str, resolved: Option<str> },
@@ -11,7 +11,7 @@ priv enum Answer {
 priv fn answer_error(answer: Answer) -> Option<str> {
     match answer {
         .Failed(reason) | .PanelFailure { reason, .. } => .Some(reason.clone()),
-        .Lost => .Some("The connection ended before the reply."),
+        .Lost | .CreateInterrupted => .Some("The connection ended before the reply."),
         .TimedOut => .Some("The request timed out."),
         .ScopeDenied => .Some("This session does not have permission for the action."),
         .AccessError(_) => .Some("The environment could not complete this action."),

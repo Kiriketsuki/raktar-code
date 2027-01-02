@@ -66,6 +66,7 @@ priv fn post(target: str, payload: str, timeout: u64) -> Request fails { Failure
 // The caller gets stable reasons. A peer cannot put credentials into a displayed error message.
 pub struct Refusal {
     pub reason: Failure
+    pub interrupted_create: bool = false
     pub status: u16 = 0
     pub tag: Option<raktar_wire.ErrorTag> = .None
     pub details: raktar_wire.ErrorDetails = raktar_wire.ErrorDetails {}

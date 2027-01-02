@@ -696,7 +696,7 @@ For exact counts, the shard also rejects extra tests.
 | `ui` | At least the platform minimum for each package in `UI_PACKAGES` |
 
 The `provider` shard requires 67 crypto, 66 transport, 16 interface and 129 onboarding tests on each platform.
-Linux requires 123 provider tests and 480 approval cases. Windows requires 122 provider tests and 496 approval cases.
+Linux requires 131 provider tests and 480 approval cases. Windows requires 130 provider tests and 496 approval cases.
 The `server` shard runs `bootstrap.py --check-binary` on the server to reject shared crypto libraries.
 The Linux check also enforces the GLIBC 2.35 limit.
 

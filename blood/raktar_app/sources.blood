@@ -73,6 +73,7 @@ priv fn composer_source(app: Desktop) -> raktar_ui_composer.ComposerSource {
     banner_timing(app, mut src)
     let .Some(thread) = app.thread else { return src }
     let data = thread.timeline
+    offer_opening_page(app, data.key, mut src)
     for run in data.runs {
         if run.thread_id == data.key.thread_id && run.status is .Preparing | .Starting | .Running &&
             !data.hidden_runs.contains(run.run_id) {

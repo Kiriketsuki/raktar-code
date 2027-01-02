@@ -92,6 +92,7 @@ priv struct Desktop {
     order: Vec<raktar_view.ProjectKey> = [],
     thread: Option<raktar_ui_timeline.TimelineSource> = .None,
     awaiting_catalog: Option<raktar_view.ThreadKey> = .None,
+    opening_record: Option<raktar_view.CatalogThread> = .None,
     echo: Option<raktar_view.PendingText> = .None,
     sent_at: i64 = 0,
     thread_failure: Option<str> = .None,
@@ -198,7 +199,7 @@ priv fn navigate(mut app: Desktop, intent: raktar_view.ViewIntent) {
     let next = app.page.history.apply(intent)
     if next.visit() == app.page.history.visit() { return }
     app.waiting_draft = .None
-    app.awaiting_catalog = .None
+    clear_opening(mut app)
     app.echo = .None
     if selected_thread(app) is .Some(key) {
         for catalog in mut app.page.catalogs { catalog.opened = .None }
@@ -235,7 +236,7 @@ priv fn reconcile(mut app: Desktop) {
     if selected_thread(app) is .Some(key) {
         let view = raktar_view.thread_view(key, app.page.catalogs, app.entries_ready)
         if !waiting_for_catalog(app, key) {
-            app.awaiting_catalog = .None
+            clear_opening(mut app)
             if view is .ReplaceHome && !deleting_here(app, key) { navigate(mut app, raktar_view.return_home()) }
         }
     }

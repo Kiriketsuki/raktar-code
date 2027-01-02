@@ -137,7 +137,7 @@ priv fn discard_session(mut app: Desktop, id: str) {
     app.timeline.remove_environment(id)
     let .Some(key) = selected_thread(app) else { return }
     if key.environment_id != id { return }
-    app.awaiting_catalog = .None
+    clear_opening(mut app)
     app.echo = .None
     app.thread = .None
     app.thread_failure = .None

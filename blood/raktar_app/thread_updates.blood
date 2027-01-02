@@ -57,7 +57,7 @@ priv fn observe_thread(mut app: Desktop, data: Snapshot) {
     if data.phase != .Live { app.recovery = .None }
     if data.phase == .Deleted {
         confirmed_deletion(mut app, key)
-        app.awaiting_catalog = .None
+        clear_opening(mut app)
         if deleting_here(app, key) { return }
         let source = sidebar_source(app)
         if source.remote_removal(key, app.entries_ready) is .Some(intent) { dispatch(mut app, intent) }
@@ -101,6 +101,9 @@ priv fn page_is_newer(data: Snapshot, page: PageView) -> bool {
 priv fn install_page(mut app: Desktop, data: Snapshot, key: raktar_view.ThreadKey, page: PageView,
     subscription: raktar_ui_timeline.SubscriptionNote) {
     let projection = page.projection
+    if data.phase == .Live && waiting_for_catalog(app, key) {
+        app.opening_record = .Some(.{ record: projection.thread.clone() })
+    }
     let timeline = raktar_view.TimelineInput {
         key: key.clone(), items: projection.items.clone(), requests: projection.requests.clone(),
         attempts: projection.attempts.clone(), runs: projection.runs.clone(), now: app.now,

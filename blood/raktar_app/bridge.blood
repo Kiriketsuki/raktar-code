@@ -136,6 +136,17 @@ priv fn work_pulse(mut app: Desktop) -> Pulse {
     pulse
 }
 
+// The client and the draft store take the same lock. Keep these writes until removal retires them or fails.
+priv fn hold_device_writes(app: Desktop, mut pulse: Pulse) -> Vec<Job> {
+    let removing = [job.environment.clone() for job in app.pending if confirmed_removal(job.intent)]
+    if removing.is_empty() { return [] }
+    let held = [job.clone() for job in app.outgoing if job.intent is .Persist(_) && removing.contains(job.environment)]
+    if !held.is_empty() {
+        pulse.jobs = [job.clone() for job in pulse.jobs if !held.any({ item => item.key == job.key })]
+    }
+    held
+}
+
 priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
     if bridge.waiting.is_some() { return true }
     bridge.serial += 1
@@ -143,10 +154,11 @@ priv fn submit_work(mut bridge: Bridge, mut app: Desktop) -> bool {
     let .Ok(reply) = try bridge.inbox.reserve(key) else { return false }
     let ticket = reply.ticket
     let pulse = work_pulse(mut app)
+    let held = hold_device_writes(app, mut pulse)
     match bridge.requests.try_send(Turn { pulse: move pulse, reply: move reply }) {
         .Ok(_) => {
             bridge.waiting = .Some(key)
-            app.outgoing = []
+            app.outgoing = move held
             app.placement = .None
             app.exposure = .None
             if app.draining { app.final_sent = true }

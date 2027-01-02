@@ -52,20 +52,26 @@ priv fn read_all(mut child: std.sys.IoChild, stderr: bool) -> std.bytes.Bytes fa
 
 priv enum PidReport { Pid(i32), TimedOut, Closed, Malformed, ReadError(std.sys.IoError) }
 
-priv fn read_pid(mut child: std.sys.IoChild, read_ns: u64) -> PidReport {
+priv fn read_pid(mut child: std.sys.IoChild, read_ns: u64) -> PidReport needs { std.sys.Clock } {
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    // A cold PowerShell start can outlast a read. One deadline covers every part of the PID line.
+    let deadline = std.sys.Clock.now().saturating_add(WAIT_NS)
     loop {
-        match try std.sys.IoChild.read_stdout_within(mut child, mut buf, read_ns) {
+        let remaining = deadline.saturating_sub(std.sys.Clock.now())
+        if remaining == 0 { return .TimedOut }
+        let budget = std.num.min(read_ns, remaining)
+        match try std.sys.IoChild.read_stdout_within(mut child, mut buf, budget) {
             .Err(error) => {
-                if error.kind is .TimedOut { return .TimedOut }
+                if error.kind is .TimedOut { continue }
                 return .ReadError(error.clone())
             },
             .Ok(0) => return .Closed,
             .Ok(_) => (),
         }
         let text: str = std.text.from_utf8_lossy(buf.view_of())
-        if text.contains("\n") {
-            let pid = std.num.parse_i32(text.trim()) ?? { return .Malformed }
+        let end = std.text.find_byte_in(text, 0, text.len(), '\n')
+        if end < text.len() {
+            let pid = std.num.parse_i32(text[..end].trim()) ?? { return .Malformed }
             break .Pid(pid)
         }
     }

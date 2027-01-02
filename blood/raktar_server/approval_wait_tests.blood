@@ -1,0 +1,217 @@
+namespace raktar_server
+
+@derive(Copy, Eq)
+priv enum WaitEnd { Answer, Stop, Exit, Close }
+
+priv const DAY_SECONDS: i64 = 86_400
+priv const YEAR_SECONDS: i64 = 365 * DAY_SECONDS
+
+priv fn wait_script(end: WaitEnd) -> str {
+    // A separate reply releases the exit. The first request still has no answer.
+    let wait = end != .Exit
+    let gate = if wait { "" } else {
+        """
+        ,{"id":"gate","method":"session/request_permission","params":{
+          "sessionId":"s","options":$ALLOW_ONCE,
+          "toolCall":{"toolCallId":"gate","kind":"execute","title":"Exit now"}
+        },"on":{"option:yes":[{"exit":7}]}}
+        """
+    }
+    """
+    {"turns":[{"messages":[
+      {"id":"held","method":"session/request_permission","wait":$wait,"params":{
+        "sessionId":"s","options":$ALLOW_ONCE,
+        "toolCall":{"toolCallId":"held","kind":"execute","rawInput":{"command":"echo held"}}
+      }}$gate
+    ]}]}
+    """
+}
+
+priv fn wait_snapshot(mut service: Service) -> raktar_queries.ThreadSnapshot
+    fails { raktar_queries.QueryError, raktar_wire.ErrorPayload }
+{
+    raktar_queries.read_thread_snapshot(projections(mut service)?, "t0")?
+}
+
+priv fn reach_wait(mut service: Service, count: u64) -> raktar_messages.RequestRecord
+    needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload }
+{
+    let limit = raktar_host.Deadline.after(START_NS)
+    loop {
+        if limit.is_expired() { fail invalid() }
+        poll_workers(mut service)
+        assert service.agents.len() == 1
+        let worker = service.agents[0].worker
+        assert worker.busy() && worker.pending.len() <= count
+        if worker.pending.len() == count {
+            assert worker.pending[0].card.command == "echo held"
+            return worker.pending[0].record.clone()
+        }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+}
+
+priv fn wait_row(view_: raktar_queries.ThreadSnapshot, id: str) -> raktar_messages.ActivityItemRecord {
+    let rows = [row.clone() for row in view_.items if row.body.request_id == .Some(id.clone())]
+    assert rows.len() == 1 && rows[0].item_type == .Request && rows[0].body.text == .Some("echo held")
+    assert rows[0].run_id == .Some(view_.runs[0].run_id.clone()) && rows[0].attempt_id == view_.runs[0].current_attempt
+    rows[0].clone()
+}
+
+priv fn check_open_wait(mut service: Service, request: raktar_messages.RequestRecord, count: u64)
+    fails { raktar_queries.QueryError, raktar_wire.ErrorPayload }
+{
+    assert service.agents.len() == 1
+    let worker = service.agents[0].worker
+    assert worker.phase == .Prompt && worker.busy() && !worker.stop_timeout
+    assert worker.turn is .Some(turn) && turn.status == .Running && turn.completed_at.is_none()
+    assert worker.pending.len() == count && worker.pending[0].record == request
+    let view_ = wait_snapshot(mut service)?
+    assert view_.runs.len() == 1 && view_.runs[0].status == .Running && view_.runs[0].completed_at.is_none()
+    assert view_.attempts.len() == 1 && view_.attempts[0].status == .Running && view_.attempts[0].completed_at.is_none()
+    assert view_.thread.status == .Running && view_.thread.pending_request.is_some()
+    assert view_.requests.len() == count && view_.requests.contains(request)
+    assert wait_row(view_, request.request_id).status == .Waiting
+}
+
+priv fn advance_wait(mut service: Service, request: raktar_messages.RequestRecord, count: u64)
+    needs { Workers, std.sys.Env } fails { raktar_queries.QueryError, raktar_wire.ErrorPayload }
+{
+    assert request.status == .Pending && request.answer_state == .Live
+    assert request.decision.is_none() && request.resolved_at.is_none()
+    check_open_wait(mut service, request, count)?
+    let start = raktar_host.now_ns()
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.Duration { ns: start.to_i64() })
+        for elapsed in [90i64, DAY_SECONDS, YEAR_SECONDS] {
+            std.sys.Clock.Test.advance(std.time.seconds(elapsed))
+            poll_workers(mut service)
+            check_open_wait(mut service, request, count)?
+        }
+    }
+}
+
+priv fn end_wait(mut service: Service, owner: str, end: WaitEnd)
+    needs { Workers, std.sys.Env } fails { raktar_wire.ErrorPayload, raktar_provider.ProviderError }
+{
+    if end == .Close {
+        service.agents[0].close(mut service.keys)?
+        return
+    }
+    let index = if end == .Exit { 1u64 } else { 0u64 }
+    let id = service.agents[0].worker.pending[index].record.request_id.clone()
+    let body: raktar_messages.CommandBody = if end == .Stop { .StopThread("t0") } else {
+        .AnswerRequest { thread_id: "t0", request_id: id, decision: .Approve }
+    }
+    let cmd = raktar_messages.Command { command_id: "finish", body }
+    let .Command(_) = decide(mut service, .User(owner.clone(), move cmd, .None))? else { fail invalid() }
+    next_action(mut service)?
+}
+
+priv fn ended_wait(mut service: Service) -> raktar_queries.ThreadSnapshot
+    needs { Workers, std.sys.Env } fails { raktar_queries.QueryError, raktar_wire.ErrorPayload }
+{
+    let limit = raktar_host.Deadline.after(START_NS)
+    loop {
+        if limit.is_expired() { fail invalid() }
+        poll_workers(mut service)
+        let view_ = wait_snapshot(mut service)?
+        assert view_.runs.len() == 1
+        if view_.runs[0].completed_at.is_some() { return view_ }
+        raktar_host.sleep_ns(POLL_NS)
+    }
+}
+
+priv fn check_wait_end(view_: raktar_queries.ThreadSnapshot, id: str, end: WaitEnd) fails { raktar_wire.ErrorPayload } {
+    assert view_.thread.pending_request.is_none() && !view_.requests.any({ r => r.status == .Pending })
+    let .Some(request) = view_.requests.find({ r => r.request_id == id }) else { fail invalid() }
+    let item = wait_row(view_, id)
+    let run = view_.runs[0]
+    assert request.resolved_at.is_some()
+    if end == .Answer {
+        assert request.status == .Resolved && request.decision == .Some(.Approve)
+        assert item.status == .Completed && run.status == .Completed
+        return
+    }
+    assert request.status == .Cancelled && request.decision.is_none()
+    if end == .Stop {
+        assert item.status == .Interrupted && run.status == .Interrupted && run.stopped_by == .Some(.Person)
+    } else {
+        assert item.status == .Cancelled
+        if end == .Exit {
+            assert run.status == .Failed && view_.requests.len() == 2
+            assert view_.items.any({ row =>
+                row.item_type == .Error && row.body.error_code == .Some("transport") &&
+                    row.body.text is .Some(text) && text.contains("Exit code 7.")
+            })
+        } else { assert run.status == .Interrupted }
+    }
+}
+
+priv fn check_wait_peer(log: str, end: WaitEnd) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound }
+{
+    let trace = std.sys.Fs.read_text(log)?
+    defer std.text.zeroize(mut trace)
+    let replies = 0u64
+    let prompts = 0u64
+    for line in trace.lines() {
+        if line.is_empty() { continue }
+        let value = std.json.Value.parse(line)?
+        if value.get_view("method") is .Some(method) && method.as_str() == .Some("session/prompt") { prompts += 1 }
+        let .Some(id) = value.get_view("id") else { continue }
+        if id.as_str() != .Some("held") && id.as_str() != .Some("gate") { continue }
+        replies += 1
+        assert (id.as_str() == .Some("gate")) == (end == .Exit)
+        let result = value.get("result")?.get("outcome")?
+        if end is .Answer | .Exit {
+            assert result.get("outcome")?.as_str() == .Some("selected")
+            assert result.get("optionId")?.as_str() == .Some("yes")
+        } else { assert result.get("outcome")?.as_str() == .Some("cancelled") }
+    }
+    assert prompts == 1 && replies == 1
+}
+
+priv fn exercise_wait(end: WaitEnd) needs { ServerHost, AddressLookup, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound, raktar_wire.ErrorPayload,
+        raktar_runtime.Failure, raktar_engine.EngineError, raktar_queries.QueryError, raktar_provider.ProviderError }
+{
+    let dir = std.test.TempDir.new()?
+    defer dir.close()?
+    let service = test_service(dir.path())?
+    defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+    let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+    let log = dir.join("replies")?
+    let script = dir.join("wait.json")?
+    std.sys.write_text(script, wait_script(end))?
+    let (owner, _) = queue_start(mut service, dir.path(), .{
+        provider_id: LOCAL, executable: peer, arguments: ["--script", script, "--log", log.clone()],
+    })?
+    let count = if end == .Exit { 2u64 } else { 1u64 }
+    let request = reach_wait(mut service, count)?
+    advance_wait(mut service, request, count)?
+    end_wait(mut service, owner, end)?
+    check_wait_end(ended_wait(mut service)?, request.request_id, end)?
+    check_wait_peer(log, end)?
+}
+
+@timeout(secs: 90)
+test "server spec12_a11_b22 an answer resolves the live request after a year on the test clock" {
+    provide { ServerHost, AddressLookup.Empty } { exercise_wait(.Answer)? }
+}
+
+@timeout(secs: 90)
+test "server spec12_a11_b22 Stop cancels the unanswered request and interrupts its row" {
+    provide { ServerHost, AddressLookup.Empty } { exercise_wait(.Stop)? }
+}
+
+@timeout(secs: 90)
+test "server spec12_a11_b22 a peer exit cancels the unanswered request and fails the run" {
+    provide { ServerHost, AddressLookup.Empty } { exercise_wait(.Exit)? }
+}
+
+@timeout(secs: 90)
+test "server spec12_a11_b22 an orderly worker close cancels the unanswered request" {
+    provide { ServerHost, AddressLookup.Empty } { exercise_wait(.Close)? }
+}

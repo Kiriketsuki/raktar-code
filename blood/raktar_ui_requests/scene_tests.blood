@@ -121,7 +121,7 @@ priv fn shows(scene: ui.Scene<Message>, parent: ui.Id, text: str) -> bool {
     false
 }
 
-test "the scene shows a kind prompt and reason on each card and only a warning at the composer" {
+test "requests spec12_a1_b3_b4 the scene shows the detail and warning on the same card" {
     let scene = ui.Scene.open<Message>(CAPACITY, 720.0, 800.0)
     defer scene.close()
     let app = Example { src: source("make test")? }
@@ -136,6 +136,15 @@ test "the scene shows a kind prompt and reason on each card and only a warning a
     let second = row(app, 1)
     for value in ["File change", "../old", "new", "file.txt:hidden", "~/x", "move", UNKNOWN_PATHS] {
         assert shows(scene, second, value)
+    }
+    app.src.timeline.items[1].body.changed_files = ["a.txt"]
+    app.src.timeline.items[1].body.text = .Some("Edit")
+    for unknown in [false, true] {
+        app.src.timeline.items[1].body.paths_unknown = unknown
+        refresh(mut scene, mut app)
+        assert shows(scene, second, "a.txt")
+        assert shows(scene, second, "The server could not read one or more paths of this change.") == unknown
+        assert !shows(scene, row(app), UNKNOWN_PATHS)
     }
     assert shows(scene, window().child("warning"), WARNING)
     assert !shows(scene, composer(), "Approve") && !shows(scene, composer(), "Decline")

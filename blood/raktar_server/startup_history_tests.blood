@@ -1,10 +1,10 @@
 namespace raktar_server
 
-priv fn queue_start(mut service: Service, home: str, config: raktar_messages.ProviderConfigInput)
+priv fn queue_start(mut service: Service, home: str, config: raktar_messages.ProviderConfigInput) -> (str, str)
     needs { Workers, std.sys.Env, std.r#test.Asserts } fails { raktar_wire.ErrorPayload }
 {
-    // Supply readiness so the turn itself encounters the launch or handshake failure.
-    let (owner, _) = seed_bench_store(mut service, home, 1, 0)?
+    // Supply readiness so the first launch belongs to the turn.
+    let (owner, pass) = seed_bench_store(mut service, home, 1, 0)?
     let settings = raktar_messages.Command { command_id: "peer", body: .SaveProviderConfig(config.clone()) }
     let _ = decide(mut service, .User(owner.clone(), move settings, .None))?
     let message = raktar_messages.Command {
@@ -12,9 +12,10 @@ priv fn queue_start(mut service: Service, home: str, config: raktar_messages.Pro
             thread_id: "t0", message_id: "first", text: "Question", delivery: .Automatic,
         },
     }
-    let _ = decide(mut service, .User(owner, move message, .None))?
+    let _ = decide(mut service, .User(owner.clone(), move message, .None))?
     next_action(mut service)?
     assert service.agents.len() == 1 && service.agents[0].worker.phase == .Launch
+    (owner, pass)
 }
 
 priv fn expire_handshake(mut service: Service, log: str)
@@ -81,7 +82,7 @@ test "server spec05_a3_e2_e3 spec05_a25_b92 the thread snapshot and history show
                 arguments: ["--scenario", scenario.clone(), "--log", log.clone()],
             }
             if scenario == "missing" { config.executable = dir.join("absent-agent.exe")? }
-            queue_start(mut service, dir.path(), config)?
+            let _ = queue_start(mut service, dir.path(), config)?
             if scenario == "silent-initialize" { expire_handshake(mut service, log)? }
             let detail = match scenario {
                 "missing" => "The agent did not start.",

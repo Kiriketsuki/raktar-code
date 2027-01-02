@@ -1,5 +1,15 @@
 namespace raktar_app
 
+priv fn confirmed_removal(intent: raktar_view.ViewIntent) -> bool {
+    let .Environment { action, .. } = intent else { return false }
+    action is .Remove | .RemoveRoute { .. }
+}
+
+priv struct QueuedRemoval {
+    work: Work,
+    change: raktar_client.Management,
+}
+
 priv fn local_job(mut pool: Clients, work: Work, mut batch: Batch) -> Option<Answer>
     needs { WorkerHost, raktar_device.WorkerStorage, raktar_device.SecureBackend } {
     match work.intent {
@@ -30,10 +40,18 @@ priv fn manage(mut pool: Clients, work: Work, action: raktar_view.EnvironmentInt
 
 priv fn manage_peer(mut peer: Peer, store: raktar_device.DeviceStore, work: Work,
     action: raktar_view.EnvironmentIntent) -> Option<Answer> needs { WorkerHost, raktar_device.SecureBackend } {
+    if peer.removal.is_some() { return .Some(.AccessError(.Rejected)) }
     if action is .Pin(pinned) { return .Some(pin_entry(mut peer, store, pinned)) }
     let .Some(change) = management(peer.link, action) else { return .Some(.AccessError(.Rejected)) }
-    match try peer.client.manage(move change) {
+    start_change(mut peer, work, change)
+}
+
+priv fn start_change(mut peer: Peer, work: Work, change: raktar_client.Management) -> Option<Answer> {
+    match try peer.client.manage(change.clone()) {
         .Ok(()) => peer.change = .Some(work.clone()),
+        // A full queue rejected the request. Keep its ticket and route until the worker has room.
+        .Err(.WindowFull) if confirmed_removal(work.intent) =>
+            peer.removal = .Some(.{ work: work.clone(), change: change.clone() }),
         .Err(reason) => return .Some(refusal(reason, true)),
     }
     .None
@@ -79,6 +97,12 @@ priv fn management(link: Link, action: raktar_view.EnvironmentIntent) -> Option<
 
 priv fn collect_change(mut peer: Peer, store: raktar_device.DeviceStore, mut batch: Batch)
     needs { WorkerHost, raktar_device.SecureBackend } {
+    if std.mem.replace(mut peer.removal, .None) is .Some(queued) {
+        if start_change(mut peer, queued.work, queued.change) is .Some(answer) {
+            batch.results.push(.{ key: queued.work.key, result: answer.clone() })
+        }
+        return
+    }
     let .Some(result) = peer.client.take_change() else { return }
     let .Some(work) = std.mem.replace(mut peer.change, .None) else { return }
     peer.link.force_snapshot = true

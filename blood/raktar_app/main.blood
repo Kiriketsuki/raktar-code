@@ -150,10 +150,15 @@ priv fn poll_startup(mut bridge: Bridge, mut app: Desktop)
     }
 }
 
+priv fn final_work(app: Desktop) -> bool {
+    !app.final_sent || !app.outgoing.is_empty() || !app.edits.is_empty() ||
+        app.pending.any({ job => confirmed_removal(job.intent) })
+}
+
 priv fn flush_device(move bridge: Bridge, mut app: Desktop) -> bool needs { std.sys.Clock } {
     app.closing = true
     app.draining = true
-    while !app.final_sent || bridge.waiting.is_some() || !app.outgoing.is_empty() || !app.edits.is_empty() {
+    while bridge.waiting.is_some() || final_work(app) {
         receive_work(mut bridge, mut app)
         let effects = app.editor.take_cleanup()
         compose(mut app, move effects)
@@ -161,8 +166,9 @@ priv fn flush_device(move bridge: Bridge, mut app: Desktop) -> bool needs { std.
             app.flushed = false
             break
         }
-        app.outgoing = [item.clone() for item in app.outgoing if item.intent is .Persist(_)]
-        if (!app.final_sent || !app.outgoing.is_empty() || !app.edits.is_empty()) && !submit_work(mut bridge, mut app) {
+        // A confirmed removal is a device change even when the environment worker has yet to accept it.
+        app.outgoing = [item.clone() for item in app.outgoing if item.intent is .Persist(_) || confirmed_removal(item.intent)]
+        if final_work(app) && !submit_work(mut bridge, mut app) {
             app.flushed = false
             break
         }

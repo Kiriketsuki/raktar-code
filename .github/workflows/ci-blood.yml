@@ -321,8 +321,8 @@ jobs:
           trap 'cat "$RUNNER_TEMP"/stop-*.txt' EXIT
           blood test raktar_server 2>&1 | tee "$log"
           executed=$(sed -nE 's/^ok .* executed=([0-9]+)( .*)?$/\1/p' "$log" | tail -n 1)
-          if [ -z "$executed" ] || [ "$executed" -lt 69 ]; then
-            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 69." >&2
+          if [ -z "$executed" ] || [ "$executed" -lt 71 ]; then
+            echo "Blood executed ${executed:-no} raktar_server tests. Expected at least 71." >&2
             exit 1
           fi
       - name: Prepare the Linux native UI toolchain
@@ -762,8 +762,8 @@ jobs:
             Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Filter 'stop-*.txt' | Get-Content
           }
           $summary = $lines | Where-Object { $_ -match '^ok ' } | Select-Object -Last 1
-          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 63) {
-            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 63."
+          if ($summary -notmatch '\bexecuted=(\d+)\b' -or [int]$Matches[1] -lt 65) {
+            throw "Blood ran $($Matches[1]) raktar_server tests. Expected at least 65."
           }
       - name: Run native UI tests on Windows
         if: matrix.shard == 'ui'

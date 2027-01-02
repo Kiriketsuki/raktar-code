@@ -56,6 +56,16 @@ priv fn locked_command(kind: LockedWrite, before: ApprovalView) -> str
     body("answer-approval-request", payload, "locked")?
 }
 
+priv fn block_write(c: ApprovalCase, token: str, kind: LockedWrite, before: ApprovalView)
+    needs { ClientHost } fails { raktar_messages.CodecError, raktar_wire.ErrorPayload } {
+    if kind == .Final { return }
+    let call = raktar_transport.ClientRequest {
+        url: "http://127.0.0.1:${c.port}/v1/commands", method: .Post, body: locked_command(kind, before)?,
+        timeout_ms: LOCKED_CALL_MS, headers: [("Authorization", "Bearer $token")],
+    }
+    assert (try raktar_transport.request(call)) is .Err(.Timeout)
+}
+
 priv fn hold_until_exit(kind: LockedWrite) needs { Integration }
     fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, raktar_host.HostError, raktar_crypto.StartupError,
         raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError, http.WsConnError,
@@ -75,13 +85,7 @@ priv fn hold_until_exit(kind: LockedWrite) needs { Integration }
     let fd = std.sys.Fs.open(files.shm, .ReadWriteNoFollow)?
     defer std.sys.Fs.close(move fd)?
     std.sys.Fs.lock(fd, .RangeExclusive { start: WAL_WRITE_SLOT, len: 1 })?
-    if kind != .Final {
-        let call = raktar_transport.ClientRequest {
-            url: "http://127.0.0.1:${c.port}/v1/commands", method: .Post, body: locked_command(kind, before.projection)?,
-            timeout_ms: LOCKED_CALL_MS, headers: [("Authorization", "Bearer $token")],
-        }
-        assert (try raktar_transport.request(call)) is .Err(.Timeout)
-    }
+    block_write(c, token, kind, before.projection)?
     let start = raktar_host.now_ns()
     let limits = raktar_host.Shutdown.at(start)
     send_line(mut child, r#"{"kind":"stop_request"}"#)?

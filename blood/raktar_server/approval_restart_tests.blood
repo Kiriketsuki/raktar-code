@@ -195,3 +195,30 @@ test "05 B41 and 12 E9 a crash leaves both approvals for expiry on restart" {
 test "05 B41 and 12 E8 an orderly server stop saves both approval cancellations before restart" {
     provide { Integration } { restart_with_approvals(true)? }
 }
+
+@timeout(secs: 120)
+test "05 B41 and 12 E9 a crash preserves the saved decline and expires only the unanswered request" {
+    provide { Integration } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close()?
+        let c = approval_case(dir.path())?
+        let child = launch_server(c.home, c.port)?
+        defer child.dispose()?
+        let (token, before) = open_pair(c)?
+        let request_id = decline_first(c, token, before.projection)?
+        std.sys.Process.kill(child.pid(), CRASH_SIGNAL)?
+        assert !(child.wait_until(raktar_host.Shutdown.start().end)? is .Code(0))
+        let peer = peer_results(c.log)?
+        assert peer.replies == 1 && peer.declined == 1 && !peer.closed
+        let next = test_port()?
+        let restarted = launch_server(c.home, next, false)?
+        defer restarted.dispose()?
+        let after = approval_snapshot(next, token)?
+        let choice = Choice { token, before, request_id }
+        check_choice(choice, after.projection, .Decline, .Expired)
+        check_approval_replay(next, choice.token, choice.before.cursor, after.projection)?
+        stop_child(mut restarted, c.home)?
+        assert peer_results(c.log)?.replies == 1
+        stop_report("crash-decline", "declined=1 expired=1 replies=${peer.replies}")?
+    }
+}

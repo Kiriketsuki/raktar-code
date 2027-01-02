@@ -83,7 +83,13 @@ priv fn signal_with_lock(mut child: raktar_host.Child, c: ApprovalCase, pids: [u
     let start = raktar_host.now_ns()
     std.sys.Process.kill(child.pid(), std.sys.Signal.Term.number())?
     raktar_host.sleep_ns(STORE_DELAY_NS)
-    assert child.try_wait()?.is_none()
+    if child.try_wait()? is .Some(status) {
+        match status {
+            .Code(code) => std.sys.Stdio.eprintln("The server exited with code $code while the writer lock was held."),
+            .Signal(number) => std.sys.Stdio.eprintln("Signal $number ended the server while the writer lock was held."),
+        }
+        assert false
+    }
     let peer = peer_results(c.log)?
     assert peer.replies == APPROVAL_COUNT && peer.first_cancelled == 1 && peer.cancelled == 1
     for pid in pids { assert !raktar_host.owner_alive(pid)? }
@@ -128,6 +134,7 @@ priv fn overlap_close(retire: bool, signal: bool = false) needs { Integration }
     assert pids.len() == OVERLAP_AGENTS && pids[0] != pids[1]
     let seen = begin_ordinary_close(c, token, retire)?
     for pid in pids { assert raktar_host.owner_alive(pid)? }
+    std.sys.Stdio.eprintln("The peer received one close call. Both agents are still alive.")
     let start = if signal {
         signal_with_lock(mut child, c, pids)?
     } else {
@@ -135,7 +142,13 @@ priv fn overlap_close(retire: bool, signal: bool = false) needs { Integration }
         send_line(mut child, r#"{"kind":"stop_request"}"#)?
         sent
     }
-    wait_stopped(mut child, c.home, raktar_host.Shutdown.at(start))?
+    try { wait_stopped(mut child, c.home, raktar_host.Shutdown.at(start))? } catch {
+        error => {
+            let waited = raktar_host.now_ns() - start
+            std.sys.Stdio.eprintln("The wait for server exit failed after $waited ns.")
+            fail error
+        },
+    }
     let elapsed = raktar_host.now_ns() - start
     let overlap = start - seen
     for pid in pids { assert !raktar_host.owner_alive(pid)? }

@@ -109,6 +109,7 @@ priv struct Handoff {
     limits: Option<raktar_host.Shutdown> = .None,
     started: u64 = 0,
     held_ns: u64 = 0,
+    delay_answer: bool = false,
 }
 
 priv layer StopAfterChoice(move launch: str, move handoff: std.sync.Shared<std.sync.Mutex<Handoff>>):
@@ -132,6 +133,17 @@ priv layer StopAfterChoice(move launch: str, move handoff: std.sync.Shared<std.s
 
 priv fn release_chooser(move ready: std.sync.Sink<()>) { ready.release() }
 
+priv fn delay_store(path: str, handoff: std.sync.Shared<std.sync.Mutex<Handoff>>) needs { std.sys.Clock, std.sys.Fs } {
+    let start = raktar_host.now_ns()
+    raktar_host.sleep_ns(STORE_DELAY_NS)
+    let held = raktar_host.now_ns() - start
+    let result: Option<PeerResults> = try peer_results(path)
+    handoff.with_mutex { state =>
+        state.observed = result
+        state.held_ns = held
+    }
+}
+
 // Hold the durable reply until admission closes. This removes any scheduling race with the next action claim.
 priv layer HeldChoice(move path: str, move ready: std.sync.Sink<()>, move handoff: std.sync.Shared<std.sync.Mutex<Handoff>>):
     raktar_runtime.Server needs { raktar_runtime.Server, std.sys.Clock, std.sys.Fs } {
@@ -153,7 +165,10 @@ priv layer HeldChoice(move path: str, move ready: std.sync.Sink<()>, move handof
     fn stop(cause: raktar_runtime.StopCause, limits: raktar_host.Shutdown) fails { raktar_runtime.Failure } {
         handoff.with_mutex { state => state.limits = .Some(limits) }
         raktar_runtime.Server.stop(cause, limits)?
-        if handoff.with_mutex({ state => state.reply.take() }) is .Some(reply) { raktar_runtime.Server.reply(move reply) }
+        if handoff.with_mutex({ state => state.reply.take() }) is .Some(reply) {
+            if handoff.with_mutex({ state => state.delay_answer }) { delay_store(path, handoff) }
+            raktar_runtime.Server.reply(move reply)
+        }
     }
 
     fn request() -> Option<raktar_runtime.StoreRequest> {
@@ -164,22 +179,16 @@ priv layer HeldChoice(move path: str, move ready: std.sync.Sink<()>, move handof
             return .None
         }
         if next is .Some(request) && request.value is .Commit(batch) &&
-            batch.command.command_name == "cancel_pending_approvals" {
-            let start = raktar_host.now_ns()
-            raktar_host.sleep_ns(STORE_DELAY_NS)
-            let held = raktar_host.now_ns() - start
-            let result: Option<PeerResults> = try peer_results(path)
-            handoff.with_mutex { state =>
-                state.observed = result
-                state.held_ns = held
-            }
+            batch.command.command_name == "cancel_pending_approvals" && !handoff.with_mutex({ state => state.delay_answer }) {
+            delay_store(path, handoff)
         }
         next
     }
     ..
 }
 
-priv fn check_choice(choice: Choice, after: ApprovalView, decision: raktar_messages.ApprovalDecision = .Approve) {
+priv fn check_choice(choice: Choice, after: ApprovalView, decision: raktar_messages.ApprovalDecision = .Approve,
+    remaining: raktar_messages.RequestStatus = .Cancelled) {
     check_recovered_work(choice.before.projection, after)
     assert after.thread.pending_request.is_none() && after.requests.len() == APPROVAL_COUNT
     let answered = 0u64
@@ -191,14 +200,14 @@ priv fn check_choice(choice: Choice, after: ApprovalView, decision: raktar_messa
             check_approval_item(choice.before.projection, after, item.request_id, status)
             answered += 1
         } else {
-            assert item.status == .Cancelled && item.decision.is_none()
+            assert item.status == remaining && item.decision.is_none()
             check_approval_item(choice.before.projection, after, item.request_id, .Cancelled)
         }
     }
     assert answered == 1
 }
 
-priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>) -> (Choice, Option<PeerResults>)
+priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>, delay_answer: bool = false) -> (Choice, Option<PeerResults>)
     needs { ServerHost, AddressLookup, ClientHost, raktar_runtime.Control }
     fails { raktar_crypto.StartupError, raktar_runtime.Failure, raktar_wire.ErrorPayload, std.sys.IoError } {
     let launch = launch_line(c.home, c.port)?
@@ -216,7 +225,7 @@ priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>) -> (Choice, Opti
                 fail invalid()
             },
         }
-        let handoff = std.sync.Shared.new_mutex(Handoff {})
+        let handoff = std.sync.Shared.new_mutex(Handoff { delay_answer })
         defer handoff.release_mutex()
         let outcome = provide {
             StopAfterChoice(launch.clone(), handoff.share()), HeldChoice(c.log.clone(), signal.share(), handoff.share()),
@@ -239,21 +248,24 @@ priv fn run_held(c: ApprovalCase, blocked: Option<LockedWrite>) -> (Choice, Opti
             assert report.cause == .StopRequest && !report.forced && !report.limits.end.is_expired()
             let held = handoff.with_mutex({ state => state.held_ns })
             assert held >= STORE_DELAY_NS
-            let .Some(peer) = handoff.with_mutex({ state => state.observed }) else { fail invalid() }
-            stop_report("delayed", "elapsed_ns=$elapsed held_ns=$held selected=${peer.selected} cancelled=${peer.cancelled} agent=gone")?
+            let name = if delay_answer { "late-answer" } else { "delayed" }
+            let .Ok(peer) = try peer_results(c.log) else { fail invalid() }
+            let counts = "selected=${peer.selected} cancelled=${peer.cancelled}"
+            stop_report(name, "elapsed_ns=$elapsed held_ns=$held $counts agent=gone")?
         }
         (choice, handoff.with_mutex({ state => state.observed }))
     }
 }
 
-@timeout(secs: 120)
-test "05 B38 B41 and B103 a delayed stop preserves the saved choice and sends both distinct replies" {
+priv fn delayed_choice(delay_answer: bool) fails { std.sys.IoError, std.Malformed, std.json.Bad, raktar_host.HostError,
+    raktar_crypto.StartupError, raktar_runtime.Failure, raktar_transport.ListenError, raktar_messages.CodecError,
+    http.WsConnError, raktar_wire.ErrorPayload, raktar_transport.ClientError } {
     provide { ServerHost, AddressLookup.Empty, std.sys.TlsRoots.Empty, http.LiteralLookup, raktar_runtime.Control.Inherited } {
         let dir = std.test.TempDir.new()?
         defer dir.close()?
         let c = approval_case(dir.path())?
         isolate_peer(mut c)?
-        let (choice, evidence) = run_held(c, .None)?
+        let (choice, evidence) = run_held(c, .None, delay_answer)?
         let next = test_port()?
         let child = launch_server(c.home, next, false)?
         defer child.dispose()?
@@ -264,7 +276,22 @@ test "05 B38 B41 and B103 a delayed stop preserves the saved choice and sends bo
         let .Some(early) = evidence else { fail invalid() }
         std.sys.Stdio.eprintln("Before store release the peer saw ${early.selected} selected and ${early.cancelled} cancelled.")
         assert early.checking && !early.late_check
-        assert early.selected == 1 && early.cancelled == 1 && early.replies == APPROVAL_COUNT
-        assert peer_results(c.log)?.replies == APPROVAL_COUNT
+        if delay_answer {
+            assert !early.closed && early.replies == 0
+        } else {
+            assert early.selected == 1 && early.cancelled == 1 && early.replies == APPROVAL_COUNT
+        }
+        let peer = peer_results(c.log)?
+        assert peer.selected == 1 && peer.cancelled == 1 && peer.replies == APPROVAL_COUNT
     }
+}
+
+@timeout(secs: 120)
+test "05 B38 B41 and B103 a delayed stop preserves the saved choice and sends both distinct replies" {
+    delayed_choice(false)?
+}
+
+@timeout(secs: 120)
+test "05 B38 B103 a late answer confirmation leaves time for both replies on the live pipe" {
+    delayed_choice(true)?
 }

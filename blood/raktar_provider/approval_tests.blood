@@ -20,7 +20,7 @@ test "provider spec05_a27_b102 spec05_a28_b109 connection loss expires requests 
             else { assert worker.items[0].status == .Cancelled }
             verify_records(worker.observations)?
         }
-        check_broken_connection()?
+        for close_before_poll in [false, true] { check_broken_connection(close_before_poll)? }
     }
 }
 

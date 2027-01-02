@@ -62,7 +62,7 @@ priv fn check_tree_end(tree: PeerTree, folder: str, start: u64)
     }
 }
 
-priv fn check_broken_connection() needs { ProviderHost, std.r#test.Asserts }
+priv fn check_broken_connection(close_before_poll: bool) needs { ProviderHost, std.r#test.Asserts }
     fails { NotFound, Malformed, std.sys.IoError, ProviderError, std.json.Bad, raktar_provider_acp.ProtocolError }
 {
     let dir = peer_dir()?
@@ -82,13 +82,23 @@ priv fn check_broken_connection() needs { ProviderHost, std.r#test.Asserts }
     agent.worker.outbound.push(Outbound { line: move probe })
     agent_flush(mut agent)
     assert agent.write_failed && agent.children[0].try_wait()?.is_none()
+    assert agent.worker.connected && agent.worker.opened && !agent.worker.restart_pending
+    assert agent.worker.caps.session.close && !agent.worker.outbound.any({ frame => frame.answer })
     let start = raktar_host.now_ns()
-    agent.poll(READ_NS, mut ports)?
-    assert agent.worker.record.status == .Error && agent.worker.outcome() == .Some(.Failed)
-    assert agent.worker.observations.any({ event => event is .Request(r) && r.status == .Expired })
+    if close_before_poll {
+        // The failed write alone must suppress close while the process handle is still live.
+        agent_begin_close(mut agent)?
+        assert agent.pid() == .Some(tree.leader) && !agent.worker.connected
+        assert agent.worker.waiting.is_none() && !worker_has_outbound(agent.worker)
+        agent.close(mut ports)?
+    } else {
+        agent.poll(READ_NS, mut ports)?
+        assert agent.worker.record.status == .Error && agent.worker.outcome() == .Some(.Failed)
+        assert agent.worker.observations.any({ event => event is .Request(r) && r.status == .Expired })
+    }
     assert !agent.worker.connected && !worker_has_outbound(agent.worker) && agent.pid().is_none()
     check_tree_end(tree, dir.path(), start)?
-    agent.close(mut ports)?
+    if !close_before_poll { agent.close(mut ports)? }
     // A write to the broken pipe would leave no log. Even an attempted close would allocate an ID.
     let after = agent.worker.ids
     assert before.next()? == after.next()?
@@ -127,6 +137,7 @@ priv fn check_unanswered_stop() needs { ProviderHost, std.r#test.Asserts }
         assert agent.worker.turn is .Some(live) && live.id == turn_id && live.completed_at.is_none()
         assert agent.worker.outcome() == .Some(.Running)
         check_live_tree(mut agent, tree)?
+        assert !std.sys.Fs.exists(dir.join("child.term")?)?
         let expected: Vec<str> = ["initialize", "session/new", "prompt s Hello", "reply permission-1", "cancel s"]
         assert session_trace(log)? == expected
         let start = raktar_host.now_ns()

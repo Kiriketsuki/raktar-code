@@ -22,7 +22,7 @@ priv fn windows_peers(c: ApprovalCase) -> Vec<u64> needs { std.sys.Process }
     for row in rows.lines() {
         if !row.starts_with(prefix) { continue }
         let field = row[prefix.len()..]
-        let .Some(end) = field.find("\"") else { fail invalid() }
+        let .Ok(end) = try field.find("\"") else { fail invalid() }
         pids.push(std.num.parse_u64(field[..end])?)
     }
     pids

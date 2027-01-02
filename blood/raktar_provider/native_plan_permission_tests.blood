@@ -1,0 +1,100 @@
+namespace raktar_provider
+
+// The peer repeats the same request on each prompt and waits for its own reply.
+priv const PLAN_SWITCH_SCRIPT: str = """
+    {"turns":[{"messages":[{"method":"session/request_permission","params":{
+      "sessionId":"{session}",
+      "toolCall":{"toolCallId":"switch","kind":"switch_mode","title":"Change mode"},
+      "options":[
+        {"optionId":"always","kind":"allow_always","name":"Always allow"},
+        {"optionId":"never","kind":"reject_always","name":"Always decline"},
+        {"optionId":"stay","kind":"reject_once","name":"Decline once"},
+        {"optionId":"change","kind":"allow_once","name":"Allow once"}
+      ]
+    }}]}]}
+    """
+
+priv fn answer_plan_switch(mut worker: Worker, peer_id: str, decision: raktar_messages.ApprovalDecision)
+    needs { std.sys.Clock, std.r#test.Asserts } fails { ProviderError }
+{
+    assert worker.busy() && worker.pending.len() == 1 && worker.items.len() == 1
+    assert worker.pending[0].peer_id == jsonrpc.Id.str(peer_id.clone())
+    let request = worker.pending[0].record.clone()
+    assert request.status == .Pending && request.answer_state == .Live && request.kind == .Command
+    let card = worker.items[0]
+    assert card.item_type == .Request && card.status == .Waiting && card.body.text == .Some("Change mode")
+    assert card.item_id == request.turn_step_id && card.body.request_id == .Some(request.request_id.clone())
+    assert worker.observations.any({ event => event is .Request(live) && live == request })
+    assert worker.observations.any({ event => event is .Activity(item) && item == card })
+    worker.answer(raktar_messages.AnswerRequest { request_id: request.request_id.clone(), decision }, Time.now())?
+    assert worker.observations.any({ event => event is .Request(done) && done.request_id == request.request_id &&
+        done.status == .Resolved && done.decision == .Some(decision) })
+}
+
+priv fn check_plan_switch_replies(wire: str) needs { std.r#test.Asserts } fails { std.json.Bad, NotFound } {
+    let trace: Vec<str> = []
+    for line in wire.split("\n") {
+        if line.trim().is_empty() { continue }
+        let frame = std.json.Doc.parse(line)?
+        let root = frame.root()
+        if root.get("method").is_some() {
+            let method = case_text(root, "method")?
+            if method == "session/set_config_option" {
+                let params = case_field(root, "params")?
+                assert case_text(params, "sessionId")? == "s" && case_text(params, "configId")? == "mode"
+                assert case_text(params, "value")? == "plan"
+            }
+            if method == "session/prompt" { assert case_text(case_field(root, "params")?, "sessionId")? == "s" }
+            trace.push(move method)
+            continue
+        }
+        assert root.get("error").is_none()
+        let id = case_text(root, "id")?
+        let outcome = case_field(case_field(root, "result")?, "outcome")?
+        assert case_text(outcome, "outcome")? == "selected"
+        let option = case_text(outcome, "optionId")?
+        trace.push("$id=$option")
+    }
+    assert trace == [
+        "initialize", "session/new", "session/set_config_option",
+        "session/prompt", "permission-1=change",
+        "session/prompt", "permission-2=stay",
+        "session/prompt", "permission-3=change", "session/close",
+    ]
+}
+
+test "provider spec05_a80_b20_b33_b34_b35_b38_b110_b188 Plan only keeps the permission mode for switch_mode" {
+    provide { ProviderHost } {
+        let dir = peer_dir()?
+        defer dir.close()?
+        let log = dir.join("plan-switch")?
+        let provider = scripted_peer(PLAN_SWITCH_SCRIPT, dir.path(), log)?
+        let ports = TestPorts {}
+        let agent = Agent.new("plan", "thread", .None)
+        defer agent.dispose(mut ports)?
+        let modes: Vec<raktar_messages.PermissionMode> = [.Unrestricted, .AcceptEdits, .AskFirst]
+        for i in 0..modes.len() {
+            let input = turn_input(dir.path(), i + 1)
+            input.work_style = .PlanOnly
+            input.permission_mode = modes[i]
+            agent.start(provider, "thread", input, mut ports)?
+            drive(mut agent, mut ports, { worker => !worker.pending.is_empty() || !worker.busy() })?
+            assert agent.worker.session.current_mode() == "plan" && agent.worker.permission == modes[i]
+            if modes[i] == .Unrestricted {
+                assert agent.worker.pending.is_empty() && agent.worker.request_count == 0
+                assert !agent.worker.observations.any({ event => event is .Request(_) })
+                assert !agent.worker.observations.any({ event => event is .Activity(item) && item.item_type == .Request })
+            } else if modes[i] == .AcceptEdits {
+                answer_plan_switch(mut agent.worker, "permission-2", .Decline)?
+            } else {
+                answer_plan_switch(mut agent.worker, "permission-3", .Approve)?
+            }
+            finish_turn(mut agent, mut ports)?
+            assert agent.worker.outcome() == .Some(.Completed) && agent.worker.pending.is_empty()
+            let _ = agent.worker.take_observations()
+        }
+        assert agent.worker.request_count == 2
+        agent.close(mut ports)?
+        check_plan_switch_replies(std.sys.Fs.read_text(log)?)?
+    }
+}

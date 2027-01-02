@@ -8,11 +8,22 @@ pub struct Pending {
     priv options: Vec<raktar_provider_acp.PermissionOption>,
 }
 
+priv fn worker_queue_answer(mut worker: Worker, move line: str) {
+    let tail = worker.outbound.len()
+    worker.outbound.push(Outbound { line: move line, answer: true })
+    if worker.phase != .Closing || tail <= worker.outbound_head { return }
+    // Keep the unsent close last. Once any byte is on the pipe, the frame must stay intact.
+    let prior = tail - 1
+    if worker.outbound[prior].call && worker.outbound[prior].sent == 0 {
+        worker.outbound.swap(prior, tail)
+    }
+}
+
 priv fn Worker.reply(mut worker: Worker, id: jsonrpc.Id, outcome: raktar_provider_acp.PermissionOutcome)
     fails { ProviderError }
 {
     let line = raktar_provider_acp.permission_reply(id, outcome) catch { _ => fail ProviderError.Encoding }
-    worker.outbound.push(Outbound { line, answer: true })
+    worker_queue_answer(mut worker, move line)
 }
 
 priv fn Worker.card_item(mut worker: Worker, request: raktar_provider_acp.PermissionRequest, move card: Card, now: Time) {
@@ -74,7 +85,7 @@ priv fn worker_incoming<P: ?Discard + Ports>(mut worker: Worker, call: jsonrpc.R
     let request = raktar_provider_acp.decode_permission(call) catch {
         error => {
             let line = raktar_provider_acp.error_reply(call.id, error) catch { _ => fail ProviderError.Encoding }
-            worker.outbound.push(Outbound { line, answer: true })
+            worker_queue_answer(mut worker, move line)
             return
         },
     }

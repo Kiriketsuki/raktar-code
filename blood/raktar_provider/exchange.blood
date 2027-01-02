@@ -67,7 +67,7 @@ priv fn Worker.take_reply(mut worker: Worker, id: jsonrpc.Id) -> bool {
     if !(worker.waiting is .Some(expected) && expected == id) { return false }
     worker.waiting = .None
     // A close result or error can overtake an answer to a request that arrived during close.
-    if worker.phase == .Closing && (worker_has_outbound(worker) || worker.close_answer_until != 0) { return false }
+    if worker.phase == .Closing && (worker_has_outbound(worker) || worker.close_idle_until != 0) { return false }
     worker.deadline = .None
     true
 }

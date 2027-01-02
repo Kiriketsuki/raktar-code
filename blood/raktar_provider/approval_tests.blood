@@ -47,39 +47,53 @@ test "a permission request during close gets a cancellation and no card" {
         let request = permission(r#"{"toolCallId":"call","kind":"execute","title":"Run"}"#)?
         worker_permission(mut worker, request, at(1), TestPorts {})?
         assert worker.pending.is_empty() && worker.items.is_empty()
-        assert worker.outbound.len() == 2
-        assert worker.outbound[1].answer && worker.outbound[1].line.contains("cancelled")
-        let ports = TestPorts {}
-        assert worker.waiting == .Some(jsonrpc.Id.int(1))
+        assert worker.outbound.len() == 2 && worker.outbound[1].call
+        assert worker.outbound[0].answer && worker.outbound[0].line.contains("cancelled")
+        // A started close frame must finish before the next answer can use the pipe.
         worker.outbound_head = 1
         worker.outbound[1].sent = 2
+        request.id = jsonrpc.Id.int(2)
+        worker_permission(mut worker, request, at(2), TestPorts {})?
+        assert worker.outbound[1].call && worker.outbound[1].sent == 2
+        assert worker.outbound[2].answer && worker.outbound[2].line.contains("cancelled")
+        let ports = TestPorts {}
+        assert worker.waiting == .Some(jsonrpc.Id.int(1))
+        worker.outbound_head = 2
+        worker.outbound[2].sent = 2
         let reply = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#
-        worker_line(mut worker, reply, at(2), mut ports)?
+        worker_line(mut worker, reply, at(3), mut ports)?
         assert worker.connected && worker.waiting.is_none() && worker_has_outbound(worker)
         assert worker.outbound[worker.outbound_head].sent == 2
         worker_tick(mut worker, at(10000), mut ports)?
         assert !worker.connected
 
-        let dir = peer_dir()?
-        defer dir.close()?
-        let log = dir.join("during-close")?
-        let script = """
-            {"calls":{"session/close":{"messages":[
-              {"method":"session/request_permission","params":$CLOSE_PERMISSION}
-            ]}}}
-            """
-        let provider = scripted_peer(script, dir.path(), log)?
-        let agent = Agent.new("closing", "thread", .None)
-        defer agent.dispose(mut ports)?
-        agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
-        finish_turn(mut agent, mut ports)?
-        agent.close(mut ports)?
-        let wire = std.sys.Fs.read_text(log)?
-        assert count_lines(wire, "session/close") == 1
-        check_close_log(wire, 1)?
-        assert agent.worker.request_count == 0 && agent.worker.pending.is_empty()
-        assert !agent.worker.items.any({ item => item.item_type == .Request })
+        check_permission_during_close()?
     }
+}
+
+priv fn check_permission_during_close() needs { ProviderHost, std.r#test.Asserts }
+    fails { std.sys.IoError, Malformed, NotFound, ProviderError, std.json.Bad }
+{
+    let dir = peer_dir()?
+    defer dir.close()?
+    let log = dir.join("during-close")?
+    let script = """
+        {"calls":{"session/close":{"messages":[
+          {"method":"session/request_permission","params":$CLOSE_PERMISSION}
+        ]}}}
+        """
+    let provider = scripted_peer(script, dir.path(), log)?
+    let ports = TestPorts {}
+    let agent = Agent.new("closing", "thread", .None)
+    defer agent.dispose(mut ports)?
+    agent.start(provider, "thread", turn_input(dir.path(), 1), mut ports)?
+    finish_turn(mut agent, mut ports)?
+    agent.close(mut ports)?
+    let wire = std.sys.Fs.read_text(log)?
+    assert count_lines(wire, "session/close") == 1
+    check_close_log(wire, 1)?
+    assert agent.worker.request_count == 0 && agent.worker.pending.is_empty()
+    assert !agent.worker.items.any({ item => item.item_type == .Request })
 }
 
 test "provider modes are checked for each turn without editing the saved mode" {

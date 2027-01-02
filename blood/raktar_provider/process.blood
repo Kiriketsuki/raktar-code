@@ -107,8 +107,8 @@ priv fn agent_flush(mut agent: Agent) needs { ProviderHost } {
         }
         let call = agent.worker.outbound[head].call
         // Without a later call, the peer needs time to read the last answer before process termination.
-        if agent.worker.phase == .Closing && agent.worker.outbound[head].answer {
-            agent.worker.close_answer_until = Time.now().ms.saturating_add(ANSWER_DRAIN_MS)
+        if agent.worker.phase == .Closing && agent.worker.outbound[head].answer && head + 1 == agent.worker.outbound.len() {
+            agent.worker.close_idle_until = Time.now().ms.saturating_add(CLOSE_IDLE_MS)
         }
         agent.worker.outbound_head += 1
         flushed += 1
@@ -162,11 +162,13 @@ priv fn agent_read<P: ?Discard + Ports>(mut agent: Agent, ns: u64, mut ports: P)
     }
 }
 
-priv fn agent_read_batch<P: ?Discard + Ports>(mut agent: Agent, first_ns: u64, mut ports: P)
+priv fn agent_read_batch<P: ?Discard + Ports>(mut agent: Agent, first_ns: u64, mut ports: P,
+    limit: Option<raktar_host.Deadline>)
     needs { ProviderHost } fails { ProviderError, std.sys.IoError }
 {
     let read: u64 = 0
     while read < READ_BATCH_LIMIT && agent.worker.connected {
+        if read > 0 && limit is .Some(end) && end.is_expired() { break }
         let was_busy = agent.worker.busy()
         let pending_before = agent.worker.pending.len()
         let ns = if read == 0 { first_ns } else { 0u64 }
@@ -184,7 +186,7 @@ pub fn Agent.poll<P: ?Discard + Ports>(mut agent: Agent, wait_ns: u64, mut ports
     if agent.worker.connected {
         agent_flush(mut agent)
         let ns = if !worker_has_outbound(agent.worker) { std.num.min(wait_ns, IO_QUANTUM_NS) } else { 0u64 }
-        agent_read_batch(mut agent, ns, mut ports)?
+        agent_read_batch(mut agent, ns, mut ports, .None)?
         if agent.worker.connected && worker_has_outbound(agent.worker) { agent_flush(mut agent) }
     }
     worker_tick(mut agent.worker, Time.now(), mut ports)?

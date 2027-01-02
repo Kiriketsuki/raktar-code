@@ -2,10 +2,25 @@ namespace raktar_app
 
 priv const MISSING_ACCESS_REPLY: str = "No reply arrived in time. Check the list before you try again."
 
-priv fn revoke_page(mut scene: ui.Scene<Message>, mut app: Desktop) needs { raktar_ui_access.Crypto } {
+priv fn other_session() -> raktar_ui_access.Action {
+    let data = timed_access()
+    assert !data.sessions[1].record.current
+    .RevokeSession(data.sessions[1].record.id.clone())
+}
+
+priv fn revoke_page(mut scene: ui.Scene<Message>, mut app: Desktop, action: raktar_ui_access.Action)
+    needs { raktar_ui_access.Crypto } {
     app.now = INVITE_NOW
     app.page.catalogs[0].environment.scopes = .Some(["state-read", "sessions-read", "sessions-manage"])
-    app.access_data.stream = timed_access()
+    let data = timed_access()
+    if action is .RevokeSession(id) {
+        // Keep the target control inside the visible part of the list.
+        data.invitations = []
+        data.sessions = [row.clone() for row in data.sessions if row.record.id == id]
+        assert data.sessions.len() == 1 && !data.sessions[0].record.current
+        data.sessions[0].expires_at = INVITE_END
+    }
+    app.access_data.stream = move data
     open_access_page(mut scene, mut app, .Access)
     press_access(mut scene, mut app, .Lists)
 }
@@ -25,10 +40,10 @@ priv fn late_revoke(action: raktar_ui_access.Action, revisit: bool) needs { rakt
     let scene = test_scene(1720.0, 1240.0)
     defer scene.close()
     let app = fixture()
-    revoke_page(mut scene, mut app)
+    revoke_page(mut scene, mut app, action)
     let first = pending_revoke(mut scene, mut app, action)
     leave_removal_settings(mut scene, mut app)
-    if revisit { revoke_page(mut scene, mut app) }
+    if revisit { revoke_page(mut scene, mut app, action) }
     let next: Option<raktar_shell.EventKey> = if revisit {
         .Some(pending_revoke(mut scene, mut app, action))
     } else { .None }
@@ -36,7 +51,7 @@ priv fn late_revoke(action: raktar_ui_access.Action, revisit: bool) needs { rakt
     paint(mut scene, mut app)
     check_access_notice(scene, app, MISSING_ACCESS_REPLY)
     assert app.settings.modal.open == revisit && !complete(mut app, first, .Done)
-    if !revisit { revoke_page(mut scene, mut app) }
+    if !revisit { revoke_page(mut scene, mut app, action) }
     assert !has_label(scene, access_root(), MISSING_ACCESS_REPLY)
     assert access_enabled(app, action) == !revisit
     if next is .Some(key) {
@@ -53,7 +68,7 @@ test "a late invitation revoke failure warns once and leaves a later visit indep
 }
 
 test "a late session revoke failure cannot release a later revoke of the same row" {
-    provide { raktar_ui_access.Crypto } { late_revoke(.RevokeSession("session-2"), true) }
+    provide { raktar_ui_access.Crypto } { late_revoke(other_session(), true) }
 }
 
 test "a late bulk revoke failure cannot put an error above the next access list" {
@@ -65,15 +80,18 @@ test "a session change during revoke keeps the timeout without carrying over a c
         let scene = test_scene(1720.0, 1240.0)
         defer scene.close()
         let app = fixture()
-        revoke_page(mut scene, mut app)
         let action = raktar_ui_access.Action.RevokeInvite("new")
+        revoke_page(mut scene, mut app, action)
         let first = pending_revoke(mut scene, mut app, action)
         let remote = app.access_data.local.clone()
         remote.scopes = .Some(["state-read", "sessions-read"])
         let data = Snapshot { machine: remote, live: true, epoch: 2, access: .Some(timed_access()) }
         let generation = app.connection
-        apply_batch(mut app, Batch { catalog: [data], results: [.{ key: first, result: .TimedOut }] }, generation)
+        let ready = ServerFrame { event: .Ready { version: 1 } }
+        let batch = Batch { server: .Some(ready), catalog: [data], results: [.{ key: first, result: .TimedOut }] }
+        apply_batch(mut app, move batch, generation)
         paint(mut scene, mut app)
+        assert app.connection != first.generation && !complete(mut app, first, .Done)
         check_access_notice(scene, app, MISSING_ACCESS_REPLY)
         assert !has_label(scene, access_root(), MISSING_ACCESS_REPLY) && !access_enabled(app, .Others)
         press_access(mut scene, mut app, .Lists)
@@ -82,18 +100,20 @@ test "a session change during revoke keeps the timeout without carrying over a c
     }
 }
 
-test "a revoke reply that changed no session cannot claim a successful removal" {
+test "a late revoke reply that changed no session leaves the next visit intact" {
     provide { raktar_ui_access.Crypto } {
         let scene = test_scene(1720.0, 1240.0)
         defer scene.close()
         let app = fixture()
-        revoke_page(mut scene, mut app)
-        let action = raktar_ui_access.Action.RevokeSession("session-2")
+        let action = other_session()
+        revoke_page(mut scene, mut app, action)
         let key = pending_revoke(mut scene, mut app, action)
+        leave_removal_settings(mut scene, mut app)
+        revoke_page(mut scene, mut app, action)
         assert complete(mut app, key, visible_answer(.Revoked(false), false))
         paint(mut scene, mut app)
-        assert access_enabled(app, action) && !has_label(scene, notices_root(), "Session revoked.")
-        check_access_notice(scene, app, "The server did not revoke access. Check the list before you try again.")
+        assert access_enabled(app, action) && app.settings.notices().is_empty()
+        assert !complete(mut app, key, .TimedOut) && app.pending.is_empty()
     }
 }
 

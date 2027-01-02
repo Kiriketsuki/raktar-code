@@ -104,12 +104,15 @@ test "an exposure save refusal after leaving Access reaches the window once" {
         defer scene.close()
         let control = pending_network(mut scene, mut app)
         leave_removal_settings(mut scene, mut app)
+        open_access_page(mut scene, mut app, .Access)
+        let blocked = !access_enabled(app, .Exposure) && !app.access.modal()
+        leave_removal_settings(mut scene, mut app)
         apply_server(mut app, server_failure(control, .Preference))
         apply_server(mut app, server_failure(control, .Preference))
         paint(mut scene, mut app)
         let message = "This device could not save the change."
         check_access_notice(scene, app, message)
-        assert !app.settings.modal.open && !app.access.restarting()
+        assert blocked && !app.settings.modal.open && !app.access.restarting()
         open_access_page(mut scene, mut app, .Access)
         assert access_enabled(app, .Exposure) && !has_label(scene, access_root(), message)
     }

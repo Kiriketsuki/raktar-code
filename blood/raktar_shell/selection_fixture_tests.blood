@@ -22,7 +22,12 @@ pub fn delayed_test_worker(home: str, mut writer: LogSink, refuse: bool) -> Serv
     selection_test_worker(home, mut writer, refuse, true)?
 }
 
-pub fn selection_test_worker(home: str, mut writer: LogSink, refuse: bool, delay: bool) -> ServerWorker
+pub fn relaunch_test_worker(home: str, mut writer: LogSink) -> ServerWorker
+    needs { ShellHost } fails { ShellError } {
+    selection_test_worker(home, mut writer, false, false)?
+}
+
+priv fn selection_test_worker(home: str, mut writer: LogSink, refuse: bool, delay: bool) -> ServerWorker
     needs { ShellHost } fails { ShellError } {
     let config = reporting_peer(home)
     if !refuse { config.policy = .Slice2 }

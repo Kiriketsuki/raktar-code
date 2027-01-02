@@ -16,12 +16,14 @@ priv fn address_page(mut scene: ui.Scene<Message>, mut app: Desktop, store: rakt
     assert has_label(scene, access_root(), LOCAL_LINK)
     press_access(mut scene, mut app, .Addresses)
     press_access(mut scene, mut app, .Default(TAIL_LINK))
+    press_access(mut scene, mut app, .Addresses)
     assert app.outgoing.len() == 1 && app.outgoing[0].intent is .Persist(.DefaultLinkAddress(.Tailnet))
     assert app.access_data.exposure.preferred == .Some(.LocalNetwork)
 }
 
 priv fn next_invitation(mut scene: ui.Scene<Message>, mut app: Desktop, address: str)
     needs { raktar_ui_access.Crypto } {
+    assert has_label(scene, access_root(), address)
     press_access(mut scene, mut app, .Create)
     assert has_label(scene, access_root(), raktar_view.PLAIN_WARNING) == (address == LOCAL_LINK)
     press_access(mut scene, mut app, .Submit)
@@ -38,7 +40,7 @@ priv fn next_invitation(mut scene: ui.Scene<Message>, mut app: Desktop, address:
 }
 
 priv fn save_link_choice(leave: bool, refuse: bool) needs { ActionHost, std.sys.Env }
-    fails { std.sys.IoError, std.Malformed, raktar_device.DeviceError } {
+    fails { std.sys.IoError, raktar_device.DeviceError } {
     let home = std.test.TempDir.with_prefix("link-choice")?
     defer home.close_quiet()
     let path = home.join("state")?

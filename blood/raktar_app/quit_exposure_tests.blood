@@ -80,7 +80,7 @@ priv fn queued_relaunch(quit: bool) needs { raktar_shell.ShellHost, ActionHost }
     store.save_exposure(.Network)?
     let log = raktar_shell.start_log(home.path(), APP_VERSION)?
     defer finish_test_log(move log)
-    let worker = raktar_shell.selection_test_worker(home.path(), mut log.writer, false, false)?
+    let worker = raktar_shell.relaunch_test_worker(home.path(), mut log.writer)?
     let hosted = Hosted { worker: move worker, log: log.writer.share(),
         control: .{ network: true, ready: true, serial: 1 } }
     let bridge = start_bridge(store, true, home.path(), .Some(move hosted))?

@@ -59,6 +59,52 @@ test "an already composed file change does not duplicate the paths" {
     let state = Requests.new()
     state.refresh(src)
     assert state.rows[0].detail.plain() == "a\nb\nmake files"
+    let card = raktar_view.approval_card(input(src.timeline), machine())
+    assert card.detail == state.rows[0].detail
+}
+
+priv fn check_matching_command(command: str, ended: bool) needs { std.r#test.Asserts } fails { std.json.Bad } {
+    let scene = ui.Scene.open<Message>(CAPACITY, 580.0, 600.0)
+    defer scene.close()
+    let app = Example { src: source(command, "file_change")? }
+    app.src.timeline.items[0].body.changed_files = ["make"]
+    app.src.timeline.items[0].body.paths_unknown = true
+    app.src.timeline.items[0].body.reason = .Some("Review")
+    app.src.timeline.items[0].body.input = std.json.decode<std.json.Value>(r#"{"omitted_path_units":0,"extra":"keep"}"#)?
+    if ended {
+        app.src.timeline.items[0].status = .Completed
+        app.src.timeline.requests = []
+    }
+    refresh(mut scene, mut app)
+    assert app.state.rows[0].detail.plain() == command
+
+    // Only the command flag changes between a stored prompt and a separate command.
+    let saved = std.json.encode(app.src.timeline.items[0].body)
+    let marked = saved.replace(r#""label":"Approval""#, r#""label":"Approval","separate_command":true"#)
+    app.src.timeline.items[0].body = std.json.decode(marked)?
+    refresh(mut scene, mut app)
+    let detail = row(app).child("detail")
+    let actual = app.state.rows[0].detail.plain()
+    std.r#test.assert_msg(actual == "make\n$command", "Expected the path make above '$command'. The row shows '$actual'.")
+    assert shows(scene, detail.child("line-0"), "make") && shows(scene, detail.child("line-1"), "make")
+    if command != "make" { assert shows(scene, detail.child("line-2"), "echo done") }
+    assert shows(scene, row(app), UNKNOWN_PATHS) && shows(scene, row(app), "Review")
+    if ended {
+        assert app.state.rows[0].state == .Completed && app.state.rows[0].actions == .Ended
+    } else {
+        let card = raktar_view.approval_card(input(app.src.timeline), machine())
+        assert card.detail == app.state.rows[0].detail && card.actions == .Enabled
+    }
+}
+
+test "a pending file change shows a command that matches the path" {
+    check_matching_command("make", false)?
+    check_matching_command("make\necho done", false)?
+}
+
+test "an ended file change keeps a first command line that matches the path" {
+    check_matching_command("make\necho done", true)?
+    check_matching_command("make", true)?
 }
 
 test "an ended activity row keeps the prompt with or without a request record" {

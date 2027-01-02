@@ -1,0 +1,120 @@
+namespace raktar_server
+
+priv fn replacement_history(mut service: Service, offered: bool) -> bool
+    needs { std.r#test.Asserts } fails { raktar_wire.ErrorPayload, raktar_queries.QueryError }
+{
+    let view_ = projections(mut service)?
+    let thread = raktar_queries.read_thread_snapshot(view_, "t0")?
+    let page = raktar_queries.read_thread_history(view_, "t0", .None)?
+    assert thread.items == page.items && thread.requests.is_empty()
+    assert thread.runs.len() == 1 && thread.attempts.len() == 1
+    let run = thread.runs[0]
+    let attempt = thread.attempts[0]
+    assert run.current_attempt == .Some(attempt.attempt_id.clone()) && run.run_id == attempt.run_id
+    assert run.completed_at.is_some() && attempt.completed_at.is_some()
+    let errors = [item.clone() for item in page.items if item.item_type == .Error]
+    if offered {
+        return run.status == .Completed && attempt.status == .Completed && attempt.started_at.is_some() &&
+            errors.is_empty() && page.items.any({ item => item.body.text == .Some("Hello") })
+    }
+    assert run.status == .Failed && attempt.status == .Failed && attempt.started_at.is_none()
+    assert errors.len() == 1 && errors[0].status == .Failed && errors[0].body.label == "Start failed"
+    assert errors[0].thread_id == "t0" && errors[0].run_id == .Some(run.run_id.clone())
+    assert errors[0].attempt_id == .Some(attempt.attempt_id.clone())
+    let advice = "Start a new thread with another model or use an agent that offers this model."
+    errors[0].body.text == .Some("The agent did not accept model small. $advice")
+}
+
+@derive(Copy)
+priv struct SettingsDelivery {
+    stale: u64 = 0,
+    prompts: u64 = 0,
+    replies: u64 = 0,
+    owners: u64 = 0,
+    loads: u64 = 0,
+    opens: u64 = 0,
+}
+
+priv fn replace_dispatch(mut service: Service, owner: str, peer: str, point: DispatchPoint, offered: bool,
+    mut result: SettingsDelivery) needs { Workers, std.sys.Env, std.r#test.Asserts }
+    fails { std.sys.IoError, std.Malformed, raktar_wire.ErrorPayload, raktar_queries.QueryError }
+{
+    let original = reach_dispatch(mut service, owner, peer, point)?
+    let claim = dispatch_claim(service, point != .Launch)
+    let script = if offered { "{}" } else {
+        """
+        {"calls":{"session/load":{"result":{"configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"large","options":[{"value":"large"}]}]}}}}
+        """
+    }
+    let replacement = dispatch_config(mut service, owner, peer, "replacement", script)?
+    // The test supplies readiness. Use the same worker refresh as a committed settings command.
+    service.configure_agents = true
+    finish_dispatch(mut service)?
+    if replacement_history(mut service, offered)? { result.replies += 1 }
+    if !service.keys.reservations.is_empty() {
+        let current = dispatch_claim(service, true)
+        if current == claim && service.keys.store.state(claim, reading(raktar_provider.Time.now())) is .Some(.Live) {
+            result.owners += 1
+        }
+    }
+    release_dispatch(mut service, claim)?
+    let old = dispatch_calls(original)?
+    let next = dispatch_calls(replacement)?
+    assert next.first <= 1 && old.first <= 1
+    assert next.loads + next.opens <= 1
+    if !offered { assert next.first == 0 }
+    result.stale += old.first
+    result.prompts += next.first
+    result.loads += next.loads
+    result.opens += next.opens
+}
+
+@timeout(secs: 120)
+test "server spec05_b207_e20 settings retry an unfinished turn with one owner and the replacement choices" {
+    provide { ServerHost, AddressLookup.Empty } {
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        let result = SettingsDelivery {}
+        for point in [DispatchPoint.Launch, .Queued, .Write] {
+            for offered in [true, false] {
+                if point == .Launch && !offered { continue }
+                let dir = std.test.TempDir.new()?
+                defer dir.close()?
+                let service = test_service(dir.path())?
+                defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+                let (owner, _) = seed_bench_store(mut service, dir.path(), 1, 0)?
+                replace_dispatch(mut service, owner, peer, point, offered, mut result)?
+            }
+        }
+        let sent = result.stale == 0 && result.prompts == 3 && result.opens == 1 && result.loads == 4
+        let peers = "Old peers got ${result.stale} prompts. Replacements got ${result.prompts}/3 prompts and ${result.loads}/4 loads."
+        std.r#test.assert_msg(sent && result.replies == 5 && result.owners == 5,
+            "$peers The service kept ${result.owners}/5 owners and recorded ${result.replies}/5 correct outcomes.")
+    }
+}
+
+@timeout(secs: 90)
+test "server spec05_b59_b206 disabling a starting provider releases its claim and sends no prompt" {
+    provide { ServerHost, AddressLookup.Empty } {
+        let .Some(peer) = std.sys.Env.var_non_empty("RAKTAR_ONBOARDING_PEER") else { fail invalid() }
+        for point in [DispatchPoint.Launch, .Queued, .Write] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close()?
+            let service = test_service(dir.path())?
+            defer { assert stop_service(move service, raktar_host.Shutdown.start()) }
+            let (owner, _) = seed_bench_store(mut service, dir.path(), 1, 0)?
+            let original = reach_dispatch(mut service, owner, peer, point)?
+            let claim = dispatch_claim(service, point != .Launch)
+            let disabled = dispatch_config(mut service, owner, peer, "disabled", "{}", false)?
+            service.configure_agents = true
+            finish_dispatch(mut service)?
+            assert service.keys.reservations.is_empty()
+            assert service.keys.store.state(claim, reading(raktar_provider.Time.now())).is_none()
+            let thread = raktar_queries.read_thread_snapshot(projections(mut service)?, "t0")?
+            assert thread.runs[0].status == .Failed && thread.attempts[0].status == .Failed
+            assert thread.attempts[0].started_at.is_none() && !std.sys.Fs.exists(disabled)?
+            let calls = dispatch_calls(original)?
+            std.r#test.assert_msg(calls.first == 0, "The disabled peer got ${calls.first} unfinished prompts.")
+        }
+    }
+}

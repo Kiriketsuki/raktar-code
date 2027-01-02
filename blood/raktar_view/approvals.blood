@@ -46,22 +46,36 @@ priv fn card_actions(input: ApprovalInput, machine: Environment) -> CardActions 
     .Enabled
 }
 
+pub fn file_change_prompt(body: raktar_messages.ActivityBody) -> str {
+    let text = body.text.clone() ?? ""
+    if body.changed_files.is_empty() { return text }
+    let names = std.text.join(body.changed_files, "\n")
+    if text.is_empty() { return names }
+    // Older rows can contain a complete prompt with no flag to identify the command.
+    if body.separate_command != .Some(true) && (text == names || text.starts_with("$names\n")) { return text }
+    "$names\n$text"
+}
+
 priv fn card_detail(input: ApprovalInput) -> str {
+    if input.request.kind is .FileChange { return file_change_prompt(input.body) }
     let text = input.body.text.clone() ?? ""
-    if input.request.kind is .FileChange {
-        let paths = input.body.changed_files.clone()
-        if !text.is_empty() { paths.push(text) }
-        return std.text.join(paths, "\n")
-    }
     if !raktar_messages.trim_text(text).is_empty() { return text }
     if !raktar_messages.trim_text(input.body.label).is_empty() { return input.body.label.clone() }
     "The agent gave no text for this call."
 }
 
+// Older requests carry the whole text. Only long file histories omit part of the middle.
+pub fn omitted_path_units(body: raktar_messages.ActivityBody) -> u64 {
+    if body.request_kind != .Some(.FileChange) || body.changed_files.is_empty() { return 0 }
+    let .Some(count) = body.input.get_view("omitted_path_units") else { return 0 }
+    count.as_u64() ?? 0
+}
+
 pub fn approval_card(input: ApprovalInput, machine: Environment) -> ApprovalCard {
     ApprovalCard {
         request_id: input.request.request_id.clone(), kind: input.request.kind,
-        detail: safe_text(card_detail(input)), reason: safe_text(input.body.reason.clone() ?? ""),
+        detail: safe_text(card_detail(input), omitted_path_units(input.body)),
+        reason: safe_text(input.body.reason.clone() ?? ""),
         paths_unknown: input.body.paths_unknown, actions: card_actions(input, machine),
     }
 }

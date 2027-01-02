@@ -73,6 +73,28 @@ test "request_rows_keep_the_kind_in_events_records_and_changes" {
     }
 }
 
+test "a_file_command_survives_storage_and_live_updates_without_changing_other_input" {
+    let data = r#"{"omitted_path_units":75000,"extra":[7]}"#
+    let fields = r#""request_kind":"file_change","text":"make","changed_files":["make"],"input":DATA"#.replace("DATA", data)
+    let old = request_item_text().replace(r#""request_kind":"file_read""#, fields)
+    let marked = old.replace(r#""label":"Prompt""#, r#""label":"Prompt","separate_command":true"#)
+    for raw in [old.clone(), marked.clone()] {
+        let record = decode_record(stored_item(raw))?
+        let encoded = encode_record(record)?
+        assert encoded.contains(r#""separate_command":true"#) == (raw == marked)
+        assert decode_record(encoded)? == record
+        let .ActivityItem(item) = record else { fail CodecError.InvalidShape }
+        assert item.body.input == std.json.Value.parse(data)?
+        let event = decode_event(event_text("activity_item_updated", raw))?
+        assert event.payload == .ActivityItemUpdated(item.clone())
+        assert decode_event(encode_event(event)?)? == event
+        let change = ReadModelChange.Upsert {
+            key: "i", thread_id: .Some("t"), place: .Some(1), record: .ActivityItem(item),
+        }
+        assert decode_change(encode_change(change)?)? == change
+    }
+}
+
 test "a_request_row_requires_its_references_when_written" {
     let prompt = ActivityBody {
         label: "Prompt", request_id: .Some("q"), request_kind: .Some(.Command), detail: .Str("Read"),

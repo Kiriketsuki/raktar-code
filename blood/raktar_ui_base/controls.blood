@@ -11,6 +11,9 @@ pub enum ButtonKind { Primary, Secondary, Subtle, Danger }
 @derive(Copy, Eq)
 pub enum Availability { Enabled, Disabled }
 
+@derive(Copy, Eq)
+pub enum ChipRole { Selectable, Switch }
+
 @derive(Copy)
 pub struct Button {
     pub kind: ButtonKind = .Secondary,
@@ -106,7 +109,7 @@ priv fn selection_flags(selected: bool, disabled: bool) -> u8 {
 }
 
 pub fn chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, selected: bool, p: Palette,
-    move msg: Msg, availability: Availability = .Enabled) {
+    move msg: Msg, availability: Availability = .Enabled, role: ChipRole = .Selectable) {
     let disabled = availability is .Disabled
     let base = button_style(p, v.scope_id().child(key), Button { disabled })
     let style = v.style(ui.Style {
@@ -115,7 +118,12 @@ pub fn chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, selected: bool, p: P
         radius: CONTROL_HEIGHT * 0.5, ..base
     })
     v.button_box(key, label, .Hug, .Fixed(CONTROL_HEIGHT), style, move msg)
-    v.describe(selection_flags(selected, disabled), "")
+    if role is .Switch {
+        v.describe_switch(selected)
+        if disabled { v.describe(ui.DISABLED, "") }
+    } else {
+        v.describe(selection_flags(selected, disabled), "")
+    }
 }
 
 pub fn badge<Msg>(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, p: Palette) {

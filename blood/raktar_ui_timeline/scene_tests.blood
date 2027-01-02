@@ -3,33 +3,56 @@ namespace raktar_ui_timeline
 priv const CAPACITY: u64 = 1_600
 priv const PASSES: u64 = 18
 
-priv enum Message { Timeline(TimelineEvent), Outside }
+priv enum Message { Timeline(TimelineEvent), TogglePanel, Outside }
 
 priv struct Window {
     src: TimelineSource,
     state: Timeline = Timeline.new(),
     sent: Vec<raktar_view.ViewIntent> = [],
     palette: raktar_ui_base.Palette = raktar_ui_base.light(),
+    panel_open: Option<bool> = .None,
+}
+
+priv fn chat_root(app: Window) -> ui.Id {
+    let window = ui.key("window")
+    if app.panel_open.is_some() { window.child("frame").child("conversation") } else { window }
 }
 
 priv fn root() -> ui.Id { ui.key("window").child("timeline") }
 priv fn title() -> ui.Id { root().child("header").child("title") }
-priv fn field() -> ui.Id { root().child("header").child("rename").child("field") }
 priv fn composer() -> ui.Id { ui.key("window").child("composer") }
 priv fn column() -> ui.Id { folder(root()) }
 priv fn row(app: Window, index: u64) -> ui.Id { column().child(app.state.rows[index].id) }
 
 priv fn wrap(event: TimelineEvent) -> Message { .Timeline(event.clone()) }
 
+priv fn draw_thread(app: Window, mut v: ui.View<Message>, width: f32) {
+    timeline(mut v, "timeline", app.state, width, app.palette, wrap)
+    raktar_ui_base.button(mut v, "composer", "Composer", app.palette, .Outside)
+}
+
 priv fn draw(app: Window, mut v: ui.View<Message>) {
     let width = v.width()
     v.col("window", ui.Box.fill()) { mut v =>
-        timeline(mut v, "timeline", app.state, width, app.palette, wrap)
-        raktar_ui_base.button(mut v, "composer", "Composer", app.palette, .Outside)
+        let .Some(open) = app.panel_open else {
+            draw_thread(app, mut v, width)
+            return
+        }
+        v.col("frame", ui.Box.fill()) { mut v =>
+            v.col("conversation", ui.Box.fill()) { mut v =>
+                v.row("header", ui.Box { h: .Fixed(raktar_ui_base.CONTROL_HEIGHT) }) { mut v =>
+                    raktar_ui_base.chip(mut v, "toggle", "Work panel", open, app.palette,
+                        .TogglePanel, .Enabled, .Switch)
+                    raktar_ui_base.toggle(mut v, "other", "Work panel", false, app.palette, .Outside)
+                }
+                draw_thread(app, mut v, width)
+            }
+        }
     }
 }
 
 priv fn update(mut app: Window, move msg: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
+    if msg is .TogglePanel && app.panel_open is .Some(open) { app.panel_open = .Some(!open) }
     if move msg is .Timeline(event) {
         if app.state.handle(app.src, move event) is .Some(intent) { app.sent.push(intent.clone()) }
     }
@@ -38,10 +61,12 @@ priv fn update(mut app: Window, move msg: Message, move cmds: ui.Cmds<Message>) 
 
 priv fn settle(mut scene: ui.Scene<Message>, mut app: Window) {
     let shell = ui.FakeShell {}
+    let chat = chat_root(app)
+    let history = chat.child("timeline")
     for _ in 0..PASSES {
         let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw)
-        if app.state.sync_scroll(mut scene, root()) { continue }
-        let .Some(step) = app.state.next_step(scene, root(), composer()) else { return }
+        if app.state.sync_scroll(mut scene, history) { continue }
+        let .Some(step) = app.state.next_step(scene, history, chat.child("composer")) else { return }
         match move step {
             .Input(input) => scene.input_with(mut app, input, draw, update),
             .Event(event) => ui.dispatch_with(mut scene, mut app, .Timeline(move event), draw, update),
@@ -104,12 +129,15 @@ priv fn text_bounds(scene: ui.Scene<Message>, text: str) -> ui.Rect {
 }
 
 priv fn open_editor(mut scene: ui.Scene<Message>, mut app: Window) {
-    click(mut scene, mut app, title())
+    let header = chat_root(app).child("timeline").child("header")
+    click(mut scene, mut app, header.child("title"))
     assert !app.state.editor.active
     send(mut scene, mut app, .Tick { now_ns: 175_000_000 })
-    click(mut scene, mut app, title())
-    assert scene.focused() == field() && app.state.editor.field.selected() == "Review"
+    click(mut scene, mut app, header.child("title"))
+    assert scene.focused() == header.child("rename").child("field")
+    assert app.state.editor.field.selected() == "Review"
     send(mut scene, mut app, .Commit { text: "Another" })
+    assert app.state.editor.field.value == "Another"
 }
 
 test "the empty note and live header belong to the active thread" {
@@ -152,6 +180,58 @@ test "Escape and focus to a button cancel while blur elsewhere submits" {
         assert !app.state.editor.active
         if action == "blur" { assert app.sent.len() == 1 } else { assert app.sent.is_empty() }
     }
+}
+
+priv fn check_panel_focus(scene: ui.Scene<Message>, app: Window, open: bool) {
+    let id = chat_root(app).child("header").child("toggle")
+    assert scene.focused() == id && app.panel_open == .Some(open)
+    assert scene.a11y.node(id) is .Some(node) && node.role is .Switch && ((node.flags & ui.CHECKED) != 0) == open
+    assert !app.state.editor.active && shows(scene, chat_root(app).child("timeline"), "Review")
+    assert !app.state.pending_rename
+    assert app.sent.is_empty() && app.state.rename_ticket == 0
+}
+
+test "pressing the Work panel button cancels a title edit before pointer release" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 400.0)
+    defer scene.close()
+    let app = Window { src: sample(), panel_open: .Some(false) }
+    refresh(mut scene, mut app)
+    open_editor(mut scene, mut app)
+    let id = chat_root(app).child("header").child("toggle")
+    let box = bounds(scene, id)
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    send(mut scene, mut app, .Down { x, y })
+    assert scene.pressed() == id
+    check_panel_focus(scene, app, false)
+    send(mut scene, mut app, .Up { x, y })
+    check_panel_focus(scene, app, true)
+}
+
+test "direct focus on the checked Work panel button cancels a title edit before activation" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 400.0)
+    defer scene.close()
+    let app = Window { src: sample(), panel_open: .Some(true) }
+    refresh(mut scene, mut app)
+    open_editor(mut scene, mut app)
+    let id = chat_root(app).child("header").child("toggle")
+    send(mut scene, mut app, .Focus { id })
+    check_panel_focus(scene, app, true)
+    send(mut scene, mut app, .Activate { id })
+    check_panel_focus(scene, app, false)
+}
+
+test "focus on a different switch with the same name submits the changed title once" {
+    let scene = ui.Scene.open<Message>(CAPACITY, 640.0, 400.0)
+    defer scene.close()
+    let app = Window { src: sample(), panel_open: .Some(false) }
+    refresh(mut scene, mut app)
+    open_editor(mut scene, mut app)
+    let id = chat_root(app).child("header").child("other").child("action")
+    send(mut scene, mut app, .Focus { id })
+    assert scene.focused() == id && scene.a11y.node(id) is .Some(node) && node.role is .Switch
+    assert !app.state.editor.active && app.sent.len() == 1
+    assert app.sent[0] is .Dispatch(raktar_view.ServerCommand { body: .RenameThread { title: "Another", .. }, .. })
 }
 
 test "a read only title stays outside the tab order" {

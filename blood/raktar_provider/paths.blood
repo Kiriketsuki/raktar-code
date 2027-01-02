@@ -48,13 +48,34 @@ priv fn Paths.inspect(mut paths: Paths, node: std.json.DocNode, top: bool, lease
     }
 }
 
+// A skipped name belongs in the approval history but cannot supply a file to open.
+priv fn remember_skipped_names(mut paths: Paths, skipped: [raktar_provider_acp.SkippedPath], start: u64,
+    mut next: u64, lease: Option<Lease>)
+{
+    while next < skipped.len() && skipped[next].after == paths.count - start {
+        remember_approval_name(mut paths, visible_text(lease, skipped[next].name))
+        next += 1
+    }
+}
+
 priv fn paths_include(mut paths: Paths, call: raktar_provider_acp.ToolCall, lease: Option<Lease>) {
     if call.paths_unknown { paths.unknown = true }
+    let start = paths.count
+    let next: u64 = 0
+    remember_skipped_names(mut paths, call.skipped_paths, start, mut next, lease)
     if call.locations is .Some(locations) {
-        for location in locations { paths_add(mut paths, location.path, true, lease) }
+        for location in locations {
+            paths_add(mut paths, location.path, true, lease)
+            remember_skipped_names(mut paths, call.skipped_paths, start, mut next, lease)
+        }
     }
     if call.content is .Some(entries) {
-        for entry in entries { if entry is .Diff { path, .. } { paths_add(mut paths, path, true, lease) } }
+        for entry in entries {
+            if entry is .Diff { path, .. } {
+                paths_add(mut paths, path, true, lease)
+                remember_skipped_names(mut paths, call.skipped_paths, start, mut next, lease)
+            }
+        }
     }
     if call.raw_input is .Some(input) {
         let .Ok(doc) = try std.json.Doc.parse(input) else {
